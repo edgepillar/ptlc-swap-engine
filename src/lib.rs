@@ -35,6 +35,7 @@ type Signature = [u8; 64];
 pub enum Error {
     Busy,
     InvalidJournal,
+    JournalCheckpointMissing,
     AgreementMismatch,
     Agreement,
     Observation,
@@ -376,6 +377,11 @@ impl<'a> ReviewJournal<'a> {
         self.0.status()
     }
 
+    /// Return the checked journal tail without syncing or advancing it.
+    pub fn checkpoint(&self) -> Result<Hash, Error> {
+        self.0.checkpoint()
+    }
+
     pub(crate) fn journal(&self) -> &RecoveryJournal<'a> {
         &self.0
     }
@@ -391,18 +397,30 @@ impl<'a> RecoveryJournal<'a> {
 
     /// Open and validate the existing journal under the exact selected terms.
     pub fn open(directory: &Path, terms: &'a PreparedTerms) -> Result<Self, Error> {
-        Self::open_using(directory, terms, false)
+        Self::open_with_checkpoint(directory, terms, None)
+    }
+
+    /// Reopen exclusively and require an independently retained checkpoint when supplied.
+    pub fn open_with_checkpoint(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>) -> Result<Self, Error> {
+        Self::open_using(directory, terms, required, false)
     }
 
     /// Check an existing journal under a shared read-only lock for observation.
     /// This handle provides evidence review without confirming a recovery write.
     pub fn open_for_review(directory: &Path, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, Error> {
-        Self::open_using(directory, terms, true).map(ReviewJournal)
+        Self::open_for_review_with_checkpoint(directory, terms, None)
     }
 
-    fn open_using(directory: &Path, terms: &'a PreparedTerms, read_only: bool) -> Result<Self, Error> {
+    /// Reopen for shared review and check any independently retained checkpoint.
+    pub fn open_for_review_with_checkpoint(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>)
+        -> Result<ReviewJournal<'a>, Error>
+    {
+        Self::open_using(directory, terms, required, true).map(ReviewJournal)
+    }
+
+    fn open_using(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>, read_only: bool) -> Result<Self, Error> {
         let recovery = terms.recovery()?;
-        let (log, records) = log::Log::open(directory, &terms.binding, read_only)?;
+        let (log, records) = log::Log::open(directory, &terms.binding, required, read_only)?;
         let mut state = State::default();
         for bytes in records {
             state.apply(Event::decode(&bytes)?, &recovery)?;
@@ -418,6 +436,11 @@ impl<'a> RecoveryJournal<'a> {
     pub fn status(&self) -> Result<Status, Error> {
         self.log.check()?;
         Ok(self.state.status())
+    }
+
+    /// Return the latest checked journal digest for independent retention.
+    pub fn checkpoint(&self) -> Result<Hash, Error> {
+        self.log.checkpoint()
     }
 
     /// Return the public completion if it has already passed durable recovery.

@@ -510,6 +510,54 @@ fn observation_initialization_refuses_missing_history_with_retained_evidence() {
 }
 
 #[test]
+fn journal_checkpoint_cli_pins_the_same_journal_across_offline_commands() {
+    let root = directory();
+    let input = root.join("observation input.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let source = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (mut review_config, prior) = configure_archives(&root, ArchiveSetup::Compare { source, prefix: false, context: 3 });
+    let momentums: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let mut observation = observation_config(&review_config, prior, endpoint, &signed_entries(&momentums)[1]);
+    let original = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    fs::write(&input, serde_json::to_vec(&observation).unwrap()).unwrap();
+    let output = observe("--journal-checkpoint", &input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let pin: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(pin["schema"], "ptlc-nom-journal-checkpoint-v1");
+    assert_eq!(pin["journal_checkpoint"].as_str().unwrap().len(), 64);
+
+    observation["required_journal_checkpoint"] = pin["journal_checkpoint"].clone();
+    fs::write(&input, serde_json::to_vec(&observation).unwrap()).unwrap();
+    assert_eq!(observe("--journal-checkpoint", &input).stdout, output.stdout);
+    review_config["required_journal_checkpoint"] = pin["journal_checkpoint"].clone();
+    fs::write(&input, serde_json::to_vec(&review_config).unwrap()).unwrap();
+    assert!(review(&input).status.success());
+
+    observation["required_journal_checkpoint"] = json!(hex(&[9; 32]));
+    fs::write(&input, serde_json::to_vec(&observation).unwrap()).unwrap();
+    for command in ["--journal-checkpoint", "--initialize", "--collect"] {
+        let refused = observe(command, &input);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "required_journal_checkpoint");
+    }
+    review_config["required_journal_checkpoint"] = json!(hex(&[9; 32]));
+    fs::write(&input, serde_json::to_vec(&review_config).unwrap()).unwrap();
+    assert_error(review(&input), "required_journal_checkpoint");
+    fs::write(&input, serde_json::to_vec(&recovery_config(&review_config, prior)).unwrap()).unwrap();
+    for refused in [check_recovery(&input), recover(&input)] {
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "required_journal_checkpoint");
+    }
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert_eq!(retained_files(&root), original);
+}
+
+#[test]
 fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
     let root = directory();
     let input = root.join("observation input.json");
@@ -673,6 +721,13 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     assert_eq!(wrong_window.status.code(), Some(1));
     assert!(wrong_window.stdout.is_empty());
     assert_eq!(serde_json::from_slice::<Value>(&wrong_window.stderr).unwrap()["code"], "rpc_reply");
+    config["required_journal_checkpoint"] = json!(hex(&[9; 32]));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let refused = verify_short(&input, digest);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "required_journal_checkpoint");
+    config.as_object_mut().unwrap().remove("required_journal_checkpoint");
     assert_eq!(retained_files(&root), archived);
 
     drop(_read_only);

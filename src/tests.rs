@@ -2,7 +2,7 @@ use std::{
     env,
     fs::{self, DirBuilder, OpenOptions},
     io::{BufRead, BufReader, Write},
-    os::unix::{fs::DirBuilderExt, process::ExitStatusExt},
+    os::unix::{fs::{DirBuilderExt, OpenOptionsExt}, process::ExitStatusExt},
     path::PathBuf,
     process::{self, Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -210,6 +210,46 @@ fn storage_opens_normalize_directory_suffixes_and_keep_private_regular_files() {
     assert!(log::private_regular(&file.metadata().unwrap()));
     assert_eq!(archive.read_file(&capture, &file, 64).unwrap(), b"retained evidence");
     assert_eq!(log::open_directory(&capture).unwrap_err().raw_os_error(), Some(libc::ENOTDIR));
+}
+
+#[test]
+fn independent_journal_checkpoint_accepts_a_valid_extension_and_refuses_an_older_restore() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let log_name = "nom-recovery-v1.log";
+    let mut writer = RecoveryJournal::create(&path, &terms).unwrap();
+    let initial = writer.checkpoint().unwrap();
+    writer.append(Event::Charge([2; 32], ShortEvidence::Original(fixtures.short.clone()))).unwrap();
+    let charged = writer.checkpoint().unwrap();
+    let prefix = fs::read(path.join(log_name)).unwrap();
+    writer.append(Event::Completion(fixtures.completion)).unwrap();
+    let completed = writer.checkpoint().unwrap();
+    drop(writer);
+
+    assert_ne!(initial, charged);
+    assert_ne!(charged, completed);
+    for required in [initial, charged, completed] {
+        let reviewed = RecoveryJournal::open_for_review_with_checkpoint(&path, &terms, Some(required)).unwrap();
+        assert_eq!(reviewed.checkpoint().unwrap(), completed);
+        assert_eq!(reviewed.status().unwrap(), Status::LongCompletionRetained);
+    }
+    let reopened = RecoveryJournal::open_with_checkpoint(&path, &terms, Some(charged)).unwrap();
+    assert_eq!(reopened.checkpoint().unwrap(), completed);
+    drop(reopened);
+
+    let older = directory();
+    let restored = older.join(log_name);
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(&restored).unwrap().write_all(&prefix).unwrap();
+    let reviewed = RecoveryJournal::open_for_review_with_checkpoint(&older, &terms, Some(charged)).unwrap();
+    assert_eq!(reviewed.checkpoint().unwrap(), charged);
+    assert_eq!(reviewed.status().unwrap(), Status::RecoveryOutcomeUnknown);
+    drop(reviewed);
+    assert!(matches!(RecoveryJournal::open_for_review_with_checkpoint(&older, &terms, Some(completed)),
+        Err(Error::JournalCheckpointMissing)));
+    assert!(matches!(RecoveryJournal::open_with_checkpoint(&older, &terms, Some(completed)),
+        Err(Error::JournalCheckpointMissing)));
+    assert_eq!(fs::read(restored).unwrap(), prefix);
 }
 
 #[test]

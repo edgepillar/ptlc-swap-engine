@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
+use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
     scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts, verify_short_receipt},
     view::{AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
@@ -45,8 +45,8 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
     if limits.require_journal_match && verify.is_none() {
         return Err("journal_match_policy".into());
     }
+    let journal = inputs.open_journal(&terms)?;
     let paths = inputs.directories;
-    let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
     let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
         .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;
     let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;

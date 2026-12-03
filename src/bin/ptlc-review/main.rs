@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
-use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive, exchange::CaptureArchive,
+use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive, exchange::CaptureArchive,
     exchange::resolution::review::Policy, view::{self, View}, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,12 +35,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let anchor = inputs.anchor;
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
+    let journal = inputs.open_journal(&terms)?;
     let limits = inputs.policy;
     let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
         reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,
         minimum_successors: limits.minimum_successors };
     let directories = inputs.directories;
-    let journal = RecoveryJournal::open_for_review(&directories.journal, &terms).map_err(|_| "recovery_journal")?;
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
     let captures = CaptureArchive::open(&directories.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;

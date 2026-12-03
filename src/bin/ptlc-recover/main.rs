@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
-use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive,
+use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive,
     exchange::{CaptureArchive, CaptureError, Collection, CollectionError, RetainedResolution}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,8 +55,8 @@ fn run(action: Action, path: &Path) -> Result<Value, &'static str> {
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
     let required = inputs.policy.required_checkpoint.map(|value| value.0);
+    let journal = inputs.open_journal(&terms)?;
     let paths = inputs.directories;
-    let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
     let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
     let manifest = &inputs.capture_manifest.0;

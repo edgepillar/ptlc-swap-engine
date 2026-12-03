@@ -4,7 +4,7 @@ use ptlc_swap_engine::{Error, PreparedTerms, RecoveryJournal, Status, view::Prod
     view_history::{self, AnchorPin, ViewHistory}};
 use serde_json::{Value, json};
 
-use super::config::{Directories, hex};
+use super::config::{Directories, hex, journal_error};
 
 fn check_directories(paths: &Directories) -> Result<(), &'static str> {
     let mut seen = BTreeSet::new();
@@ -28,13 +28,14 @@ pub(super) fn initialize(
     anchor: AnchorPin,
     producers: ProducerPins,
     required: Option<[u8; 32]>,
+    required_journal: Option<[u8; 32]>,
 ) -> Result<Value, &'static str> {
     check_directories(paths)?;
     let producer_selection = producers.digest();
-    let journal = match RecoveryJournal::open_for_review(&paths.journal, terms) {
+    let journal = match RecoveryJournal::open_for_review_with_checkpoint(&paths.journal, terms, required_journal) {
         Ok(journal) => Some(journal),
-        Err(Error::Storage(error)) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => return Err("recovery_journal"),
+        Err(Error::Storage(error)) if required_journal.is_none() && error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(journal_error(error)),
     };
     let history = match ViewHistory::open_pinned_for_review(&paths.view_history, anchor, producers.clone(), required) {
         Ok(history) => Some(history),

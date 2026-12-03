@@ -148,6 +148,11 @@ impl Log {
         self.check()
     }
 
+    pub(crate) fn checkpoint(&self) -> Result<Hash, Error> {
+        self.check()?;
+        Ok(self.tail)
+    }
+
     pub(crate) fn create(directory: &Path, binding: &Hash) -> Result<Self, Error> {
         let mut log = Self::acquire(directory, true, false)?;
         let mut header = Vec::from(MAGIC);
@@ -159,7 +164,9 @@ impl Log {
         Ok(log)
     }
 
-    pub(crate) fn open(directory: &Path, binding: &Hash, read_only: bool) -> Result<(Self, Vec<Vec<u8>>), Error> {
+    pub(crate) fn open(directory: &Path, binding: &Hash, required: Option<Hash>, read_only: bool)
+        -> Result<(Self, Vec<Vec<u8>>), Error>
+    {
         let mut log = Self::acquire(directory, false, read_only)?;
         if log.checked_metadata()?.len() > MAX_LOG as u64 {
             return Err(Error::InvalidJournal);
@@ -179,6 +186,7 @@ impl Log {
             return Err(Error::AgreementMismatch);
         }
         log.tail = Sha256::digest(header).into();
+        let mut found_required = required.is_none_or(|checkpoint| checkpoint == log.tail);
         let mut records = Vec::new();
         while !unread.is_empty() {
             let (length, rest) = unread.split_at_checked(4).ok_or(Error::InvalidJournal)?;
@@ -194,8 +202,12 @@ impl Log {
                 return Err(Error::InvalidJournal);
             }
             log.tail = expected;
+            found_required |= required == Some(expected);
             records.push(payload.to_vec());
             unread = rest;
+        }
+        if !found_required {
+            return Err(Error::JournalCheckpointMissing);
         }
         Ok((log, records))
     }
@@ -238,15 +250,15 @@ mod tests {
         let mut initial = Log::create(&path, &binding).unwrap();
         initial.append(b"synthetic record").unwrap();
         let duplicate = initial.file.try_clone().unwrap();
-        assert!(matches!(Log::open(&path, &binding, false), Err(Error::Busy)));
+        assert!(matches!(Log::open(&path, &binding, None, false), Err(Error::Busy)));
 
         drop(initial);
-        let (reopened, records) = Log::open(&path, &binding, false).unwrap();
+        let (reopened, records) = Log::open(&path, &binding, None, false).unwrap();
         assert_eq!(records, [b"synthetic record".to_vec()]);
         drop(duplicate);
-        assert!(matches!(Log::open(&path, &binding, true), Err(Error::Busy)));
+        assert!(matches!(Log::open(&path, &binding, None, true), Err(Error::Busy)));
         drop(reopened);
-        assert!(Log::open(&path, &binding, true).is_ok());
+        assert!(Log::open(&path, &binding, None, true).is_ok());
     }
 
     #[test]
@@ -254,16 +266,16 @@ mod tests {
         let path = directory();
         let binding = [2; 32];
         drop(Log::create(&path, &binding).unwrap());
-        let (left, _) = Log::open(&path, &binding, true).unwrap();
-        let (right, _) = Log::open(&path, &binding, true).unwrap();
+        let (left, _) = Log::open(&path, &binding, None, true).unwrap();
+        let (right, _) = Log::open(&path, &binding, None, true).unwrap();
         let left_duplicate = left.file.try_clone().unwrap();
         let right_duplicate = right.file.try_clone().unwrap();
         drop(left);
-        assert!(matches!(Log::open(&path, &binding, false), Err(Error::Busy)));
+        assert!(matches!(Log::open(&path, &binding, None, false), Err(Error::Busy)));
         drop(right);
-        let writer = Log::open(&path, &binding, false).unwrap();
+        let writer = Log::open(&path, &binding, None, false).unwrap();
         drop((left_duplicate, right_duplicate));
-        assert!(matches!(Log::open(&path, &binding, true), Err(Error::Busy)));
+        assert!(matches!(Log::open(&path, &binding, None, true), Err(Error::Busy)));
         drop(writer);
     }
 }

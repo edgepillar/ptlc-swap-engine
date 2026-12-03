@@ -615,8 +615,24 @@ chain and state transitions. Reopen syncs a valid journal before making its
 state available. A torn tail refuses reopen and remains available for
 diagnosis. The caller provisions and protects the directory against
 deletion, rollback or replacement. The hash chain detects corruption and
-provides no independent storage anchor. An I/O failure during append makes
-the in-memory owner refuse further use until the journal is reopened.
+can be checked against an independently held digest. An I/O failure during
+append makes the in-memory owner refuse further use until the journal is reopened.
+
+Read the current journal digest without connecting to an RPC endpoint.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --journal-checkpoint OBSERVATION_CONFIG.json
+```
+
+Keep the returned `journal_checkpoint` outside the journal's backup and
+restore boundary. Give a trusted digest as the top-level
+`required_journal_checkpoint` in an observation, short witness scan,
+review or collection recovery configuration. The reader requires that
+digest in the validated journal prefix and accepts subsequent valid
+records. A coherent restore older than the supplied digest is refused.
+A restore that also replaces the independent digest can still pass.
+`RecoveryJournal::open_with_checkpoint` provides the same check for an
+exclusive writer. The read-only command does not sync the journal.
 
 Journal, view history and retained archive owners explicitly release their
 advisory locks when dropped. A duplicated descriptor can outlive its owner

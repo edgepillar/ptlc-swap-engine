@@ -1,6 +1,6 @@
 use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}};
 
-use ptlc_swap_engine::{LegTerms, Terms, funding, payout,
+use ptlc_swap_engine::{Error, LegTerms, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, funding, payout,
     view::{MomentumId, ProducerPin, ProducerPins, Selection}, view_history::AnchorPin};
 use serde::{Deserialize, Deserializer, de::{DeserializeOwned, Error as _}};
 
@@ -114,6 +114,7 @@ struct Config<P, M> {
     agreement: Agreement,
     policy: P,
     capture_manifest: M,
+    required_journal_checkpoint: Option<Hex<32>>,
 }
 
 pub struct Inputs<P, M> {
@@ -125,9 +126,15 @@ pub struct Inputs<P, M> {
     pub assets: payout::Opening,
     pub policy: P,
     pub capture_manifest: M,
+    pub required_journal_checkpoint: Option<[u8; 32]>,
 }
 
 impl<P, M> Inputs<P, M> {
+    pub fn open_journal<'a>(&self, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, &'static str> {
+        RecoveryJournal::open_for_review_with_checkpoint(&self.directories.journal, terms,
+            self.required_journal_checkpoint).map_err(journal_error)
+    }
+
     pub fn computed_producer_pins(&self) -> Result<ProducerPins, &'static str> {
         let anchor = self.anchor;
         let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
@@ -142,6 +149,10 @@ impl<P, M> Inputs<P, M> {
         }
         Ok(producers)
     }
+}
+
+pub fn journal_error(error: Error) -> &'static str {
+    if matches!(error, Error::JournalCheckpointMissing) { "required_journal_checkpoint" } else { "recovery_journal" }
 }
 
 pub fn hex(value: &[u8]) -> String {
@@ -192,5 +203,6 @@ pub fn read<P: DeserializeOwned, M: DeserializeOwned>(path: &Path, schema: &str)
         momentum: producer.momentum.into(), public_key: producer.public_key.0,
     }).collect();
     Ok(Inputs { directories: config.directories, anchor, producers, terms, funding, assets, policy: config.policy,
-        capture_manifest: config.capture_manifest })
+        capture_manifest: config.capture_manifest,
+        required_journal_checkpoint: config.required_journal_checkpoint.map(|value| value.0) })
 }

@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive,
+use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
@@ -64,6 +64,7 @@ struct Limits {
 enum Action {
     SourceId,
     Pins,
+    JournalCheckpoint,
     Initialize,
     Collect,
 }
@@ -102,6 +103,12 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     if inputs.capture_manifest.is_some() {
         return Err("config_format".into());
     }
+    if matches!(action, Action::JournalCheckpoint) {
+        let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+        let journal = inputs.open_journal(&terms)?;
+        let checkpoint = journal.checkpoint().map_err(config::journal_error)?;
+        return Ok(json!({"schema":"ptlc-nom-journal-checkpoint-v1", "journal_checkpoint":config::hex(&checkpoint)}));
+    }
     let transport = &inputs.policy.transport;
     let source_id = LoopbackHttpSource::source_identifier(transport.endpoint, transport.operator_source.0)
         .map_err(|_| "rpc_transport")?;
@@ -121,11 +128,12 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let required = inputs.policy.required_checkpoint.map(|selected| selected.0);
-    let paths = inputs.directories;
     if matches!(action, Action::Initialize) {
-        return Ok(setup::initialize(&paths, &terms, inputs.anchor, producers, required)?);
+        return Ok(setup::initialize(&inputs.directories, &terms, inputs.anchor, producers, required,
+            inputs.required_journal_checkpoint)?);
     }
-    let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
+    let journal = inputs.open_journal(&terms)?;
+    let paths = inputs.directories;
     let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required)
         .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;
     let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
@@ -152,11 +160,12 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe --find-short SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--journal-checkpoint|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe --find-short SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => run(Action::JournalCheckpoint, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--find-short" => find::run(Path::new(&path), None),
