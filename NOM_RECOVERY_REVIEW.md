@@ -8,7 +8,8 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `ca57556d54d97eea19f04c51a4a4f799d9e87ba8` |
+| Engine candidate | `e6b9f11121a15f75746757696fa7ac7d1e8507c6` |
+| Earlier anchor-snapshot candidate | `ca57556d54d97eea19f04c51a4a4f799d9e87ba8` |
 | Earlier entry-patch candidate | `b968be4053b412a7d4b91ca2f38186daf22a9214` |
 | Earlier signed-patch candidate | `8fe76de13fdef9c1435ab17cd659efed6d4febac` |
 | Earlier frontier-entry candidate | `0d03e37b99aa2713c9b7f44d6584a1bb1ce0090b` |
@@ -41,7 +42,8 @@ Independent qualification of that revision remains open.
 | Retained frontier entry capture | [Earlier native regression](evidence/frontier-entry-capture-native.json) | Recheck the pinned RPC exchange and all long terms. Establish the entry's chain-state binding through independent evidence. |
 | Signed momentum patch window | [Earlier native regression](evidence/signed-momentum-patch-native.json), [retained patches](fixtures/nom_momentum_patch_v1.json) | Verify the complete ordered window against independently selected producers. Establish source authority, canonicality and finality. |
 | PTLC entry state | [Earlier native regression](evidence/entry-patch-window-native.json) | Verify the exact storage key, fixed-recipient terms and companion reclaim-lock state. |
-| PTLC anchor snapshot replay | [Current native regression](evidence/entry-anchor-snapshot-native.json), [retained snapshots](fixtures/nom_momentum_snapshot_v1.json) | Qualify the selected snapshot's authority and completeness independently. Check the frontier and source selection, then verify the entry and subsequent changes at the selected tip. |
+| PTLC anchor snapshot replay | [Earlier native regression](evidence/entry-anchor-snapshot-native.json), [retained snapshots](fixtures/nom_momentum_snapshot_v1.json) | Qualify the selected snapshot's authority and completeness independently. Check the frontier and source selection, then verify the entry and subsequent changes at the selected tip. |
+| PTLC reclaim lock | [Current native regression](evidence/reclaim-lock-state-native.json) | Recheck the companion key at the selected entry and tip. Establish the reclaim path, actor, time bound and any required signature separately from the stored lock. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -173,7 +175,7 @@ even after the local file digest is updated. The first compile failed in
 two test closures. The original command streams and source tree are pinned
 in its receipt. The completed regression used the corrected source.
 
-The current candidate passed 181 cases on the same platform. The captured
+The anchor-snapshot candidate passed 181 cases on the same platform. The captured
 synthetic native dump contains two PTLC entries at the selected anchor. Full
 replay verified the long terms of one entry through the signed tip and the
 deletion of the other. An anchor-only view checked the surviving entry
@@ -183,6 +185,16 @@ storage prefix. The CLI receipt binds snapshot bytes to the selected source,
 chain and anchor. Tests refused a different source, a different frontier with
 a matching digest, a missing successor patch, and noncanonical snapshot
 records.
+
+The current candidate passed 183 cases on the same platform. One replay
+checks the `PtlcInfo` and companion `PtlcReclaimLock` keys together. The
+preserved synthetic snapshot shows the companion key absent, and the signed
+patches carry that state forward. Patch-only review of the same archive
+reports the key as unobserved. Synthetic lock values exercise both supported
+point types, a later deletion, and noncanonical encodings. The optional
+receipt field reports the applicable evidence source and momentum.
+[RC3 reclaim-lock storage and key](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L255-L305).
+[RC3 reclaim completion requirements](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L662-L705).
 
 The selected corpus still lacks a positive PTLC write commitment. The
 snapshot route requires independent qualification of the export's authority
