@@ -66,7 +66,7 @@ pub struct Observation {
     pub reclaim: Progress,
 }
 
-fn verify_send(selected: &Send<'_>, chain_id: u64, funder: [u8; 20], entry_id: Hash) -> Result<RetainedSend, Error> {
+pub(crate) fn verify_send(selected: &Send<'_>, chain_id: u64, funder: [u8; 20], entry_id: Hash) -> Result<RetainedSend, Error> {
     let wire = RpcBlock::parse(selected.block_json)?;
     if <Hash>::from(Sha256::digest(selected.block_json)) != selected.capture_digest {
         return Err(Error::CaptureDigest);
@@ -154,17 +154,32 @@ pub(crate) fn observe_attempt(
     funding: funding::Observation,
     attempt: Attempt<'_>,
 ) -> Result<Progress, Error> {
-    let funding::Observation::AcceptedInView { receive, receive_included_at, .. } = funding else {
-        return Ok(Progress::AwaitingFundingAcceptance);
-    };
-    let Some(raw) = attempt.send else { return Ok(Progress::AwaitingReclaimSend); };
     let (entry_id, deposit, asset) = match leg {
         Leg::Short => (terms.short.entry_id, funding_terms.short, assets.short),
         Leg::Long => (terms.long.entry_id, funding_terms.long, assets.long),
     };
+    let funding::Observation::AcceptedInView { .. } = funding else {
+        return Ok(Progress::AwaitingFundingAcceptance);
+    };
+    let Some(raw) = attempt.send else { return Ok(Progress::AwaitingReclaimSend); };
     let send = verify_send(&raw, terms.chain_id, deposit.funder, entry_id)?;
+    observe_selected(view, &send, funding, deposit, asset, attempt.contract_receive, attempt.funder_receive)
+}
+
+pub(crate) fn observe_selected(
+    view: &View,
+    send: &RetainedSend,
+    funding: funding::Observation,
+    deposit: funding::Deposit,
+    asset: payout::Asset,
+    contract_receive: Option<&[u8]>,
+    funder_receive: Option<&[u8]>,
+) -> Result<Progress, Error> {
+    let funding::Observation::AcceptedInView { receive, receive_included_at, .. } = funding else {
+        return Ok(Progress::AwaitingFundingAcceptance);
+    };
     let creation = ConfirmedCreation { receive, included_at: receive_included_at };
-    observe_verified_send(view, &send, creation, deposit, asset, attempt.contract_receive, attempt.funder_receive)
+    observe_verified_send(view, send, creation, deposit, asset, contract_receive, funder_receive)
 }
 
 #[cfg(test)]

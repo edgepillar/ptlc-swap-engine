@@ -165,6 +165,18 @@ funding receive on the contract account and match the fixed recipient,
 token and amount. The report distinguishes inclusion of the Unlock,
 contract execution, the payout send and the optional recipient receive.
 
+For the refund path, supply `observed_reclaim` inside `nom_point_lock`
+with `block`, `block_hash` and `sha256` for the creator's account-signed
+`Reclaim`. This option requires the same selected view as the Create.
+Optional `contract_receive` and `funder_receive` each carry a `block` and
+`sha256`; the funder receive requires the contract receive. The verifier
+checks the original entry ID and creator, uses the Reclaim send's confirming
+momentum for the expiry boundary, and checks the refund's account order,
+destination, token and amount. It distinguishes a method error, a contract
+refund and the funder's receipt. If the supplied Unlock and Reclaim both
+claim checked payouts in the same view, the review refuses the conflicting
+observations. The report grants no action permission.
+
 For a selected-view confirmation review, add `confirmation` inside
 `nom_point_lock`. Supply `view_history` as the path to a retained
 producer-pinned history, `expected_head` as its independently selected

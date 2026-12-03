@@ -15,6 +15,7 @@ use crate::{
 pub const MAX_CAPTURE_BYTES: usize = rpc::MAX_CAPTURE_BYTES;
 
 pub mod unlock;
+pub mod reclaim;
 
 /// Independently selected NoM funding terms for this Bitcoin claim.
 #[derive(Clone, Copy)]
@@ -63,6 +64,8 @@ pub enum ConfirmationError {
     Funding(funding::Error),
     EntryPatch(patch::Error),
     Unlock(unlock::ConfirmationError),
+    Reclaim(reclaim::Error),
+    ConflictingPayouts,
 }
 
 pub struct ConfirmationReview {
@@ -74,6 +77,12 @@ pub struct ConfirmationReview {
     pub entry_state: Option<state::PointLockReview>,
     pub branch: PinnedBranch,
     pub unlock: Option<unlock::SelectedReview>,
+    pub reclaim: Option<reclaim::SelectedReview>,
+}
+
+pub struct ResolutionEvidence<'a> {
+    pub unlock: Option<unlock::Evidence<'a>>,
+    pub reclaim: Option<reclaim::Evidence<'a>>,
 }
 
 impl MatchedCreate {
@@ -112,6 +121,19 @@ impl MatchedCreate {
         entry_patches: Option<&[patch::Patch<'_>]>,
         unlock: Option<unlock::Evidence<'_>>,
     ) -> Result<ConfirmationReview, ConfirmationError> {
+        self.review_in_history_with_resolution(history, expected_head, receive, entry_patches,
+            ResolutionEvidence { unlock, reclaim: None })
+    }
+
+    /// Compare selected Unlock and Reclaim observations against the same Create and signed view.
+    pub fn review_in_history_with_resolution(
+        &self,
+        history: &ReviewHistory,
+        expected_head: Hash,
+        receive: Option<Capture<'_>>,
+        entry_patches: Option<&[patch::Patch<'_>]>,
+        resolution: ResolutionEvidence<'_>,
+    ) -> Result<ConfirmationReview, ConfirmationError> {
         let (head, _) = history.history().latest().map_err(ConfirmationError::History)?
             .ok_or(ConfirmationError::Head)?;
         if head.digest != expected_head {
@@ -141,11 +163,25 @@ impl MatchedCreate {
                 .map_err(ConfirmationError::EntryPatch)
         }).transpose()?;
         let branch = view.pinned_branch().map_err(|_| ConfirmationError::Selection)?;
-        let unlock = unlock.map(|evidence| unlock::review_selected(&view, self.terms, observation, evidence))
+        let unlock = resolution.unlock.map(|evidence| unlock::review_selected(&view, self.terms, observation, evidence))
             .transpose().map_err(ConfirmationError::Unlock)?;
+        let reclaim = resolution.reclaim.map(|evidence| reclaim::review_selected(&view, self.terms, observation, evidence))
+            .transpose().map_err(ConfirmationError::Reclaim)?;
+        check_resolution(unlock.as_ref().map(|review| review.progress), reclaim.as_ref().map(|review| review.progress))?;
         Ok(ConfirmationReview { checkpoint, tip_timestamp: view.tip_timestamp(), producer_selection,
-            observation, receive_capture_sha256, entry_state, branch, unlock })
+            observation, receive_capture_sha256, entry_state, branch, unlock, reclaim })
     }
+}
+
+fn check_resolution(
+    unlock: Option<unlock::Progress>, reclaim: Option<crate::reclaim::Progress>,
+) -> Result<(), ConfirmationError> {
+    let unlock_paid = matches!(unlock, Some(unlock::Progress::InView { payout, .. }) if payout.payout().is_some());
+    let reclaim_paid = matches!(reclaim, Some(crate::reclaim::Progress::InView { refund, .. }) if refund.payout().is_some());
+    if unlock_paid && reclaim_paid {
+        return Err(ConfirmationError::ConflictingPayouts);
+    }
+    Ok(())
 }
 
 /// Check exact capture bytes, account authorization and a fixed recipient.

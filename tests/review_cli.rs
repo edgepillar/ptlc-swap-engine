@@ -3903,6 +3903,23 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     assert_eq!(selected_view["receive"]["included_at"]["hash"], vector["records"]["received"]["hash"]);
     assert_eq!(selected_view["receive_capture_sha256"], vector["receives"]["success"]["capture_sha256"]);
     assert!(selected_view.get("entry_state").is_none());
+    assert!(report.get("observed_reclaim").is_none());
+
+    let mut reclaim_proof = config.clone();
+    let lock = reclaim_proof.pointer_mut("/claim_template/alice_pre_signature/nom_point_lock").unwrap();
+    lock["observed_reclaim"] = json!({"block":create,"block_hash":selected["entry_id"],"sha256":selected["create_sha256"]});
+    assert_proof_error(run_proof(&reclaim_proof), "bitcoin_nom_reclaim_requires_pinned_view");
+    let lock = reclaim_proof.pointer_mut("/claim_template/alice_pre_signature/nom_point_lock").unwrap();
+    lock["confirmation"] = confirmation.clone();
+    lock["observed_reclaim"]["funder_receive"] = receive("success");
+    assert_proof_error(run_proof(&reclaim_proof), "bitcoin_nom_reclaim_contract_receive_required");
+    let lock = reclaim_proof.pointer_mut("/claim_template/alice_pre_signature/nom_point_lock").unwrap();
+    lock["observed_reclaim"].as_object_mut().unwrap().remove("funder_receive");
+    assert_proof_error(run_proof(&reclaim_proof), "bitcoin_nom_reclaim_profile");
+    let lock = reclaim_proof.pointer_mut("/claim_template/alice_pre_signature/nom_point_lock").unwrap();
+    lock["observed_reclaim"]["sha256"] = json!("00".repeat(32));
+    assert_proof_error(run_proof(&reclaim_proof), "bitcoin_nom_reclaim_capture_digest_or_size");
+    assert_eq!(fs::read(&log).unwrap(), before);
 
     let current = patch_window("accepted");
     confirmation["entry_patch_window"] = current.clone();

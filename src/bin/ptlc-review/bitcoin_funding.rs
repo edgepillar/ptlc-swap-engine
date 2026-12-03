@@ -9,6 +9,7 @@ use ptlc_swap_engine::{
     },
     funding::{self, Deposit, Observation, entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState}},
     payout::{self, Asset},
+    reclaim,
     view::{AccountHeader, PinnedBranch},
     view_history::{AnchorPin, Checkpoint, ViewHistory},
 };
@@ -162,6 +163,7 @@ struct NomPointLockInput {
     create_sha256: Hex<32>,
     confirmation: Option<NomConfirmationInput>,
     observed_unlock: Option<NomUnlockInput>,
+    observed_reclaim: Option<NomReclaimInput>,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +180,16 @@ struct NomUnlockInput {
 struct NomUnlockConfirmationInput {
     contract_receive: Option<NomReceiveInput>,
     recipient_receive: Option<NomReceiveInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NomReclaimInput {
+    block: PathBuf,
+    block_hash: Hex<32>,
+    sha256: Hex<32>,
+    contract_receive: Option<NomReceiveInput>,
+    funder_receive: Option<NomReceiveInput>,
 }
 
 #[derive(Deserialize)]
@@ -1037,16 +1049,26 @@ fn review_nom_point_lock(
     if input.confirmation.is_none() && input.observed_unlock.as_ref().is_some_and(|unlock| unlock.confirmation.is_some()) {
         return Err("bitcoin_nom_unlock_requires_pinned_view");
     }
+    if input.confirmation.is_none() && input.observed_reclaim.is_some() {
+        return Err("bitcoin_nom_reclaim_requires_pinned_view");
+    }
     let unlock = input.observed_unlock.map(|input| read_nom_unlock(&matched, input)).transpose()?;
+    let reclaim = input.observed_reclaim.map(LoadedNomReclaim::read).transpose()?;
     if let Some(unlock) = &unlock {
         document["observed_unlock"] = nom_unlock_report(unlock.verified.report());
     }
     let confirmed = if let Some(input) = input.confirmation {
-        let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input,
-            unlock.as_ref().and_then(LoadedNomUnlock::evidence))?;
+        let resolution = nom_point_lock::ResolutionEvidence {
+            unlock: unlock.as_ref().and_then(LoadedNomUnlock::evidence),
+            reclaim: reclaim.as_ref().map(LoadedNomReclaim::evidence),
+        };
+        let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input, resolution)?;
         attach_nom_confirmation(&mut document, anchor, &confirmed, window);
         if let Some(unlock) = &confirmed.unlock {
             attach_unlock_confirmation(&mut document["observed_unlock"], confirmed.checkpoint, unlock);
+        }
+        if let Some(reclaim) = &confirmed.reclaim {
+            document["observed_reclaim"] = nom_reclaim_report(confirmed.checkpoint, reclaim);
         }
         Some((anchor, confirmed))
     } else {
@@ -1097,6 +1119,31 @@ impl LoadedNomReceive {
 
     fn capture(&self) -> nom_point_lock::Capture<'_> {
         nom_point_lock::Capture { bytes: &self.raw, expected_sha256: self.sha256 }
+    }
+}
+
+struct LoadedNomReclaim {
+    send: LoadedNomReceive,
+    block_hash: [u8; 32],
+    contract_receive: Option<LoadedNomReceive>,
+    funder_receive: Option<LoadedNomReceive>,
+}
+
+impl LoadedNomReclaim {
+    fn read(input: NomReclaimInput) -> Result<Self, &'static str> {
+        let raw = read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
+            InputError::Read => "bitcoin_nom_reclaim_read",
+            InputError::Size => "bitcoin_nom_reclaim_size",
+        })?;
+        Ok(Self { send: LoadedNomReceive { raw, sha256: input.sha256.0 }, block_hash: input.block_hash.0,
+            contract_receive: input.contract_receive.map(LoadedNomReceive::read).transpose()?,
+            funder_receive: input.funder_receive.map(LoadedNomReceive::read).transpose()? })
+    }
+
+    fn evidence(&self) -> nom_point_lock::reclaim::Evidence<'_> {
+        nom_point_lock::reclaim::Evidence { send: self.send.capture(), block_hash: self.block_hash,
+            contract_receive: self.contract_receive.as_ref().map(LoadedNomReceive::capture),
+            funder_receive: self.funder_receive.as_ref().map(LoadedNomReceive::capture) }
     }
 }
 
@@ -1202,11 +1249,57 @@ fn attach_unlock_confirmation(document: &mut Value, checkpoint: Checkpoint, chec
     document["selected_view"] = selected;
 }
 
+fn nom_reclaim_report(checkpoint: Checkpoint, checked: &nom_point_lock::reclaim::SelectedReview) -> Value {
+    use payout::Observation::*;
+    use reclaim::Progress;
+
+    let mut report = json!({
+        "sha256":hex(&checked.capture_sha256),"account":nom_account(checked.send),
+        "acknowledgement":momentum(checked.acknowledged),"checkpoint":hex(&checkpoint.digest),"tip":momentum(checkpoint.tip),
+        "contract_receive_sha256":checked.contract_receive_sha256.map(|digest| hex(&digest)),
+        "funder_receive_sha256":checked.funder_receive_sha256.map(|digest| hex(&digest)),
+        "canonicality":"not_established","finality":"not_established","action_permission":"none",
+    });
+    let status = match checked.progress {
+        Progress::AwaitingFundingAcceptance => "funding_not_established",
+        Progress::AwaitingReclaimSend => "awaiting_reclaim_send",
+        Progress::SendOutsideView(_) => "reclaim_outside_view",
+        Progress::InView { send_included_at, refund } => {
+            report["send_included_at"] = momentum(send_included_at);
+            match refund {
+                OutsideView(_) => "contract_receive_outside_view",
+                AwaitingContractReceive => "awaiting_contract_receive",
+                MethodErrorInView { parent, included_at } => {
+                    report["contract_receive"] = json!({"account":nom_account(parent),"included_at":momentum(included_at)});
+                    "method_error_in_view"
+                }
+                PayoutInView(paid) | RecipientOutsideView { payout: paid, .. } | RecipientInView { payout: paid, .. } => {
+                    report["contract_receive"] = json!({"account":nom_account(paid.parent),"included_at":momentum(paid.included_at)});
+                    report["refund_send"] = nom_account(paid.child);
+                    match refund {
+                        RecipientOutsideView { receipt, .. } => {
+                            report["funder_receive"] = json!({"account":nom_account(receipt)});
+                            "funder_receive_outside_view"
+                        }
+                        RecipientInView { receipt, included_at, .. } => {
+                            report["funder_receive"] = json!({"account":nom_account(receipt),"included_at":momentum(included_at)});
+                            "funder_receive_in_view"
+                        }
+                        _ => "refund_in_view",
+                    }
+                }
+            }
+        }
+    };
+    report["status"] = json!(status);
+    report
+}
+
 fn review_nom_confirmation(
     matched: &nom_point_lock::MatchedCreate,
     chain_id: u64,
     input: NomConfirmationInput,
-    unlock: Option<nom_point_lock::unlock::Evidence<'_>>,
+    resolution: nom_point_lock::ResolutionEvidence<'_>,
 ) -> Result<(AnchorPin, nom_point_lock::ConfirmationReview, Option<PatchWindowPin>), &'static str> {
     let (anchor, pins) = input.history.selection(chain_id);
     let producers = config::computed_producer_pins(anchor, &pins).map_err(|_| "bitcoin_nom_producer_pins")?;
@@ -1220,7 +1313,7 @@ fn review_nom_confirmation(
     let capture = receive.as_ref().map(LoadedNomReceive::capture);
     let window = input.entry_patch_window.as_deref().map(PatchWindow::load).transpose()?;
     let patches = window.as_ref().map(PatchWindow::patches);
-    let confirmed = matched.review_in_history_with_unlock(&history, head, capture, patches.as_deref(), unlock)
+    let confirmed = matched.review_in_history_with_resolution(&history, head, capture, patches.as_deref(), resolution)
         .map_err(nom_confirmation_error)?;
     let pin = window.as_ref().zip(patches.as_ref()).map(|(window, patches)| PatchWindowPin {
         digest: window.digest, count: patches.len(),
@@ -1303,6 +1396,20 @@ fn nom_confirmation_error(failure: nom_point_lock::ConfirmationError) -> &'stati
                 Payout(_) => "bitcoin_nom_unlock_payout",
             }
         }
+        ConfirmError::Reclaim(error) => {
+            use nom_point_lock::reclaim::Error::*;
+            match error {
+                Capture => "bitcoin_nom_reclaim_capture_digest_or_size",
+                MissingContractReceive => "bitcoin_nom_reclaim_contract_receive_required",
+                Reclaim(reclaim::Error::FundingAfterReclaim | reclaim::Error::ContractOrder) =>
+                    "bitcoin_nom_reclaim_funding_order",
+                Reclaim(reclaim::Error::ReclaimNotDue) => "bitcoin_nom_reclaim_before_expiry",
+                Reclaim(reclaim::Error::Authorization | reclaim::Error::Send(_)) => "bitcoin_nom_reclaim_account_authorization",
+                Reclaim(reclaim::Error::Payout(_)) => "bitcoin_nom_reclaim_payout",
+                Reclaim(_) => "bitcoin_nom_reclaim_profile",
+            }
+        }
+        ConfirmError::ConflictingPayouts => "bitcoin_nom_conflicting_resolution_payouts",
     }
 }
 

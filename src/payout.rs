@@ -88,6 +88,16 @@ pub enum Observation {
     RecipientInView { payout: ConfirmedPayout, receipt: AccountHeader, included_at: MomentumId },
 }
 
+impl Observation {
+    pub(crate) fn payout(self) -> Option<ConfirmedPayout> {
+        match self {
+            Self::PayoutInView(paid) | Self::RecipientOutsideView { payout: paid, .. }
+            | Self::RecipientInView { payout: paid, .. } => Some(paid),
+            _ => None,
+        }
+    }
+}
+
 struct Parent {
     header: AccountHeader,
     execution_context: MomentumId,
@@ -107,11 +117,7 @@ pub(crate) struct CheckedPayout {
 
 impl CheckedPayout {
     pub(crate) fn payout(&self) -> Option<ConfirmedPayout> {
-        match self.outcome {
-            Observation::PayoutInView(paid) | Observation::RecipientOutsideView { payout: paid, .. }
-            | Observation::RecipientInView { payout: paid, .. } => Some(paid),
-            _ => None,
-        }
+        self.outcome.payout()
     }
 
     pub(crate) fn follows_creation(&self, payout: ConfirmedPayout, create_receive: AccountHeader) -> bool {
