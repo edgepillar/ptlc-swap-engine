@@ -626,10 +626,11 @@ fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
     let prior_files = retained_files(&root);
     let pool = json!({"jsonrpc":"2.0","id":51,"method":"ledger.getUnconfirmedBlocksByAddress","params":[sender,0,16]});
     let history = json!({"jsonrpc":"2.0","id":52,"method":"ledger.getAccountBlocksByHeight","params":[sender,2,64]});
-    let server = thread::spawn(move || serve_observation(listener, [
-        (pool, reply(51, json!({"list":[],"count":0,"more":false}))),
-        (history, reply(52, json!({"list":[],"count":1,"more":false}))),
-    ]));
+    let empty_pool = reply(51, json!({"list":[],"count":0,"more":false}));
+    let observed = listener.try_clone().unwrap();
+    let complete_responses = [(pool.clone(), empty_pool.clone()),
+        (history.clone(), reply(52, json!({"list":[],"count":1,"more":false})))];
+    let server = thread::spawn(move || serve_observation(observed, complete_responses));
     let recorded = observe("--record-short-scan", &input);
     assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
     server.join().unwrap();
@@ -641,6 +642,23 @@ fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
     let transcript = root.join("captures").join(format!("{digest}.nscan"));
     assert_eq!(hex(&Sha256::digest(fs::read(&transcript).unwrap())), digest);
     assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 0);
+
+    let wrong_id = reply(53, json!({"list":[],"count":1,"more":false}));
+    let served_wrong_id = wrong_id.clone();
+    let server = thread::spawn(move || serve_observation(listener, [(pool, empty_pool), (history, served_wrong_id)]));
+    let stopped = observe("--record-short-scan", &input);
+    assert_eq!(stopped.status.code(), Some(1));
+    assert!(stopped.stdout.is_empty());
+    server.join().unwrap();
+    let failure: Value = serde_json::from_slice(&stopped.stderr).unwrap();
+    assert_eq!(failure["code"], "scan_incomplete");
+    assert_eq!(failure["responses"], 2);
+    assert_eq!(failure["cause"], "rpc_reply");
+    let incomplete = failure["transcript"].as_str().unwrap();
+    let raw = fs::read(root.join("captures").join(format!("{incomplete}.nscan"))).unwrap();
+    assert_eq!(hex(&Sha256::digest(&raw)), incomplete);
+    assert!(raw.ends_with(&wrong_id));
+    assert_ne!(incomplete, digest);
     for (path, original) in prior_files {
         assert_eq!(fs::read(path).unwrap(), original);
     }
@@ -654,6 +672,11 @@ fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
     let replayed = verify();
     assert!(replayed.status.success(), "{}", String::from_utf8_lossy(&replayed.stderr));
     assert_eq!(replayed.stdout, recorded.stdout);
+    let refused = Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg("--verify-short-scan")
+        .arg(&input).arg(incomplete).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "scan_incomplete");
     config["policy"]["short_scan_transcript"] = json!(digest);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let no_witness = verify_short(&input, &hex(&[9; 32]));

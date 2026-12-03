@@ -1,12 +1,13 @@
 use std::path::Path;
 
 use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
-    scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts, trace::{RecordedScan, ScanArchive}, verify_short_receipt},
+    scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts,
+        trace::{RecordError, RecordedScan, ScanArchive}, verify_short_receipt},
     view::{AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Digest, Failure, Transport, config};
+use super::{Digest, Failure, Retained, Transport, config};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,7 +137,7 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
         .map_err(|_| "rpc_transport")?;
     if matches!(action, Action::RecordScan) {
         let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
-        let recorded = archive.record(&journal, &mut source, window).map_err(scan_archive_error)?;
+        let recorded = archive.record(&journal, &mut source, window).map_err(scan_record_error)?;
         return Ok(scan_report(recorded, source_id));
     }
     let inspected = inspect_attempts(&journal, &mut source, window).map_err(error_code)?;
@@ -203,6 +204,7 @@ fn error_code(error: ScanError) -> &'static str {
         ScanError::Read(_) => "rpc_read",
         ScanError::ReplySize | ScanError::ReplyShape | ScanError::ReplyBinding => "rpc_reply",
         ScanError::Transcript => "scan_transcript",
+        ScanError::IncompleteTranscript => "scan_incomplete",
         ScanError::TranscriptReceipt => "scan_receipt",
         ScanError::Retention(_) => "rpc_archive",
         ScanError::Journal(_) => "recovery_journal",
@@ -213,5 +215,14 @@ fn scan_archive_error(error: ScanError) -> &'static str {
     match error {
         ScanError::Retention(_) => "scan_archive",
         error => error_code(error),
+    }
+}
+
+fn scan_record_error(error: RecordError) -> Failure {
+    match error {
+        RecordError::Scan(error) => scan_archive_error(error).into(),
+        RecordError::Incomplete { digest, responses, cause } => Failure {
+            code: "scan_incomplete", retained: Some(Retained::IncompleteScan { digest, responses, cause: error_code(cause) }),
+        },
     }
 }

@@ -10,8 +10,9 @@ use super::{Inspection, MAX_KNOWN_HASHES, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Ob
     POOL_PAGES, Receipt, ScanError, Search, VerifiedShortReceipt, Window, find_attempt, inspect_using};
 
 const MAGIC: &[u8] = b"PTLC-NOM-SHORT-SCAN-v1\0";
+const INCOMPLETE_MAGIC: &[u8] = b"PTLC-NOM-INCOMPLETE-SHORT-SCAN-v1\0";
 const MAX_EXCHANGES: usize = MAX_KNOWN_HASHES + POOL_PAGES as usize + 1;
-const MAX_BYTES: usize = MAGIC.len() + 32 + 1 + MAX_EXCHANGES * (8 + MAX_REQUEST_BYTES + MAX_REPLY_BYTES);
+const MAX_BYTES: usize = INCOMPLETE_MAGIC.len() + 32 + 1 + MAX_EXCHANGES * (8 + MAX_REQUEST_BYTES + MAX_REPLY_BYTES);
 
 pub(super) struct CapturedExchange {
     pub(super) request: Vec<u8>,
@@ -26,6 +27,12 @@ pub struct RecordedScan {
     pub digest: Hash,
     pub queries: usize,
     pub inspection: Inspection,
+}
+
+#[derive(Debug)]
+pub enum RecordError {
+    Scan(ScanError),
+    Incomplete { digest: Hash, responses: usize, cause: ScanError },
 }
 
 fn scope(journal: &ReviewJournal<'_>, window: &Window<'_>) -> Result<Hash, ScanError> {
@@ -46,8 +53,8 @@ fn scope(journal: &ReviewJournal<'_>, window: &Window<'_>) -> Result<Hash, ScanE
     Ok(hash.finalize().into())
 }
 
-fn encode(scope: &Hash, exchanges: &[CapturedExchange]) -> Vec<u8> {
-    let mut raw = Vec::from(MAGIC);
+fn encode(magic: &[u8], scope: &Hash, exchanges: &[CapturedExchange]) -> Vec<u8> {
+    let mut raw = Vec::from(magic);
     raw.extend(scope);
     raw.push(exchanges.len() as u8);
     for exchange in exchanges {
@@ -62,7 +69,12 @@ fn encode(scope: &Hash, exchanges: &[CapturedExchange]) -> Vec<u8> {
 type Exchange<'a> = (&'a [u8], &'a [u8]);
 
 fn decode<'a>(raw: &'a [u8], scope: &Hash) -> Result<VecDeque<Exchange<'a>>, ScanError> {
-    let rest = raw.strip_prefix(MAGIC).and_then(|rest| rest.strip_prefix(scope.as_slice())).ok_or(ScanError::Transcript)?;
+    let (complete, rest) = if let Some(rest) = raw.strip_prefix(INCOMPLETE_MAGIC) {
+        (false, rest)
+    } else {
+        (true, raw.strip_prefix(MAGIC).ok_or(ScanError::Transcript)?)
+    };
+    let rest = rest.strip_prefix(scope.as_slice()).ok_or(ScanError::Transcript)?;
     let (&count, mut rest) = rest.split_first().ok_or(ScanError::Transcript)?;
     if count == 0 || usize::from(count) > MAX_EXCHANGES {
         return Err(ScanError::Transcript);
@@ -72,7 +84,7 @@ fn decode<'a>(raw: &'a [u8], scope: &Hash) -> Result<VecDeque<Exchange<'a>>, Sca
         let (lengths, payload) = rest.split_at_checked(8).ok_or(ScanError::Transcript)?;
         let request_len = u32::from_be_bytes(lengths[..4].try_into().map_err(|_| ScanError::Transcript)?) as usize;
         let reply_len = u32::from_be_bytes(lengths[4..].try_into().map_err(|_| ScanError::Transcript)?) as usize;
-        if request_len == 0 || request_len > MAX_REQUEST_BYTES || reply_len == 0 || reply_len > MAX_REPLY_BYTES {
+        if request_len == 0 || request_len > MAX_REQUEST_BYTES || (complete && reply_len == 0) || reply_len > MAX_REPLY_BYTES {
             return Err(ScanError::Transcript);
         }
         let (request, payload) = payload.split_at_checked(request_len).ok_or(ScanError::Transcript)?;
@@ -82,6 +94,9 @@ fn decode<'a>(raw: &'a [u8], scope: &Hash) -> Result<VecDeque<Exchange<'a>>, Sca
     }
     if !rest.is_empty() {
         return Err(ScanError::Transcript);
+    }
+    if !complete {
+        return Err(ScanError::IncompleteTranscript);
     }
     Ok(exchanges)
 }
@@ -118,18 +133,25 @@ impl ScanArchive {
         PrivateDirectory::open(directory).map(Self)
     }
 
-    /// Complete a bounded scan and retain all exact exchanges before returning its result.
+    /// Retain the bounded exchanges before returning a completed or incomplete scan result.
     pub fn record<S: ObservationSource>(&self, journal: &ReviewJournal<'_>, source: &mut S, window: Window<'_>)
-        -> Result<RecordedScan, ScanError>
+        -> Result<RecordedScan, RecordError>
     {
-        let scope = scope(journal, &window)?;
+        let scope = scope(journal, &window).map_err(RecordError::Scan)?;
         let mut exchanges = Vec::new();
-        let inspection = inspect_using(journal, source, window, Some(&mut exchanges))?;
-        let raw = encode(&scope, &exchanges);
+        let (magic, inspection) = match inspect_using(journal, source, window, Some(&mut exchanges)) {
+            Ok(inspection) => (MAGIC, Ok(inspection)),
+            Err(cause) if exchanges.is_empty() => return Err(RecordError::Scan(cause)),
+            Err(cause) => (INCOMPLETE_MAGIC, Err(cause)),
+        };
+        let raw = encode(magic, &scope, &exchanges);
         let digest = Sha256::digest(&raw).into();
         let path = self.0.digest_path(&digest, "nscan");
-        self.0.retain(&path, &raw, MAX_BYTES).map_err(ScanError::Retention)?;
-        Ok(RecordedScan { digest, queries: exchanges.len(), inspection })
+        self.0.retain(&path, &raw, MAX_BYTES).map_err(|error| RecordError::Scan(ScanError::Retention(error)))?;
+        match inspection {
+            Ok(inspection) => Ok(RecordedScan { digest, queries: exchanges.len(), inspection }),
+            Err(cause) => Err(RecordError::Incomplete { digest, responses: exchanges.len(), cause }),
+        }
     }
 
     /// Re-run the same bounds over the exact retained replies without connecting to a source.
@@ -183,6 +205,58 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn interrupted_recording_retains_a_bounded_prefix_and_refuses_completed_replay() {
+        struct OneReply(Option<Vec<u8>>);
+
+        impl ObservationSource for OneReply {
+            fn source_id(&self) -> Hash {
+                [1; 32]
+            }
+
+            fn read(&mut self, _: &[u8], _: usize) -> io::Result<Vec<u8>> {
+                self.0.take().ok_or_else(|| io::Error::other("synthetic transport stopped"))
+            }
+
+            fn retain_match(&mut self, _: &Receipt, _: &[u8], _: &[u8]) -> io::Result<()> {
+                panic!("an empty reply has no matching witness")
+            }
+        }
+
+        let fixtures = fixtures();
+        let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+        let path = directory();
+        drop(RecoveryJournal::create(&path, &terms).unwrap());
+        let journal = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+        let window = || {
+            let mut sender = [2; 20];
+            sender[0] = 0;
+            Window { source_id: [1; 32], first_request_id: 41, known_hashes: &[], sender, first_account_height: 2 }
+        };
+        let (sender, _) = scan_addresses(&window()).unwrap();
+        let reply = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":41,
+            "result":{"list":[],"count":0,"more":false}})).unwrap();
+        let mut source = OneReply(Some(reply.clone()));
+        let archive_path = directory();
+        let archive = ScanArchive::open(&archive_path).unwrap();
+        let recorded = archive.record(&journal, &mut source, window()).unwrap_err();
+        let RecordError::Incomplete { digest, responses: 1, cause: ScanError::Read(_) } = recorded else {
+            panic!("the first response should remain available after the transport error");
+        };
+        let captured = [CapturedExchange { request: Query::Pool { sender: &sender, page: 0 }.request(41), reply }];
+        let binding = scope(&journal, &window()).unwrap();
+        let expected = encode(INCOMPLETE_MAGIC, &binding, &captured);
+        let file = archive.0.digest_path(&digest, "nscan");
+        assert_eq!(std::fs::read(&file).unwrap(), expected);
+        assert!(matches!(archive.verify(&journal, window(), &digest), Err(ScanError::IncompleteTranscript)));
+        assert!(matches!(archive.verify_witness(&journal, window(), &digest, &[8; 32]),
+            Err(ScanError::IncompleteTranscript)));
+        assert!(matches!(archive.record(&journal, &mut OneReply(None), window()),
+            Err(RecordError::Scan(ScanError::Read(_)))));
+        assert_eq!(std::fs::read(&file).unwrap(), expected);
+        assert_eq!(std::fs::read_dir(archive_path).unwrap().count(), 1);
+    }
+
+    #[test]
     fn replay_refuses_missing_and_unconsumed_exchange_frames() {
         let fixtures = fixtures();
         let terms = PreparedTerms::new(&fixtures.terms).unwrap();
@@ -205,7 +279,7 @@ mod tests {
         let archive = ScanArchive::open(&directory()).unwrap();
         let binding = scope(&journal, &window()).unwrap();
         for count in [1, 3] {
-            let raw = encode(&binding, &exchanges[..count]);
+            let raw = encode(MAGIC, &binding, &exchanges[..count]);
             let digest = Sha256::digest(&raw).into();
             let path = archive.0.digest_path(&digest, "nscan");
             archive.0.retain(&path, &raw, MAX_BYTES).unwrap();

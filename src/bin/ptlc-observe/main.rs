@@ -71,7 +71,12 @@ enum Action {
 
 struct Failure {
     code: &'static str,
-    retained: Option<(view_history::Checkpoint, [u8; 32])>,
+    retained: Option<Retained>,
+}
+
+enum Retained {
+    Collection { checkpoint: view_history::Checkpoint, manifest: [u8; 32] },
+    IncompleteScan { digest: [u8; 32], responses: usize, cause: &'static str },
 }
 
 impl From<&'static str> for Failure {
@@ -92,7 +97,7 @@ fn observation_failure(error: CollectionError) -> Failure {
         CollectionError::Evidence(_) => "archive_evidence",
         CollectionError::History(_) => "view_history",
         CollectionError::HistoryAfterManifest { checkpoint, manifest, .. } => {
-            return Failure { code: "checkpoint_write_outcome_unknown", retained: Some((checkpoint, manifest)) };
+            return Failure { code: "checkpoint_write_outcome_unknown", retained: Some(Retained::Collection { checkpoint, manifest }) };
         }
     };
     code.into()
@@ -185,10 +190,18 @@ fn main() -> ExitCode {
         Ok(_) => ExitCode::FAILURE,
         Err(failure) => {
             let mut error = json!({"schema":"ptlc-nom-observation-error-v1","code":failure.code});
-            if let Some((checkpoint, manifest)) = failure.retained {
-                error["checkpoint"] = json!(config::hex(&checkpoint.digest));
-                error["snapshot"] = json!(config::hex(&checkpoint.snapshot));
-                error["capture_manifest"] = json!(config::hex(&manifest));
+            match failure.retained {
+                Some(Retained::Collection { checkpoint, manifest }) => {
+                    error["checkpoint"] = json!(config::hex(&checkpoint.digest));
+                    error["snapshot"] = json!(config::hex(&checkpoint.snapshot));
+                    error["capture_manifest"] = json!(config::hex(&manifest));
+                }
+                Some(Retained::IncompleteScan { digest, responses, cause }) => {
+                    error["transcript"] = json!(config::hex(&digest));
+                    error["responses"] = json!(responses);
+                    error["cause"] = json!(cause);
+                }
+                None => (),
             }
             let _ = writeln!(io::stderr().lock(), "{error}");
             if failure.code == "usage" { ExitCode::from(2) } else { ExitCode::FAILURE }

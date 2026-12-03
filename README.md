@@ -591,6 +591,14 @@ It reports the transcript digest after the scan and durable retention
 complete. The bound is thirteen exchanges. The digest commits the full
 selected scan window and agreement together with the exchange bytes.
 
+If the scan returns an error after receiving bounded replies from the
+selected source, the recorder retains those replies in an incomplete
+transcript. The command exits with an error and reports its digest, the
+number of captured responses and the failure code. Incomplete transcripts
+are refused by both scan replay and short receipt verification. The
+recorder commits at the end of the attempt. A process killed before that
+point can lose its in-memory responses.
+
 Replay checks the transcript digest and window, runs the same query
 sequence over the saved bytes, and requires every exchange to be consumed.
 It renders the same result without contacting the source or modifying

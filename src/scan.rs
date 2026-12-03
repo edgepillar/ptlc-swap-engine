@@ -70,6 +70,7 @@ pub enum ScanError {
     ReplyShape,
     ReplyBinding,
     Transcript,
+    IncompleteTranscript,
     TranscriptReceipt,
     Retention(io::Error),
     Journal(Error),
@@ -404,13 +405,20 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
         if self.source.source_id() != self.verifier.source_id {
             return Err(ScanError::SourceMismatch);
         }
-        let checked = self.verifier.check(query, id, &request, &reply)?;
+        let checked = self.verifier.check(query, id, &request, &reply);
+        let checked = if let Some(trace) = &mut self.trace {
+            if reply.len() <= MAX_REPLY_BYTES {
+                trace.push(trace::CapturedExchange { request, reply });
+            }
+            checked?
+        } else {
+            let checked = checked?;
+            if let Some(ref matched) = checked.matched {
+                self.source.retain_match(&matched.receipt, &request, &reply).map_err(ScanError::Retention)?;
+            }
+            checked
+        };
         self.skipped += checked.skipped;
-        if let Some(trace) = &mut self.trace {
-            trace.push(trace::CapturedExchange { request, reply });
-        } else if let Some(ref matched) = checked.matched {
-            self.source.retain_match(&matched.receipt, &request, &reply).map_err(ScanError::Retention)?;
-        }
         Ok((checked.matched, checked.count))
     }
 
