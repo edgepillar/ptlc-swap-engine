@@ -2582,6 +2582,7 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
         }
         if name == "known_claim" {
             assert!(reviewed["claim_template"]["observed_claim"].get("adaptor_completion_placement").is_none());
+            assert!(reviewed.get("cross_chain_settlement").is_none());
             let presignatures: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
             let pre = &presignatures["cases"][claim["matching_pre_signature_case"].as_u64().unwrap() as usize];
             config["claim_template"]["alice_pre_signature"] = json!({
@@ -2590,6 +2591,9 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             config["claim_template"]["observed_claim"]["verify_completion_placement"] = json!(true);
             assert_proof_error(run(&config), "bitcoin_claim_placement_requires_adaptor_completion");
             config["claim_template"]["observed_claim"]["verify_adaptor_completion"] = json!(true);
+            let mut missing_nom = config.clone();
+            missing_nom["cross_chain_settlement"] = json!({"minimum_bitcoin_successors":1,"minimum_nom_successors":1});
+            assert_proof_error(run(&missing_nom), "bitcoin_cross_chain_settlement_nom_required");
             let checked = report(&config);
             let placement = &checked["claim_template"]["observed_claim"]["adaptor_completion_placement"];
             assert_eq!(placement["status"], "verified_in_selected_archive");

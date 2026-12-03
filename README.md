@@ -659,6 +659,23 @@ locktime boundaries, the two timing margins, and the CLI's proof requirements.
 The evidence retains the initial test compilation failure and its successful
 rerun. [Native refund-context verification](evidence/bitcoin-refund-context-native.json).
 
+### Check the selected NoM and Bitcoin outcomes together
+
+Set `cross_chain_settlement` with `minimum_bitcoin_successors` and
+`minimum_nom_successors` to check both sides of the same point-lock profile.
+Supply a complete regtest Bitcoin spend archive with adaptor completion
+placement enabled, plus the NoM Unlock confirmation in the pinned Create
+view. The shared claim template, pre-signature and full compressed point
+bind the two observations.
+
+The Bitcoin depth starts at the exact archived claim. The NoM depth starts
+at the verified recipient receive of the checked payout. An included
+contract payout send can still be awaiting that receive. A missing or
+expired observation prevents the combined success status even when the
+minimum is zero. The report remains scoped to the selected inputs.
+Cross-chain clock binding, canonicality, finality and action authority
+require separate evidence.
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix

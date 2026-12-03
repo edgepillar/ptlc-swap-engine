@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
+    bitcoin_settlement,
     config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
     entry_patch::{self, FilePin, PatchWindow},
     observation_report::momentum,
@@ -48,6 +49,7 @@ struct ProofInput {
     header_window: Option<HeaderWindowInput>,
     timing: Option<refund_context::TimingAssumptions>,
     cross_chain_funding: Option<CrossChainFundingInput>,
+    cross_chain_settlement: Option<bitcoin_settlement::Policy>,
     claim_template: Option<ClaimTemplateInput>,
     observed_refund: Option<ObservedRefundInput>,
 }
@@ -345,6 +347,11 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let has_both_spends = input.observed_refund.is_some()
         && input.claim_template.as_ref().is_some_and(|claim| claim.observed_claim.is_some());
     let mut claim = input.claim_template.map(|claim| review_claim_template(&matched, claim)).transpose()?;
+    if input.cross_chain_settlement.is_some() && (input.header_window.is_none()
+        || !claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()))
+    {
+        return Err("bitcoin_cross_chain_settlement_claim_archive_required");
+    }
     if input.header_window.is_none() && claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()) {
         return Err("bitcoin_claim_completion_requires_archive");
     }
@@ -430,6 +437,9 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         if requested_completion.is_some() && checked.archive.is_none() {
             return Err("bitcoin_claim_completion_requires_archive");
         }
+        if input.cross_chain_settlement.is_some() && window.regtest_work.is_none() {
+            return Err("bitcoin_cross_chain_settlement_regtest_required");
+        }
         if let Some(archive) = &checked.archive {
             let resolved = resolve_archive(selected, archive, claim_spend, refund_spend);
             archive_resolution = Some(archive_resolution_report(report.outpoint, window, archive, resolved));
@@ -440,6 +450,15 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 let placement = completion_placement(archive, resolved, completion.check);
                 claim.report["observed_claim"]["adaptor_completion_placement"] =
                     archive_completion_report(window, archive, &placement);
+                if let Some(policy) = input.cross_chain_settlement {
+                    let nom = claim.nom.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
+                    let (_, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
+                    let unlock = confirmed.unlock.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
+                    document["cross_chain_settlement"] = bitcoin_settlement::report(policy,
+                        bitcoin_settlement::BitcoinEvidence { window, archive_sha256: archive.archive_sha256, placement: &placement },
+                        bitcoin_settlement::NomEvidence { checkpoint: confirmed.checkpoint, unlock, terms: nom.terms,
+                            adaptor_point: nom.adaptor_point });
+                }
                 adaptor_completion = completion.comparison.map(|binding| CompletionObservation {
                     binding, capture: completion.capture, check: completion.check, placement,
                     archive_sha256: archive.archive_sha256,
@@ -681,6 +700,7 @@ struct ClaimReview {
 struct NomFundingContext {
     expires_at: u64,
     terms: CrossChainTerms,
+    adaptor_point: [u8; 33],
     confirmed: Option<(AnchorPin, nom_point_lock::ConfirmationReview)>,
 }
 
@@ -1029,7 +1049,7 @@ fn review_nom_point_lock(
         None
     };
     let context = NomFundingContext {
-        expires_at: terms.deposit.expires_at, confirmed,
+        expires_at: terms.deposit.expires_at, confirmed, adaptor_point: checked.bitcoin.adaptor_point,
         terms: CrossChainTerms {
             nom_chain_id: terms.chain_id, nom_entry_id: checked.create.hash, nom_capture_sha256: checked.capture_sha256,
             claim_template_sha256: template.report().raw_template_sha256, alice_pre_signature_sha256: checked.bitcoin.wire_sha256,

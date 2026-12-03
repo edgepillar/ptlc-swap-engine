@@ -14,6 +14,7 @@ mod bitcoin_comparison;
 mod bitcoin_funding;
 mod bitcoin_history;
 mod bitcoin_receipt;
+mod bitcoin_settlement;
 mod entry_patch;
 mod receipt;
 mod report;
