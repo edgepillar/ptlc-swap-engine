@@ -423,6 +423,11 @@ receipt digest together. A successful replay establishes agreement with
 that receipt. Chain canonicality, finality and action permission retain
 their independent criteria.
 
+The locked native suite passed 215 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The CLI reproduced both receipt types and refused
+an altered supporting proof even when the comparison report stayed the same.
+[Native Bitcoin receipt replay verification](evidence/bitcoin-evidence-receipts-native.json).
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
