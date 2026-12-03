@@ -336,26 +336,32 @@ impl State {
         }
     }
 
-    fn apply(&mut self, event: Event, recovery: &FixedRecovery<'_>) -> Result<(), Error> {
-        match (self.status(), event) {
+    fn apply(&mut self, event: Event, recovery: &FixedRecovery<'_>,
+        persist: impl FnOnce(&Event) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        match (self.status(), &event) {
             (Status::Empty, Event::Charge(receipt, short)) => {
-                if receipt == [0; 32] {
+                if *receipt == [0; 32] {
                     return Err(Error::Observation);
                 }
                 short.check(recovery)?;
-                self.short = Some((receipt, short));
             }
             (Status::RecoveryOutcomeUnknown, Event::Completion(completion)) => {
-                recovery.check_long_completion(&completion).map_err(Error::Recovery)?;
-                self.completion = Some(completion);
+                recovery.check_long_completion(completion).map_err(Error::Recovery)?;
             }
             (Status::LongCompletionRetained, Event::LongOriginal(long)) => {
                 let completion = self.completion.as_ref().ok_or(Error::OutOfOrder)?;
                 recovery.check_long_original(completion, &long.verify()?).map_err(Error::Recovery)?;
-                self.long = Some(long);
             }
-            (Status::LongOriginalRetained, Event::Handoff) => self.handoff = true,
+            (Status::LongOriginalRetained, Event::Handoff) => (),
             _ => return Err(Error::OutOfOrder),
+        }
+        persist(&event)?;
+        match event {
+            Event::Charge(receipt, short) => self.short = Some((receipt, short)),
+            Event::Completion(completion) => self.completion = Some(completion),
+            Event::LongOriginal(long) => self.long = Some(long),
+            Event::Handoff => self.handoff = true,
         }
         Ok(())
     }
@@ -464,7 +470,7 @@ impl<'a> RecoveryJournal<'a> {
         let (log, records) = log::Log::open(directory, &terms.binding, required, read_only)?;
         let mut state = State::default();
         for bytes in records {
-            state.apply(Event::decode(&bytes)?, &recovery)?;
+            state.apply(Event::decode(&bytes)?, &recovery, |_| Ok(()))?;
         }
         if read_only {
             log.check()?;
@@ -497,10 +503,9 @@ impl<'a> RecoveryJournal<'a> {
     }
 
     fn append(&mut self, event: Event) -> Result<(), Error> {
-        self.log.check()?;
-        let wire = event.encode();
-        self.state.apply(event, &self.recovery)?;
-        self.log.append(&wire)
+        let log = &mut self.log;
+        log.check()?;
+        self.state.apply(event, &self.recovery, |validated| log.append(&validated.encode()))
     }
 
     /// Record the exact short original and admission before deriving the long completion.

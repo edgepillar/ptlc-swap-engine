@@ -167,6 +167,28 @@ fn retains_completion_and_handoff_in_separate_durable_steps() {
 }
 
 #[test]
+fn failed_persistence_does_not_advance_the_recovery_state() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    journal.recover(observation(&fixtures.short)).unwrap();
+    let checkpoint = journal.checkpoint().unwrap();
+    let log_path = path.join("nom-recovery-v1.log");
+    let retained = fs::read(&log_path).unwrap();
+    let failure = journal.state.apply(Event::LongOriginal(fixtures.long.clone()), &journal.recovery, |_| {
+        Err(Error::Storage(std::io::Error::other("synthetic persistence failure")))
+    });
+    assert!(matches!(failure, Err(Error::Storage(_))));
+    assert_eq!(journal.status().unwrap(), Status::LongCompletionRetained);
+    assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+    assert!(matches!(journal.prepare_handoff(), Err(Error::OutOfOrder)));
+    assert_eq!(fs::read(log_path).unwrap(), retained);
+    journal.retain_long(selection(&fixtures.long)).unwrap();
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
 fn read_only_journal_reviewers_share_access_and_exclude_writers() {
     let fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();

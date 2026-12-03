@@ -694,7 +694,7 @@ can be checked against an independently held digest. An I/O failure during
 append makes the in-memory owner refuse further use until the journal is reopened.
 Open handles recheck the journal bytes before reporting state or returning
 recoverable material. An append verifies the synced bytes before advancing its
-checkpoint.
+checkpoint and in-memory recovery phase.
 
 Read the current journal digest without connecting to an RPC endpoint.
 
