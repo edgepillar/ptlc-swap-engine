@@ -401,6 +401,28 @@ in either direction, divergence, spend removal, re-inclusion, changed
 witness bytes, incomplete archive evidence and a mismatched funding capture.
 [Native Bitcoin view comparison verification](evidence/bitcoin-view-comparison-native.json).
 
+### Retain and verify Bitcoin evidence receipts
+
+```sh
+ptlc-review --bitcoin-receipt PROOF_CONFIG.json > PROOF_RECEIPT.json
+ptlc-review --verify-bitcoin-receipt PROOF_CONFIG.json PROOF_RECEIPT.json
+ptlc-review --bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json > COMPARISON_RECEIPT.json
+ptlc-review --verify-bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json COMPARISON_RECEIPT.json
+```
+
+A proof receipt binds the complete verified Bitcoin funding proof report.
+A comparison receipt binds the comparison report and the ordered digests
+of both complete proof receipts. Each receipt type uses a separate SHA-256
+domain and a 128 KiB limit. The verifier recomputes the selected evidence
+from the supplied configurations and requires the exact original receipt
+bytes, including the final newline. File paths are locators. Moving the
+same retained inputs produces the same receipt.
+
+Retain the independently selected inputs, their archives and original
+receipt digest together. A successful replay establishes agreement with
+that receipt. Chain canonicality, finality and action permission retain
+their independent criteria.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp

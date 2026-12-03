@@ -8,6 +8,10 @@ use super::{bitcoin_funding::{ProofEvaluation, ProofView, evaluate_proof}, confi
 pub(super) fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
     let left = evaluate_proof(left)?;
     let right = evaluate_proof(right)?;
+    compare_evaluated(&left, &right)
+}
+
+pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation) -> Result<Value, &'static str> {
     if left.funding.outpoint != right.funding.outpoint || left.funding.output_sha256 != right.funding.output_sha256 {
         return Err("bitcoin_compare_funding_identity");
     }
@@ -51,7 +55,7 @@ pub(super) fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> 
         "outpoint":{"txid":outpoint.txid.to_string(),"vout":outpoint.vout},
         "funding_capture_sha256":hex(&left.funding.transaction_sha256),
         "relation":relation,"last_common":branches.last_common.map(header),
-        "header_work_order":work_order,"left":side(&left,a),"right":side(&right,b),"spend_comparison":spends,
+        "header_work_order":work_order,"left":side(left,a),"right":side(right,b),"spend_comparison":spends,
         "canonicality":"not_established","finality":"not_established","action_permission":"none",
     }))
 }

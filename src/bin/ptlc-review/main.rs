@@ -12,6 +12,7 @@ mod config;
 mod observation_report;
 mod bitcoin_comparison;
 mod bitcoin_funding;
+mod bitcoin_receipt;
 mod entry_patch;
 mod receipt;
 mod report;
@@ -252,32 +253,61 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-compare" => "ptlc-bitcoin-view-comparison-error-v1",
+        Some(arg) if arg == "--bitcoin-receipt" || arg == "--verify-bitcoin-receipt" =>
+            "ptlc-bitcoin-funding-proof-receipt-error-v1",
+        Some(arg) if arg == "--bitcoin-comparison-receipt" || arg == "--verify-bitcoin-comparison-receipt" =>
+            "ptlc-bitcoin-view-comparison-receipt-error-v1",
         _ => "ptlc-nom-resolution-error-v1",
     };
-    let outcome = match (first, args.next(), args.next(), args.next()) {
-        (Some(arg), None, None, None) if arg == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json\n       ptlc-review --bitcoin-compare LEFT_PROOF.json RIGHT_PROOF.json");
+    let outcome = match (first, args.next(), args.next(), args.next(), args.next()) {
+        (Some(arg), None, None, None, None) if arg == "--help" => {
+            let _ = writeln!(io::stdout().lock(), concat!(
+                "Usage: ptlc-review REVIEW_CONFIG.json\n",
+                "       ptlc-review --receipt REVIEW_CONFIG.json\n",
+                "       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n",
+                "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
+                "       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n",
+                "       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json\n",
+                "       ptlc-review --bitcoin-compare LEFT_PROOF.json RIGHT_PROOF.json\n",
+                "       ptlc-review --bitcoin-receipt PROOF_CONFIG.json\n",
+                "       ptlc-review --verify-bitcoin-receipt PROOF_CONFIG.json RECEIPT.json\n",
+                "       ptlc-review --bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json\n",
+                "       ptlc-review --verify-bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json RECEIPT.json",
+            ));
             return ExitCode::SUCCESS;
         }
-        (Some(flag), Some(path), None, None) if flag == "--receipt" => {
+        (Some(flag), Some(path), None, None, None) if flag == "--receipt" => {
             run(Path::new(&path), false).map(|evaluation| receipt::build(evaluation).document)
         }
-        (Some(flag), Some(path), Some(receipt), None) if flag == "--verify-receipt" => {
+        (Some(flag), Some(path), Some(receipt), None, None) if flag == "--verify-receipt" => {
             verify_receipt(Path::new(&path), Path::new(&receipt))
         }
-        (Some(flag), Some(left), Some(right), None) if flag == "--compare" => {
+        (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
         }
-        (Some(flag), Some(path), None, None) if flag == "--bitcoin-funding" => bitcoin_funding::review(Path::new(&path)),
-        (Some(flag), Some(path), None, None) if flag == "--bitcoin-funding-proof" => {
+        (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-funding" => bitcoin_funding::review(Path::new(&path)),
+        (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-funding-proof" => {
             bitcoin_funding::review_proof(Path::new(&path))
         }
-        (Some(flag), Some(left), Some(right), None) if flag == "--bitcoin-compare" => {
+        (Some(flag), Some(left), Some(right), None, None) if flag == "--bitcoin-compare" => {
             bitcoin_comparison::compare(Path::new(&left), Path::new(&right))
         }
-        (Some(path), None, None, None) if path != "--receipt" && path != "--verify-receipt"
+        (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-receipt" => {
+            bitcoin_receipt::proof(Path::new(&path))
+        }
+        (Some(flag), Some(path), Some(receipt), None, None) if flag == "--verify-bitcoin-receipt" => {
+            bitcoin_receipt::verify_proof(Path::new(&path), Path::new(&receipt))
+        }
+        (Some(flag), Some(left), Some(right), None, None) if flag == "--bitcoin-comparison-receipt" => {
+            bitcoin_receipt::comparison(Path::new(&left), Path::new(&right))
+        }
+        (Some(flag), Some(left), Some(right), Some(receipt), None) if flag == "--verify-bitcoin-comparison-receipt" => {
+            bitcoin_receipt::verify_comparison(Path::new(&left), Path::new(&right), Path::new(&receipt))
+        }
+        (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
-            && path != "--bitcoin-compare" =>
+            && path != "--bitcoin-compare" && path != "--bitcoin-receipt" && path != "--verify-bitcoin-receipt"
+            && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }

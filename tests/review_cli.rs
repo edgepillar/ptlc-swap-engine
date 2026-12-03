@@ -2697,6 +2697,99 @@ fn bitcoin_view_comparison_reconciles_complete_archives_across_selected_branches
     assert_eq!(error, json!({
         "schema":"ptlc-bitcoin-view-comparison-error-v1","code":"bitcoin_compare_funding_capture",
     }));
+
+    let mut receipt_left = left;
+    receipt_left["observed_refund"] = json!({
+        "recipient_output_key":refund["recipient_output_key"],"fee_sat":refund["fee_sat"],
+        "raw_transaction":write("receipt-refund.bin", &Vec::from_hex(refund["refund_hex"].as_str().unwrap()).unwrap()),
+        "sha256":refund["refund_sha256"],
+    });
+    let receipt_right = configure("receipt-right", "no_spend", 3);
+    let baseline = compare(&receipt_left, &receipt_right);
+    let left_path = write("receipt-left.json", &serde_json::to_vec(&receipt_left).unwrap());
+    let right_path = write("receipt-right.json", &serde_json::to_vec(&receipt_right).unwrap());
+    let cli = |flag: &str, paths: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).args(paths).output().unwrap()
+    };
+    let issue = |flag: &str, paths: &[&Path], schema: &str, domain: &[u8]| {
+        let output = cli(flag, paths);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout.clone()).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        assert!(!serialized.contains(refund["refund_hex"].as_str().unwrap()));
+        let document: Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(document["schema"], schema);
+        let mut digest = Sha256::new();
+        digest.update(domain);
+        digest.update(document["payload"].to_string().as_bytes());
+        assert_eq!(document["digest"], hex(&digest.finalize()));
+        assert_eq!(serialized, format!("{document}\n"));
+        (document, output.stdout)
+    };
+    let check = |flag: &str, paths: &[&Path], schema: &str, digest: &Value| {
+        let output = cli(flag, paths);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(checked, json!({"schema":schema,"receipt_digest":digest,"verified":true}));
+    };
+    let refuse = |flag: &str, paths: &[&Path], schema: &str, code: &str| {
+        let output = cli(flag, paths);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error, json!({"schema":schema,"code":code}));
+    };
+    let proof_schema = "ptlc-bitcoin-funding-proof-receipt-v1";
+    let proof_domain = b"Zenon/PTLC/Bitcoin/funding-proof-receipt/v1\0";
+    let proof_error = "ptlc-bitcoin-funding-proof-receipt-error-v1";
+    let comparison_schema = "ptlc-bitcoin-view-comparison-receipt-v1";
+    let comparison_error = "ptlc-bitcoin-view-comparison-receipt-error-v1";
+    let comparison_domain = b"Zenon/PTLC/Bitcoin/view-comparison-receipt/v1\0";
+    let (left_receipt, left_bytes) = issue("--bitcoin-receipt", &[&left_path], proof_schema, proof_domain);
+    let (right_receipt, _) = issue("--bitcoin-receipt", &[&right_path], proof_schema, proof_domain);
+    let underlying = cli("--bitcoin-funding-proof", &[&left_path]);
+    assert!(underlying.status.success());
+    assert_eq!(left_receipt["payload"]["report"], serde_json::from_slice::<Value>(&underlying.stdout).unwrap());
+    let left_saved = write("bitcoin-proof-receipt.json", &left_bytes);
+    let mut relocated = receipt_left.clone();
+    let headers = fs::read(relocated["header_window"]["headers"].as_str().unwrap()).unwrap();
+    relocated["header_window"]["headers"] = json!(write("relocated-headers.bin", &headers));
+    let relocated_path = write("relocated-proof.json", &serde_json::to_vec(&relocated).unwrap());
+    assert_eq!(cli("--bitcoin-receipt", &[&relocated_path]).stdout, left_bytes);
+    check("--verify-bitcoin-receipt", &[&relocated_path, &left_saved],
+        "ptlc-bitcoin-funding-proof-receipt-check-v1", &left_receipt["digest"]);
+    refuse("--verify-bitcoin-receipt", &[&right_path, &left_saved], proof_error, "receipt_mismatch");
+
+    let (compared, comparison_bytes) = issue(
+        "--bitcoin-comparison-receipt", &[&left_path, &right_path], comparison_schema, comparison_domain,
+    );
+    assert_eq!(compared["payload"], json!({
+        "report":baseline,"left_proof_receipt_digest":left_receipt["digest"],"right_proof_receipt_digest":right_receipt["digest"],
+    }));
+    let saved = write("bitcoin-comparison-receipt.json", &comparison_bytes);
+    check("--verify-bitcoin-comparison-receipt", &[&relocated_path, &right_path, &saved],
+        "ptlc-bitcoin-view-comparison-receipt-check-v1", &compared["digest"]);
+    refuse("--verify-bitcoin-comparison-receipt", &[&right_path, &left_path, &saved],
+        comparison_error, "receipt_mismatch");
+    refuse("--verify-bitcoin-comparison-receipt", &[&left_path, &right_path, &left_saved],
+        comparison_error, "receipt_mismatch");
+
+    let outside = &refunds["cases"]["time_passed"];
+    receipt_left["observed_refund"]["inclusion"] = json!({
+        "raw_block":write("off-window-receipt-block.bin", &Vec::from_hex(outside["refund_block_hex"].as_str().unwrap()).unwrap()),
+        "block_hash":outside["refund_block_hash"],"sha256":outside["refund_block_sha256"],
+    });
+    assert_eq!(compare(&receipt_left, &receipt_right), baseline);
+    let changed_left = write("changed-receipt-proof.json", &serde_json::to_vec(&receipt_left).unwrap());
+    refuse("--verify-bitcoin-comparison-receipt", &[&changed_left, &right_path, &saved],
+        comparison_error, "receipt_mismatch");
+    let mut appended = comparison_bytes;
+    appended.push(b'\n');
+    let changed = write("appended-receipt.json", &appended);
+    refuse("--verify-bitcoin-comparison-receipt", &[&left_path, &right_path, &changed],
+        comparison_error, "receipt_mismatch");
+    let oversized = write("oversized-bitcoin-receipt.json", &vec![b' '; 128 * 1024 + 1]);
+    refuse("--verify-bitcoin-receipt", &[&left_path, &oversized], proof_error, "receipt_size");
 }
 
 #[test]

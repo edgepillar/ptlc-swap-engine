@@ -7,29 +7,75 @@ use sha2::{Digest, Sha256};
 
 use super::{Evaluation, config::{InputError, hex, read_bounded}};
 
-const MAX_RECEIPT_BYTES: usize = 16 * 1024;
+#[derive(Clone, Copy)]
+pub(super) struct Format {
+    schema: &'static str,
+    verification_schema: &'static str,
+    domain: &'static [u8],
+    max_bytes: usize,
+}
+
+const NOM: Format = Format {
+    schema: "ptlc-nom-resolution-receipt-v1",
+    verification_schema: "ptlc-nom-resolution-receipt-check-v1",
+    domain: b"Zenon/PTLC/NoM/review-receipt/v1\0",
+    max_bytes: 16 * 1024,
+};
+
+pub(super) const BITCOIN_PROOF: Format = Format {
+    schema: "ptlc-bitcoin-funding-proof-receipt-v1",
+    verification_schema: "ptlc-bitcoin-funding-proof-receipt-check-v1",
+    domain: b"Zenon/PTLC/Bitcoin/funding-proof-receipt/v1\0",
+    max_bytes: 128 * 1024,
+};
+
+pub(super) const BITCOIN_COMPARISON: Format = Format {
+    schema: "ptlc-bitcoin-view-comparison-receipt-v1",
+    verification_schema: "ptlc-bitcoin-view-comparison-receipt-check-v1",
+    domain: b"Zenon/PTLC/Bitcoin/view-comparison-receipt/v1\0",
+    max_bytes: 128 * 1024,
+};
 
 pub(super) struct Receipt {
     pub(super) document: Value,
-    digest: [u8; 32],
+    pub(super) digest: [u8; 32],
+    format: Format,
 }
 
 pub(super) fn build(evaluation: Evaluation) -> Receipt {
     let payload = json!({"agreement_digest":hex(&evaluation.agreement), "capture_manifest":hex(&evaluation.evidence),
         "chain_id":evaluation.chain_id, "report":evaluation.report});
-    let mut digest = Sha256::new();
-    digest.update(b"Zenon/PTLC/NoM/review-receipt/v1\0");
-    digest.update(payload.to_string().as_bytes());
-    let digest: [u8; 32] = digest.finalize().into();
-    let document = json!({"schema":"ptlc-nom-resolution-receipt-v1", "digest":hex(&digest), "payload":payload});
-    Receipt { document, digest }
+    NOM.issue(payload)
+}
+
+impl Format {
+    fn issue(self, payload: Value) -> Receipt {
+        let mut digest = Sha256::new();
+        digest.update(self.domain);
+        digest.update(payload.to_string().as_bytes());
+        let digest: [u8; 32] = digest.finalize().into();
+        let document = json!({"schema":self.schema,"digest":hex(&digest),"payload":payload});
+        Receipt { document, digest, format: self }
+    }
+
+    pub(super) fn issue_bounded(self, payload: Value) -> Result<Receipt, &'static str> {
+        let receipt = self.issue(payload);
+        if receipt.document.to_string().len() >= self.max_bytes {
+            return Err("receipt_size");
+        }
+        Ok(receipt)
+    }
+
+    pub(super) fn read(self, path: &Path) -> Result<Vec<u8>, &'static str> {
+        read_bounded(path, self.max_bytes).map_err(|error| match error {
+            InputError::Read => "receipt_read",
+            InputError::Size => "receipt_size",
+        })
+    }
 }
 
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
-    read_bounded(path, MAX_RECEIPT_BYTES).map_err(|error| match error {
-        InputError::Read => "receipt_read",
-        InputError::Size => "receipt_size",
-    })
+    NOM.read(path)
 }
 
 pub(super) fn verify(recorded: &[u8], replay: &Receipt) -> Result<Value, &'static str> {
@@ -38,5 +84,5 @@ pub(super) fn verify(recorded: &[u8], replay: &Receipt) -> Result<Value, &'stati
     if exact != recorded {
         return Err("receipt_mismatch");
     }
-    Ok(json!({"schema":"ptlc-nom-resolution-receipt-check-v1", "receipt_digest":hex(&replay.digest), "verified":true}))
+    Ok(json!({"schema":replay.format.verification_schema,"receipt_digest":hex(&replay.digest),"verified":true}))
 }
