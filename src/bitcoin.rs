@@ -10,6 +10,7 @@ pub mod nom_point_lock;
 pub mod refund_context;
 pub mod refund_witness;
 pub mod spend_capture;
+pub mod view_comparison;
 
 // BIP341's published point with unknown discrete logarithm.
 const NUMS_INTERNAL_KEY: [u8; 32] = [

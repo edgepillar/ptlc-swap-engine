@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 mod config;
 #[path = "../common/observation_report.rs"]
 mod observation_report;
+mod bitcoin_comparison;
 mod bitcoin_funding;
 mod entry_patch;
 mod receipt;
@@ -250,11 +251,12 @@ fn main() -> ExitCode {
     let schema = match first.as_deref() {
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
+        Some(arg) if arg == "--bitcoin-compare" => "ptlc-bitcoin-view-comparison-error-v1",
         _ => "ptlc-nom-resolution-error-v1",
     };
     let outcome = match (first, args.next(), args.next(), args.next()) {
         (Some(arg), None, None, None) if arg == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json\n       ptlc-review --bitcoin-compare LEFT_PROOF.json RIGHT_PROOF.json");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--receipt" => {
@@ -270,8 +272,12 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None, None) if flag == "--bitcoin-funding-proof" => {
             bitcoin_funding::review_proof(Path::new(&path))
         }
+        (Some(flag), Some(left), Some(right), None) if flag == "--bitcoin-compare" => {
+            bitcoin_comparison::compare(Path::new(&left), Path::new(&right))
+        }
         (Some(path), None, None, None) if path != "--receipt" && path != "--verify-receipt"
-            && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof" =>
+            && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
+            && path != "--bitcoin-compare" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }

@@ -180,6 +180,22 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
 }
 
 pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
+    Ok(evaluate_proof(path)?.report)
+}
+
+pub(super) struct ProofEvaluation {
+    pub report: Value,
+    pub funding: funding_proof::Review,
+    pub view: Option<ProofView>,
+}
+
+pub(super) struct ProofView {
+    pub selected: refund_context::SpendWindow,
+    pub headers: Vec<u8>,
+    pub archive: Option<funding_spends::Review>,
+}
+
+pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static str> {
     let config = read_config_bytes(path)?;
     let input: ProofInput = serde_json::from_slice(&config).map_err(|_| "bitcoin_config_format")?;
     if input.schema != "ptlc-bitcoin-funding-proof-v1" {
@@ -233,12 +249,14 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
     let mut observed_refund = input.observed_refund.map(|refund| review_refund_witness(&matched, refund)).transpose()?;
     let mut resolution = None;
     let mut archive_resolution = None;
+    let mut view = None;
     if let Some(pin) = input.header_window {
         let claim_spend = claim.as_ref().and_then(|(_, spend)| *spend);
         let refund_spend = observed_refund.as_ref().map(|(_, spend)| *spend);
         let claim_inclusion = claim_spend.and_then(|spend| spend.inclusion);
         let refund_inclusion = refund_spend.and_then(|spend| spend.inclusion);
-        let (selected, archive) = review_window(pin, &matched, claim_inclusion, refund_inclusion)?;
+        let checked = review_window(pin, &matched, claim_inclusion, refund_inclusion)?;
+        let selected = &checked.selected;
         let window = selected.window;
         resolution = Some((selected.resolution(), window));
         let refund = window.refund_clock(contract.refund_locktime());
@@ -294,12 +312,13 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
                 document["inclusion_clock"] = inclusion_clock_report(clock);
             }
         }
-        if let Some(archive) = archive {
-            archive_resolution = Some(archive_resolution_report(report.outpoint, &selected, &archive, claim_spend, refund_spend));
+        if let Some(archive) = &checked.archive {
+            archive_resolution = Some(archive_resolution_report(report.outpoint, selected, archive, claim_spend, refund_spend));
             document["funding_spend_scan"] = spend_archive_report(
-                window, &archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
+                window, archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
             );
         }
+        view = Some(checked);
     }
     if let Some((claim, _)) = claim {
         document["claim_template"] = claim;
@@ -312,7 +331,7 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
     } else if has_both_spends {
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
-    Ok(document)
+    Ok(ProofEvaluation { report: document, funding: report, view })
 }
 
 fn inclusion_clock_report(clock: refund_context::RefundClock) -> Value {
@@ -831,7 +850,7 @@ fn claim_error(failure: claim_template::Error) -> &'static str {
 fn review_window(
     pin: HeaderWindowInput, funding: &funding_proof::MatchedOutput,
     claim: Option<spend_capture::Inclusion>, refund: Option<spend_capture::Inclusion>,
-) -> Result<(refund_context::SpendWindow, Option<funding_spends::Review>), &'static str> {
+) -> Result<ProofView, &'static str> {
     let anchor = refund_context::Anchor {
         height: pin.anchor_height,
         block_hash: hex(&pin.anchor_hash.0).parse().map_err(|_| "bitcoin_header_anchor")?,
@@ -844,7 +863,7 @@ fn review_window(
     let selected = refund_context::review_spends_with_policy(&bytes, anchor, tip, funding, claim, refund, pin.validation)
         .map_err(refund_error)?;
     let archive = pin.block_archive.map(|pins| review_block_archive(&pins, &bytes, &selected.window, funding)).transpose()?;
-    Ok((selected, archive))
+    Ok(ProofView { selected, headers: bytes, archive })
 }
 
 fn review_block_archive(

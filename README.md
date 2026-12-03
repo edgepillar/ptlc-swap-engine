@@ -372,6 +372,29 @@ synthetic archives and retained an off-window refund proof alongside a
 matching refund witness in the selected archive.
 [Native archive spend resolution verification](evidence/bitcoin-archive-spend-resolution-native.json).
 
+### Compare two selected Bitcoin views
+
+```sh
+cargo run --offline --release --bin ptlc-review -- --bitcoin-compare LEFT_PROOF.json RIGHT_PROOF.json
+```
+
+Both inputs use the Bitcoin funding proof configuration. The comparison
+revalidates both inputs with their selected header windows and requires the
+same funding outpoint, output and exact funding capture. It reports each
+anchor, tip, funding position and header digest, plus the last common header
+at a height represented in both windows. It distinguishes a shared tip,
+an ancestor tip, a divergence, and the absence of a shared retained header.
+When both views qualify from regtest genesis, it also compares observed
+header work.
+
+With complete funding block archives on both sides, the comparison retains
+exact spend references, identifies a unique same-witness re-inclusion,
+reports a changed witness for the same transaction and input, and lists
+references present on only one side. Each pair preserves both block
+positions. An ambiguous repeated reference stays separate on each side.
+Changes describe the caller's selected views. Canonicality, finality and
+action permission remain independent.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp

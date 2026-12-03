@@ -2521,6 +2521,7 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             "no_spend" => "no_spend_observed_in_complete_archive",
             "known_claim" => "claim_observed_in_complete_archive",
             "known_refund" => "refund_observed_in_complete_archive",
+            "reincluded" => "refund_observed_in_complete_archive",
             "locked_refund" => "refund_locked_at_inclusion",
             "missing_clock" => "refund_clock_not_established",
             "different_witness" => "different_witness_for_known_transaction",
@@ -2538,7 +2539,7 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
         assert_eq!(resolution["finality"], "not_established");
         assert_eq!(resolution["action_permission"], "none");
         match name.as_str() {
-            "known_refund" => assert_eq!(resolution["refund_inclusion_clock"], json!({
+            "known_refund" | "reincluded" => assert_eq!(resolution["refund_inclusion_clock"], json!({
                 "kind":"previous_median_time_past","value":1_296_689_202u64,"locktime":locktime,
             })),
             "locked_refund" => assert_eq!(resolution["refund_inclusion_clock"], json!({
@@ -2583,6 +2584,119 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             assert_proof_error(run(&config), "bitcoin_spend_archive_funding_capture");
         }
     }
+}
+
+#[test]
+fn bitcoin_view_comparison_reconciles_complete_archives_across_selected_branches() {
+    use bitcoin::{Transaction, Witness, consensus::{deserialize, serialize}, hex::FromHex};
+
+    let root = directory();
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_spend_archive_v1.json")).unwrap();
+    let refunds: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_witness_v1.json")).unwrap();
+    let refund = &refunds["profiles"]["time"];
+    let funding = root.join("funding.bin");
+    let funding_raw = Vec::from_hex(refund["funding_hex"].as_str().unwrap()).unwrap();
+    fs::write(&funding, &funding_raw).unwrap();
+    let write = |name: &str, data: &[u8]| {
+        let path = root.join(name);
+        fs::write(&path, data).unwrap();
+        path
+    };
+    let configure = |label: &str, name: &str, count: usize| {
+        let case = &vector["cases"][name];
+        let archive = &case["archive"].as_array().unwrap()[..count];
+        let pins: Vec<_> = archive.iter().map(|block| json!({
+            "height":block["height"],"block_hash":block["hash"],"sha256":block["sha256"],
+            "raw_block":write(
+                &format!("{label}-block-{}.bin",block["height"].as_u64().unwrap()),
+                &Vec::from_hex(block["hex"].as_str().unwrap()).unwrap(),
+            ),
+        })).collect();
+        let headers = Vec::from_hex(case["headers_hex"].as_str().unwrap()).unwrap();
+        json!({
+            "schema":"ptlc-bitcoin-funding-proof-v1",
+            "alice_xonly":refunds["alice_xonly"],"bob_xonly":refunds["bob_xonly"],"amount_sat":refunds["amount_sat"],
+            "refund_locktime":refund["locktime"],"txid":refund["txid"],"vout":refund["vout"],"raw_transaction":funding,
+            "inclusion":{
+                "block_hash":archive[0]["hash"],
+                "merkle_block":write(&format!("{label}-proof.bin"), &Vec::from_hex(case["funding_merkle_hex"].as_str().unwrap()).unwrap()),
+            },
+            "header_window":{
+                "headers":write(&format!("{label}-headers.bin"), &headers[..(count+1)*80]),
+                "anchor_hash":vector["genesis_hash"],"anchor_height":0,"tip_hash":archive[count-1]["hash"],
+                "validation":"bitcoin_core_regtest","block_archive":pins,
+            },
+        })
+    };
+    let run = |left: &Value, right: &Value| {
+        let a = write("left.json", &serde_json::to_vec(left).unwrap());
+        let b = write("right.json", &serde_json::to_vec(right).unwrap());
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-compare").arg(a).arg(b).output().unwrap()
+    };
+    let compare = |left: &Value, right: &Value| {
+        let output = run(left, right);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains(root.to_str().unwrap()));
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["schema"], "ptlc-bitcoin-view-comparison-v1");
+        assert_eq!(report["scope"], "caller_selected_header_windows");
+        assert_eq!(report["outpoint"], json!({"txid":refund["txid"],"vout":refund["vout"]}));
+        assert_eq!(report["canonicality"], "not_established");
+        assert_eq!(report["finality"], "not_established");
+        assert_eq!(report["action_permission"], "none");
+        report
+    };
+    let left = configure("left", "known_refund", 3);
+    let prior = &vector["cases"]["known_refund"]["spends"][0];
+
+    let identity = compare(&left, &left);
+    assert_eq!(identity["relation"], "same_tip");
+    assert_eq!(identity["spend_comparison"]["retained"][0]["wtxid"], prior["wtxid"]);
+    let parent = configure("parent", "known_refund", 2);
+    let grown = compare(&parent, &left);
+    assert_eq!(grown["relation"], "left_tip_is_ancestor");
+    assert_eq!(grown["last_common"], json!({"height":2,"hash":prior["block_hash"]}));
+    assert_eq!(grown["header_work_order"], "right_more_observed_work");
+    assert_eq!(grown["spend_comparison"]["retained"][0]["block_hash"], prior["block_hash"]);
+    assert_eq!(compare(&left, &parent)["relation"], "right_tip_is_ancestor");
+
+    let no_spend = configure("empty", "no_spend", 3);
+    let changed = compare(&left, &no_spend);
+    assert_eq!(changed["relation"], "diverged");
+    assert_eq!(changed["last_common"], json!({"height":1,"hash":vector["cases"]["no_spend"]["archive"][0]["hash"]}));
+    assert_eq!(changed["header_work_order"], "equal_observed_work");
+    assert_eq!(changed["spend_comparison"]["left_only"][0]["wtxid"], prior["wtxid"]);
+    assert_eq!(changed["spend_comparison"]["right_only"], json!([]));
+    assert_eq!(compare(&no_spend, &left)["spend_comparison"]["right_only"][0]["wtxid"], prior["wtxid"]);
+
+    let alternate = configure("alternate", "different_witness", 3);
+    let report = compare(&left, &alternate);
+    let pair = &report["spend_comparison"]["different_witness"][0];
+    assert_eq!(pair["left"]["txid"], pair["right"]["txid"]);
+    assert_ne!(pair["left"]["wtxid"], pair["right"]["wtxid"]);
+    assert_eq!(report["spend_comparison"]["left_only"], json!([]));
+    let moved = configure("moved", "reincluded", 3);
+    let report = compare(&left, &moved);
+    let pair = &report["spend_comparison"]["reincluded"][0];
+    assert_eq!(pair["left"]["wtxid"], pair["right"]["wtxid"]);
+    assert_eq!(pair["left"]["height"], 2);
+    assert_eq!(pair["right"]["height"], 3);
+    assert_ne!(pair["left"]["block_hash"], pair["right"]["block_hash"]);
+    assert_eq!(report["spend_comparison"]["different_witness"], json!([]));
+
+    let mut missing = no_spend;
+    missing["header_window"]["block_archive"] = Value::Null;
+    assert_eq!(compare(&left, &missing)["spend_comparison"], json!({"status":"complete_archives_required"}));
+    let mut altered: Transaction = deserialize(&funding_raw).unwrap();
+    altered.input[0].witness = Witness::from_slice(&[[1]]);
+    missing["raw_transaction"] = json!(write("altered-funding.bin", &serialize(&altered)));
+    let refused = run(&left, &missing);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error, json!({
+        "schema":"ptlc-bitcoin-view-comparison-error-v1","code":"bitcoin_compare_funding_capture",
+    }));
 }
 
 #[test]
