@@ -341,6 +341,14 @@ fn crash_child() {
                 ..rpc_observation(capture, fixtures.short.block_hash) };
             journal.recover_from_rpc_with(observation, pause).unwrap();
         }
+        "completion" => {
+            journal.recover(observation(&fixtures.short)).unwrap();
+            pause();
+        }
+        "long-original" => {
+            journal.retain_long(selection(&fixtures.long)).unwrap();
+            pause();
+        }
         "handoff" => { journal.prepare_handoff_with(pause).unwrap(); }
         _ => panic!("unknown crash cut"),
     }
@@ -377,6 +385,54 @@ fn kill_after_charge_preserves_unknown_without_retry() {
     assert_eq!(journal.status().unwrap(), Status::RecoveryOutcomeUnknown);
     assert!(matches!(journal.recover(observation(&fixtures.short)), Err(Error::RecoveryOutcomeUnknown)));
     assert!(matches!(journal.retain_long(selection(&fixtures.long)), Err(Error::OutOfOrder)));
+}
+
+#[test]
+fn kill_after_completion_preserves_the_durable_result() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let opening = journal.checkpoint().unwrap();
+    drop(journal);
+
+    kill_after_sync(&path, "completion", &terms, None);
+    let log = path.join("nom-recovery-v1.log");
+    let retained = fs::read(&log).unwrap();
+    let mut journal = RecoveryJournal::open_with_checkpoint(&path, &terms, Some(opening)).unwrap();
+    assert_ne!(journal.checkpoint().unwrap(), opening);
+    assert_eq!(journal.status().unwrap(), Status::LongCompletionRetained);
+    assert_eq!(journal.retained_completion().unwrap(), Some(fixtures.completion));
+    assert_eq!(journal.recover(observation(&fixtures.short)).unwrap(), fixtures.completion);
+    assert!(matches!(journal.prepare_handoff(), Err(Error::OutOfOrder)));
+    assert_eq!(fs::read(&log).unwrap(), retained);
+    journal.retain_long(selection(&fixtures.long)).unwrap();
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
+fn kill_after_long_original_requires_an_explicit_handoff() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    journal.recover(observation(&fixtures.short)).unwrap();
+    let completed = journal.checkpoint().unwrap();
+    drop(journal);
+
+    kill_after_sync(&path, "long-original", &terms, None);
+    let log = path.join("nom-recovery-v1.log");
+    let retained = fs::read(&log).unwrap();
+    let mut journal = RecoveryJournal::open_with_checkpoint(&path, &terms, Some(completed)).unwrap();
+    let pending = journal.checkpoint().unwrap();
+    assert_ne!(pending, completed);
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+    journal.retain_long(selection(&fixtures.long)).unwrap();
+    assert!(matches!(journal.retain_long(selection(&fixtures.long_alias)), Err(Error::DifferentOriginal)));
+    assert_eq!(fs::read(&log).unwrap(), retained);
+    assert_eq!(journal.prepare_handoff().unwrap(), fixtures.long);
+    assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
+    assert_ne!(journal.checkpoint().unwrap(), pending);
 }
 
 #[test]
