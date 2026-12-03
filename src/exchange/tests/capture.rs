@@ -247,6 +247,97 @@ fn resolution_manifest_refuses_a_foreign_reclaim_read_before_retention() {
     assert_eq!(fs::read_dir(path).unwrap().count(), 0);
 }
 
+fn producer_pins(pin: crate::view_history::AnchorPin) -> view::ProducerPins {
+    let selection = view::Selection { source_id: pin.source_id, chain_id: pin.chain_id, anchor: pin.anchor,
+        first_request_id: FIRST_ID };
+    view::ProducerPins::new(selection, &crate::tests::signed_view_producers()).unwrap()
+}
+
+#[test]
+fn archived_review_requires_the_selected_head_producers_and_clock_bounds() {
+    use resolution::review;
+
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let producers = producer_pins(pin);
+    let path = directory();
+    let mut history = ViewHistory::create_pinned(&path, pin, producers.clone()).unwrap();
+    let first = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let archive_path = directory();
+    let capture = CaptureArchive::open(&archive_path).unwrap();
+    let rpc_path = directory();
+    let rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let create = read_account(&rpc, pin.source_id, 90, &serde_json::from_slice(&test.short.create).unwrap());
+    let evidence = ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence {
+        unlock: RpcLegEvidence { create: create.digest(), create_receive: None, unlock_receive: None, recipient_receive: None },
+        reclaim: None,
+    }), long: None };
+    let retained = capture.retain_resolution_at(&rpc, &journal, &history, &first.digest, &test.funding, &test.assets, evidence).unwrap();
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
+    drop(history);
+    let history = ViewHistory::open_pinned(&path, pin, producers.clone(), Some(head.digest)).unwrap();
+    let rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let capture = CaptureArchive::open(&archive_path).unwrap();
+    let policy = review::Policy { expected_head: head.digest, producer_selection: producers.digest(), reference_time: 706,
+        maximum_age_seconds: 4, minimum_successors: 1 };
+    let evaluate = |policy| capture.review_resolution(&rpc, &journal, &history, &retained.digest, policy, &test.funding, &test.assets);
+    let reviewed = evaluate(policy).unwrap();
+    assert_eq!((reviewed.reconciliation.baseline, reviewed.reconciliation.head), (first, head));
+    assert_eq!((reviewed.tip_timestamp, reviewed.age_seconds), (702, 4));
+    assert_eq!(reviewed.short.unwrap(), review::LegDepth { payout: review::Depth::Unobserved, credit: review::Depth::Unobserved });
+    assert!(matches!(evaluate(review::Policy { reference_time: 707, ..policy }),
+        Err(CaptureError::ResolutionReview(review::Error::StaleTip { age_seconds: 5 }))));
+    assert!(matches!(evaluate(review::Policy { reference_time: 701, ..policy }),
+        Err(CaptureError::ResolutionReview(review::Error::FutureTip { timestamp: 702 }))));
+    assert!(matches!(evaluate(review::Policy { producer_selection: [9; 32], ..policy }),
+        Err(CaptureError::ResolutionReview(review::Error::ProducerSelection))));
+    assert!(matches!(evaluate(review::Policy { expected_head: first.digest, ..policy }),
+        Err(CaptureError::ResolutionReview(review::Error::HeadMismatch { recorded })) if recorded == head.digest));
+}
+
+#[test]
+fn exact_head_review_refuses_a_coherent_restored_prefix() {
+    use resolution::review;
+
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let producers = producer_pins(pin);
+    let mut live = ViewHistory::create_pinned(&directory(), pin, producers.clone()).unwrap();
+    let before = live.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let head = live.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
+    let restored_path = directory();
+    let mut restored = ViewHistory::create_pinned(&restored_path, pin, producers.clone()).unwrap();
+    let old = restored.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    assert_eq!(old, before);
+    drop(restored);
+    let restored = ViewHistory::open_pinned(&restored_path, pin, producers.clone(), Some(before.digest)).unwrap();
+    let policy = review::Policy { expected_head: head.digest, producer_selection: producers.digest(), reference_time: 702,
+        maximum_age_seconds: 10, minimum_successors: 1 };
+    assert!(matches!(review::evaluate(&journal, &restored, &before.digest, policy, &test.funding, &test.assets, None, None),
+        Err(review::Error::HeadMismatch { recorded }) if recorded == before.digest));
+}
+
+#[test]
+fn exact_head_review_refuses_unpinned_history_even_at_a_matching_head() {
+    use resolution::review;
+
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let producers = producer_pins(pin);
+    let mut history = ViewHistory::create(&directory(), pin).unwrap();
+    let first = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let policy = review::Policy { expected_head: first.digest, producer_selection: producers.digest(), reference_time: 702,
+        maximum_age_seconds: 10, minimum_successors: 1 };
+    assert!(matches!(review::evaluate(&journal, &history, &first.digest, policy, &test.funding, &test.assets, None, None),
+        Err(review::Error::ProducerSelection)));
+}
+
 #[test]
 fn deduplicates_exact_bodies_across_checkpoints_and_replays_after_reopen() {
     let test = scenario();

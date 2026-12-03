@@ -261,6 +261,7 @@ struct MomentumPage {
 pub struct View {
     selection: Selection,
     tip: MomentumId,
+    tip_timestamp: Option<u64>,
     momentums: Vec<CheckedMomentum>,
     producer_selection: Option<Hash>,
 }
@@ -278,9 +279,10 @@ fn check_selection(selection: Selection) -> Result<(), Error> {
 fn frontier(
     bytes: &[u8], id: u64, selection: Selection,
     verify: &impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
-) -> Result<MomentumId, Error> {
+) -> Result<(MomentumId, u64), Error> {
     let raw = checked_result(bytes, id).map_err(Error::Rpc)?;
-    Ok(verify(&raw, selection.chain_id)?.id)
+    let momentum = verify(&raw, selection.chain_id)?;
+    Ok((momentum.id, momentum.timestamp))
 }
 
 fn width(selection: Selection, tip: MomentumId) -> Result<u64, Error> {
@@ -319,7 +321,7 @@ pub(crate) fn fixture_model_window(
     let selection = Selection { source_id: [1; 32], chain_id, anchor, first_request_id: 1 };
     let mut previous = anchor;
     let mut timestamp = 0;
-    let momentums = rows.iter().map(|(id, time, headers)| {
+    let momentums: Vec<_> = rows.iter().map(|(id, time, headers)| {
         assert_eq!(id.height, previous.height + 1);
         assert!(*time > timestamp);
         let checked = CheckedMomentum { id: *id, previous_hash: previous.hash, timestamp: *time, content: headers.clone() };
@@ -327,7 +329,8 @@ pub(crate) fn fixture_model_window(
         timestamp = *time;
         checked
     }).collect();
-    View { selection, tip: previous, momentums, producer_selection: None }
+    let tip_timestamp = momentums.last().map(|momentum: &CheckedMomentum| momentum.timestamp);
+    View { selection, tip: previous, tip_timestamp, momentums, producer_selection: None }
 }
 
 fn verify_window(
@@ -335,10 +338,10 @@ fn verify_window(
     verify: impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
 ) -> Result<View, Error> {
     check_selection(selection)?;
-    let tip = frontier(&transcript.frontier_before, selection.first_request_id, selection, &verify)?;
+    let (tip, timestamp) = frontier(&transcript.frontier_before, selection.first_request_id, selection, &verify)?;
     let width = width(selection, tip)?;
     let after_id = selection.first_request_id + if width == 0 { 1 } else { 2 };
-    if frontier(&transcript.frontier_after, after_id, selection, &verify)? != tip {
+    if frontier(&transcript.frontier_after, after_id, selection, &verify)? != (tip, timestamp) {
         return Err(Error::ChangedFrontier);
     }
     let mut momentums = Vec::new();
@@ -369,7 +372,7 @@ fn verify_window(
             }
         }
     }
-    Ok(View { selection, tip, momentums, producer_selection: None })
+    Ok(View { selection, tip, tip_timestamp: Some(timestamp), momentums, producer_selection: None })
 }
 
 fn read<S: ObservationSource>(source: &mut S, id: u64, method: &str, params: Value) -> Result<Vec<u8>, Error> {
@@ -405,7 +408,7 @@ fn observe_using<S: ObservationSource>(
     }
     let id = selection.first_request_id;
     let before = read(source, id, "ledger.getFrontierMomentum", json!([]))?;
-    let tip = frontier(&before, id, selection, &verify)?;
+    let (tip, _) = frontier(&before, id, selection, &verify)?;
     let width = width(selection, tip)?;
     let (momentums, after_id) = if width == 0 {
         (None, id + 1)
@@ -425,6 +428,10 @@ fn observe_using<S: ObservationSource>(
 impl View {
     pub fn tip(&self) -> MomentumId {
         self.tip
+    }
+
+    pub fn tip_timestamp(&self) -> Option<u64> {
+        self.tip_timestamp
     }
 
     pub fn producer_selection_digest(&self) -> Option<Hash> {

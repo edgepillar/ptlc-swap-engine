@@ -192,6 +192,22 @@ fn pinned_observation_refuses_an_unselected_frontier_before_the_page_query() {
 }
 
 #[test]
+fn a_pinned_anchor_only_window_retains_the_verified_frontier_timestamp() {
+    let fixture = vectors();
+    let rows = blocks(&fixture, "signed_first");
+    let row = &rows[0];
+    let producers = signed_view_producers();
+    let selected = view::Selection { anchor: producers[0].momentum, ..selection(&fixture["signed_anchor"]) };
+    let pins = view::ProducerPins::new(selected, &producers[..1]).unwrap();
+    let transcript = Transcript { frontier_before: reply(FIRST_ID, row), momentums: None,
+        frontier_after: reply(FIRST_ID + 1, row) };
+    let verified = view::verify_pinned_transcript(selected, &transcript, &pins).unwrap();
+    assert_eq!(verified.tip(), selected.anchor);
+    assert_eq!(verified.tip_timestamp(), Some(701));
+    assert_eq!(verified.producer_selection_digest(), Some(pins.digest()));
+}
+
+#[test]
 fn rechecks_retained_sends_without_reversing_durable_disclosure() {
     let fixture = vectors();
     let baseline = window(&fixture, "baseline");

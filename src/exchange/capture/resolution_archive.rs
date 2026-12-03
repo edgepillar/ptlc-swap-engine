@@ -94,6 +94,12 @@ struct StoredResolutionLeg {
     reclaim: Option<StoredReclaim>,
 }
 
+struct StoredResolution {
+    checkpoint: Hash,
+    short: Option<StoredResolutionLeg>,
+    long: Option<StoredResolutionLeg>,
+}
+
 impl StoredResolutionLeg {
     fn borrow(&self) -> resolution::Evidence<'_> {
         let reclaim = self.reclaim.as_ref().map(|stored| {
@@ -178,6 +184,36 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::Reconciliation, CaptureError> {
+        let stored = self.load_resolution(rpc_archive, journal, history, digest)?;
+        resolution::reconcile(journal, history, &stored.checkpoint, funding, assets,
+            stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
+            .map_err(CaptureError::ResolutionReplay)
+    }
+
+    /// Review the archived evidence under an independently supplied head, time and depth policy.
+    pub fn review_resolution(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &RecoveryJournal<'_>,
+        history: &ViewHistory,
+        digest: &Hash,
+        policy: resolution::review::Policy,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<resolution::review::Review, CaptureError> {
+        let stored = self.load_resolution(rpc_archive, journal, history, digest)?;
+        resolution::review::evaluate(journal, history, &stored.checkpoint, policy, funding, assets,
+            stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
+            .map_err(CaptureError::ResolutionReview)
+    }
+
+    fn load_resolution(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &RecoveryJournal<'_>,
+        history: &ViewHistory,
+        digest: &Hash,
+    ) -> Result<StoredResolution, CaptureError> {
         journal.status().map_err(CaptureError::Journal)?;
         let raw = self.read_verified(digest, "nswap", MAX_MANIFEST_BYTES)?;
         let manifest = Manifest::<RESOLUTION_REFERENCES>::decode(&raw, Format::ResolutionRpcReceipts)?;
@@ -187,8 +223,6 @@ impl CaptureArchive {
         let (short, long) = manifest.objects.split_at(RESOLUTION_PER_LEG);
         let short = load_resolution_leg(rpc_archive, history.source_id(), journal, Leg::Short, short)?;
         let long = load_resolution_leg(rpc_archive, history.source_id(), journal, Leg::Long, long)?;
-        resolution::reconcile(journal, history, &manifest.checkpoint, funding, assets,
-            short.as_ref().map(StoredResolutionLeg::borrow), long.as_ref().map(StoredResolutionLeg::borrow))
-            .map_err(CaptureError::ResolutionReplay)
+        Ok(StoredResolution { checkpoint: manifest.checkpoint, short, long })
     }
 }

@@ -37,6 +37,7 @@ pub enum CaptureError {
     Reconciliation(ReconcileError),
     Resolution(super::resolution::Error),
     ResolutionReplay(super::resolution::ReplayError),
+    ResolutionReview(super::resolution::review::Error),
 }
 
 impl From<io::Error> for CaptureError {

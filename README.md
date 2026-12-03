@@ -335,6 +335,21 @@ existing evidence usable. The custody regression uses signed momentum captures
 with pending funding and an unsigned reclaim object. Reclaim authorization and
 inclusion remain separate checks.
 
+### Review the current head and observed depth
+
+`CaptureArchive::review_resolution` checks the exact independently supplied
+history head and producer pin-set digest before assessing the current
+resolution. A valid older history prefix fails when the supplied checkpoint
+selects a later head. The review binds the signed frontier timestamp to the
+caller-supplied Unix reference time. It refuses a future timestamp or an age
+beyond the supplied bound. An age equal to the bound is accepted.
+
+Payout and account credit get separate depth results. Depth counts the
+verified successor momentums after the inclusion momentum. The caller supplies
+the minimum, including zero when appropriate. This read-only review leaves
+handoff decisions to their own admission policy. The external checkpoint,
+reference clock, canonicality and finality require independent evidence.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -377,6 +392,7 @@ cargo test --offline --release
 [Native combined resolution verification](evidence/nom-resolution.json).
 [Native combined resolution custody verification](evidence/nom-resolution-custody.json).
 [Native producer pin verification](evidence/nom-producer-pins.json).
+[Native head and depth review verification](evidence/nom-head-review.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

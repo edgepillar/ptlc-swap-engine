@@ -1,9 +1,11 @@
 //! Evaluate mutually exclusive consumption paths for each funded entry.
 
 use crate::{Hash, RecoveryJournal, funding, payout, reclaim, view::{self, Leg, MomentumId, Relation, View},
-    view_history::{self, Checkpoint, ViewHistory}};
+    view_history::{self, Checkpoint, ViewHistory, ViewPair}};
 
 use super::{LegEvidence, LegObservation, Progress, observe_leg};
+
+pub mod review;
 
 #[derive(Clone, Copy)]
 pub struct Evidence<'a> {
@@ -134,11 +136,22 @@ pub fn reconcile(
     long: Option<Evidence<'_>>,
 ) -> Result<Reconciliation, ReplayError> {
     let pair = history.checked_pair(baseline).map_err(ReplayError::History)?.ok_or(ReplayError::EmptyHistory)?;
+    reconcile_pair(journal, &pair, funding, assets, short, long)
+}
+
+fn reconcile_pair(
+    journal: &RecoveryJournal<'_>,
+    pair: &ViewPair,
+    funding: &funding::Opening,
+    assets: &payout::Opening,
+    short: Option<Evidence<'_>>,
+    long: Option<Evidence<'_>>,
+) -> Result<Reconciliation, ReplayError> {
     let previous = observe(journal, &pair.before, funding, assets, short, long).map_err(ReplayError::Previous)?;
-    let (relation, current) = if let Some(after) = pair.after {
+    let (relation, current) = if let Some(after) = &pair.after {
         let relation = after.relation_to(&pair.before).map_err(ReplayError::View)?;
         let current = if relation == Relation::Same { previous } else {
-            observe(journal, &after, funding, assets, short, long).map_err(ReplayError::Current)?
+            observe(journal, after, funding, assets, short, long).map_err(ReplayError::Current)?
         };
         (relation, current)
     } else {
