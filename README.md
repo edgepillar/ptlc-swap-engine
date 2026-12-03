@@ -97,6 +97,11 @@ and `action_permission` is `none`.
 [BIP341 signature message](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0341.mediawiki#common-signature-message).
 [BIP342 tapscript extension](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0342.mediawiki#common-signature-message-extension).
 
+The locked native suite passed 201 engine cases and 21 core cases on
+`aarch64-apple-darwin`. It checked three independently assembled signature
+digests and refusal of changed outpoints, witness data, recipient scripts
+and fee amounts. [Native claim template verification](evidence/bitcoin-claim-template-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
