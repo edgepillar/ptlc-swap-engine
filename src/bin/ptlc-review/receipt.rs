@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use ptlc_swap_engine::bitcoin::evidence_history::MAX_RECEIPT_BYTES;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -26,20 +27,28 @@ pub(super) const BITCOIN_PROOF: Format = Format {
     schema: "ptlc-bitcoin-funding-proof-receipt-v1",
     verification_schema: "ptlc-bitcoin-funding-proof-receipt-check-v1",
     domain: b"Zenon/PTLC/Bitcoin/funding-proof-receipt/v1\0",
-    max_bytes: 128 * 1024,
+    max_bytes: MAX_RECEIPT_BYTES,
 };
 
 pub(super) const BITCOIN_COMPARISON: Format = Format {
     schema: "ptlc-bitcoin-view-comparison-receipt-v1",
     verification_schema: "ptlc-bitcoin-view-comparison-receipt-check-v1",
     domain: b"Zenon/PTLC/Bitcoin/view-comparison-receipt/v1\0",
-    max_bytes: 128 * 1024,
+    max_bytes: MAX_RECEIPT_BYTES,
 };
 
 pub(super) struct Receipt {
     pub(super) document: Value,
     pub(super) digest: [u8; 32],
     format: Format,
+}
+
+impl Receipt {
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        let mut raw = self.document.to_string().into_bytes();
+        raw.push(b'\n');
+        raw
+    }
 }
 
 pub(super) fn build(evaluation: Evaluation) -> Receipt {
@@ -79,9 +88,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 pub(super) fn verify(recorded: &[u8], replay: &Receipt) -> Result<Value, &'static str> {
-    let mut exact = replay.document.to_string().into_bytes();
-    exact.push(b'\n');
-    if exact != recorded {
+    if replay.bytes() != recorded {
         return Err("receipt_mismatch");
     }
     Ok(json!({"schema":replay.format.verification_schema,"receipt_digest":hex(&replay.digest),"verified":true}))

@@ -12,6 +12,7 @@ mod config;
 mod observation_report;
 mod bitcoin_comparison;
 mod bitcoin_funding;
+mod bitcoin_history;
 mod bitcoin_receipt;
 mod entry_patch;
 mod receipt;
@@ -257,6 +258,8 @@ fn main() -> ExitCode {
             "ptlc-bitcoin-funding-proof-receipt-error-v1",
         Some(arg) if arg == "--bitcoin-comparison-receipt" || arg == "--verify-bitcoin-comparison-receipt" =>
             "ptlc-bitcoin-view-comparison-receipt-error-v1",
+        Some(arg) if arg == "--bitcoin-history-init" || arg == "--bitcoin-history-append" || arg == "--bitcoin-history-inspect" =>
+            "ptlc-bitcoin-evidence-history-error-v1",
         _ => "ptlc-nom-resolution-error-v1",
     };
     let outcome = match (first, args.next(), args.next(), args.next(), args.next()) {
@@ -272,7 +275,10 @@ fn main() -> ExitCode {
                 "       ptlc-review --bitcoin-receipt PROOF_CONFIG.json\n",
                 "       ptlc-review --verify-bitcoin-receipt PROOF_CONFIG.json RECEIPT.json\n",
                 "       ptlc-review --bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json\n",
-                "       ptlc-review --verify-bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json RECEIPT.json",
+                "       ptlc-review --verify-bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json RECEIPT.json\n",
+                "       ptlc-review --bitcoin-history-init PRIVATE_DIR INITIAL_PROOF.json\n",
+                "       ptlc-review --bitcoin-history-append PRIVATE_DIR APPEND_CONFIG.json\n",
+                "       ptlc-review --bitcoin-history-inspect PRIVATE_DIR SELECTED_CHECKPOINT",
             ));
             return ExitCode::SUCCESS;
         }
@@ -304,10 +310,20 @@ fn main() -> ExitCode {
         (Some(flag), Some(left), Some(right), Some(receipt), None) if flag == "--verify-bitcoin-comparison-receipt" => {
             bitcoin_receipt::verify_comparison(Path::new(&left), Path::new(&right), Path::new(&receipt))
         }
+        (Some(flag), Some(directory), Some(proof), None, None) if flag == "--bitcoin-history-init" => {
+            bitcoin_history::create(Path::new(&directory), Path::new(&proof))
+        }
+        (Some(flag), Some(directory), Some(config), None, None) if flag == "--bitcoin-history-append" => {
+            bitcoin_history::append(Path::new(&directory), Path::new(&config))
+        }
+        (Some(flag), Some(directory), Some(checkpoint), None, None) if flag == "--bitcoin-history-inspect" => {
+            bitcoin_history::inspect(Path::new(&directory), &checkpoint)
+        }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-compare" && path != "--bitcoin-receipt" && path != "--verify-bitcoin-receipt"
-            && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt" =>
+            && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt"
+            && path != "--bitcoin-history-init" && path != "--bitcoin-history-append" && path != "--bitcoin-history-inspect" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }

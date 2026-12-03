@@ -22,28 +22,35 @@ pub(super) fn verify_proof(path: &Path, receipt_path: &Path) -> Result<Value, &'
 }
 
 pub(super) fn comparison(left: &Path, right: &Path) -> Result<Value, &'static str> {
-    Ok(build_comparison(left, right)?.document)
+    Ok(replay_transition(left, right)?.comparison.document)
 }
 
 pub(super) fn verify_comparison(left: &Path, right: &Path, receipt_path: &Path) -> Result<Value, &'static str> {
     let recorded = BITCOIN_COMPARISON.read(receipt_path)?;
-    let replay = build_comparison(left, right)?;
-    receipt::verify(&recorded, &replay)
+    let replay = replay_transition(left, right)?;
+    receipt::verify(&recorded, &replay.comparison)
 }
 
-fn build_proof(report: Value) -> Result<Receipt, &'static str> {
+pub(super) fn build_proof(report: Value) -> Result<Receipt, &'static str> {
     BITCOIN_PROOF.issue_bounded(json!({"report":report}))
 }
 
-fn build_comparison(left: &Path, right: &Path) -> Result<Receipt, &'static str> {
+pub(super) struct TransitionReceipts {
+    pub previous: Receipt,
+    pub next: Receipt,
+    pub comparison: Receipt,
+}
+
+pub(super) fn replay_transition(left: &Path, right: &Path) -> Result<TransitionReceipts, &'static str> {
     let left = evaluate_proof(left)?;
     let right = evaluate_proof(right)?;
     let comparison = compare_evaluated(&left, &right)?;
     let left = build_proof(left.report)?;
     let right = build_proof(right.report)?;
-    BITCOIN_COMPARISON.issue_bounded(json!({
+    let comparison = BITCOIN_COMPARISON.issue_bounded(json!({
         "report":comparison,
         "left_proof_receipt_digest":hex(&left.digest),
         "right_proof_receipt_digest":hex(&right.digest),
-    }))
+    }))?;
+    Ok(TransitionReceipts { previous: left, next: right, comparison })
 }

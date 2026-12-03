@@ -2793,6 +2793,131 @@ fn bitcoin_view_comparison_reconciles_complete_archives_across_selected_branches
 }
 
 #[test]
+fn bitcoin_evidence_history_reopens_and_refuses_stale_rollback_or_torn_records() {
+    use bitcoin::hex::FromHex;
+
+    let root = directory();
+    let store = root.join("bitcoin-history");
+    private_directory(&store);
+    let fixture: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_spend_archive_v1.json")).unwrap();
+    let profiles: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_witness_v1.json")).unwrap();
+    let profile = &profiles["profiles"]["time"];
+    let write_hex = |name: &str, field: &Value| {
+        let path = root.join(name);
+        fs::write(&path, Vec::from_hex(field.as_str().unwrap()).unwrap()).unwrap();
+        path
+    };
+    let funding = write_hex("initial-funding.bin", &profile["funding_hex"]);
+    let configure = |name: &str| {
+        let case = &fixture["cases"][name];
+        let archived = case["archive"].as_array().unwrap();
+        let pins: Vec<_> = archived.iter().map(|block| json!({
+            "height":block["height"],"block_hash":block["hash"],"sha256":block["sha256"],
+            "raw_block":write_hex(&format!("{name}-{}.bin",block["height"].as_u64().unwrap()), &block["hex"]),
+        })).collect();
+        let config = json!({
+            "schema":"ptlc-bitcoin-funding-proof-v1",
+            "alice_xonly":profiles["alice_xonly"],"bob_xonly":profiles["bob_xonly"],"amount_sat":profiles["amount_sat"],
+            "refund_locktime":profile["locktime"],"txid":profile["txid"],"vout":profile["vout"],"raw_transaction":funding,
+            "inclusion":{
+                "block_hash":archived[0]["hash"],"merkle_block":write_hex(&format!("{name}-proof.bin"), &case["funding_merkle_hex"]),
+            },
+            "header_window":{
+                "headers":write_hex(&format!("{name}-headers.bin"), &case["headers_hex"]),"anchor_hash":fixture["genesis_hash"],
+                "anchor_height":0,"tip_hash":case["tip_hash"],"validation":"bitcoin_core_regtest","block_archive":pins,
+            },
+        });
+        let path = root.join(format!("{name}.json"));
+        fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        path
+    };
+    let before = configure("known_refund");
+    let after = configure("no_spend");
+    let cli = |flag: &str, arguments: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).args(arguments).output().unwrap()
+    };
+    let checked = |output: Output| {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        serde_json::from_str::<Value>(&serialized).unwrap()
+    };
+    let refused = |output: Output, code: &str| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let failure: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(failure, json!({"schema":"ptlc-bitcoin-evidence-history-error-v1","code":code}));
+    };
+    let initialized = checked(cli("--bitcoin-history-init", &[store.as_os_str(),before.as_os_str()]));
+    assert_eq!(initialized["status"], "initialized");
+    assert_eq!(initialized["transitions"], 0);
+    assert_eq!(initialized["initial"], initialized["head"]);
+    let initial = initialized["head"]["checkpoint"].as_str().unwrap();
+    let initial_proof = cli("--bitcoin-receipt", &[before.as_os_str()]);
+    assert!(initial_proof.status.success());
+    let initial_hash = hex(&Sha256::digest(&initial_proof.stdout));
+    assert_eq!(initialized["head"]["proof_receipt_sha256"], initial_hash);
+    assert_eq!(fs::read(store.join(format!("{initial_hash}.bproof"))).unwrap(), initial_proof.stdout);
+    let log = store.join("bitcoin-evidence-history-v1.log");
+    let original_log = fs::read(&log).unwrap();
+    let inspect = |pin: &str| cli("--bitcoin-history-inspect", &[store.as_os_str(),std::ffi::OsStr::new(pin)]);
+    let append_path = root.join("append.json");
+    let append = |prior: &Path, next: &Path, expected: &str| {
+        fs::write(&append_path, serde_json::to_vec(&json!({
+            "schema":"ptlc-bitcoin-history-append-v1","previous_proof":prior,"next_proof":next,"expected_head":expected,
+        })).unwrap()).unwrap();
+        cli("--bitcoin-history-append", &[store.as_os_str(),append_path.as_os_str()])
+    };
+    refused(append(&after, &before, initial), "bitcoin_history_prior_receipt_mismatch");
+    refused(append(&before, &after, &"00".repeat(32)), "bitcoin_history_head_mismatch");
+    assert_eq!(fs::read(&log).unwrap(), original_log);
+
+    let locked = fs::File::options().read(true).write(true).open(&log).unwrap();
+    locked.try_lock().unwrap();
+    refused(inspect(initial), "bitcoin_history_busy");
+    drop(locked);
+
+    let appended = checked(append(&before, &after, initial));
+    let current = appended["head"]["checkpoint"].as_str().unwrap();
+    assert_eq!(appended["status"], "appended");
+    assert_eq!(appended["transitions"], 1);
+    assert_ne!(initial, current);
+    let original_comparison = cli("--bitcoin-comparison-receipt", &[before.as_os_str(),after.as_os_str()]);
+    assert!(original_comparison.status.success());
+    let comparison_hash = hex(&Sha256::digest(&original_comparison.stdout));
+    let comparison_path = store.join(format!("{comparison_hash}.bcmp"));
+    assert_eq!(appended["head"]["comparison_receipt_sha256"], comparison_hash);
+    assert_eq!(fs::read(&comparison_path).unwrap(), original_comparison.stdout);
+    let comparison: Value = serde_json::from_slice(&original_comparison.stdout).unwrap();
+    assert_eq!(comparison["payload"]["report"]["relation"], "diverged");
+    let complete_log = fs::read(&log).unwrap();
+
+    let recovered = checked(inspect(initial));
+    assert_eq!(recovered["head"], appended["head"]);
+    assert_eq!(recovered["selected_checkpoint"], initialized["head"]);
+    assert_eq!(recovered["selected_checkpoint_is_head"], false);
+    assert_eq!(checked(inspect(current))["selected_checkpoint_is_head"], true);
+    assert_eq!(checked(append(&before, &after, initial))["status"], "already_recorded");
+    refused(append(&after, &before, initial), "bitcoin_history_head_mismatch");
+    assert_eq!(fs::read(&log).unwrap(), complete_log);
+
+    let mut tampered = original_comparison.stdout.clone();
+    tampered[0] ^= 1;
+    fs::write(&comparison_path, &tampered).unwrap();
+    refused(inspect(current), "bitcoin_history_receipt_digest");
+    assert_eq!(fs::read(&comparison_path).unwrap(), tampered);
+    fs::write(&comparison_path, original_comparison.stdout).unwrap();
+    fs::write(&log, &original_log).unwrap();
+    refused(inspect(current), "bitcoin_history_checkpoint_missing");
+    assert_eq!(fs::read(&log).unwrap(), original_log);
+    let mut interrupted = complete_log;
+    interrupted.extend([0x5a; 17]);
+    fs::write(&log, &interrupted).unwrap();
+    refused(inspect(initial), "bitcoin_history_invalid");
+    assert_eq!(fs::read(&log).unwrap(), interrupted);
+}
+
+#[test]
 fn bitcoin_regtest_header_window_requires_genesis_work_and_contextual_median_time() {
     use bitcoin::hex::FromHex;
 

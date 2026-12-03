@@ -428,6 +428,35 @@ The locked native suite passed 215 engine cases and 21 core cases on
 an altered supporting proof even when the comparison report stayed the same.
 [Native Bitcoin receipt replay verification](evidence/bitcoin-evidence-receipts-native.json).
 
+### Keep a Bitcoin evidence history
+
+```sh
+mkdir -m 700 BITCOIN_HISTORY
+ptlc-review --bitcoin-history-init BITCOIN_HISTORY INITIAL_PROOF.json
+ptlc-review --bitcoin-history-append BITCOIN_HISTORY APPEND_CONFIG.json
+ptlc-review --bitcoin-history-inspect BITCOIN_HISTORY SELECTED_CHECKPOINT
+```
+
+The first proof must include a selected header window. An append config
+uses `ptlc-bitcoin-history-append-v1` and supplies `expected_head`,
+`previous_proof` and `next_proof`. The writer replays both proofs and their
+comparison under an exclusive log lock. It checks the independently
+selected head and requires the previous proof receipt to match that head
+exactly. It syncs the next proof and comparison receipt before appending
+their hash-bound checkpoint. The latest exact retry returns
+`already_recorded` without appending a second record.
+
+The history holds up to 64 transitions. Proof and comparison receipt
+filenames use the SHA-256 of their exact file bytes, including the final
+newline, with extensions `.bproof` and `.bcmp`. Inspection uses a shared
+read-only lock, verifies the record chain and retained receipt bytes,
+and checks the supplied checkpoint occurred in that chain. It reports the
+selected checkpoint and current head, allowing a caller to recover a
+complete transition after an interrupted return. An incomplete log record
+requires separate recovery. Keep an independently retained checkpoint to
+detect rollback. Underlying proof replay uses the receipt verifier with
+the retained inputs. The history conveys no action permission.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
