@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{Hash, archive::PrivateDirectory, log::LockedFile};
 
+#[cfg(test)]
+mod tests;
+
 pub const MAX_RECEIPT_BYTES: usize = 128 * 1024;
 const MAGIC: &[u8] = b"PTLC-BITCOIN-EVIDENCE-HISTORY-v1\0";
 const DOMAIN: &[u8] = b"Zenon/PTLC/Bitcoin/evidence-history/v1\0";
@@ -150,6 +153,15 @@ impl History {
     }
 
     pub fn append(&mut self, expected: Hash, transition: Transition<'_>) -> Result<Append, Error> {
+        self.append_with(expected, transition, |log, record| log.write_all(record))
+    }
+
+    fn append_with(
+        &mut self,
+        expected: Hash,
+        transition: Transition<'_>,
+        write_record: impl FnOnce(&mut LockedFile, &[u8; RECORD_BYTES]) -> io::Result<()>,
+    ) -> Result<Append, Error> {
         let head = self.summary()?.head;
         let before = receipt_digest(transition.previous_proof)?;
         let next = receipt_digest(transition.next_proof)?;
@@ -192,7 +204,7 @@ impl History {
 
         self.uncertain = true;
         self.log.seek(SeekFrom::End(0)).map_err(|_| Error::WriteOutcomeUnknown)?;
-        self.log.write_all(&record).map_err(|_| Error::WriteOutcomeUnknown)?;
+        write_record(&mut self.log, &record).map_err(|_| Error::WriteOutcomeUnknown)?;
         self.log.sync_all().map_err(|_| Error::WriteOutcomeUnknown)?;
         self.log_bytes.extend(record);
         self.check_bytes().map_err(|_| Error::WriteOutcomeUnknown)?;

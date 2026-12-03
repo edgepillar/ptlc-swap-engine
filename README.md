@@ -464,6 +464,15 @@ rolled-back, altered or synthetically interrupted history. The incomplete
 tail control used synthetic bytes in a test directory.
 [Native Bitcoin evidence history verification](evidence/bitcoin-evidence-history-native.json).
 
+A separate process termination test covers three points during append.
+When the retained receipts precede the first log byte, the previous checkpoint
+remains current and an exact retry records the transition. A partial log record
+prevents inspection and reopening while preserving the recorded bytes. When
+the complete record was synced before acknowledgement, reopening finds the new
+checkpoint and an exact retry returns `already_recorded`. This test covers
+process termination with synthetic receipts on the host filesystem. Hardware
+power loss remains untested.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
