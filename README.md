@@ -147,6 +147,15 @@ point parities and refusal of a different point, recipient, amount,
 capture digest or account signature.
 [Native cross-chain point-lock verification](evidence/bitcoin-nom-point-lock-native.json).
 
+An optional `observed_unlock` object inside `nom_point_lock` supplies
+`block`, `block_hash` and `sha256` for a captured account-signed `Unlock`
+or `ProxyUnlock`. The witness must match the complete compressed point
+from the checked Create. The reviewer verifies the account signature,
+canonical calldata, entry ID and fixed recipient. Its report carries
+only public identifiers and the verification result. Confirmation,
+contract execution and payout require their own evidence.
+[Pinned NoM scalar and recipient rules](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L397-L426).
+
 For a selected-view confirmation review, add `confirmation` inside
 `nom_point_lock`. Supply `view_history` as the path to a retained
 producer-pinned history, `expected_head` as its independently selected

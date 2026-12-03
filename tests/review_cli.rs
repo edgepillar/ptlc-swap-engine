@@ -2334,6 +2334,23 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     assert_eq!(entry["confirmation"], "not_established");
     assert_eq!(entry["receive_execution"], "not_established");
     assert_eq!(report["claim_template"]["action_permission"], "none");
+    let mut unlock_check = config.clone();
+    let lock = &mut unlock_check["claim_template"]["alice_pre_signature"]["nom_point_lock"];
+    lock["observed_unlock"] = json!({"block":create_block,"block_hash":selected_lock["entry_id"],"sha256":"00".repeat(32)});
+    assert_proof_error(run(&unlock_check), "bitcoin_nom_unlock_digest");
+    let lock = &mut unlock_check["claim_template"]["alice_pre_signature"]["nom_point_lock"];
+    lock["observed_unlock"]["sha256"] = selected_lock["create_sha256"].clone();
+    assert_proof_error(run(&unlock_check), "bitcoin_nom_unlock_account_profile");
+
+    let mut changed_send: Value = serde_json::from_str(selected_lock["create_block_json"].as_str().unwrap()).unwrap();
+    changed_send["amount"] = json!("0");
+    let changed_send = serde_json::to_vec(&changed_send).unwrap();
+    let changed_path = root.join("changed-nom-send.json");
+    fs::write(&changed_path, &changed_send).unwrap();
+    let unlock = &mut unlock_check["claim_template"]["alice_pre_signature"]["nom_point_lock"]["observed_unlock"];
+    unlock["block"] = json!(changed_path);
+    unlock["sha256"] = json!(hex(&Sha256::digest(&changed_send)));
+    assert_proof_error(run(&unlock_check), "bitcoin_nom_unlock_account_authorization");
     config["claim_template"]["alice_pre_signature"]["nom_point_lock"]["recipient"] = point_locks["funder"].clone();
     assert_proof_error(run(&config), "bitcoin_nom_create_arguments");
 

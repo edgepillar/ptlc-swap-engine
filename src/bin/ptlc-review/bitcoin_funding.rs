@@ -159,6 +159,15 @@ struct NomPointLockInput {
     create_block: PathBuf,
     create_sha256: Hex<32>,
     confirmation: Option<NomConfirmationInput>,
+    observed_unlock: Option<NomUnlockInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NomUnlockInput {
+    block: PathBuf,
+    block_hash: Hex<32>,
+    sha256: Hex<32>,
 }
 
 #[derive(Deserialize)]
@@ -993,6 +1002,9 @@ fn review_nom_point_lock(
         "acknowledgement":{"height":checked.acknowledged.height,"hash":hex(&checked.acknowledged.hash)},
         "confirmation":"not_established","receive_execution":"not_established",
     });
+    if let Some(input) = input.observed_unlock {
+        document["observed_unlock"] = review_nom_unlock(&matched, input)?;
+    }
     let confirmed = if let Some(input) = input.confirmation {
         let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input)?;
         attach_nom_confirmation(&mut document, anchor, &confirmed, window);
@@ -1008,6 +1020,37 @@ fn review_nom_point_lock(
         },
     };
     Ok((checked.bitcoin, document, context))
+}
+
+fn review_nom_unlock(matched: &nom_point_lock::MatchedCreate, input: NomUnlockInput) -> Result<Value, &'static str> {
+    use nom_point_lock::unlock::{Error, Method};
+    let bytes = read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
+        InputError::Read => "bitcoin_nom_unlock_read",
+        InputError::Size => "bitcoin_nom_unlock_size",
+    })?;
+    let checked = matched.review_unlock(input.block_hash.0, nom_point_lock::Capture { bytes: &bytes, expected_sha256: input.sha256.0 })
+        .map_err(|error| match error {
+            Error::CaptureSize => "bitcoin_nom_unlock_size",
+            Error::CaptureDigest => "bitcoin_nom_unlock_digest",
+            Error::Rpc(_) => "bitcoin_nom_unlock_parse",
+            Error::AccountProfile => "bitcoin_nom_unlock_account_profile",
+            Error::Authorization | Error::AccountSignature(_) => "bitcoin_nom_unlock_account_authorization",
+            Error::CallEncoding => "bitcoin_nom_unlock_encoding",
+            Error::Entry => "bitcoin_nom_unlock_entry",
+            Error::Recipient => "bitcoin_nom_unlock_recipient",
+            Error::PointWitness => "bitcoin_nom_unlock_point_witness",
+        })?;
+    let method = match checked.method {
+        Method::Unlock => "unlock",
+        Method::ProxyUnlock => "proxy_unlock",
+    };
+    Ok(json!({
+        "status":"verified_account_signed_unlock","method":method,"sha256":hex(&checked.capture_sha256),
+        "account":{"address":hex(&checked.account.address),"height":checked.account.height,"hash":hex(&checked.account.hash)},
+        "acknowledgement":momentum(checked.acknowledged),"point_witness":"matched_selected_point",
+        "confirmation":"not_established","receive_execution":"not_established","payout":"not_established",
+        "action_permission":"none",
+    }))
 }
 
 fn review_nom_confirmation(

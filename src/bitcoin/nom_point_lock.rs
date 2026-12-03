@@ -14,6 +14,8 @@ use crate::{
 
 pub const MAX_CAPTURE_BYTES: usize = rpc::MAX_CAPTURE_BYTES;
 
+pub mod unlock;
+
 /// Independently selected NoM funding terms for this Bitcoin claim.
 #[derive(Clone, Copy)]
 pub struct Terms {
