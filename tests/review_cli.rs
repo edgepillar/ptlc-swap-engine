@@ -4107,6 +4107,37 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     spent["header_window"]["headers"] = json!(binary("joint-spent-headers.bin", &bitcoin["headers_hex"]));
     spent["header_window"]["tip_hash"] = bitcoin["tip_hash"].clone();
     spent["header_window"]["block_archive"] = json!(block_pins);
+    let mut outcome = spent.clone();
+    outcome["cross_chain_funding"] = Value::Null;
+    outcome["cross_chain_outcome"] = json!({"minimum_bitcoin_successors":0,"minimum_nom_successors":0});
+    let observed: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_witness_v1.json")).unwrap();
+    let observed_pre = &signatures["cases"][observed["matching_pre_signature_case"].as_u64().unwrap() as usize];
+    assert_ne!(&pre["wire_hex"].as_str().unwrap()[2..66], &observed_pre["wire_hex"].as_str().unwrap()[2..66]);
+    outcome["claim_template"]["observed_claim"] = json!({
+        "raw_transaction":binary("outcome-claim.bin",&observed["transaction_hex"]),"sha256":observed["transaction_sha256"],
+        "verify_adaptor_completion":true,"verify_completion_placement":true,
+    });
+    let output = run_proof(&outcome);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let selected_outcome = &report["cross_chain_outcome"];
+    assert_eq!(selected_outcome["observed_pattern"], "neither_placement_established");
+    assert_eq!(selected_outcome["paired_depth_met"], false);
+    assert_eq!(selected_outcome["bitcoin"]["archive_status"], "claim_observed_in_complete_archive");
+    assert_eq!(selected_outcome["bitcoin"]["claim_completion_status"], "different_nonce");
+    assert_eq!(selected_outcome["bitcoin"]["outcome"], Value::Null);
+    assert_eq!(selected_outcome["nom"]["checkpoint"], accepted);
+    assert_eq!(selected_outcome["nom"]["unlock_reviewed"], false);
+    assert_eq!(selected_outcome["nom"]["reclaim_reviewed"], false);
+    let receipt = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-receipt").arg(&input).output().unwrap();
+    assert!(receipt.status.success());
+    let record: Value = serde_json::from_slice(&receipt.stdout).unwrap();
+    assert_eq!(&record["payload"]["report"]["cross_chain_outcome"], selected_outcome);
+    let mut no_history = outcome.clone();
+    *no_history.pointer_mut(confirmation_path).unwrap() = Value::Null;
+    assert_proof_error(run_proof(&no_history), "bitcoin_cross_chain_outcome_nom_required");
+    outcome["header_window"]["block_archive"] = Value::Null;
+    assert_proof_error(run_proof(&outcome), "bitcoin_cross_chain_outcome_archive_required");
     let compared = compare_checked("--bitcoin-compare", &joint, &spent);
     assert_eq!(compared["relation"], "left_tip_is_ancestor");
     let combined = &compared["cross_chain_funding"];

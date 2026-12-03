@@ -715,6 +715,23 @@ the combined conditions hold on both, one or neither side. A proof receipt
 retains the result. Cross-chain clock binding, canonicality and finality
 remain unestablished, and the report authorizes no action.
 
+### Identify the observed outcome across both views
+
+Set `cross_chain_outcome` with the same successor minima, complete regtest
+archive and pinned NoM Create confirmation. Supply the available Bitcoin
+and NoM observations. A Bitcoin claim counts only with verified adaptor
+completion placement for the selected pre-signature and full point. A
+Bitcoin refund requires the exact locked-path witness and a satisfied lock
+at inclusion. The NoM outcome requires the verified recipient receive for
+Unlock or the verified funder receive for Reclaim.
+
+The report identifies two claims, two refunds, either direction of a mixed
+claim and refund, or missing placements. `paired_depth_met` separately checks
+the two successor minima. A visible Bitcoin spend without the matching
+adaptor completion may remain unresolved for the selected swap. Each
+pattern describes the selected evidence without selecting a canonical
+history, declaring finality or granting recovery authority.
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix

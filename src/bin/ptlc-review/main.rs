@@ -13,6 +13,7 @@ mod observation_report;
 mod bitcoin_comparison;
 mod bitcoin_funding;
 mod bitcoin_history;
+mod bitcoin_outcome;
 mod bitcoin_receipt;
 mod bitcoin_refund_pair;
 mod bitcoin_settlement;

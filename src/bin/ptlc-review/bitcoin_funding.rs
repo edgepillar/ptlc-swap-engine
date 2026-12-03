@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
+    bitcoin_outcome,
     bitcoin_refund_pair,
     bitcoin_settlement,
     config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
@@ -53,6 +54,7 @@ struct ProofInput {
     cross_chain_funding: Option<CrossChainFundingInput>,
     cross_chain_settlement: Option<bitcoin_settlement::Policy>,
     cross_chain_refund: Option<bitcoin_settlement::Policy>,
+    cross_chain_outcome: Option<bitcoin_settlement::Policy>,
     claim_template: Option<ClaimTemplateInput>,
     observed_refund: Option<ObservedRefundInput>,
 }
@@ -328,13 +330,20 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     if input.cross_chain_funding.is_some() && (input.timing.is_none() || input.claim_template.is_none()) {
         return Err("bitcoin_cross_chain_funding_inputs");
     }
-    if input.cross_chain_refund.is_some() {
-        let header = input.header_window.as_ref().ok_or("bitcoin_cross_chain_refund_archive_required")?;
+    let checked_archive_required = if input.cross_chain_outcome.is_some() {
+        Some(("bitcoin_cross_chain_outcome_archive_required", "bitcoin_cross_chain_outcome_regtest_required"))
+    } else if input.cross_chain_refund.is_some() {
+        Some(("bitcoin_cross_chain_refund_archive_required", "bitcoin_cross_chain_refund_regtest_required"))
+    } else {
+        None
+    };
+    if let Some((archive_required, regtest_required)) = checked_archive_required {
+        let header = input.header_window.as_ref().ok_or(archive_required)?;
         if header.validation != refund_context::HeaderPolicy::BitcoinCoreRegtest {
-            return Err("bitcoin_cross_chain_refund_regtest_required");
+            return Err(regtest_required);
         }
         if header.block_archive.is_none() {
-            return Err("bitcoin_cross_chain_refund_archive_required");
+            return Err(archive_required);
         }
     }
     if input.header_window.is_some() && input.inclusion.is_none() {
@@ -475,6 +484,12 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         }
         if let Some(archive) = &checked.archive {
             let resolved = resolve_archive(selected, archive, claim_spend, refund_spend);
+            let placement = requested_completion.map(|completion| completion_placement(archive, resolved, completion.check));
+            let refund = match (resolved, archive.spends.as_slice()) {
+                (ArchiveResolution::Observed(funding_spends::Resolution::RefundObserved(clock)), [spend]) =>
+                    Some((*spend, clock)),
+                _ => None,
+            };
             archive_resolution = Some(archive_resolution_report(report.outpoint, window, archive, resolved));
             document["funding_spend_scan"] = spend_archive_report(
                 window, archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
@@ -482,11 +497,6 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
             if let Some(policy) = input.cross_chain_refund {
                 let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or("bitcoin_cross_chain_refund_nom_required")?;
                 let (anchor, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_refund_nom_required")?;
-                let refund = match (resolved, archive.spends.as_slice()) {
-                    (ArchiveResolution::Observed(funding_spends::Resolution::RefundObserved(clock)), [spend]) =>
-                        Some((*spend, clock)),
-                    _ => None,
-                };
                 document["cross_chain_refund"] = bitcoin_refund_pair::report(policy,
                     bitcoin_refund_pair::BitcoinEvidence { window, archive_sha256: archive.archive_sha256,
                         status: archive_outcome(resolved).0, refund },
@@ -494,8 +504,18 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                         producer_selection: confirmed.producer_selection, reclaim: confirmed.reclaim.as_ref(),
                         terms: nom.terms, adaptor_point: nom.adaptor_point });
             }
-            if let (Some(claim), Some(completion)) = (&mut claim, requested_completion) {
-                let placement = completion_placement(archive, resolved, completion.check);
+            if let Some(policy) = input.cross_chain_outcome {
+                let required = "bitcoin_cross_chain_outcome_nom_required";
+                let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or(required)?;
+                let (anchor, confirmed) = nom.confirmed.as_ref().ok_or(required)?;
+                document["cross_chain_outcome"] = bitcoin_outcome::report(policy,
+                    bitcoin_outcome::BitcoinEvidence { window, archive_sha256: archive.archive_sha256,
+                        archive_status: archive_outcome(resolved).0, claim: placement.as_ref(), refund },
+                    bitcoin_outcome::NomEvidence { anchor: *anchor, checkpoint: confirmed.checkpoint,
+                        producer_selection: confirmed.producer_selection, unlock: confirmed.unlock.as_ref(),
+                        reclaim: confirmed.reclaim.as_ref(), terms: nom.terms, adaptor_point: nom.adaptor_point })?;
+            }
+            if let (Some(claim), Some(completion), Some(placement)) = (&mut claim, requested_completion, placement) {
                 claim.report["observed_claim"]["adaptor_completion_placement"] =
                     archive_completion_report(window, archive, &placement);
                 if let Some(policy) = input.cross_chain_settlement {
