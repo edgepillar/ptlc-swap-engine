@@ -428,13 +428,16 @@ commit reports an error, preserve the snapshot and manifest references in
 `CollectionError::HistoryAfterManifest` and reopen the history to check the
 outcome. A torn history still refuses reopen.
 
-`Collection::finish_retained` can complete a collection offline after a clean
-reopen. Supply the exact snapshot and manifest digests. It verifies the
-producer-pinned snapshot, candidate and account evidence, and the manifest's
-binding to the checkpoint computed from the current history tail. Repeating
-the call at the same committed checkpoint reuses it. A different predecessor
-or mismatched snapshot refuses completion. The call supplies no fresh RPC
-observation. Atomic node snapshots and live finality require independent evidence.
+`Collection::finish_manifest` can complete a collection offline after a clean
+reopen. Supply the digest of the selected `.nswap` file. New collection
+manifests carry the exact snapshot digest alongside the expected checkpoint.
+Earlier manifests can be completed with `Collection::finish_retained` by
+supplying both digests. Both calls verify the producer-pinned snapshot,
+candidate and account evidence, and the checkpoint computed from the history
+tail. Repeating the call at the same committed checkpoint reuses it.
+A different predecessor or mismatched snapshot refuses completion.
+These calls supply no fresh RPC observation. Atomic node snapshots and live
+finality require independent evidence.
 
 With `LoopbackHttpSource`, open the same private RPC archive directory for
 the source and for `Collection::rpc_archive`. Use the source's configured
@@ -493,6 +496,7 @@ cargo test --offline --release
 [Native bounded collection verification](evidence/nom-collection.json).
 [Native loopback collection and offline replay verification](evidence/nom-collection-loopback.json).
 [Native collection interruption and offline completion verification](evidence/nom-collection-restart.json).
+[Native manifest-only recovery and legacy compatibility verification](evidence/nom-collection-manifest.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

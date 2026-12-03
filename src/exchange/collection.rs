@@ -88,8 +88,19 @@ impl Collection<'_, '_> {
         commit_resolution(pending, retained)
     }
 
-    /// Complete an interrupted collection using explicitly selected local artifacts.
-    /// Recompute the checkpoint against the current tail and recheck the exact evidence.
+    /// Complete an interrupted collection from its archived manifest.
+    /// The manifest must name the exact retained snapshot.
+    pub fn finish_manifest(
+        &mut self,
+        manifest: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<RetainedResolution, CollectionError> {
+        self.finish(None, manifest, funding, assets)
+    }
+
+    /// Complete an interrupted collection using an explicitly selected snapshot.
+    /// This also accepts earlier resolution manifests without a snapshot field.
     pub fn finish_retained(
         &mut self,
         snapshot: &Hash,
@@ -97,11 +108,23 @@ impl Collection<'_, '_> {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<RetainedResolution, CollectionError> {
-        let (id, transcript) = self.history.retained_transcript(snapshot).map_err(CollectionError::History)?;
+        self.finish(Some(snapshot), manifest, funding, assets)
+    }
+
+    fn finish(
+        &mut self,
+        snapshot: Option<&Hash>,
+        manifest: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<RetainedResolution, CollectionError> {
+        let manifest = self.captures.read_resolution_manifest(self.journal, manifest).map_err(CollectionError::Evidence)?;
+        let snapshot = manifest.select_snapshot(snapshot).map_err(CollectionError::Evidence)?;
+        let (id, transcript) = self.history.retained_transcript(&snapshot).map_err(CollectionError::History)?;
         let (selection, _) = self.history.pinned_selection(id).ok_or(CollectionError::ProducerSelectionRequired)?;
         let pending = self.history.prepare_append(id, &transcript).map_err(CollectionError::History)?;
-        let retained = self.captures.check_pending_resolution(self.rpc_archive, self.journal, &pending,
-            selection.source_id, manifest, funding, assets).map_err(CollectionError::Evidence)?;
+        let retained = CaptureArchive::check_pending_resolution(self.rpc_archive, self.journal, &pending,
+            selection.source_id, &manifest, funding, assets).map_err(CollectionError::Evidence)?;
         commit_resolution(pending, retained)
     }
 
@@ -148,7 +171,7 @@ impl Collection<'_, '_> {
         let prepared = CaptureArchive::prepare_resolution(self.rpc_archive, self.journal, &view,
             selection.source_id, funding, assets, evidence).map_err(CollectionError::Evidence)?;
         let pending = self.history.prepare_append(plan.first_request_id, &transcript).map_err(CollectionError::History)?;
-        let retained = self.captures.retain_prepared_resolution(pending.checkpoint(), prepared)
+        let retained = self.captures.retain_collected_resolution(pending.checkpoint(), prepared)
             .map_err(CollectionError::Evidence)?;
         Ok((pending, retained))
     }

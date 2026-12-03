@@ -60,7 +60,7 @@ pub fn review(value: &Review) -> Value {
 
 pub fn error(error: CaptureError) -> &'static str {
     match error {
-        CaptureError::Manifest | CaptureError::Digest => "capture_manifest",
+        CaptureError::Manifest | CaptureError::Digest | CaptureError::SnapshotSelection => "capture_manifest",
         CaptureError::Agreement => "agreement",
         CaptureError::CandidateSelection => "candidate_selection",
         CaptureError::AccountRead(_) => "rpc_archive",

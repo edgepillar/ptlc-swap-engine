@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use crate::{Hash, RecoveryJournal, ReviewJournal, ShortEvidence, account_rpc, archive::ExchangeArchive, exchange::resolution,
     funding, payout, reclaim, view::{Leg, View}, view_history::{Checkpoint, PendingAppend, ReviewHistory, ViewHistory}};
 
-use super::{CaptureArchive, CaptureError, Format, MAX_MANIFEST_BYTES, Manifest, NO_OBJECT, PER_LEG,
+use super::{COLLECTION_MAGIC, CaptureArchive, CaptureError, Format, MAX_MANIFEST_BYTES, Manifest, NO_OBJECT, PER_LEG,
     RESOLUTION_PER_LEG, RESOLUTION_REFERENCES, RpcLegEvidence, StoredLeg, load_leg, read_rpc};
 
 /// References for one reclaim attempt as retained by-hash RPC receipts.
@@ -36,6 +36,63 @@ pub(in crate::exchange) struct PreparedResolution {
     binding: Hash,
     objects: [Hash; RESOLUTION_REFERENCES],
     observation: resolution::Observation,
+}
+
+pub(in crate::exchange) struct ResolutionManifest {
+    digest: Hash,
+    record: Manifest<RESOLUTION_REFERENCES>,
+}
+
+impl ResolutionManifest {
+    pub(in crate::exchange) fn select_snapshot(&self, supplied: Option<&Hash>) -> Result<Hash, CaptureError> {
+        match supplied {
+            Some(snapshot) => {
+                self.check_snapshot(snapshot)?;
+                Ok(*snapshot)
+            }
+            None => self.record.snapshot.ok_or(CaptureError::SnapshotSelection),
+        }
+    }
+
+    fn check_snapshot(&self, snapshot: &Hash) -> Result<(), CaptureError> {
+        if self.record.snapshot.is_some_and(|selected| selected != *snapshot) {
+            return Err(CaptureError::SnapshotSelection);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collected_manifest_requires_an_exact_nonzero_snapshot_field() {
+        let mut objects = [NO_OBJECT; RESOLUTION_REFERENCES];
+        objects[0] = [3; 32];
+        let mut record = Manifest { format: Format::CollectedResolution, binding: [1; 32],
+            checkpoint: [2; 32], snapshot: Some([4; 32]), objects };
+        let raw = record.encode().unwrap();
+        let parsed = Manifest::decode(&raw, Format::CollectedResolution).unwrap();
+        let manifest = ResolutionManifest { digest: Sha256::digest(&raw).into(), record: parsed };
+        assert_eq!(manifest.select_snapshot(None).unwrap(), [4; 32]);
+        assert!(matches!(manifest.check_snapshot(&[5; 32]), Err(CaptureError::SnapshotSelection)));
+        assert!(Manifest::<RESOLUTION_REFERENCES>::decode(&raw, Format::ResolutionRpcReceipts).is_err());
+        assert!(Manifest::<RESOLUTION_REFERENCES>::decode(&raw[..raw.len() - 1], Format::CollectedResolution).is_err());
+        let mut zero_snapshot = raw;
+        let start = COLLECTION_MAGIC.len() + 64;
+        zero_snapshot[start..start + 32].fill(0);
+        assert!(Manifest::<RESOLUTION_REFERENCES>::decode(&zero_snapshot, Format::CollectedResolution).is_err());
+
+        record.snapshot = None;
+        assert!(record.encode().is_err());
+        record.format = Format::ResolutionRpcReceipts;
+        let legacy = record.encode().unwrap();
+        let legacy = Manifest::decode(&legacy, Format::ResolutionRpcReceipts).unwrap();
+        let legacy = ResolutionManifest { digest: [6; 32], record: legacy };
+        assert!(matches!(legacy.select_snapshot(None), Err(CaptureError::SnapshotSelection)));
+        assert_eq!(legacy.select_snapshot(Some(&[4; 32])).unwrap(), [4; 32]);
+    }
 }
 
 fn candidate_pin(journal: &RecoveryJournal<'_>, leg: Leg) -> Hash {
@@ -101,7 +158,6 @@ struct StoredResolutionLeg {
 }
 
 struct StoredResolution {
-    checkpoint: Hash,
     short: Option<StoredResolutionLeg>,
     long: Option<StoredResolutionLeg>,
 }
@@ -162,7 +218,7 @@ impl CaptureArchive {
     ) -> Result<RetainedResolution, CaptureError> {
         let (checkpoint, view) = history.checked_view(selected).map_err(CaptureError::History)?;
         let prepared = Self::prepare_resolution(rpc_archive, journal, &view, history.source_id(), funding, assets, evidence)?;
-        self.retain_prepared_resolution(checkpoint, prepared)
+        self.retain_prepared_resolution(checkpoint, prepared, None)
     }
 
     pub(in crate::exchange) fn prepare_resolution(
@@ -191,37 +247,44 @@ impl CaptureArchive {
         Ok(PreparedResolution { binding: journal.terms.binding, objects, observation })
     }
 
-    pub(in crate::exchange) fn retain_prepared_resolution(
+    pub(in crate::exchange) fn retain_collected_resolution(
         &self, checkpoint: Checkpoint, prepared: PreparedResolution,
+    ) -> Result<RetainedResolution, CaptureError> {
+        self.retain_prepared_resolution(checkpoint, prepared, Some(checkpoint.snapshot))
+    }
+
+    fn retain_prepared_resolution(
+        &self, checkpoint: Checkpoint, prepared: PreparedResolution, snapshot: Option<Hash>,
     ) -> Result<RetainedResolution, CaptureError> {
         if checkpoint.tip != prepared.observation.tip {
             return Err(CaptureError::Manifest);
         }
         let PreparedResolution { binding, objects, observation } = prepared;
-        let digest = self.retain_manifest(Manifest { format: Format::ResolutionRpcReceipts, binding,
-            checkpoint: checkpoint.digest, objects })?;
+        let format = if snapshot.is_some() { Format::CollectedResolution } else { Format::ResolutionRpcReceipts };
+        let digest = self.retain_manifest(Manifest { format, binding,
+            checkpoint: checkpoint.digest, snapshot, objects })?;
         Ok(RetainedResolution { digest, checkpoint, observation })
     }
 
     pub(in crate::exchange) fn check_pending_resolution(
-        &self,
         rpc_archive: &ExchangeArchive,
         journal: &RecoveryJournal<'_>,
         pending: &PendingAppend<'_>,
         source_id: Hash,
-        digest: &Hash,
+        manifest: &ResolutionManifest,
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<RetainedResolution, CaptureError> {
-        let stored = self.load_resolution(rpc_archive, journal, source_id, digest)?;
         let checkpoint = pending.checkpoint();
-        if stored.checkpoint != checkpoint.digest {
+        if manifest.record.checkpoint != checkpoint.digest {
             return Err(CaptureError::History(crate::view_history::Error::MissingCheckpoint));
         }
+        manifest.check_snapshot(&checkpoint.snapshot)?;
+        let stored = Self::load_resolution(rpc_archive, journal, source_id, manifest)?;
         let observation = resolution::observe(journal, pending.view(), funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::Resolution)?;
-        Ok(RetainedResolution { digest: *digest, checkpoint, observation })
+        Ok(RetainedResolution { digest: manifest.digest, checkpoint, observation })
     }
 
     /// Compare both paths using only the objects and candidate selections named by the manifest.
@@ -234,10 +297,13 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::Reconciliation, CaptureError> {
-        let stored = self.load_resolution(rpc_archive, journal, history.source_id(), digest)?;
-        resolution::reconcile(journal, history, &stored.checkpoint, funding, assets,
+        let manifest = self.read_resolution_manifest(journal, digest)?;
+        let stored = Self::load_resolution(rpc_archive, journal, history.source_id(), &manifest)?;
+        let result = resolution::reconcile(journal, history, &manifest.record.checkpoint, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
-            .map_err(CaptureError::ResolutionReplay)
+            .map_err(CaptureError::ResolutionReplay)?;
+        manifest.check_snapshot(&result.baseline.snapshot)?;
+        Ok(result)
     }
 
     /// Review the archived evidence under an independently supplied head, time and depth policy.
@@ -251,10 +317,13 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::review::Review, CaptureError> {
-        let stored = self.load_resolution(rpc_archive, journal, history.source_id(), digest)?;
-        resolution::review::evaluate(journal, history, &stored.checkpoint, policy, funding, assets,
+        let manifest = self.read_resolution_manifest(journal, digest)?;
+        let stored = Self::load_resolution(rpc_archive, journal, history.source_id(), &manifest)?;
+        let result = resolution::review::evaluate(journal, history, &manifest.record.checkpoint, policy, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
-            .map_err(CaptureError::ResolutionReview)
+            .map_err(CaptureError::ResolutionReview)?;
+        manifest.check_snapshot(&result.reconciliation.baseline.snapshot)?;
+        Ok(result)
     }
 
     /// Review the selected evidence while holding shared, read-only journal and history locks.
@@ -271,22 +340,28 @@ impl CaptureArchive {
         self.review_resolution(rpc_archive, journal.journal(), history.history(), digest, policy, funding, assets)
     }
 
+    pub(in crate::exchange) fn read_resolution_manifest(&self, journal: &RecoveryJournal<'_>, digest: &Hash)
+        -> Result<ResolutionManifest, CaptureError>
+    {
+        journal.status().map_err(CaptureError::Journal)?;
+        let raw = self.read_verified(digest, "nswap", MAX_MANIFEST_BYTES)?;
+        let format = if raw.starts_with(COLLECTION_MAGIC) { Format::CollectedResolution } else { Format::ResolutionRpcReceipts };
+        let record = Manifest::<RESOLUTION_REFERENCES>::decode(&raw, format)?;
+        if record.binding != journal.terms.binding {
+            return Err(CaptureError::Agreement);
+        }
+        Ok(ResolutionManifest { digest: *digest, record })
+    }
+
     fn load_resolution(
-        &self,
         rpc_archive: &ExchangeArchive,
         journal: &RecoveryJournal<'_>,
         source_id: Hash,
-        digest: &Hash,
+        manifest: &ResolutionManifest,
     ) -> Result<StoredResolution, CaptureError> {
-        journal.status().map_err(CaptureError::Journal)?;
-        let raw = self.read_verified(digest, "nswap", MAX_MANIFEST_BYTES)?;
-        let manifest = Manifest::<RESOLUTION_REFERENCES>::decode(&raw, Format::ResolutionRpcReceipts)?;
-        if manifest.binding != journal.terms.binding {
-            return Err(CaptureError::Agreement);
-        }
-        let (short, long) = manifest.objects.split_at(RESOLUTION_PER_LEG);
+        let (short, long) = manifest.record.objects.split_at(RESOLUTION_PER_LEG);
         let short = load_resolution_leg(rpc_archive, source_id, journal, Leg::Short, short)?;
         let long = load_resolution_leg(rpc_archive, source_id, journal, Leg::Long, long)?;
-        Ok(StoredResolution { checkpoint: manifest.checkpoint, short, long })
+        Ok(StoredResolution { short, long })
     }
 }
