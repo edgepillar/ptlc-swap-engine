@@ -596,6 +596,18 @@ adjacent comparison receipt, then checks them against the exact retained file
 bytes. It works on complete recovered copies with the original inputs.
 Replay leaves the history unchanged and grants no action permission.
 
+For witness continuity, include `witness_binding` in the replay config.
+Select `claim_template_sha256`, `alice_pre_signature_sha256` and the 33-byte
+`adaptor_point` in lowercase hex. After checking the retained proof and
+comparison receipts, replay summarizes the matching Bitcoin claim completion
+and matching account-signed type-2 NoM Unlock captures. It records the first
+verified input for each chain, any matching capture in the head input and
+the number of matching replayed proofs. The first verified input remains
+visible when later inputs omit the capture or its placement. The optional
+summary leaves the log and proof receipts unchanged. Proof indexes describe
+replay order. Public dissemination, disclosure time, canonicality and finality
+require separate evidence.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp

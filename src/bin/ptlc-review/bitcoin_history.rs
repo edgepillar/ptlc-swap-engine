@@ -10,6 +10,7 @@ use super::{
     bitcoin_comparison::compare_evaluated,
     bitcoin_funding::evaluate_proof,
     bitcoin_receipt::{build_comparison, build_proof, replay_transition},
+    bitcoin_witness_history,
     config::{Hex, hex, read_config_bytes},
 };
 
@@ -28,6 +29,7 @@ struct ReplayInput {
     schema: String,
     required_head: Hex<32>,
     proofs: Vec<PathBuf>,
+    witness_binding: Option<bitcoin_witness_history::Input>,
 }
 
 pub(super) fn create(directory: &Path, proof: &Path) -> Result<Value, &'static str> {
@@ -85,23 +87,34 @@ pub(super) fn replay(directory: &Path, inputs: &Path) -> Result<Value, &'static 
     }
     let mut previous_receipt = build_proof(&previous.report)?;
     history.verify_receipts(0, &previous_receipt.bytes(), None).map_err(history_error)?;
+    let mut witness_trace = input.witness_binding.map(bitcoin_witness_history::Trace::new);
+    if let Some(trace) = &mut witness_trace {
+        trace.record(0, previous_receipt.digest, previous.witnesses.as_ref());
+    }
     for (index, proof) in subsequent.iter().enumerate() {
         let next = evaluate_proof(proof)?;
         let comparison = compare_evaluated(&previous, &next)?;
         let next_receipt = build_proof(&next.report)?;
         let comparison = build_comparison(comparison, &previous_receipt, &next_receipt)?;
         history.verify_receipts(index + 1, &next_receipt.bytes(), Some(&comparison.bytes())).map_err(history_error)?;
+        if let Some(trace) = &mut witness_trace {
+            trace.record(index + 1, next_receipt.digest, next.witnesses.as_ref());
+        }
         previous = next;
         previous_receipt = next_receipt;
     }
 
     let reviewed = history.summary().map_err(history_error)?;
-    Ok(json!({
+    let mut report = json!({
         "schema":"ptlc-bitcoin-evidence-history-replay-v1","status":"replayed",
         "head":checkpoint(reviewed.head),"replayed_proofs":input.proofs.len(),"replayed_comparisons":reviewed.transitions,
         "receipt_integrity":"replayed_exact_stored_bytes","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
-    }))
+    });
+    if let Some(trace) = witness_trace {
+        report["witness_history"] = trace.report();
+    }
+    Ok(report)
 }
 
 pub(super) fn inspect_tail(directory: &Path, required: &OsStr, expected_digest: Option<&OsStr>) -> Result<Value, &'static str> {

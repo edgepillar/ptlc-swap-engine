@@ -21,6 +21,7 @@ use super::{
     bitcoin_outcome,
     bitcoin_refund_pair,
     bitcoin_settlement,
+    bitcoin_witness_history::{BitcoinWitness, Evidence as WitnessEvidence, NomWitness},
     config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
     entry_patch::{self, FilePin, PatchWindow},
     observation_report::momentum,
@@ -250,6 +251,7 @@ pub(super) struct ProofEvaluation {
     pub cross_chain_settlement: Option<bitcoin_settlement::Review>,
     pub cross_chain_outcome: Option<bitcoin_outcome::Selection>,
     pub adaptor_completion: Option<CompletionObservation>,
+    pub witnesses: Option<WitnessEvidence>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -520,6 +522,9 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 cross_chain_outcome = comparison;
             }
             if let (Some(claim), Some(completion), Some(placement)) = (&mut claim, requested_completion, placement) {
+                if let Some(witness) = claim.witnesses.as_mut().and_then(|evidence| evidence.bitcoin.as_mut()) {
+                    witness.archive_position = placement.spend;
+                }
                 claim.report["observed_claim"]["adaptor_completion_placement"] =
                     archive_completion_report(window, archive, &placement);
                 if let Some(policy) = input.cross_chain_settlement {
@@ -541,8 +546,10 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         }
         view = Some(checked);
     }
+    let mut witnesses = None;
     if let Some(claim) = claim {
         document["claim_template"] = claim.report;
+        witnesses = claim.witnesses;
     }
     if let Some((refund, _)) = observed_refund {
         document["observed_refund"] = refund;
@@ -553,7 +560,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
     Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, cross_chain_settlement,
-        cross_chain_outcome, adaptor_completion })
+        cross_chain_outcome, adaptor_completion, witnesses })
 }
 
 fn review_cross_chain_funding(
@@ -774,6 +781,7 @@ struct ClaimReview {
     spend: Option<ObservedSpend>,
     nom: Option<NomFundingContext>,
     archive_completion: Option<CompletionRequest>,
+    witnesses: Option<WitnessEvidence>,
 }
 
 struct NomFundingContext {
@@ -781,6 +789,7 @@ struct NomFundingContext {
     terms: CrossChainTerms,
     adaptor_point: [u8; 33],
     confirmed: Option<(AnchorPin, nom_point_lock::ConfirmationReview)>,
+    unlock_witness: Option<NomWitness>,
 }
 
 fn review_claim_template(
@@ -809,6 +818,7 @@ fn review_claim_template(
     });
     let mut selected_pre_signature = None;
     let mut nom_context = None;
+    let mut witnesses = None;
     if let Some(pre) = input.alice_pre_signature {
         let (verified, nom) = if let Some(nom) = pre.nom_point_lock {
             let (verified, document, context) = review_nom_point_lock(
@@ -821,6 +831,12 @@ fn review_claim_template(
                 .map_err(claim_error)?, None)
         };
         selected_pre_signature = Some((verified.adaptor_point, pre.wire_hex.0));
+        witnesses = Some(WitnessEvidence {
+            binding: CompletionBinding { template_sha256: claim.raw_template_sha256,
+                pre_signature_sha256: verified.wire_sha256, adaptor_point: verified.adaptor_point },
+            nom: nom_context.as_ref().and_then(|context| context.unlock_witness),
+            bitcoin: None,
+        });
         let mut pre_report = json!({
             "status":"verified_for_template", "alice_xonly":hex(&verified.alice_xonly),
             "adaptor_point":hex(&verified.adaptor_point), "wire_sha256":hex(&verified.wire_sha256),
@@ -834,13 +850,16 @@ fn review_claim_template(
         let pin = selected_pre_signature.as_ref().map(|(adaptor_point, wire)| claim_witness::CompletionPin {
             adaptor_point: *adaptor_point, wire,
         });
-        let (report, spend, completion) = review_claim_witness(&template, observed, pin)?;
-        document["observed_claim"] = report;
-        (Some(spend), completion)
+        let checked = review_claim_witness(&template, observed, pin)?;
+        document["observed_claim"] = checked.report;
+        if let Some(evidence) = &mut witnesses {
+            evidence.bitcoin = checked.witness;
+        }
+        (Some(checked.spend), checked.archive_completion)
     } else {
         (None, None)
     };
-    Ok(ClaimReview { report: document, spend, nom: nom_context, archive_completion })
+    Ok(ClaimReview { report: document, spend, nom: nom_context, archive_completion, witnesses })
 }
 
 #[derive(Clone, Copy)]
@@ -856,9 +875,16 @@ impl ObservedSpend {
     }
 }
 
+struct CheckedClaimWitness {
+    report: Value,
+    spend: ObservedSpend,
+    archive_completion: Option<CompletionRequest>,
+    witness: Option<BitcoinWitness>,
+}
+
 fn review_claim_witness(
     claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<claim_witness::CompletionPin<'_>>,
-) -> Result<(Value, ObservedSpend, Option<CompletionRequest>), &'static str> {
+) -> Result<CheckedClaimWitness, &'static str> {
     if input.compare_completion_placement && !input.verify_completion_placement {
         return Err("bitcoin_claim_comparison_requires_completion_placement");
     }
@@ -912,10 +938,13 @@ fn review_claim_witness(
     } else {
         None
     };
-    let request = completion.filter(|_| input.verify_completion_placement).map(|check| CompletionRequest {
+    let archive_completion = completion.filter(|_| input.verify_completion_placement).map(|check| CompletionRequest {
         check, comparison, capture: spend.identity(),
     });
-    Ok((report, spend, request))
+    let witness = (completion == Some(claim_witness::Completion::Matched)).then(|| BitcoinWitness {
+        capture: spend.identity(), capture_sha256: checked.transaction_sha256, archive_position: None,
+    });
+    Ok(CheckedClaimWitness { report, spend, archive_completion, witness })
 }
 
 fn review_refund_witness(
@@ -1143,6 +1172,11 @@ fn review_nom_point_lock(
             nom_chain_id: terms.chain_id, nom_entry_id: checked.create.hash, nom_capture_sha256: checked.capture_sha256,
             claim_template_sha256: template.report().raw_template_sha256, alice_pre_signature_sha256: checked.bitcoin.wire_sha256,
         },
+        unlock_witness: unlock.as_ref().map(|unlock| {
+            let observed = unlock.verified.report();
+            NomWitness { chain_id: terms.chain_id, entry_id: checked.create.hash, create_sha256: checked.capture_sha256,
+                unlock_hash: observed.account.hash, capture_sha256: observed.capture_sha256 }
+        }),
     };
     Ok((checked.bitcoin, document, context))
 }

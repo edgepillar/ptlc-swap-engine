@@ -17,6 +17,7 @@ mod bitcoin_outcome;
 mod bitcoin_receipt;
 mod bitcoin_refund_pair;
 mod bitcoin_settlement;
+mod bitcoin_witness_history;
 mod entry_patch;
 mod receipt;
 mod report;

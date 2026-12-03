@@ -2632,6 +2632,74 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             assert_eq!(absent["status"], "claim_not_observed_in_archive");
             assert_eq!(absent["position"], Value::Null);
 
+            let store = root.join("claim-witness-history");
+            private_directory(&store);
+            let save = |name: &str, value: &Value| {
+                let path = root.join(name);
+                fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+                path
+            };
+            let proof_paths = [
+                save("placed-claim-proof.json", &config),
+                save("displaced-claim-proof.json", &earlier),
+                save("absent-claim-proof.json", &{
+                    let mut without_capture = earlier.clone();
+                    without_capture["claim_template"].as_object_mut().unwrap().remove("observed_claim");
+                    without_capture
+                }),
+            ];
+            let history = |command: &str, path: &Path| {
+                let output = Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
+                    .arg(command).arg(&store).arg(path).output().unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                let result = String::from_utf8(output.stdout).unwrap();
+                assert!(!result.contains(root.to_str().unwrap()));
+                assert!(!result.contains(claim["transaction_hex"].as_str().unwrap()));
+                serde_json::from_str::<Value>(&result).unwrap()
+            };
+            let append = |head: &Value, previous: &Path, next: &Path| {
+                let path = save("claim-witness-append.json", &json!({
+                    "schema":"ptlc-bitcoin-history-append-v1","expected_head":head["head"]["checkpoint"],
+                    "previous_proof":previous,"next_proof":next,
+                }));
+                history("--bitcoin-history-append", &path)
+            };
+            let init = history("--bitcoin-history-init", &proof_paths[0]);
+            let displaced = append(&init, &proof_paths[0], &proof_paths[1]);
+            let binding = json!({
+                "claim_template_sha256":checked["claim_template"]["raw_template_sha256"],
+                "alice_pre_signature_sha256":pre["wire_sha256"],"adaptor_point":pre["expected_adaptor_point"],
+            });
+            let mut replay = json!({"schema":"ptlc-bitcoin-history-replay-v1","required_head":displaced["head"]["checkpoint"],
+                "proofs":proof_paths[..2],"witness_binding":binding});
+            let replay_path = "claim-witness-replay.json";
+            let checked = history("--bitcoin-history-replay", &save(replay_path, &replay));
+            let witness = &checked["witness_history"];
+            assert_eq!(witness["matching_proofs"], 2);
+            assert_eq!(witness["bitcoin"]["first_verified_input"]["proof_receipt_digest"], receipt["digest"]);
+            assert_eq!(witness["bitcoin"]["first_verified_input"]["capture"]["wtxid"], claim["wtxid"]);
+            assert_eq!(witness["bitcoin"]["first_verified_input"]["capture"]["archive_position"]["height"], 2);
+            assert_eq!(witness["bitcoin"]["head_verified_input"]["capture"]["archive_position"], Value::Null);
+
+            let head = append(&displaced, &proof_paths[1], &proof_paths[2]);
+            replay["required_head"] = head["head"]["checkpoint"].clone();
+            replay["proofs"] = json!(proof_paths);
+            let log = store.join("bitcoin-evidence-history-v1.log");
+            let bytes_before = fs::read(&log).unwrap();
+            let reviewed = history("--bitcoin-history-replay", &save(replay_path, &replay));
+            let trace = &reviewed["witness_history"];
+            assert_eq!(trace["status"], "witness_verified_in_replayed_inputs");
+            assert_eq!(trace["matching_proofs"], 3);
+            assert_eq!(trace["bitcoin"]["verified_input_count"], 2);
+            assert_eq!(trace["bitcoin"]["first_verified_input"], witness["bitcoin"]["first_verified_input"]);
+            assert_eq!(trace["bitcoin"]["head_verified_input"], Value::Null);
+            assert_eq!(trace["public_dissemination"], "not_established");
+            assert_eq!(trace["action_permission"], "none");
+            replay.as_object_mut().unwrap().remove("witness_binding");
+            let legacy_replay = history("--bitcoin-history-replay", &save(replay_path, &replay));
+            assert!(legacy_replay.get("witness_history").is_none());
+            assert_eq!(fs::read(log).unwrap(), bytes_before);
+
             let compare_proofs = |flag: &str, left: &Value, right: &Value| {
                 let left_path = root.join("completion-left.json");
                 let right_path = root.join("completion-right.json");
