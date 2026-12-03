@@ -9,6 +9,7 @@ pub mod archive;
 pub mod local_http;
 pub mod scan;
 pub mod view;
+pub mod view_history;
 pub mod payout;
 
 pub use rpc::{RpcError, RpcObservation};

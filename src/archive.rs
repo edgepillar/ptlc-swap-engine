@@ -77,13 +77,16 @@ fn decode(bytes: &[u8], selected: &Hash) -> io::Result<StoredExchange> {
 
 /// Retains one immutable file per matched exchange digest.
 pub struct ExchangeArchive {
+    directory: PrivateDirectory,
+}
+
+pub(crate) struct PrivateDirectory {
     path: PathBuf,
     directory: File,
 }
 
-impl ExchangeArchive {
-    /// Open an existing private local directory provisioned by the caller.
-    pub fn open(path: &Path) -> io::Result<Self> {
+impl PrivateDirectory {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
             return Err(invalid());
@@ -95,9 +98,13 @@ impl ExchangeArchive {
         Ok(Self { path: path.to_owned(), directory })
     }
 
-    fn file_path(&self, digest: &Hash) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    pub(crate) fn digest_path(&self, digest: &Hash, extension: &str) -> PathBuf {
         let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        self.path.join(name + ".nrpc")
+        self.path(&format!("{name}.{extension}"))
     }
 
     fn check_directory(&self) -> io::Result<()> {
@@ -110,7 +117,7 @@ impl ExchangeArchive {
         Ok(())
     }
 
-    fn check_file(&self, path: &Path, file: &File) -> io::Result<()> {
+    pub(crate) fn check_file(&self, path: &Path, file: &File) -> io::Result<()> {
         self.check_directory()?;
         let metadata = fs::symlink_metadata(path)?;
         if !private_regular(&metadata) || !same_inode(&metadata, &file.metadata()?) {
@@ -119,7 +126,7 @@ impl ExchangeArchive {
         Ok(())
     }
 
-    fn open_file(&self, path: &Path, create: bool) -> io::Result<File> {
+    pub(crate) fn open_file(&self, path: &Path, create: bool) -> io::Result<File> {
         self.check_directory()?;
         if !create && !private_regular(&fs::symlink_metadata(path)?) {
             return Err(invalid());
@@ -134,37 +141,33 @@ impl ExchangeArchive {
         Ok(file)
     }
 
-    fn read_file(&self, path: &Path, mut file: &File) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_file(&self, path: &Path, mut file: &File, maximum: usize) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         file.seek(SeekFrom::Start(0))?;
-        file.take((MAX_EXCHANGE + 1) as u64).read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_EXCHANGE || file.metadata()?.len() != bytes.len() as u64 {
+        file.take((maximum + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > maximum || file.metadata()?.len() != bytes.len() as u64 {
             return Err(invalid());
         }
         self.check_file(path, file)?;
         Ok(bytes)
     }
 
-    /// Recover and verify both exact messages referenced by a journal receipt.
-    pub fn load(&self, digest: &Hash) -> io::Result<StoredExchange> {
-        let path = self.file_path(digest);
-        let file = self.open_file(&path, false)?;
-        decode(&self.read_file(&path, &file)?, digest)
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        self.directory.sync_all()
     }
 
-    /// Sync a new exchange or confirm an existing exact match without replacement.
-    pub fn retain(&self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()> {
-        check_exchange(receipt, request, reply)?;
-        let bytes = encode(receipt, request, reply);
-        let path = self.file_path(&receipt.digest());
-        let file = match self.open_file(&path, true) {
+    pub(crate) fn retain(&self, path: &Path, bytes: &[u8], maximum: usize) -> io::Result<()> {
+        if bytes.len() > maximum {
+            return Err(invalid());
+        }
+        let file = match self.open_file(path, true) {
             Ok(mut file) => {
-                file.write_all(&bytes)?;
+                file.write_all(bytes)?;
                 file
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let file = self.open_file(&path, false)?;
-                if self.read_file(&path, &file)? != bytes {
+                let file = self.open_file(path, false)?;
+                if self.read_file(path, &file, maximum)? != bytes {
                     return Err(invalid());
                 }
                 file
@@ -172,10 +175,32 @@ impl ExchangeArchive {
             Err(error) => return Err(error),
         };
         file.sync_all()?;
-        self.directory.sync_all()?;
-        if self.read_file(&path, &file)? != bytes {
+        self.sync()?;
+        if self.read_file(path, &file, maximum)? != bytes {
             return Err(invalid());
         }
         Ok(())
+    }
+}
+
+impl ExchangeArchive {
+    /// Open an existing private local directory provisioned by the caller.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self { directory: PrivateDirectory::open(path)? })
+    }
+
+    /// Recover and verify both exact messages referenced by a journal receipt.
+    pub fn load(&self, digest: &Hash) -> io::Result<StoredExchange> {
+        let path = self.directory.digest_path(digest, "nrpc");
+        let file = self.directory.open_file(&path, false)?;
+        decode(&self.directory.read_file(&path, &file, MAX_EXCHANGE)?, digest)
+    }
+
+    /// Sync a new exchange or confirm an existing exact match without replacement.
+    pub fn retain(&self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()> {
+        check_exchange(receipt, request, reply)?;
+        let bytes = encode(receipt, request, reply);
+        let path = self.directory.digest_path(&receipt.digest(), "nrpc");
+        self.directory.retain(&path, &bytes, MAX_EXCHANGE)
     }
 }

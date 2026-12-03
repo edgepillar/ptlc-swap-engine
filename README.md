@@ -117,6 +117,26 @@ short or long send in each window. A fork leaves recovery and handoff
 records intact. Eligibility of momentum producers, canonicality, receive
 execution and payout require independent evidence.
 
+### Retained source views
+
+`view_history::ViewHistory` stores the exact frontier and window replies in a
+private content-addressed snapshot. It syncs and checks the snapshot before
+appending the checkpoint that selects it. The history covers one source,
+chain and anchor and holds at most 128 checkpoints. Submitting the same
+snapshot at the head returns its existing checkpoint.
+
+Reopen validates checkpoint links and rechecks each selected snapshot's
+momentum hashes, signatures and ancestry. A supplied independently retained
+checkpoint must be present in the restored history. A later complete entry
+can be reopened after an interrupted return. A coherent older restore is
+detectable only if the independent checkpoint is newer. A torn checkpoint
+or replaced snapshot leaves the damaged bytes in place and refuses reopen.
+
+Each accepted checkpoint reports the view's relation to the previous one.
+An observed shorter prefix advances the history with its own checkpoint.
+The earlier snapshot remains available by digest. Returning a new view
+leaves the separate recovery and handoff journal intact.
+
 ## Selected payout evidence
 
 `payout::observed_payout` starts from the journal's retained zero-amount
@@ -175,6 +195,7 @@ cargo test --offline --release
 [Native loopback HTTP verification](evidence/nom-loopback-rpc.json).
 [Native momentum view verification](evidence/nom-momentum-view.json).
 [Native payout-path verification](evidence/nom-payout.json).
+[Native view-history verification](evidence/nom-view-history.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

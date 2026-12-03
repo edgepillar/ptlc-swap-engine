@@ -1,0 +1,270 @@
+//! Durable history of checked NoM RPC views for one source and anchor.
+
+use std::{fs::File, io::{self, Seek, SeekFrom, Write}, path::{Path, PathBuf}};
+
+use sha2::{Digest, Sha256};
+
+use crate::{Hash, archive::PrivateDirectory, scan::MAX_REPLY_BYTES,
+    view::{MomentumId, Relation, Selection, Transcript, View, verify_transcript}};
+
+const MAGIC: &[u8] = b"PTLC-NOM-VIEW-HISTORY-v1\0";
+const LOG_NAME: &str = "views-v1.log";
+const RECORD: usize = 64;
+const MAX_RECORDS: usize = 128;
+const MAX_SNAPSHOT: usize = 8 + 3 * 4 + 3 * MAX_REPLY_BYTES;
+
+/// Identifies the observed source and the independently selected common anchor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AnchorPin {
+    pub source_id: Hash,
+    pub chain_id: u64,
+    pub anchor: MomentumId,
+}
+
+impl AnchorPin {
+    fn header(&self) -> Result<Vec<u8>, Error> {
+        if self.source_id == [0; 32] || self.chain_id == 0 || self.anchor.hash == [0; 32] || self.anchor.height == 0 {
+            return Err(Error::Anchor);
+        }
+        let mut bytes = Vec::from(MAGIC);
+        bytes.extend(self.source_id);
+        bytes.extend(self.chain_id.to_be_bytes());
+        bytes.extend(self.anchor.height.to_be_bytes());
+        bytes.extend(self.anchor.hash);
+        Ok(bytes)
+    }
+
+    fn selection(&self, first_request_id: u64) -> Selection {
+        Selection { source_id: self.source_id, chain_id: self.chain_id, anchor: self.anchor, first_request_id }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Checkpoint {
+    pub digest: Hash,
+    pub snapshot: Hash,
+    pub tip: MomentumId,
+    pub relation_to_previous: Option<Relation>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Anchor,
+    InvalidHistory,
+    InvalidSnapshot,
+    MissingCheckpoint,
+    Capacity,
+    WriteOutcomeUnknown,
+    View(crate::view::Error),
+    Storage(io::Error),
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+fn snapshot_bytes(first_request_id: u64, transcript: &Transcript) -> Vec<u8> {
+    let mut bytes = Vec::from(first_request_id.to_be_bytes());
+    for reply in [transcript.frontier_before.as_slice(), transcript.momentums.as_deref().unwrap_or_default(),
+        transcript.frontier_after.as_slice()]
+    {
+        bytes.extend((reply.len() as u32).to_be_bytes());
+        bytes.extend(reply);
+    }
+    bytes
+}
+
+fn take<const N: usize>(bytes: &[u8]) -> Result<([u8; N], &[u8]), Error> {
+    let (field, remainder) = bytes.split_at_checked(N).ok_or(Error::InvalidSnapshot)?;
+    Ok((field.try_into().map_err(|_| Error::InvalidSnapshot)?, remainder))
+}
+
+fn reply_bytes(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    let (length, remainder) = take(bytes)?;
+    let size = u32::from_be_bytes(length) as usize;
+    if size > MAX_REPLY_BYTES {
+        return Err(Error::InvalidSnapshot);
+    }
+    remainder.split_at_checked(size).ok_or(Error::InvalidSnapshot)
+}
+
+fn decode(bytes: &[u8]) -> Result<(u64, Transcript), Error> {
+    let (id, bytes) = take(bytes)?;
+    let (before, bytes) = reply_bytes(bytes)?;
+    let (window, bytes) = reply_bytes(bytes)?;
+    let (after, remainder) = reply_bytes(bytes)?;
+    if !remainder.is_empty() || before.is_empty() || after.is_empty() {
+        return Err(Error::InvalidSnapshot);
+    }
+    Ok((u64::from_be_bytes(id), Transcript {
+        frontier_before: before.to_vec(),
+        momentums: (!window.is_empty()).then(|| window.to_vec()),
+        frontier_after: after.to_vec(),
+    }))
+}
+
+fn checkpoint_digest(previous: &Hash, snapshot: &Hash) -> Hash {
+    let mut hash = Sha256::new();
+    hash.update(b"Zenon/PTLC/NoM/view-history/v1\0");
+    hash.update(previous);
+    hash.update(snapshot);
+    hash.finalize().into()
+}
+
+/// Exclusive owner of one bounded, append-only history in a private directory.
+pub struct ViewHistory {
+    directory: PrivateDirectory,
+    path: PathBuf,
+    log: File,
+    pin: AnchorPin,
+    log_size: usize,
+    records: usize,
+    tail: Hash,
+    latest: Option<(Checkpoint, View)>,
+    uncertain: bool,
+}
+
+impl ViewHistory {
+    pub fn create(directory: &Path, pin: AnchorPin) -> Result<Self, Error> {
+        let header = pin.header()?;
+        let directory = PrivateDirectory::open(directory)?;
+        let path = directory.path(LOG_NAME);
+        let mut log = directory.open_file(&path, true)?;
+        log.write_all(&header)?;
+        log.sync_all()?;
+        directory.sync()?;
+        let history = Self { directory, path, log, pin, log_size: header.len(), records: 0,
+            tail: Sha256::digest(header).into(), latest: None, uncertain: false };
+        history.check()?;
+        Ok(history)
+    }
+
+    /// Require a supplied independent checkpoint to appear in the verified history.
+    /// Later complete checkpoints can be recovered after an interrupted return.
+    pub fn open(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>) -> Result<Self, Error> {
+        let header = pin.header()?;
+        let directory = PrivateDirectory::open(directory)?;
+        let path = directory.path(LOG_NAME);
+        let log = directory.open_file(&path, false)?;
+        let bytes = directory.read_file(&path, &log, header.len() + MAX_RECORDS * RECORD)?;
+        let records = bytes.strip_prefix(header.as_slice()).ok_or(Error::InvalidHistory)?;
+        if records.len() % RECORD != 0 {
+            return Err(Error::InvalidHistory);
+        }
+        let mut history = Self { directory, path, log, pin, log_size: bytes.len(), records: records.len() / RECORD,
+            tail: Sha256::digest(header).into(), latest: None, uncertain: false };
+        let mut found = required_checkpoint.is_none();
+        for record in records.chunks_exact(RECORD) {
+            let snapshot: Hash = record[..32].try_into().map_err(|_| Error::InvalidHistory)?;
+            let digest = checkpoint_digest(&history.tail, &snapshot);
+            if record[32..] != digest {
+                return Err(Error::InvalidHistory);
+            }
+            let raw = history.load_snapshot(&snapshot)?;
+            let (id, transcript) = decode(&raw)?;
+            let view = verify_transcript(pin.selection(id), &transcript).map_err(Error::View)?;
+            let checkpoint = history.checkpoint(snapshot, digest, &view)?;
+            found |= required_checkpoint == Some(digest);
+            history.latest = Some((checkpoint, view));
+            history.tail = digest;
+        }
+        if !found {
+            return Err(Error::MissingCheckpoint);
+        }
+        history.log.sync_all()?;
+        history.directory.sync()?;
+        history.check()?;
+        Ok(history)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.uncertain {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        self.directory.check_file(&self.path, &self.log)?;
+        if self.log.metadata()?.len() != self.log_size as u64 {
+            return Err(Error::InvalidHistory);
+        }
+        Ok(())
+    }
+
+    fn load_snapshot(&self, digest: &Hash) -> Result<Vec<u8>, Error> {
+        let path = self.directory.digest_path(digest, "nview");
+        let file = self.directory.open_file(&path, false)?;
+        let raw = self.directory.read_file(&path, &file, MAX_SNAPSHOT)?;
+        if <Hash>::from(Sha256::digest(&raw)) != *digest {
+            return Err(Error::InvalidSnapshot);
+        }
+        Ok(raw)
+    }
+
+    fn checkpoint(&self, snapshot: Hash, digest: Hash, view: &View) -> Result<Checkpoint, Error> {
+        let relation = self.latest.as_ref().map(|(_, previous)| view.relation_to(previous))
+            .transpose().map_err(Error::View)?;
+        Ok(Checkpoint { digest, snapshot, tip: view.tip(), relation_to_previous: relation })
+    }
+
+    pub fn latest(&self) -> Result<Option<(Checkpoint, &View)>, Error> {
+        self.check()?;
+        Ok(self.latest.as_ref().map(|(checkpoint, view)| (*checkpoint, view)))
+    }
+
+    /// Load exact captured replies by snapshot digest for source review.
+    pub fn retained_transcript(&self, snapshot: &Hash) -> Result<(u64, Transcript), Error> {
+        self.check()?;
+        decode(&self.load_snapshot(snapshot)?)
+    }
+
+    /// Verify and retain exact RPC replies before advancing the history.
+    pub fn append(&mut self, first_request_id: u64, transcript: &Transcript) -> Result<Checkpoint, Error> {
+        self.append_with(first_request_id, transcript, || {})
+    }
+
+    fn append_with(&mut self, first_request_id: u64, transcript: &Transcript, snapshot_synced: impl FnOnce())
+        -> Result<Checkpoint, Error>
+    {
+        self.check()?;
+        let view = verify_transcript(self.pin.selection(first_request_id), transcript).map_err(Error::View)?;
+        let raw = snapshot_bytes(first_request_id, transcript);
+        let snapshot = Sha256::digest(&raw).into();
+        if let Some((current, _)) = &self.latest {
+            if current.snapshot == snapshot {
+                if self.load_snapshot(&snapshot)? != raw {
+                    return Err(Error::InvalidSnapshot);
+                }
+                return Ok(*current);
+            }
+        }
+        if self.records == MAX_RECORDS {
+            return Err(Error::Capacity);
+        }
+        let path = self.directory.digest_path(&snapshot, "nview");
+        self.directory.retain(&path, &raw, MAX_SNAPSHOT)?;
+        snapshot_synced();
+        let digest = checkpoint_digest(&self.tail, &snapshot);
+        let checkpoint = self.checkpoint(snapshot, digest, &view)?;
+        self.check()?;
+        self.uncertain = true;
+        self.log.seek(SeekFrom::End(0))?;
+        let mut record = [0; RECORD];
+        record[..32].copy_from_slice(&snapshot);
+        record[32..].copy_from_slice(&digest);
+        self.log.write_all(&record)?;
+        self.log.sync_all()?;
+        self.directory.check_file(&self.path, &self.log)?;
+        if self.log.metadata()?.len() != (self.log_size + RECORD) as u64 {
+            return Err(Error::InvalidHistory);
+        }
+        self.log_size += RECORD;
+        self.records += 1;
+        self.tail = digest;
+        self.latest = Some((checkpoint, view));
+        self.uncertain = false;
+        Ok(checkpoint)
+    }
+}
+
+#[cfg(test)]
+mod tests;
