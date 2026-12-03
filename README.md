@@ -457,6 +457,13 @@ requires separate recovery. Keep an independently retained checkpoint to
 detect rollback. Underlying proof replay uses the receipt verifier with
 the retained inputs. The history conveys no action permission.
 
+The locked native suite passed 216 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The CLI reopened the completed transition, checked
+the retained originals, suppressed a duplicate retry and refused stale,
+rolled-back, altered or synthetically interrupted history. The incomplete
+tail control used synthetic bytes in a test directory.
+[Native Bitcoin evidence history verification](evidence/bitcoin-evidence-history-native.json).
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
