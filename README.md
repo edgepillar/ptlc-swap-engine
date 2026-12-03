@@ -578,6 +578,27 @@ inspection invokes public completion verification. An empty result measures
 only the queried replies. Source authority, disclosure outside those replies
 and chain inclusion require separate evidence.
 
+### Record and replay a complete short scan
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --record-short-scan SCAN_CONFIG.json
+cargo run --offline --release --bin ptlc-observe -- --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST
+```
+
+The recording command uses the same bounded scan and retains each exact
+request and reply in a private `.nscan` file under `directories.captures`.
+It reports the transcript digest after the scan and durable retention
+complete. The bound is thirteen exchanges. The digest commits the full
+selected scan window and agreement together with the exchange bytes.
+
+Replay checks the transcript digest and window, runs the same query
+sequence over the saved bytes, and requires every exchange to be consumed.
+It renders the same result without contacting the source or modifying
+the journal. A matched receipt in this mode refers to the exchange inside
+the transcript. The separate `--find-short` mode retains an individual
+RPC receipt for `--verify-short`. Source authority and observations outside
+the transcript require independent evidence.
+
 ### Recheck a short witness receipt offline
 
 ```sh

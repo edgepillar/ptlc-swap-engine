@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
-    scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts, verify_short_receipt},
+    scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts, trace::{RecordedScan, ScanArchive}, verify_short_receipt},
     view::{AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,7 +23,14 @@ struct Limits {
     first_account_height: u64,
 }
 
-pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure> {
+pub(super) enum Action {
+    Find,
+    VerifyReceipt(Digest),
+    RecordScan,
+    VerifyScan(Digest),
+}
+
+pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
     let inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-short-observation-v1")?;
     if inputs.capture_manifest.is_some() {
         return Err("config_format".into());
@@ -39,21 +46,27 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let required = limits.required_checkpoint.map(|selected| selected.0);
     let baseline = limits.baseline_checkpoint.map(|selected| selected.0);
-    if baseline.is_some() && (verify.is_none() || required.is_none()) {
+    let verify_receipt = matches!(action, Action::VerifyReceipt(_));
+    if baseline.is_some() && (!verify_receipt || required.is_none()) {
         return Err("baseline_checkpoint".into());
     }
-    if limits.require_journal_match && verify.is_none() {
+    if limits.require_journal_match && !verify_receipt {
         return Err("journal_match_policy".into());
     }
     let journal = inputs.open_journal(&terms)?;
     let paths = inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
         .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;
-    let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
     let known_hashes: Vec<_> = limits.known_hashes.iter().map(|hash| hash.0).collect();
     let window = Window { source_id, first_request_id: limits.first_request_id, known_hashes: &known_hashes,
         sender: limits.sender.0, first_account_height: limits.first_account_height };
-    if let Some(selected) = verify {
+    if let Action::VerifyScan(selected) = action {
+        let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
+        let checked = archive.verify(&journal, window, &selected.0).map_err(scan_archive_error)?;
+        return Ok(scan_report(checked, source_id));
+    }
+    let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
+    if let Action::VerifyReceipt(selected) = action {
         let verified = verify_short_receipt(&journal, &rpc, window, &selected.0).map_err(error_code)?;
         if limits.require_journal_match && verified.journal_match != ShortJournalMatch::ExactCharge {
             return Err("short_journal_mismatch".into());
@@ -108,8 +121,25 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
     }
     let mut source = LoopbackHttpSource::new(&transport.curl, transport.endpoint, transport.operator_source.0, rpc)
         .map_err(|_| "rpc_transport")?;
+    if matches!(action, Action::RecordScan) {
+        let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
+        let recorded = archive.record(&journal, &mut source, window).map_err(scan_archive_error)?;
+        return Ok(scan_report(recorded, source_id));
+    }
     let inspected = inspect_attempts(&journal, &mut source, window).map_err(error_code)?;
-    Ok(match inspected {
+    Ok(inspection_report(inspected, source_id))
+}
+
+fn scan_report(recorded: RecordedScan, source_id: [u8; 32]) -> Value {
+    let mut report = inspection_report(recorded.inspection, source_id);
+    report["schema"] = json!("ptlc-nom-short-scan-v1");
+    report["transcript"] = json!(config::hex(&recorded.digest));
+    report["queries"] = json!(recorded.queries);
+    report
+}
+
+fn inspection_report(inspected: Inspection, source_id: [u8; 32]) -> Value {
+    match inspected {
         Inspection::Matched(receipt) => json!({
             "schema":"ptlc-nom-short-observation-result-v1", "status":"matched",
             "source_id":config::hex(&source_id),"receipt":config::hex(&receipt.digest()),
@@ -120,7 +150,7 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
             "source_id":config::hex(&source_id),"queries":queries,
             "skipped_objects":skipped_objects,"pool_limit_reached":pool_limit_reached,
         }),
-    })
+    }
 }
 
 fn momentum(id: MomentumId) -> Value {
@@ -159,7 +189,15 @@ fn error_code(error: ScanError) -> &'static str {
         ScanError::SourceMismatch => "source_selection",
         ScanError::Read(_) => "rpc_read",
         ScanError::ReplySize | ScanError::ReplyShape | ScanError::ReplyBinding => "rpc_reply",
+        ScanError::Transcript => "scan_transcript",
         ScanError::Retention(_) => "rpc_archive",
         ScanError::Journal(_) => "recovery_journal",
+    }
+}
+
+fn scan_archive_error(error: ScanError) -> &'static str {
+    match error {
+        ScanError::Retention(_) => "scan_archive",
+        error => error_code(error),
     }
 }

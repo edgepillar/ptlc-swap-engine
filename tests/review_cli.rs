@@ -605,6 +605,65 @@ fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
 }
 
 #[test]
+fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
+    let root = directory();
+    let input = root.join("short scan input.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let source = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (review, prior) = configure_archives(&root, ArchiveSetup::Observe(source));
+    let momentums: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let mut config = observation_config(&review, prior, endpoint, &signed_entries(&momentums)[1]);
+    let fixture: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_short_rpc_v1.json")).unwrap();
+    let sender = fixture["address"].as_str().unwrap();
+    config["schema"] = json!("ptlc-nom-short-observation-v1");
+    config["policy"] = json!({"producer_selection":config["policy"]["producer_selection"],
+        "required_checkpoint":config["policy"]["required_checkpoint"], "transport":config["policy"]["transport"],
+        "first_request_id":51, "first_account_height":2, "known_hashes":[],
+        "sender":hex(&bech32::decode(sender).unwrap().1)});
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let prior_files = retained_files(&root);
+    let pool = json!({"jsonrpc":"2.0","id":51,"method":"ledger.getUnconfirmedBlocksByAddress","params":[sender,0,16]});
+    let history = json!({"jsonrpc":"2.0","id":52,"method":"ledger.getAccountBlocksByHeight","params":[sender,2,64]});
+    let server = thread::spawn(move || serve_observation(listener, [
+        (pool, reply(51, json!({"list":[],"count":0,"more":false}))),
+        (history, reply(52, json!({"list":[],"count":1,"more":false}))),
+    ]));
+    let recorded = observe("--record-short-scan", &input);
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    server.join().unwrap();
+    let report: Value = serde_json::from_slice(&recorded.stdout).unwrap();
+    assert_eq!(report["schema"], "ptlc-nom-short-scan-v1");
+    assert_eq!(report["status"], "no_witness_in_replies");
+    assert_eq!(report["queries"], 2);
+    let digest = report["transcript"].as_str().unwrap();
+    let transcript = root.join("captures").join(format!("{digest}.nscan"));
+    assert_eq!(hex(&Sha256::digest(fs::read(&transcript).unwrap())), digest);
+    assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 0);
+    for (path, original) in prior_files {
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    let stored = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    config["policy"]["transport"]["curl"] = json!(root.join("unavailable fixture curl"));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let verify = || Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg("--verify-short-scan")
+        .arg(&input).arg(digest).output().unwrap();
+    let replayed = verify();
+    assert!(replayed.status.success(), "{}", String::from_utf8_lossy(&replayed.stderr));
+    assert_eq!(replayed.stdout, recorded.stdout);
+    config["policy"]["first_account_height"] = json!(3);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let refused = verify();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "scan_transcript");
+    assert_eq!(retained_files(&root), stored);
+}
+
+#[test]
 fn short_observation_command_retains_the_verified_public_witness_without_mutating_journal_or_history() {
     let root = directory();
     let input = root.join("short observation input.json");

@@ -160,7 +160,7 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--journal-checkpoint|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe --find-short SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--journal-checkpoint|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
@@ -168,10 +168,15 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => run(Action::JournalCheckpoint, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
-        (Some(flag), Some(path), None, None) if flag == "--find-short" => find::run(Path::new(&path), None),
+        (Some(flag), Some(path), None, None) if flag == "--find-short" => find::run(Path::new(&path), find::Action::Find),
+        (Some(flag), Some(path), None, None) if flag == "--record-short-scan" => find::run(Path::new(&path), find::Action::RecordScan),
         (Some(flag), Some(path), Some(digest), None) if flag == "--verify-short" => {
             digest.to_str().and_then(Digest::parse).ok_or_else(|| Failure::from("receipt_digest"))
-                .and_then(|digest| find::run(Path::new(&path), Some(digest)))
+                .and_then(|digest| find::run(Path::new(&path), find::Action::VerifyReceipt(digest)))
+        }
+        (Some(flag), Some(path), Some(digest), None) if flag == "--verify-short-scan" => {
+            digest.to_str().and_then(Digest::parse).ok_or_else(|| Failure::from("transcript_digest"))
+                .and_then(|digest| find::run(Path::new(&path), find::Action::VerifyScan(digest)))
         }
         _ => Err("usage".into()),
     };

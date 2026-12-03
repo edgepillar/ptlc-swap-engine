@@ -185,6 +185,47 @@ fn read_only_scan_refuses_a_source_changed_while_receiving_a_reply() {
 }
 
 #[test]
+fn scan_transcript_replays_a_match_and_checks_its_complete_scope() {
+    use crate::scan::trace::ScanArchive;
+
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let journal_path = directory();
+    drop(RecoveryJournal::create(&journal_path, &terms).unwrap());
+    let journal = RecoveryJournal::open_for_review(&journal_path, &terms).unwrap();
+    let archive_path = directory();
+    let archive = ScanArchive::open(&archive_path).unwrap();
+    let source_path = directory();
+    let mut source = Source::new(&source_path, vec![
+        hash_query(FIRST_ID, "null"), pool(FIRST_ID + 1, 0, 1, &[short_json()]),
+    ]);
+    let hashes = [fixtures.short.block_hash];
+    let recorded = archive.record(&journal, &mut source, plan(&hashes)).unwrap();
+    let Inspection::Matched(receipt) = recorded.inspection else { panic!("a short witness was expected"); };
+    assert_eq!(receipt.block_hash, hashes[0]);
+    assert_eq!(recorded.queries, 2);
+    assert_eq!(source.calls, 2);
+    assert_eq!(fs::read_dir(source_path).unwrap().count(), 0);
+    let replayed = archive.verify(&journal, plan(&hashes), &recorded.digest).unwrap();
+    assert_eq!(replayed.queries, 2);
+    assert!(matches!(replayed.inspection, Inspection::Matched(other) if other == receipt));
+
+    let different_unused_height = Window { first_account_height: 3, ..plan(&hashes) };
+    assert!(matches!(archive.verify(&journal, different_unused_height, &recorded.digest), Err(ScanError::Transcript)));
+    let stored = fs::read_dir(&archive_path).unwrap().next().unwrap().unwrap().path();
+    let mut copy = fs::read(&stored).unwrap();
+    assert_eq!(<Hash>::from(Sha256::digest(&copy)), recorded.digest);
+    *copy.last_mut().unwrap() ^= 1;
+    let changed_path = directory();
+    let changed_file = changed_path.join(stored.file_name().unwrap());
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(&changed_file).unwrap().write_all(&copy).unwrap();
+    let changed = ScanArchive::open(&changed_path).unwrap();
+    assert!(matches!(changed.verify(&journal, plan(&hashes), &recorded.digest), Err(ScanError::Transcript)));
+    assert_eq!(fs::read(changed_file).unwrap(), copy);
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+}
+
+#[test]
 fn discovers_and_retains_a_later_pool_page_even_with_more_false() {
     let fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();

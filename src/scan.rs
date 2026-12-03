@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use crate::{Error, Hash, RecoveryJournal, ReviewJournal, RpcObservation, ShortEvidence, Signature, Status,
     archive::ExchangeArchive, rpc, view::AccountHeader};
 
+pub mod trace;
+
 const MAX_KNOWN_HASHES: usize = 8;
 const POOL_PAGE_SIZE: u64 = 16;
 const POOL_PAGES: u64 = 4;
@@ -67,6 +69,7 @@ pub enum ScanError {
     ReplySize,
     ReplyShape,
     ReplyBinding,
+    Transcript,
     Retention(io::Error),
     Journal(Error),
 }
@@ -265,6 +268,7 @@ struct Scan<'a, 't, S> {
     next_id: u64,
     queries: usize,
     skipped: usize,
+    trace: Option<&'a mut Vec<trace::CapturedExchange>>,
 }
 
 struct Match {
@@ -375,7 +379,9 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
         }
         let checked = self.verifier.check(query, id, &request, &reply)?;
         self.skipped += checked.skipped;
-        if let Some(ref matched) = checked.matched {
+        if let Some(trace) = &mut self.trace {
+            trace.push(trace::CapturedExchange { request, reply });
+        } else if let Some(ref matched) = checked.matched {
             self.source.retain_match(&matched.receipt, &request, &reply).map_err(ScanError::Retention)?;
         }
         Ok((checked.matched, checked.count))
@@ -421,6 +427,7 @@ fn find_attempt<S: ObservationSource>(
     journal: &RecoveryJournal<'_>,
     source: &mut S,
     window: Window<'_>,
+    trace: Option<&mut Vec<trace::CapturedExchange>>,
 ) -> Result<Search, ScanError> {
     let (sender, contract) = scan_addresses(&window)?;
     if source.source_id() != window.source_id {
@@ -428,7 +435,7 @@ fn find_attempt<S: ObservationSource>(
     }
     let verifier = ReplyVerifier { journal, source_id: window.source_id, contract };
     let mut scan = Scan {
-        verifier, source, next_id: window.first_request_id, queries: 0, skipped: 0,
+        verifier, source, next_id: window.first_request_id, queries: 0, skipped: 0, trace,
     };
     let (matched, pool_limit_reached) = scan.search(window, &sender)?;
     Ok(Search { matched, queries: scan.queries, skipped_objects: scan.skipped, pool_limit_reached })
@@ -492,8 +499,17 @@ pub fn inspect_attempts<S: ObservationSource>(
     source: &mut S,
     window: Window<'_>,
 ) -> Result<Inspection, ScanError> {
+    inspect_using(journal, source, window, None)
+}
+
+fn inspect_using<S: ObservationSource>(
+    journal: &ReviewJournal<'_>,
+    source: &mut S,
+    window: Window<'_>,
+    trace: Option<&mut Vec<trace::CapturedExchange>>,
+) -> Result<Inspection, ScanError> {
     journal.status().map_err(ScanError::Journal)?;
-    let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal.journal(), source, window)?;
+    let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal.journal(), source, window, trace)?;
     Ok(match matched {
         Some(matched) => Inspection::Matched(matched.receipt),
         None => Inspection::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached },
@@ -511,7 +527,7 @@ pub fn scan_attempts<S: ObservationSource>(
     if status != Status::Empty {
         return Ok(Outcome::AlreadyRecorded(status));
     }
-    let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal, source, window)?;
+    let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal, source, window, None)?;
     let Some(Match { capture, receipt, .. }) = matched else {
         return Ok(Outcome::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached });
     };
