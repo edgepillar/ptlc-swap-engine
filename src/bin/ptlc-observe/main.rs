@@ -216,11 +216,14 @@ fn journal_report(path: &Path, report_status: bool) -> Result<Value, Failure> {
     Ok(json!({"schema":"ptlc-nom-journal-checkpoint-v1", "journal_checkpoint":config::hex(&checkpoint)}))
 }
 
-fn inspect_journal(path: &Path) -> Result<Value, Failure> {
+fn inspect_journal(path: &Path, expected_digest: Option<Digest>) -> Result<Value, Failure> {
     let inputs = JournalInputs::read(path)?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let inspection = RecoveryJournal::inspect(&inputs.path, &terms, inputs.required_journal_checkpoint)
         .map_err(journal_status_error)?;
+    if expected_digest.is_some_and(|digest| digest.0 != inspection.journal_sha256) {
+        return Err("journal_digest_mismatch".into());
+    }
     Ok(json!({
         "schema":"ptlc-nom-journal-inspection-v1",
         "status":if inspection.trailing_bytes == 0 { "complete" } else { "incomplete_tail" },
@@ -285,14 +288,18 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status|--inspect-journal] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json [JOURNAL_SHA256]\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => journal_report(Path::new(&path), false),
         (Some(flag), Some(path), None, None) if flag == "--journal-status" => journal_report(Path::new(&path), true),
-        (Some(flag), Some(path), None, None) if flag == "--inspect-journal" => inspect_journal(Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--inspect-journal" => inspect_journal(Path::new(&path), None),
+        (Some(flag), Some(path), Some(digest), None) if flag == "--inspect-journal" => {
+            digest.to_str().and_then(Digest::parse).ok_or_else(|| Failure::from("journal_digest"))
+                .and_then(|digest| inspect_journal(Path::new(&path), Some(digest)))
+        }
         (Some(flag), Some(left), Some(right), None) if flag == "--compare-journals" => compare_journals(Path::new(&left), Path::new(&right)),
         (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),

@@ -820,6 +820,12 @@ fn journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy() {
     assert_eq!(partial["trailing_bytes"], 2);
     assert_eq!(partial["journal_sha256"], hex(&Sha256::digest(&torn)));
     assert_eq!(partial["required_journal_checkpoint"], expected["verified_prefix"]["checkpoint"]);
+    let inspect_pinned = |digest: &str| Command::new(env!("CARGO_BIN_EXE_ptlc-observe"))
+        .arg("--inspect-journal").arg(&input).arg(digest).output().unwrap();
+    let pin = partial["journal_sha256"].as_str().unwrap();
+    let same = inspect_pinned(pin);
+    assert!(same.status.success(), "{}", String::from_utf8_lossy(&same.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&same.stdout).unwrap(), partial);
     let refused = observe("--journal-status", &input);
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
@@ -835,6 +841,12 @@ fn journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy() {
     assert_eq!(other["trailing_bytes"], partial["trailing_bytes"]);
     assert_eq!(other["journal_sha256"], hex(&Sha256::digest(&torn)));
     assert_ne!(other["journal_sha256"], partial["journal_sha256"]);
+    for (digest, code) in [(pin, "journal_digest_mismatch"), ("invalid", "journal_digest")] {
+        let refused = inspect_pinned(digest);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], code);
+    }
     assert_eq!(fs::read(&log).unwrap(), torn);
 
     let complete_tail = torn.len() - 3;
