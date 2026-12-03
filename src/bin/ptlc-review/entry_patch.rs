@@ -34,6 +34,12 @@ pub(super) struct StorageReview {
     include_reclaim_lock: bool,
 }
 
+impl StorageReview {
+    pub(super) fn at(&self, checkpoint: MomentumId) -> Option<state::trace::StorageFacts> {
+        self.trace.at(checkpoint)
+    }
+}
+
 pub(super) fn review(
     pins: &[FilePin], baseline: Option<&SnapshotPin>, include_reclaim_lock: bool, view: &View,
     terms: &PreparedTerms, funding: &funding::Opening, assets: &payout::Opening,
@@ -110,7 +116,7 @@ pub(super) fn compare_at(
         return Ok(None);
     }
     let at = |review: Option<&StorageReview>| {
-        review.map(|review| review.trace.at(checkpoint).ok_or("comparison_entry_checkpoint"))
+        review.map(|review| review.at(checkpoint).ok_or("comparison_entry_checkpoint"))
             .transpose().map(Option::unwrap_or_default)
     };
     let left_facts = at(left)?;
@@ -139,7 +145,7 @@ fn compare_facts(left: Fact, right: Fact) -> Value {
     json!({"status":status, "left":storage_fact(left), "right":storage_fact(right)})
 }
 
-fn storage_fact(fact: Fact) -> Value {
+pub(super) fn storage_fact(fact: Fact) -> Value {
     match fact {
         Fact::Unobserved => json!({"status":"unobserved"}),
         Fact::Known { basis, momentum, value_sha256 } => {

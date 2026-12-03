@@ -1923,6 +1923,7 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
     }));
     assert_eq!(report["handoff_checks"]["long_funding"],
         json!({"status":"missing","reason":"long_funding_acceptance_unobserved"}));
+    assert!(report["handoff_checks"]["entry"].is_null());
     assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
     fs::write(&receipt, output.stdout).unwrap();
     assert!(verify_receipt(&input, &receipt).status.success());
@@ -1940,12 +1941,21 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
         &mut config["policy"]["retained_long_original"]
     }
     config_patch(&mut config)["include_reclaim_lock"] = json!(true);
+    config_patch(&mut config)["include_handoff_checks"] = json!(false);
+    config_patch(&mut config)["include_entry_handoff_checks"] = json!(true);
     write(&config);
     let output = review(&input);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let patch_only: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(patch_only["retained_long_original"]["entry_patch_window"]["reclaim_lock"],
         json!({"status":"unobserved"}));
+    let handoff = &patch_only["retained_long_original"]["handoff_checks"];
+    assert_eq!(handoff["long_funding"]["status"], "missing");
+    assert_eq!(handoff["entry"]["current_entry"]["reason"], "long_entry_unobserved");
+    assert_eq!(handoff["entry"]["funding_write"]["reason"], "long_create_receive_unobserved");
+    assert_eq!(handoff["entry"]["reclaim_policy"]["status"], "unknown");
+    assert_eq!(handoff["entry"]["deadline"]["status"], "observed");
+    assert_eq!(handoff["entry"]["action_permission"], "none");
 
     config["policy"]["retained_long_original"]["entry_patch_snapshot"] =
         json!({"path":snapshot, "selection_digest":baseline_pin});
@@ -1966,9 +1976,24 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
         "status":"absent", "source":"anchor_snapshot", "point_type":null,
         "momentum":{"height":10109301,"hash":view["signed_anchor"]["hash_hex"]},
     }));
+    let handoff = &document["payload"]["report"]["retained_long_original"]["handoff_checks"]["entry"];
+    assert_eq!(handoff["checkpoint"], json!({"height":entries[1]["height"],"hash":entries[1]["hash"]}));
+    assert_eq!(handoff["current_entry"]["status"], "unknown");
+    assert_eq!(handoff["current_entry"]["evidence"]["status"], "absent");
+    assert_eq!(handoff["reclaim_policy"]["reason"], "long_reclaim_lock_snapshot_authority_unverified");
     assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
     fs::write(&receipt, output.stdout).unwrap();
     assert!(verify_receipt(&input, &receipt).status.success());
+
+    let mut expired = config.clone();
+    expired["policy"]["reference_time"] = json!(2000);
+    expired["policy"]["maximum_age_seconds"] = json!(1500);
+    write(&expired);
+    let output = review(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let expired: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(expired["retained_long_original"]["handoff_checks"]["entry"]["deadline"]["reason"],
+        "long_entry_expired_at_reference_time");
 
     let window = config_patch(&mut config)["entry_patch_window"].take();
     write(&config);

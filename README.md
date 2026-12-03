@@ -487,6 +487,20 @@ handoff and a long send outside the selected window both stay unknown.
 These checks describe the supplied evidence with `action_permission: "none"`.
 Current entry state and authority remain separate requirements.
 
+Set `include_entry_handoff_checks` in the same object with an
+`entry_patch_window` to add the entry evidence to the handoff review. This
+option includes the standard handoff checks. At the exact reviewed head it
+reports the entry's current storage state, the match between the entry write
+and a verified Create receive, and the companion reclaim-lock state. In the
+plain Create profile a signed reclaim-lock write is a conflict. A snapshot
+fact supplies conditional context while its authority remains unverified.
+The deadline check uses the selected tip time, review reference time and
+configured long confirmation budget, with the bound strictly before expiry.
+Funding acceptance, source authority, execution and finality retain their
+own evidence requirements. The result carries `action_permission: "none"`.
+[Pinned Create receive storage behavior](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L285-L315).
+[Pinned Unlock expiry comparison](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L413-L424).
+
 For a retained RC3 `embedded.ptlc.getById` exchange, set
 `policy.retained_long_original.frontier_entry_capture` with the input paths
 `request` and `reply` and their `request_sha256` and `reply_sha256` pins.

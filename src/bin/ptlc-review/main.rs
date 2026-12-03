@@ -50,6 +50,8 @@ struct LongOriginalPins {
     include_account_context: bool,
     #[serde(default)]
     include_handoff_checks: bool,
+    #[serde(default)]
+    include_entry_handoff_checks: bool,
     frontier_entry_capture: Option<EntryCaptureFiles>,
     entry_patch_window: Option<Vec<entry_patch::FilePin>>,
     entry_patch_snapshot: Option<entry_patch::SnapshotPin>,
@@ -98,7 +100,9 @@ impl EntryCaptureFiles {
 
 impl LongOriginalPins {
     fn select(&self, journal: &ReviewJournal<'_>) -> Result<LongOriginalReview, &'static str> {
-        if self.entry_patch_window.is_none() && (self.entry_patch_snapshot.is_some() || self.include_reclaim_lock) {
+        if self.entry_patch_window.is_none()
+            && (self.entry_patch_snapshot.is_some() || self.include_reclaim_lock || self.include_entry_handoff_checks)
+        {
             return Err("entry_patch_window_required");
         }
         let original = journal.review_long_original().map_err(config::journal_error)?
@@ -164,11 +168,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if let Some((original, pins)) = long_original {
         let baseline = &evaluated.reconciliation.baseline.digest;
         let head = &evaluated.reconciliation.head.digest;
-        let mut long_report = if pins.include_account_context || pins.include_handoff_checks {
+        let include_handoff = pins.include_handoff_checks || pins.include_entry_handoff_checks;
+        let mut long_report = if pins.include_account_context || include_handoff {
             let context = history.reconcile_long_send_context(baseline, head, &journal).map_err(|_| "long_membership")?;
             let mut result = report::long_original(original, context.send);
             result["account_context"] = report::long_account_context(context);
-            if pins.include_handoff_checks {
+            if include_handoff {
                 result["handoff_checks"] = report::long_handoff_checks(
                     &evaluated, original.status, context, post_claim.and_then(|(_, timing)| timing),
                 );
@@ -188,6 +193,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 patches, pins.entry_patch_snapshot.as_ref(), pins.include_reclaim_lock, view,
                 &terms, &inputs.funding, &inputs.assets,
             )?;
+            if pins.include_entry_handoff_checks {
+                let facts = reviewed.storage.at(evaluated.reconciliation.head.tip).ok_or("entry_handoff_head")?;
+                let budget = limits.long_confirmation_after_short_seconds.ok_or("long_confirmation_budget_required")?;
+                long_report["handoff_checks"]["entry"] =
+                    report::entry_handoff_checks(&evaluated, facts, inputs.funding.long.expires_at, budget);
+            }
             long_report["entry_patch_window"] = reviewed.report;
             entry_storage = Some(reviewed.storage);
         }
