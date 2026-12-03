@@ -257,6 +257,20 @@ reopened journal and view history. An exact retry reuses the same files.
 Missing, changed or partial files refuse replay and stay in place for review.
 Captured account objects carry no independent transport or source attestation.
 
+For captures collected over RPC, `account_rpc::fetch` makes one bounded
+`ledger.getAccountBlockByHash` request. It checks the response ID, recomputes
+the ordered descendant hashes and checks the selected account block hash.
+It retains the exact request and response before returning the receipt. A
+null result supplies no capture. Account authorization and execution checks
+remain with the funding and payout observers.
+[Pinned ledger lookup](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L123-L185).
+
+`CaptureArchive::retain_rpc_at` stores receipt references from the same
+caller-selected source ID as the view history. `CaptureArchive::reconcile_rpc`
+reloads and verifies the matching exchanges and extracts the original objects
+without copying them into separate object files. The source ID is a local
+selection. The operator remains responsible for authenticating the endpoint.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -294,6 +308,7 @@ cargo test --offline --release
 [Native exchange observation verification](evidence/nom-exchange.json).
 [Native exchange reconciliation verification](evidence/nom-reconciliation.json).
 [Native account custody verification](evidence/nom-account-custody.json).
+[Native account RPC verification](evidence/nom-account-rpc.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

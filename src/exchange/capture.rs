@@ -4,15 +4,17 @@ use std::{io, path::Path};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error as JournalError, Hash, RecoveryJournal, archive::PrivateDirectory, funding, payout,
+use crate::{Error as JournalError, Hash, RecoveryJournal, account_rpc, archive::{ExchangeArchive, PrivateDirectory}, funding, payout,
     rpc::{MAX_CAPTURE_BYTES, RpcBlock, RpcError}, view_history::{self, Checkpoint, ViewHistory}};
 
 use super::{Error as ObservationError, LegEvidence, Observation, ReconcileError, Reconciliation, observed_exchange, reconcile_exchange};
 
 const MAGIC: &[u8] = b"PTLC-NOM-ACCOUNT-CAPTURES-v1\0";
+const RPC_MAGIC: &[u8] = b"PTLC-NOM-ACCOUNT-RPC-CAPTURES-v1\0";
 const PER_LEG: usize = 4;
 const REFERENCES: usize = 2 * PER_LEG;
-const MANIFEST_BYTES: usize = MAGIC.len() + (2 + REFERENCES) * 32;
+const MANIFEST_PAYLOAD: usize = (2 + REFERENCES) * 32;
+const MAX_MANIFEST_BYTES: usize = RPC_MAGIC.len() + MANIFEST_PAYLOAD;
 const NO_OBJECT: Hash = [0; 32];
 
 #[derive(Debug)]
@@ -22,6 +24,7 @@ pub enum CaptureError {
     Agreement,
     Storage(io::Error),
     Rpc(RpcError),
+    AccountRead(account_rpc::Error),
     Journal(JournalError),
     History(view_history::Error),
     Observation(ObservationError),
@@ -47,7 +50,33 @@ pub struct CaptureArchive {
     directory: PrivateDirectory,
 }
 
+/// Digests of retained RPC receipts for one leg.
+pub struct RpcLegEvidence {
+    pub create: Hash,
+    pub create_receive: Option<Hash>,
+    pub unlock_receive: Option<Hash>,
+    pub recipient_receive: Option<Hash>,
+}
+
+pub struct RpcEvidence {
+    pub short: Option<RpcLegEvidence>,
+    pub long: Option<RpcLegEvidence>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Format {
+    Bodies,
+    RpcReceipts,
+}
+
+impl Format {
+    fn magic(self) -> &'static [u8] {
+        match self { Self::Bodies => MAGIC, Self::RpcReceipts => RPC_MAGIC }
+    }
+}
+
 struct Manifest {
+    format: Format,
     binding: Hash,
     checkpoint: Hash,
     objects: [Hash; REFERENCES],
@@ -55,8 +84,8 @@ struct Manifest {
 
 impl Manifest {
     fn encode(&self) -> Vec<u8> {
-        let mut raw = Vec::with_capacity(MANIFEST_BYTES);
-        raw.extend(MAGIC);
+        let mut raw = Vec::with_capacity(self.format.magic().len() + MANIFEST_PAYLOAD);
+        raw.extend(self.format.magic());
         raw.extend(self.binding);
         raw.extend(self.checkpoint);
         for digest in self.objects {
@@ -65,9 +94,9 @@ impl Manifest {
         raw
     }
 
-    fn decode(raw: &[u8]) -> Result<Self, CaptureError> {
-        let payload = raw.strip_prefix(MAGIC).ok_or(CaptureError::Manifest)?;
-        if raw.len() != MANIFEST_BYTES {
+    fn decode(raw: &[u8], format: Format) -> Result<Self, CaptureError> {
+        let payload = raw.strip_prefix(format.magic()).ok_or(CaptureError::Manifest)?;
+        if payload.len() != MANIFEST_PAYLOAD {
             return Err(CaptureError::Manifest);
         }
         let binding = payload[..32].try_into().map_err(|_| CaptureError::Manifest)?;
@@ -81,7 +110,7 @@ impl Manifest {
         {
             return Err(CaptureError::Manifest);
         }
-        Ok(Self { binding, checkpoint, objects })
+        Ok(Self { format, binding, checkpoint, objects })
     }
 }
 
@@ -102,6 +131,16 @@ impl StoredLeg {
         LegEvidence { create: &self.create, create_receive: self.create_receive.as_deref(),
             unlock_receive: self.unlock_receive.as_deref(), recipient_receive: self.recipient_receive.as_deref() }
     }
+}
+
+fn load_leg(digests: &[Hash], read: &impl Fn(&Hash) -> Result<Vec<u8>, CaptureError>) -> Result<Option<StoredLeg>, CaptureError> {
+    let [create, create_receive, unlock_receive, recipient_receive] = digests else { return Err(CaptureError::Manifest); };
+    if *create == NO_OBJECT {
+        return Ok(None);
+    }
+    let optional = |digest: &Hash| (*digest != NO_OBJECT).then(|| read(digest)).transpose();
+    Ok(Some(StoredLeg { create: read(create)?, create_receive: optional(create_receive)?,
+        unlock_receive: optional(unlock_receive)?, recipient_receive: optional(recipient_receive)? }))
 }
 
 impl CaptureArchive {
@@ -145,11 +184,55 @@ impl CaptureArchive {
                 self.directory.retain(&path, body, MAX_CAPTURE_BYTES)?;
             }
         }
-        let raw = Manifest { binding: journal.terms.binding, checkpoint: checkpoint.digest, objects }.encode();
+        let digest = self.retain_manifest(Manifest { format: Format::Bodies, binding: journal.terms.binding,
+            checkpoint: checkpoint.digest, objects })?;
+        Ok(RetainedCapture { digest, checkpoint, observation })
+    }
+
+    /// Reference retained exact RPC exchanges from the checkpoint's selected source.
+    pub fn retain_rpc_at(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &RecoveryJournal<'_>,
+        history: &ViewHistory,
+        selected: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+        evidence: RpcEvidence,
+    ) -> Result<RetainedCapture, CaptureError> {
+        journal.status().map_err(CaptureError::Journal)?;
+        if evidence.short.is_none() && evidence.long.is_none() {
+            return Err(CaptureError::Manifest);
+        }
+        let ordered = |leg: Option<RpcLegEvidence>| {
+            leg.map(|leg| [Some(leg.create), leg.create_receive, leg.unlock_receive, leg.recipient_receive]).unwrap_or_default()
+        };
+        let mut objects = [NO_OBJECT; REFERENCES];
+        for (digest, supplied) in objects.iter_mut().zip(ordered(evidence.short).into_iter().chain(ordered(evidence.long))) {
+            if let Some(supplied) = supplied {
+                if supplied == NO_OBJECT {
+                    return Err(CaptureError::Manifest);
+                }
+                *digest = supplied;
+            }
+        }
+        let (checkpoint, view) = history.checked_view(selected).map_err(CaptureError::History)?;
+        let read = |digest: &Hash| read_rpc(rpc_archive, history.source_id(), digest);
+        let short = load_leg(&objects[..PER_LEG], &read)?;
+        let long = load_leg(&objects[PER_LEG..], &read)?;
+        let observation = observed_exchange(journal, &view, funding, assets,
+            short.as_ref().map(StoredLeg::borrow), long.as_ref().map(StoredLeg::borrow)).map_err(CaptureError::Observation)?;
+        let digest = self.retain_manifest(Manifest { format: Format::RpcReceipts, binding: journal.terms.binding,
+            checkpoint: checkpoint.digest, objects })?;
+        Ok(RetainedCapture { digest, checkpoint, observation })
+    }
+
+    fn retain_manifest(&self, manifest: Manifest) -> Result<Hash, CaptureError> {
+        let raw = manifest.encode();
         let digest = Sha256::digest(&raw).into();
         let path = self.directory.digest_path(&digest, "nswap");
-        self.directory.retain(&path, &raw, MANIFEST_BYTES)?;
-        Ok(RetainedCapture { digest, checkpoint, observation })
+        self.directory.retain(&path, &raw, MAX_MANIFEST_BYTES)?;
+        Ok(digest)
     }
 
     fn read_verified(&self, digest: &Hash, extension: &str, limit: usize) -> Result<Vec<u8>, CaptureError> {
@@ -162,18 +245,6 @@ impl CaptureArchive {
         Ok(raw)
     }
 
-    fn load_leg(&self, digests: &[Hash]) -> Result<Option<StoredLeg>, CaptureError> {
-        if digests[0] == NO_OBJECT {
-            return Ok(None);
-        }
-        let read = |digest| {
-            (digest != &NO_OBJECT).then(|| self.read_verified(digest, "nblock", MAX_CAPTURE_BYTES)).transpose()
-        };
-        let create = self.read_verified(&digests[0], "nblock", MAX_CAPTURE_BYTES)?;
-        Ok(Some(StoredLeg { create, create_receive: read(&digests[1])?,
-            unlock_receive: read(&digests[2])?, recipient_receive: read(&digests[3])? }))
-    }
-
     /// Load the exact captured bodies and replay them at the baseline and current head.
     pub fn reconcile(
         &self,
@@ -183,15 +254,52 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<Reconciliation, CaptureError> {
+        let inputs = Replay { journal, history, funding, assets };
+        self.replay(digest, Format::Bodies, inputs, |digest| self.read_verified(digest, "nblock", MAX_CAPTURE_BYTES))
+    }
+
+    /// Replay a manifest only through its exact retained RPC requests and responses.
+    pub fn reconcile_rpc(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &RecoveryJournal<'_>,
+        history: &ViewHistory,
+        digest: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<Reconciliation, CaptureError> {
+        let inputs = Replay { journal, history, funding, assets };
+        self.replay(digest, Format::RpcReceipts, inputs, |digest| read_rpc(rpc_archive, history.source_id(), digest))
+    }
+
+    fn replay(
+        &self,
+        digest: &Hash,
+        format: Format,
+        inputs: Replay<'_, '_>,
+        read: impl Fn(&Hash) -> Result<Vec<u8>, CaptureError>,
+    ) -> Result<Reconciliation, CaptureError> {
+        let Replay { journal, history, funding, assets } = inputs;
         journal.status().map_err(CaptureError::Journal)?;
-        let manifest = Manifest::decode(&self.read_verified(digest, "nswap", MANIFEST_BYTES)?)?;
+        let manifest = Manifest::decode(&self.read_verified(digest, "nswap", MAX_MANIFEST_BYTES)?, format)?;
         if manifest.binding != journal.terms.binding {
             return Err(CaptureError::Agreement);
         }
         let (short, long) = manifest.objects.split_at(PER_LEG);
-        let short = self.load_leg(short)?;
-        let long = self.load_leg(long)?;
+        let short = load_leg(short, &read)?;
+        let long = load_leg(long, &read)?;
         reconcile_exchange(journal, history, &manifest.checkpoint, funding, assets,
             short.as_ref().map(StoredLeg::borrow), long.as_ref().map(StoredLeg::borrow)).map_err(CaptureError::Reconciliation)
     }
+}
+
+struct Replay<'a, 't> {
+    journal: &'a RecoveryJournal<'t>,
+    history: &'a ViewHistory,
+    funding: &'a funding::Opening,
+    assets: &'a payout::Opening,
+}
+
+fn read_rpc(archive: &ExchangeArchive, source_id: Hash, digest: &Hash) -> Result<Vec<u8>, CaptureError> {
+    account_rpc::load(archive, source_id, digest).map(|capture| capture.body).map_err(CaptureError::AccountRead)
 }

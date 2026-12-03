@@ -212,6 +212,10 @@ impl ViewHistory {
         Ok(self.latest.as_ref().map(|(checkpoint, view)| (*checkpoint, view)))
     }
 
+    pub(crate) fn source_id(&self) -> Hash {
+        self.pin.source_id
+    }
+
     /// Recheck a recorded checkpoint and its exact signed replies at read time.
     /// A retained snapshot alone cannot select a view.
     pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {

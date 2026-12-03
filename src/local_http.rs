@@ -1,4 +1,4 @@
-//! Loopback-only HTTP transport for the three ledger reads used by the scanner.
+//! Loopback-only HTTP transport for bounded, allowlisted ledger reads.
 
 use std::{
     io::{self, Read, Write},

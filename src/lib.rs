@@ -5,6 +5,7 @@
 
 mod log;
 mod rpc;
+pub mod account_rpc;
 pub mod archive;
 pub mod exchange;
 pub mod funding;

@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
+    account_rpc,
     archive::ExchangeArchive,
     local_http::LoopbackHttpSource,
     scan::{MAX_REPLY_BYTES, ObservationSource, Outcome, Receipt, Window, scan_attempts},
@@ -135,6 +136,27 @@ fn loopback_http_scan_retains_exact_exchange_before_recovery() {
     assert_eq!(stored.reply, reply);
     archive.retain(&receipt, &request, &reply).unwrap();
     assert_eq!(fs::read_dir(&archive_path).unwrap().count(), 1);
+}
+
+#[test]
+fn loopback_account_lookup_replays_the_exact_request_and_reply() {
+    let archive_path = directory();
+    let reply = exact_reply();
+    let (endpoint, server) = scripted_server(normal_http("200 OK", "Content-Type: application/json\r\n", &reply));
+    let archive = ExchangeArchive::open(&archive_path).unwrap();
+    let mut source = LoopbackHttpSource::new(&selected_curl(), endpoint, [12; 32], archive).unwrap();
+    let source_id = source.source_id();
+    let block_hash = fixed_hex(&exact_request()["params"][0]);
+    let capture = account_rpc::fetch(&mut source, account_rpc::Selection { source_id, request_id: REQUEST_ID, block_hash })
+        .unwrap().unwrap();
+    let request = server.join().unwrap();
+    drop(source);
+    let archive = ExchangeArchive::open(&archive_path).unwrap();
+    let retained = archive.load(&capture.receipt.digest()).unwrap();
+    assert_eq!((retained.request, retained.reply), (request, reply));
+    let replay = account_rpc::load(&archive, source_id, &capture.receipt.digest()).unwrap();
+    assert_eq!(replay.body, capture.body);
+    assert_eq!(replay.receipt, capture.receipt);
 }
 
 #[test]

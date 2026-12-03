@@ -98,6 +98,10 @@ impl Query<'_> {
     }
 }
 
+pub(crate) fn account_by_hash_request(id: u64, hash: Hash) -> Vec<u8> {
+    Query::Hash(hash).request(id)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
@@ -160,6 +164,18 @@ fn read_request(bytes: &[u8]) -> io::Result<ReadRequest> {
 
 pub(crate) fn validate_read(bytes: &[u8]) -> io::Result<()> {
     read_request(bytes).map(|_| ())
+}
+
+pub(crate) fn checked_by_hash_result(request: &[u8], reply: &[u8], selected: Hash) -> Result<Box<RawValue>, ScanError> {
+    let request = read_request(request).map_err(|_| ScanError::ReplyBinding)?;
+    if !matches!(request.method, ReadMethod::Hash) {
+        return Err(ScanError::ReplyBinding);
+    }
+    let hash: String = serde_json::from_str(request.params[0].get()).map_err(|_| ScanError::ReplyBinding)?;
+    if rpc::as_hex::<32>(&hash).map_err(|_| ScanError::ReplyBinding)? != selected {
+        return Err(ScanError::ReplyBinding);
+    }
+    checked_result(reply, request.id)
 }
 
 #[derive(Deserialize)]

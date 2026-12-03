@@ -10,10 +10,134 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::{account_rpc, archive::ExchangeArchive, scan::{self, ObservationSource, Receipt}};
 use crate::view_history::tests::{FIRST_ID, pin, transcript, vectors};
 
 fn object_name(body: &[u8]) -> String {
     format!("{:x}.nblock", Sha256::digest(body))
+}
+
+struct AccountSource<'a> {
+    source_id: [u8; 32],
+    archive: &'a ExchangeArchive,
+    reply: Vec<u8>,
+    reads: usize,
+}
+
+impl ObservationSource for AccountSource<'_> {
+    fn source_id(&self) -> [u8; 32] { self.source_id }
+
+    fn read(&mut self, exact_request: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
+        scan::validate_read(exact_request)?;
+        assert!(self.reply.len() <= limit);
+        self.reads += 1;
+        Ok(self.reply.clone())
+    }
+
+    fn retain_match(&mut self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> std::io::Result<()> {
+        self.archive.retain(receipt, request, reply)
+    }
+}
+
+fn read_account(archive: &ExchangeArchive, source_id: [u8; 32], request_id: u64, body: &Value) -> Receipt {
+    let selected = account_rpc::Selection { source_id, request_id, block_hash: fixed_hex(&body["hash"]) };
+    let mut source = AccountSource { source_id, archive, reads: 0,
+        reply: wire(&json!({"jsonrpc":"2.0","id":request_id,"result":body})) };
+    let retained = account_rpc::fetch(&mut source, selected).unwrap().unwrap();
+    assert_eq!(source.reads, 1);
+    assert_eq!(retained.body, wire(body));
+    retained.receipt
+}
+
+#[test]
+fn receipt_manifest_reconciles_via_exact_reads_without_copying_account_bodies() {
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let history_path = directory();
+    let mut history = ViewHistory::create(&history_path, pin).unwrap();
+    let previous = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let rpc_path = directory();
+    let rpc_archive = ExchangeArchive::open(&rpc_path).unwrap();
+    let create = serde_json::from_slice(&test.short.create).unwrap();
+    let send = read_account(&rpc_archive, pin.source_id, 40, &create);
+    let withdraw = read_account(&rpc_archive, pin.source_id, 41, &test.short.unlock_receive);
+    let capture_path = directory();
+    let archive = CaptureArchive::open(&capture_path).unwrap();
+    let evidence = RpcEvidence { short: Some(RpcLegEvidence { create: send.digest(), create_receive: None,
+        unlock_receive: Some(withdraw.digest()), recipient_receive: None }), long: None };
+    let selected = archive.retain_rpc_at(&rpc_archive, &journal, &history, &previous.digest,
+        &test.funding, &test.assets, evidence).unwrap();
+    assert_eq!(fs::read_dir(&rpc_path).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&capture_path).unwrap().count(), 1);
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
+    drop(history);
+    let history = ViewHistory::open(&history_path, pin, Some(head.digest)).unwrap();
+    let reopened_rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let reopened = CaptureArchive::open(&capture_path).unwrap();
+    let replay = reopened.reconcile_rpc(&reopened_rpc, &journal, &history, &selected.digest, &test.funding, &test.assets).unwrap();
+    assert_eq!((replay.previous, replay.head), (previous, head));
+    assert_eq!(replay.transition.previous, selected.observation);
+    assert_eq!(replay.transition.relation, Relation::Extension);
+    assert!(matches!(reopened.reconcile(&journal, &history, &selected.digest, &test.funding, &test.assets), Err(CaptureError::Manifest)));
+
+    // Unreferenced bodies cannot stand in for a changed RPC exchange.
+    let path = rpc_path.join(format!("{}.nrpc", hex(&withdraw.digest())));
+    let mut altered = fs::read(&path).unwrap();
+    *altered.last_mut().unwrap() ^= 1;
+    fs::write(&path, &altered).unwrap();
+    assert!(matches!(reopened.reconcile_rpc(&reopened_rpc, &journal, &history, &selected.digest, &test.funding, &test.assets),
+        Err(CaptureError::AccountRead(account_rpc::Error::Retention(_)))));
+    assert_eq!(fs::read(path).unwrap(), altered);
+}
+
+#[test]
+fn rejects_a_receipt_from_a_different_view_source_even_for_the_same_hash() {
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let mut history = ViewHistory::create(&directory(), pin(&data, "signed_anchor")).unwrap();
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let rpc_archive = ExchangeArchive::open(&directory()).unwrap();
+    let foreign = read_account(&rpc_archive, [9; 32], 40, &serde_json::from_slice(&test.short.create).unwrap());
+    let path = directory();
+    let archive = CaptureArchive::open(&path).unwrap();
+    let evidence = RpcEvidence { short: Some(RpcLegEvidence { create: foreign.digest(), create_receive: None,
+        unlock_receive: None, recipient_receive: None }), long: None };
+    assert!(matches!(archive.retain_rpc_at(&rpc_archive, &journal, &history, &head.digest, &test.funding, &test.assets, evidence),
+        Err(CaptureError::AccountRead(account_rpc::Error::SourceMismatch))));
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+}
+
+#[test]
+fn lookup_refuses_a_changed_child_even_when_the_reply_advertises_the_selected_hash() {
+    let test = scenario();
+    let mut block = test.short.unlock_receive;
+    let selected = account_rpc::Selection { source_id: [1; 32], request_id: 42, block_hash: fixed_hex(&block["hash"]) };
+    block["descendantBlocks"][0]["amount"] = Value::from("201");
+    let path = directory();
+    let archive = ExchangeArchive::open(&path).unwrap();
+    let mut source = AccountSource { source_id: [1; 32], archive: &archive, reads: 0,
+        reply: wire(&json!({"jsonrpc":"2.0","id":42,"result":block})) };
+    assert!(matches!(account_rpc::fetch(&mut source, selected), Err(account_rpc::Error::BlockHash)));
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+}
+
+#[test]
+fn lookup_distinguishes_missing_reply_data_from_id_and_source_mismatches() {
+    let path = directory();
+    let archive = ExchangeArchive::open(&path).unwrap();
+    let selected = account_rpc::Selection { source_id: [1; 32], request_id: 42, block_hash: [2; 32] };
+    let mut source = AccountSource { source_id: [9; 32], archive: &archive, reads: 0,
+        reply: wire(&json!({"jsonrpc":"2.0","id":999,"result":null})) };
+    assert!(matches!(account_rpc::fetch(&mut source, selected), Err(account_rpc::Error::SourceMismatch)));
+    assert_eq!(source.reads, 0);
+    source.source_id = selected.source_id;
+    assert!(matches!(account_rpc::fetch(&mut source, selected), Err(account_rpc::Error::Envelope(scan::ScanError::ReplyBinding))));
+    source.reply = wire(&json!({"jsonrpc":"2.0","id":42,"result":null}));
+    assert!(account_rpc::fetch(&mut source, selected).unwrap().is_none());
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
 }
 
 #[test]

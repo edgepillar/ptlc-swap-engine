@@ -4,7 +4,7 @@ use crate::{Hash, RecoveryJournal, funding, payout, view::{self, Leg, MomentumId
     view_history::{self, Checkpoint, ViewHistory}};
 
 mod capture;
-pub use capture::{CaptureArchive, CaptureError, RetainedCapture};
+pub use capture::{CaptureArchive, CaptureError, RetainedCapture, RpcEvidence, RpcLegEvidence};
 
 #[derive(Clone, Copy)]
 pub struct LegEvidence<'a> {
