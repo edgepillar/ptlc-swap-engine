@@ -6,6 +6,7 @@
 mod log;
 mod rpc;
 pub mod archive;
+pub mod exchange;
 pub mod funding;
 pub mod local_http;
 pub mod scan;

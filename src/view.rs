@@ -218,6 +218,25 @@ pub(crate) fn fixture_hash_window(selection: Selection, transcript: &Transcript)
     })
 }
 
+/// Model membership around retained signatures whose momentum IDs are synthetic.
+#[cfg(test)]
+pub(crate) fn fixture_model_window(
+    chain_id: u64, anchor: MomentumId, rows: &[(MomentumId, u64, Vec<AccountHeader>)],
+) -> View {
+    let selection = Selection { source_id: [1; 32], chain_id, anchor, first_request_id: 1 };
+    let mut previous = anchor;
+    let mut timestamp = 0;
+    let momentums = rows.iter().map(|(id, time, headers)| {
+        assert_eq!(id.height, previous.height + 1);
+        assert!(*time > timestamp);
+        let checked = CheckedMomentum { id: *id, previous_hash: previous.hash, timestamp: *time, content: headers.clone() };
+        previous = *id;
+        timestamp = *time;
+        checked
+    }).collect();
+    View { selection, tip: previous, momentums }
+}
+
 fn verify_window(
     selection: Selection, transcript: &Transcript,
     verify: fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
@@ -311,8 +330,13 @@ impl View {
 
     /// Evaluate an exact account header only within this checked window.
     pub fn membership(&self, header: &AccountHeader) -> Result<Option<MomentumId>, Error> {
+        Ok(self.account_position(header)?.and_then(|(id, candidate)| (candidate == header).then_some(id)))
+    }
+
+    pub(crate) fn account_position(&self, header: &AccountHeader) -> Result<Option<(MomentumId, &AccountHeader)>, Error> {
         let mut matches = self.momentums.iter().flat_map(|momentum| {
-            momentum.content.iter().filter(|candidate| *candidate == header).map(|_| momentum.id)
+            momentum.content.iter().filter(|candidate| candidate.address == header.address && candidate.height == header.height)
+                .map(|candidate| (momentum.id, candidate))
         });
         let found = matches.next();
         if matches.next().is_some() {

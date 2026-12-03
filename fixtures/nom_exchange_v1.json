@@ -1,0 +1,248 @@
+{
+  "adaptor": "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+  "chain_id": 69,
+  "expected_long_completion": "d493abcfb096580b8df27cf38715db805fdc95927c31458c180a6a74634422fe9927780976fd8fbd4faa33d55578c35f45da6ec549b8676599540ff60e09ee0c",
+  "long": {
+    "amount": "100",
+    "create": {
+      "address": "z1qqv7jsjaedas69qfny3wfyyuky40kpgqy26xsm",
+      "amount": "100",
+      "blockType": 2,
+      "chainIdentifier": 69,
+      "data": "Is7I7gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAACjB/sxx1hbbMtdw93IROIrFLeqAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACB5vmZ++dy7rFWgYpXOhwsHApv82y3OKNlZ8oFbFvgXmA==",
+      "descendantBlocks": [],
+      "difficulty": 0,
+      "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "fusedPlasma": 0,
+      "hash": "60b7c653bd13e7a98d6c3f809dd3810e4b9adc8bb392e3c00d9873f6ff3ad3bc",
+      "height": 1,
+      "momentumAcknowledged": {
+        "hash": "ce8a47b0e0cc100979a76de3759265fe8595e76cb804b2ed0d368a0f10e822e9",
+        "height": 10109250
+      },
+      "nonce": "0000000000000000",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "publicKey": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83/MH50=",
+      "signature": "GQn0mGjpUssqd1/v7TVdQ/lsKgJOibFtP6mhZ3YkKtvlWEBvi/XnHOog3ec0t8gBg5/jK9+7/ZkMd26eiUJtDA==",
+      "toAddress": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+      "tokenStandard": "zts1qyqszqgpqyqszqgptgmk9a",
+      "version": 1
+    },
+    "create_receive": {
+      "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+      "amount": "0",
+      "blockType": 5,
+      "chainIdentifier": 69,
+      "data": "AAAAAAAAAAE=",
+      "descendantBlocks": [],
+      "difficulty": 0,
+      "fromBlockHash": "60b7c653bd13e7a98d6c3f809dd3810e4b9adc8bb392e3c00d9873f6ff3ad3bc",
+      "fusedPlasma": 0,
+      "hash": "258e44d55a42cf7076bfce94ef8bcbb503a1fea2bc216d6bba213f7d7a976ebd",
+      "height": 1,
+      "momentumAcknowledged": {
+        "hash": "ce8a47b0e0cc100979a76de3759265fe8595e76cb804b2ed0d368a0f10e822e9",
+        "height": 10109250
+      },
+      "nonce": "0000000000000000",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "publicKey": null,
+      "signature": null,
+      "toAddress": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f",
+      "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+      "version": 1
+    },
+    "entry_id": "60b7c653bd13e7a98d6c3f809dd3810e4b9adc8bb392e3c00d9873f6ff3ad3bc",
+    "entry_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "expires_at": 2000,
+    "funder": "0019e9425dcb7b0d14099922e4909cb12afb0500",
+    "presignature": "0274e171d4d90211ff59bac5330c91272d06b66a0d071bada41f163728c69015b89927780976fd8fbd4faa33d55578c35f45da6ec549b8676599540ff60e09ee0f",
+    "recipient": "00a307fb31c7585b6ccb5dc3ddc844e22b14b7aa",
+    "token": "01010101010101010101",
+    "unlock_digest": "1a948f3be0aa7bdc36a6bb6b934f26b9f0d488d388c35646f9d59aaae75095a9",
+    "unlock_hash": "eee11de4fccda2792e7d602dc3a4c8a60ac4a658a406ca59e5fc4aa2833c99b8",
+    "unlock_original": "CAEQRRgCIiIKIO7hHeT8zaJ5Ln1gLcOkyKYKxKZYpAbKWeX8SqKDPJm4KiIKIBjIG2WNoOISBPTWtWW1wb5mBWJ20OszXNOudbCICAevMAI6KQoiCiBhv18TDFgUXilGH6B25NKEsRmMqL4nNGaMwCPFZ8o09hDEgukEQhYKFACjB/sxx1hbbMtdw93IROIrFLeqShYKFAGztuWty0wV/wYxjGMYxjGMYxjGUiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFoKAAAAAAAAAAAAAGIiCiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHKkAdM3kdNgt8ZTvRPnqY1sP4Cd04EOS5rci7OS48ANmHP2/zrTvAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEDUk6vPsJZYC43yfPOHFduAX9yVknwxRYwYCmp0Y0Qi/pkneAl2/Y+9T6oz1VV4w19F2m7FSbhnZZlUD/YOCe4MkgEIAAAAAAAAAACqASIKIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsgEgIVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xK6AUAkaMMPFT7tiTMZnLqLH1ENavNUx3mZVAxPilXVmQfaA9jY6hwYfI4FZbCLD+eXIHLLogWZfp/9HFWxG17wsMMD",
+    "unlock_position": {
+      "acknowledged": {
+        "hash": "61bf5f130c58145e29461fa076e4d284b1198ca8be2734668cc023c567ca34f6",
+        "height": 10109252
+      },
+      "address": "00a307fb31c7585b6ccb5dc3ddc844e22b14b7aa",
+      "height": 2
+    },
+    "unlock_receive": {
+      "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+      "amount": "0",
+      "blockType": 5,
+      "chainIdentifier": 69,
+      "data": "AAAAAAAAAAE=",
+      "descendantBlocks": [
+        {
+          "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+          "amount": "100",
+          "blockType": 4,
+          "chainIdentifier": 69,
+          "data": null,
+          "descendantBlocks": [],
+          "difficulty": 0,
+          "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "fusedPlasma": 0,
+          "hash": "eaeced9486c4e30a550c9bf2736879d9ab72b4b9c7a56df48879449661f1e40d",
+          "height": 5,
+          "momentumAcknowledged": {
+            "hash": "61bf5f130c58145e29461fa076e4d284b1198ca8be2734668cc023c567ca34f6",
+            "height": 10109252
+          },
+          "nonce": "0000000000000000",
+          "previousHash": "8fa0039940d928ff865e8910aa6f4a9673672aa239d16c16abf206137f031efd",
+          "publicKey": null,
+          "signature": null,
+          "toAddress": "z1qz3s07e3cav9kmxtthpamjzyug43fda2r2g6u6",
+          "tokenStandard": "zts1qyqszqgpqyqszqgptgmk9a",
+          "version": 1
+        }
+      ],
+      "difficulty": 0,
+      "fromBlockHash": "eee11de4fccda2792e7d602dc3a4c8a60ac4a658a406ca59e5fc4aa2833c99b8",
+      "fusedPlasma": 0,
+      "hash": "e283bedb1b9136ffed7611157444df42eb9ad0f6930d518e3bf3441dcd65d334",
+      "height": 6,
+      "momentumAcknowledged": {
+        "hash": "61bf5f130c58145e29461fa076e4d284b1198ca8be2734668cc023c567ca34f6",
+        "height": 10109252
+      },
+      "nonce": "0000000000000000",
+      "previousHash": "eaeced9486c4e30a550c9bf2736879d9ab72b4b9c7a56df48879449661f1e40d",
+      "publicKey": null,
+      "signature": null,
+      "toAddress": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f",
+      "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+      "version": 1
+    }
+  },
+  "schema": "nom-exchange-account-fixture-v1",
+  "short": {
+    "amount": "200",
+    "create": {
+      "address": "z1qz3s07e3cav9kmxtthpamjzyug43fda2r2g6u6",
+      "amount": "200",
+      "blockType": 2,
+      "chainIdentifier": 69,
+      "data": "Is7I7gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAZ6UJdy3sNFAmZIuSQnLEq+wUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDGBH+UQe19bTBFQG6VwHzYXHeOS4zvPKerrAm5XHCe5Q==",
+      "descendantBlocks": [],
+      "difficulty": 0,
+      "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "fusedPlasma": 0,
+      "hash": "18c81b658da0e21204f4d6b565b5c1be66056276d0eb335cd3ae75b0880807af",
+      "height": 1,
+      "momentumAcknowledged": {
+        "hash": "ce8a47b0e0cc100979a76de3759265fe8595e76cb804b2ed0d368a0f10e822e9",
+        "height": 10109250
+      },
+      "nonce": "0000000000000000",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "publicKey": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+      "signature": "rUI9tY7qmw1dfIZkiq1WnBhQ3uCBdT3Y2M6Z3rRXhorYOadNXhao0i9S2yL6a5jdie+QGt3t/V80f7VXK4cFBQ==",
+      "toAddress": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+      "tokenStandard": "zts1qgpqyqszqgpqyqszu9lu3v",
+      "version": 1
+    },
+    "create_receive": {
+      "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+      "amount": "0",
+      "blockType": 5,
+      "chainIdentifier": 69,
+      "data": "AAAAAAAAAAE=",
+      "descendantBlocks": [],
+      "difficulty": 0,
+      "fromBlockHash": "18c81b658da0e21204f4d6b565b5c1be66056276d0eb335cd3ae75b0880807af",
+      "fusedPlasma": 0,
+      "hash": "bef213bad12ac91b64324e971b3a9c4d05b61430f7c8a54d1c261b825d0b9d53",
+      "height": 2,
+      "momentumAcknowledged": {
+        "hash": "ce8a47b0e0cc100979a76de3759265fe8595e76cb804b2ed0d368a0f10e822e9",
+        "height": 10109250
+      },
+      "nonce": "0000000000000000",
+      "previousHash": "258e44d55a42cf7076bfce94ef8bcbb503a1fea2bc216d6bba213f7d7a976ebd",
+      "publicKey": null,
+      "signature": null,
+      "toAddress": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f",
+      "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+      "version": 1
+    },
+    "entry_id": "18c81b658da0e21204f4d6b565b5c1be66056276d0eb335cd3ae75b0880807af",
+    "entry_key": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+    "expires_at": 1000,
+    "funder": "00a307fb31c7585b6ccb5dc3ddc844e22b14b7aa",
+    "presignature": "032c085f80b70fd31f7bba31c684cbcbe8ec1f82039fe3a08fb55b5a22fd4570db31b7eb3afd427ebfae0e099e78ed4833f2eeb770d5bc75be3694c5cf3f8e7194",
+    "recipient": "0019e9425dcb7b0d14099922e4909cb12afb0500",
+    "token": "02020202020202020202",
+    "unlock_digest": "b232de5be15d432ffdb07b1a1b023004747491566fc05f88866d4b24b434e60d",
+    "unlock_hash": "6fd39443d06c287be01dc290407322cd16d74d094d0f4f40890c31058c308530",
+    "unlock_original": "CAEQRRgCIiIKIG/TlEPQbCh74B3CkEBzIs0W100JTQ9PQIkMMQWMMIUwKiIKIGC3xlO9E+epjWw/gJ3TgQ5LmtyLs5LjwA2Yc/b/OtO8MAI6KQoiCiA0So/VfrZiusK4GiTc938lSvnqM9nD1D/8WAOKJ03VgBDDgukEQhYKFAAZ6UJdy3sNFAmZIuSQnLEq+wUAShYKFAGztuWty0wV/wYxjGMYxjGMYxjGUiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFoKAAAAAAAAAAAAAGIiCiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHKkAdM3kdMYyBtljaDiEgT01rVltcG+ZgVidtDrM1zTrnWwiAgHrwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEB8OyskP+jwFzgT72ZMDLY3d12iI3FkDU7eBK+8ibnKnDG36zr9Qn6/rg4JnnjtSDPy7rdw1bx1vjaUxc8/jnGXkgEIAAAAAAAAAACqASIKIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsgEg25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83/MH526AUCOHYKzRA0xPuKqLAhfwDczXhDocfuA9sMT5bvecszCuK4Iw+fN2PlvpIEyrrVrSQpIU5uJ33rmTNhQ+KumfToC",
+    "unlock_position": {
+      "acknowledged": {
+        "hash": "344a8fd57eb662bac2b81a24dcf77f254af9ea33d9c3d43ffc58038a274dd580",
+        "height": 10109251
+      },
+      "address": "0019e9425dcb7b0d14099922e4909cb12afb0500",
+      "height": 2
+    },
+    "unlock_receive": {
+      "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+      "amount": "0",
+      "blockType": 5,
+      "chainIdentifier": 69,
+      "data": "AAAAAAAAAAE=",
+      "descendantBlocks": [
+        {
+          "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+          "amount": "200",
+          "blockType": 4,
+          "chainIdentifier": 69,
+          "data": null,
+          "descendantBlocks": [],
+          "difficulty": 0,
+          "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "fusedPlasma": 0,
+          "hash": "66969323017dba195d7a95372ede96671e72d565e2df25fa64ad9b02f79ad86a",
+          "height": 3,
+          "momentumAcknowledged": {
+            "hash": "344a8fd57eb662bac2b81a24dcf77f254af9ea33d9c3d43ffc58038a274dd580",
+            "height": 10109251
+          },
+          "nonce": "0000000000000000",
+          "previousHash": "bef213bad12ac91b64324e971b3a9c4d05b61430f7c8a54d1c261b825d0b9d53",
+          "publicKey": null,
+          "signature": null,
+          "toAddress": "z1qqv7jsjaedas69qfny3wfyyuky40kpgqy26xsm",
+          "tokenStandard": "zts1qgpqyqszqgpqyqszu9lu3v",
+          "version": 1
+        }
+      ],
+      "difficulty": 0,
+      "fromBlockHash": "6fd39443d06c287be01dc290407322cd16d74d094d0f4f40890c31058c308530",
+      "fusedPlasma": 0,
+      "hash": "8fa0039940d928ff865e8910aa6f4a9673672aa239d16c16abf206137f031efd",
+      "height": 4,
+      "momentumAcknowledged": {
+        "hash": "344a8fd57eb662bac2b81a24dcf77f254af9ea33d9c3d43ffc58038a274dd580",
+        "height": 10109251
+      },
+      "nonce": "0000000000000000",
+      "previousHash": "66969323017dba195d7a95372ede96671e72d565e2df25fa64ad9b02f79ad86a",
+      "publicKey": null,
+      "signature": null,
+      "toAddress": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f",
+      "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+      "version": 1
+    }
+  },
+  "source_fixtures": {
+    "compatibility/fixtures/nom_bilateral_completions_v1.json": "d9316dcbdd048848b72d991784266ef83bfbc1c6d3688d4901dcce9e8d8f1446",
+    "compatibility/fixtures/nom_bilateral_graph_v1.json": "7d828f97b7e8f10b87b69497ba23396c3b8329e22dcd763b5fcf4610a412156a",
+    "compatibility/fixtures/nom_bilateral_inputs_v1.json": "a4d1246dc36baa5ca31c1b54cb2458b2c8c9b095788cd5003a8a1e800c2485cd"
+  },
+  "source_revision": "9761234907e259f0dbb73e4606c37970bb9bcf5a"
+}

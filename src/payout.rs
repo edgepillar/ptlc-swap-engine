@@ -90,7 +90,18 @@ pub enum Observation {
 
 struct Parent {
     header: AccountHeader,
-    child: Option<AccountHeader>,
+    child: Option<Child>,
+}
+
+struct Child {
+    header: AccountHeader,
+    previous_hash: Hash,
+}
+
+pub(crate) struct CheckedPayout {
+    pub(crate) outcome: Observation,
+    pub(crate) unlock_included_at: Option<MomentumId>,
+    pub(crate) child_previous_hash: Option<Hash>,
 }
 
 fn header(wire: &RpcBlock, fields: &AccountBlock<'_>) -> Result<AccountHeader, Error> {
@@ -130,7 +141,7 @@ fn verify_child(
     recipient: [u8; 20],
     asset: Asset,
     execution_context: MomentumId,
-) -> Result<AccountHeader, Error> {
+) -> Result<Child, Error> {
     let wire = RpcBlock::parse(raw)?;
     if !wire.descendant_blocks.is_empty() {
         return Err(Error::Descendants);
@@ -145,7 +156,7 @@ fn verify_child(
     {
         return Err(Error::Payout);
     }
-    header(&wire, &fields)
+    Ok(Child { header: header(&wire, &fields)?, previous_hash: fields.previous_hash })
 }
 
 fn verify_parent(
@@ -167,7 +178,7 @@ fn verify_parent(
         [0, 0, 0, 0, 0, 0, 0, 2] if wire.descendant_blocks.is_empty() => None,
         _ => return Err(Error::ExecutionStatus),
     };
-    let hashes: Vec<Hash> = child.iter().map(|header| header.hash).collect();
+    let hashes: Vec<Hash> = child.iter().map(|child| child.header.hash).collect();
     let fields = wire.fields(&data, &hashes)?;
     receive_fields(&fields, chain_id, CONTRACT_RECEIVE)?;
     if fields.sender != PTLC_CONTRACT || fields.from_block_hash != unlock_hash || fields.difficulty != 0
@@ -175,8 +186,8 @@ fn verify_parent(
     {
         return Err(Error::Link);
     }
-    if let Some(child) = child {
-        if child.height.checked_add(1) != Some(fields.height) || fields.previous_hash != child.hash {
+    if let Some(child) = &child {
+        if child.header.height.checked_add(1) != Some(fields.height) || fields.previous_hash != child.header.hash {
             return Err(Error::Link);
         }
     }
@@ -217,6 +228,17 @@ pub fn observed_payout(
     contract_receive: Option<&[u8]>,
     recipient_receive: Option<&[u8]>,
 ) -> Result<Observation, Error> {
+    Ok(checked_payout(journal, view, leg, opening, contract_receive, recipient_receive)?.outcome)
+}
+
+pub(crate) fn checked_payout(
+    journal: &RecoveryJournal<'_>,
+    view: &View,
+    leg: Leg,
+    opening: &Opening,
+    contract_receive: Option<&[u8]>,
+    recipient_receive: Option<&[u8]>,
+) -> Result<CheckedPayout, Error> {
     if !opening.matches(journal.terms.agreement_digest) || view.chain_id() != journal.recovery.chain_id()
     {
         return Err(Error::Terms);
@@ -230,38 +252,46 @@ pub fn observed_payout(
         return Err(Error::Terms);
     }
     let Some(unlock_included) = view.membership(&unlock.header).map_err(Error::View)? else {
-        return Ok(Observation::OutsideView(Component::UnlockSend));
+        return Ok(CheckedPayout {
+            outcome: Observation::OutsideView(Component::UnlockSend),
+            unlock_included_at: None,
+            child_previous_hash: None,
+        });
     };
     if unlock.acknowledged.height >= unlock_included.height || !view.contains_momentum(unlock.acknowledged) {
         return Err(Error::Confirmation);
     }
-    let Some(raw) = contract_receive else { return Ok(Observation::AwaitingContractReceive); };
+    let checked = |outcome, child_previous_hash| CheckedPayout {
+        outcome, unlock_included_at: Some(unlock_included), child_previous_hash,
+    };
+    let Some(raw) = contract_receive else { return Ok(checked(Observation::AwaitingContractReceive, None)); };
     let result = verify_parent(raw, view.chain_id(), unlock.header.hash, unlock_included, recipient, asset)?;
     let Some(parent_included) = view.membership(&result.header).map_err(Error::View)? else {
-        return Ok(Observation::OutsideView(Component::ContractReceive));
+        return Ok(checked(Observation::OutsideView(Component::ContractReceive), None));
     };
     if parent_included.height <= unlock_included.height {
         return Err(Error::Confirmation);
     }
     let Some(child) = result.child else {
-        return Ok(Observation::MethodErrorInView { parent: result.header, included_at: parent_included });
+        return Ok(checked(Observation::MethodErrorInView { parent: result.header, included_at: parent_included }, None));
     };
     // The parent commits the child and their chain entries are applied together.
-    if let Some(child_included) = view.membership(&child).map_err(Error::View)? {
-        if child_included != parent_included {
+    if let Some((child_included, header)) = view.account_position(&child.header).map_err(Error::View)? {
+        if child_included != parent_included || header != &child.header {
             return Err(Error::Confirmation);
         }
     }
-    let payout = ConfirmedPayout { parent: result.header, child, included_at: parent_included };
-    let Some(raw) = recipient_receive else { return Ok(Observation::PayoutInView(payout)); };
-    let (receipt, ack) = verify_recipient(raw, view.chain_id(), recipient, child)?;
+    let payout = ConfirmedPayout { parent: result.header, child: child.header, included_at: parent_included };
+    let previous_hash = Some(child.previous_hash);
+    let Some(raw) = recipient_receive else { return Ok(checked(Observation::PayoutInView(payout), previous_hash)); };
+    let (receipt, ack) = verify_recipient(raw, view.chain_id(), recipient, child.header)?;
     let Some(included_at) = view.membership(&receipt).map_err(Error::View)? else {
-        return Ok(Observation::RecipientOutsideView { payout, receipt });
+        return Ok(checked(Observation::RecipientOutsideView { payout, receipt }, previous_hash));
     };
     if ack.height < parent_included.height || !view.contains_momentum(ack) || included_at.height <= ack.height {
         return Err(Error::Confirmation);
     }
-    Ok(Observation::RecipientInView { payout, receipt, included_at })
+    Ok(checked(Observation::RecipientInView { payout, receipt, included_at }, previous_hash))
 }
 
 #[cfg(test)]

@@ -54,7 +54,7 @@ fn verifies_the_source_parent_and_its_exact_child_economics() {
     let unlock_hash = fixed_hex(&parent["fromBlockHash"]);
     let checked = verify_parent(&wire(parent), CHAIN, unlock_hash, ack, recipient, financial_terms().short).unwrap();
     assert_eq!(checked.header, head(parent));
-    assert_eq!(checked.child, Some(head(payout)));
+    assert_eq!(checked.child.map(|child| child.header), Some(head(payout)));
 
     let mut wrong = parent.clone();
     wrong["descendantBlocks"][0]["amount"] = Value::from("201");

@@ -1,0 +1,225 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ptlc_crypto_core::{AdaptorPoint, VerificationKey, musig2_compat::import_legacy, nom_unlock::FixedUnlock};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{LegTerms, PreparedTerms, Selection, ShortObservation, Status, StoredOriginal, Terms,
+    rpc::{self, RpcBlock}, tests::{directory, fixture, fixed_hex}, view::AccountHeader};
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap()
+}
+
+fn hex(value: &[u8]) -> String {
+    value.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn wire(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
+}
+
+fn rpc_header(value: &Value) -> AccountHeader {
+    AccountHeader { address: rpc::as_bech32(text(&value["address"]), "z").unwrap(),
+        height: value["height"].as_u64().unwrap(), hash: fixed_hex(&value["hash"]) }
+}
+
+fn ack(value: &Value) -> MomentumId {
+    MomentumId { height: value["height"].as_u64().unwrap(), hash: fixed_hex(&value["hash"]) }
+}
+
+fn rehash(value: &mut Value, execution: MomentumId, previous: AccountHeader, children: &[[u8; 32]]) -> AccountHeader {
+    value["momentumAcknowledged"] = json!({"height": execution.height, "hash": hex(&execution.hash)});
+    value["previousHash"] = Value::from(hex(&previous.hash));
+    value["height"] = Value::from(previous.height + 1);
+    let rpc = RpcBlock::parse(&wire(value)).unwrap();
+    let data = rpc.data().unwrap();
+    value["hash"] = Value::from(hex(&rpc.fields(&data, children).unwrap().computed_hash()));
+    rpc_header(value)
+}
+
+struct FixtureLeg {
+    create: Vec<u8>,
+    create_receive: Vec<u8>,
+    unlock: StoredOriginal,
+    unlock_receive: Value,
+}
+
+impl FixtureLeg {
+    fn new(row: &Value, create_receive: Vec<u8>, unlock_receive: Value) -> Self {
+        Self { create: wire(&row["create"]), create_receive, unlock_receive,
+            unlock: StoredOriginal { original: STANDARD.decode(text(&row["unlock_original"])).unwrap(),
+                original_digest: fixed_hex(&row["unlock_digest"]), block_hash: fixed_hex(&row["unlock_hash"]) } }
+    }
+
+    fn proof<'a>(&'a self, unlock_receive: &'a [u8]) -> LegEvidence<'a> {
+        LegEvidence { create: &self.create, create_receive: Some(&self.create_receive),
+            unlock_receive: Some(unlock_receive), recipient_receive: None }
+    }
+
+    fn selection(&self) -> Selection<'_> {
+        Selection { original: &self.unlock.original, original_digest: self.unlock.original_digest,
+            block_hash: self.unlock.block_hash }
+    }
+}
+
+struct Scenario {
+    anchor: MomentumId,
+    windows: [(MomentumId, u64, Vec<AccountHeader>); 4],
+    funding: funding::Opening,
+    assets: payout::Opening,
+    terms: PreparedTerms,
+    short: FixtureLeg,
+    long: FixtureLeg,
+    expected_long: [u8; 64],
+}
+
+fn scenario() -> Scenario {
+    let vector = fixture(include_bytes!("../../fixtures/nom_exchange_v1.json"),
+        "c251564d2959bd207cf600e66e235a4a6e4554b4f23049d49c7954519432b750");
+    let chain = vector["chain_id"].as_u64().unwrap();
+    let short = &vector["short"];
+    let long = &vector["long"];
+    let deposit = |row: &Value| funding::Deposit { funder: fixed_hex(&row["funder"]), expires_at: row["expires_at"].as_u64().unwrap() };
+    let asset = |row: &Value| {
+        let mut amount = [0; 32];
+        amount[16..].copy_from_slice(&text(&row["amount"]).parse::<u128>().unwrap().to_be_bytes());
+        payout::Asset { amount, token: fixed_hex(&row["token"]) }
+    };
+    let funding = funding::Opening { context_root: [3; 32], short: deposit(short), long: deposit(long), minimum_gap_seconds: 900 };
+    let assets = payout::Opening { context_digest: funding.context_digest(), short: asset(short), long: asset(long) };
+    let adaptor = fixed_hex(&vector["adaptor"]);
+    let leg = |row: &Value| {
+        let entry_id = fixed_hex(&row["entry_id"]);
+        let entry_key = fixed_hex(&row["entry_key"]);
+        let recipient = fixed_hex(&row["recipient"]);
+        let unlock = FixedUnlock::new(chain, entry_id, recipient).unwrap();
+        let legacy: [u8; 65] = fixed_hex(&row["presignature"]);
+        let pre_signature = import_legacy(&legacy, &VerificationKey::from_bytes(entry_key).unwrap(),
+            &AdaptorPoint::from_bytes(adaptor).unwrap(), unlock.message()).unwrap().to_bytes();
+        LegTerms { entry_id, recipient, entry_key, pre_signature }
+    };
+    let terms = PreparedTerms::new(&Terms { agreement_digest: assets.agreement_digest(), chain_id: chain, adaptor,
+        short: leg(short), long: leg(long) }).unwrap();
+
+    let anchor = ack(&short["create"]["momentumAcknowledged"]);
+    assert_eq!(anchor, ack(&long["create"]["momentumAcknowledged"]));
+    let m1 = ack(&short["unlock_position"]["acknowledged"]);
+    let m2 = ack(&long["unlock_position"]["acknowledged"]);
+    let m3 = MomentumId { height: m2.height + 1, hash: [3; 32] };
+    let m4 = MomentumId { height: m3.height + 1, hash: [4; 32] };
+    let unlock_header = |row: &Value| AccountHeader { address: fixed_hex(&row["unlock_position"]["address"]),
+        height: row["unlock_position"]["height"].as_u64().unwrap(), hash: fixed_hex(&row["unlock_hash"]) };
+
+    // The retained VM fixture used synthetic execution positions. Recompute
+    // only the unsigned contract blocks at the modeled confirmation positions.
+    let mut long_create = long["create_receive"].clone();
+    let initial = AccountHeader { address: rpc_header(&long_create).address, height: 0, hash: [0; 32] };
+    let long_funded = rehash(&mut long_create, m1, initial, &[]);
+    let mut short_create = short["create_receive"].clone();
+    let short_funded = rehash(&mut short_create, m1, long_funded, &[]);
+    let mut short_payout = short["unlock_receive"].clone();
+    let short_child = rehash(&mut short_payout["descendantBlocks"][0], m2, short_funded, &[]);
+    let short_paid = rehash(&mut short_payout, m2, short_child, &[short_child.hash]);
+    let mut long_payout = long["unlock_receive"].clone();
+    let long_child = rehash(&mut long_payout["descendantBlocks"][0], m3, short_paid, &[]);
+    let long_paid = rehash(&mut long_payout, m3, long_child, &[long_child.hash]);
+    let windows = [(m1, 900, vec![rpc_header(&long["create"]), rpc_header(&short["create"])]),
+        (m2, 910, vec![long_funded, short_funded, unlock_header(short)]),
+        (m3, 920, vec![short_paid, unlock_header(long)]), (m4, 930, vec![long_paid])];
+    Scenario { anchor, windows, funding, assets, terms,
+        short: FixtureLeg::new(short, wire(&short_create), short_payout),
+        long: FixtureLeg::new(long, wire(&long_create), long_payout),
+        expected_long: fixed_hex(&vector["expected_long_completion"]) }
+}
+
+impl Scenario {
+    fn journal(&self) -> RecoveryJournal<'_> {
+        let mut journal = RecoveryJournal::create(&directory(), &self.terms).unwrap();
+        assert_eq!(journal.recover(ShortObservation { selection: self.short.selection(), receipt_digest: [8; 32] }).unwrap(),
+            self.expected_long);
+        journal.retain_long(self.long.selection()).unwrap();
+        journal
+    }
+
+    fn view(&self) -> View {
+        view::fixture_model_window(self.terms.chain_id, self.anchor, &self.windows)
+    }
+
+    fn observe(&self, journal: &RecoveryJournal<'_>) -> Result<Observation, Error> {
+        observed_exchange(journal, &self.view(), &self.funding, &self.assets,
+            Some(self.short.proof(&wire(&self.short.unlock_receive))), Some(self.long.proof(&wire(&self.long.unlock_receive))))
+    }
+}
+
+#[test]
+fn relates_both_account_signed_legs_to_contract_payouts_in_one_model_view() {
+    let test = scenario();
+    let journal = test.journal();
+    let observed = test.observe(&journal).unwrap();
+    assert_eq!(observed.tip, test.windows[3].0);
+    for (result, index) in [(observed.short.unwrap(), 1), (observed.long.unwrap(), 2)] {
+        assert!(matches!(result.funding, funding::Observation::AcceptedInView { .. }));
+        assert!(matches!(result.unlock, Progress::Payout { unlock_included_at: Some(unlock),
+            observation: payout::Observation::PayoutInView(paid) }
+            if unlock == test.windows[index].0 && paid.included_at == test.windows[index + 1].0));
+    }
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
+fn funding_omitted_by_a_view_prevents_linked_observation_for_that_leg() {
+    let mut test = scenario();
+    test.windows[1].2.remove(1);
+    let journal = test.journal();
+    let observed = test.observe(&journal).unwrap();
+    assert!(matches!(observed.short.unwrap(), LegObservation { funding: funding::Observation::ReceiveOutsideView { .. },
+        unlock: Progress::AwaitingFundingAcceptance }));
+    assert!(matches!(observed.long.unwrap().unlock, Progress::Payout { observation: payout::Observation::PayoutInView(_), .. }));
+    assert_eq!(journal.retained_completion().unwrap(), Some(test.expected_long));
+}
+
+#[test]
+fn refuses_success_when_funding_confirmation_is_after_the_unlock_context() {
+    let mut test = scenario();
+    let funding = test.windows[1].2.remove(1);
+    test.windows[2].2.push(funding);
+    assert!(matches!(test.observe(&test.journal()), Err(Error { leg: Leg::Short, cause: LegError::FundingAfterUnlock })));
+}
+
+#[test]
+fn refuses_success_at_expiry_but_reports_an_observed_method_error() {
+    let mut test = scenario();
+    for (index, frame) in test.windows[1..].iter_mut().enumerate() {
+        frame.1 = 1000 + index as u64;
+    }
+    assert!(matches!(test.observe(&test.journal()), Err(Error { leg: Leg::Short, cause: LegError::UnlockExpired })));
+    let mut failure = test.short.unlock_receive.clone();
+    failure["data"] = Value::from(STANDARD.encode(2u64.to_be_bytes()));
+    failure["descendantBlocks"] = json!([]);
+    test.windows[2].2[0] = rehash(&mut failure, test.windows[1].0, test.windows[1].2[1], &[]);
+    let journal = test.journal();
+    let observed = observed_exchange(&journal, &test.view(), &test.funding, &test.assets,
+        Some(test.short.proof(&wire(&failure))), None).unwrap();
+    assert!(matches!(observed.short.unwrap().unlock,
+        Progress::Payout { observation: payout::Observation::MethodErrorInView { .. }, .. }));
+}
+
+#[test]
+fn refuses_a_direct_successor_with_a_different_predecessor() {
+    let mut test = scenario();
+    let mut parent = test.short.unlock_receive.clone();
+    let previous = AccountHeader { hash: [7; 32], ..test.windows[1].2[1] };
+    let child = rehash(&mut parent["descendantBlocks"][0], test.windows[1].0, previous, &[]);
+    test.windows[2].2[0] = rehash(&mut parent, test.windows[1].0, child, &[child.hash]);
+    test.short.unlock_receive = parent;
+    assert!(matches!(test.observe(&test.journal()), Err(Error { leg: Leg::Short, cause: LegError::ContractOrder })));
+}
+
+#[test]
+fn refuses_another_block_at_the_committed_child_position() {
+    let mut test = scenario();
+    let child = rpc_header(&test.short.unlock_receive["descendantBlocks"][0]);
+    test.windows[2].2.push(AccountHeader { hash: [6; 32], ..child });
+    assert!(matches!(test.observe(&test.journal()),
+        Err(Error { leg: Leg::Short, cause: LegError::Payout(payout::Error::Confirmation) })));
+}

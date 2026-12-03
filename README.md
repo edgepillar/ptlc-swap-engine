@@ -193,6 +193,31 @@ retained synthetic signed sends and one source receive fixture. Tests of
 their view membership use a synthetic hash-bound window. A fully signed
 funding and recovery transcript remains open.
 
+## Combined exchange observation
+
+`exchange::observed_exchange` evaluates both legs against one agreement,
+recovery journal and momentum view. The result records the selected tip
+and the observations for the supplied legs. An absent funding receive
+leaves the corresponding leg waiting for funding acceptance. The next
+step uses the unlock original already retained by the journal.
+
+For a successful payout, the Create receive must be present by the momentum
+that confirmed the unlock. The unlock confirmation timestamp must be strictly
+before expiration. The payout must follow the Create receive on the contract
+account. An immediate account successor must name the exact Create receive
+as its predecessor. Intervening account blocks are outside this check.
+An observed unlock method error remains an error outcome even after expiry.
+Competing headers at one account position cannot supply payout membership.
+[Pinned unlock execution context](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L401-L441).
+
+The combined regression retains both signed Create sends, the exact signed
+unlock originals and the matching public pre-signatures from the bilateral
+account fixture. It uses a modeled momentum sequence and recomputes unsigned
+contract blocks at the selected positions. Recipient receives have separate
+signature tests. A combined signed momentum and recipient-receive transcript
+remains open. The observation never changes recovery or handoff status.
+[Bilateral account fixture](https://github.com/edgepillar/ptlc-research/blob/9761234907e259f0dbb73e4606c37970bb9bcf5a/compatibility/fixtures/nom_bilateral_graph_v1.json).
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -227,6 +252,7 @@ cargo test --offline --release
 [Native payout-path verification](evidence/nom-payout.json).
 [Native view-history verification](evidence/nom-view-history.json).
 [Native funding observation verification](evidence/nom-funding.json).
+[Native exchange observation verification](evidence/nom-exchange.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.
