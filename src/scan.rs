@@ -311,7 +311,7 @@ impl ReplyVerifier<'_, '_> {
                 let list: BlockList = rpc::decode_object(result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
                 let available = list.count.saturating_sub(height - 1);
                 let captures = list.captures()?;
-                if list.more || captures.len() as u64 > HISTORY_SIZE || captures.len() as u64 > available {
+                if list.more || captures.len() as u64 != available.min(HISTORY_SIZE) {
                     return Err(ScanError::ReplyBinding);
                 }
                 (captures, list.count)
@@ -320,23 +320,21 @@ impl ReplyVerifier<'_, '_> {
 
         let request_digest = Sha256::digest(request).into();
         let reply_digest = Sha256::digest(reply).into();
-        let mut last_height = 0;
         let mut skipped = 0;
         let mut matched = None;
-        for raw in captures {
+        for (position, raw) in captures.into_iter().enumerate() {
             let capture = raw.get().as_bytes();
             let hint: BlockHint = rpc::decode_object(capture).map_err(|_| ScanError::ReplyShape)?;
             let block_hash = rpc::as_hex(&hint.hash).map_err(|_| ScanError::ReplyShape)?;
             let bound = match &query {
                 Query::Hash(expected) => expected == &block_hash,
                 Query::Pool { sender, .. } => *sender == hint.address,
-                Query::Account { sender, height } => *sender == hint.address && hint.height >= *height
-                    && hint.height < *height + HISTORY_SIZE && hint.height <= count && hint.height > last_height,
+                Query::Account { sender, height } => *sender == hint.address
+                    && hint.height == *height + position as u64,
             };
             if !bound {
                 return Err(ScanError::ReplyBinding);
             }
-            last_height = hint.height;
             if matched.is_some() || hint.to_address != self.contract {
                 continue;
             }

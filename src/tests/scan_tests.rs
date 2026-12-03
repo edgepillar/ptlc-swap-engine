@@ -259,6 +259,29 @@ fn list_receipts_replay_the_first_witness_with_a_complete_response() {
 }
 
 #[test]
+fn history_accepts_empty_windows_and_a_full_slice_before_the_frontier() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    drop(RecoveryJournal::create(&path, &terms).unwrap());
+    let journal = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+    let rows: Vec<_> = (2..66).map(|height| {
+        json!({"hash":format!("{height:064x}"),"address":sender(),"height":height,"toAddress":sender()}).to_string()
+    }).collect();
+    let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+    for (frontier, list) in [(0, &[][..]), (1, &[][..]), (65, rows.as_slice()), (70, rows.as_slice())] {
+        let mut source = Source::new(&path, vec![
+            pool(FIRST_ID, 0, 0, &[]),
+            account(FIRST_ID + 1, frontier, list),
+        ]);
+        assert!(matches!(inspect_attempts(&journal, &mut source, plan(&[])).unwrap(),
+            Inspection::NoWitnessInReplies { queries: 2, skipped_objects: 0, pool_limit_reached: false }));
+        assert_eq!(journal.status().unwrap(), Status::Empty);
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn list_replies_require_every_row_and_the_expected_pagination_flag() {
     let fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();
@@ -270,12 +293,13 @@ fn list_replies_require_every_row_and_the_expected_pagination_flag() {
     let mut body: Value = serde_json::from_slice(&unexpected_more.body).unwrap();
     body["result"]["more"] = json!(true);
     unexpected_more.body = serde_json::to_vec(&body).unwrap();
-    let retained_reply = unexpected_more.body.clone();
     for (exchanges, malformed) in [
         (vec![pool(FIRST_ID, 0, 2, &[short_json(), "{}"])], true),
         (vec![pool(FIRST_ID, 0, 2, &[short_json(), &wrong_sender])], false),
         (vec![pool(FIRST_ID, 0, 0, &[]), account(FIRST_ID + 1, 3, &[short_json(), &wrong_height])], false),
         (vec![pool(FIRST_ID, 0, 0, &[]), unexpected_more], false),
+        (vec![pool(FIRST_ID, 0, 0, &[]), account(FIRST_ID + 1, 3, &[])], false),
+        (vec![pool(FIRST_ID, 0, 0, &[]), account(FIRST_ID + 1, 3, &[short_json()])], false),
     ] {
         let mut source = Source::new(&path, exchanges);
         let result = scan_attempts(&mut journal, &mut source, plan(&[]));
@@ -292,10 +316,10 @@ fn list_replies_require_every_row_and_the_expected_pagination_flag() {
     let archive = crate::archive::ExchangeArchive::open(&directory()).unwrap();
     let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":FIRST_ID + 1,
         "method":"ledger.getAccountBlocksByHeight","params":[sender(), 2, 64]})).unwrap();
-    let selected = serde_json::to_vec(&body["result"]["list"][0]).unwrap();
+    let retained_reply = account(FIRST_ID + 1, 3, &[short_json()]).body;
     let receipt = Receipt { source_id: SOURCE_ID, block_hash: fixtures.short.block_hash,
         request_digest: Sha256::digest(&request).into(), reply_digest: Sha256::digest(&retained_reply).into(),
-        capture_digest: Sha256::digest(&selected).into() };
+        capture_digest: Sha256::digest(short_json()).into() };
     archive.retain(&receipt, &request, &retained_reply).unwrap();
     let journal = RecoveryJournal::open_for_review(&path, &terms).unwrap();
     assert!(matches!(verify_short_receipt(&journal, &archive, plan(&[]), &receipt.digest()),

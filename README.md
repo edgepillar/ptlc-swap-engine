@@ -70,6 +70,12 @@ matched request and reply before charging the journal. The receipt digest
 binds the source ID, request, reply, selected object and node block hash.
 Offline receipt replay applies the same checks to the retained list.
 
+An account-history reply must contain the consecutive heights starting
+at the requested height, through the reported frontier or the 64-block
+limit. The reported frontier is the account height in that reply. A
+frontier below the requested height yields an empty window.
+[Pinned account range reader](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/account/account_block.go#L37-L63).
+
 A pool page can shift between reads. An empty result or bounded scan reports
 only the observed replies. A proxy sender beyond the selected sender's
 window can be found when its block hash is supplied. Observations from
