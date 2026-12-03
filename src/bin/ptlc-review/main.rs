@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 mod config;
 #[path = "../common/observation_report.rs"]
 mod observation_report;
+mod entry_patch;
 mod receipt;
 mod report;
 
@@ -49,6 +50,7 @@ struct LongOriginalPins {
     #[serde(default)]
     include_handoff_checks: bool,
     frontier_entry_capture: Option<EntryCaptureFiles>,
+    entry_patch_window: Option<Vec<entry_patch::FilePin>>,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +127,8 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
     let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest.0, policy,
         &inputs.funding, &inputs.assets).map_err(report::error)?;
-    let comparison_view = if include_view {
+    let needs_patches = long_original.as_ref().is_some_and(|(_, pins)| pins.entry_patch_window.is_some());
+    let selected_view = if include_view || needs_patches {
         let (_, view) = history.checked_view(&evaluated.reconciliation.head.digest).map_err(|_| "view_history")?;
         Some(view)
     } else {
@@ -171,6 +174,10 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         if let Some(capture) = &pins.frontier_entry_capture {
             long_report["frontier_entry_capture"] = capture.review(&terms, &inputs.funding, &inputs.assets)?;
         }
+        if let Some(patches) = &pins.entry_patch_window {
+            let view = selected_view.as_ref().ok_or("view_history")?;
+            long_report["entry_patch_window"] = entry_patch::review(patches, view, &terms, &inputs.funding, &inputs.assets)?;
+        }
         report["retained_long_original"] = long_report;
     }
     if let Some(required) = inputs.required_journal_checkpoint {
@@ -179,7 +186,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     }
     Ok(Evaluation { report, agreement: inputs.terms.agreement_digest,
         evidence: inputs.capture_manifest.0, chain_id: inputs.terms.chain_id, source: anchor.source_id,
-        terms_binding: terms.binding_digest(), comparison_view })
+        terms_binding: terms.binding_digest(), comparison_view: selected_view })
 }
 
 fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {

@@ -510,7 +510,27 @@ The preserved signed fixture covers a generic ledger write and delete across
 a two-momentum window. A PTLC entry requires a source-pinned storage key,
 decoded terms and a matching signed patch or independently qualified anchor.
 Producer eligibility, source authority, canonicality and finality remain
-independent requirements. The recovery CLI does not consume this result.
+independent requirements.
+
+For a retained long original, set `policy.retained_long_original.entry_patch_window`
+to an ordered array of patch descriptors. Each descriptor supplies the
+momentum `height` and `hash`, the `path` of the raw patch bytes and their
+`sha256` digest. Supply one file per momentum after the anchor through the
+selected tip, including an empty file for an authenticated empty patch.
+The verifier caps each file at 512 KiB and checks the order and commitments
+against the reviewed head. It derives the RC3 `PtlcInfo` key from the long
+entry ID and compares the last write with the exact ABI encoding of the
+selected agreement. A delete reports its momentum. A window without a write
+or delete for the selected key reports `unobserved`.
+
+The read-only receipt records the checked tip, number of patches, any
+matching change and a `window_sha256` binding. That digest covers the ASCII
+domain `Zenon/PTLC/NoM/entry-patch-window/v1` followed by a zero byte, the
+big-endian uint64 patch count, and each big-endian uint64 height, 32-byte
+momentum hash and 32-byte file SHA-256 in order. Current execution and the
+companion reclaim lock require independent evidence. The receipt records
+`action_permission: "none"`.
+[Pinned PTLC storage schema](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L51-L59).
 
 #### Review the funding sequence
 

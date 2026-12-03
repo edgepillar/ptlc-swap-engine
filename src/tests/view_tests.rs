@@ -71,6 +71,47 @@ fn replays_confirmed_storage_operations_from_the_preserved_signed_window() {
 }
 
 #[test]
+fn locates_the_ptlc_entry_delete_in_an_exact_signed_patch() {
+    use crate::{funding::{self, entry::state}, payout};
+
+    let data = vectors();
+    let selected = selection(&data["signed_anchor"]);
+    let [first, second] = signed_view_producers();
+    let pins = view::ProducerPins::new(selected, &[first, second]).unwrap();
+    let view = view::verify_pinned_transcript(selected, &transcript(&blocks(&data, "signed_extension")), &pins).unwrap();
+    let [first_bytes, second_bytes] = signed_patch_bytes();
+    let patches = [Patch { momentum: first.momentum, bytes: &first_bytes },
+        Patch { momentum: second.momentum, bytes: &second_bytes }];
+
+    let mut funder = [1; 20];
+    funder[0] = 0;
+    let funding = funding::Opening {
+        context_root: [1; 32],
+        short: funding::Deposit { funder, expires_at: 900 },
+        long: funding::Deposit { funder, expires_at: 1200 },
+        minimum_gap_seconds: 150,
+    };
+    let asset = payout::Asset { token: [2; 10], amount: [3; 32] };
+    let assets = payout::Opening { context_digest: funding.context_digest(), short: asset, long: asset };
+    let mut terms = fixtures().terms;
+    terms.chain_id = selected.chain_id;
+    terms.agreement_digest = assets.agreement_digest();
+    terms.long.entry_id = fixed_hex(&Value::from("95939f089d8545099800c61b55f11018636aadd594bd5ed5ee26951b2c33c99f"));
+    let replay = |terms: &crate::Terms| {
+        state::replay_long(&view, &patches, &PreparedTerms::new(terms).unwrap(), &funding, &assets)
+    };
+    assert_eq!(replay(&terms), Ok(state::Observation::Deleted { deleted_at: first.momentum }));
+
+    terms.long.entry_id[31] ^= 1;
+    assert_eq!(replay(&terms), Ok(state::Observation::Unobserved));
+    terms.chain_id += 1;
+    assert_eq!(replay(&terms), Err(state::Error::Agreement));
+    terms.chain_id = selected.chain_id;
+    terms.agreement_digest[0] ^= 1;
+    assert_eq!(replay(&terms), Err(state::Error::Agreement));
+}
+
+#[test]
 fn refuses_unpinned_incomplete_reordered_and_changed_patch_evidence() {
     let data = vectors();
     let selected = selection(&data["signed_anchor"]);

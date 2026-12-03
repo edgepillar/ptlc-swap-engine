@@ -7,6 +7,8 @@ use crate::{Hash, PreparedTerms, rpc, scan};
 
 use super::{AssetOpening, BIP340_POINT_TYPE, Opening};
 
+pub mod state;
+
 pub const MAX_BYTES: usize = 4096;
 
 pub struct Capture<'a> {

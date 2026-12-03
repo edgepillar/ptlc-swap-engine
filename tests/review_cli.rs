@@ -1875,6 +1875,69 @@ fn retained_long_entry_capture_matches_terms_without_certifying_chain_state() {
 }
 
 #[test]
+fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
+    let root = directory();
+    let input = root.join("entry patches.json");
+    let receipt = root.join("entry patch receipt.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = inputs.open_journal(&terms).unwrap();
+    let original = journal.review_long_original().unwrap().unwrap();
+    drop(journal);
+
+    let view: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let patches: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_patch_v1.json")).unwrap();
+    let entries = signed_entries(&view);
+    let pins: Vec<_> = entries.iter().enumerate().map(|(index, row)| {
+        let path = root.join(format!("patch {index}.bin"));
+        let encoded = patches[row["hash"].as_str().unwrap()].as_str().unwrap();
+        let raw: Vec<_> = (0..encoded.len()).step_by(2)
+            .map(|at| u8::from_str_radix(&encoded[at..at + 2], 16).unwrap()).collect();
+        fs::write(&path, &raw).unwrap();
+        json!({"path":path, "height":row["height"], "hash":row["hash"], "sha256":hex(&Sha256::digest(&raw))})
+    }).collect();
+    config["policy"]["retained_long_original"] = json!({
+        "journal_checkpoint":hex(&original.checkpoint), "original_sha256":hex(&original.original_digest),
+        "block_hash":hex(&original.block_hash), "include_handoff_checks":true, "entry_patch_window":pins,
+    });
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    write(&config);
+    let archives = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let output = make_receipt(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = &document["payload"]["report"]["retained_long_original"];
+    assert_eq!(report["entry_patch_window"], json!({
+        "status":"unobserved", "scope":"producer_pinned_selected_view",
+        "tip":{"height":entries[1]["height"],"hash":entries[1]["hash"]},
+        "last_change":null, "patch_count":2,
+        "window_sha256":"7022738b01a0835145ca9b05795817b2f42d1f1b7446d488bac354ff3f2162aa",
+        "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
+    }));
+    assert_eq!(report["handoff_checks"]["long_funding"],
+        json!({"status":"missing","reason":"long_funding_acceptance_unobserved"}));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    fs::write(&receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &receipt).status.success());
+
+    let path = root.join("patch 1.bin");
+    fs::write(&path, b"changed").unwrap();
+    assert_error(verify_receipt(&input, &receipt), "entry_patch_digest");
+    config["policy"]["retained_long_original"]["entry_patch_window"][1]["sha256"] =
+        json!(hex(&Sha256::digest(b"changed")));
+    write(&config);
+    assert_error(review(&input), "entry_patch_commitment");
+    config["policy"]["retained_long_original"]["entry_patch_window"].as_array_mut().unwrap().pop().unwrap();
+    write(&config);
+    assert_error(review(&input), "entry_patch_window");
+    assert_eq!(retained_files(&root), archives);
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");

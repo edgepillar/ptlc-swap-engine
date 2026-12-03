@@ -508,6 +508,11 @@ impl View {
         self.tip
     }
 
+    /// Number of checked momentums after the anchor.
+    pub fn successor_count(&self) -> usize {
+        self.momentums.len()
+    }
+
     pub fn tip_timestamp(&self) -> Option<u64> {
         self.tip_timestamp
     }
