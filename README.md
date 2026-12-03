@@ -349,6 +349,13 @@ means `no_spend_observed` over this archive. UTXO status, canonicality,
 finality and action permission retain their independent criteria.
 [BIP141 transaction and witness commitments](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0141.mediawiki#commitment-structure).
 
+The locked native suite passed 214 engine cases and 21 core cases on
+`aarch64-apple-darwin`. Five synthetic archives exercised zero references,
+an exact refund, a different witness for its txid, competing references
+and a reference before funding. The CLI refused incomplete coverage,
+reordered blocks and altered witness or funding captures.
+[Native full-block funding spend verification](evidence/bitcoin-funding-spend-archive-native.json).
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
