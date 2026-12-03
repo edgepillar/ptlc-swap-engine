@@ -64,6 +64,8 @@ struct HeaderWindowInput {
     anchor_hash: Hex<32>,
     tip_hash: Hex<32>,
     headers: PathBuf,
+    #[serde(default)]
+    validation: refund_context::HeaderPolicy,
 }
 
 #[derive(Deserialize)]
@@ -242,6 +244,14 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
             "next_block_height":window.next_block_height,
             "refund_clock":{"clock":clock,"value":refund.next_block_clock,"locktime":locktime,"passed":refund.passed()},
         });
+        if let Some(work) = window.regtest_work {
+            document["header_window"]["proof_of_work"] = json!({
+                "status":"verified", "policy":"bitcoin_core_regtest",
+                "chainwork_hex":hex(&work.to_be_bytes()),
+                "headers_checked":window.next_block_height, "median_time_checks":window.tip.height,
+                "future_time":"not_established",
+            });
+        }
         if let Some(assumptions) = input.timing {
             let compared = assumptions.compare(refund).map_err(refund_error)?;
             let fits = compared.nom_margin_fits && compared.bitcoin_margin_fits && !compared.refund_clock_passed;
@@ -741,7 +751,8 @@ fn review_window(
         InputError::Read => "bitcoin_header_window_read",
         InputError::Size => "bitcoin_header_window_size",
     })?;
-    refund_context::review_spends(&bytes, anchor, tip, funding, claim, refund).map_err(refund_error)
+    refund_context::review_spends_with_policy(&bytes, anchor, tip, funding, claim, refund, pin.validation)
+        .map_err(refund_error)
 }
 
 fn refund_error(failure: refund_context::Error) -> &'static str {
@@ -753,6 +764,10 @@ fn refund_error(failure: refund_context::Error) -> &'static str {
         RefundError::Parent => "bitcoin_header_parent",
         RefundError::Tip => "bitcoin_header_tip",
         RefundError::Height => "bitcoin_header_height",
+        RefundError::RegtestGenesis => "bitcoin_regtest_genesis",
+        RefundError::RegtestTarget(_) => "bitcoin_regtest_target",
+        RefundError::RegtestProofOfWork(_) => "bitcoin_regtest_proof_of_work",
+        RefundError::RegtestMedianTime(_) => "bitcoin_regtest_median_time",
         RefundError::FundingBlock => "bitcoin_funding_block_outside_window",
         RefundError::FundingInclusion => "bitcoin_header_window_requires_inclusion",
         RefundError::ClaimOutpoint => "bitcoin_claim_window_outpoint",

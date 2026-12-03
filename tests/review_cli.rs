@@ -2437,6 +2437,90 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
 }
 
 #[test]
+fn bitcoin_regtest_header_window_requires_genesis_work_and_contextual_median_time() {
+    use bitcoin::hex::FromHex;
+
+    let root = directory();
+    let input = root.join("regtest-window.json");
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_regtest_header_window_v1.json")).unwrap();
+    let refunds: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_witness_v1.json")).unwrap();
+    let refund = &refunds["profiles"]["time"];
+    let write = |name: &str, field: &Value| {
+        let path = root.join(name);
+        fs::write(&path, Vec::from_hex(field.as_str().unwrap()).unwrap()).unwrap();
+        path
+    };
+    let funding = write("funding.bin", &refund["funding_hex"]);
+    let refund_transaction = write("refund.bin", &refund["refund_hex"]);
+    let run = |config: &Value| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
+    };
+    let review = |config: &Value| {
+        let output = run(config);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        serde_json::from_str::<Value>(&serialized).unwrap()
+    };
+    for (name, case) in vector["cases"].as_object().unwrap() {
+        let mut config = json!({
+            "schema":"ptlc-bitcoin-funding-proof-v1",
+            "alice_xonly":refunds["alice_xonly"],"bob_xonly":refunds["bob_xonly"],"amount_sat":refunds["amount_sat"],
+            "refund_locktime":refund["locktime"],"txid":refund["txid"],"vout":refund["vout"],"raw_transaction":funding,
+            "inclusion":{
+                "block_hash":case["funding_block_hash"],"merkle_block":write("funding-proof.bin", &case["funding_merkle_hex"]),
+            },
+            "header_window":{
+                "headers":write("headers.bin", &case["headers_hex"]),"anchor_hash":vector["genesis_hash"],
+                "anchor_height":0,"tip_hash":case["tip_hash"],"validation":"bitcoin_core_regtest",
+            },
+            "observed_refund":{
+                "recipient_output_key":refund["recipient_output_key"],"fee_sat":refund["fee_sat"],
+                "raw_transaction":refund_transaction,"sha256":refund["refund_sha256"],
+                "inclusion":{
+                    "raw_block":write("refund-block.bin", &case["refund_block_hex"]),
+                    "block_hash":case["refund_block_hash"],"sha256":case["refund_block_sha256"],
+                },
+            },
+        });
+        if let Some(error) = case["expected_error"].as_str() {
+            assert_proof_error(run(&config), error);
+            if name == "insufficient_work" {
+                config["header_window"].as_object_mut().unwrap().remove("validation");
+                let legacy = review(&config);
+                assert!(legacy["header_window"].get("proof_of_work").is_none());
+                assert_eq!(legacy["observed_refund"]["locktime_at_inclusion"], "not_established");
+            }
+            continue;
+        }
+        let report = review(&config);
+        let window = &report["header_window"];
+        let count = case["headers_checked"].as_u64().unwrap();
+        assert_eq!(window["headers_sha256"], case["headers_sha256"]);
+        assert_eq!(window["proof_of_work"], json!({
+            "status":"verified","policy":"bitcoin_core_regtest","chainwork_hex":case["chainwork_hex"],
+            "headers_checked":count,"median_time_checks":count-1,"future_time":"not_established",
+        }));
+        assert_eq!(report["canonicality"], "not_established");
+        assert_eq!(report["finality"], "not_established");
+        assert_eq!(report["action_permission"], "none");
+        let placed = &report["observed_refund"];
+        assert_eq!(placed["selected_window"]["refund_height"], vector["refund_height"]);
+        assert_eq!(placed["selected_window"]["status"], "ordered");
+        assert_eq!(placed["locktime_at_inclusion"], "satisfied");
+        assert_eq!(placed["inclusion_clock"], json!({
+            "kind":"previous_median_time_past","value":vector["refund_prior_median"],"locktime":refund["locktime"],
+        }));
+        config["header_window"]["anchor_height"] = json!(1);
+        assert_proof_error(run(&config), "bitcoin_regtest_genesis");
+        config["header_window"]["anchor_height"] = json!(0);
+        config["header_window"]["anchor_hash"] = case["funding_block_hash"].clone();
+        assert_proof_error(run(&config), "bitcoin_regtest_genesis");
+    }
+}
+
+#[test]
 fn bitcoin_competing_spends_are_resolved_only_within_the_selected_window() {
     use bitcoin::hex::FromHex;
 

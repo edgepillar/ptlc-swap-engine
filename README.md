@@ -261,11 +261,12 @@ The optional `observed_refund.inclusion` accepts the same exact raw block
 pins as the claim proof. With a funding `header_window`, the report checks
 the refund's position relative to funding and evaluates the lock at the
 refund's own block. Height locks compare that block's height. Time locks
-compare the median timestamp of the 11 preceding selected headers. Both
-comparisons require a value strictly above the agreed locktime. A time
-lock with fewer than 11 preceding headers or a refund outside the selected
-window leaves `locktime_at_inclusion` at `not_established`. Signature
-validity, inclusion and lock satisfaction are distinct fields. Canonicality,
+compare the previous median timestamp. Both comparisons require a value
+strictly above the agreed locktime. With the default linked-header review,
+a time lock requires 11 preceding headers. Missing clock history or a
+refund outside the selected window leaves `locktime_at_inclusion` at
+`not_established`. Signature validity, inclusion and lock satisfaction
+are distinct fields. Canonicality,
 finality and relay policy are unestablished. `action_permission` is `none`.
 [BIP113 previous-block median time](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0113.mediawiki#specification).
 
@@ -304,15 +305,30 @@ funding order, a locked refund, and contradictory spend commitments.
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
 `anchor_hash`, `tip_hash`, and `headers`. Supply the independently selected
-anchor height and both hashes, and a file of 11 to 4,096 concatenated 80-byte
-headers ordered from anchor to tip. The review checks every parent link and
+anchor height and both hashes, and a file of concatenated 80-byte headers
+ordered from anchor to tip. The default `linked` policy accepts 11 to
+4,096 headers. The review checks every parent link and
 requires the transaction proof's block to occur in that window. The report
 records its height and successor count within the selected branch.
+
+Set `header_window.validation` to `bitcoin_core_regtest` to qualify the
+linked headers against the default Bitcoin Core regtest header rules.
+Supply the exact regtest genesis at height zero and all headers through
+the selected tip, capped at 4,096. This mode verifies the regtest compact
+target `0x207fffff` and the proof of work of each header. Each successor's
+timestamp must strictly exceed the median of its preceding 11 headers,
+or the complete shorter history from genesis. The report includes the
+verified header count, median-time check count and cumulative header
+work from genesis. This verification leaves the future-time check,
+block-body consensus, canonicality, and finality unestablished.
+[Bitcoin Core regtest settings](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/kernel/chainparams.cpp#L530-L537).
+[Bitcoin Core timestamp rule](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/validation.cpp#L4191-L4193).
 
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
-of the 11 headers ending at the selected tip under BIP113. Equality leaves
+ending at the selected tip under BIP113. The complete history from regtest
+genesis supplies the sample when it contains fewer than 11 headers. Equality leaves
 the refund lock engaged. Once the lock passes, the claim and refund can
 compete for the same output. The check covers the next-block absolute locktime.
 [Bitcoin Core next-block check](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/validation.cpp#L148-L168).

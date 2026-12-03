@@ -1,6 +1,9 @@
 //! Refund clock and conditional NoM-first claim margins for a selected Bitcoin branch.
 
-use bitcoin::{BlockHash, block::Header, consensus::deserialize};
+use bitcoin::{
+    BlockHash, Network, block::Header, blockdata::constants::genesis_block,
+    consensus::deserialize, pow::{CompactTarget, Work},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -8,6 +11,7 @@ use super::{RefundLocktime, funding_proof, spend_capture};
 
 const HEADER_BYTES: usize = 80;
 const MEDIAN_HEADERS: usize = 11;
+const REGTEST_BITS: u32 = 0x207f_ffff;
 pub const MAX_HEADER_WINDOW_BYTES: usize = 4096 * HEADER_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,6 +28,10 @@ pub enum Error {
     Parent,
     Tip,
     Height,
+    RegtestGenesis,
+    RegtestTarget(u32),
+    RegtestProofOfWork(u32),
+    RegtestMedianTime(u32),
     FundingBlock,
     FundingInclusion,
     ClaimOutpoint,
@@ -40,6 +48,15 @@ pub struct Window {
     pub next_block_height: u32,
     pub tip_median_time_past: u32,
     pub header_bytes_sha256: [u8; 32],
+    pub regtest_work: Option<Work>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderPolicy {
+    #[default]
+    Linked,
+    BitcoinCoreRegtest,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,7 +131,7 @@ pub fn review(
     tip_hash: BlockHash,
     funding_hash: BlockHash,
 ) -> Result<Window, Error> {
-    Ok(check_window(bytes, anchor, tip_hash, funding_hash, None, None)?.0)
+    Ok(check_window(bytes, anchor, tip_hash, funding_hash, None, None, HeaderPolicy::Linked)?.0)
 }
 
 /// Locate the exact funding and claim on one selected header branch.
@@ -132,6 +149,14 @@ pub fn review_spends(
     bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding: &funding_proof::MatchedOutput,
     claim: Option<spend_capture::Inclusion>, refund: Option<spend_capture::Inclusion>,
 ) -> Result<SpendWindow, Error> {
+    review_spends_with_policy(bytes, anchor, tip_hash, funding, claim, refund, HeaderPolicy::Linked)
+}
+
+/// Apply the selected header checks before interpreting the funding and spends.
+pub fn review_spends_with_policy(
+    bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding: &funding_proof::MatchedOutput,
+    claim: Option<spend_capture::Inclusion>, refund: Option<spend_capture::Inclusion>, policy: HeaderPolicy,
+) -> Result<SpendWindow, Error> {
     let funding_report = funding.report();
     let selected = funding_report.inclusion.ok_or(Error::FundingInclusion)?;
     if claim.is_some_and(|spend| spend.spent_outpoint != funding_report.outpoint) {
@@ -142,6 +167,7 @@ pub fn review_spends(
     }
     let (window, positions) = check_window(
         bytes, anchor, tip_hash, selected.block_hash, claim.map(|spend| spend.block), refund.map(|spend| spend.block),
+        policy,
     )?;
     let placement = |spend: spend_capture::Inclusion, height| {
         let order = if height == window.funding_height {
@@ -183,9 +209,11 @@ struct Positions {
 
 fn check_window(
     bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding_hash: BlockHash, claim_hash: Option<BlockHash>,
-    refund_hash: Option<BlockHash>,
+    refund_hash: Option<BlockHash>, policy: HeaderPolicy,
 ) -> Result<(Window, Positions), Error> {
-    if !(MEDIAN_HEADERS * HEADER_BYTES..=MAX_HEADER_WINDOW_BYTES).contains(&bytes.len()) {
+    let regtest = policy == HeaderPolicy::BitcoinCoreRegtest;
+    let minimum = if regtest { HEADER_BYTES } else { MEDIAN_HEADERS * HEADER_BYTES };
+    if !(minimum..=MAX_HEADER_WINDOW_BYTES).contains(&bytes.len()) {
         return Err(Error::WindowSize);
     }
     let headers = bytes.chunks_exact(HEADER_BYTES);
@@ -194,6 +222,11 @@ fn check_window(
     }
     let count = headers.len() as u32;
     let next_block_height = anchor.height.checked_add(count).ok_or(Error::Height)?;
+    if regtest && (anchor.height != 0 || anchor.block_hash != genesis_block(Network::Regtest).block_hash()) {
+        return Err(Error::RegtestGenesis);
+    }
+    let regtest_bits = CompactTarget::from_consensus(REGTEST_BITS);
+    let mut regtest_work: Option<Work> = None;
     let mut previous = None;
     let mut funding_height = None;
     let mut positions = Positions::default();
@@ -207,14 +240,30 @@ fn check_window(
             _ => {}
         }
         let height = anchor.height + offset as u32;
+        let is_refund = Some(hash) == refund_hash;
+        let prior_samples = offset.min(MEDIAN_HEADERS);
+        let prior_median = ((regtest || is_refund) && (offset >= MEDIAN_HEADERS || (regtest && offset != 0)))
+            .then(|| median_time(timestamps, prior_samples));
+        if regtest {
+            if header.bits != regtest_bits {
+                return Err(Error::RegtestTarget(height));
+            }
+            if !header.target().is_met_by(hash) {
+                return Err(Error::RegtestProofOfWork(height));
+            }
+            if prior_median.is_some_and(|median| header.time <= median) {
+                return Err(Error::RegtestMedianTime(height));
+            }
+            let work = header.work();
+            regtest_work = Some(regtest_work.map_or(work, |total| total + work));
+        }
         if hash == funding_hash {
             funding_height = Some(height);
         }
         if Some(hash) == claim_hash {
             positions.claim = Some(height);
         }
-        if Some(hash) == refund_hash {
-            let prior_median = (offset >= MEDIAN_HEADERS).then(|| median_time(timestamps));
+        if is_refund {
             positions.refund = Some((height, prior_median));
         }
         timestamps[offset % MEDIAN_HEADERS] = header.time;
@@ -228,15 +277,16 @@ fn check_window(
         tip: Anchor { height: next_block_height - 1, block_hash: tip_hash },
         funding_height: funding_height.ok_or(Error::FundingBlock)?,
         next_block_height,
-        tip_median_time_past: median_time(timestamps),
+        tip_median_time_past: median_time(timestamps, (count as usize).min(MEDIAN_HEADERS)),
         header_bytes_sha256: Sha256::digest(bytes).into(),
+        regtest_work,
     };
     Ok((window, positions))
 }
 
-fn median_time(mut timestamps: [u32; MEDIAN_HEADERS]) -> u32 {
-    timestamps.sort_unstable();
-    timestamps[MEDIAN_HEADERS / 2]
+fn median_time(mut timestamps: [u32; MEDIAN_HEADERS], samples: usize) -> u32 {
+    timestamps[..samples].sort_unstable();
+    timestamps[samples / 2]
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
