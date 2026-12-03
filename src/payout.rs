@@ -90,6 +90,7 @@ pub enum Observation {
 
 struct Parent {
     header: AccountHeader,
+    execution_context: MomentumId,
     child: Option<Child>,
 }
 
@@ -163,26 +164,26 @@ fn verify_parent(
     raw: &[u8],
     chain_id: u64,
     unlock_hash: Hash,
-    unlock_included: MomentumId,
     recipient: [u8; 20],
     asset: Asset,
 ) -> Result<Parent, Error> {
     let wire = RpcBlock::parse(raw)?;
     empty_authorization(&wire)?;
     let data = wire.data()?;
+    let fields = wire.fields(&data, &[])?;
+    let execution_context = acknowledgement(&fields);
     let child = match data.as_slice() {
         [0, 0, 0, 0, 0, 0, 0, 1] => {
             let [child] = wire.descendant_blocks.as_slice() else { return Err(Error::Descendants); };
-            Some(verify_child(child.get().as_bytes(), chain_id, recipient, asset, unlock_included)?)
+            Some(verify_child(child.get().as_bytes(), chain_id, recipient, asset, execution_context)?)
         }
         [0, 0, 0, 0, 0, 0, 0, 2] if wire.descendant_blocks.is_empty() => None,
         _ => return Err(Error::ExecutionStatus),
     };
     let hashes: Vec<Hash> = child.iter().map(|child| child.header.hash).collect();
-    let fields = wire.fields(&data, &hashes)?;
+    let fields = AccountBlock { descendant_hashes: &hashes, ..fields };
     receive_fields(&fields, chain_id, CONTRACT_RECEIVE)?;
     if fields.sender != PTLC_CONTRACT || fields.from_block_hash != unlock_hash || fields.difficulty != 0
-        || acknowledgement(&fields) != unlock_included
     {
         return Err(Error::Link);
     }
@@ -191,7 +192,7 @@ fn verify_parent(
             return Err(Error::Link);
         }
     }
-    Ok(Parent { header: header(&wire, &fields)?, child })
+    Ok(Parent { header: header(&wire, &fields)?, execution_context, child })
 }
 
 fn verify_recipient(
@@ -265,11 +266,11 @@ pub(crate) fn checked_payout(
         outcome, unlock_included_at: Some(unlock_included), child_previous_hash,
     };
     let Some(raw) = contract_receive else { return Ok(checked(Observation::AwaitingContractReceive, None)); };
-    let result = verify_parent(raw, view.chain_id(), unlock.header.hash, unlock_included, recipient, asset)?;
+    let result = verify_parent(raw, view.chain_id(), unlock.header.hash, recipient, asset)?;
     let Some(parent_included) = view.membership(&result.header).map_err(Error::View)? else {
         return Ok(checked(Observation::OutsideView(Component::ContractReceive), None));
     };
-    if parent_included.height <= unlock_included.height {
+    if parent_included.height <= unlock_included.height || result.execution_context != unlock_included {
         return Err(Error::Confirmation);
     }
     let Some(child) = result.child else {

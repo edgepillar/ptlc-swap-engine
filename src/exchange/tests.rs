@@ -223,3 +223,102 @@ fn refuses_another_block_at_the_committed_child_position() {
     assert!(matches!(test.observe(&test.journal()),
         Err(Error { leg: Leg::Short, cause: LegError::Payout(payout::Error::Confirmation) })));
 }
+
+fn compare(test: &Scenario, before: &View, after: &View, journal: &RecoveryJournal<'_>) -> Result<Transition, ReconcileError> {
+    observe_transition(journal, before, after, &test.funding, &test.assets,
+        Some(test.short.proof(&wire(&test.short.unlock_receive))), Some(test.long.proof(&wire(&test.long.unlock_receive))))
+}
+
+#[test]
+fn a_shorter_view_loses_only_the_later_payout_and_retains_the_witness() {
+    let test = scenario();
+    let journal = test.journal();
+    let before = test.view();
+    let after = view::fixture_model_window(test.terms.chain_id, test.anchor, &test.windows[..3]);
+    let transition = compare(&test, &before, &after, &journal).unwrap();
+    assert_eq!(transition.relation, Relation::ShorterPrefix);
+    assert_eq!(transition.leg_changes(Leg::Short).unwrap().linked_payout, ConfirmationChange::Retained(test.windows[2].0));
+    assert_eq!(transition.leg_changes(Leg::Long).unwrap(), LegChanges {
+        funding_acceptance: ConfirmationChange::Retained(test.windows[1].0),
+        linked_unlock: ConfirmationChange::Retained(test.windows[2].0),
+        linked_payout: ConfirmationChange::Lost(test.windows[3].0),
+        linked_recipient: ConfirmationChange::Unobserved,
+    });
+    assert_eq!(journal.retained_completion().unwrap(), Some(test.expected_long));
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
+fn a_fork_moves_funding_and_unlock_positions_without_promoting_the_old_payout() {
+    let test = scenario();
+    let journal = test.journal();
+    let before = test.view();
+    let mut fork = test.windows.clone();
+    let short_unlock = fork[1].2.pop().unwrap();
+    let old_payout = fork[2].2[0];
+    fork[1].0.hash = [21; 32];
+    fork[2].0.hash = [22; 32];
+    fork[2].2 = vec![short_unlock];
+    fork[3].0.hash = [23; 32];
+    fork[3].2.clear();
+    let after = view::fixture_model_window(test.terms.chain_id, test.anchor, &fork);
+    let transition = compare(&test, &before, &after, &journal).unwrap();
+    assert_eq!(transition.relation, Relation::Fork);
+    assert_eq!(transition.leg_changes(Leg::Short).unwrap(), LegChanges {
+        funding_acceptance: ConfirmationChange::Moved { from: test.windows[1].0, to: fork[1].0 },
+        linked_unlock: ConfirmationChange::Moved { from: test.windows[1].0, to: fork[2].0 },
+        linked_payout: ConfirmationChange::Lost(test.windows[2].0),
+        linked_recipient: ConfirmationChange::Unobserved,
+    });
+
+    // Including the old receive while claiming a new execution context is contradictory.
+    fork[3].2.push(old_payout);
+    let contradictory = view::fixture_model_window(test.terms.chain_id, test.anchor, &fork);
+    assert!(matches!(compare(&test, &before, &contradictory, &journal), Err(ReconcileError::Current(Error {
+        leg: Leg::Short, cause: LegError::Payout(payout::Error::Confirmation),
+    }))));
+}
+
+#[test]
+fn a_reconfirmed_create_leaves_its_displaced_receives_outside_the_view() {
+    let test = scenario();
+    let journal = test.journal();
+    let mut fork = test.windows.clone();
+    fork[0].0.hash = [31; 32];
+    fork[1].0.hash = [32; 32];
+    fork[1].2.clear();
+    let after = view::fixture_model_window(test.terms.chain_id, test.anchor, &fork[..2]);
+    let transition = compare(&test, &test.view(), &after, &journal).unwrap();
+    for leg in [Leg::Short, Leg::Long] {
+        assert_eq!(transition.leg_changes(leg).unwrap().funding_acceptance, ConfirmationChange::Lost(test.windows[1].0));
+    }
+    assert!(matches!(transition.current.short.unwrap().funding, funding::Observation::ReceiveOutsideView { send_included_at, .. }
+        if send_included_at == fork[0].0));
+}
+
+#[test]
+fn public_reconciliation_uses_recorded_signed_checkpoints_after_reopen() {
+    use crate::view_history::tests::{FIRST_ID, pin, transcript, vectors};
+
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let path = directory();
+    let mut history = ViewHistory::create(&path, pin).unwrap();
+    let first = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let extension = history.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    drop(history);
+    let history = ViewHistory::open(&path, pin, Some(head.digest)).unwrap();
+    let check = |digest| reconcile_exchange(&journal, &history, digest, &test.funding, &test.assets,
+        Some(test.short.proof(&wire(&test.short.unlock_receive))), None);
+    let replay = check(&extension.digest).unwrap();
+    assert_eq!(replay.previous, extension);
+    assert_eq!(replay.head, head);
+    assert_eq!(replay.transition.relation, Relation::ShorterPrefix);
+    assert_eq!(check(&first.digest).unwrap().transition.relation, Relation::Same);
+    assert!(matches!(check(&first.snapshot), Err(ReconcileError::History(view_history::Error::MissingCheckpoint))));
+    assert!(matches!(replay.transition.current.short.unwrap().funding, funding::Observation::SendOutsideView(_)));
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}

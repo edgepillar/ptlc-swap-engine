@@ -128,8 +128,7 @@ fn verify_receive(
     raw: &[u8],
     chain_id: u64,
     send_hash: Hash,
-    send_included_at: MomentumId,
-) -> Result<AccountHeader, Error> {
+) -> Result<(AccountHeader, MomentumId), Error> {
     let wire = RpcBlock::parse(raw)?;
     let data = wire.data()?;
     if data != SUCCESS {
@@ -139,7 +138,7 @@ fn verify_receive(
     if fields.version != 1 || fields.chain_id != chain_id || fields.block_type != CONTRACT_RECEIVE
         || fields.sender != PTLC_CONTRACT || fields.height == 0
         || (fields.height == 1) != (fields.previous_hash == [0; 32])
-        || fields.from_block_hash != send_hash || acknowledgement(&fields) != send_included_at
+        || fields.from_block_hash != send_hash
         || fields.amount != [0; 32] || fields.token != [0; 10] || fields.destination != [0; 20]
         || fields.fused_plasma != 0 || fields.difficulty != 0 || fields.nonce != [0; 8]
         || !wire.descendant_blocks.is_empty()
@@ -154,7 +153,7 @@ fn verify_receive(
     if hash == [0; 32] || wire.advertised_hash()? != hash {
         return Err(Error::ReceiveProfile);
     }
-    Ok(AccountHeader { address: fields.sender, height: fields.height, hash })
+    Ok((AccountHeader { address: fields.sender, height: fields.height, hash }, acknowledgement(&fields)))
 }
 
 /// Check a signed Create and, when supplied, its successful contract receive.
@@ -185,11 +184,11 @@ pub fn observed_funding(
         return Err(Error::Confirmation);
     }
     let Some(raw) = receive else { return Ok(Observation::AwaitingReceive { send_included_at }); };
-    let receive = verify_receive(raw, terms.chain_id, send.hash, send_included_at)?;
+    let (receive, execution_context) = verify_receive(raw, terms.chain_id, send.hash)?;
     let Some(receive_included_at) = view.membership(&receive).map_err(Error::View)? else {
         return Ok(Observation::ReceiveOutsideView { send_included_at, receive });
     };
-    if receive_included_at.height <= send_included_at.height {
+    if receive_included_at.height <= send_included_at.height || execution_context != send_included_at {
         return Err(Error::Confirmation);
     }
     let confirmed_at = view.momentum_timestamp(send_included_at).ok_or(Error::Confirmation)?;

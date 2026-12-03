@@ -10,20 +10,20 @@ use serde_json::{Value, json};
 use super::*;
 use crate::tests::{directory, fixed_hex, fixture};
 
-const FIRST_ID: u64 = 19;
+pub(crate) const FIRST_ID: u64 = 19;
 
-fn vectors() -> Value {
+pub(crate) fn vectors() -> Value {
     fixture(include_bytes!("../../fixtures/nom_momentum_view_v1.json"),
         "5402cb361ce54cdfb9d24096386c733cb657f9c33bdddaf15f24e49d84c74717")
 }
 
-fn pin(vectors: &Value, anchor: &str) -> AnchorPin {
+pub(crate) fn pin(vectors: &Value, anchor: &str) -> AnchorPin {
     let a = &vectors[anchor];
     AnchorPin { source_id: [1; 32], chain_id: 69,
         anchor: MomentumId { height: a["height"].as_str().unwrap().parse().unwrap(), hash: fixed_hex(&a["hash_hex"]) } }
 }
 
-fn transcript(data: &Value, view: &str) -> Transcript {
+pub(crate) fn transcript(data: &Value, view: &str) -> Transcript {
     let blocks: Vec<_> = data["views"][view].as_array().unwrap().iter()
         .map(|id| data["records"][id.as_str().unwrap()].clone()).collect();
     let tip = blocks.last().unwrap();
@@ -51,6 +51,16 @@ fn reopens_complete_views_and_reuses_identical_snapshots() {
 
     let mut history = ViewHistory::open(&path, pin, Some(a.digest)).unwrap();
     assert_eq!(history.latest().unwrap().unwrap().0, b);
+    let (recorded, verified) = history.checked_view(&a.digest).unwrap();
+    assert_eq!(recorded, a);
+    assert_eq!(verified.tip(), a.tip);
+    thread::scope(|scope| {
+        let left = scope.spawn(|| history.checked_view(&a.digest).unwrap().0);
+        let right = scope.spawn(|| history.checked_view(&b.digest).unwrap().0);
+        assert_eq!(left.join().unwrap(), a);
+        assert_eq!(right.join().unwrap(), b);
+    });
+    assert!(matches!(history.checked_view(&a.snapshot), Err(Error::MissingCheckpoint)));
     let (id, body) = history.retained_transcript(&a.snapshot).unwrap();
     assert_eq!(id, FIRST_ID);
     assert_eq!(body.frontier_before, first.frontier_before);
@@ -143,9 +153,27 @@ fn kill_after_snapshot_sync_reopens_the_prior_head_and_can_reuse_the_capture() {
     let mut history = ViewHistory::open(&path, pin, Some(first.digest)).unwrap();
     assert_eq!(history.latest().unwrap().unwrap().0, first);
     assert_eq!(fs::read_dir(&path).unwrap().count(), 3);
+    let raw = snapshot_bytes(FIRST_ID, &transcript(&data, "signed_extension"));
+    let orphan = Sha256::digest(raw).into();
+    let would_be_checkpoint = checkpoint_digest(&first.digest, &orphan);
+    assert!(history.retained_transcript(&orphan).is_ok());
+    assert!(matches!(history.checked_view(&would_be_checkpoint), Err(Error::MissingCheckpoint)));
     let next = history.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
     assert_eq!(next.relation_to_previous, Some(Relation::Extension));
     assert_eq!(fs::read_dir(&path).unwrap().count(), 3);
+}
+
+#[test]
+fn checked_view_refuses_a_same_length_change_to_an_open_log() {
+    let data = vectors();
+    let path = directory();
+    let mut history = ViewHistory::create(&path, pin(&data, "signed_anchor")).unwrap();
+    let checkpoint = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let mut raw = fs::read(&history.path).unwrap();
+    *raw.last_mut().unwrap() ^= 1;
+    fs::write(&history.path, &raw).unwrap();
+    assert!(matches!(history.checked_view(&checkpoint.digest), Err(Error::InvalidHistory)));
+    assert_eq!(fs::read(&history.path).unwrap(), raw);
 }
 
 #[test]

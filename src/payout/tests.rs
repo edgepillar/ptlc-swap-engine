@@ -52,19 +52,20 @@ fn verifies_the_source_parent_and_its_exact_child_economics() {
     let recipient = rpc::as_bech32(text(&payout["toAddress"]), "z").unwrap();
     let ack = acknowledged(parent);
     let unlock_hash = fixed_hex(&parent["fromBlockHash"]);
-    let checked = verify_parent(&wire(parent), CHAIN, unlock_hash, ack, recipient, financial_terms().short).unwrap();
+    let checked = verify_parent(&wire(parent), CHAIN, unlock_hash, recipient, financial_terms().short).unwrap();
     assert_eq!(checked.header, head(parent));
+    assert_eq!(checked.execution_context, ack);
     assert_eq!(checked.child.map(|child| child.header), Some(head(payout)));
 
     let mut wrong = parent.clone();
     wrong["descendantBlocks"][0]["amount"] = Value::from("201");
-    assert!(matches!(verify_parent(&wire(&wrong), CHAIN, unlock_hash, ack, recipient, financial_terms().short),
+    assert!(matches!(verify_parent(&wire(&wrong), CHAIN, unlock_hash, recipient, financial_terms().short),
         Err(Error::Payout)));
     let mut wrong = parent.clone();
     wrong["descendantBlocks"][0]["nonce"] = Value::from("0000000000000001");
-    assert!(matches!(verify_parent(&wire(&wrong), CHAIN, unlock_hash, ack, recipient, financial_terms().short),
+    assert!(matches!(verify_parent(&wire(&wrong), CHAIN, unlock_hash, recipient, financial_terms().short),
         Err(Error::Hash)));
-    assert!(matches!(verify_parent(&wire(parent), CHAIN, [3; 32], ack, recipient, financial_terms().short),
+    assert!(matches!(verify_parent(&wire(parent), CHAIN, [3; 32], recipient, financial_terms().short),
         Err(Error::Link)));
 }
 

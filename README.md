@@ -218,6 +218,29 @@ signature tests. A combined signed momentum and recipient-receive transcript
 remains open. The observation never changes recovery or handoff status.
 [Bilateral account fixture](https://github.com/edgepillar/ptlc-research/blob/9761234907e259f0dbb73e4606c37970bb9bcf5a/compatibility/fixtures/nom_bilateral_graph_v1.json).
 
+### Reconcile from retained views
+
+`exchange::reconcile_exchange` takes a recorded baseline checkpoint and
+compares the same evidence against the retained head of that history. It
+checks the recorded log and verifies the exact signed momentum replies at
+both checkpoints. A snapshot retained before an interrupted append cannot
+serve as a checkpoint. The comparison derives the relation between the two
+selected views, including when intermediate checkpoints were skipped. The
+caller supplies the same retained Create and receive captures to both checks.
+
+For each supplied leg, `Transition::leg_changes` identifies retained,
+gained, lost and moved confirmations along the linked path. If an old
+receive drops out after the send moves, its execution context cannot qualify
+a receive on the new branch. A receive still present with a mismatched
+execution context causes a verification error. Lost linked evidence records
+a change in the selected view. Previously retained witness and handoff
+records remain available. Source selection, rollback resistance against an
+independently retained checkpoint and canonicality remain caller concerns.
+
+The signed view replay tests use retained source replies without matching
+exchange blocks. The exchange fork and shortening tests use retained signed
+account blocks with modeled momentum positions.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -253,6 +276,7 @@ cargo test --offline --release
 [Native view-history verification](evidence/nom-view-history.json).
 [Native funding observation verification](evidence/nom-funding.json).
 [Native exchange observation verification](evidence/nom-exchange.json).
+[Native exchange reconciliation verification](evidence/nom-reconciliation.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

@@ -1,6 +1,6 @@
 //! Durable history of checked NoM RPC views for one source and anchor.
 
-use std::{fs::File, io::{self, Seek, SeekFrom, Write}, path::{Path, PathBuf}};
+use std::{fs::File, io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::{Path, PathBuf}};
 
 use sha2::{Digest, Sha256};
 
@@ -120,7 +120,7 @@ pub struct ViewHistory {
     log: File,
     pin: AnchorPin,
     log_size: usize,
-    records: usize,
+    checkpoints: Vec<Checkpoint>,
     tail: Hash,
     latest: Option<(Checkpoint, View)>,
     uncertain: bool,
@@ -135,7 +135,7 @@ impl ViewHistory {
         log.write_all(&header)?;
         log.sync_all()?;
         directory.sync()?;
-        let history = Self { directory, path, log, pin, log_size: header.len(), records: 0,
+        let history = Self { directory, path, log, pin, log_size: header.len(), checkpoints: Vec::new(),
             tail: Sha256::digest(header).into(), latest: None, uncertain: false };
         history.check()?;
         Ok(history)
@@ -153,7 +153,7 @@ impl ViewHistory {
         if records.len() % RECORD != 0 {
             return Err(Error::InvalidHistory);
         }
-        let mut history = Self { directory, path, log, pin, log_size: bytes.len(), records: records.len() / RECORD,
+        let mut history = Self { directory, path, log, pin, log_size: bytes.len(), checkpoints: Vec::with_capacity(records.len() / RECORD),
             tail: Sha256::digest(header).into(), latest: None, uncertain: false };
         let mut found = required_checkpoint.is_none();
         for record in records.chunks_exact(RECORD) {
@@ -167,6 +167,7 @@ impl ViewHistory {
             let view = verify_transcript(pin.selection(id), &transcript).map_err(Error::View)?;
             let checkpoint = history.checkpoint(snapshot, digest, &view)?;
             found |= required_checkpoint == Some(digest);
+            history.checkpoints.push(checkpoint);
             history.latest = Some((checkpoint, view));
             history.tail = digest;
         }
@@ -211,6 +212,31 @@ impl ViewHistory {
         Ok(self.latest.as_ref().map(|(checkpoint, view)| (*checkpoint, view)))
     }
 
+    /// Recheck a recorded checkpoint and its exact signed replies at read time.
+    /// A retained snapshot alone cannot select a view.
+    pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
+        self.check()?;
+        let checkpoint = *self.checkpoints.iter().find(|entry| &entry.digest == digest).ok_or(Error::MissingCheckpoint)?;
+        let header = self.pin.header()?;
+        let mut bytes = vec![0; self.log_size];
+        self.log.read_exact_at(&mut bytes, 0)?;
+        self.check()?;
+        let records = bytes.strip_prefix(header.as_slice()).ok_or(Error::InvalidHistory)?;
+        if records.len() != self.checkpoints.len() * RECORD
+            || records.chunks_exact(RECORD).zip(&self.checkpoints).any(|(raw, entry)| {
+                raw[..32] != entry.snapshot || raw[32..] != entry.digest
+            })
+        {
+            return Err(Error::InvalidHistory);
+        }
+        let (id, transcript) = decode(&self.load_snapshot(&checkpoint.snapshot)?)?;
+        let view = verify_transcript(self.pin.selection(id), &transcript).map_err(Error::View)?;
+        if view.tip() != checkpoint.tip {
+            return Err(Error::InvalidSnapshot);
+        }
+        Ok((checkpoint, view))
+    }
+
     /// Load exact captured replies by snapshot digest for source review.
     pub fn retained_transcript(&self, snapshot: &Hash) -> Result<(u64, Transcript), Error> {
         self.check()?;
@@ -237,7 +263,7 @@ impl ViewHistory {
                 return Ok(*current);
             }
         }
-        if self.records == MAX_RECORDS {
+        if self.checkpoints.len() == MAX_RECORDS {
             return Err(Error::Capacity);
         }
         let path = self.directory.digest_path(&snapshot, "nview");
@@ -258,7 +284,7 @@ impl ViewHistory {
             return Err(Error::InvalidHistory);
         }
         self.log_size += RECORD;
-        self.records += 1;
+        self.checkpoints.push(checkpoint);
         self.tail = digest;
         self.latest = Some((checkpoint, view));
         self.uncertain = false;
@@ -267,4 +293,4 @@ impl ViewHistory {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

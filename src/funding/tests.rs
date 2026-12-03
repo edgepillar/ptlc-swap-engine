@@ -85,7 +85,7 @@ fn verifies_both_signed_create_vectors_and_the_pinned_receive() {
     }
     let receive = &test.data["source_receive"];
     let source_send_hash = fixed_hex(&receive["fromBlockHash"]);
-    assert_eq!(verify_receive(&wire(receive), 69, source_send_hash, window_anchor(receive)).unwrap(), header(receive));
+    assert_eq!(verify_receive(&wire(receive), 69, source_send_hash).unwrap(), (header(receive), window_anchor(receive)));
 }
 
 #[test]
@@ -143,7 +143,10 @@ fn rejects_expiry_at_confirmation_and_mislinked_or_failed_receives() {
         &wire(send), Some(&wire(receipt)));
     assert!(matches!(check(&receive), Err(Error::ExpiredAtConfirmation)));
     let wrong = receive_for(&receive, send, window_anchor(send));
-    assert!(matches!(check(&wrong), Err(Error::ReceiveProfile)));
+    assert!(matches!(check(&wrong), Ok(Observation::ReceiveOutsideView { .. })));
+    let included_wrong = momentum_at(id(&first), &[header(&wrong)], 1001);
+    assert!(matches!(observed_funding(&test.terms, &selected_view(&[first, included_wrong]), Leg::Short,
+        &test.funding, &test.assets, &wire(send), Some(&wire(&wrong))), Err(Error::Confirmation)));
     let mut failed = receive.clone();
     failed["data"] = Value::from(STANDARD.encode(2u64.to_be_bytes()));
     assert!(matches!(check(&failed), Err(Error::ExecutionStatus)));
