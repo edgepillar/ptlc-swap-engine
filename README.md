@@ -366,6 +366,12 @@ The resolution binds the archive digest and selected tip. It preserves
 spends before funding, contradictory references and missing clock
 evidence as unresolved outcomes with no action permission.
 
+The locked native suite passed 214 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The extended CLI case covered eight complete
+synthetic archives and retained an off-window refund proof alongside a
+matching refund witness in the selected archive.
+[Native archive spend resolution verification](evidence/bitcoin-archive-spend-resolution-native.json).
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
