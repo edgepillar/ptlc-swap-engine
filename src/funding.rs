@@ -1,6 +1,7 @@
 //! Observe fixed-recipient PTLC funding inside a selected momentum view.
 
 use ptlc_crypto_core::{nom_send::{AccountBlock, SendError}, nom_unlock::PTLC_CONTRACT};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, PreparedTerms, payout::{Asset, Opening as AssetOpening}, rpc::{RpcBlock, RpcError}, view::{self, AccountHeader, Leg, MomentumId, View}};
@@ -46,6 +47,75 @@ impl Opening {
                     && (1..=i64::MAX as u64).contains(&deposit.expires_at)
             })
     }
+
+    fn is_bound_to(&self, terms: &PreparedTerms, assets: &AssetOpening) -> bool {
+        self.is_valid() && self.context_digest() == assets.context_digest
+            && assets.matches(terms.agreement_digest)
+    }
+
+    /// Compare caller-selected delay bounds for a prospective disclosure path.
+    ///
+    /// The reference time and delay bounds are assumptions supplied by the caller.
+    /// A positive margin conveys no admission, settlement, or action authority.
+    pub fn disclosure_timing(
+        &self,
+        terms: &PreparedTerms,
+        assets: &AssetOpening,
+        reference_time: u64,
+        budget: DisclosureBudget,
+    ) -> Result<DisclosureTiming, TimingError> {
+        if !self.is_bound_to(terms, assets) {
+            return Err(TimingError::Agreement);
+        }
+        if [reference_time, budget.short_confirmation_seconds, budget.short_execution_observation_seconds,
+            budget.long_confirmation_seconds].contains(&0)
+        {
+            return Err(TimingError::Policy);
+        }
+        let short_bound = reference_time.checked_add(budget.short_confirmation_seconds)
+            .ok_or(TimingError::Overflow)?;
+        let long_bound = short_bound.checked_add(budget.short_execution_observation_seconds)
+            .and_then(|time| time.checked_add(budget.long_confirmation_seconds))
+            .ok_or(TimingError::Overflow)?;
+        Ok(DisclosureTiming {
+            short: ConfirmationWindow { bound: short_bound, expires_at: self.short.expires_at },
+            long: ConfirmationWindow { bound: long_bound, expires_at: self.long.expires_at },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisclosureBudget {
+    pub short_confirmation_seconds: u64,
+    pub short_execution_observation_seconds: u64,
+    pub long_confirmation_seconds: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimingError {
+    Agreement,
+    Policy,
+    Overflow,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfirmationWindow {
+    pub bound: u64,
+    pub expires_at: u64,
+}
+
+impl ConfirmationWindow {
+    /// The confirming context must be strictly earlier than expiration.
+    pub fn fits(self) -> bool {
+        self.bound < self.expires_at
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DisclosureTiming {
+    pub short: ConfirmationWindow,
+    pub long: ConfirmationWindow,
 }
 
 #[derive(Debug)]
@@ -167,9 +237,7 @@ pub fn observed_funding(
     send: &[u8],
     receive: Option<&[u8]>,
 ) -> Result<Observation, Error> {
-    if view.chain_id() != terms.chain_id || !funding.is_valid()
-        || funding.context_digest() != assets.context_digest || !assets.matches(terms.agreement_digest)
-    {
+    if view.chain_id() != terms.chain_id || !funding.is_bound_to(terms, assets) {
         return Err(Error::Terms);
     }
     let (selected, deposit, asset) = match leg {

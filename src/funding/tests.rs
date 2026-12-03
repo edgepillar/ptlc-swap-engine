@@ -28,6 +28,14 @@ fn window_anchor(send: &Value) -> MomentumId {
     id(&send["momentumAcknowledged"])
 }
 
+fn disclosure_budget() -> DisclosureBudget {
+    DisclosureBudget {
+        short_confirmation_seconds: 100,
+        short_execution_observation_seconds: 850,
+        long_confirmation_seconds: 150,
+    }
+}
+
 struct Inputs {
     data: Value,
     funding: Opening,
@@ -62,6 +70,44 @@ fn inputs() -> Inputs {
     terms.long.recipient[0] = 0;
     terms.agreement_digest = assets.agreement_digest();
     Inputs { data, funding, assets, terms: PreparedTerms::new(&terms).unwrap() }
+}
+
+#[test]
+fn disclosure_timing_checks_both_strict_confirmation_deadlines() {
+    let test = inputs();
+    let assess = |reference_time| test.funding.disclosure_timing(
+        &test.terms, &test.assets, reference_time, disclosure_budget(),
+    ).unwrap();
+    let before = assess(899);
+    assert_eq!(before.short, ConfirmationWindow { bound: 999, expires_at: 1000 });
+    assert_eq!(before.long, ConfirmationWindow { bound: 1999, expires_at: 2000 });
+    assert!(before.short.fits() && before.long.fits());
+    let at = assess(900);
+    assert_eq!((at.short.bound, at.long.bound), (1000, 2000));
+    assert!(!at.short.fits() && !at.long.fits());
+}
+
+#[test]
+fn disclosure_timing_accounts_for_observation_after_short_confirmation() {
+    let test = inputs();
+    let budget = DisclosureBudget { short_execution_observation_seconds: 852, ..disclosure_budget() };
+    let timing = test.funding.disclosure_timing(&test.terms, &test.assets, 899, budget).unwrap();
+    assert!(timing.short.fits());
+    assert_eq!(timing.long.bound, 2001);
+    assert!(!timing.long.fits());
+}
+
+#[test]
+fn disclosure_timing_refuses_unbound_terms_zero_delays_and_overflow() {
+    let mut test = inputs();
+    let budget = disclosure_budget();
+    let no_observation_budget = DisclosureBudget { short_execution_observation_seconds: 0, ..budget };
+    assert_eq!(test.funding.disclosure_timing(&test.terms, &test.assets, 899, no_observation_budget),
+        Err(TimingError::Policy));
+    assert_eq!(test.funding.disclosure_timing(&test.terms, &test.assets, u64::MAX - 100, budget),
+        Err(TimingError::Overflow));
+    test.funding.long.expires_at += 1;
+    assert_eq!(test.funding.disclosure_timing(&test.terms, &test.assets, 899, budget), Err(TimingError::Agreement));
 }
 
 fn receive_for(template: &Value, send: &Value, confirming: MomentumId) -> Value {

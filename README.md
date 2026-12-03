@@ -397,6 +397,30 @@ callers. They verify the stored bytes under the selected terms and checkpoint.
 Write durability and handoff approval remain the responsibility of the
 exclusive owner.
 
+#### Check a proposed disclosure time budget
+
+Set the optional `policy.disclosure_budget` object to assess a prospective
+two-leg path from the selected `reference_time`. Supply three positive
+integer durations in seconds.
+
+| Budget field | Path covered by the assumed bound |
+| --- | --- |
+| `short_confirmation_seconds` | Short preparation and send through its confirming momentum |
+| `short_execution_observation_seconds` | Short confirmation through observing its successful contract receive |
+| `long_confirmation_seconds` | That observation through long preparation, send and confirmation |
+
+The short confirmation bound is the reference time plus the first duration.
+The long confirmation bound adds the other two durations in sequence. Each
+leg's `fits` field requires its bound to be strictly earlier than that leg's
+agreed expiration. This evaluates delayed short execution even when short
+confirmation fits. The check runs after the pinned archive and freshness
+review. It refuses an unbound opening, zero duration or arithmetic overflow.
+
+The optional `disclosure_timing` report contains the three assumptions, the
+two confirmation bounds and expirations, and `action_permission: "none"`.
+Receipts bind this report to the selected agreement, view, and reference time.
+The policy relies on separately justified delay bounds and clock assumptions.
+
 ### Reproduce a saved review
 
 The receipt mode binds the resolution manifest digest, agreement digest, chain

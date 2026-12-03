@@ -1534,6 +1534,71 @@ fn local_review_returns_only_bounded_error_codes_on_policy_failure() {
 }
 
 #[test]
+fn offline_disclosure_timing_is_bound_into_the_review_receipt() {
+    let root = directory();
+    let input = root.join("review timing.json");
+    let receipt = root.join("timing receipt.json");
+    let mut config = configure(&root);
+    let original_archives = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+
+    write(&config);
+    let prior = review(&input);
+    assert!(prior.status.success());
+    let prior: Value = serde_json::from_slice(&prior.stdout).unwrap();
+    assert!(prior.get("disclosure_timing").is_none());
+
+    let reference_time = config["policy"]["reference_time"].as_u64().unwrap();
+    let short_expiry = config["agreement"]["short"]["expires_at"].as_u64().unwrap();
+    let long_expiry = config["agreement"]["long"]["expires_at"].as_u64().unwrap();
+    let observation = long_expiry - reference_time - 5;
+    config["policy"]["disclosure_budget"] = json!({
+        "short_confirmation_seconds":2, "short_execution_observation_seconds":observation,
+        "long_confirmation_seconds":3,
+    });
+    write(&config);
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["payload"]["report"]["disclosure_timing"], json!({
+        "short_confirmation_seconds":2, "short_execution_observation_seconds":observation,
+        "long_confirmation_seconds":3, "action_permission":"none",
+        "short":{"confirmation_bound":reference_time + 2,"expires_at":short_expiry,"fits":true},
+        "long":{"confirmation_bound":long_expiry,"expires_at":long_expiry,"fits":false},
+    }));
+    fs::write(&receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &receipt).status.success());
+
+    // The receipt binds each supplied assumption even when both bounds stay equal.
+    config["policy"]["disclosure_budget"]["short_execution_observation_seconds"] = json!(observation - 1);
+    config["policy"]["disclosure_budget"]["long_confirmation_seconds"] = json!(4);
+    write(&config);
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    assert_eq!(retained_files(&root), original_archives);
+}
+
+#[test]
+fn disclosure_timing_refuses_invalid_bounds_and_a_stale_view() {
+    let root = directory();
+    let input = root.join("review timing.json");
+    let mut config = configure(&root);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    config["policy"]["disclosure_budget"] = json!({
+        "short_confirmation_seconds":1, "short_execution_observation_seconds":0, "long_confirmation_seconds":1,
+    });
+    write(&config);
+    assert_error(review(&input), "timing_policy");
+    config["policy"]["disclosure_budget"]["short_execution_observation_seconds"] = json!(u64::MAX);
+    write(&config);
+    assert_error(review(&input), "timing_overflow");
+    config["policy"]["disclosure_budget"]["short_execution_observation_seconds"] = json!(1);
+    config["policy"]["reference_time"] = json!(707);
+    write(&config);
+    assert_error(review(&input), "stale_tip");
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");

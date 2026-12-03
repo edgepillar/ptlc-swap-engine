@@ -59,6 +59,19 @@ pub fn review(value: &Review) -> Value {
         "long":leg(replay.previous.long, replay.current.long, value.long)})
 }
 
+pub(super) fn disclosure_timing(budget: funding::DisclosureBudget, timing: funding::DisclosureTiming) -> Value {
+    let window = |value: funding::ConfirmationWindow| json!({
+        "confirmation_bound":value.bound, "expires_at":value.expires_at, "fits":value.fits(),
+    });
+    json!({
+        "short_confirmation_seconds":budget.short_confirmation_seconds,
+        "short_execution_observation_seconds":budget.short_execution_observation_seconds,
+        "long_confirmation_seconds":budget.long_confirmation_seconds,
+        "short":window(timing.short), "long":window(timing.long),
+        "action_permission":"none",
+    })
+}
+
 pub fn error(error: CaptureError) -> &'static str {
     match error {
         CaptureError::Manifest | CaptureError::Digest | CaptureError::SnapshotSelection => "capture_manifest",

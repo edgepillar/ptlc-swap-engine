@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
-use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive, exchange::CaptureArchive,
+use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive, exchange::CaptureArchive, funding,
     exchange::resolution::review::Policy, view::{self, View}, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ struct Limits {
     reference_time: u64,
     maximum_age_seconds: u64,
     minimum_successors: u64,
+    disclosure_budget: Option<funding::DisclosureBudget>,
 }
 
 fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
@@ -53,6 +54,15 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         None
     };
     let mut report = report::review(&evaluated);
+    if let Some(budget) = limits.disclosure_budget {
+        let timing = inputs.funding.disclosure_timing(&terms, &inputs.assets, policy.reference_time, budget)
+            .map_err(|error| match error {
+                funding::TimingError::Agreement => "timing_agreement",
+                funding::TimingError::Policy => "timing_policy",
+                funding::TimingError::Overflow => "timing_overflow",
+            })?;
+        report["disclosure_timing"] = report::disclosure_timing(budget, timing);
+    }
     if let Some(required) = inputs.required_journal_checkpoint {
         let reviewed = journal.checkpoint().map_err(config::journal_error)?;
         report["journal_checkpoints"] = json!({"required":config::hex(&required),"reviewed":config::hex(&reviewed)});
