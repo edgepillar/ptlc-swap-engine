@@ -367,6 +367,10 @@ pub struct RecoveryJournal<'a> {
 pub struct ReviewJournal<'a>(RecoveryJournal<'a>);
 
 impl<'a> ReviewJournal<'a> {
+    pub fn status(&self) -> Result<Status, Error> {
+        self.0.status()
+    }
+
     pub(crate) fn journal(&self) -> &RecoveryJournal<'a> {
         &self.0
     }

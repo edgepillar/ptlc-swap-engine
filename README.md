@@ -477,8 +477,7 @@ stops before the checkpoint or manifest write.
 
 `ptlc-observe` uses the same `directories`, `history` and `agreement`
 fields as the review configuration. Use schema
-`ptlc-nom-collection-observation-v1` and omit `capture_manifest`.
-Open an existing journal and a producer-pinned view history. Supply the
+`ptlc-nom-collection-observation-v1` and omit `capture_manifest`. Supply the
 following fields in `policy`.
 
 - `producer_selection` and optional `required_checkpoint` select the known
@@ -495,11 +494,25 @@ following fields in `policy`.
 
 ```sh
 cargo run --offline --release --bin ptlc-observe -- --source-id OBSERVATION_CONFIG.json
+cargo run --offline --release --bin ptlc-observe -- --pins OBSERVATION_CONFIG.json
+cargo run --offline --release --bin ptlc-observe -- --initialize OBSERVATION_CONFIG.json
 cargo run --offline --release --bin ptlc-observe -- --collect OBSERVATION_CONFIG.json
 ```
 
 `--source-id` derives the source identifier from the chosen operator value
-and endpoint. The collection compares this identifier with the configured
+and endpoint. `--pins` also computes the producer selection and agreement
+digests from the supplied public values. Use its source and producer
+digests in `history.source_id` and `policy.producer_selection` after selecting
+the producer keys independently.
+
+Provision four distinct private directories before `--initialize`. A fresh
+setup uses empty directories and no required checkpoint. Initialization
+records the journal header before the producer-pinned history header. A
+repeat validates both stores, or completes a clean journal-only setup.
+Retained objects, nonempty history directories and required checkpoints
+prevent creation of a missing history. These commands use local files.
+
+The collection compares the derived identifier with the configured
 source pin before contacting the listener. The command shares the journal
 lock, takes exclusive ownership of the history, and retains matched account
 replies and the checked view. Its output contains the manifest and
@@ -568,6 +581,7 @@ cargo test --offline --release
 [Native read-only recovery check verification](evidence/nom-recovery-preview.json).
 [Native journal and archive lock lifetime verification](evidence/nom-lock-lifetime.json).
 [Native local HTTP observation command verification](evidence/nom-observation-cli.json).
+[Native local archive initialization verification](evidence/nom-observation-setup.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

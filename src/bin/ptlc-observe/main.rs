@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 #[path = "../common/config.rs"]
 mod config;
+mod setup;
 
 type Digest = config::Hex<32>;
 
@@ -61,6 +62,8 @@ struct Limits {
 
 enum Action {
     SourceId,
+    Pins,
+    Initialize,
     Collect,
 }
 
@@ -94,7 +97,7 @@ fn observation_failure(error: CollectionError) -> Failure {
 }
 
 fn run(action: Action, path: &Path) -> Result<Value, Failure> {
-    let inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
+    let mut inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
     if inputs.capture_manifest.is_some() {
         return Err("config_format".into());
     }
@@ -104,6 +107,13 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     if matches!(action, Action::SourceId) {
         return Ok(json!({"schema":"ptlc-nom-observation-source-v1", "source_id":config::hex(&source_id)}));
     }
+    if matches!(action, Action::Pins) {
+        inputs.anchor.source_id = source_id;
+        let pins = inputs.computed_producer_pins()?;
+        PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+        return Ok(json!({"schema":"ptlc-nom-observation-pins-v1", "source_id":config::hex(&source_id),
+            "producer_selection":config::hex(&pins.digest()), "agreement_digest":config::hex(&inputs.terms.agreement_digest)}));
+    }
     if source_id != inputs.anchor.source_id {
         return Err("source_selection".into());
     }
@@ -111,6 +121,9 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let required = inputs.policy.required_checkpoint.map(|selected| selected.0);
     let paths = inputs.directories;
+    if matches!(action, Action::Initialize) {
+        return Ok(setup::initialize(&paths, &terms, inputs.anchor, producers, required)?);
+    }
     let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
     let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required)
         .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;
@@ -138,10 +151,12 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next()) {
         (Some(flag), None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe --source-id OBSERVATION_CONFIG.json\n       ptlc-observe --collect OBSERVATION_CONFIG.json");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
+        (Some(flag), Some(path), None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
+        (Some(flag), Some(path), None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
         _ => Err("usage".into()),
     };

@@ -122,11 +122,15 @@ pub struct Inputs<P, M> {
 }
 
 impl<P, M> Inputs<P, M> {
-    pub fn producer_pins(&self, expected: [u8; 32]) -> Result<ProducerPins, &'static str> {
+    pub fn computed_producer_pins(&self) -> Result<ProducerPins, &'static str> {
         let anchor = self.anchor;
         let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
             anchor: anchor.anchor, first_request_id: 1 };
-        let producers = ProducerPins::new(selection, &self.producers).map_err(|_| "producer_pins")?;
+        ProducerPins::new(selection, &self.producers).map_err(|_| "producer_pins")
+    }
+
+    pub fn producer_pins(&self, expected: [u8; 32]) -> Result<ProducerPins, &'static str> {
+        let producers = self.computed_producer_pins()?;
         if producers.digest() != expected {
             return Err("producer_selection");
         }

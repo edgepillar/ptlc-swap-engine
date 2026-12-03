@@ -80,6 +80,7 @@ enum ArchiveSetup {
     Review,
     Interrupted,
     Observe([u8; 32]),
+    Uninitialized([u8; 32]),
 }
 
 fn signed_entries(data: &Value) -> Vec<Value> {
@@ -137,7 +138,10 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
     let entries = signed_entries(&signed);
     let chain_id = vector["chain_id"].as_u64().unwrap();
     let anchor = &signed["signed_anchor"];
-    let source_id = match setup { ArchiveSetup::Observe(source_id) => source_id, _ => [1; 32] };
+    let source_id = match setup {
+        ArchiveSetup::Observe(source_id) | ArchiveSetup::Uninitialized(source_id) => source_id,
+        _ => [1; 32],
+    };
     let anchor = AnchorPin { chain_id, source_id, anchor: MomentumId {
         height: anchor["height"].as_str().unwrap().parse().unwrap(), hash: bytes(&anchor["hash_hex"]),
     } };
@@ -179,6 +183,25 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
     for path in [&journal_path, &history_path, &rpc_path, &capture_path] {
         private_directory(path);
     }
+    let leg_to_json = |leg: &LegTerms, deposit: funding::Deposit, asset: payout::Asset| {
+        json!({"entry_id":hex(&leg.entry_id), "recipient":hex(&leg.recipient), "entry_key":hex(&leg.entry_key),
+            "pre_signature":hex(&leg.pre_signature), "funder":hex(&deposit.funder), "expires_at":deposit.expires_at,
+            "token":hex(&asset.token), "amount":hex(&asset.amount)})
+    };
+    let config_pins: Vec<_> = pins.iter().map(|pin| json!({"momentum":{"height":pin.momentum.height, "hash":hex(&pin.momentum.hash)},
+        "public_key":hex(&pin.public_key)})).collect();
+    let mut config = json!({"schema":"ptlc-nom-resolution-review-v1",
+        "directories":{"journal":journal_path,"view_history":history_path,"captures":capture_path,"rpc":rpc_path},
+        "capture_manifest":hex(&[0; 32]),
+        "history":{"source_id":hex(&anchor.source_id),"anchor":{"height":anchor.anchor.height,"hash":hex(&anchor.anchor.hash)},"producers":config_pins},
+        "agreement":{"chain_id":chain_id,"adaptor":hex(&terms.adaptor),"context_root":hex(&funding.context_root),
+            "minimum_gap_seconds":funding.minimum_gap_seconds,"short":leg_to_json(&terms.short,funding.short,assets.short),
+            "long":leg_to_json(&terms.long,funding.long,assets.long)},
+        "policy":{"expected_head":hex(&[0; 32]),"producer_selection":hex(&producer_selection),"reference_time":706,
+            "maximum_age_seconds":4,"minimum_successors":2}});
+    if matches!(setup, ArchiveSetup::Uninitialized(_)) {
+        return (config, [0; 32]);
+    }
     let prepared = PreparedTerms::new(&terms).unwrap();
     let journal = RecoveryJournal::create(&journal_path, &prepared).unwrap();
     let mut history = ViewHistory::create_pinned(&history_path, anchor, producers).unwrap();
@@ -215,22 +238,8 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
         (retained.digest, history.append(91, &transcript(&entries)).unwrap())
     };
 
-    let leg_to_json = |leg: &LegTerms, deposit: funding::Deposit, asset: payout::Asset| {
-        json!({"entry_id":hex(&leg.entry_id), "recipient":hex(&leg.recipient), "entry_key":hex(&leg.entry_key),
-            "pre_signature":hex(&leg.pre_signature), "funder":hex(&deposit.funder), "expires_at":deposit.expires_at,
-            "token":hex(&asset.token), "amount":hex(&asset.amount)})
-    };
-    let pins: Vec<_> = pins.iter().map(|pin| json!({"momentum":{"height":pin.momentum.height, "hash":hex(&pin.momentum.hash)},
-        "public_key":hex(&pin.public_key)})).collect();
-    let config = json!({"schema":"ptlc-nom-resolution-review-v1",
-        "directories":{"journal":journal_path,"view_history":history_path,"captures":capture_path,"rpc":rpc_path},
-        "capture_manifest":hex(&manifest),
-        "history":{"source_id":hex(&anchor.source_id),"anchor":{"height":anchor.anchor.height,"hash":hex(&anchor.anchor.hash)},"producers":pins},
-        "agreement":{"chain_id":chain_id,"adaptor":hex(&terms.adaptor),"context_root":hex(&funding.context_root),
-            "minimum_gap_seconds":funding.minimum_gap_seconds,"short":leg_to_json(&terms.short,funding.short,assets.short),
-            "long":leg_to_json(&terms.long,funding.long,assets.long)},
-        "policy":{"expected_head":hex(&head.digest),"producer_selection":hex(&producer_selection),"reference_time":706,
-            "maximum_age_seconds":4,"minimum_successors":2}});
+    config["capture_manifest"] = json!(hex(&manifest));
+    config["policy"]["expected_head"] = json!(hex(&head.digest));
     (config, baseline.digest)
 }
 
@@ -299,7 +308,7 @@ fn observation_config(review_config: &Value, prior: [u8; 32], endpoint: SocketAd
     config["schema"] = json!("ptlc-nom-collection-observation-v1");
     config["policy"] = json!({
         "producer_selection":review_config["policy"]["producer_selection"],
-        "required_checkpoint":hex(&prior),
+        "required_checkpoint":(prior != [0; 32]).then(|| hex(&prior)),
         "expected_tip":{"height":tip["height"],"hash":tip["hash"]},
         "first_request_id":91,
         "short":{"create":review_config["agreement"]["short"]["entry_id"]},
@@ -364,18 +373,35 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     listener.set_nonblocking(true).unwrap();
     let endpoint = listener.local_addr().unwrap();
     let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
-    let (mut review_config, prior) = configure_archives(&root, ArchiveSetup::Observe(source_id));
+    let (mut review_config, prior) = configure_archives(&root, ArchiveSetup::Uninitialized(source_id));
     let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
     let entries = signed_entries(&signed);
     let config = observation_config(&review_config, prior, endpoint, &entries[1]);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
-    let before = retained_files(&root);
+    assert!(retained_files(&root).is_empty());
     let source = observe("--source-id", &input);
     assert!(source.status.success(), "{}", String::from_utf8_lossy(&source.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&source.stdout).unwrap(),
         json!({"schema":"ptlc-nom-observation-source-v1","source_id":hex(&source_id)}));
     assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
-    assert_eq!(retained_files(&root), before);
+    let mut derive = config.clone();
+    derive["history"]["source_id"] = json!(hex(&[0; 32]));
+    derive["policy"]["producer_selection"] = json!(hex(&[0; 32]));
+    fs::write(&input, serde_json::to_vec(&derive).unwrap()).unwrap();
+    let pins = observe("--pins", &input);
+    assert!(pins.status.success(), "{}", String::from_utf8_lossy(&pins.stderr));
+    let pins: Value = serde_json::from_slice(&pins.stdout).unwrap();
+    assert_eq!(pins["source_id"], config["history"]["source_id"]);
+    assert_eq!(pins["producer_selection"], config["policy"]["producer_selection"]);
+    assert!(retained_files(&root).is_empty());
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let created = observe("--initialize", &input);
+    assert!(created.status.success(), "{}", String::from_utf8_lossy(&created.stderr));
+    assert!(!String::from_utf8_lossy(&created.stdout).contains(root.to_str().unwrap()));
+    assert_eq!(serde_json::from_slice::<Value>(&created.stdout).unwrap()["state"], "initialized");
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    let before = retained_files(&root);
+    assert_eq!(before.len(), 2);
 
     let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
     let anchor_height = review_config["history"]["anchor"]["height"].as_u64().unwrap();
@@ -407,6 +433,59 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert!(report.status.success(), "{}", String::from_utf8_lossy(&report.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&report.stdout).unwrap()["head"]["digest"], result["checkpoint"]);
     assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
+fn observation_initialization_resumes_a_clean_journal_only_setup() {
+    let root = directory();
+    let fixture = directory();
+    let input = root.join("observation input.json");
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    configure_archives(&fixture, ArchiveSetup::Observe(source_id));
+    let (review_config, prior) = configure_archives(&root, ArchiveSetup::Uninitialized(source_id));
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let config = observation_config(&review_config, prior, endpoint, &signed_entries(&signed)[1]);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let journal = root.join("journal/nom-recovery-v1.log");
+    fs::copy(fixture.join("journal/nom-recovery-v1.log"), &journal).unwrap();
+    let original = fs::read(&journal).unwrap();
+    let created = observe("--initialize", &input);
+    assert!(created.status.success(), "{}", String::from_utf8_lossy(&created.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&created.stdout).unwrap()["state"], "initialized");
+    let before = retained_files(&root);
+    assert_eq!(before.len(), 2);
+    let repeated = observe("--initialize", &input);
+    assert!(repeated.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&repeated.stdout).unwrap()["state"], "existing");
+    assert_eq!(retained_files(&root), before);
+    assert_eq!(fs::read(journal).unwrap(), original);
+}
+
+#[test]
+fn observation_initialization_refuses_missing_history_with_retained_evidence() {
+    let root = directory();
+    let input = root.join("observation input.json");
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (review_config, prior) = configure_archives(&root, ArchiveSetup::Uninitialized(source_id));
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let config = observation_config(&review_config, prior, endpoint, &signed_entries(&signed)[1]);
+    let mut required = config.clone();
+    required["policy"]["required_checkpoint"] = json!(hex(&[9; 32]));
+    fs::write(&input, serde_json::to_vec(&required).unwrap()).unwrap();
+    let result = observe("--initialize", &input);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap()["code"], "required_checkpoint");
+    assert!(retained_files(&root).is_empty());
+
+    fs::write(root.join("captures").join("synthetic-retained-evidence"), b"fixture").unwrap();
+    let prior_files = retained_files(&root);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let result = observe("--initialize", &input);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap()["code"], "initialization_conflict");
+    assert_eq!(retained_files(&root), prior_files);
 }
 
 #[test]
