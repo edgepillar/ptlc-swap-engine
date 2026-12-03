@@ -1722,6 +1722,24 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
             "momentum":long["unlock_position"]["acknowledged"], "before":false, "after":false,
         }));
         assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+        contextual["policy"]["retained_long_original"]["include_account_context"] = json!(false);
+        contextual["policy"]["retained_long_original"]["include_handoff_checks"] = json!(true);
+        write(&contextual);
+        let output = review(&input);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["retained_long_original"]["account_context"], *context);
+        assert_eq!(report["retained_long_original"]["handoff_checks"], json!({
+            "journal":{"status":"observed","reason":"long_original_retained"},
+            "short_payout":{"status":"missing","reason":"short_payout_unobserved"},
+            "long_funding":{"status":"missing","reason":"long_funding_acceptance_unobserved"},
+            "long_timing":{"status":"missing","reason":"short_claim_timing_unobserved"},
+            "predecessor":{"status":"missing","reason":"predecessor_outside_view"},
+            "acknowledgment":{"status":"missing","reason":"acknowledgment_outside_view"},
+            "long_send":{"status":"unknown","reason":"long_send_outside_view"},
+            "action_permission":"none",
+        }));
+        assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
         write(&config);
         assert!(verify_receipt(&input, &receipt).status.success());
     }
@@ -1736,11 +1754,14 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     assert_error(review(&input), "long_journal_checkpoint_mismatch");
 
     config["policy"]["retained_long_original"]["journal_checkpoint"] = json!(hex(&after));
+    config["policy"]["retained_long_original"]["include_handoff_checks"] = json!(true);
     write(&config);
     let output = review(&input);
     assert!(output.status.success());
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["retained_long_original"]["journal_phase"], "handoff_outcome_unknown");
+    assert_eq!(report["retained_long_original"]["handoff_checks"]["journal"],
+        json!({"status":"unknown","reason":"handoff_outcome_unknown"}));
     assert_eq!(report["retained_long_original"]["original_sha256"], hex(&original.original_digest));
     assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
     assert_eq!(retained_files(&root), archived);

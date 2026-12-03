@@ -475,6 +475,18 @@ its own hash. This context covers
 the selected windows. Current account frontier and execution eligibility
 require separate evidence.
 
+Set `include_handoff_checks` in the same object to group the current evidence
+for long handoff review. The receipt includes the account context and one
+status and reason for each of the journal phase, short payout depth, long
+funding, time budget, predecessor, acknowledgment and long send.
+
+A confirmed refund fails the short-claim condition even if it meets the
+depth threshold. A short receive at the long expiry and a projected long
+confirmation at that expiry have separate reasons. A retained unknown
+handoff and a long send outside the selected window both stay unknown.
+These checks describe the supplied evidence with `action_permission: "none"`.
+Current entry state and authority remain separate requirements.
+
 #### Review the funding sequence
 
 Set `policy.include_funding_sequence` to `true` to compare the momentum

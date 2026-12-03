@@ -1,8 +1,8 @@
 use std::num::NonZeroU64;
 
-use ptlc_swap_engine::{LongOriginalReview, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
+use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
     Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, LegDepth, Review}}},
-    funding, view::{LongSendContext, MembershipChange}, view_history::Checkpoint};
+    funding, view::{AccountMembership, LongSendContext, MembershipChange}, view_history::Checkpoint};
 use serde_json::{Value, json};
 
 use super::{config::hex, observation_report::{journal_phase, membership_status, momentum, relation}};
@@ -67,6 +67,74 @@ pub(super) fn long_account_context(context: LongSendContext) -> Value {
         "predecessor":predecessor,
         "acknowledgment":{"momentum":momentum(context.acknowledgment),
             "before":context.acknowledgment_before,"after":context.acknowledgment_after},
+    })
+}
+
+fn check(status: &'static str, reason: &'static str) -> Value {
+    json!({"status":status, "reason":reason})
+}
+
+fn short_claim_check(leg: Option<LegResolution>, depth: Option<LegDepth>) -> Value {
+    match (leg.map(|leg| leg.resolution), depth.map(|depth| depth.payout)) {
+        (Some(Resolution::Reclaimed(_)), _) => check("conflict", "short_refund_observed"),
+        (Some(Resolution::Claimed(_)), Some(Depth::Reached { .. })) => check("observed", "short_payout_depth_reached"),
+        (Some(Resolution::Claimed(_)), Some(Depth::Below { .. })) => check("missing", "short_payout_below_required_depth"),
+        _ => check("missing", "short_payout_unobserved"),
+    }
+}
+
+fn long_funding_check(leg: Option<LegResolution>) -> Value {
+    match leg {
+        Some(LegResolution { resolution: Resolution::Claimed(_) | Resolution::Reclaimed(_), .. }) =>
+            check("conflict", "long_resolution_observed"),
+        Some(leg) if matches!(leg.unlock.funding, funding::Observation::AcceptedInView { .. }) =>
+            check("observed", "long_funding_accepted_in_view"),
+        _ => check("missing", "long_funding_acceptance_unobserved"),
+    }
+}
+
+fn long_timing_check(timing: Option<AfterShortClaim>) -> Value {
+    match timing {
+        None => check("missing", "short_claim_timing_unobserved"),
+        Some(timing) if timing.short_timestamp >= timing.long_confirmation.expires_at =>
+            check("conflict", "short_receive_at_or_after_long_expiry"),
+        Some(timing) if !timing.long_confirmation.fits() =>
+            check("conflict", "long_confirmation_bound_at_or_after_expiry"),
+        Some(_) => check("observed", "long_confirmation_bound_before_expiry"),
+    }
+}
+
+pub(super) fn long_handoff_checks(
+    review: &Review, status: Status, context: LongSendContext, timing: Option<AfterShortClaim>,
+) -> Value {
+    let journal = match status {
+        Status::LongOriginalRetained => check("observed", "long_original_retained"),
+        Status::HandoffOutcomeUnknown => check("unknown", "handoff_outcome_unknown"),
+        _ => check("missing", "long_original_unavailable"),
+    };
+    let predecessor = match context.predecessor.map(|(_, change)| change.after) {
+        None => check("observed", "first_account_block"),
+        Some(AccountMembership::Included { .. }) => check("observed", "exact_predecessor_in_view"),
+        Some(AccountMembership::DifferentBlock { .. }) => check("conflict", "different_predecessor_at_position"),
+        Some(AccountMembership::Unobserved) => check("missing", "predecessor_outside_view"),
+    };
+    let acknowledgment = if context.acknowledgment_after {
+        check("observed", "acknowledgment_in_view")
+    } else {
+        check("missing", "acknowledgment_outside_view")
+    };
+    let send = match context.send.after {
+        AccountMembership::Included { .. } => check("conflict", "long_send_already_in_view"),
+        AccountMembership::DifferentBlock { .. } => check("conflict", "different_long_send_at_position"),
+        AccountMembership::Unobserved => check("unknown", "long_send_outside_view"),
+    };
+    json!({
+        "journal":journal,
+        "short_payout":short_claim_check(review.reconciliation.current.short, review.short),
+        "long_funding":long_funding_check(review.reconciliation.current.long),
+        "long_timing":long_timing_check(timing),
+        "predecessor":predecessor, "acknowledgment":acknowledgment, "long_send":send,
+        "action_permission":"none",
     })
 }
 
@@ -136,7 +204,8 @@ pub fn error(error: CaptureError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ptlc_swap_engine::view::MomentumId;
+    use ptlc_swap_engine::{exchange::{LegObservation, Progress, resolution::Transfer}, payout::ConfirmedPayout,
+        view::{AccountHeader, MomentumId}};
 
     #[test]
     fn report_keeps_a_late_short_receive_and_the_long_bound_distinct() {
@@ -153,5 +222,31 @@ mod tests {
         assert_eq!(claim["short_received_before_long_expiry"], false);
         assert_eq!(claim["long"], json!({"confirmation_bound":112,"expires_at":110,"fits":false}));
         assert_eq!(result["action_permission"], "none");
+        assert_eq!(long_timing_check(Some(observed)), check("conflict", "short_receive_at_or_after_long_expiry"));
+        let short_before_expiry = AfterShortClaim { short_timestamp: 109, ..observed };
+        assert_eq!(long_timing_check(Some(short_before_expiry)), check("conflict", "long_confirmation_bound_at_or_after_expiry"));
+    }
+
+    #[test]
+    fn handoff_checks_distinguish_short_refund_from_claim_and_long_funding() {
+        let included_at = MomentumId { height: 4, hash: [4; 32] };
+        let parent = AccountHeader { address: [5; 20], height: 2, hash: [5; 32] };
+        let transfer = Transfer {
+            payout: ConfirmedPayout { parent, child: AccountHeader { height: 1, hash: [6; 32], ..parent }, included_at },
+            credit: None,
+        };
+        let leg = LegResolution { unlock: LegObservation {
+            funding: funding::Observation::AcceptedInView { send_included_at: included_at, receive: parent, receive_included_at: included_at },
+            unlock: Progress::AwaitingRetainedUnlock,
+        }, reclaim: None, resolution: Resolution::Reclaimed(transfer) };
+        let reached = LegDepth { payout: Depth::Reached { included_at, successors: 2 }, credit: Depth::Unobserved };
+        assert_eq!(short_claim_check(Some(leg), Some(reached)), check("conflict", "short_refund_observed"));
+        assert_eq!(long_funding_check(Some(leg)), check("conflict", "long_resolution_observed"));
+        let claim = LegResolution { resolution: Resolution::Claimed(transfer), ..leg };
+        assert_eq!(short_claim_check(Some(claim), Some(reached)), check("observed", "short_payout_depth_reached"));
+        let below = LegDepth { payout: Depth::Below { included_at, successors: 1 }, ..reached };
+        assert_eq!(short_claim_check(Some(claim), Some(below)), check("missing", "short_payout_below_required_depth"));
+        let funded = LegResolution { resolution: Resolution::Unresolved, ..leg };
+        assert_eq!(long_funding_check(Some(funded)), check("observed", "long_funding_accepted_in_view"));
     }
 }

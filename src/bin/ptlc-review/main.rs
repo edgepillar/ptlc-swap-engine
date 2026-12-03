@@ -45,6 +45,8 @@ struct LongOriginalPins {
     block_hash: config::Hex<32>,
     #[serde(default)]
     include_account_context: bool,
+    #[serde(default)]
+    include_handoff_checks: bool,
 }
 
 impl LongOriginalPins {
@@ -72,7 +74,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         return Err("long_confirmation_budget_required");
     }
     let long_original = limits.retained_long_original.as_ref().map(|pins|
-        pins.select(&journal).map(|original| (original, pins.include_account_context))).transpose()?;
+        pins.select(&journal).map(|original| (original, pins))).transpose()?;
     let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
         reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,
         minimum_successors: limits.minimum_successors };
@@ -101,17 +103,24 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if limits.include_funding_sequence {
         report["funding_sequence"] = report::funding_sequence(&evaluated.reconciliation);
     }
-    if let Some(budget) = limits.long_confirmation_after_short_seconds {
-        let timing = evaluated.after_short_claim(budget).map_err(|_| "timing_overflow")?;
+    let post_claim = limits.long_confirmation_after_short_seconds.map(|budget|
+        evaluated.after_short_claim(budget).map(|timing| (budget, timing)))
+        .transpose().map_err(|_| "timing_overflow")?;
+    if let Some((budget, timing)) = post_claim {
         report["long_confirmation_after_short"] = report::after_short_claim(budget, timing);
     }
-    if let Some((original, include_account_context)) = long_original {
+    if let Some((original, pins)) = long_original {
         let baseline = &evaluated.reconciliation.baseline.digest;
         let head = &evaluated.reconciliation.head.digest;
-        let long_report = if include_account_context {
+        let long_report = if pins.include_account_context || pins.include_handoff_checks {
             let context = history.reconcile_long_send_context(baseline, head, &journal).map_err(|_| "long_membership")?;
             let mut result = report::long_original(original, context.send);
             result["account_context"] = report::long_account_context(context);
+            if pins.include_handoff_checks {
+                result["handoff_checks"] = report::long_handoff_checks(
+                    &evaluated, original.status, context, post_claim.and_then(|(_, timing)| timing),
+                );
+            }
             result
         } else {
             let change = history.reconcile_retained_send(baseline, head, &journal, view::Leg::Long)
