@@ -116,6 +116,12 @@ Bitcoin witness and its NoM counterpart remains `not_established`. The
 template's `action_permission` stays `none`.
 [Pinned v1 public verifier](https://github.com/edgepillar/ptlc-research/blob/e6ee348c6520a2a0862e421347547dfeca346356/public_crypto/src/lib.rs).
 
+The locked native suite passed 203 engine cases and 21 core cases on
+`aarch64-apple-darwin`. It accepted both nonce parities and refused changed
+claim terms, a negated adaptor point, and a fixture valid for Bob's key.
+The fixtures were assembled with the public affine conformance oracle.
+[Native pre-signature verification](evidence/bitcoin-claim-presignature-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
