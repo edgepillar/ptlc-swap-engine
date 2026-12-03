@@ -67,7 +67,7 @@ pub(crate) fn as_hex<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
     Ok(bytes)
 }
 
-fn as_bech32<const N: usize>(text: &str, prefix: &str) -> Result<[u8; N], RpcError> {
+pub(crate) fn as_bech32<const N: usize>(text: &str, prefix: &str) -> Result<[u8; N], RpcError> {
     let (hrp, data) = bech32::decode(text).map_err(|_| RpcError::Encoding)?;
     if hrp.as_str() != prefix || bech32::encode::<bech32::Bech32>(hrp, &data).ok().as_deref() != Some(text) {
         return Err(RpcError::Encoding);
@@ -75,11 +75,11 @@ fn as_bech32<const N: usize>(text: &str, prefix: &str) -> Result<[u8; N], RpcErr
     data.try_into().map_err(|_| RpcError::Encoding)
 }
 
-fn decode64(text: &str) -> Result<Vec<u8>, RpcError> {
+pub(crate) fn decode64(text: &str) -> Result<Vec<u8>, RpcError> {
     STANDARD.decode(text).map_err(|_| RpcError::Encoding)
 }
 
-fn fixed64<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
+pub(crate) fn fixed64<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
     decode64(text)?.try_into().map_err(|_| RpcError::Encoding)
 }
 

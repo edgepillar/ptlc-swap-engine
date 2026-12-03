@@ -79,8 +79,9 @@ after reopen.
 
 `local_http::LoopbackHttpSource` connects to a caller-selected numeric
 loopback endpoint using an explicitly selected trusted curl executable. It
-allows the scanner's three ledger methods and checks the HTTP response code
-and streaming byte limit. It uses connection and transfer deadlines. The
+allows the three attempt-scan methods and the two momentum reads described
+below. It checks the HTTP response code and streaming byte limit, with
+connection and transfer deadlines. The
 operator controls the local listener and configures its source identity.
 A loopback address supplies a routing boundary. Independent authentication
 of the listening process and its chain view remains an operator concern.
@@ -93,6 +94,28 @@ the scanner can charge recovery. Reopen checks their digests and response
 binding. A partial file stays in place and refuses replacement. An exact
 repeat reuses the existing file. `short_receipt_digest` reconnects the
 journal to its archived exchange after a reopen.
+
+## Source view and branch changes
+
+`view::observe` reads `ledger.getFrontierMomentum`, one bounded
+`ledger.getMomentumsByHeight` window starting immediately after the selected
+anchor, and the frontier again. It requires the same checked frontier on
+both reads and rejects incomplete windows. The bound is 64 momentums and
+512 KiB per reply. The caller selects the source, chain and trusted anchor.
+[Pinned momentum RPC methods](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L463-L537).
+
+The verifier recomputes each SHA3-256 momentum identifier and checks the
+advertised Ed25519 signature, predecessor link, height and timestamp order.
+Version 2 commits both dynamic plasma prices. Membership requires the exact
+account address, account height and block hash in signed momentum content.
+[Pinned momentum hash](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/momentum.go#L81-L115).
+
+`verify_transcript` rechecks the returned exact replies. Comparing checked
+windows from one source and anchor distinguishes the same view, extension,
+shorter prefix and fork. `reconcile_send` reports membership of a retained
+short or long send in each window. A fork leaves recovery and handoff
+records intact. Eligibility of momentum producers, canonicality, receive
+execution and payout require independent evidence.
 
 ## Storage
 
@@ -108,7 +131,7 @@ the in-memory owner refuse further use until the journal is reopened.
 ## Offline tests
 
 Use a sibling `ptlc-crypto-core` checkout at
-`7233cf81dc77e30f182d46fa362fd1f409140e5f` with the pinned dependency
+`b03e702917c8850f376e7c4d68bbfb8152464dd2` with the pinned dependency
 sources available locally. Set `TMPDIR` to a
 dedicated scratch directory. The tests use the core's synthetic account-block
 fixtures and local JSON projections of the same signed fields. Three tests
@@ -124,6 +147,7 @@ cargo test --offline --release
 [Native RPC witness verification](evidence/nom-rpc-witness.json).
 [Native attempt scan verification](evidence/nom-attempt-scan.json).
 [Native loopback HTTP verification](evidence/nom-loopback-rpc.json).
+[Native momentum view verification](evidence/nom-momentum-view.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

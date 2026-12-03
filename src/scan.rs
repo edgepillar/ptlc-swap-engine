@@ -106,6 +106,17 @@ struct Reply {
     result: Box<RawValue>,
 }
 
+pub(crate) fn checked_result(bytes: &[u8], id: u64) -> Result<Box<RawValue>, ScanError> {
+    if bytes.len() > MAX_REPLY_BYTES {
+        return Err(ScanError::ReplySize);
+    }
+    let reply: Reply = rpc::decode_object(bytes).map_err(|_| ScanError::ReplyShape)?;
+    if reply.jsonrpc != "2.0" || reply.id != id {
+        return Err(ScanError::ReplyBinding);
+    }
+    Ok(reply.result)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadRequest {
@@ -123,6 +134,10 @@ enum ReadMethod {
     Pool,
     #[serde(rename = "ledger.getAccountBlocksByHeight")]
     Account,
+    #[serde(rename = "ledger.getFrontierMomentum")]
+    Frontier,
+    #[serde(rename = "ledger.getMomentumsByHeight")]
+    Momentums,
 }
 
 fn read_request(bytes: &[u8]) -> io::Result<ReadRequest> {
@@ -134,6 +149,8 @@ fn read_request(bytes: &[u8]) -> io::Result<ReadRequest> {
     let expected = match request.method {
         ReadMethod::Hash => 1,
         ReadMethod::Pool | ReadMethod::Account => 3,
+        ReadMethod::Frontier => 0,
+        ReadMethod::Momentums => 2,
     };
     if request.jsonrpc != "2.0" || request.id == 0 || request.params.len() != expected {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid ledger read envelope"));
@@ -179,6 +196,7 @@ pub(crate) fn contains_capture(receipt: &Receipt, request: &[u8], body: &[u8]) -
             let list: BlockList = rpc::decode_object(reply.result.get().as_bytes()).map_err(|_| invalid())?;
             list.captures().map_err(|_| invalid())?
         }
+        ReadMethod::Frontier | ReadMethod::Momentums => return Err(invalid()),
     };
     for candidate in candidates {
         let capture = candidate.get().as_bytes();
@@ -218,18 +236,12 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
         self.queries += 1;
         let request = query.request(id);
         let bytes = self.source.read(&request, MAX_REPLY_BYTES).map_err(ScanError::Read)?;
-        if bytes.len() > MAX_REPLY_BYTES {
-            return Err(ScanError::ReplySize);
-        }
-        let reply: Reply = rpc::decode_object(&bytes).map_err(|_| ScanError::ReplyShape)?;
-        if reply.jsonrpc != "2.0" || reply.id != id {
-            return Err(ScanError::ReplyBinding);
-        }
+        let result = checked_result(&bytes, id)?;
         let (captures, count) = match query {
-            Query::Hash(_) if reply.result.get() == "null" => return Ok((None, 0)),
-            Query::Hash(_) => (vec![reply.result], 1),
+            Query::Hash(_) if result.get() == "null" => return Ok((None, 0)),
+            Query::Hash(_) => (vec![result], 1),
             Query::Pool { page, .. } => {
-                let list: BlockList = rpc::decode_object(reply.result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
+                let list: BlockList = rpc::decode_object(result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
                 let expected = list.count.saturating_sub(page * POOL_PAGE_SIZE).min(POOL_PAGE_SIZE);
                 let captures = list.captures()?;
                 if captures.len() as u64 != expected || list.more {
@@ -238,7 +250,7 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
                 (captures, list.count)
             }
             Query::Account { height, .. } => {
-                let list: BlockList = rpc::decode_object(reply.result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
+                let list: BlockList = rpc::decode_object(result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
                 let available = list.count.saturating_sub(height - 1);
                 let captures = list.captures()?;
                 if captures.len() as u64 > HISTORY_SIZE || captures.len() as u64 > available {

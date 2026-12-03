@@ -8,6 +8,7 @@ mod rpc;
 pub mod archive;
 pub mod local_http;
 pub mod scan;
+pub mod view;
 
 pub use rpc::{RpcError, RpcObservation};
 

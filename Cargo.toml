@@ -10,10 +10,12 @@ publish = false
 [dependencies]
 base64 = "=0.22.1"
 bech32 = "=0.11.0"
+ed25519-dalek = { version = "=2.2.0", default-features = false }
 ptlc-crypto-core = { path = "../ptlc-crypto-core", features = ["nom-original"] }
 serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.151", default-features = false, features = ["raw_value", "std"] }
 sha2 = { version = "=0.10.9", default-features = false }
+sha3 = { version = "=0.10.8", default-features = false }
 
 [dev-dependencies]
 ptlc-crypto-core = { path = "../ptlc-crypto-core", features = ["musig2"] }

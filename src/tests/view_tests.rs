@@ -1,0 +1,163 @@
+use std::collections::VecDeque;
+
+use serde_json::json;
+
+use super::*;
+use crate::{scan::{MAX_REPLY_BYTES, ObservationSource, Receipt, validate_read}, view::{self, AccountHeader, MomentumId, Relation, Transcript}};
+
+const FIRST_ID: u64 = 10;
+const SOURCE: Hash = [7; 32];
+
+fn vectors() -> Value {
+    fixture(include_bytes!("../../fixtures/nom_momentum_view_v1.json"),
+        "5402cb361ce54cdfb9d24096386c733cb657f9c33bdddaf15f24e49d84c74717")
+}
+
+fn selection(anchor: &Value) -> view::Selection {
+    view::Selection { source_id: SOURCE, chain_id: 69, first_request_id: FIRST_ID,
+        anchor: MomentumId { height: anchor["height"].as_str().unwrap().parse().unwrap(), hash: fixed_hex(&anchor["hash_hex"]) } }
+}
+
+fn blocks(data: &Value, name: &str) -> Vec<Value> {
+    data["views"][name].as_array().unwrap().iter().map(|digest| data["records"][digest.as_str().unwrap()].clone()).collect()
+}
+
+fn reply(id: u64, result: &Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"jsonrpc":"2.0","id": id,"result": result})).unwrap()
+}
+
+fn transcript(blocks: &[Value]) -> Transcript {
+    let tip = blocks.last().unwrap();
+    Transcript {
+        frontier_before: reply(FIRST_ID, tip),
+        momentums: Some(reply(FIRST_ID + 1, &json!({"count":tip["height"],"list":blocks}))),
+        frontier_after: reply(FIRST_ID + 2, tip),
+    }
+}
+
+fn window(data: &Value, name: &str) -> view::View {
+    view::fixture_hash_window(selection(&data["anchor"]), &transcript(&blocks(data, name))).unwrap()
+}
+
+#[test]
+fn checks_hash_bound_branch_relations_and_refuses_placeholder_signatures() {
+    let fixture = vectors();
+    let baseline = window(&fixture, "baseline");
+    let cases = [("baseline", Relation::Same), ("extension", Relation::Extension),
+        ("shorter", Relation::ShorterPrefix), ("fork", Relation::Fork)];
+    let original = fixture["required_inclusions"].as_array().unwrap().iter().find(|row| row["id"] == "original").unwrap();
+    let header = &original["header"];
+    let header = AccountHeader { address: fixed_hex(&header["address_hex"]), hash: fixed_hex(&header["hash_hex"]),
+        height: header["height"].as_str().unwrap().parse().unwrap() };
+    let before = baseline.membership(&header).unwrap().unwrap();
+    assert_eq!(before.hash, fixed_hex(&original["confirmation"]["hash_hex"]));
+    for (name, relation) in cases {
+        let candidate = window(&fixture, name);
+        assert_eq!(candidate.relation_to(&baseline).unwrap(), relation);
+        assert_eq!(candidate.membership(&header).unwrap(), if relation==Relation::Fork { None } else { Some(before) });
+    }
+    let unrelated = transcript(&blocks(&fixture, "unrelated"));
+    assert!(matches!(view::fixture_hash_window(selection(&fixture["anchor"]), &unrelated), Err(view::Error::Parent)));
+    assert!(matches!(view::verify_transcript(selection(&fixture["anchor"]), &transcript(&blocks(&fixture, "fork"))),
+        Err(view::Error::MomentumSignature)));
+}
+
+#[test]
+fn refuses_changed_frontier_and_partial_source_windows() {
+    let fixture = vectors();
+    let rows = blocks(&fixture, "signed_first");
+    let extension = blocks(&fixture, "signed_extension");
+    let selected = selection(&fixture["signed_anchor"]);
+    let mut moving = transcript(&rows);
+    moving.frontier_after = reply(FIRST_ID + 2, extension.last().unwrap());
+    assert!(matches!(view::verify_transcript(selected, &moving), Err(view::Error::ChangedFrontier)));
+    let mut missing = transcript(&rows);
+    missing.momentums = Some(reply(FIRST_ID + 1, &json!({"count":rows[0]["height"],"list":[]})));
+    assert!(matches!(view::verify_transcript(selected, &missing), Err(view::Error::UnavailableWindow)));
+}
+
+#[test]
+fn verifies_dynamic_price_fields_and_refuses_modified_signed_material() {
+    let fixture = vectors();
+    let dynamic = blocks(&fixture, "dynamic");
+    let selected = selection(&fixture["anchor"]);
+    let verified = view::fixture_hash_window(selected, &transcript(&dynamic)).unwrap();
+    assert_eq!(verified.tip().hash, fixed_hex(&dynamic.last().unwrap()["hash"]));
+
+    let mut changed = dynamic.clone();
+    changed[1]["nextFusionPrice"] = Value::from(1001);
+    assert!(matches!(view::fixture_hash_window(selected, &transcript(&changed)), Err(view::Error::MomentumHash)));
+    let mut tampered = blocks(&fixture, "signed_extension");
+    tampered.last_mut().unwrap()["signature"] = Value::from("A".repeat(86)+"==");
+    assert!(matches!(view::verify_transcript(selection(&fixture["signed_anchor"]), &transcript(&tampered)),
+        Err(view::Error::MomentumSignature)));
+}
+
+struct ViewSource {
+    replies: VecDeque<(Value, Vec<u8>)>,
+}
+
+impl ObservationSource for ViewSource {
+    fn source_id(&self) -> Hash { SOURCE }
+
+    fn read(&mut self, request: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+        validate_read(request)?;
+        assert_eq!(limit, MAX_REPLY_BYTES);
+        let (expected, reply) = self.replies.pop_front().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(request).unwrap(), expected);
+        Ok(reply)
+    }
+
+    fn retain_match(&mut self, _: &Receipt, _: &[u8], _: &[u8]) -> io::Result<()> {
+        panic!("view reads do not charge recovery")
+    }
+}
+
+#[test]
+fn observes_the_selected_read_only_methods_and_replays_exact_replies() {
+    let fixture = vectors();
+    let rows = blocks(&fixture, "signed_extension");
+    let selected = selection(&fixture["signed_anchor"]);
+    let wire = transcript(&rows);
+    let mut source = ViewSource { replies: vec![
+        (json!({"jsonrpc":"2.0","id":FIRST_ID,"method":"ledger.getFrontierMomentum","params":[]}), wire.frontier_before.clone()),
+        (json!({"jsonrpc":"2.0","id":FIRST_ID+1,"method":"ledger.getMomentumsByHeight","params":[selected.anchor.height+1,2]}), wire.momentums.clone().unwrap()),
+        (json!({"jsonrpc":"2.0","id":FIRST_ID+2,"method":"ledger.getFrontierMomentum","params":[]}), wire.frontier_after.clone()),
+    ].into() };
+    let (view, retained) = view::observe(&mut source, selected).unwrap();
+    assert_eq!(retained.frontier_before, wire.frontier_before);
+    assert_eq!(retained.momentums, wire.momentums);
+    assert_eq!(retained.frontier_after, wire.frontier_after);
+    assert_eq!(view.relation_to(&view::verify_transcript(selected, &retained).unwrap()).unwrap(), Relation::Same);
+    let prior = view::verify_transcript(selected, &transcript(&blocks(&fixture, "signed_first"))).unwrap();
+    assert_eq!(view.relation_to(&prior).unwrap(), Relation::Extension);
+    let row = &rows[0]["content"][0];
+    let header = AccountHeader { address: bech32::decode(row["address"].as_str().unwrap()).unwrap().1.try_into().unwrap(),
+        height: row["height"].as_u64().unwrap(), hash: fixed_hex(&row["hash"]) };
+    assert_eq!(view.membership(&header).unwrap(), Some(prior.tip()));
+    assert!(source.replies.is_empty());
+}
+
+#[test]
+fn rechecks_retained_sends_without_reversing_durable_disclosure() {
+    let fixture = vectors();
+    let baseline = window(&fixture, "baseline");
+    let fork = window(&fixture, "fork");
+    let data = fixtures();
+    let terms = PreparedTerms::new(&data.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    assert!(matches!(fork.reconcile_send(&baseline, &journal, view::Leg::Short), Err(view::Error::MissingSend)));
+    journal.recover_from_rpc(rpc_observation(SHORT_RPC, data.short.block_hash)).unwrap();
+    journal.retain_long(super::selection(&data.long)).unwrap();
+    let handoff = journal.prepare_handoff().unwrap();
+    drop(journal);
+    let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
+    for leg in [view::Leg::Short, view::Leg::Long] {
+        let change = fork.reconcile_send(&baseline, &journal, leg).unwrap();
+        assert_eq!(change, view::SendChange {relation: Relation::Fork, before: None, after: None});
+    }
+    assert_eq!(journal.retained_completion().unwrap(), Some(data.completion));
+    assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
+    assert_eq!(journal.prepare_handoff().unwrap(), handoff);
+}

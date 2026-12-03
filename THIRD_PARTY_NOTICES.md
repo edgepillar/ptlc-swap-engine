@@ -18,3 +18,16 @@ projection. The source fixture SHA-256 is
 The RPC codec uses [`base64` 0.22.1](https://crates.io/crates/base64/0.22.1)
 (MIT or Apache-2.0) and [`bech32` 0.11.0](https://crates.io/crates/bech32/0.11.0)
 (MIT) as Cargo dependencies. Their original licenses remain with the crates.
+
+The momentum tests project structural vectors from
+`compatibility/fixtures/nom_momentum_v1.json` in the research repository.
+The source fixture SHA-256 is
+`6a3988d6f02eb2818ff5e3e5d51f861a8ff0ce9c09333641eb20ba362c4fc28c`.
+These vectors carry placeholder signatures and cover hash layout and branch
+relations in a test-only structural check. Two signed momentum originals
+come from `compatibility/fixtures/nom_multi_rollback_v1.json`, SHA-256
+`d85de2a620b0cffc209eb4b84ccbab1b949e4da42174f1d3c715f21fa39aea98`.
+The projection preserves their signed values and header order, with RPC text
+encodings for addresses, hashes and binary fields. No new signatures were
+generated. The view verifier uses the release-pinned hash layout and the
+existing SHA3 and Ed25519 dependencies.

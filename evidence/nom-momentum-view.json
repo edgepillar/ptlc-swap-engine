@@ -1,0 +1,246 @@
+{
+  "application_core": "NO_GO",
+  "core_base_revision": "7233cf81dc77e30f182d46fa362fd1f409140e5f",
+  "core_sources": {
+    "Cargo.toml": "fdbc34f4546e3e9dcf9fbbefcce9d14e88016ab4902173833c7908cfb4c7f470",
+    "src/lib.rs": "ee57700431fe60074e1dbe582cdfcbd3ca4d697d8c99e415d40c4add01843256",
+    "src/musig2_compat.rs": "dfa30c63ba8efaf0dc2e998366c56a8b6bc731014149a2a4572bf780ab54ca1a",
+    "src/musig2_compat/round.rs": "1d0ce708d8380752f7ada4b323a2e47332d65cbffbf6461736b7205c0e59f04c",
+    "src/nom_original.rs": "28dbc51c4c6be8379d03c6e7ba302d8e9cde7eb8417e9232f2f8c9c7cf7518bb",
+    "src/nom_send.rs": "9b83cf42e4ac69bf9f6e9df3b7f88d7419cdc5604103dc23115deeee2eea1334",
+    "src/nom_unlock.rs": "a1eb689a316ced7f673863ff65d647cb20181943e31d7568a6ece5cd79635b59",
+    "src/nom_unlock/recovery.rs": "73676d2f3df6709b46d605d782c97bd2cb76b6036f09660d4365c30c00706f9c",
+    "src/nonce_journal.rs": "2f8be60293435499ffce01969c4d590fcbfda1879fb34645b6361b9c481ed4ed",
+    "src/nonce_journal/anchored.rs": "4a6c02682372bdb330d632e6c786e93f9d719697d6c24813dfc7c98d80d5c65e",
+    "src/nonce_journal/anchored/tests.rs": "a3953ff60796d19c253437d85e4bf787628017509f9f40344af41dc3fdff980e",
+    "tests/musig2_contributions_v1.json": "057d2faadd40fbec9afcf6f31430d6acbf373b9cb7cb5605df6134982547d611",
+    "tests/musig2_public_v1.json": "21fab5388fe1bcf125ecac18282f1a6d7fcc7d9710cc678f1cfbac4ce45db1e3",
+    "tests/musig2_round_bindings_v1.json": "50458dd05a2c81d6bb44ed8bd30da9e0fccaa1728146531a520802280365e099",
+    "tests/nom_original.rs": "99b72cebf1ffd495f74ec7edca4514af17526f2ad83dd9c491ecdc2efb236717",
+    "tests/nom_original_v1.json": "edcc3975e31a9bf51950de5ba969e41e5c1bb8dab34e2b7a6e4079640024c813",
+    "tests/nom_send.rs": "8e121973a6117b1afdb6cd06131861d986e8cf9bb0584ff065fcb57dc18fa19c",
+    "tests/nom_send_v1.json": "0474c6b5d2e98da3c6ce574d45315b2c87c8527c8a5a46be324d0cc566401496",
+    "tests/nom_unlock.rs": "c32560f90db04373ebc7d4f74fd63ac254e095e7d9412b0a1a42743202b2652c",
+    "tests/nom_unlock_v1.json": "b3b79711be9821a966919547b882d1aa2a176b84e6a5293a10fcac3f22e0212c",
+    "tests/nonce_journal.rs": "a5e36ed5b286c1c3a11fdcf8e13c2297c07441690b0d12263695d9e7ef4393d0",
+    "tests/support/process.rs": "4af76819ce8c3de248925c5c820e3cd3659dad10f545daf6f0befd1f12134652",
+    "tests/v1.json": "0ddc0af8c63b21973db6f75f37944d5ba1f87d6b2662e8ce8d979a898bc93571",
+    "tests/v1.rs": "63782ff66193713ae51cf98e82cc4ca6b68f84d2fae981f10ec8c1803c2a2c56",
+    "tests/verify_worker.rs": "4649a57e9494da7b35ddcd5bfd234a8962cb66e0f5178da13f127283f18f3f19",
+    "worker/main.rs": "fd6cec7937ed1815943b799dc75a9459513f7528876ce8c3c8dc7cb17b386752"
+  },
+  "core_verification": "REUSED_EXACT_SOURCE_AND_LOCK_FROM_FIRST_ATTEMPT",
+  "curl": {
+    "executable_sha256": "b6f8c43b623b760e2fa95910e3f62bb518257c48b4ef54ed09285e49d6d1b85f",
+    "version": "8.7.1"
+  },
+  "dependency_archives": {
+    "anyhow": {
+      "bytes": 54059,
+      "sha256": "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61",
+      "version": "1.0.100"
+    },
+    "base64": {
+      "bytes": 81597,
+      "sha256": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
+      "version": "0.22.1"
+    },
+    "bech32": {
+      "bytes": 67018,
+      "sha256": "d965446196e3b7decd44aa7ee49e31d630118f90ef12f97900f262eb915c951d",
+      "version": "0.11.0"
+    },
+    "bytes": {
+      "bytes": 76779,
+      "sha256": "d71b6127be86fdcfddb610f7182ac57211d4b18a3e9c82eb2d17662f2227ad6a",
+      "version": "1.10.1"
+    },
+    "curve25519-dalek": {
+      "bytes": 306017,
+      "sha256": "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be",
+      "version": "4.1.3"
+    },
+    "curve25519-dalek-derive": {
+      "bytes": 11723,
+      "sha256": "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3",
+      "version": "0.1.1"
+    },
+    "ed25519": {
+      "bytes": 17802,
+      "sha256": "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53",
+      "version": "2.2.3"
+    },
+    "ed25519-dalek": {
+      "bytes": 98034,
+      "sha256": "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9",
+      "version": "2.2.0"
+    },
+    "either": {
+      "bytes": 20114,
+      "sha256": "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719",
+      "version": "1.15.0"
+    },
+    "fiat-crypto": {
+      "bytes": 495390,
+      "sha256": "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d",
+      "version": "0.2.9"
+    },
+    "itertools": {
+      "bytes": 152715,
+      "sha256": "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285",
+      "version": "0.14.0"
+    },
+    "keccak": {
+      "bytes": 13529,
+      "sha256": "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653",
+      "version": "0.1.6"
+    },
+    "prost": {
+      "bytes": 32444,
+      "sha256": "7231bd9b3d3d33c86b58adbac74b5ec0ad9f496b19d22801d773636feaa95f3d",
+      "version": "0.14.1"
+    },
+    "prost-derive": {
+      "bytes": 20626,
+      "sha256": "9120690fafc389a67ba3803df527d0ec9cbbc9cc45e4cc20b332996dfb672425",
+      "version": "0.14.1"
+    },
+    "rustc_version": {
+      "bytes": 12245,
+      "sha256": "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92",
+      "version": "0.4.1"
+    },
+    "semver": {
+      "bytes": 30081,
+      "sha256": "d767eb0aabc880b29956c35734170f26ed551a859dbd361d140cdbeca61ab1e2",
+      "version": "1.0.27"
+    },
+    "sha3": {
+      "bytes": 858216,
+      "sha256": "75872d278a8f37ef87fa0ddbda7802605cb18344497949862c0d4dcb291eba60",
+      "version": "0.10.8"
+    },
+    "syn": {
+      "bytes": 306011,
+      "sha256": "e665b8803e7b1d2a727f4023456bbbbe74da67099c585258af0ad9c5013b9b99",
+      "version": "2.0.117"
+    }
+  },
+  "engine_base_revision": "f81fdba44e324e49c12f14837dfdbf9172460d0d",
+  "engine_sources": {
+    "Cargo.toml": "c1e5dfb35249f7bc4df7066b5d8353c0ff6d310a2723cd6fb32954e5f1c00eb9",
+    "fixtures/nom_long_rpc_v1.json": "85d09be16a15c9c221de1320b790118788b1d06ff1be78c39c5890ca63eca652",
+    "fixtures/nom_momentum_view_v1.json": "5402cb361ce54cdfb9d24096386c733cb657f9c33bdddaf15f24e49d84c74717",
+    "fixtures/nom_short_rpc_v1.json": "18f692dc5f3119e322f90f70c1fc0cc5da2d5187ce1161938b8e32183dd33e33",
+    "src/archive.rs": "f78acd5e03f05eb865eb36192fca5dba276d2a8d49440e285c428af29b1c3923",
+    "src/lib.rs": "b3a9937fb097854eb47b668eef615ea3ae00ae5be8694c76fc822e2ce3d24e9c",
+    "src/local_http.rs": "3123b21886ba3739d0e56c187958d66a732ed35b2b94f81131292f36f9d3a885",
+    "src/log.rs": "a05b6553ec14c4bbd7483ed98fbc0570c28bf148675b7969d64ec9847dca1aa4",
+    "src/rpc.rs": "8faadeb33530491de16bf155783e0f8e47c219b7369318ae2dbbe2618ae24c60",
+    "src/scan.rs": "daef8168ad2f3353928859ba8d73f0883fa4c5170df05bc34b065d7379529e5b",
+    "src/tests.rs": "47db512c80d1974f7d578b43f980aba864469bdfdbe70f6ae16e8bf3e21e2220",
+    "src/tests/scan_tests.rs": "c14c70ac9362b3bf83bda9d96b526b88c5a1e31e5bad8cd865f371243a6bfd0f",
+    "src/tests/transport_tests.rs": "8d1fc6bf9101b893c3ca00fe6be3058b4ef608e7392506944c89282f3d9b16fe",
+    "src/tests/view_tests.rs": "1d45ff3262fda656dc380a6f456660ed953c3c69a1de7e398504b913b7674f67",
+    "src/view.rs": "0c7157519ef1eeb57f9d3859c183378cbd9373246450145742bffb66d4074907"
+  },
+  "first_engine_attempt": {
+    "actual_exit": 101,
+    "failure": "STRUCTURAL_FIXTURES_CARRIED_PLACEHOLDER_SIGNATURES",
+    "output_complete": true,
+    "stderr_sha256": "111e5968792ef306dab2bdca653bd01e793c0167b3dcd9445e3f4648e45c3a20",
+    "stdout_sha256": "334a3d9da986ac7367de113d62c7bdf0e0167eba02895fc4a2fa1f110ab13a9f"
+  },
+  "go_source_pin": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "live_rpc": "NOT_RUN",
+  "native_tests": {
+    "ptlc-crypto-core": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "passed_tests": [
+        "anchored_journal_keeps_crash_record_and_excludes_a_second_owner",
+        "anchored_journal_quarantines_a_live_log_length_change",
+        "anchored_journal_refuses_either_stale_log",
+        "anchored_journal_refuses_torn_and_altered_records",
+        "anchored_journal_refuses_unbound_provision_and_legacy_access",
+        "binds_all_send_fields_and_refuses_another_block_profile",
+        "concurrent_producers_have_one_winner",
+        "crash_after_sync_blocks_production_after_reopen",
+        "fixed_unlock_matches_all_pinned_bip340_messages",
+        "incomplete_record_still_blocks_production",
+        "legacy::anchored_round_consumption_binds_the_checked_nonce_and_digest",
+        "legacy::frozen_aggregate_records_match_their_completions",
+        "legacy::frozen_ordered_contributions_aggregate_with_context_checks",
+        "legacy::round_journal_checks_the_local_nonce_and_records_the_round_digest",
+        "legacy::round_openings_and_aggregates_match_independent_vectors",
+        "legacy::round_rejects_changed_context_and_openings",
+        "legacy::shared_v1_vectors_round_trip_through_musig2",
+        "nonce_journal::anchored::tests::process_crash_between_syncs_preserves_nonce_use",
+        "process_accepts_six_v1_and_two_legacy_vectors",
+        "process_refuses_invalid_contexts_and_pre_signatures_in_both_modes",
+        "process_refuses_truncation_trailing_bytes_versions_and_operations",
+        "process_reports_input_transport_failure_by_exit_status",
+        "reconciliation_extends_either_valid_prefix_and_keeps_all_uses",
+        "reconciliation_preserves_valid_forks_of_equal_or_unequal_length",
+        "refuses_alias_substitution_and_a_different_selected_block",
+        "refuses_invalid_nonce_before_creating_a_record",
+        "refuses_invalid_selected_originals_and_bounds_the_wire",
+        "rejects_changed_calldata_even_after_rehashing_and_refuses_wrong_sender",
+        "seals_one_nonce_across_contexts_and_reopen",
+        "selected_original_recovers_the_matching_fixed_recipient_witness",
+        "shared_refusal_cases_at_core_entry_points",
+        "shared_wire_completion_and_extraction",
+        "strict_context_and_witness_checks",
+        "verified_user_send_recovers_only_the_matching_unlock_witness",
+        "verifies_each_selected_original_and_keeps_its_exact_bytes",
+        "verifies_public_signatures_of_both_frozen_user_sends",
+        "witnesses::either_nom_leg_recovers_the_other_from_direct_and_proxy_evidence",
+        "witnesses::refuses_noncanonical_abi_and_invalid_or_cross_leg_witnesses",
+        "witnesses::refuses_wrong_chain_contract_entry_and_recipient"
+      ],
+      "stderr_sha256": "89743e62955e7096e25b8734088505abc4c7c46a4924b8efe1d3d307f333f838",
+      "stdout_sha256": "0c4b206e8f65da306ce89230deab5cff4488fc3faba6724f90a37c456d8cf3cb"
+    },
+    "ptlc-swap-engine": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "passed_tests": [
+        "tests::crash_child",
+        "tests::kill_after_charge_preserves_unknown_without_retry",
+        "tests::kill_after_handoff_preserves_unknown_and_the_exact_bytes",
+        "tests::kill_after_rpc_charge_preserves_capture_and_refuses_retry",
+        "tests::recovers_from_the_exact_rpc_capture_before_receive",
+        "tests::refuses_changed_terms_and_a_torn_tail_without_repair",
+        "tests::refuses_invalid_rpc_captures_before_charging",
+        "tests::rejects_a_framed_but_invalid_replayed_completion",
+        "tests::retains_completion_and_handoff_in_separate_durable_steps",
+        "tests::scan_tests::discovers_and_retains_a_later_pool_page_even_with_more_false",
+        "tests::scan_tests::finds_a_witness_in_account_history_without_pool_visibility",
+        "tests::scan_tests::refuses_over_limit_replies_and_stops_at_the_pool_bound",
+        "tests::scan_tests::refuses_wrong_request_id_wrong_block_and_malformed_envelope",
+        "tests::scan_tests::requires_the_selected_observer_and_retention_before_the_charge",
+        "tests::transport_tests::caps_chunked_http_replies_before_return",
+        "tests::transport_tests::loopback_http_scan_retains_exact_exchange_before_recovery",
+        "tests::transport_tests::preserves_incomplete_archives_and_refuses_wrong_capture_binding",
+        "tests::transport_tests::refuses_http_redirects_and_failed_statuses",
+        "tests::transport_tests::refuses_non_loopback_and_mutating_methods_before_transport",
+        "tests::view_tests::checks_hash_bound_branch_relations_and_refuses_placeholder_signatures",
+        "tests::view_tests::observes_the_selected_read_only_methods_and_replays_exact_replies",
+        "tests::view_tests::rechecks_retained_sends_without_reversing_durable_disclosure",
+        "tests::view_tests::refuses_changed_frontier_and_partial_source_windows",
+        "tests::view_tests::verifies_dynamic_price_fields_and_refuses_modified_signed_material"
+      ],
+      "stderr_sha256": "f989dffed7d6cd5e62ece92f1672588916c75fe5ab657b520d8e2e9cf0b9e743",
+      "stdout_sha256": "349008208decc541cade015c95d605a47c62b9ee3a25dd79126bd86f4f23892a"
+    }
+  },
+  "producer_eligibility_canonicality_and_settlement": "NOT_ESTABLISHED",
+  "result": "PASS",
+  "rustc": "1.100.0",
+  "schema": "ptlc-swap-engine-nom-momentum-view-evidence-v1",
+  "staged_lock_sha256": "cd0a2b9fdd1b9e985c89ac4df57c2e2bfdfffc5fea4a0fed2760228f7dc491bf",
+  "staged_workspace_sha256": "e204233906f6ba26a137758f811d355fc8438877bf42632df85fe59c46733d65",
+  "target": "aarch64-apple-darwin",
+  "version_2_hash_and_fork_controls": "STRUCTURAL_FIXTURES_ONLY",
+  "view_source": "TWO_SIGNED_SYNTHETIC_MOMENTUM_ORIGINALS"
+}
