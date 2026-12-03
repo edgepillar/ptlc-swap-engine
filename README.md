@@ -525,6 +525,21 @@ the copy, inspect it against the required head to establish the result. The
 copy qualifies only the retained history. Underlying proof replay,
 canonicality and action authority require separate evidence.
 
+To replay a complete journal from its original offline proof inputs, use
+`ptlc-bitcoin-history-replay-v1` with `required_head` and an ordered `proofs`
+array of proof config paths. Supply the initial proof followed by one proof
+for each transition, including repeated proofs where the log records them.
+
+```sh
+ptlc-review --bitcoin-history-replay PRIVATE_DIR REPLAY_CONFIG.json
+```
+
+The command holds a shared history lock, requires the exact selected head,
+and evaluates each proof once. It regenerates each proof receipt and each
+adjacent comparison receipt, then checks them against the exact retained file
+bytes. It works on complete recovered copies with the original inputs.
+Replay leaves the history unchanged and grants no action permission.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp

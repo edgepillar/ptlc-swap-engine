@@ -260,7 +260,8 @@ fn main() -> ExitCode {
             "ptlc-bitcoin-view-comparison-receipt-error-v1",
         Some(arg) if arg == "--bitcoin-history-init" || arg == "--bitcoin-history-append"
             || arg == "--bitcoin-history-inspect" || arg == "--bitcoin-history-compare"
-            || arg == "--bitcoin-history-inspect-tail" || arg == "--bitcoin-history-recover-copy" =>
+            || arg == "--bitcoin-history-inspect-tail" || arg == "--bitcoin-history-recover-copy"
+            || arg == "--bitcoin-history-replay" =>
             "ptlc-bitcoin-evidence-history-error-v1",
         _ => "ptlc-nom-resolution-error-v1",
     };
@@ -283,7 +284,8 @@ fn main() -> ExitCode {
                 "       ptlc-review --bitcoin-history-inspect PRIVATE_DIR SELECTED_CHECKPOINT\n",
                 "       ptlc-review --bitcoin-history-compare LEFT_DIR RIGHT_DIR REQUIRED_CHECKPOINT\n",
                 "       ptlc-review --bitcoin-history-inspect-tail PRIVATE_DIR REQUIRED_CHECKPOINT [EXPECTED_LOG_SHA256]\n",
-                "       ptlc-review --bitcoin-history-recover-copy SOURCE_DIR NEW_DIR REQUIRED_HEAD EXPECTED_LOG_SHA256",
+                "       ptlc-review --bitcoin-history-recover-copy SOURCE_DIR NEW_DIR REQUIRED_HEAD EXPECTED_LOG_SHA256\n",
+                "       ptlc-review --bitcoin-history-replay PRIVATE_DIR REPLAY_CONFIG.json",
             ));
             return ExitCode::SUCCESS;
         }
@@ -321,6 +323,9 @@ fn main() -> ExitCode {
         (Some(flag), Some(directory), Some(config), None, None) if flag == "--bitcoin-history-append" => {
             bitcoin_history::append(Path::new(&directory), Path::new(&config))
         }
+        (Some(flag), Some(directory), Some(config), None, None) if flag == "--bitcoin-history-replay" => {
+            bitcoin_history::replay(Path::new(&directory), Path::new(&config))
+        }
         (Some(flag), Some(directory), Some(checkpoint), None, None) if flag == "--bitcoin-history-inspect" => {
             bitcoin_history::inspect(Path::new(&directory), &checkpoint)
         }
@@ -341,7 +346,7 @@ fn main() -> ExitCode {
             && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt"
             && path != "--bitcoin-history-init" && path != "--bitcoin-history-append" && path != "--bitcoin-history-inspect"
             && path != "--bitcoin-history-compare" && path != "--bitcoin-history-inspect-tail"
-            && path != "--bitcoin-history-recover-copy" =>
+            && path != "--bitcoin-history-recover-copy" && path != "--bitcoin-history-replay" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }

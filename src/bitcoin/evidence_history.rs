@@ -89,6 +89,7 @@ enum RecoveryCopyStep<'a> {
 pub enum Error {
     InvalidHistory,
     InvalidReceipt,
+    ReceiptReplayMismatch,
     ReceiptSize,
     MissingCheckpoint,
     HeadMismatch,
@@ -114,6 +115,29 @@ pub struct History {
     log_bytes: Vec<u8>,
     checkpoints: Vec<Checkpoint>,
     uncertain: bool,
+}
+
+/// Holds a complete, pinned history under a shared lock while its receipts are replayed.
+pub struct ReplayHistory(History);
+
+impl ReplayHistory {
+    pub fn summary(&self) -> Result<Review, Error> {
+        self.0.summary()
+    }
+
+    /// Match the exact replayed proof and incoming comparison receipts for one checkpoint.
+    pub fn verify_receipts(&self, index: usize, proof: &[u8], comparison: Option<&[u8]>) -> Result<(), Error> {
+        let checkpoint = self.0.checkpoints.get(index).ok_or(Error::ReceiptReplayMismatch)?;
+        let directory = &self.0.directory;
+        if read_retained(directory, PROOF, checkpoint.proof_sha256)? != proof {
+            return Err(Error::ReceiptReplayMismatch);
+        }
+        match (checkpoint.comparison_sha256, comparison) {
+            (None, None) => Ok(()),
+            (Some(digest), Some(raw)) if read_retained(directory, COMPARISON, digest)? == raw => Ok(()),
+            _ => Err(Error::ReceiptReplayMismatch),
+        }
+    }
 }
 
 /// Receipts that the caller has replayed against the selected proof inputs.
@@ -147,6 +171,14 @@ impl History {
 
     pub fn open(directory: &Path) -> Result<Self, Error> {
         Self::open_using(directory, false)
+    }
+
+    pub fn open_for_replay(directory: &Path, required_head: Hash) -> Result<ReplayHistory, Error> {
+        let history = Self::open_using(directory, true)?;
+        if history.summary()?.head.digest != required_head {
+            return Err(Error::HeadMismatch);
+        }
+        Ok(ReplayHistory(history))
     }
 
     /// Check a retained independent checkpoint and the complete recorded tail.

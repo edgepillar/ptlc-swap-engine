@@ -2792,13 +2792,9 @@ fn bitcoin_view_comparison_reconciles_complete_archives_across_selected_branches
     refuse("--verify-bitcoin-receipt", &[&left_path, &oversized], proof_error, "receipt_size");
 }
 
-#[test]
-fn bitcoin_evidence_history_reopens_and_refuses_stale_rollback_or_torn_records() {
+fn bitcoin_history_proof_inputs(root: &Path) -> (PathBuf, PathBuf) {
     use bitcoin::hex::FromHex;
 
-    let root = directory();
-    let store = root.join("bitcoin-history");
-    private_directory(&store);
     let fixture: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_spend_archive_v1.json")).unwrap();
     let profiles: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_witness_v1.json")).unwrap();
     let profile = &profiles["profiles"]["time"];
@@ -2831,8 +2827,15 @@ fn bitcoin_evidence_history_reopens_and_refuses_stale_rollback_or_torn_records()
         fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
         path
     };
-    let before = configure("known_refund");
-    let after = configure("no_spend");
+    (configure("known_refund"), configure("no_spend"))
+}
+
+#[test]
+fn bitcoin_evidence_history_reopens_and_refuses_stale_rollback_or_torn_records() {
+    let root = directory();
+    let store = root.join("bitcoin-history");
+    private_directory(&store);
+    let (before, after) = bitcoin_history_proof_inputs(&root);
     let cli = |flag: &str, arguments: &[&std::ffi::OsStr]| {
         Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).args(arguments).output().unwrap()
     };
@@ -2915,6 +2918,97 @@ fn bitcoin_evidence_history_reopens_and_refuses_stale_rollback_or_torn_records()
     fs::write(&log, &interrupted).unwrap();
     refused(inspect(initial), "bitcoin_history_invalid");
     assert_eq!(fs::read(&log).unwrap(), interrupted);
+}
+
+#[test]
+fn bitcoin_evidence_history_replays_a_recovered_history_from_original_proofs() {
+    use ptlc_swap_engine::bitcoin::evidence_history::{History, Transition};
+
+    let root = directory();
+    let source = root.join("source");
+    let copy = root.join("copy");
+    let inconsistent = root.join("inconsistent");
+    private_directory(&source);
+    private_directory(&inconsistent);
+    let (before, after) = bitcoin_history_proof_inputs(&root);
+    let replay_path = root.join("replay.json");
+    let append_path = root.join("append.json");
+    let log_name = "bitcoin-evidence-history-v1.log";
+    let cli = |flag: &str, arguments: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).args(arguments).output().unwrap()
+    };
+    let checked = |output: Output| {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stderr.is_empty());
+        let output = String::from_utf8(output.stdout).unwrap();
+        assert!(!output.contains(root.to_str().unwrap()));
+        serde_json::from_str::<Value>(&output).unwrap()
+    };
+    let refused = |output: Output, code: &str| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-bitcoin-evidence-history-error-v1","code":code}));
+    };
+    let append = |expected: &str, previous_proof: &Path, next_proof: &Path| {
+        fs::write(&append_path, serde_json::to_vec(&json!({
+            "schema":"ptlc-bitcoin-history-append-v1","expected_head":expected,"previous_proof":previous_proof,"next_proof":next_proof,
+        })).unwrap()).unwrap();
+        checked(cli("--bitcoin-history-append", &[source.as_os_str(), append_path.as_os_str()]))
+    };
+    let replay = |history: &Path, required: &str, proofs: &[&Path]| {
+        fs::write(&replay_path, serde_json::to_vec(&json!({
+            "schema":"ptlc-bitcoin-history-replay-v1","required_head":required,"proofs":proofs,
+        })).unwrap()).unwrap();
+        cli("--bitcoin-history-replay", &[history.as_os_str(), replay_path.as_os_str()])
+    };
+    let initialized = checked(cli("--bitcoin-history-init", &[source.as_os_str(), before.as_os_str()]));
+    let initial = initialized["head"]["checkpoint"].as_str().unwrap();
+    let initial_check = checked(replay(&source, initial, &[&before]));
+    assert_eq!(initial_check["replayed_proofs"], 1);
+    assert_eq!(initial_check["replayed_comparisons"], 0);
+
+    let first = append(initial, &before, &after);
+    let latest = append(first["head"]["checkpoint"].as_str().unwrap(), &after, &before);
+    let pin = latest["head"]["checkpoint"].as_str().unwrap();
+    let mut torn = fs::read(source.join(log_name)).unwrap();
+    let expected_copy = torn.clone();
+    torn.push(0x5a);
+    fs::write(source.join(log_name), &torn).unwrap();
+    refused(replay(&source, pin, &[&before, &after, &before]), "bitcoin_history_invalid");
+    let torn_digest = hex(&Sha256::digest(&torn));
+    checked(cli("--bitcoin-history-recover-copy", &[source.as_os_str(), copy.as_os_str(), pin.as_ref(), torn_digest.as_ref()]));
+
+    let result = checked(replay(&copy, pin, &[&before, &after, &before]));
+    assert_eq!(result["schema"], "ptlc-bitcoin-evidence-history-replay-v1");
+    assert_eq!(result["status"], "replayed");
+    assert_eq!(result["head"], latest["head"]);
+    assert_eq!(result["replayed_proofs"], 3);
+    assert_eq!(result["replayed_comparisons"], 2);
+    assert_eq!(result["receipt_integrity"], "replayed_exact_stored_bytes");
+    assert_eq!(result["canonicality"], "not_established");
+    assert_eq!(result["finality"], "not_established");
+    assert_eq!(result["action_permission"], "none");
+    refused(replay(&copy, initial, &[&before]), "bitcoin_history_head_mismatch");
+    refused(replay(&copy, pin, &[&before, &after]), "bitcoin_history_replay_count");
+    refused(replay(&copy, pin, &[&before, &before, &after]), "bitcoin_history_replay_mismatch");
+    let held = History::open(&copy).unwrap();
+    refused(replay(&copy, pin, &[&before, &after, &before]), "bitcoin_history_busy");
+    drop(held);
+    assert_eq!(fs::read(copy.join(log_name)).unwrap(), expected_copy);
+    assert_eq!(fs::read(source.join(log_name)).unwrap(), torn);
+
+    let initial_receipt = cli("--bitcoin-receipt", &[before.as_os_str()]);
+    let next_receipt = cli("--bitcoin-receipt", &[after.as_os_str()]);
+    assert!(initial_receipt.status.success() && next_receipt.status.success());
+    let mut journal = History::create(&inconsistent, &initial_receipt.stdout).unwrap();
+    let head = journal.summary().unwrap().head.digest;
+    let fabricated = journal.append(head, Transition {
+        previous_proof: &initial_receipt.stdout, next_proof: &next_receipt.stdout, comparison: b"synthetic mismatched comparison\n",
+    }).unwrap().checkpoint.digest;
+    drop(journal);
+    assert!(History::inspect(&inconsistent, fabricated).is_ok());
+    refused(replay(&inconsistent, &hex(&fabricated), &[&before, &after]), "bitcoin_history_replay_mismatch");
 }
 
 #[test]

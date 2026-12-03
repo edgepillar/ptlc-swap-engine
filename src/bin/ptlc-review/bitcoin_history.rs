@@ -7,8 +7,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
+    bitcoin_comparison::compare_evaluated,
     bitcoin_funding::evaluate_proof,
-    bitcoin_receipt::{build_proof, replay_transition},
+    bitcoin_receipt::{build_comparison, build_proof, replay_transition},
     config::{Hex, hex, read_config_bytes},
 };
 
@@ -21,12 +22,20 @@ struct AppendInput {
     next_proof: PathBuf,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayInput {
+    schema: String,
+    required_head: Hex<32>,
+    proofs: Vec<PathBuf>,
+}
+
 pub(super) fn create(directory: &Path, proof: &Path) -> Result<Value, &'static str> {
     let initial = evaluate_proof(proof)?;
     if initial.view.is_none() {
         return Err("bitcoin_history_header_window_required");
     }
-    let receipt = build_proof(initial.report)?;
+    let receipt = build_proof(&initial.report)?;
     let history = History::create(directory, &receipt.bytes()).map_err(history_error)?;
     Ok(report("initialized", history.summary().map_err(history_error)?))
 }
@@ -55,6 +64,44 @@ pub(super) fn inspect(directory: &Path, selected: &OsStr) -> Result<Value, &'sta
     reviewed["selected_checkpoint"] = checkpoint(selected);
     reviewed["selected_checkpoint_is_head"] = json!(is_head);
     Ok(reviewed)
+}
+
+pub(super) fn replay(directory: &Path, inputs: &Path) -> Result<Value, &'static str> {
+    let raw = read_config_bytes(inputs)?;
+    let input: ReplayInput = serde_json::from_slice(&raw).map_err(|_| "bitcoin_history_config_format")?;
+    if input.schema != "ptlc-bitcoin-history-replay-v1" {
+        return Err("bitcoin_history_config_schema");
+    }
+    let history = History::open_for_replay(directory, input.required_head.0).map_err(history_error)?;
+    let initial_summary = history.summary().map_err(history_error)?;
+    let (initial, subsequent) = input.proofs.split_first().ok_or("bitcoin_history_replay_count")?;
+    if subsequent.len() != initial_summary.transitions {
+        return Err("bitcoin_history_replay_count");
+    }
+
+    let mut previous = evaluate_proof(initial)?;
+    if previous.view.is_none() {
+        return Err("bitcoin_history_header_window_required");
+    }
+    let mut previous_receipt = build_proof(&previous.report)?;
+    history.verify_receipts(0, &previous_receipt.bytes(), None).map_err(history_error)?;
+    for (index, proof) in subsequent.iter().enumerate() {
+        let next = evaluate_proof(proof)?;
+        let comparison = compare_evaluated(&previous, &next)?;
+        let next_receipt = build_proof(&next.report)?;
+        let comparison = build_comparison(comparison, &previous_receipt, &next_receipt)?;
+        history.verify_receipts(index + 1, &next_receipt.bytes(), Some(&comparison.bytes())).map_err(history_error)?;
+        previous = next;
+        previous_receipt = next_receipt;
+    }
+
+    let reviewed = history.summary().map_err(history_error)?;
+    Ok(json!({
+        "schema":"ptlc-bitcoin-evidence-history-replay-v1","status":"replayed",
+        "head":checkpoint(reviewed.head),"replayed_proofs":input.proofs.len(),"replayed_comparisons":reviewed.transitions,
+        "receipt_integrity":"replayed_exact_stored_bytes","canonicality":"not_established","finality":"not_established",
+        "action_permission":"none",
+    }))
 }
 
 pub(super) fn inspect_tail(directory: &Path, required: &OsStr, expected_digest: Option<&OsStr>) -> Result<Value, &'static str> {
@@ -139,6 +186,7 @@ fn history_error(error: evidence_history::Error) -> &'static str {
     match error {
         Error::InvalidHistory => "bitcoin_history_invalid",
         Error::InvalidReceipt => "bitcoin_history_receipt_digest",
+        Error::ReceiptReplayMismatch => "bitcoin_history_replay_mismatch",
         Error::ReceiptSize => "bitcoin_history_receipt_size",
         Error::MissingCheckpoint => "bitcoin_history_checkpoint_missing",
         Error::HeadMismatch => "bitcoin_history_head_mismatch",
