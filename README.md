@@ -583,6 +583,13 @@ momentum height decreases. The report gives the branch relation and the
 account position in each checked view. A matching block, an unobserved
 position and a different block at that position have separate results.
 
+The offline rollback regression replays two producer-pinned momentum
+frontiers from the retained corpus. It checks that both embedded contract
+account headers remain included after the first pop and that the unsigned
+synthetic frontier after the second pop is refused. A retained short
+witness with matching signed momentum inclusion remains unestablished.
+[Source fixture](https://github.com/edgepillar/ptlc-research/blob/a1da6f19391d435cc17c40a816093dbf5abf7214/compatibility/fixtures/nom_multi_rollback_v1.json)
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular

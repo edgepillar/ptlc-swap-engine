@@ -252,6 +252,62 @@ fn pinned_history_refuses_to_append_a_view_with_a_valid_unpinned_frontier() {
 }
 
 #[test]
+fn signed_rollback_preserves_archived_contract_header_membership() {
+    use crate::view::{AccountMembership, MembershipChange};
+
+    let source = fixture(include_bytes!("../../fixtures/nom_signed_rollback_membership_v1.json"),
+        "dff6fcad3dc3b8fec79f6da538a4c55749d1b1f108502db69de57df0fbfa6f2e");
+    let views = vectors();
+    assert_eq!(source["source"]["sha256"], views["signed_source_sha256"]);
+    let momentum_id = |row: &Value| MomentumId {
+        height: row["height"].as_str().unwrap().parse().unwrap(),
+        hash: fixed_hex(&row["hash_hex"]),
+    };
+    let anchor = pin(&views, "signed_anchor");
+    let policy = ProducerPins::new(anchor.selection(FIRST_ID), &signed_view_producers()).unwrap();
+    let path = directory();
+    let mut writer = ViewHistory::create_pinned(&path, anchor, policy.clone()).unwrap();
+    let before = writer.append(FIRST_ID, &transcript(&views, "signed_extension")).unwrap();
+    let after = writer.append(FIRST_ID, &transcript(&views, "signed_first")).unwrap();
+    assert_eq!(before.tip, momentum_id(&source["before_rollback"]));
+    assert_eq!(after.tip, momentum_id(&source["after_first_pop"]));
+    assert_eq!(after.relation_to_previous, Some(Relation::ShorterPrefix));
+
+    let unsigned = &source["unsigned_after_second_pop"];
+    assert_eq!(unsigned["height"].as_u64(), Some(anchor.anchor.height));
+    assert_eq!(fixed_hex::<32>(&unsigned["hash"]), anchor.anchor.hash);
+    let reply = |id| serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"result":unsigned})).unwrap();
+    let second_pop = Transcript {
+        frontier_before: reply(FIRST_ID),
+        momentums: None,
+        frontier_after: reply(FIRST_ID + 1),
+    };
+    let log = path.join(LOG_NAME);
+    let retained_log = fs::read(&log).unwrap();
+    let rejected = writer.append(FIRST_ID, &second_pop);
+    assert!(matches!(rejected, Err(Error::View(crate::view::Error::MomentumHash))), "{rejected:?}");
+    assert_eq!(writer.latest().unwrap().unwrap().0, after);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 3);
+    drop(writer);
+
+    let review = ViewHistory::open_pinned_for_review(&path, anchor, policy, Some(after.digest)).unwrap();
+    let headers = source["contract_headers"].as_array().unwrap();
+    assert_eq!(headers.len(), 2);
+    for row in headers {
+        let header = &row["header"];
+        let header = AccountHeader {
+            address: fixed_hex(&header["address_hex"]),
+            height: header["height"].as_str().unwrap().parse().unwrap(),
+            hash: fixed_hex(&header["hash_hex"]),
+        };
+        let included = AccountMembership::Included { momentum: after.tip };
+        assert_eq!(review.reconcile_header(&before.digest, &after.digest, &header).unwrap(),
+            MembershipChange { relation: Relation::ShorterPrefix, before: included, after: included });
+    }
+    assert_eq!(fs::read(log).unwrap(), retained_log);
+}
+
+#[test]
 fn pinned_history_reviewers_share_access_and_exclude_writers() {
     let data = vectors();
     let pin = pin(&data, "signed_anchor");

@@ -1,0 +1,51 @@
+{
+  "after_first_pop": {
+    "hash_hex": "462e8bdf5489b42f6f26df92eadbd7e3e818c03f0997481890e084eadf68a396",
+    "height": "10109302"
+  },
+  "before_rollback": {
+    "hash_hex": "78913d6c28018b0515f2b982c9dae3beac4e2651ccacc396a98404bdd54b1090",
+    "height": "10109303"
+  },
+  "contract_headers": [
+    {
+      "header": {
+        "address_hex": "01b3b6e5adcb4c15ff06318c6318c6318c6318c6",
+        "hash_hex": "da486d2b953770397df87e3d53b6697a06c3887cfea84b518282931e6a76b8d4",
+        "height": "3"
+      },
+      "role": "child",
+      "wire_bytes": 301,
+      "wire_sha256": "c918aff4f71c5bd91c39a6427833b99be125c9d894835ba94af1118d3b9360d7"
+    },
+    {
+      "header": {
+        "address_hex": "01b3b6e5adcb4c15ff06318c6318c6318c6318c6",
+        "hash_hex": "628769756a336587f2730ff2cf2bff664d3b6ea6b75b85cf418c4fd2476259ea",
+        "height": "4"
+      },
+      "role": "parent",
+      "wire_bytes": 615,
+      "wire_sha256": "27119c80926458f3268f554498dd69161b860eeaf0948a1ca62021318d7d7c6c"
+    }
+  ],
+  "schema": "ptlc-nom-signed-rollback-membership-v1",
+  "source": {
+    "fixture": "compatibility/fixtures/nom_multi_rollback_v1.json",
+    "revision": "a1da6f19391d435cc17c40a816093dbf5abf7214",
+    "sha256": "d85de2a620b0cffc209eb4b84ccbab1b949e4da42174f1d3c715f21fa39aea98"
+  },
+  "unsigned_after_second_pop": {
+    "chainIdentifier": 69,
+    "changesHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "content": [],
+    "data": "",
+    "hash": "2bbb4fe996549414ef2b93552488f6eed0913717643d2bcf33a663d36c061fd1",
+    "height": 10109301,
+    "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "publicKey": "",
+    "signature": "",
+    "timestamp": 700,
+    "version": 1
+  }
+}
