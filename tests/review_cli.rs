@@ -2439,6 +2439,16 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
         fs::write(&path, row["block_json"].as_str().unwrap()).unwrap();
         json!({"block":path, "sha256":row["capture_sha256"]})
     };
+    let patch_window = |name: &str| {
+        let pins: Vec<_> = vector["views"][name].as_array().unwrap().iter().map(|key| {
+            let key = key.as_str().unwrap();
+            let row = &vector["records"][key];
+            let patch = &vector["patches"][key];
+            let path = binary(&format!("{key}.patch"), &patch["hex"]);
+            json!({"height":row["height"], "hash":row["hash"], "path":path, "sha256":patch["sha256"]})
+        }).collect();
+        json!(pins)
+    };
 
     let awaiting = append("awaiting");
     let mut confirmation = json!({
@@ -2467,6 +2477,41 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     assert_eq!(selected_view["receive"]["hash"], vector["receives"]["success"]["hash"]);
     assert_eq!(selected_view["receive"]["included_at"]["hash"], vector["records"]["received"]["hash"]);
     assert_eq!(selected_view["receive_capture_sha256"], vector["receives"]["success"]["capture_sha256"]);
+    assert!(selected_view.get("entry_state").is_none());
+
+    let current = patch_window("accepted");
+    confirmation["entry_patch_window"] = current.clone();
+    let entry_state = |value: &Value| observe(value)["selected_view"]["entry_state"].clone();
+    let checked = entry_state(&confirmation);
+    let mut digest = Sha256::new();
+    digest.update(b"Zenon/PTLC/NoM/entry-patch-window/v1\0");
+    digest.update(3u64.to_be_bytes());
+    for row in current.as_array().unwrap() {
+        digest.update(row["height"].as_u64().unwrap().to_be_bytes());
+        digest.update(bytes::<32>(&row["hash"]));
+        digest.update(bytes::<32>(&row["sha256"]));
+    }
+    let at_receive = json!({
+        "status":"matched_terms",
+        "momentum":{"height":vector["records"]["received"]["height"],"hash":vector["records"]["received"]["hash"]},
+    });
+    assert_eq!(checked, json!({
+        "scope":"producer_pinned_selected_view", "funding_write":at_receive, "at_tip":at_receive,
+        "reclaim_lock_at_tip":{"status":"unobserved"},
+        "patch_count":3, "window_sha256":hex(&digest.finalize()),
+        "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
+    }));
+    confirmation["entry_patch_window"][1]["sha256"] = json!("00".repeat(32));
+    assert_proof_error(run(&confirmation), "entry_patch_digest");
+    confirmation["entry_patch_window"] = current.clone();
+    let wrong = patch_window("wrong_point");
+    confirmation["entry_patch_window"][1]["path"] = wrong[1]["path"].clone();
+    confirmation["entry_patch_window"][1]["sha256"] = wrong[1]["sha256"].clone();
+    assert_proof_error(run(&confirmation), "entry_patch_commitment");
+    confirmation["entry_patch_window"] = current;
+    confirmation["entry_patch_window"].as_array_mut().unwrap().pop().unwrap();
+    assert_proof_error(run(&confirmation), "entry_patch_window");
+    confirmation["entry_patch_window"] = Value::Null;
 
     confirmation["producer_selection"] = json!("00".repeat(32));
     assert_proof_error(run(&confirmation), "bitcoin_nom_producer_selection");
@@ -2476,10 +2521,38 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     confirmation["receive"] = receive("success");
     for branch in ["receive_outside", "send_outside"] {
         confirmation["expected_head"] = json!(append(branch));
+        confirmation["entry_patch_window"] = patch_window(branch);
         let report = observe(&confirmation);
         assert_eq!(report["selected_view"]["status"], format!("{branch}_view"));
         assert_eq!(report["receive_execution"], "not_established");
+        let entry = &report["selected_view"]["entry_state"];
+        assert_eq!(entry["funding_write"]["status"], "receive_not_established");
+        assert_eq!(entry["at_tip"]["status"], "unobserved");
     }
+    for (branch, capture, write, tip) in [
+        ("deleted", "success", "matched_terms", "deleted"),
+        ("later", "success", "unobserved", "matched_terms"),
+        ("wrong_point", "success", "conflicting_terms", "conflicting_terms"),
+        ("prior", "prior", "unobserved", "matched_terms"),
+    ] {
+        confirmation["expected_head"] = json!(append(branch));
+        confirmation["receive"] = receive(capture);
+        confirmation["entry_patch_window"] = patch_window(branch);
+        let entry = entry_state(&confirmation);
+        assert_eq!(entry["funding_write"]["status"], write, "{branch}");
+        assert_eq!(entry["at_tip"]["status"], tip, "{branch}");
+        if branch == "deleted" {
+            assert_eq!(entry["funding_write"], at_receive);
+            assert_eq!(entry["at_tip"]["momentum"]["hash"], vector["records"]["deleted"]["hash"]);
+            assert_eq!(entry["reclaim_lock_at_tip"], json!({
+                "status":"present", "source":"signed_patch", "point_type":"ed25519",
+                "momentum":{"height":vector["records"]["deleted"]["height"],"hash":vector["records"]["deleted"]["hash"]},
+            }));
+        } else {
+            assert_eq!(entry["reclaim_lock_at_tip"]["status"], "unobserved");
+        }
+    }
+    confirmation["entry_patch_window"] = Value::Null;
     for (branch, code) in [
         ("expired", "bitcoin_nom_receive_expiry"),
         ("failed", "bitcoin_nom_receive_status"),

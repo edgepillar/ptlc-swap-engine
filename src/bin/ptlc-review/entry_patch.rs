@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use ptlc_swap_engine::{PreparedTerms, funding::{self, entry::state}, payout, view::{MomentumId, View, patch}};
+use ptlc_swap_engine::{PreparedTerms, funding::{self, entry::state}, payout, view::{MAX_WINDOW, MomentumId, View, patch}};
 use ptlc_swap_engine::{funding::entry::state::trace::{Basis, Fact, Trace}, view::patch::snapshot};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,6 +15,45 @@ pub(super) struct FilePin {
     hash: config::Hex<32>,
     path: PathBuf,
     sha256: config::Hex<32>,
+}
+
+pub(super) struct PatchWindow<'a> {
+    pins: &'a [FilePin],
+    bytes: Vec<Vec<u8>>,
+    pub digest: [u8; 32],
+}
+
+impl<'a> PatchWindow<'a> {
+    pub(super) fn load(pins: &'a [FilePin]) -> Result<Self, &'static str> {
+        if pins.len() > MAX_WINDOW as usize {
+            return Err("entry_patch_window");
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"Zenon/PTLC/NoM/entry-patch-window/v1\0");
+        digest.update((pins.len() as u64).to_be_bytes());
+        let mut bytes = Vec::with_capacity(pins.len());
+        for pin in pins {
+            let raw = config::read_bounded(&pin.path, patch::MAX_PATCH_BYTES).map_err(|error| match error {
+                config::InputError::Read => "entry_patch_read",
+                config::InputError::Size => "entry_patch_size",
+            })?;
+            if <[u8; 32]>::from(Sha256::digest(&raw)) != pin.sha256.0 {
+                return Err("entry_patch_digest");
+            }
+            digest.update(pin.height.to_be_bytes());
+            digest.update(pin.hash.0);
+            digest.update(pin.sha256.0);
+            bytes.push(raw);
+        }
+        Ok(Self { pins, bytes, digest: digest.finalize().into() })
+    }
+
+    pub(super) fn patches(&self) -> Vec<patch::Patch<'_>> {
+        self.pins.iter().zip(&self.bytes).map(|(pin, raw)| patch::Patch {
+            momentum: MomentumId { height: pin.height, hash: pin.hash.0 },
+            bytes: raw,
+        }).collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -51,27 +90,8 @@ pub(super) fn review(
     if (pins.is_empty() && baseline.is_none()) || pins.len() != view.successor_count() {
         return Err("entry_patch_window");
     }
-    let mut digest = Sha256::new();
-    digest.update(b"Zenon/PTLC/NoM/entry-patch-window/v1\0");
-    digest.update((pins.len() as u64).to_be_bytes());
-    let mut bytes = Vec::with_capacity(pins.len());
-    for pin in pins {
-        let raw = config::read_bounded(&pin.path, patch::MAX_PATCH_BYTES).map_err(|error| match error {
-            config::InputError::Read => "entry_patch_read",
-            config::InputError::Size => "entry_patch_size",
-        })?;
-        if <[u8; 32]>::from(Sha256::digest(&raw)) != pin.sha256.0 {
-            return Err("entry_patch_digest");
-        }
-        digest.update(pin.height.to_be_bytes());
-        digest.update(pin.hash.0);
-        digest.update(pin.sha256.0);
-        bytes.push(raw);
-    }
-    let patches: Vec<_> = pins.iter().zip(&bytes).map(|(pin, raw)| patch::Patch {
-        momentum: MomentumId { height: pin.height, hash: pin.hash.0 },
-        bytes: raw,
-    }).collect();
+    let window = PatchWindow::load(pins)?;
+    let patches = window.patches();
     let (observation, reclaim_lock, anchor_check, unchanged_status, trace) = if let Some(pin) = baseline {
         let bytes = config::read_bounded(&pin.path, snapshot::MAX_SNAPSHOT_BYTES).map_err(|error| match error {
             config::InputError::Read => "entry_snapshot_read",
@@ -101,7 +121,7 @@ pub(super) fn review(
     let mut report = json!({
         "status":status, "scope":"producer_pinned_selected_view", "tip":observation_report::momentum(view.tip()),
         "last_change":last_change.map(observation_report::momentum), "patch_count":pins.len(),
-        "window_sha256":config::hex(&digest.finalize()),
+        "window_sha256":config::hex(&window.digest),
         "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
     });
     if let Some(anchor_check) = anchor_check {
@@ -163,7 +183,7 @@ pub(super) fn storage_fact(fact: Fact) -> Value {
     }
 }
 
-fn reclaim_lock_report(observation: state::ReclaimLockObservation) -> Value {
+pub(super) fn reclaim_lock_report(observation: state::ReclaimLockObservation) -> Value {
     let (source, momentum, state) = match observation {
         state::ReclaimLockObservation::Unobserved => return json!({"status":"unobserved"}),
         state::ReclaimLockObservation::Anchor { momentum, state } => ("anchor_snapshot", momentum, state),
@@ -190,12 +210,16 @@ fn state_error(error: state::Error) -> &'static str {
             snapshot::Error::Encoding => "entry_snapshot_encoding",
             snapshot::Error::Frontier => "entry_snapshot_frontier",
         },
-        state::Error::Patch(error) => match error {
-            patch::Error::UnpinnedView => "entry_patch_producers",
-            patch::Error::EmptyWindow | patch::Error::WindowMismatch => "entry_patch_window",
-            patch::Error::PatchSize(_) => "entry_patch_size",
-            patch::Error::Commitment(_) => "entry_patch_commitment",
-            patch::Error::Encoding(_) => "entry_patch_encoding",
-        },
+        state::Error::Patch(error) => patch_error(error),
+    }
+}
+
+pub(super) fn patch_error(error: patch::Error) -> &'static str {
+    match error {
+        patch::Error::UnpinnedView => "entry_patch_producers",
+        patch::Error::EmptyWindow | patch::Error::WindowMismatch => "entry_patch_window",
+        patch::Error::PatchSize(_) => "entry_patch_size",
+        patch::Error::Commitment(_) => "entry_patch_commitment",
+        patch::Error::Encoding(_) => "entry_patch_encoding",
     }
 }

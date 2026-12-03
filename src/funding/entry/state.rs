@@ -2,7 +2,10 @@
 
 use ptlc_crypto_core::nom_unlock::PTLC_CONTRACT;
 
-use crate::{Hash, PreparedTerms, view::{MomentumId, View, patch::{self, KeyChange, Patch, snapshot}}};
+use crate::{
+    Hash, PreparedTerms, funding::{Deposit, SECP256K1_POINT_TYPE}, payout::Asset,
+    view::{MomentumId, View, patch::{self, KeyChange, Patch, snapshot}},
+};
 
 use super::{AssetOpening, BIP340_POINT_TYPE, Opening};
 
@@ -64,6 +67,53 @@ pub struct AnchoredObservation {
     pub storage: trace::Trace,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EntryChange {
+    MatchedTerms(MomentumId),
+    ConflictingTerms(MomentumId),
+    Deleted(MomentumId),
+    Unobserved,
+}
+
+pub struct PointLockReview {
+    pub at_receive: Option<EntryChange>,
+    pub at_tip: EntryChange,
+    pub reclaim_lock: ReclaimLockObservation,
+}
+
+/// An entry update in the receive's momentum and the last update at the tip.
+/// The signed patch commits to a momentum's changes, without per-block attribution.
+pub(crate) fn replay_point_lock(
+    view: &View, patches: &[Patch<'_>], entry_id: Hash, expected: &[u8], receive: Option<MomentumId>,
+) -> Result<PointLockReview, patch::Error> {
+    let [entry, reclaim_lock] = storage_keys(entry_id);
+    let mut at_receive = receive.map(|_| EntryChange::Unobserved);
+    let [last_entry, last_lock] = patch::replay_keys(
+        view, patches, [&entry, &reclaim_lock], |id, [change, _]| {
+            if Some(id) == receive {
+                at_receive = Some(match entry_change(change, expected) {
+                    matched @ (EntryChange::MatchedTerms(momentum) | EntryChange::ConflictingTerms(momentum)
+                        | EntryChange::Deleted(momentum)) if momentum == id => matched,
+                    _ => EntryChange::Unobserved,
+                });
+            }
+        },
+    )?;
+    Ok(PointLockReview {
+        at_receive, at_tip: entry_change(last_entry, expected),
+        reclaim_lock: reclaim_observation(last_lock, None),
+    })
+}
+
+fn entry_change(change: KeyChange<'_>, expected: &[u8]) -> EntryChange {
+    match change {
+        KeyChange::Written { momentum, value } if value == expected => EntryChange::MatchedTerms(momentum),
+        KeyChange::Written { momentum, .. } => EntryChange::ConflictingTerms(momentum),
+        KeyChange::Deleted { momentum } => EntryChange::Deleted(momentum),
+        KeyChange::Unobserved => EntryChange::Unobserved,
+    }
+}
+
 /// Compare the last update of the selected long `PtlcInfo` key with the
 /// fixed-recipient agreement. An untouched key has unknown state at the tip.
 /// Canonicality, finality and execution need separate evidence.
@@ -78,7 +128,7 @@ pub fn replay_long_with_reclaim_lock(
     view: &View, patches: &[Patch<'_>], terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
 ) -> Result<EntryObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
-    let [entry, reclaim_lock] = storage_keys(terms);
+    let [entry, reclaim_lock] = storage_keys(terms.long.entry_id);
     let canonical = long_value(terms, funding, assets);
     let expected_entry = canonical.as_flattened();
     let mut storage = trace::Trace::new(view.anchor(), None, expected_entry);
@@ -100,7 +150,7 @@ pub fn replay_long_from_snapshot(
     terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
 ) -> Result<AnchoredObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
-    let [entry, reclaim_lock] = storage_keys(terms);
+    let [entry, reclaim_lock] = storage_keys(terms.long.entry_id);
     let keys = [entry.as_slice(), reclaim_lock.as_slice()];
     let snapshot = snapshot::verify_keys(view, snapshot, keys).map_err(Error::Snapshot)?;
     let [anchor_entry, anchor_lock] = snapshot.values;
@@ -136,13 +186,13 @@ fn check_agreement(view: &View, terms: &PreparedTerms, funding: &Opening, assets
     }
 }
 
-fn storage_keys(terms: &PreparedTerms) -> [[u8; 55]; 2] {
+fn storage_keys(entry_id: Hash) -> [[u8; 55]; 2] {
     let mut key = [0; 55];
     key[0] = 3; // Momentum account store.
     key[1..21].copy_from_slice(&PTLC_CONTRACT);
     key[21] = 4; // Account contract storage.
     key[22] = 1; // PtlcInfo.
-    key[23..].copy_from_slice(&terms.long.entry_id);
+    key[23..].copy_from_slice(&entry_id);
     let mut reclaim_lock = key;
     reclaim_lock[22] = 2; // PtlcReclaimLock.
     [key, reclaim_lock]
@@ -198,17 +248,33 @@ fn match_long_change(change: KeyChange<'_>, expected: &[u8]) -> Result<Observati
 
 fn long_value(terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening) -> [[u8; 32]; 9] {
     let mut words = [[0; 32]; 9];
-    let [creator, token, amount, expiry, point_type, point_offset, destination, point_size, point] = &mut words;
-    creator[12..].copy_from_slice(&funding.long.funder);
-    token[22..].copy_from_slice(&assets.long.token);
-    *amount = assets.long.amount;
-    expiry[24..].copy_from_slice(&funding.long.expires_at.to_be_bytes());
-    point_type[31] = BIP340_POINT_TYPE;
-    point_offset[31] = 7 * 32;
-    destination[12..].copy_from_slice(&terms.long.recipient);
-    point_size[31] = 32;
+    let [head @ .., point] = &mut words;
+    entry_value_head(head, terms.long.recipient, funding.long, assets.long, BIP340_POINT_TYPE, 32);
     *point = terms.long.point_lock;
     words
+}
+
+pub(crate) fn secp256k1_value(
+    recipient: [u8; 20], deposit: Deposit, asset: Asset, point: &[u8; 33],
+) -> [[u8; 32]; 10] {
+    let mut words = [[0; 32]; 10];
+    let [head @ .., first, last] = &mut words;
+    entry_value_head(head, recipient, deposit, asset, SECP256K1_POINT_TYPE, 33);
+    first.copy_from_slice(&point[..32]);
+    last[0] = point[32];
+    words
+}
+
+fn entry_value_head(head: &mut [[u8; 32]; 8], recipient: [u8; 20], deposit: Deposit, asset: Asset, kind: u8, size: u8) {
+    let [creator, token, amount, expiry, point_type, point_offset, destination, point_size] = head;
+    creator[12..].copy_from_slice(&deposit.funder);
+    token[22..].copy_from_slice(&asset.token);
+    *amount = asset.amount;
+    expiry[24..].copy_from_slice(&deposit.expires_at.to_be_bytes());
+    point_type[31] = kind;
+    point_offset[31] = 7 * 32;
+    destination[12..].copy_from_slice(&recipient);
+    point_size[31] = size;
 }
 
 #[cfg(test)]

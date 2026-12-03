@@ -10,7 +10,8 @@ use sha3::{Digest, Sha3_256};
 
 use crate::{Error as JournalError, Hash, RecoveryJournal, ShortEvidence, rpc, scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, checked_result}};
 
-const MAX_WINDOW: u64 = 64;
+/// Maximum number of successors beyond the selected anchor.
+pub const MAX_WINDOW: u64 = 64;
 const MAX_PRODUCER_PINS: usize = 2 * MAX_WINDOW as usize + 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

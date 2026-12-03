@@ -4,7 +4,7 @@ use bitcoin::OutPoint;
 use ptlc_crypto_core::PRESIGNATURE_BYTES;
 use ptlc_swap_engine::{
     bitcoin::{Contract, Error, RefundLocktime, claim_template, funding_proof, nom_point_lock, refund_context},
-    funding::{self, Deposit, Observation},
+    funding::{self, Deposit, Observation, entry::state::EntryChange},
     payout::Asset,
     view_history::{AnchorPin, ViewHistory},
 };
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
+    entry_patch::{self, FilePin, PatchWindow},
     observation_report::momentum,
 };
 
@@ -101,6 +102,7 @@ struct NomConfirmationInput {
     producer_selection: Hex<32>,
     expected_head: Hex<32>,
     receive: Option<NomReceiveInput>,
+    entry_patch_window: Option<Vec<FilePin>>,
 }
 
 #[derive(Deserialize)]
@@ -298,8 +300,8 @@ fn review_nom_point_lock(
         "confirmation":"not_established","receive_execution":"not_established",
     });
     if let Some(input) = input.confirmation {
-        let (anchor, confirmed) = review_nom_confirmation(&matched, terms.chain_id, input)?;
-        attach_nom_confirmation(&mut document, anchor, confirmed);
+        let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input)?;
+        attach_nom_confirmation(&mut document, anchor, confirmed, window);
     }
     Ok((checked.bitcoin, document))
 }
@@ -308,7 +310,7 @@ fn review_nom_confirmation(
     matched: &nom_point_lock::MatchedCreate,
     chain_id: u64,
     input: NomConfirmationInput,
-) -> Result<(AnchorPin, nom_point_lock::ConfirmationReview), &'static str> {
+) -> Result<(AnchorPin, nom_point_lock::ConfirmationReview, Option<PatchWindowPin>), &'static str> {
     let (anchor, pins) = input.history.selection(chain_id);
     let producers = config::computed_producer_pins(anchor, &pins).map_err(|_| "bitcoin_nom_producer_pins")?;
     if producers.digest() != input.producer_selection.0 {
@@ -327,11 +329,24 @@ fn review_nom_confirmation(
     let capture = receive.as_ref().map(|(bytes, digest)| nom_point_lock::Capture {
         bytes, expected_sha256: *digest,
     });
-    let confirmed = matched.confirm_in_history(&history, head, capture).map_err(nom_confirmation_error)?;
-    Ok((anchor, confirmed))
+    let window = input.entry_patch_window.as_deref().map(PatchWindow::load).transpose()?;
+    let patches = window.as_ref().map(PatchWindow::patches);
+    let confirmed = matched.review_in_history(&history, head, capture, patches.as_deref())
+        .map_err(nom_confirmation_error)?;
+    let pin = window.as_ref().zip(patches.as_ref()).map(|(window, patches)| PatchWindowPin {
+        digest: window.digest, count: patches.len(),
+    });
+    Ok((anchor, confirmed, pin))
 }
 
-fn attach_nom_confirmation(document: &mut Value, anchor: AnchorPin, checked: nom_point_lock::ConfirmationReview) {
+struct PatchWindowPin {
+    digest: [u8; 32],
+    count: usize,
+}
+
+fn attach_nom_confirmation(
+    document: &mut Value, anchor: AnchorPin, checked: nom_point_lock::ConfirmationReview, window: Option<PatchWindowPin>,
+) {
     let (status, send, receive, executed) = match checked.observation {
         Observation::SendOutsideView(_) => ("send_outside_view", None, None, false),
         Observation::AwaitingReceive { send_included_at } =>
@@ -353,6 +368,27 @@ fn attach_nom_confirmation(document: &mut Value, anchor: AnchorPin, checked: nom
         "send_included_at":send.map(momentum), "receive":receive,
         "receive_capture_sha256":checked.receive_capture_sha256.map(|hash| hex(&hash)),
     });
+    if let (Some(entry), Some(window)) = (checked.entry_state, window) {
+        document["selected_view"]["entry_state"] = json!({
+            "scope":"producer_pinned_selected_view",
+            "funding_write":entry.at_receive.map(entry_change)
+                .unwrap_or_else(|| json!({"status":"receive_not_established"})),
+            "at_tip":entry_change(entry.at_tip),
+            "reclaim_lock_at_tip":entry_patch::reclaim_lock_report(entry.reclaim_lock),
+            "patch_count":window.count, "window_sha256":hex(&window.digest),
+            "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
+        });
+    }
+}
+
+fn entry_change(change: EntryChange) -> Value {
+    let (status, at) = match change {
+        EntryChange::MatchedTerms(at) => ("matched_terms", at),
+        EntryChange::ConflictingTerms(at) => ("conflicting_terms", at),
+        EntryChange::Deleted(at) => ("deleted", at),
+        EntryChange::Unobserved => return json!({"status":"unobserved"}),
+    };
+    json!({"status":status, "momentum":momentum(at)})
 }
 
 fn nom_confirmation_error(failure: nom_point_lock::ConfirmationError) -> &'static str {
@@ -365,6 +401,7 @@ fn nom_confirmation_error(failure: nom_point_lock::ConfirmationError) -> &'stati
         ConfirmError::Funding(funding::Error::ExecutionStatus) => "bitcoin_nom_receive_status",
         ConfirmError::Funding(funding::Error::ExpiredAtConfirmation) => "bitcoin_nom_receive_expiry",
         ConfirmError::Funding(_) => "bitcoin_nom_receive_context",
+        ConfirmError::EntryPatch(error) => entry_patch::patch_error(error),
     }
 }
 

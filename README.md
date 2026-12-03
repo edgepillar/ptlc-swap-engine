@@ -164,7 +164,7 @@ The confirming timestamp must be strictly earlier than the entry expiry.
 The report distinguishes a send outside the view, an included send awaiting
 a selected receive, a receive outside the view, and successful execution in
 the view. It records the source, checkpoint, and matched momentum IDs.
-Canonicality and current entry state require separate evidence.
+Canonicality requires separate evidence.
 [Pinned NoM Create receive rules](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L311-L344).
 
 The locked native suite passed 206 engine cases and 21 core cases on
@@ -172,6 +172,26 @@ The locked native suite passed 206 engine cases and 21 core cases on
 view without the receive, stale checkpoint and producer-pin refusals, and
 failures for a changed capture, execution status, confirming context, and
 expiry equality. [Native selected-view confirmation](evidence/bitcoin-nom-confirmation-native.json).
+
+Add `entry_patch_window` inside `confirmation` to check the type-2 entry
+in the same selected view. Supply an ordered array of objects with
+`height`, `hash`, `path`, and `sha256`. Include one exact raw momentum
+patch per successor from the anchor to the selected tip, including empty
+patches. The review verifies each archive SHA-256 and the SHA3-256
+commitment in the producer-pinned signed momentum.
+
+The `selected_view.entry_state.funding_write` report matches the final
+operation on the selected entry key in the successful receive's
+momentum. The expected bytes bind the creator, token, amount, expiry,
+fixed recipient and full compressed point. The commitment applies to
+the whole momentum. `at_tip` describes the last observed entry change
+through the tip. A matching write in a different momentum does not
+establish `funding_write`, and a later deletion preserves the earlier
+write evidence. `reclaim_lock_at_tip` reports the companion key
+separately. A key with no observed operation remains `unobserved`
+because this mode has no anchor dump. The result carries no action
+permission and leaves canonicality and finality unestablished.
+[Pinned NoM PTLC storage layout](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go).
 
 ### Refund clock and conditional NoM claim window
 

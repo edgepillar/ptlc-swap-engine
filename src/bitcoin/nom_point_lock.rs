@@ -5,10 +5,10 @@ use sha2::{Digest, Sha256};
 use super::claim_template::{self, MatchedClaim, PreSignatureReview};
 use crate::{
     Hash,
-    funding::{self, CreatePoint, CreateSelection, Deposit},
+    funding::{self, CreatePoint, CreateSelection, Deposit, entry::state},
     payout::Asset,
     rpc,
-    view::{AccountHeader, MomentumId},
+    view::{AccountHeader, MomentumId, patch},
     view_history::{self, Checkpoint, ReviewHistory},
 };
 
@@ -49,8 +49,7 @@ pub struct Review {
 /// An account-signed Create matched to the same point as the Bitcoin pre-signature.
 pub struct MatchedCreate {
     report: Review,
-    chain_id: u64,
-    expires_at: u64,
+    terms: Terms,
 }
 
 #[derive(Debug)]
@@ -60,6 +59,7 @@ pub enum ConfirmationError {
     Selection,
     ReceiveCapture,
     Funding(funding::Error),
+    EntryPatch(patch::Error),
 }
 
 pub struct ConfirmationReview {
@@ -67,6 +67,7 @@ pub struct ConfirmationReview {
     pub producer_selection: Hash,
     pub observation: funding::Observation,
     pub receive_capture_sha256: Option<Hash>,
+    pub entry_state: Option<state::PointLockReview>,
 }
 
 impl MatchedCreate {
@@ -82,13 +83,24 @@ impl MatchedCreate {
         expected_head: Hash,
         receive: Option<Capture<'_>>,
     ) -> Result<ConfirmationReview, ConfirmationError> {
+        self.review_in_history(history, expected_head, receive, None)
+    }
+
+    /// Also review a complete signed successor patch window when supplied.
+    pub fn review_in_history(
+        &self,
+        history: &ReviewHistory,
+        expected_head: Hash,
+        receive: Option<Capture<'_>>,
+        entry_patches: Option<&[patch::Patch<'_>]>,
+    ) -> Result<ConfirmationReview, ConfirmationError> {
         let (head, _) = history.history().latest().map_err(ConfirmationError::History)?
             .ok_or(ConfirmationError::Head)?;
         if head.digest != expected_head {
             return Err(ConfirmationError::Head);
         }
         let (checkpoint, view) = history.checked_view(&expected_head).map_err(ConfirmationError::History)?;
-        if view.chain_id() != self.chain_id {
+        if view.chain_id() != self.terms.chain_id {
             return Err(ConfirmationError::Selection);
         }
         let producer_selection = view.producer_selection_digest().ok_or(ConfirmationError::Selection)?;
@@ -96,10 +108,21 @@ impl MatchedCreate {
             checked_digest(capture).map_err(|_| ConfirmationError::ReceiveCapture)
         ).transpose()?;
         let observation = funding::check_confirmation(
-            &view, self.chain_id, self.expires_at, self.report.create, self.report.acknowledged,
+            &view, self.terms.chain_id, self.terms.deposit.expires_at, self.report.create, self.report.acknowledged,
             receive.map(|capture| capture.bytes),
         ).map_err(ConfirmationError::Funding)?;
-        Ok(ConfirmationReview { checkpoint, producer_selection, observation, receive_capture_sha256 })
+        let entry_state = entry_patches.map(|patches| {
+            let receive = match observation {
+                funding::Observation::AcceptedInView { receive_included_at, .. } => Some(receive_included_at),
+                _ => None,
+            };
+            let expected = state::secp256k1_value(
+                self.terms.recipient, self.terms.deposit, self.terms.asset, &self.report.bitcoin.adaptor_point,
+            );
+            state::replay_point_lock(&view, patches, self.report.create.hash, expected.as_flattened(), receive)
+                .map_err(ConfirmationError::EntryPatch)
+        }).transpose()?;
+        Ok(ConfirmationReview { checkpoint, producer_selection, observation, receive_capture_sha256, entry_state })
     }
 }
 
@@ -139,8 +162,7 @@ pub fn match_create(
     }).map_err(Error::Create)?;
     Ok(MatchedCreate {
         report: Review { bitcoin, create, acknowledged, capture_sha256 },
-        chain_id: nom.chain_id,
-        expires_at: nom.deposit.expires_at,
+        terms: *nom,
     })
 }
 
