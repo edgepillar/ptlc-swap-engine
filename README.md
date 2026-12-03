@@ -420,11 +420,21 @@ exchanges feed the existing history and resolution archive.
 
 A changed frontier, missing account block or mismatched funding proof stops
 collection before a new checkpoint or resolution manifest. Successfully
-matched RPC receipts remain available. The checkpoint is synced before the
-manifest. If the manifest write fails, the error identifies the retained
-checkpoint. The regression uses scripted replies with retained synthetic
-signatures. Atomic node snapshots and live finality require independent
-evidence.
+matched RPC receipts remain available. After validation, collection syncs
+the snapshot and its resolution manifest before committing the checkpoint.
+The manifest refers to the exact checkpoint computed for the held history
+tail. It cannot be reviewed until that checkpoint exists. If checkpoint
+commit reports an error, preserve the snapshot and manifest references in
+`CollectionError::HistoryAfterManifest` and reopen the history to check the
+outcome. A torn history still refuses reopen.
+
+`Collection::finish_retained` can complete a collection offline after a clean
+reopen. Supply the exact snapshot and manifest digests. It verifies the
+producer-pinned snapshot, candidate and account evidence, and the manifest's
+binding to the checkpoint computed from the current history tail. Repeating
+the call at the same committed checkpoint reuses it. A different predecessor
+or mismatched snapshot refuses completion. The call supplies no fresh RPC
+observation. Atomic node snapshots and live finality require independent evidence.
 
 With `LoopbackHttpSource`, open the same private RPC archive directory for
 the source and for `Collection::rpc_archive`. Use the source's configured
@@ -482,6 +492,7 @@ cargo test --offline --release
 [Native reproducible review receipt verification](evidence/nom-review-receipts.json).
 [Native bounded collection verification](evidence/nom-collection.json).
 [Native loopback collection and offline replay verification](evidence/nom-collection-loopback.json).
+[Native collection interruption and offline completion verification](evidence/nom-collection-restart.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

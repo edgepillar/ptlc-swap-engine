@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, RecoveryJournal, ReviewJournal, ShortEvidence, account_rpc, archive::ExchangeArchive, exchange::resolution,
-    funding, payout, reclaim, view::{Leg, View}, view_history::{Checkpoint, ReviewHistory, ViewHistory}};
+    funding, payout, reclaim, view::{Leg, View}, view_history::{Checkpoint, PendingAppend, ReviewHistory, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, Format, MAX_MANIFEST_BYTES, Manifest, NO_OBJECT, PER_LEG,
     RESOLUTION_PER_LEG, RESOLUTION_REFERENCES, RpcLegEvidence, StoredLeg, load_leg, read_rpc};
@@ -203,6 +203,27 @@ impl CaptureArchive {
         Ok(RetainedResolution { digest, checkpoint, observation })
     }
 
+    pub(in crate::exchange) fn check_pending_resolution(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &RecoveryJournal<'_>,
+        pending: &PendingAppend<'_>,
+        source_id: Hash,
+        digest: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<RetainedResolution, CaptureError> {
+        let stored = self.load_resolution(rpc_archive, journal, source_id, digest)?;
+        let checkpoint = pending.checkpoint();
+        if stored.checkpoint != checkpoint.digest {
+            return Err(CaptureError::History(crate::view_history::Error::MissingCheckpoint));
+        }
+        let observation = resolution::observe(journal, pending.view(), funding, assets,
+            stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
+            .map_err(CaptureError::Resolution)?;
+        Ok(RetainedResolution { digest: *digest, checkpoint, observation })
+    }
+
     /// Compare both paths using only the objects and candidate selections named by the manifest.
     pub fn reconcile_resolution(
         &self,
@@ -213,7 +234,7 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::Reconciliation, CaptureError> {
-        let stored = self.load_resolution(rpc_archive, journal, history, digest)?;
+        let stored = self.load_resolution(rpc_archive, journal, history.source_id(), digest)?;
         resolution::reconcile(journal, history, &stored.checkpoint, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::ResolutionReplay)
@@ -230,7 +251,7 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::review::Review, CaptureError> {
-        let stored = self.load_resolution(rpc_archive, journal, history, digest)?;
+        let stored = self.load_resolution(rpc_archive, journal, history.source_id(), digest)?;
         resolution::review::evaluate(journal, history, &stored.checkpoint, policy, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::ResolutionReview)
@@ -254,7 +275,7 @@ impl CaptureArchive {
         &self,
         rpc_archive: &ExchangeArchive,
         journal: &RecoveryJournal<'_>,
-        history: &ViewHistory,
+        source_id: Hash,
         digest: &Hash,
     ) -> Result<StoredResolution, CaptureError> {
         journal.status().map_err(CaptureError::Journal)?;
@@ -264,8 +285,8 @@ impl CaptureArchive {
             return Err(CaptureError::Agreement);
         }
         let (short, long) = manifest.objects.split_at(RESOLUTION_PER_LEG);
-        let short = load_resolution_leg(rpc_archive, history.source_id(), journal, Leg::Short, short)?;
-        let long = load_resolution_leg(rpc_archive, history.source_id(), journal, Leg::Long, long)?;
+        let short = load_resolution_leg(rpc_archive, source_id, journal, Leg::Short, short)?;
+        let long = load_resolution_leg(rpc_archive, source_id, journal, Leg::Long, long)?;
         Ok(StoredResolution { checkpoint: manifest.checkpoint, short, long })
     }
 }

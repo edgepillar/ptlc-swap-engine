@@ -132,6 +132,32 @@ pub struct ViewHistory {
     uncertain: bool,
 }
 
+/// A verified, retained snapshot with an exclusive claim on the current history tail.
+pub(crate) struct PendingAppend<'a> {
+    history: &'a mut ViewHistory,
+    checkpoint: Checkpoint,
+    view: View,
+    already_recorded: bool,
+}
+
+impl PendingAppend<'_> {
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        self.checkpoint
+    }
+
+    pub(crate) fn view(&self) -> &View {
+        &self.view
+    }
+
+    pub(crate) fn commit(self) -> Result<Checkpoint, Error> {
+        let Self { history, checkpoint, view, already_recorded } = self;
+        if !already_recorded {
+            history.append_record(checkpoint, view)?;
+        }
+        Ok(checkpoint)
+    }
+}
+
 /// A shared read-only handle to one checked view history.
 pub struct ReviewHistory(ViewHistory);
 
@@ -319,38 +345,53 @@ impl ViewHistory {
 
     /// Verify and retain exact RPC replies before advancing the history.
     pub fn append(&mut self, first_request_id: u64, transcript: &Transcript) -> Result<Checkpoint, Error> {
-        self.append_with(first_request_id, transcript, || {})
+        self.prepare_append(first_request_id, transcript)?.commit()
     }
 
+    #[cfg(test)]
     fn append_with(&mut self, first_request_id: u64, transcript: &Transcript, snapshot_synced: impl FnOnce())
         -> Result<Checkpoint, Error>
+    {
+        let pending = self.prepare_append(first_request_id, transcript)?;
+        if !pending.already_recorded {
+            snapshot_synced();
+        }
+        pending.commit()
+    }
+
+    pub(crate) fn prepare_append(&mut self, first_request_id: u64, transcript: &Transcript)
+        -> Result<PendingAppend<'_>, Error>
     {
         self.check()?;
         let view = self.verify(first_request_id, transcript)?;
         let raw = snapshot_bytes(first_request_id, transcript);
         let snapshot = Sha256::digest(&raw).into();
-        if let Some((current, _)) = &self.latest {
+        if let Some((current, _)) = self.latest.as_ref() {
             if current.snapshot == snapshot {
                 if self.load_snapshot(&snapshot)? != raw {
                     return Err(Error::InvalidSnapshot);
                 }
-                return Ok(*current);
+                let checkpoint = *current;
+                return Ok(PendingAppend { history: self, checkpoint, view, already_recorded: true });
             }
         }
         if self.checkpoints.len() == MAX_RECORDS {
             return Err(Error::Capacity);
         }
-        let path = self.directory.digest_path(&snapshot, "nview");
-        self.directory.retain(&path, &raw, MAX_SNAPSHOT)?;
-        snapshot_synced();
         let digest = checkpoint_digest(&self.tail, &snapshot);
         let checkpoint = self.checkpoint(snapshot, digest, &view)?;
+        let path = self.directory.digest_path(&snapshot, "nview");
+        self.directory.retain(&path, &raw, MAX_SNAPSHOT)?;
+        Ok(PendingAppend { history: self, checkpoint, view, already_recorded: false })
+    }
+
+    fn append_record(&mut self, checkpoint: Checkpoint, view: View) -> Result<(), Error> {
         self.check()?;
         self.uncertain = true;
         self.log.seek(SeekFrom::End(0))?;
         let mut record = [0; RECORD];
-        record[..32].copy_from_slice(&snapshot);
-        record[32..].copy_from_slice(&digest);
+        record[..32].copy_from_slice(&checkpoint.snapshot);
+        record[32..].copy_from_slice(&checkpoint.digest);
         self.log.write_all(&record)?;
         self.log.sync_all()?;
         self.directory.check_file(&self.path, &self.log)?;
@@ -359,10 +400,10 @@ impl ViewHistory {
         }
         self.log_size += RECORD;
         self.checkpoints.push(checkpoint);
-        self.tail = digest;
+        self.tail = checkpoint.digest;
         self.latest = Some((checkpoint, view));
         self.uncertain = false;
-        Ok(checkpoint)
+        Ok(())
     }
 }
 

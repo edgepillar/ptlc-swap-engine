@@ -1,7 +1,7 @@
 //! Collect account evidence between the two reads of a selected momentum frontier.
 
 use crate::{Hash, RecoveryJournal, account_rpc, archive::ExchangeArchive, funding, payout, scan::ObservationSource,
-    view::{self, MomentumId}, view_history::{self, Checkpoint, ViewHistory}};
+    view::{self, MomentumId}, view_history::{self, Checkpoint, PendingAppend, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence,
     RetainedResolution, RpcLegEvidence};
@@ -41,7 +41,7 @@ pub enum CollectionError {
     Account { hash: Hash, error: account_rpc::Error },
     Evidence(CaptureError),
     History(view_history::Error),
-    ArchiveAfterCheckpoint { checkpoint: Checkpoint, error: CaptureError },
+    HistoryAfterManifest { checkpoint: Checkpoint, manifest: Hash, error: view_history::Error },
 }
 
 pub struct Collection<'a, 'terms> {
@@ -65,6 +65,15 @@ fn read_leg(
     Ok(ResolutionRpcLegEvidence { unlock, reclaim })
 }
 
+fn commit_resolution(pending: PendingAppend<'_>, retained: RetainedResolution)
+    -> Result<RetainedResolution, CollectionError>
+{
+    pending.commit().map_err(|error| CollectionError::HistoryAfterManifest {
+        checkpoint: retained.checkpoint, manifest: retained.digest, error,
+    })?;
+    Ok(retained)
+}
+
 impl Collection<'_, '_> {
     /// Collect, verify and retain an exchange against one caller-selected frontier.
     /// The source retains each by-hash exchange in the supplied RPC archive.
@@ -75,6 +84,34 @@ impl Collection<'_, '_> {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<RetainedResolution, CollectionError> {
+        let (pending, retained) = self.stage(source, plan, funding, assets)?;
+        commit_resolution(pending, retained)
+    }
+
+    /// Complete an interrupted collection using explicitly selected local artifacts.
+    /// Recompute the checkpoint against the current tail and recheck the exact evidence.
+    pub fn finish_retained(
+        &mut self,
+        snapshot: &Hash,
+        manifest: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<RetainedResolution, CollectionError> {
+        let (id, transcript) = self.history.retained_transcript(snapshot).map_err(CollectionError::History)?;
+        let (selection, _) = self.history.pinned_selection(id).ok_or(CollectionError::ProducerSelectionRequired)?;
+        let pending = self.history.prepare_append(id, &transcript).map_err(CollectionError::History)?;
+        let retained = self.captures.check_pending_resolution(self.rpc_archive, self.journal, &pending,
+            selection.source_id, manifest, funding, assets).map_err(CollectionError::Evidence)?;
+        commit_resolution(pending, retained)
+    }
+
+    pub(super) fn stage<S: ObservationSource>(
+        &mut self,
+        source: &mut S,
+        plan: CollectionPlan,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<(PendingAppend<'_>, RetainedResolution), CollectionError> {
         if plan.first_request_id == 0 || plan.first_request_id.checked_add(VIEW_REQUEST_IDS + MAX_ACCOUNT_READS).is_none()
             || plan.expected_tip.height == 0 || plan.expected_tip.hash == [0; 32]
             || (plan.short.is_none() && plan.long.is_none())
@@ -110,8 +147,9 @@ impl Collection<'_, '_> {
         let evidence = ResolutionRpcEvidence { short, long };
         let prepared = CaptureArchive::prepare_resolution(self.rpc_archive, self.journal, &view,
             selection.source_id, funding, assets, evidence).map_err(CollectionError::Evidence)?;
-        let checkpoint = self.history.append(plan.first_request_id, &transcript).map_err(CollectionError::History)?;
-        self.captures.retain_prepared_resolution(checkpoint, prepared)
-            .map_err(|error| CollectionError::ArchiveAfterCheckpoint { checkpoint, error })
+        let pending = self.history.prepare_append(plan.first_request_id, &transcript).map_err(CollectionError::History)?;
+        let retained = self.captures.retain_prepared_resolution(pending.checkpoint(), prepared)
+            .map_err(CollectionError::Evidence)?;
+        Ok((pending, retained))
     }
 }

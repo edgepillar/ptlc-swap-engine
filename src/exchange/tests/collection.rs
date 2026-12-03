@@ -269,3 +269,80 @@ fn closing_http_failure_keeps_the_account_exchange_and_refuses_a_checkpoint() {
     assert_eq!(fs::read_dir(lane.capture_path).unwrap().count(), 0);
     assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
 }
+
+#[test]
+fn interrupted_collection_finishes_locally_only_with_the_matching_checkpoint() {
+    let test = scenario();
+    let journal_path = directory();
+    let journal = test.journal_at(&journal_path);
+    let data = vectors();
+    let first = transcript(&data, "signed_first");
+    let extension = transcript(&data, "signed_extension");
+    let Lane { rpc_path, capture_path, history_path, rpc, captures, mut history, anchor, producers } = lane(&data);
+    let short: Value = serde_json::from_slice(&test.short.create).unwrap();
+    let selected_short = selected_create(&short);
+    let mut script = opening(anchor.anchor, &first, 1);
+    script.extend([account(FIRST_ID + 3, selected_short.create, &short), close(&first)]);
+    let mut source = Source { source: anchor.source_id, pending: script, archive: &rpc };
+    let plan = CollectionPlan { expected_tip: producers[0].momentum, first_request_id: FIRST_ID,
+        short: Some(selected_short), long: None };
+    let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
+    let (pending, retained) = collection.stage(&mut source, plan, &test.funding, &test.assets).unwrap();
+    assert!(source.pending.is_empty());
+    drop(pending);
+    assert!(history.latest().unwrap().is_none());
+    assert_eq!(fs::read_dir(&capture_path).unwrap().count(), 1);
+    drop((history, journal, rpc, captures));
+
+    let journal = RecoveryJournal::open(&journal_path, &test.terms).unwrap();
+    let rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let captures = CaptureArchive::open(&capture_path).unwrap();
+    let mut history = ViewHistory::open_pinned(&history_path, anchor, producer_policy(anchor, &producers), None).unwrap();
+    let checkpoint = retained.checkpoint;
+    assert!(matches!(history.checked_view(&checkpoint.digest), Err(view_history::Error::MissingCheckpoint)));
+    assert!(matches!(captures.reconcile_resolution(&rpc, &journal, &history, &retained.digest, &test.funding, &test.assets),
+        Err(CaptureError::ResolutionReplay(resolution::ReplayError::EmptyHistory))));
+
+    let alternative = history.prepare_append(FIRST_ID, &extension).unwrap().checkpoint().snapshot;
+    let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
+    assert!(matches!(collection.finish_retained(&alternative, &retained.digest, &test.funding, &test.assets),
+        Err(CollectionError::Evidence(CaptureError::History(view_history::Error::MissingCheckpoint)))));
+    assert!(collection.history.latest().unwrap().is_none());
+    for _ in 0..2 {
+        let finished = collection.finish_retained(&checkpoint.snapshot, &retained.digest, &test.funding, &test.assets).unwrap();
+        assert_eq!((finished.digest, finished.checkpoint, finished.observation),
+            (retained.digest, checkpoint, retained.observation));
+    }
+    let advanced = history.append(FIRST_ID, &extension).unwrap();
+    let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
+    assert!(matches!(collection.finish_retained(&checkpoint.snapshot, &retained.digest, &test.funding, &test.assets),
+        Err(CollectionError::Evidence(CaptureError::History(view_history::Error::MissingCheckpoint)))));
+    assert_eq!(history.latest().unwrap().unwrap().0, advanced);
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
+fn failed_manifest_retention_preserves_the_reads_before_checkpoint_commit() {
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let mut lane = lane(&data);
+    let transcript = transcript(&data, "signed_first");
+    let short: Value = serde_json::from_slice(&test.short.create).unwrap();
+    let selected_short = selected_create(&short);
+    let mut script = opening(lane.anchor.anchor, &transcript, 1);
+    script.extend([account(FIRST_ID + 3, selected_short.create, &short), close(&transcript)]);
+    let mut source = Source { source: lane.anchor.source_id, pending: script, archive: &lane.rpc };
+    let plan = CollectionPlan { expected_tip: lane.producers[0].momentum, first_request_id: FIRST_ID,
+        short: Some(selected_short), long: None };
+    let moved_archive = directory().join("offline-capture-fixture");
+    fs::rename(&lane.capture_path, &moved_archive).unwrap();
+    let mut collection = Collection { journal: &journal, history: &mut lane.history, rpc_archive: &lane.rpc, captures: &lane.captures };
+    assert!(matches!(collection.observe(&mut source, plan, &test.funding, &test.assets),
+        Err(CollectionError::Evidence(CaptureError::Storage(error))) if error.kind() == io::ErrorKind::NotFound));
+    assert!(source.pending.is_empty());
+    assert!(lane.history.latest().unwrap().is_none());
+    assert_eq!(retained_exchange(&lane.rpc_path, &lane.rpc).receipt.block_hash, rpc_header(&short).hash);
+    assert_eq!(fs::read_dir(moved_archive).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&lane.history_path).unwrap().count(), 2);
+}
