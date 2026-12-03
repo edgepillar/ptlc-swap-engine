@@ -271,6 +271,24 @@ reloads and verifies the matching exchanges and extracts the original objects
 without copying them into separate object files. The source ID is a local
 selection. The operator remains responsible for authenticating the endpoint.
 
+## Reclaim and refund observation
+
+`reclaim::observed_reclaim` checks the ordinary creator-only reclaim for one
+accepted fixed-recipient `Create`. It binds the exact zero-amount
+`Reclaim(hash)` send and its account signature to the selected funder and
+entry. A successful refund requires an acknowledged contract receive and
+its exact asset transfer to that funder in the checked view. The confirming
+momentum of the reclaim send must be at or after expiration. The optional
+funder receive has its own account signature and inclusion checks.
+[Pinned Reclaim execution](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L318-L400).
+
+Missing receive evidence, an observed method error and a verified refund
+produce distinct results. The verifier checks the predecessor for a direct
+contract account successor. The regression uses retained unsigned source VM
+blocks for refund execution and rejects the unsigned send at the public
+authorization boundary. A combined account-signed reclaim and funder-receive
+fixture remains open.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -309,6 +327,7 @@ cargo test --offline --release
 [Native exchange reconciliation verification](evidence/nom-reconciliation.json).
 [Native account custody verification](evidence/nom-account-custody.json).
 [Native account RPC verification](evidence/nom-account-rpc.json).
+[Native plain reclaim verification](evidence/nom-plain-reclaim.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

@@ -101,8 +101,24 @@ struct Child {
 
 pub(crate) struct CheckedPayout {
     pub(crate) outcome: Observation,
-    pub(crate) unlock_included_at: Option<MomentumId>,
+    pub(crate) send_included_at: Option<MomentumId>,
     pub(crate) child_previous_hash: Option<Hash>,
+}
+
+impl CheckedPayout {
+    pub(crate) fn payout(&self) -> Option<ConfirmedPayout> {
+        match self.outcome {
+            Observation::PayoutInView(paid) | Observation::RecipientOutsideView { payout: paid, .. }
+            | Observation::RecipientInView { payout: paid, .. } => Some(paid),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn follows_creation(&self, payout: ConfirmedPayout, create_receive: AccountHeader) -> bool {
+        payout.child.height > create_receive.height
+            && (create_receive.height.checked_add(1) != Some(payout.child.height)
+                || self.child_previous_hash == Some(create_receive.hash))
+    }
 }
 
 fn header(wire: &RpcBlock, fields: &AccountBlock<'_>) -> Result<AccountHeader, Error> {
@@ -252,25 +268,42 @@ pub(crate) fn checked_payout(
     if unlock.amount != [0; 32] {
         return Err(Error::Terms);
     }
-    let Some(unlock_included) = view.membership(&unlock.header).map_err(Error::View)? else {
+    let Some(unlock_included) = confirmed_send(view, &unlock)? else {
         return Ok(CheckedPayout {
             outcome: Observation::OutsideView(Component::UnlockSend),
-            unlock_included_at: None,
+            send_included_at: None,
             child_previous_hash: None,
         });
     };
-    if unlock.acknowledged.height >= unlock_included.height || !view.contains_momentum(unlock.acknowledged) {
+    checked_transfer(view, unlock.header.hash, unlock_included, recipient, asset, contract_receive, recipient_receive)
+}
+
+pub(crate) fn confirmed_send(view: &View, send: &view::RetainedSend) -> Result<Option<MomentumId>, Error> {
+    let Some(included_at) = view.membership(&send.header).map_err(Error::View)? else { return Ok(None); };
+    if send.acknowledged.height >= included_at.height || !view.contains_momentum(send.acknowledged) {
         return Err(Error::Confirmation);
     }
+    Ok(Some(included_at))
+}
+
+pub(crate) fn checked_transfer(
+    view: &View,
+    send_hash: Hash,
+    send_included_at: MomentumId,
+    recipient: [u8; 20],
+    asset: Asset,
+    contract_receive: Option<&[u8]>,
+    recipient_receive: Option<&[u8]>,
+) -> Result<CheckedPayout, Error> {
     let checked = |outcome, child_previous_hash| CheckedPayout {
-        outcome, unlock_included_at: Some(unlock_included), child_previous_hash,
+        outcome, send_included_at: Some(send_included_at), child_previous_hash,
     };
     let Some(raw) = contract_receive else { return Ok(checked(Observation::AwaitingContractReceive, None)); };
-    let result = verify_parent(raw, view.chain_id(), unlock.header.hash, recipient, asset)?;
+    let result = verify_parent(raw, view.chain_id(), send_hash, recipient, asset)?;
     let Some(parent_included) = view.membership(&result.header).map_err(Error::View)? else {
         return Ok(checked(Observation::OutsideView(Component::ContractReceive), None));
     };
-    if parent_included.height <= unlock_included.height || result.execution_context != unlock_included {
+    if parent_included.height <= send_included_at.height || result.execution_context != send_included_at {
         return Err(Error::Confirmation);
     }
     let Some(child) = result.child else {

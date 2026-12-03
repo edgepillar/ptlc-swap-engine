@@ -10,6 +10,7 @@ pub mod archive;
 pub mod exchange;
 pub mod funding;
 pub mod local_http;
+pub mod reclaim;
 pub mod scan;
 pub mod view;
 pub mod view_history;

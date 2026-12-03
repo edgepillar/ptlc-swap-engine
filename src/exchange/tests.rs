@@ -226,6 +226,24 @@ fn refuses_another_block_at_the_committed_child_position() {
         Err(Error { leg: Leg::Short, cause: LegError::Payout(payout::Error::Confirmation) })));
 }
 
+#[test]
+fn reclaim_waits_for_funding_and_refuses_a_signed_create_as_the_reclaim_send() {
+    use crate::reclaim;
+    use sha2::{Digest, Sha256};
+
+    let test = scenario();
+    let raw = &test.short.create;
+    let verify = |create_receive, send| reclaim::observed_reclaim(&test.terms, &test.view(), Leg::Short,
+        &test.funding, &test.assets, reclaim::Evidence { create: raw, create_receive, send,
+            contract_receive: None, funder_receive: None });
+    assert_eq!(verify(None, None).unwrap().reclaim, reclaim::Progress::AwaitingFundingAcceptance);
+    let create_receive = Some(test.short.create_receive.as_slice());
+    assert_eq!(verify(create_receive, None).unwrap().reclaim, reclaim::Progress::AwaitingReclaimSend);
+    let wrong = reclaim::Send { block_json: raw, capture_digest: Sha256::digest(raw).into(),
+        block_hash: rpc_header(&serde_json::from_slice(raw).unwrap()).hash };
+    assert!(matches!(verify(create_receive, Some(wrong)), Err(reclaim::Error::SendFields)));
+}
+
 fn compare(test: &Scenario, before: &View, after: &View, journal: &RecoveryJournal<'_>) -> Result<Transition, ReconcileError> {
     observe_transition(journal, before, after, &test.funding, &test.assets,
         Some(test.short.proof(&wire(&test.short.unlock_receive))), Some(test.long.proof(&wire(&test.long.unlock_receive))))

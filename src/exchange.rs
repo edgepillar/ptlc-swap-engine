@@ -224,27 +224,21 @@ fn observe_leg(
         }
         Err(error) => return Err(LegError::Payout(error)),
     };
-    match checked.outcome {
-        payout::Observation::PayoutInView(paid) | payout::Observation::RecipientOutsideView { payout: paid, .. }
-        | payout::Observation::RecipientInView { payout: paid, .. } => {
-            let included = checked.unlock_included_at.ok_or(LegError::ContractOrder)?;
-            if receive_included_at.height > included.height {
-                return Err(LegError::FundingAfterUnlock);
-            }
-            let expires_at = match leg { Leg::Short => funding_terms.short.expires_at, Leg::Long => funding_terms.long.expires_at };
-            let confirmed_at = view.momentum_timestamp(included).ok_or(LegError::ContractOrder)?;
-            if confirmed_at >= expires_at {
-                return Err(LegError::UnlockExpired);
-            }
-            if paid.child.height <= receive.height || (receive.height.checked_add(1) == Some(paid.child.height)
-                && checked.child_previous_hash != Some(receive.hash))
-            {
-                return Err(LegError::ContractOrder);
-            }
+    if let Some(paid) = checked.payout() {
+        let included = checked.send_included_at.ok_or(LegError::ContractOrder)?;
+        if receive_included_at.height > included.height {
+            return Err(LegError::FundingAfterUnlock);
         }
-        _ => {}
+        let expires_at = match leg { Leg::Short => funding_terms.short.expires_at, Leg::Long => funding_terms.long.expires_at };
+        let confirmed_at = view.momentum_timestamp(included).ok_or(LegError::ContractOrder)?;
+        if confirmed_at >= expires_at {
+            return Err(LegError::UnlockExpired);
+        }
+        if !checked.follows_creation(paid, receive) {
+            return Err(LegError::ContractOrder);
+        }
     }
-    let unlock = Progress::Payout { unlock_included_at: checked.unlock_included_at, observation: checked.outcome };
+    let unlock = Progress::Payout { unlock_included_at: checked.send_included_at, observation: checked.outcome };
     Ok(LegObservation { funding, unlock })
 }
 
