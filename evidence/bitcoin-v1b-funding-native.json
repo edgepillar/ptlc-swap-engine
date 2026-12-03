@@ -1,0 +1,37 @@
+{
+  "actual_exit": 0,
+  "added_cases": [
+    "bitcoin_funding_cli_matches_an_exact_txout_and_refuses_a_different_amount",
+    "bitcoin_funding_matches_public_profile_vectors_for_both_locktime_domains",
+    "bitcoin_funding_refuses_different_terms_amounts_scripts_and_control_blocks"
+  ],
+  "application_core": "NO_GO",
+  "bitcoin_fixture_sha256": "a5f52809b95398680f52f1ddc28c8ca66382ce54b9f8479b4c47827a2fe4edd9",
+  "case_count": 212,
+  "command": "cargo test --offline --locked --release --tests --workspace --features ptlc-crypto-core/nom-original,ptlc-crypto-core/musig2 --jobs 2 -- --test-threads=4",
+  "core_case_count": 21,
+  "core_tree": "029f37213d733b7f6334de82aef4bb10a6816d28",
+  "engine_case_count": 191,
+  "engine_tree": "5fe9bf8d26a0fe97c684eaefab60e37423f0fbef",
+  "first_attempt": {
+    "actual_exit": 101,
+    "core_tree": "b35e930ac84170783057f82d1aa8ef1399ca13dd",
+    "engine_tree": "5fe9bf8d26a0fe97c684eaefab60e37423f0fbef",
+    "outcome": "TEST_FAILURE",
+    "output_complete": true,
+    "stderr_sha256": "7312f58108a548936bf3555140af351def8fbe87cc1d59e5e0611601e860a0bf",
+    "stdout_sha256": "847802230e0679e18b4508a7df742a5e30606ea62a9ea35b9ff8a24d37dd8dae"
+  },
+  "fresh_target_directory": true,
+  "independent_review": "NOT_ESTABLISHED",
+  "lock_bytes_unchanged": true,
+  "output_complete": true,
+  "portable_input_sha256": "501a44e7f950e2ba7280a020d22b4464176d03b867904d465699e1d4ad7f0446",
+  "previous_native_evidence_sha256": "76abd58464fe1feb6578c8ff047d51771bf8952977f5faefe2691800f51abb86",
+  "result": "PASS",
+  "schema": "ptlc-swap-engine-bitcoin-v1b-funding-native-v1",
+  "snapshot_fixture_sha256": "efb1f308b760cd06d81fe80e61a7d729805212ba6d9873cfea406511b3da428f",
+  "stderr_sha256": "ed0fa10a39d2408b5607094f7a7d14b78f66269a10f471cc211a6eaeb8ad4cf1",
+  "stdout_sha256": "b531520cf584800e7c6b9dbff46e6b5f0afec711172002fa7b772dcf3c38c03e",
+  "target": "aarch64-apple-darwin"
+}

@@ -35,6 +35,14 @@ The library also matches a claim or refund script and its 65-byte control
 block to the agreed commitment. Execution and witness signature validation
 remain separate requirements.
 
+The native workspace suite passed 191 engine cases and 21 core cases on
+`aarch64-apple-darwin` with engine `96cbe9b2bd6ae2309c2389a694746afc84cee470`
+and core `cc64ecf2efd0d92d82f921b52ffad8390be28052`. It includes the BIP341
+wallet vector, both locktime domains, exact output matching, and refusal
+cases for changed amounts, scripts and control blocks. The first run found
+an incorrect expected length in the BIP341 test. Its original result is
+preserved alongside the completed rerun. [Native funding verification](evidence/bitcoin-v1b-funding-native.json).
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix
