@@ -1,0 +1,195 @@
+{
+  "application_core": "NO_GO",
+  "dev": {
+    "ahead_of_reference": 31,
+    "behind_reference": 0,
+    "changed_paths": 59,
+    "hosted_checks": [
+      {
+        "conclusion": "success",
+        "name": "Verify release version calculation"
+      },
+      {
+        "conclusion": "success",
+        "name": "Test"
+      },
+      {
+        "conclusion": "success",
+        "name": "Harden Security"
+      }
+    ],
+    "revision": "e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254"
+  },
+  "engine_revision": "7f49214c504aaa1929a5cb15ebcab30d65538dfd",
+  "engine_source_assumptions": {
+    "chain/account/account_block.go": {
+      "dev_blob": "4dabf8bbdf4ae6b6503da18cb4da620cb91f084b",
+      "reference_blob": "4dabf8bbdf4ae6b6503da18cb4da620cb91f084b",
+      "same": true
+    },
+    "chain/account_pool.go": {
+      "dev_blob": "934fd796ef2075b72cd259ab75799e53ae6fec8a",
+      "reference_blob": "635c531370254c9da5c1a1885a64c4fa81412403",
+      "same": false
+    },
+    "chain/momentum/ledger_store.go": {
+      "dev_blob": "1b127ea48b0f2b100c1a4f695adf8499a768a42f",
+      "reference_blob": "1b127ea48b0f2b100c1a4f695adf8499a768a42f",
+      "same": true
+    },
+    "chain/momentum_pool.go": {
+      "dev_blob": "0b60364987dff7cfea14159e23b6b1f839a2db7a",
+      "reference_blob": "7138d3dbea36d5592fa4fd966c2b0588254cef81",
+      "same": false
+    },
+    "chain/nom/account_block.go": {
+      "dev_blob": "7f9e410c65288cda19527d13bcf01b6af361c643",
+      "reference_blob": "7f9e410c65288cda19527d13bcf01b6af361c643",
+      "same": true
+    },
+    "chain/nom/momentum.go": {
+      "dev_blob": "20b95210febe8fdc8f4558ae3ef61c415cff11f9",
+      "reference_blob": "20b95210febe8fdc8f4558ae3ef61c415cff11f9",
+      "same": true
+    },
+    "go.mod": {
+      "dev_blob": "e774ac8c85f1f41c181b38e6d7b121d8fb548988",
+      "reference_blob": "769fee9e73bf3cac3b3a5a7727507be205f09e1f",
+      "same": false
+    },
+    "go.sum": {
+      "dev_blob": "dcf6b71c132cb10e4cbac88f97704a034efe08a9",
+      "reference_blob": "49c4edafb6f1b77b8625237da004e48d4694acfb",
+      "same": false
+    },
+    "node/defaults.go": {
+      "dev_blob": "d35d3bff9d34024accc40b81def95b584c57bf41",
+      "reference_blob": "d35d3bff9d34024accc40b81def95b584c57bf41",
+      "same": true
+    },
+    "rpc/api/embedded/ptlc.go": {
+      "dev_blob": "d9ce9806ac5bdbd3cf45dd4604cf24f38d5b2bd7",
+      "reference_blob": "d9ce9806ac5bdbd3cf45dd4604cf24f38d5b2bd7",
+      "same": true
+    },
+    "rpc/api/ledger.go": {
+      "dev_blob": "65a390aad9a2f0dd9531b391dff5de26561dea28",
+      "reference_blob": "65a390aad9a2f0dd9531b391dff5de26561dea28",
+      "same": true
+    },
+    "rpc/api/ledger_types.go": {
+      "dev_blob": "58728b8ea7a892c39cca2282c906738c98d83dc6",
+      "reference_blob": "58728b8ea7a892c39cca2282c906738c98d83dc6",
+      "same": true
+    },
+    "rpc/server/handler.go": {
+      "dev_blob": "618d8cd3e1dcaaacb58ffbced281a7dd378fc9eb",
+      "reference_blob": "c048b6ac350226b2bf8159b21f16a1889365c47a",
+      "same": false
+    },
+    "verifier/momentum.go": {
+      "dev_blob": "ba4eb66767b4ca9b40b3f2918d6ee28f6f974588",
+      "reference_blob": "0c3bed6b48a5ab4cc8fd6b28c25e9b4259fc1316",
+      "same": false
+    },
+    "vm/embedded/definition/ptlc.go": {
+      "dev_blob": "e7a570656c9a8ab63776d945362df1afcbab3dfc",
+      "reference_blob": "e7a570656c9a8ab63776d945362df1afcbab3dfc",
+      "same": true
+    },
+    "vm/embedded/implementation/ptlc.go": {
+      "dev_blob": "353a8188c914710d04ab951f334505d85e1afc48",
+      "reference_blob": "353a8188c914710d04ab951f334505d85e1afc48",
+      "same": true
+    },
+    "vm/supervisor.go": {
+      "dev_blob": "e9e19da20b06974420fd64a36f6f3aaf0483b3a0",
+      "reference_blob": "61be38e541b06e9f650adb6df3c37fdf1de44f52",
+      "same": false
+    },
+    "vm/vm.go": {
+      "dev_blob": "5e03677856b3724213d5e9850810f4f57c8eba70",
+      "reference_blob": "7dc6407c52c68d96602a960583c154fdecc31568",
+      "same": false
+    }
+  },
+  "latest_published_release": {
+    "has_ptlc_contract_sources": false,
+    "revision": "e8986a63f164259053e0342ceaf9a68cb85d649e",
+    "tag": "v0.0.10-alphanet"
+  },
+  "live_rpc_activation_and_settlement": "NOT_ESTABLISHED",
+  "local_long_view_candidate_evidence_sha256": "073e7ca12227c05c80702b654ccb3252f0f702dc5f9fdfce0c8731aa8246792e",
+  "local_upstream_native_dev_requalification": "NOT_RUN",
+  "observed_utc": "2026-12-03T15:50:30Z",
+  "open_pull_requests": [
+    {
+      "assessment": "The proposed multisig account authorization adds an optional wire field and introduces account and inclusion verification rules. Keep this profile outside the fixed-recipient single-signer coverage pending separate review.",
+      "base": "dev",
+      "file_count": 41,
+      "focused_paths": [
+        "chain/nom/account_block.go",
+        "common/types/spork.go",
+        "verifier/account_block.go",
+        "verifier/momentum.go",
+        "vm/embedded/implementation/ptlc_test.go"
+      ],
+      "head_revision": "af7c2649a6771de93fa8f0cddc0d1184a92632ac",
+      "number": 72,
+      "url": "https://github.com/zenon-network/go-zenon/pull/72"
+    },
+    {
+      "assessment": "The proposal overlaps spork administration and legacy peer transport. Peer transport has a separate qualification requirement.",
+      "base": "dev",
+      "file_count": 60,
+      "focused_paths": [
+        "common/types/spork.go"
+      ],
+      "head_revision": "4213ac5d09d915c0b04bc552ba9f878e50ec260d",
+      "number": 155,
+      "url": "https://github.com/zenon-network/go-zenon/pull/155"
+    },
+    {
+      "assessment": "The proposal changes pillar eligibility and shares embedded test context with PTLC. Producer eligibility remains separate from a retained signed-view comparison.",
+      "base": "dev",
+      "file_count": 42,
+      "focused_paths": [
+        "chain/momentum/embedded.go",
+        "chain/momentum/embedded_test.go",
+        "common/types/spork.go",
+        "vm/embedded/implementation/ptlc_test.go"
+      ],
+      "head_revision": "0d677e7a7ffb27b0aadbde3dd4c755808d3f6493",
+      "number": 310,
+      "url": "https://github.com/zenon-network/go-zenon/pull/310"
+    },
+    {
+      "assessment": "The proposed master backport covers bridge handling and receive supervision. The checked PTLC contract sources are present on the candidate branch.",
+      "base": "master",
+      "file_count": 8,
+      "focused_paths": [
+        "vm/supervisor.go"
+      ],
+      "head_revision": "c8c18e70ae119e6e350d6357c595479841414731",
+      "number": 345,
+      "url": "https://github.com/zenon-network/go-zenon/pull/345"
+    }
+  ],
+  "original_ptlc_contribution": {
+    "ancestor_of_reference": true,
+    "merge_revision": "5aabd3d5cb27aa3dbc0379c5fd37d5a301010716",
+    "url": "https://github.com/zenon-network/go-zenon/pull/138"
+  },
+  "reference": {
+    "branch": "release/0.0.11-rc3",
+    "revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7"
+  },
+  "repository": "https://github.com/zenon-network/go-zenon",
+  "schema": "ptlc-swap-engine-go-zenon-source-delta-v1",
+  "source_observations": [
+    "The PTLC definitions and implementation, account and momentum wire files, ledger RPC handlers and committed account range reader are byte-identical on the two checked revisions.",
+    "The uncommitted account pool now returns an empty list for an address without a manager. Existing committed history and uncommitted pool observations remain distinct.",
+    "Momentum static validation and rollback, account admission with the PoW spork gate, and VM receive supervision changed. Requalify these runtime boundaries before selecting the dev revision for integration.",
+    "The PR assessment covers source overlap for the open candidate heads at the observation time. Merge and activation have separate acceptance gates."
+  ]
+}
