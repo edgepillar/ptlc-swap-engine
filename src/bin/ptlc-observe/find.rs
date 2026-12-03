@@ -7,7 +7,7 @@ use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_ht
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Digest, Failure, Retained, Transport, config};
+use super::{Digest, Failure, Retained, Transport, config, journal_phase};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -222,19 +222,12 @@ fn membership_status(value: AccountMembership) -> Value {
 }
 
 fn journal_status(status: Status, relation: ShortJournalMatch) -> Value {
-    let status = match status {
-        Status::Empty => "empty",
-        Status::RecoveryOutcomeUnknown => "recovery_outcome_unknown",
-        Status::LongCompletionRetained => "long_completion_retained",
-        Status::LongOriginalRetained => "long_original_retained",
-        Status::HandoffOutcomeUnknown => "handoff_outcome_unknown",
-    };
     let admission = match relation {
         ShortJournalMatch::Unrecorded => "unrecorded",
         ShortJournalMatch::ExactCharge => "exact_charge",
         ShortJournalMatch::DifferentCharge => "different_charge",
     };
-    json!({"status":status,"admission":admission})
+    json!({"status":journal_phase(status),"admission":admission})
 }
 
 fn error_code(error: ScanError) -> &'static str {

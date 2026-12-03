@@ -702,6 +702,17 @@ Read the current journal digest without connecting to an RPC endpoint.
 cargo run --offline --release --bin ptlc-observe -- --journal-checkpoint OBSERVATION_CONFIG.json
 ```
 
+Use the same observation configuration to inspect the retained phase after
+restarting an interrupted process.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --journal-status OBSERVATION_CONFIG.json
+```
+
+The status report includes the reviewed checkpoint and any required journal
+checkpoint. It opens only the journal and reports the stored phase without
+advancing recovery or exposing completion or handoff bytes.
+
 Keep the returned `journal_checkpoint` outside the journal's backup and
 restore boundary. Give a trusted digest as the top-level
 `required_journal_checkpoint` in an observation, short witness scan,

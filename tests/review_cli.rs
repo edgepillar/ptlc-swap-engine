@@ -556,7 +556,7 @@ fn journal_checkpoint_cli_pins_the_same_journal_across_offline_commands() {
 
     observation["required_journal_checkpoint"] = json!(hex(&[9; 32]));
     fs::write(&input, serde_json::to_vec(&observation).unwrap()).unwrap();
-    for command in ["--journal-checkpoint", "--initialize", "--collect"] {
+    for command in ["--journal-checkpoint", "--journal-status", "--initialize", "--collect"] {
         let refused = observe(command, &input);
         assert_eq!(refused.status.code(), Some(1));
         assert!(refused.stdout.is_empty());
@@ -573,6 +573,46 @@ fn journal_checkpoint_cli_pins_the_same_journal_across_offline_commands() {
     }
     assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     assert_eq!(retained_files(&root), original);
+}
+
+#[test]
+fn journal_status_reports_the_exact_phase_without_opening_other_stores() {
+    let root = directory();
+    let input = root.join("journal status input.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (review, prior) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let views: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let mut config = observation_config(&review, prior, listener.local_addr().unwrap(), &signed_entries(&views)[1]);
+    for store in ["view_history", "captures", "rpc"] {
+        config["directories"][store] = json!(root.join(format!("unavailable {store}")));
+    }
+    config["policy"]["transport"]["curl"] = json!(root.join("unavailable fixture curl"));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let before = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+
+    let checkpoint = observe("--journal-checkpoint", &input);
+    assert!(checkpoint.status.success(), "{}", String::from_utf8_lossy(&checkpoint.stderr));
+    let pin = serde_json::from_slice::<Value>(&checkpoint.stdout).unwrap()["journal_checkpoint"].clone();
+    let offline = observe("--journal-status", &input);
+    assert!(offline.status.success(), "{}", String::from_utf8_lossy(&offline.stderr));
+    let mut expected = json!({
+        "schema":"ptlc-nom-journal-status-v1",
+        "status":"long_original_retained",
+        "journal_checkpoint":pin,
+        "required_journal_checkpoint":null,
+    });
+    assert_eq!(serde_json::from_slice::<Value>(&offline.stdout).unwrap(), expected);
+
+    config["required_journal_checkpoint"] = pin.clone();
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let pinned = observe("--journal-status", &input);
+    assert!(pinned.status.success(), "{}", String::from_utf8_lossy(&pinned.stderr));
+    expected["required_journal_checkpoint"] = pin;
+    assert_eq!(serde_json::from_slice::<Value>(&pinned.stdout).unwrap(), expected);
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert_eq!(retained_files(&root), before);
 }
 
 #[test]

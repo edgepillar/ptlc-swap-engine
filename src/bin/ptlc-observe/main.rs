@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive,
+use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
@@ -65,6 +65,7 @@ enum Action {
     SourceId,
     Pins,
     JournalCheckpoint,
+    JournalStatus,
     Initialize,
     Collect,
 }
@@ -103,15 +104,34 @@ fn observation_failure(error: CollectionError) -> Failure {
     code.into()
 }
 
+fn journal_phase(status: Status) -> &'static str {
+    match status {
+        Status::Empty => "empty",
+        Status::RecoveryOutcomeUnknown => "recovery_outcome_unknown",
+        Status::LongCompletionRetained => "long_completion_retained",
+        Status::LongOriginalRetained => "long_original_retained",
+        Status::HandoffOutcomeUnknown => "handoff_outcome_unknown",
+    }
+}
+
 fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     let mut inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
     if inputs.capture_manifest.is_some() {
         return Err("config_format".into());
     }
-    if matches!(action, Action::JournalCheckpoint) {
+    if matches!(action, Action::JournalCheckpoint | Action::JournalStatus) {
         let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
         let journal = inputs.open_journal(&terms)?;
         let checkpoint = journal.checkpoint().map_err(config::journal_error)?;
+        if matches!(action, Action::JournalStatus) {
+            let phase = journal_phase(journal.status().map_err(config::journal_error)?);
+            return Ok(json!({
+                "schema":"ptlc-nom-journal-status-v1",
+                "status":phase,
+                "journal_checkpoint":config::hex(&checkpoint),
+                "required_journal_checkpoint":inputs.required_journal_checkpoint.map(|required| config::hex(&required)),
+            }));
+        }
         return Ok(json!({"schema":"ptlc-nom-journal-checkpoint-v1", "journal_checkpoint":config::hex(&checkpoint)}));
     }
     let transport = &inputs.policy.transport;
@@ -165,12 +185,13 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--journal-checkpoint|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--journal-checkpoint|--journal-status|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => run(Action::JournalCheckpoint, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--journal-status" => run(Action::JournalStatus, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--find-short" => find::run(Path::new(&path), find::Action::Find),
