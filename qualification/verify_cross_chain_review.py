@@ -10,13 +10,15 @@ import stat
 import subprocess
 from pathlib import Path, PurePosixPath
 
+from cargo_graph import canonical_json, fingerprint, normalized_graph
+
 
 PACKAGE = Path(__file__).resolve().with_name("cross-chain-review-v1.json")
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
-PASS = re.compile(r"^test (\S+) \.\.\. ok$", re.MULTILINE)
+BEGIN = re.compile(r"running (\d+) tests?")
+PASS = re.compile(r"test (\S+) \.\.\. ok")
 HARNESS = re.compile(
-    r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [\d.]+s$",
-    re.MULTILINE,
+    r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [\d.]+s",
 )
 MAX_BYTES = 2 * 1024 * 1024
 
@@ -106,7 +108,36 @@ def verify_source(engine, core, subject, report):
             "Selected dependency or target binding differs")
 
 
-def verify_streams(report, stdout, stderr):
+def test_membership(content):
+    harnesses = []
+    declared = None
+    names = []
+    for line in content.splitlines():
+        if match := BEGIN.fullmatch(line):
+            require(declared is None, "Native harness summary is missing")
+            declared = int(match[1])
+        elif line.startswith("test "):
+            if line.startswith("test result:"):
+                match = HARNESS.fullmatch(line)
+                require(match and declared == len(names) == int(match[1]), "Native harness did not pass completely")
+                harnesses.append(sorted(names))
+                names = []
+                declared = None
+            else:
+                match = PASS.fullmatch(line)
+                require(match and declared is not None, "Native case did not pass in a declared harness")
+                names.append(match[1])
+    require(declared is None and harnesses, "Native test output is incomplete")
+    tests = [name for harness in harnesses for name in harness]
+    require(len(tests) == len(set(tests)), "Duplicate native test identity")
+    return {
+        "case_count": len(tests),
+        "harness_count": len(harnesses),
+        "harness_membership_sha256": sha256(canonical_json(sorted(harnesses)).encode("ascii")),
+    }, set(tests)
+
+
+def verify_streams(subject, report, stdout, stderr):
     require(sha256(stdout) == report["stdout_sha256"] and sha256(stderr) == report["stderr_sha256"],
             "Original native stream digest differs")
     content = stdout.decode("ascii")
@@ -115,13 +146,21 @@ def verify_streams(report, stdout, stderr):
     meta = json.loads(lines[0])
     require(meta["lock_sha256"] == report["portable_lock_sha256"] and meta["locked"] == report["dependency_graph"],
             "Original stream dependency binding differs")
-    summaries = HARNESS.findall(content)
-    tests = PASS.findall(content)
-    require(len(summaries) == content.count("test result:") and sum(map(int, summaries)) == len(tests)
-            and len(tests) == len(set(tests)) == report["case_count"], "Original native test coverage differs")
-    require(set(report["added_cases"] + report["extended_cases"]) <= set(tests),
-            "Required native test identity is absent")
-    return len(summaries)
+    membership, tests = test_membership(content)
+    require(membership == subject["native_test_membership"], "Original native test coverage differs")
+    require(set(report["added_cases"] + report["extended_cases"]) <= tests, "Required native test identity is absent")
+    return membership["harness_count"]
+
+
+def verify_reproduction(subject, metadata, lock, stdout, cargo_exit):
+    require(cargo_exit == 0, "Reproduction Cargo exit differs")
+    require(sha256(lock) == subject["workspace_files_sha256"]["qualification/Cargo.workspace.lock"],
+            "Reproduction lockfile differs")
+    graph = fingerprint(normalized_graph(json.loads(metadata)))
+    require(graph == subject["dependency_graph"], "Reproduction dependency graph differs")
+    membership, _ = test_membership(stdout.decode("ascii"))
+    require(membership == subject["native_test_membership"], "Reproduction native test coverage differs")
+    return membership
 
 
 def verify_dependency_inputs(subject, read_registry, read_vendor):
@@ -142,17 +181,31 @@ def main():
     parser.add_argument("--stdout", type=Path)
     parser.add_argument("--stderr", type=Path)
     parser.add_argument("--dependency-inputs", type=Path)
+    parser.add_argument("--reproduction-metadata", type=Path)
+    parser.add_argument("--reproduction-lockfile", type=Path)
+    parser.add_argument("--reproduction-stdout", type=Path)
+    parser.add_argument("--reproduction-exit", type=int)
     args = parser.parse_args()
     if (args.stdout is None) != (args.stderr is None):
         parser.error("Supply both original streams or neither")
+    reproduction = (args.reproduction_metadata, args.reproduction_lockfile, args.reproduction_stdout, args.reproduction_exit)
+    any_reproduction = any(item is not None for item in reproduction)
+    if any_reproduction and any(item is None for item in reproduction):
+        parser.error("Supply reproduction metadata, lockfile, stdout and exit together")
     try:
         subject = json.loads(read_file(PACKAGE))
         require(subject["schema"] == "ptlc-cross-chain-review-subject-v1", "Review subject schema differs")
         report = verify_receipts(args.engine, subject)
         verify_source(args.engine, args.core, subject, report)
         require(report["case_count"] == report["engine_case_count"] + report["core_case_count"]
-                and report["case_count"] == subject["native_case_count"], "Native case counts differ")
-        harnesses = verify_streams(report, read_file(args.stdout), read_file(args.stderr)) if args.stdout else None
+                and report["case_count"] == subject["native_case_count"]
+                and report["case_count"] == subject["native_test_membership"]["case_count"],
+                "Native case counts differ")
+        harnesses = verify_streams(subject, report, read_file(args.stdout), read_file(args.stderr)) if args.stdout else None
+        reproduced = verify_reproduction(
+            subject, read_file(args.reproduction_metadata), read_file(args.reproduction_lockfile),
+            read_file(args.reproduction_stdout), args.reproduction_exit,
+        ) if any_reproduction else None
         if args.dependency_inputs:
             verify_dependency_inputs(
                 subject,
@@ -170,6 +223,8 @@ def main():
         "reported_native_cases": report["case_count"],
         "original_streams": "MATCHED" if harnesses is not None else "NOT_SUPPLIED",
         "original_native_harnesses": harnesses,
+        "reproduction_output": "MATCHED" if reproduced is not None else "NOT_SUPPLIED",
+        "reproduction_test_membership": reproduced,
         "dependency_inputs": "MATCHED" if args.dependency_inputs else "NOT_SUPPLIED",
         "independent_review": "NOT_ESTABLISHED",
         "application_core": "NO_GO",

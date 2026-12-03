@@ -53,6 +53,11 @@
       "sha256": "340bbcdb8ab99be9ba20888f6b8edd5551f21ad551d4d108602d19dc095ef1ef"
     }
   ],
+  "native_test_membership": {
+    "case_count": 253,
+    "harness_count": 18,
+    "harness_membership_sha256": "4a31b5f6708d85f30b7f38bb62e03452a2eafca56357cef00ee62e6ab80e7619"
+  },
   "registry_sha256": {
     "cache/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.8.crate": "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56",
     "cache/index.crates.io-1949cf8c6b5b557f/base16ct-0.2.0.crate": "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf",

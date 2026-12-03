@@ -15,7 +15,8 @@ and core remain **NO-GO**.
 
 The [subject manifest](qualification/cross-chain-review-v1.json) pins both
 source trees, ten linked native receipts, the portable lock and manifests,
-the selected tool digests, 20 vendor archives and 120 registry inputs. Use
+the selected tool digests, 20 vendor archives and 120 registry inputs.
+It also records the exact test membership of all 18 native harnesses. Use
 the selected native dependency fingerprint of 81 packages and 153 edges.
 The [older seed](evidence/portable-cargo-resolution.json) describes the
 earlier workspace before the Bitcoin dependency was added.
@@ -25,6 +26,11 @@ records 232 engine and 21 core cases on `aarch64-apple-darwin`. The earlier
 chain includes the [initial failed refund run](evidence/bitcoin-nom-refund-pair-native.json)
 and its completed rerun. Keep that history and the original streams with
 their own source bindings.
+
+A [fresh local reproduction](evidence/cross-chain-frozen-reproduction-native.json)
+matched the lock, graph and all 18 harness memberships on the same host.
+Its test command completed successfully. The storage task retained the
+original output and held the scratch metadata after refusing its promotion.
 
 ## Inspect and reproduce
 
@@ -57,8 +63,22 @@ recorded Cargo, compiler and runtime transport and retain their digests.
 Keep actual exits and complete stdout and stderr, including failures.
 
 ```sh
+cargo metadata --offline --locked --filter-platform aarch64-apple-darwin --format-version 1 > CARGO_METADATA.json
 cargo test --offline --locked --release --tests --workspace \
-  --features ptlc-crypto-core/nom-original,ptlc-crypto-core/musig2 --jobs 2 -- --test-threads=4
+  --features ptlc-crypto-core/nom-original,ptlc-crypto-core/musig2 --jobs 2 -- --test-threads=4 \
+  > CARGO_STDOUT.log 2> CARGO_STDERR.log
+cargo_exit=$?
+```
+
+Pass the retained files and the actual exit to the checker. It compares the
+lock, path-independent dependency graph and test membership per harness.
+Case order and elapsed time may vary. Keep the executed source, target,
+toolchain, command and complete streams with the independent result.
+
+```sh
+python3 REVIEW_CHECKER --engine ENGINE_REPO --core CORE_REPO \
+  --reproduction-metadata CARGO_METADATA.json --reproduction-lockfile Cargo.lock \
+  --reproduction-stdout CARGO_STDOUT.log --reproduction-exit "$cargo_exit"
 ```
 
 ## Review questions
