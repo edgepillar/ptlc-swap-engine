@@ -62,6 +62,7 @@ pub enum ConfirmationError {
     ReceiveCapture,
     Funding(funding::Error),
     EntryPatch(patch::Error),
+    Unlock(unlock::ConfirmationError),
 }
 
 pub struct ConfirmationReview {
@@ -72,6 +73,7 @@ pub struct ConfirmationReview {
     pub receive_capture_sha256: Option<Hash>,
     pub entry_state: Option<state::PointLockReview>,
     pub branch: PinnedBranch,
+    pub unlock: Option<unlock::SelectedReview>,
 }
 
 impl MatchedCreate {
@@ -97,6 +99,18 @@ impl MatchedCreate {
         expected_head: Hash,
         receive: Option<Capture<'_>>,
         entry_patches: Option<&[patch::Patch<'_>]>,
+    ) -> Result<ConfirmationReview, ConfirmationError> {
+        self.review_in_history_with_unlock(history, expected_head, receive, entry_patches, None)
+    }
+
+    /// Review a verified Unlock and its payout in the same checked view as the Create.
+    pub fn review_in_history_with_unlock(
+        &self,
+        history: &ReviewHistory,
+        expected_head: Hash,
+        receive: Option<Capture<'_>>,
+        entry_patches: Option<&[patch::Patch<'_>]>,
+        unlock: Option<unlock::Evidence<'_>>,
     ) -> Result<ConfirmationReview, ConfirmationError> {
         let (head, _) = history.history().latest().map_err(ConfirmationError::History)?
             .ok_or(ConfirmationError::Head)?;
@@ -127,8 +141,10 @@ impl MatchedCreate {
                 .map_err(ConfirmationError::EntryPatch)
         }).transpose()?;
         let branch = view.pinned_branch().map_err(|_| ConfirmationError::Selection)?;
+        let unlock = unlock.map(|evidence| unlock::review_selected(&view, self.terms, observation, evidence))
+            .transpose().map_err(ConfirmationError::Unlock)?;
         Ok(ConfirmationReview { checkpoint, tip_timestamp: view.tip_timestamp(), producer_selection,
-            observation, receive_capture_sha256, entry_state, branch })
+            observation, receive_capture_sha256, entry_state, branch, unlock })
     }
 }
 

@@ -156,6 +156,15 @@ only public identifiers and the verification result. Confirmation,
 contract execution and payout require their own evidence.
 [Pinned NoM scalar and recipient rules](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L397-L426).
 
+Set `observed_unlock.confirmation` to review the Unlock in the same pinned
+view as the Create. Its optional `contract_receive` and `recipient_receive`
+objects each contain `block` and `sha256`. A recipient receive requires the
+contract receive. The review uses the Unlock send's confirming momentum
+timestamp to check expiry. A successful payout must follow the checked
+funding receive on the contract account and match the fixed recipient,
+token and amount. The report distinguishes inclusion of the Unlock,
+contract execution, the payout send and the optional recipient receive.
+
 For a selected-view confirmation review, add `confirmation` inside
 `nom_point_lock`. Supply `view_history` as the path to a retained
 producer-pinned history, `expected_head` as its independently selected

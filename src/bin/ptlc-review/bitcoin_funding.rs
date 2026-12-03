@@ -8,8 +8,8 @@ use ptlc_swap_engine::{
         refund_context, refund_witness, spend_capture,
     },
     funding::{self, Deposit, Observation, entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState}},
-    payout::Asset,
-    view::PinnedBranch,
+    payout::{self, Asset},
+    view::{AccountHeader, PinnedBranch},
     view_history::{AnchorPin, Checkpoint, ViewHistory},
 };
 use serde::Deserialize;
@@ -168,6 +168,14 @@ struct NomUnlockInput {
     block: PathBuf,
     block_hash: Hex<32>,
     sha256: Hex<32>,
+    confirmation: Option<NomUnlockConfirmationInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NomUnlockConfirmationInput {
+    contract_receive: Option<NomReceiveInput>,
+    recipient_receive: Option<NomReceiveInput>,
 }
 
 #[derive(Deserialize)]
@@ -1002,12 +1010,20 @@ fn review_nom_point_lock(
         "acknowledgement":{"height":checked.acknowledged.height,"hash":hex(&checked.acknowledged.hash)},
         "confirmation":"not_established","receive_execution":"not_established",
     });
-    if let Some(input) = input.observed_unlock {
-        document["observed_unlock"] = review_nom_unlock(&matched, input)?;
+    if input.confirmation.is_none() && input.observed_unlock.as_ref().is_some_and(|unlock| unlock.confirmation.is_some()) {
+        return Err("bitcoin_nom_unlock_requires_pinned_view");
+    }
+    let unlock = input.observed_unlock.map(|input| read_nom_unlock(&matched, input)).transpose()?;
+    if let Some(unlock) = &unlock {
+        document["observed_unlock"] = nom_unlock_report(unlock.verified.report());
     }
     let confirmed = if let Some(input) = input.confirmation {
-        let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input)?;
+        let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input,
+            unlock.as_ref().and_then(LoadedNomUnlock::evidence))?;
         attach_nom_confirmation(&mut document, anchor, &confirmed, window);
+        if let Some(unlock) = &confirmed.unlock {
+            attach_unlock_confirmation(&mut document["observed_unlock"], confirmed.checkpoint, unlock);
+        }
         Some((anchor, confirmed))
     } else {
         None
@@ -1022,13 +1038,51 @@ fn review_nom_point_lock(
     Ok((checked.bitcoin, document, context))
 }
 
-fn review_nom_unlock(matched: &nom_point_lock::MatchedCreate, input: NomUnlockInput) -> Result<Value, &'static str> {
-    use nom_point_lock::unlock::{Error, Method};
+struct LoadedNomUnlock {
+    verified: nom_point_lock::unlock::Verified,
+    confirmation: Option<LoadedUnlockReceives>,
+}
+
+struct LoadedUnlockReceives {
+    contract_receive: Option<LoadedNomReceive>,
+    recipient_receive: Option<LoadedNomReceive>,
+}
+
+impl LoadedNomUnlock {
+    fn evidence(&self) -> Option<nom_point_lock::unlock::Evidence<'_>> {
+        let confirmation = self.confirmation.as_ref()?;
+        Some(nom_point_lock::unlock::Evidence { send: &self.verified,
+            contract_receive: confirmation.contract_receive.as_ref().map(LoadedNomReceive::capture),
+            recipient_receive: confirmation.recipient_receive.as_ref().map(LoadedNomReceive::capture) })
+    }
+}
+
+struct LoadedNomReceive {
+    raw: Vec<u8>,
+    sha256: [u8; 32],
+}
+
+impl LoadedNomReceive {
+    fn read(input: NomReceiveInput) -> Result<Self, &'static str> {
+        let raw = read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
+            InputError::Read => "bitcoin_nom_receive_read",
+            InputError::Size => "bitcoin_nom_receive_size",
+        })?;
+        Ok(Self { raw, sha256: input.sha256.0 })
+    }
+
+    fn capture(&self) -> nom_point_lock::Capture<'_> {
+        nom_point_lock::Capture { bytes: &self.raw, expected_sha256: self.sha256 }
+    }
+}
+
+fn read_nom_unlock(matched: &nom_point_lock::MatchedCreate, input: NomUnlockInput) -> Result<LoadedNomUnlock, &'static str> {
+    use nom_point_lock::unlock::Error;
     let bytes = read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_nom_unlock_read",
         InputError::Size => "bitcoin_nom_unlock_size",
     })?;
-    let checked = matched.review_unlock(input.block_hash.0, nom_point_lock::Capture { bytes: &bytes, expected_sha256: input.sha256.0 })
+    let verified = matched.verify_unlock(input.block_hash.0, nom_point_lock::Capture { bytes: &bytes, expected_sha256: input.sha256.0 })
         .map_err(|error| match error {
             Error::CaptureSize => "bitcoin_nom_unlock_size",
             Error::CaptureDigest => "bitcoin_nom_unlock_digest",
@@ -1040,23 +1094,95 @@ fn review_nom_unlock(matched: &nom_point_lock::MatchedCreate, input: NomUnlockIn
             Error::Recipient => "bitcoin_nom_unlock_recipient",
             Error::PointWitness => "bitcoin_nom_unlock_point_witness",
         })?;
+    let confirmation = if let Some(captures) = input.confirmation {
+        Some(LoadedUnlockReceives {
+            contract_receive: captures.contract_receive.map(LoadedNomReceive::read).transpose()?,
+            recipient_receive: captures.recipient_receive.map(LoadedNomReceive::read).transpose()?,
+        })
+    } else {
+        None
+    };
+    Ok(LoadedNomUnlock { verified, confirmation })
+}
+
+fn nom_unlock_report(checked: nom_point_lock::unlock::Report) -> Value {
+    use nom_point_lock::unlock::Method;
     let method = match checked.method {
         Method::Unlock => "unlock",
         Method::ProxyUnlock => "proxy_unlock",
     };
-    Ok(json!({
+    json!({
         "status":"verified_account_signed_unlock","method":method,"sha256":hex(&checked.capture_sha256),
-        "account":{"address":hex(&checked.account.address),"height":checked.account.height,"hash":hex(&checked.account.hash)},
+        "account":nom_account(checked.account),
         "acknowledgement":momentum(checked.acknowledged),"point_witness":"matched_selected_point",
         "confirmation":"not_established","receive_execution":"not_established","payout":"not_established",
         "action_permission":"none",
-    }))
+    })
+}
+
+fn nom_account(account: AccountHeader) -> Value {
+    json!({"address":hex(&account.address),"height":account.height,"hash":hex(&account.hash)})
+}
+
+fn attach_unlock_confirmation(document: &mut Value, checkpoint: Checkpoint, checked: &nom_point_lock::unlock::SelectedReview) {
+    use nom_point_lock::unlock::Progress;
+    use payout::Observation::*;
+
+    let mut selected = json!({
+        "checkpoint":hex(&checkpoint.digest),"tip":momentum(checkpoint.tip),
+        "canonicality":"not_established","finality":"not_established","action_permission":"none",
+        "contract_receive_sha256":checked.contract_receive_sha256.map(|digest| hex(&digest)),
+        "recipient_receive_sha256":checked.recipient_receive_sha256.map(|digest| hex(&digest)),
+    });
+    let status = match checked.progress {
+        Progress::FundingNotEstablished => "funding_not_established",
+        Progress::SendOutsideView => {
+            document["confirmation"] = json!("send_outside_view");
+            "send_outside_view"
+        }
+        Progress::InView { included_at, confirming_timestamp, before_expiry, payout } => {
+            document["confirmation"] = json!("send_in_selected_view");
+            selected["send_included_at"] = momentum(included_at);
+            selected["confirming_timestamp"] = json!(confirming_timestamp);
+            selected["before_expiry"] = json!(before_expiry);
+            let payout_status = match payout {
+                OutsideView(_) => "contract_receive_outside_view",
+                AwaitingContractReceive => "awaiting_contract_receive",
+                MethodErrorInView { parent, included_at } => {
+                    document["receive_execution"] = json!("method_error_in_selected_view");
+                    selected["contract_receive"] = json!({"account":nom_account(parent),"included_at":momentum(included_at)});
+                    "method_error_in_view"
+                }
+                PayoutInView(paid) | RecipientOutsideView { payout: paid, .. } | RecipientInView { payout: paid, .. } => {
+                    document["receive_execution"] = json!("success_in_selected_view");
+                    document["payout"] = json!("contract_send_in_selected_view");
+                    selected["contract_receive"] = json!({"account":nom_account(paid.parent),"included_at":momentum(paid.included_at)});
+                    selected["payout_send"] = nom_account(paid.child);
+                    match payout {
+                        RecipientOutsideView { receipt, .. } => {
+                            selected["recipient_receive"] = json!({"account":nom_account(receipt)});
+                            "recipient_receive_outside_view"
+                        }
+                        RecipientInView { receipt, included_at, .. } => {
+                            selected["recipient_receive"] = json!({"account":nom_account(receipt),"included_at":momentum(included_at)});
+                            "recipient_receive_in_view"
+                        }
+                        _ => "payout_in_view",
+                    }
+                }
+            };
+            payout_status
+        }
+    };
+    selected["status"] = json!(status);
+    document["selected_view"] = selected;
 }
 
 fn review_nom_confirmation(
     matched: &nom_point_lock::MatchedCreate,
     chain_id: u64,
     input: NomConfirmationInput,
+    unlock: Option<nom_point_lock::unlock::Evidence<'_>>,
 ) -> Result<(AnchorPin, nom_point_lock::ConfirmationReview, Option<PatchWindowPin>), &'static str> {
     let (anchor, pins) = input.history.selection(chain_id);
     let producers = config::computed_producer_pins(anchor, &pins).map_err(|_| "bitcoin_nom_producer_pins")?;
@@ -1066,19 +1192,11 @@ fn review_nom_confirmation(
     let head = input.expected_head.0;
     let history = ViewHistory::open_pinned_for_review(&input.view_history, anchor, producers, Some(head))
         .map_err(|_| "bitcoin_nom_view_history")?;
-    let receive = input.receive.map(|receive| -> Result<_, &'static str> {
-        let bytes = read_bounded(&receive.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
-            InputError::Read => "bitcoin_nom_receive_read",
-            InputError::Size => "bitcoin_nom_receive_size",
-        })?;
-        Ok((bytes, receive.sha256.0))
-    }).transpose()?;
-    let capture = receive.as_ref().map(|(bytes, digest)| nom_point_lock::Capture {
-        bytes, expected_sha256: *digest,
-    });
+    let receive = input.receive.map(LoadedNomReceive::read).transpose()?;
+    let capture = receive.as_ref().map(LoadedNomReceive::capture);
     let window = input.entry_patch_window.as_deref().map(PatchWindow::load).transpose()?;
     let patches = window.as_ref().map(PatchWindow::patches);
-    let confirmed = matched.review_in_history(&history, head, capture, patches.as_deref())
+    let confirmed = matched.review_in_history_with_unlock(&history, head, capture, patches.as_deref(), unlock)
         .map_err(nom_confirmation_error)?;
     let pin = window.as_ref().zip(patches.as_ref()).map(|(window, patches)| PatchWindowPin {
         digest: window.digest, count: patches.len(),
@@ -1149,6 +1267,18 @@ fn nom_confirmation_error(failure: nom_point_lock::ConfirmationError) -> &'stati
         ConfirmError::Funding(funding::Error::ExpiredAtConfirmation) => "bitcoin_nom_receive_expiry",
         ConfirmError::Funding(_) => "bitcoin_nom_receive_context",
         ConfirmError::EntryPatch(error) => entry_patch::patch_error(error),
+        ConfirmError::Unlock(error) => {
+            use nom_point_lock::unlock::ConfirmationError::*;
+            match error {
+                Entry => "bitcoin_nom_unlock_entry",
+                Capture => "bitcoin_nom_unlock_receive_digest",
+                MissingContractReceive => "bitcoin_nom_unlock_contract_receive_required",
+                View(_) | Acknowledgement => "bitcoin_nom_unlock_confirmation_context",
+                FundingOrder => "bitcoin_nom_unlock_funding_order",
+                ExpiredPayout => "bitcoin_nom_unlock_expired_payout",
+                Payout(_) => "bitcoin_nom_unlock_payout",
+            }
+        }
     }
 }
 

@@ -2351,6 +2351,8 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     unlock["block"] = json!(changed_path);
     unlock["sha256"] = json!(hex(&Sha256::digest(&changed_send)));
     assert_proof_error(run(&unlock_check), "bitcoin_nom_unlock_account_authorization");
+    unlock_check["claim_template"]["alice_pre_signature"]["nom_point_lock"]["observed_unlock"]["confirmation"] = json!({});
+    assert_proof_error(run(&unlock_check), "bitcoin_nom_unlock_requires_pinned_view");
     config["claim_template"]["alice_pre_signature"]["nom_point_lock"]["recipient"] = point_locks["funder"].clone();
     assert_proof_error(run(&config), "bitcoin_nom_create_arguments");
 
