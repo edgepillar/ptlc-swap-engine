@@ -1,0 +1,33 @@
+{
+  "actual_exit": 0,
+  "added_cases": [
+    "funding::entry::state::tests::canonical_storage_write_matches_all_agreement_fields",
+    "review_binds_the_exact_signed_entry_patch_window_to_its_receipt",
+    "tests::view_tests::locates_the_ptlc_entry_delete_in_an_exact_signed_patch"
+  ],
+  "application_core": "NO_GO",
+  "case_count": 179,
+  "command": "cargo test --offline --locked --release --tests -p ptlc-swap-engine --jobs 2 -- --test-threads=4",
+  "core_tree": "1ce3c1fc5c1ec6c00692e8514be9107dafd955f9",
+  "engine_tree": "b5ed923acef252cf84b1ff031f96962e0a447254",
+  "first_attempt": {
+    "actual_exit": 101,
+    "engine_tree": "efaa8ab409e53b3fd911ea0d93812517477f07f2",
+    "outcome": "COMPILE_FAILURE",
+    "output_complete": true,
+    "stderr_sha256": "1f7136a0ad645f5898f4a596224d672842db407a22b6e2f321afef342d61e459",
+    "stdout_sha256": "0126d7dc9b8dd9337a76e0a881138b8c54fedf8d8a2194c931ea785a218a8340"
+  },
+  "fresh_target_directory": true,
+  "independent_review": "NOT_ESTABLISHED",
+  "lock_bytes_unchanged": true,
+  "output_complete": true,
+  "portable_input_sha256": "501a44e7f950e2ba7280a020d22b4464176d03b867904d465699e1d4ad7f0446",
+  "previous_native_evidence_sha256": "c6149c92f1dc7023e3b8766dfe91914de614d3ec5f26400df3b3508cded3851f",
+  "prior_core_test_count": 4,
+  "result": "PASS",
+  "schema": "ptlc-swap-engine-entry-patch-window-native-v1",
+  "stderr_sha256": "aeef998411e33db9ba3f2668a6476f87c8d2d9c5d881380dbc4833c879670ec6",
+  "stdout_sha256": "148787164c4c7fbf8da32ac97b84b9942511a17c0abd56e12ab2115c94d54ec8",
+  "target": "aarch64-apple-darwin"
+}

@@ -8,7 +8,8 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `8fe76de13fdef9c1435ab17cd659efed6d4febac` |
+| Engine candidate | `b968be4053b412a7d4b91ca2f38186daf22a9214` |
+| Earlier signed-patch candidate | `8fe76de13fdef9c1435ab17cd659efed6d4febac` |
 | Earlier frontier-entry candidate | `0d03e37b99aa2713c9b7f44d6584a1bb1ce0090b` |
 | Earlier handoff-evidence candidate | `8896bdcd35d2ba51b026d025579981b7b45b3038` |
 | Earlier account-context candidate | `b97f3ebe0c999503feaa39bda6aaf6ebed164898` |
@@ -37,7 +38,8 @@ Independent qualification of that revision remains open.
 | Long original account context | [Account-context regression](evidence/long-account-context-native.json) | Verify the predecessor hash authenticated by the selected original and compare its membership and the signed acknowledgment across the selected views. Verify current account state separately. |
 | Long handoff evidence checks | [Handoff evidence regression](evidence/long-handoff-evidence-native.json) | Reproduce the separate outcomes for short refund, payout depth, long funding, expiry and uncertain handoff. Independently assess the current entry and authority before any external action. |
 | Retained frontier entry capture | [Earlier native regression](evidence/frontier-entry-capture-native.json) | Recheck the pinned RPC exchange and all long terms. Establish the entry's chain-state binding through independent evidence. |
-| Signed momentum patch window | [Current native regression](evidence/signed-momentum-patch-native.json), [retained patches](fixtures/nom_momentum_patch_v1.json) | Verify the complete ordered window against independently selected producers. Establish the selected PTLC entry's storage key, decoded terms, and baseline or write, with independent chain authority and finality evidence. |
+| Signed momentum patch window | [Earlier native regression](evidence/signed-momentum-patch-native.json), [retained patches](fixtures/nom_momentum_patch_v1.json) | Verify the complete ordered window against independently selected producers. Establish source authority, canonicality and finality. |
+| PTLC entry state | [Current native regression](evidence/entry-patch-window-native.json) | Verify the exact storage key, fixed-recipient terms, a matched write or independently qualified baseline, and companion reclaim-lock state. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -153,20 +155,25 @@ same account position and a signed acknowledgment lost on a modeled fork.
 The earlier handoff-evidence candidate passed 169 cases on that platform.
 The frontier-entry candidate passed 172 cases, including the exact
 frontier entry capture, mismatched terms, and unchanged funding-evidence
-disposition after a terms match. The current engine candidate passed 176
-cases on the same platform. The new tests cover a signed window with a
+disposition after a terms match. The signed-patch candidate passed 176
+cases on the same platform. Those tests cover a signed window with a
 nonempty patch and an empty successor, an exact write and delete, missing
 or reordered patches, changed bytes, and malformed operation records. The
 same pinned core supplies the four original-wire cases from the account-context
 run. Independent reviewer acceptance remains open.
 
-An offline inspection of the retained corpus located a delete at the RC3
-PTLC entry key in the first signed patch. That key consists of the account
-store prefix, the PTLC contract address bytes, the account storage prefix,
-the PTLC entry prefix, and the entry ID. The corpus inspection found no
-PTLC entry write matching a retained momentum commitment. A positive entry
-state review still needs a matched write or separately qualified baseline
-and the entry's decoded terms.
+The current candidate passed 179 cases on the same platform. The native
+suite derives the RC3 PTLC entry key and verifies a delete in the first
+retained signed patch. A synthetic ABI value covers the exact write
+comparison, including the fixed destination and point lock. The CLI test
+replays the signed patch window into a receipt and rejects changed bytes
+even after the local file digest is updated. The first compile failed in
+two test closures. The original command streams and source tree are pinned
+in the current receipt. The completed regression used the corrected source.
+
+The corpus inspection found no PTLC entry write matching a retained
+momentum commitment. A positive entry state review still needs a matched
+write or separately qualified baseline and the entry's decoded terms.
 [Account store namespace](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/momentum/ledger_store.go#L28-L43).
 [Storage prefix](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/account/keys.go#L5-L13).
 [PTLC key derivation](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L343-L369).
