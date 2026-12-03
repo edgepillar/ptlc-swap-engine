@@ -141,6 +141,113 @@ fn lookup_distinguishes_missing_reply_data_from_id_and_source_mismatches() {
 }
 
 #[test]
+fn resolution_manifest_replays_claim_and_reclaim_receipts_after_restart() {
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let history_path = directory();
+    let mut history = ViewHistory::create(&history_path, pin).unwrap();
+    let first = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let rpc_path = directory();
+    let rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let create = read_account(&rpc, pin.source_id, 80, &serde_json::from_slice(&test.short.create).unwrap());
+    let unlock_receive = read_account(&rpc, pin.source_id, 81, &test.short.unlock_receive);
+    let reclaim = read_account(&rpc, pin.source_id, 82, &unsigned_reclaim_for_short(&test));
+    let archived_vm = fixture(include_bytes!("../../../fixtures/nom_reclaim_v1.json"),
+        "09f931fff72cb7fe0c119936fa70f7cc9e9569be78065e899c02a9f66813cadd");
+    let refund = read_account(&rpc, pin.source_id, 83, &archived_vm["refund"]);
+    let evidence = ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence {
+        unlock: RpcLegEvidence { create: create.digest(), create_receive: None, unlock_receive: Some(unlock_receive.digest()),
+            recipient_receive: None },
+        reclaim: Some(ReclaimReceipts { send: reclaim.digest(), contract_receive: Some(refund.digest()), funder_receive: None }),
+    }), long: None };
+    let capture_path = directory();
+    let capture = CaptureArchive::open(&capture_path).unwrap();
+    let retained = capture.retain_resolution_at(&rpc, &journal, &history, &first.digest, &test.funding, &test.assets, evidence).unwrap();
+    assert_eq!(retained.checkpoint, first);
+    assert_eq!(fs::read_dir(&capture_path).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&rpc_path).unwrap().count(), 4);
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
+    drop(history);
+
+    let history = ViewHistory::open(&history_path, pin, Some(head.digest)).unwrap();
+    let rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let capture = CaptureArchive::open(&capture_path).unwrap();
+    let replay = capture.reconcile_resolution(&rpc, &journal, &history, &retained.digest, &test.funding, &test.assets).unwrap();
+    assert_eq!((replay.baseline, replay.head, replay.relation), (first, head, Relation::Extension));
+    assert_eq!(replay.previous, retained.observation);
+    let short = replay.current.short.unwrap();
+    assert_eq!(short.resolution, resolution::Resolution::Unresolved);
+    assert_eq!(short.reclaim, Some(crate::reclaim::Progress::AwaitingFundingAcceptance));
+    assert!(matches!(capture.reconcile_rpc(&rpc, &journal, &history, &retained.digest, &test.funding, &test.assets),
+        Err(CaptureError::Manifest)));
+
+    let path = rpc_path.join(format!("{}.nrpc", hex(&refund.digest())));
+    let mut raw = fs::read(&path).unwrap();
+    *raw.last_mut().unwrap() ^= 1;
+    fs::write(&path, &raw).unwrap();
+    assert!(matches!(capture.reconcile_resolution(&rpc, &journal, &history, &retained.digest, &test.funding, &test.assets),
+        Err(CaptureError::AccountRead(account_rpc::Error::Retention(_)))));
+    assert_eq!(fs::read(path).unwrap(), raw);
+}
+
+#[test]
+fn resolution_manifest_refuses_candidate_substitution_without_pinning_unselected_legs() {
+    let test = scenario();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let mut history = ViewHistory::create(&directory(), pin).unwrap();
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let rpc = ExchangeArchive::open(&directory()).unwrap();
+    let create = read_account(&rpc, pin.source_id, 90, &serde_json::from_slice(&test.short.create).unwrap());
+    let capture = CaptureArchive::open(&directory()).unwrap();
+    let archive = |journal: &RecoveryJournal<'_>| capture.retain_resolution_at(&rpc, journal, &history, &head.digest, &test.funding, &test.assets,
+        ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence {
+            unlock: RpcLegEvidence { create: create.digest(), create_receive: None, unlock_receive: None, recipient_receive: None },
+            reclaim: None,
+        }), long: None }).unwrap();
+
+    let mut journal = RecoveryJournal::create(&directory(), &test.terms).unwrap();
+    let before = archive(&journal);
+    journal.recover(ShortObservation { selection: test.short.selection(), receipt_digest: [8; 32] }).unwrap();
+    assert!(matches!(capture.reconcile_resolution(&rpc, &journal, &history, &before.digest, &test.funding, &test.assets),
+        Err(CaptureError::CandidateSelection)));
+    let after_short = archive(&journal);
+    assert_ne!(before.digest, after_short.digest);
+    journal.retain_long(test.long.selection()).unwrap();
+    assert_eq!(archive(&journal).digest, after_short.digest);
+    assert!(capture.reconcile_resolution(&rpc, &journal, &history, &after_short.digest, &test.funding, &test.assets).is_ok());
+
+    let mut other = RecoveryJournal::create(&directory(), &test.terms).unwrap();
+    other.recover(ShortObservation { selection: test.short.selection(), receipt_digest: [9; 32] }).unwrap();
+    assert!(matches!(capture.reconcile_resolution(&rpc, &other, &history, &after_short.digest, &test.funding, &test.assets),
+        Err(CaptureError::CandidateSelection)));
+}
+
+#[test]
+fn resolution_manifest_refuses_a_foreign_reclaim_read_before_retention() {
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let mut history = ViewHistory::create(&directory(), pin).unwrap();
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let rpc = ExchangeArchive::open(&directory()).unwrap();
+    let create = read_account(&rpc, pin.source_id, 90, &serde_json::from_slice(&test.short.create).unwrap());
+    let reclaim = read_account(&rpc, [9; 32], 91, &unsigned_reclaim_for_short(&test));
+    let path = directory();
+    let capture = CaptureArchive::open(&path).unwrap();
+    let evidence = ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence {
+        unlock: RpcLegEvidence { create: create.digest(), create_receive: None, unlock_receive: None, recipient_receive: None },
+        reclaim: Some(ReclaimReceipts { send: reclaim.digest(), contract_receive: None, funder_receive: None }),
+    }), long: None };
+    assert!(matches!(capture.retain_resolution_at(&rpc, &journal, &history, &head.digest, &test.funding, &test.assets, evidence),
+        Err(CaptureError::AccountRead(account_rpc::Error::SourceMismatch))));
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+}
+
+#[test]
 fn deduplicates_exact_bodies_across_checkpoints_and_replays_after_reopen() {
     let test = scenario();
     let journal = test.journal();

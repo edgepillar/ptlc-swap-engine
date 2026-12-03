@@ -305,6 +305,20 @@ without altering the retained recovery records. The combined tests use signed
 claim originals and a modeled view for the account paths, signed momentum
 captures for checkpoint replay and typed observations for the conflict rule.
 
+`CaptureArchive::retain_resolution_at` saves references to the exact retained
+RPC exchanges for both paths. The manifest binds the agreement, recorded
+checkpoint and the selected unlock candidate for each supplied leg. The short
+selection also binds its recorded admission receipt. The manifest stores
+references only. Existing account captures and RPC archives keep their format.
+
+After restart, `CaptureArchive::reconcile_resolution` checks the saved manifest,
+reloads the exact RPC objects from the view history's source ID and verifies
+both paths at the baseline and head. A changed unlock selection on a supplied
+leg requires a new manifest. Recording a candidate for an omitted leg leaves
+existing evidence usable. The custody regression uses signed momentum captures
+with pending funding and an unsigned reclaim object. Reclaim authorization and
+inclusion remain separate checks.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -345,6 +359,7 @@ cargo test --offline --release
 [Native account RPC verification](evidence/nom-account-rpc.json).
 [Native plain reclaim verification](evidence/nom-plain-reclaim.json).
 [Native combined resolution verification](evidence/nom-resolution.json).
+[Native combined resolution custody verification](evidence/nom-resolution-custody.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

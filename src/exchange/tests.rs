@@ -268,12 +268,7 @@ fn combined_resolution_keeps_verified_claims_separate_from_account_credit() {
     assert_eq!(journal.retained_completion().unwrap(), Some(test.expected_long));
 }
 
-#[test]
-fn combined_resolution_rejects_an_unsigned_reclaim_even_with_a_verified_claim() {
-    use sha2::{Digest, Sha256};
-
-    let test = scenario();
-    let journal = test.journal();
+fn unsigned_reclaim_for_short(test: &Scenario) -> Value {
     let mut candidate: Value = serde_json::from_slice(&test.short.create).unwrap();
     let create = rpc_header(&candidate);
     let mut data = vec![0x7e, 0x00, 0x3c, 0x8d];
@@ -282,7 +277,18 @@ fn combined_resolution_rejects_an_unsigned_reclaim_even_with_a_verified_claim() 
     candidate["amount"] = Value::from("0");
     candidate["publicKey"] = Value::Null;
     candidate["signature"] = Value::Null;
-    let header = rehash(&mut candidate, test.windows[1].0, create, &[]);
+    rehash(&mut candidate, test.windows[1].0, create, &[]);
+    candidate
+}
+
+#[test]
+fn combined_resolution_rejects_an_unsigned_reclaim_even_with_a_verified_claim() {
+    use sha2::{Digest, Sha256};
+
+    let test = scenario();
+    let journal = test.journal();
+    let candidate = unsigned_reclaim_for_short(&test);
+    let header = rpc_header(&candidate);
     let body = wire(&candidate);
     let refund = crate::reclaim::Attempt {
         send: Some(crate::reclaim::Send { block_json: &body, capture_digest: Sha256::digest(&body).into(), block_hash: header.hash }),
