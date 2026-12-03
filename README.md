@@ -141,6 +141,12 @@ acknowledgement. Its `confirmation` and `receive_execution` remain
 [Pinned community swap order](https://github.com/sol-znn/ptlc-console/blob/3b6e5601da164c2c8a8274eac1a1a507924e9697/sim/swap/swap.go#L444-L467).
 [Pinned NoM point and destination checks](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L99-L140).
 
+The locked native suite passed 205 engine cases and 21 core cases on
+`aarch64-apple-darwin`. Public synthetic captures exercised both matched
+point parities and refusal of a different point, recipient, amount,
+capture digest or account signature.
+[Native cross-chain point-lock verification](evidence/bitcoin-nom-point-lock-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
