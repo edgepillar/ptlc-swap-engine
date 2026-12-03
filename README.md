@@ -772,6 +772,10 @@ both proof receipts. Chain removal requires separate evidence.
 
 ## Recovery and handoff
 
+The [cross-chain recovery review packet](CROSS_CHAIN_RECOVERY_REVIEW.md)
+identifies the frozen source, exact native evidence and reproduction inputs
+for independent assessment.
+
 1. Create a journal in an existing private directory on a local Unix
    filesystem. Retain the original agreement and this directory together.
 2. `recover` verifies the short original and witness. It appends and syncs

@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Check a frozen offline review subject and, optionally, its retained native streams."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path, PurePosixPath
+
+
+PACKAGE = Path(__file__).resolve().with_name("cross-chain-review-v1.json")
+HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
+PASS = re.compile(r"^test (\S+) \.\.\. ok$", re.MULTILINE)
+HARNESS = re.compile(
+    r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [\d.]+s$",
+    re.MULTILINE,
+)
+MAX_BYTES = 2 * 1024 * 1024
+
+
+def require(condition, diagnostic):
+    if not condition:
+        raise ValueError(diagnostic)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def safe_relative(name):
+    path = PurePosixPath(name)
+    require(path.parts and path.as_posix() == name and not path.is_absolute()
+            and ".." not in path.parts and "\\" not in name, "Unsafe subject path")
+    return name
+
+
+def git(checkout, *args):
+    result = subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(checkout), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    require(result.returncode == 0 and len(result.stdout) <= MAX_BYTES, "Pinned Git object unavailable")
+    return result.stdout
+
+
+def read_blob(checkout, revision, path):
+    return git(checkout, "show", f"{revision}:{safe_relative(path)}")
+
+
+def read_file(path, limit=MAX_BYTES):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= limit, "Verification input requires a bounded regular file")
+        data = stream.read(limit + 1)
+    require(len(data) == info.st_size, "Verification input size changed")
+    return data
+
+
+def verify_receipts(engine, subject):
+    evidence_revision = subject["evidence_revision"]
+    previous = None
+    last = None
+    for row in subject["native_receipts"]:
+        raw = read_blob(engine, evidence_revision, row["path"])
+        require(sha256(raw) == row["sha256"], "Native receipt digest differs")
+        last = json.loads(raw)
+        require(
+            last["result"] == "PASS" and last["actual_exit"] == 0 and last["output_complete"] is True,
+            "Native receipt lacks a complete successful test result",
+        )
+        if previous is not None:
+            require(last["previous_native_evidence_sha256"] == previous, "Native receipt chain differs")
+        previous = row["sha256"]
+    require(last is not None, "Native receipt chain is empty")
+    return last
+
+
+def verify_source(engine, core, subject, report):
+    engine_revision = subject["engine_revision"]
+    core_revision = subject["core_revision"]
+    require(report["engine_revision"] == engine_revision and report["core_source_revision"] == core_revision,
+            "Executed source revisions differ")
+    for checkout, revision, label in ((engine, engine_revision, "engine"), (core, core_revision, "core")):
+        tree = git(checkout, "rev-parse", revision + "^{tree}").decode("ascii").strip()
+        require(tree == subject[label + "_tree"] == report[label + "_tree"], "Executed source tree differs")
+
+    paths = git(engine, "ls-tree", "-rz", "--name-only", engine_revision, "--", "Cargo.toml", "src", "tests", "fixtures")
+    expected = report["engine_source_sha256"]
+    covered = set(paths.decode("utf-8").rstrip("\0").split("\0"))
+    require(covered == set(expected), "Native source inventory is incomplete")
+    for path, digest in expected.items():
+        require(sha256(read_blob(engine, engine_revision, path)) == digest, "Native source blob differs")
+
+    for path, digest in subject["workspace_files_sha256"].items():
+        require(sha256(read_blob(engine, engine_revision, path)) == digest, "Portable workspace file differs")
+    require(sha256(read_blob(engine, subject["evidence_revision"], "evidence/portable-cargo-resolution.json"))
+            == report["portable_seed_sha256"], "Portable seed receipt differs")
+    require(report["portable_lock_sha256"] == subject["workspace_files_sha256"]["qualification/Cargo.workspace.lock"]
+            and report["dependency_graph"] == subject["dependency_graph"] and report["target"] == subject["target"],
+            "Selected dependency or target binding differs")
+
+
+def verify_streams(report, stdout, stderr):
+    require(sha256(stdout) == report["stdout_sha256"] and sha256(stderr) == report["stderr_sha256"],
+            "Original native stream digest differs")
+    content = stdout.decode("ascii")
+    lines = content.splitlines()
+    require(lines[-1] == "portable_native_cargo_exit=0", "Original Cargo exit marker is missing")
+    meta = json.loads(lines[0])
+    require(meta["lock_sha256"] == report["portable_lock_sha256"] and meta["locked"] == report["dependency_graph"],
+            "Original stream dependency binding differs")
+    summaries = HARNESS.findall(content)
+    tests = PASS.findall(content)
+    require(len(summaries) == content.count("test result:") and sum(map(int, summaries)) == len(tests)
+            and len(tests) == len(set(tests)) == report["case_count"], "Original native test coverage differs")
+    require(set(report["added_cases"] + report["extended_cases"]) <= set(tests),
+            "Required native test identity is absent")
+    return len(summaries)
+
+
+def verify_dependency_inputs(subject, read_registry, read_vendor):
+    for name, digest in subject["registry_sha256"].items():
+        require(HEX_SHA256.fullmatch(digest) and sha256(read_registry(safe_relative(name))) == digest,
+                "Registry input digest differs")
+    for name, pin in subject["vendor_archives"].items():
+        suffix = pin["format"]
+        require(suffix in {"crate", "zip"} and HEX_SHA256.fullmatch(pin["sha256"]), "Invalid vendor archive pin")
+        filename = safe_relative(name + "." + suffix)
+        require(sha256(read_vendor(filename)) == pin["sha256"], "Vendor archive digest differs")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", type=Path, required=True)
+    parser.add_argument("--core", type=Path, required=True)
+    parser.add_argument("--stdout", type=Path)
+    parser.add_argument("--stderr", type=Path)
+    parser.add_argument("--dependency-inputs", type=Path)
+    args = parser.parse_args()
+    if (args.stdout is None) != (args.stderr is None):
+        parser.error("Supply both original streams or neither")
+    try:
+        subject = json.loads(read_file(PACKAGE))
+        require(subject["schema"] == "ptlc-cross-chain-review-subject-v1", "Review subject schema differs")
+        report = verify_receipts(args.engine, subject)
+        verify_source(args.engine, args.core, subject, report)
+        require(report["case_count"] == report["engine_case_count"] + report["core_case_count"]
+                and report["case_count"] == subject["native_case_count"], "Native case counts differ")
+        harnesses = verify_streams(report, read_file(args.stdout), read_file(args.stderr)) if args.stdout else None
+        if args.dependency_inputs:
+            verify_dependency_inputs(
+                subject,
+                lambda name: read_file(args.dependency_inputs / "registry" / name, 16 * 1024 * 1024),
+                lambda name: read_file(args.dependency_inputs / "vendor" / name, 16 * 1024 * 1024),
+            )
+    except (OSError, UnicodeError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as error:
+        diagnostic = str(error) if type(error) is ValueError else "Verification input unavailable or invalid"
+        parser.exit(1, diagnostic + "\n")
+    print(json.dumps({
+        "schema": "ptlc-cross-chain-review-subject-check-v1",
+        "source_and_native_receipt_chain": "MATCHED",
+        "native_receipts": len(subject["native_receipts"]),
+        "engine_source_files": len(report["engine_source_sha256"]),
+        "reported_native_cases": report["case_count"],
+        "original_streams": "MATCHED" if harnesses is not None else "NOT_SUPPLIED",
+        "original_native_harnesses": harnesses,
+        "dependency_inputs": "MATCHED" if args.dependency_inputs else "NOT_SUPPLIED",
+        "independent_review": "NOT_ESTABLISHED",
+        "application_core": "NO_GO",
+    }, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
