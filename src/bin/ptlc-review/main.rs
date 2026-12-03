@@ -29,6 +29,8 @@ struct Limits {
     maximum_age_seconds: u64,
     minimum_successors: u64,
     disclosure_budget: Option<funding::DisclosureBudget>,
+    #[serde(default)]
+    include_funding_sequence: bool,
 }
 
 fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
@@ -62,6 +64,9 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 funding::TimingError::Overflow => "timing_overflow",
             })?;
         report["disclosure_timing"] = report::disclosure_timing(budget, timing);
+    }
+    if limits.include_funding_sequence {
+        report["funding_sequence"] = report::funding_sequence(&evaluated.reconciliation);
     }
     if let Some(required) = inputs.required_journal_checkpoint {
         let reviewed = journal.checkpoint().map_err(config::journal_error)?;

@@ -237,6 +237,20 @@ pub fn observed_funding(
     send: &[u8],
     receive: Option<&[u8]>,
 ) -> Result<Observation, Error> {
+    observe_with_acknowledgment(terms, view, leg, funding, assets, send, receive)
+        .map(|(observation, _)| observation)
+}
+
+// Return the acknowledgment authenticated by the exact signed Create.
+pub(crate) fn observe_with_acknowledgment(
+    terms: &PreparedTerms,
+    view: &View,
+    leg: Leg,
+    funding: &Opening,
+    assets: &AssetOpening,
+    send: &[u8],
+    receive: Option<&[u8]>,
+) -> Result<(Observation, MomentumId), Error> {
     if view.chain_id() != terms.chain_id || !funding.is_bound_to(terms, assets) {
         return Err(Error::Terms);
     }
@@ -245,6 +259,18 @@ pub fn observed_funding(
         Leg::Long => (&terms.long, funding.long, assets.long),
     };
     let (send, acknowledged) = verify_send(send, terms.chain_id, selected, deposit, asset)?;
+    let observation = check_confirmation(view, terms.chain_id, deposit.expires_at, send, acknowledged, receive)?;
+    Ok((observation, acknowledged))
+}
+
+fn check_confirmation(
+    view: &View,
+    chain_id: u64,
+    expires_at: u64,
+    send: AccountHeader,
+    acknowledged: MomentumId,
+    receive: Option<&[u8]>,
+) -> Result<Observation, Error> {
     let Some(send_included_at) = view.membership(&send).map_err(Error::View)? else {
         return Ok(Observation::SendOutsideView(send));
     };
@@ -252,7 +278,7 @@ pub fn observed_funding(
         return Err(Error::Confirmation);
     }
     let Some(raw) = receive else { return Ok(Observation::AwaitingReceive { send_included_at }); };
-    let (receive, execution_context) = verify_receive(raw, terms.chain_id, send.hash)?;
+    let (receive, execution_context) = verify_receive(raw, chain_id, send.hash)?;
     let Some(receive_included_at) = view.membership(&receive).map_err(Error::View)? else {
         return Ok(Observation::ReceiveOutsideView { send_included_at, receive });
     };
@@ -260,7 +286,7 @@ pub fn observed_funding(
         return Err(Error::Confirmation);
     }
     let confirmed_at = view.momentum_timestamp(send_included_at).ok_or(Error::Confirmation)?;
-    if confirmed_at >= deposit.expires_at {
+    if confirmed_at >= expires_at {
         return Err(Error::ExpiredAtConfirmation);
     }
     Ok(Observation::AcceptedInView { send_included_at, receive, receive_included_at })

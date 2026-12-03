@@ -159,6 +159,31 @@ impl Scenario {
 }
 
 #[test]
+fn funding_sequence_uses_the_signed_short_create_and_loses_an_unobserved_long_receive() {
+    use resolution::{Evidence, FundingSequence, FundingSequenceRelation};
+
+    fn evidence(leg: &FixtureLeg) -> Evidence<'_> {
+        Evidence { unlock: LegEvidence { create: &leg.create, create_receive: Some(&leg.create_receive),
+            unlock_receive: None, recipient_receive: None }, reclaim: None }
+    }
+
+    let test = scenario();
+    let journal = RecoveryJournal::create(&directory(), &test.terms).unwrap();
+    let short = evidence(&test.short);
+    let long = evidence(&test.long);
+    let check = |rows| {
+        let selected = view::fixture_model_window(test.terms.chain_id, test.anchor, rows);
+        resolution::observe(&journal, &selected, &test.funding, &test.assets, Some(short), Some(long))
+            .unwrap().funding_sequence
+    };
+    assert_eq!(check(&test.windows[..2]), Some(FundingSequence {
+        short_acknowledgment: test.anchor, long_receive_included_at: test.windows[1].0,
+        relation: FundingSequenceRelation::EarlierAcknowledgment,
+    }));
+    assert_eq!(check(&test.windows[..1]), None);
+}
+
+#[test]
 fn relates_both_account_signed_legs_to_contract_payouts_in_one_model_view() {
     let test = scenario();
     let journal = test.journal();

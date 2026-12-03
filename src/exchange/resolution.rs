@@ -34,10 +34,27 @@ pub struct LegResolution {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FundingSequenceRelation {
+    AcknowledgmentOutsideView,
+    EarlierAcknowledgment,
+    AcknowledgmentCoversLongReceive,
+}
+
+/// Relationship between the short signed Create and the long Create receive
+/// in one checked view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FundingSequence {
+    pub short_acknowledgment: MomentumId,
+    pub long_receive_included_at: MomentumId,
+    pub relation: FundingSequenceRelation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Observation {
     pub tip: MomentumId,
     pub short: Option<LegResolution>,
     pub long: Option<LegResolution>,
+    pub funding_sequence: Option<FundingSequence>,
 }
 
 #[derive(Debug)]
@@ -102,6 +119,25 @@ fn resolve_paths(unlock: Progress, reclaim: Option<reclaim::Progress>) -> Result
     }
 }
 
+fn funding_sequence(
+    view: &View,
+    short_acknowledgment: Option<MomentumId>,
+    long_funding: Option<funding::Observation>,
+) -> Option<FundingSequence> {
+    let short_acknowledgment = short_acknowledgment?;
+    let funding::Observation::AcceptedInView { receive_included_at, .. } = long_funding? else {
+        return None;
+    };
+    let relation = if !view.contains_momentum(short_acknowledgment) {
+        FundingSequenceRelation::AcknowledgmentOutsideView
+    } else if short_acknowledgment.height < receive_included_at.height {
+        FundingSequenceRelation::EarlierAcknowledgment
+    } else {
+        FundingSequenceRelation::AcknowledgmentCoversLongReceive
+    };
+    Some(FundingSequence { short_acknowledgment, long_receive_included_at: receive_included_at, relation })
+}
+
 /// Observe claim and reclaim against the same checked view and Create evidence.
 pub fn observe(
     journal: &RecoveryJournal<'_>,
@@ -113,16 +149,20 @@ pub fn observe(
 ) -> Result<Observation, Error> {
     let observe = |leg, evidence: Option<Evidence<'_>>| {
         evidence.map(|evidence| {
-            let unlock = observe_leg(journal, view, leg, funding, assets, evidence.unlock)
+            let (unlock, acknowledgment) = observe_leg(journal, view, leg, funding, assets, evidence.unlock)
                 .map_err(Cause::Unlock)?;
             let reclaim = evidence.reclaim.map(|attempt| {
                 reclaim::observe_attempt(journal.terms, view, leg, funding, assets, unlock.funding, attempt)
             }).transpose().map_err(Cause::Reclaim)?;
             let resolution = resolve_paths(unlock.unlock, reclaim)?;
-            Ok(LegResolution { unlock, reclaim, resolution })
+            Ok((LegResolution { unlock, reclaim, resolution }, acknowledgment))
         }).transpose().map_err(|cause| Error { leg, cause })
     };
-    Ok(Observation { tip: view.tip(), short: observe(Leg::Short, short)?, long: observe(Leg::Long, long)? })
+    let short = observe(Leg::Short, short)?;
+    let long = observe(Leg::Long, long)?;
+    let funding_sequence = funding_sequence(view, short.map(|(_, acknowledgment)| acknowledgment),
+        long.map(|(leg, _)| leg.unlock.funding));
+    Ok(Observation { tip: view.tip(), short: short.map(|(leg, _)| leg), long: long.map(|(leg, _)| leg), funding_sequence })
 }
 
 /// Compare the same account evidence at a retained baseline and current head.

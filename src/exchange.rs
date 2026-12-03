@@ -165,7 +165,8 @@ pub fn observed_exchange(
     long: Option<LegEvidence<'_>>,
 ) -> Result<Observation, Error> {
     let check = |leg, evidence: Option<LegEvidence<'_>>| {
-        evidence.map(|proof| observe_leg(journal, view, leg, funding, assets, proof))
+        evidence.map(|proof| observe_leg(journal, view, leg, funding, assets, proof)
+                .map(|(observation, _)| observation))
             .transpose().map_err(|cause| Error { leg, cause })
     };
     Ok(Observation { tip: view.tip(), short: check(Leg::Short, short)?, long: check(Leg::Long, long)? })
@@ -211,16 +212,17 @@ fn observe_leg(
     funding_terms: &funding::Opening,
     assets: &payout::Opening,
     evidence: LegEvidence<'_>,
-) -> Result<LegObservation, LegError> {
-    let funding = funding::observed_funding(journal.terms, view, leg, funding_terms, assets,
+) -> Result<(LegObservation, MomentumId), LegError> {
+    let (funding, acknowledgment) = funding::observe_with_acknowledgment(journal.terms, view, leg, funding_terms, assets,
         evidence.create, evidence.create_receive).map_err(LegError::Funding)?;
+    let result = |unlock| (LegObservation { funding, unlock }, acknowledgment);
     let funding::Observation::AcceptedInView { receive, receive_included_at, .. } = funding else {
-        return Ok(LegObservation { funding, unlock: Progress::AwaitingFundingAcceptance });
+        return Ok(result(Progress::AwaitingFundingAcceptance));
     };
     let checked = match payout::checked_payout(journal, view, leg, assets, evidence.unlock_receive, evidence.recipient_receive) {
         Ok(checked) => checked,
         Err(payout::Error::View(view::Error::MissingSend)) => {
-            return Ok(LegObservation { funding, unlock: Progress::AwaitingRetainedUnlock });
+            return Ok(result(Progress::AwaitingRetainedUnlock));
         }
         Err(error) => return Err(LegError::Payout(error)),
     };
@@ -239,7 +241,7 @@ fn observe_leg(
         }
     }
     let unlock = Progress::Payout { unlock_included_at: checked.send_included_at, observation: checked.outcome };
-    Ok(LegObservation { funding, unlock })
+    Ok(result(unlock))
 }
 
 #[cfg(test)]

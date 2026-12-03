@@ -1599,6 +1599,39 @@ fn disclosure_timing_refuses_invalid_bounds_and_a_stale_view() {
 }
 
 #[test]
+fn funding_sequence_report_binds_missing_evidence_without_changing_old_receipts() {
+    let root = directory();
+    let input = root.join("funding sequence review.json");
+    let receipt = root.join("funding sequence receipt.json");
+    let mut config = configure(&root);
+    let original_archives = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let original = make_receipt(&input);
+    assert!(original.status.success());
+    let original_doc: Value = serde_json::from_slice(&original.stdout).unwrap();
+    assert!(original_doc["payload"]["report"].get("funding_sequence").is_none());
+
+    config["policy"]["include_funding_sequence"] = json!(true);
+    write(&config);
+    let requested = make_receipt(&input);
+    assert!(requested.status.success());
+    let document: Value = serde_json::from_slice(&requested.stdout).unwrap();
+    assert_eq!(document["payload"]["report"]["funding_sequence"], json!({
+        "previous":{"status":"unobserved"}, "current":{"status":"unobserved"}, "action_permission":"none",
+    }));
+    fs::write(&receipt, requested.stdout).unwrap();
+    assert!(verify_receipt(&input, &receipt).status.success());
+
+    config["policy"]["include_funding_sequence"] = json!(false);
+    write(&config);
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    assert_eq!(make_receipt(&input).stdout, original.stdout);
+    assert_eq!(retained_files(&root), original_archives);
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");

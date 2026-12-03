@@ -421,6 +421,25 @@ two confirmation bounds and expirations, and `action_permission: "none"`.
 Receipts bind this report to the selected agreement, view, and reference time.
 The policy relies on separately justified delay bounds and clock assumptions.
 
+#### Review the funding sequence
+
+Set `policy.include_funding_sequence` to `true` to compare the momentum
+acknowledged by the verified short Create signature with the successful long
+Create receive in each selected view. The report returns separate results for
+the recorded baseline and current head.
+
+| Status | Selected view evidence |
+| --- | --- |
+| `unobserved` | The supplied evidence lacks the verified short Create or an in-view successful long Create receive. |
+| `acknowledgment_outside_view` | The short signature and long receive verify. The exact acknowledged momentum is missing from the selected window. |
+| `earlier_acknowledgment` | The short Create acknowledges a momentum earlier than the long receive's inclusion. A later signing time is still possible. |
+| `acknowledgment_covers_long_receive` | The short Create acknowledges the exact long receive's momentum or a verified successor. |
+
+The result binds an observation context. It has `action_permission: "none"`.
+The [staged funding protocol](https://github.com/edgepillar/ptlc-research/blob/e6ee348c6520a2a0862e421347547dfeca346356/docs/NOM_REFERENCE_CLIENT_PROTOCOL.md#required-party-sequence)
+also requires a current entry check and long pre-signature verification before
+short funding. The signer's actual sequence of actions needs separate evidence.
+
 ### Reproduce a saved review
 
 The receipt mode binds the resolution manifest digest, agreement digest, chain

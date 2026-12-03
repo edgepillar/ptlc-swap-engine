@@ -42,3 +42,26 @@ fn a_failed_claim_does_not_consume_the_entry_and_funder_credit_needs_inclusion()
     }));
     assert_eq!(resolve_paths(failed, refund(payout::Observation::AwaitingContractReceive)).unwrap(), Resolution::Unresolved);
 }
+
+#[test]
+fn funding_sequence_requires_the_exact_acknowledgment_in_the_same_view() {
+    let view = view::fixture_model_window(69, momentum(1), &[
+        (momentum(2), 102, vec![]), (momentum(3), 103, vec![block(7)]), (momentum(4), 104, vec![]),
+    ]);
+    let accepted = funding::Observation::AcceptedInView {
+        send_included_at: momentum(2), receive: block(7), receive_included_at: momentum(3),
+    };
+    for (acknowledgment, relation) in [
+        (momentum(2), FundingSequenceRelation::EarlierAcknowledgment),
+        (momentum(3), FundingSequenceRelation::AcknowledgmentCoversLongReceive),
+        (momentum(4), FundingSequenceRelation::AcknowledgmentCoversLongReceive),
+        (MomentumId { hash: [9; 32], ..momentum(3) }, FundingSequenceRelation::AcknowledgmentOutsideView),
+        (momentum(5), FundingSequenceRelation::AcknowledgmentOutsideView),
+    ] {
+        assert_eq!(funding_sequence(&view, Some(acknowledgment), Some(accepted)), Some(FundingSequence {
+            short_acknowledgment: acknowledgment, long_receive_included_at: momentum(3), relation,
+        }));
+    }
+    assert_eq!(funding_sequence(&view, None, Some(accepted)), None);
+    assert_eq!(funding_sequence(&view, Some(momentum(3)), None), None);
+}

@@ -1,4 +1,5 @@
-use ptlc_swap_engine::{exchange::{CaptureError, resolution::{LegResolution, Resolution, review::{self, Depth, LegDepth, Review}}},
+use ptlc_swap_engine::{exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
+    Reconciliation, Resolution, review::{self, Depth, LegDepth, Review}}},
     funding, view::{MomentumId, Relation}, view_history::Checkpoint};
 use serde_json::{Value, json};
 
@@ -70,6 +71,23 @@ pub(super) fn disclosure_timing(budget: funding::DisclosureBudget, timing: fundi
         "short":window(timing.short), "long":window(timing.long),
         "action_permission":"none",
     })
+}
+
+pub(super) fn funding_sequence(replay: &Reconciliation) -> Value {
+    let describe = |sequence: Option<FundingSequence>| {
+        let Some(sequence) = sequence else {
+            return json!({"status":"unobserved"});
+        };
+        let status = match sequence.relation {
+            FundingSequenceRelation::AcknowledgmentOutsideView => "acknowledgment_outside_view",
+            FundingSequenceRelation::EarlierAcknowledgment => "earlier_acknowledgment",
+            FundingSequenceRelation::AcknowledgmentCoversLongReceive => "acknowledgment_covers_long_receive",
+        };
+        json!({"status":status, "short_acknowledgment":momentum(sequence.short_acknowledgment),
+            "long_receive_included_at":momentum(sequence.long_receive_included_at)})
+    };
+    json!({"previous":describe(replay.previous.funding_sequence), "current":describe(replay.current.funding_sequence),
+        "action_permission":"none"})
 }
 
 pub fn error(error: CaptureError) -> &'static str {
