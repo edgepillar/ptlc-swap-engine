@@ -330,6 +330,25 @@ windows from the exact regtest genesis and checked independent refusal
 vectors for target, work and median-time errors.
 [Native regtest header verification](evidence/bitcoin-regtest-headers-native.json).
 
+Add `header_window.block_archive` to enumerate references to the funding
+outpoint in every full block from its funding height through the selected
+tip, inclusive. Each ordered entry supplies `height`, `block_hash`,
+`raw_block` and `sha256`. This mode accepts up to 64 blocks and 32 MiB
+in total, with the existing 4,000,000-byte limit per block. It checks
+complete coverage against the exact header window, each block's SHA-256,
+transaction merkle root and witness commitment, and the exact captured
+funding transaction at its proven index.
+
+`funding_spend_scan` reports each matching input with its block, position,
+txid and wtxid. It identifies a matching verified claim or refund capture
+by both transaction identifiers and preserves other witnesses and
+unclassified references. Multiple references or a reference before
+funding are reported as conflicting evidence. The archive digest binds
+the header digest, funding outpoint and ordered block pins. Zero references
+means `no_spend_observed` over this archive. UTXO status, canonicality,
+finality and action permission retain their independent criteria.
+[BIP141 transaction and witness commitments](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0141.mediawiki#commitment-structure).
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp

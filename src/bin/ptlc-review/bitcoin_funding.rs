@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use bitcoin::OutPoint;
+use bitcoin::{OutPoint, Txid, Wtxid};
 use ptlc_crypto_core::PRESIGNATURE_BYTES;
 use ptlc_swap_engine::{
     bitcoin::{
-        Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof, nom_point_lock,
+        Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof, funding_spends, nom_point_lock,
         refund_context, refund_witness, spend_capture,
     },
     funding::{self, Deposit, Observation, entry::state::EntryChange},
@@ -66,6 +66,16 @@ struct HeaderWindowInput {
     headers: PathBuf,
     #[serde(default)]
     validation: refund_context::HeaderPolicy,
+    block_archive: Option<Vec<ArchiveBlockInput>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveBlockInput {
+    height: u32,
+    block_hash: Hex<32>,
+    raw_block: PathBuf,
+    sha256: Hex<32>,
 }
 
 #[derive(Deserialize)]
@@ -223,9 +233,11 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
     let mut observed_refund = input.observed_refund.map(|refund| review_refund_witness(&matched, refund)).transpose()?;
     let mut resolution = None;
     if let Some(pin) = input.header_window {
-        let claim_inclusion = claim.as_ref().and_then(|(_, inclusion)| *inclusion);
-        let refund_inclusion = observed_refund.as_ref().and_then(|(_, inclusion)| *inclusion);
-        let selected = review_window(pin, &matched, claim_inclusion, refund_inclusion)?;
+        let claim_spend = claim.as_ref().and_then(|(_, spend)| *spend);
+        let refund_spend = observed_refund.as_ref().map(|(_, spend)| *spend);
+        let claim_inclusion = claim_spend.and_then(|spend| spend.inclusion);
+        let refund_inclusion = refund_spend.and_then(|spend| spend.inclusion);
+        let (selected, archive) = review_window(pin, &matched, claim_inclusion, refund_inclusion)?;
         let window = selected.window;
         resolution = Some((selected.resolution(), window));
         let refund = window.refund_clock(contract.refund_locktime());
@@ -267,13 +279,13 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
                 "cross_chain_clock_binding":"not_established",
             });
         }
-        if let Some((document, Some(included))) = &mut claim {
+        if let (Some((document, _)), Some(included)) = (&mut claim, claim_inclusion) {
             document["observed_claim"]["selected_window"] =
-                placement_report(window, selected.claim, *included, SpendKind::Claim);
+                placement_report(window, selected.claim, included, SpendKind::Claim);
         }
-        if let Some((document, Some(included))) = &mut observed_refund {
+        if let (Some((document, _)), Some(included)) = (&mut observed_refund, refund_inclusion) {
             document["selected_window"] = placement_report(
-                window, selected.refund.map(|refund| refund.position), *included,
+                window, selected.refund.map(|refund| refund.position), included,
                 SpendKind::Refund,
             );
             if let Some(clock) = selected.refund.and_then(|refund| refund.clock) {
@@ -284,6 +296,9 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
                 document["locktime_at_inclusion"] = json!(if clock.passed() { "satisfied" } else { "locked" });
                 document["inclusion_clock"] = json!({"kind":kind, "value":clock.next_block_clock, "locktime":locktime});
             }
+        }
+        if let Some(archive) = archive {
+            document["funding_spend_scan"] = spend_archive_report(window, archive, claim_spend, refund_spend);
         }
     }
     if let Some((claim, _)) = claim {
@@ -327,7 +342,7 @@ fn spend_resolution_report(
 fn review_claim_template(
     matched: &funding_proof::MatchedOutput,
     input: ClaimTemplateInput,
-) -> Result<(Value, Option<claim_witness::Inclusion>), &'static str> {
+) -> Result<(Value, Option<ObservedSpend>), &'static str> {
     let bytes = read_bounded(&input.raw_transaction, claim_template::MAX_TEMPLATE_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_claim_read",
         InputError::Size => "bitcoin_claim_size",
@@ -369,19 +384,26 @@ fn review_claim_template(
         }
         document["alice_pre_signature"] = pre_report;
     }
-    let included = if let Some(observed) = input.observed_claim {
-        let (report, included) = review_claim_witness(&template, observed, pre_nonce.as_ref())?;
+    let observed = if let Some(observed) = input.observed_claim {
+        let (report, spend) = review_claim_witness(&template, observed, pre_nonce.as_ref())?;
         document["observed_claim"] = report;
-        included
+        Some(spend)
     } else {
         None
     };
-    Ok((document, included))
+    Ok((document, observed))
+}
+
+#[derive(Clone, Copy)]
+struct ObservedSpend {
+    txid: Txid,
+    wtxid: Wtxid,
+    inclusion: Option<spend_capture::Inclusion>,
 }
 
 fn review_claim_witness(
     claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<&[u8; PRESIGNATURE_BYTES]>,
-) -> Result<(Value, Option<claim_witness::Inclusion>), &'static str> {
+) -> Result<(Value, ObservedSpend), &'static str> {
     let bytes = read_bounded(&input.raw_transaction, claim_witness::MAX_CLAIM_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_claim_capture_read",
         InputError::Size => "bitcoin_claim_capture_size",
@@ -408,12 +430,12 @@ fn review_claim_witness(
             "different"
         });
     }
-    Ok((report, checked.inclusion))
+    Ok((report, ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion }))
 }
 
 fn review_refund_witness(
     funding: &funding_proof::MatchedOutput, input: ObservedRefundInput,
-) -> Result<(Value, Option<spend_capture::Inclusion>), &'static str> {
+) -> Result<(Value, ObservedSpend), &'static str> {
     let bytes = read_bounded(&input.raw_transaction, refund_witness::MAX_REFUND_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_refund_capture_read",
         InputError::Size => "bitcoin_refund_capture_size",
@@ -443,7 +465,7 @@ fn review_refund_witness(
         "canonicality":"not_established", "finality":"not_established",
         "relay_policy":"not_established", "action_permission":"none",
     });
-    Ok((report, checked.inclusion))
+    Ok((report, ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion }))
 }
 
 fn spend_inclusion(included: spend_capture::Inclusion) -> Value {
@@ -741,7 +763,7 @@ fn claim_error(failure: claim_template::Error) -> &'static str {
 fn review_window(
     pin: HeaderWindowInput, funding: &funding_proof::MatchedOutput,
     claim: Option<spend_capture::Inclusion>, refund: Option<spend_capture::Inclusion>,
-) -> Result<refund_context::SpendWindow, &'static str> {
+) -> Result<(refund_context::SpendWindow, Option<funding_spends::Review>), &'static str> {
     let anchor = refund_context::Anchor {
         height: pin.anchor_height,
         block_hash: hex(&pin.anchor_hash.0).parse().map_err(|_| "bitcoin_header_anchor")?,
@@ -751,8 +773,93 @@ fn review_window(
         InputError::Read => "bitcoin_header_window_read",
         InputError::Size => "bitcoin_header_window_size",
     })?;
-    refund_context::review_spends_with_policy(&bytes, anchor, tip, funding, claim, refund, pin.validation)
-        .map_err(refund_error)
+    let selected = refund_context::review_spends_with_policy(&bytes, anchor, tip, funding, claim, refund, pin.validation)
+        .map_err(refund_error)?;
+    let archive = pin.block_archive.map(|pins| review_block_archive(&pins, &bytes, &selected.window, funding)).transpose()?;
+    Ok((selected, archive))
+}
+
+fn review_block_archive(
+    pins: &[ArchiveBlockInput], headers: &[u8], window: &refund_context::Window,
+    funding: &funding_proof::MatchedOutput,
+) -> Result<funding_spends::Review, &'static str> {
+    let coverage = (window.tip.height - window.funding_height) as usize + 1;
+    if coverage > funding_spends::MAX_BLOCKS || pins.len() != coverage {
+        return Err("bitcoin_spend_archive_coverage");
+    }
+    let mut remaining = funding_spends::MAX_ARCHIVE_BYTES;
+    let mut captures = Vec::with_capacity(pins.len());
+    for pin in pins {
+        let hash = hex(&pin.block_hash.0).parse().map_err(|_| "bitcoin_spend_archive_block_hash")?;
+        let limit = remaining.min(spend_capture::MAX_BLOCK_BYTES);
+        let bytes = read_bounded(&pin.raw_block, limit).map_err(|error| match error {
+            InputError::Read => "bitcoin_spend_archive_read",
+            InputError::Size => "bitcoin_spend_archive_size",
+        })?;
+        remaining -= bytes.len();
+        captures.push((pin.height, OwnedBlockCapture { hash, bytes, sha256: pin.sha256.0 }));
+    }
+    let blocks: Vec<_> = captures.iter().map(|(height, block)| funding_spends::BlockPin {
+        height: *height, block: block.capture(),
+    }).collect();
+    funding_spends::review(funding, window, headers, &blocks).map_err(spend_archive_error)
+}
+
+fn spend_archive_report(
+    window: refund_context::Window, checked: funding_spends::Review,
+    claim: Option<ObservedSpend>, refund: Option<ObservedSpend>,
+) -> Value {
+    let status = match checked.spends.as_slice() {
+        [] => "no_spend_observed",
+        [spend] if spend.before_funding => "spend_before_funding",
+        [_] => "spend_observed",
+        _ => "conflicting_spends_observed",
+    };
+    let spends: Vec<_> = checked.spends.iter().map(|spend| {
+        let txid = spend.txid;
+        let wtxid = spend.wtxid;
+        let matches = |known: ObservedSpend| known.txid == txid && known.wtxid == wtxid;
+        let classification = if claim.is_some_and(matches) {
+            "matched_claim_capture"
+        } else if refund.is_some_and(matches) {
+            "matched_refund_capture"
+        } else if [claim, refund].into_iter().flatten().any(|known| known.txid == txid) {
+            "different_witness_for_known_transaction"
+        } else {
+            "unclassified"
+        };
+        json!({
+            "txid":txid.to_string(), "wtxid":wtxid.to_string(), "block_hash":spend.block.to_string(),
+            "height":spend.height, "transaction_index":spend.transaction_index, "input_index":spend.input_index,
+            "before_funding":spend.before_funding, "classification":classification,
+        })
+    }).collect();
+    json!({
+        "status":status,"scope":"funding_to_selected_tip","funding_height":window.funding_height,
+        "tip":{"hash":window.tip.block_hash.to_string(),"height":window.tip.height},
+        "header_window_sha256":hex(&window.header_bytes_sha256), "archive_sha256":hex(&checked.archive_sha256),
+        "block_count":checked.block_count, "spends":spends,
+        "canonicality":"not_established", "finality":"not_established",
+        "utxo_status":"not_established", "action_permission":"none",
+    })
+}
+
+fn spend_archive_error(error: funding_spends::Error) -> &'static str {
+    use funding_spends::Error as ArchiveError;
+    use spend_capture::Error as BlockError;
+    match error {
+        ArchiveError::Window => "bitcoin_spend_archive_window",
+        ArchiveError::Coverage => "bitcoin_spend_archive_coverage",
+        ArchiveError::Size => "bitcoin_spend_archive_size",
+        ArchiveError::BlockPosition(_) => "bitcoin_spend_archive_position",
+        ArchiveError::Block { error: BlockError::BlockDigest, .. } => "bitcoin_spend_archive_digest",
+        ArchiveError::Block { error: BlockError::BlockWitnessCommitment, .. } => "bitcoin_spend_archive_witness_commitment",
+        ArchiveError::Block { .. } => "bitcoin_spend_archive_block",
+        ArchiveError::FundingPosition => "bitcoin_spend_archive_funding_position",
+        ArchiveError::FundingCapture => "bitcoin_spend_archive_funding_capture",
+        ArchiveError::FundingRepeated(_) => "bitcoin_spend_archive_funding_repeated",
+        ArchiveError::SpendLimit => "bitcoin_spend_archive_reference_limit",
+    }
 }
 
 fn refund_error(failure: refund_context::Error) -> &'static str {

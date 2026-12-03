@@ -2437,6 +2437,94 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
 }
 
 #[test]
+fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend_references() {
+    use bitcoin::{Block, Witness, consensus::{deserialize, serialize}, hex::FromHex};
+
+    let root = directory();
+    let input = root.join("funding-archive.json");
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_spend_archive_v1.json")).unwrap();
+    let refunds: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_witness_v1.json")).unwrap();
+    let refund = &refunds["profiles"]["time"];
+    let write = |name: &str, field: &Value| {
+        let path = root.join(name);
+        fs::write(&path, Vec::from_hex(field.as_str().unwrap()).unwrap()).unwrap();
+        path
+    };
+    let run = |config: &Value| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
+    };
+    let report = |config: &Value| {
+        let output = run(config);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        assert!(!serialized.contains(refund["refund_hex"].as_str().unwrap()));
+        serde_json::from_str::<Value>(&serialized).unwrap()
+    };
+    for (name, case) in vector["cases"].as_object().unwrap() {
+        let archive = case["archive"].as_array().unwrap();
+        let pins: Vec<_> = archive.iter().map(|block| json!({
+            "height":block["height"],"block_hash":block["hash"],"sha256":block["sha256"],
+            "raw_block":write(&format!("block-{}.bin",block["height"].as_u64().unwrap()), &block["hex"]),
+        })).collect();
+        let funding = write("funding.bin", &refund["funding_hex"]);
+        let mut config = json!({
+            "schema":"ptlc-bitcoin-funding-proof-v1",
+            "alice_xonly":refunds["alice_xonly"],"bob_xonly":refunds["bob_xonly"],"amount_sat":refunds["amount_sat"],
+            "refund_locktime":refund["locktime"],"txid":refund["txid"],"vout":refund["vout"],"raw_transaction":funding,
+            "inclusion":{
+                "block_hash":archive[0]["hash"],"merkle_block":write("funding-proof.bin", &case["funding_merkle_hex"]),
+            },
+            "header_window":{
+                "headers":write("headers.bin", &case["headers_hex"]),"anchor_hash":vector["genesis_hash"],
+                "anchor_height":0,"tip_hash":case["tip_hash"],"validation":"bitcoin_core_regtest",
+                "block_archive":pins,
+            },
+            "observed_refund":{
+                "recipient_output_key":refund["recipient_output_key"],"fee_sat":refund["fee_sat"],
+                "raw_transaction":write("refund.bin", &refund["refund_hex"]),"sha256":refund["refund_sha256"],
+            },
+        });
+        let reviewed = report(&config);
+        assert_eq!(reviewed["funding_spend_scan"], json!({
+            "status":case["status"],"scope":"funding_to_selected_tip","funding_height":1,
+            "tip":{"hash":case["tip_hash"],"height":3},"header_window_sha256":case["headers_sha256"],
+            "archive_sha256":case["archive_sha256"],"block_count":3,"spends":case["spends"],
+            "canonicality":"not_established","finality":"not_established","utxo_status":"not_established",
+            "action_permission":"none",
+        }), "{name}");
+        assert_eq!(reviewed["unspent_status"], "not_established");
+        if name == "known_refund" {
+            config["observed_refund"] = Value::Null;
+            assert_eq!(report(&config)["funding_spend_scan"]["spends"][0]["classification"], "unclassified");
+            let mut missing = config.clone();
+            missing["header_window"]["block_archive"].as_array_mut().unwrap().pop().unwrap();
+            assert_proof_error(run(&missing), "bitcoin_spend_archive_coverage");
+            let mut reordered = config.clone();
+            reordered["header_window"]["block_archive"].as_array_mut().unwrap().swap(0, 1);
+            assert_proof_error(run(&reordered), "bitcoin_spend_archive_position");
+            let mut changed = config.clone();
+            changed["header_window"]["block_archive"][1]["sha256"] = json!("00".repeat(32));
+            assert_proof_error(run(&changed), "bitcoin_spend_archive_digest");
+            let raw = Vec::from_hex(archive[1]["hex"].as_str().unwrap()).unwrap();
+            let mut block: Block = deserialize(&raw).unwrap();
+            block.txdata[0].input[0].witness = Witness::from_slice(&[[1; 32]]);
+            let mutated = serialize(&block);
+            fs::write(root.join("block-2.bin"), &mutated).unwrap();
+            changed["header_window"]["block_archive"][1]["sha256"] = json!(hex(&Sha256::digest(&mutated)));
+            assert_proof_error(run(&changed), "bitcoin_spend_archive_witness_commitment");
+            fs::write(root.join("block-2.bin"), raw).unwrap();
+
+            let mut altered_funding: bitcoin::Transaction = deserialize(&fs::read(&funding).unwrap()).unwrap();
+            altered_funding.input[0].witness = Witness::from_slice(&[[1]]);
+            fs::write(&funding, serialize(&altered_funding)).unwrap();
+            assert_proof_error(run(&config), "bitcoin_spend_archive_funding_capture");
+        }
+    }
+}
+
+#[test]
 fn bitcoin_regtest_header_window_requires_genesis_work_and_contextual_median_time() {
     use bitcoin::hex::FromHex;
 

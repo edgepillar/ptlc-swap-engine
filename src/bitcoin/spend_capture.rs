@@ -61,6 +61,18 @@ pub(super) fn transaction(capture: Capture<'_>, limit: usize) -> Result<Transact
 pub(super) fn check_block(
     transaction: &Transaction, txid: Txid, spent_outpoint: OutPoint, selected: BlockCapture<'_>,
 ) -> Result<Inclusion, Error> {
+    let (block, ids) = checked_block(selected)?;
+    let index = ids.iter().position(|id| *id == txid).ok_or(Error::TransactionMissing)?;
+    if &block.txdata[index] != transaction {
+        return Err(Error::DifferentWitness);
+    }
+    let funding_index = ids.iter().position(|id| *id == spent_outpoint.txid);
+    Ok(Inclusion {
+        block: selected.hash, index, block_sha256: selected.capture.sha256, spent_outpoint, funding_index,
+    })
+}
+
+pub(super) fn checked_block(selected: BlockCapture<'_>) -> Result<(Block, Vec<Txid>), Error> {
     let capture = selected.capture;
     if capture.bytes.len() > MAX_BLOCK_BYTES {
         return Err(Error::BlockSize);
@@ -78,27 +90,17 @@ pub(super) fn check_block(
     if !block.check_merkle_root() {
         return Err(Error::TransactionRoot);
     }
-    let mut ids = HashSet::with_capacity(block.txdata.len());
-    let mut member = None;
-    let mut funding_index = None;
+    let mut unique = HashSet::with_capacity(block.txdata.len());
+    let mut ids = Vec::with_capacity(block.txdata.len());
     for (index, candidate) in block.txdata.iter().enumerate() {
         let id = candidate.compute_txid();
-        if candidate.is_coinbase() != (index == 0) || !ids.insert(id) {
+        if candidate.is_coinbase() != (index == 0) || !unique.insert(id) {
             return Err(Error::BlockTransactions);
         }
-        if id == txid {
-            member = Some((index, candidate));
-        }
-        if id == spent_outpoint.txid {
-            funding_index = Some(index);
-        }
-    }
-    let (index, member) = member.ok_or(Error::TransactionMissing)?;
-    if member != transaction {
-        return Err(Error::DifferentWitness);
+        ids.push(id);
     }
     if !block.check_witness_commitment() {
         return Err(Error::BlockWitnessCommitment);
     }
-    Ok(Inclusion { block: selected.hash, index, block_sha256: capture.sha256, spent_outpoint, funding_index })
+    Ok((block, ids))
 }
