@@ -7,12 +7,12 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Hash, MAX_ORIGINAL, fixed};
+use crate::{Error, Hash, fixed};
 
 const NAME: &str = "nom-recovery-v1.log";
 const MAGIC: &[u8] = b"PTLC-NOM-RECOVERY-v1\0";
 const HEADER: usize = MAGIC.len() + 32;
-const MAX_RECORD: usize = 1 + 96 + MAX_ORIGINAL;
+const MAX_RECORD: usize = 1 + 96 + crate::rpc::MAX_CAPTURE_BYTES;
 const MAX_FRAMES: usize = 4;
 const MAX_LOG: usize = HEADER + MAX_FRAMES * (4 + 32 + MAX_RECORD);
 

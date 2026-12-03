@@ -4,6 +4,9 @@
 //! Durable recovery of public completions for the fixed-recipient NoM profile.
 
 mod log;
+mod rpc;
+
+pub use rpc::{RpcError, RpcObservation};
 
 use std::{io, path::Path};
 
@@ -33,12 +36,19 @@ pub enum Error {
     Unlock(UnlockError),
     Recovery(RecoveryError),
     Original(OriginalError),
+    Rpc(RpcError),
     Storage(io::Error),
 }
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Storage(error)
+    }
+}
+
+impl From<RpcError> for Error {
+    fn from(error: RpcError) -> Self {
+        Self::Rpc(error)
     }
 }
 
@@ -158,22 +168,31 @@ impl StoredOriginal {
     }
 
     fn encode_into(&self, bytes: &mut Vec<u8>) {
-        bytes.extend(self.original_digest);
-        bytes.extend(self.block_hash);
-        bytes.extend(&self.original);
+        encode_selected(bytes, &self.original_digest, &self.block_hash, &self.original);
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let (identifiers, original) = bytes.split_at_checked(64).ok_or(Error::InvalidJournal)?;
-        if original.is_empty() || original.len() > MAX_ORIGINAL {
-            return Err(Error::InvalidJournal);
-        }
+        let (original_digest, block_hash, original) = decode_selected(bytes, MAX_ORIGINAL)?;
         Ok(Self {
-            original_digest: fixed(&identifiers[..32])?,
-            block_hash: fixed(&identifiers[32..])?,
+            original_digest,
+            block_hash,
             original: original.to_vec(),
         })
     }
+}
+
+fn encode_selected(bytes: &mut Vec<u8>, digest: &Hash, block_hash: &Hash, selected: &[u8]) {
+    bytes.extend(digest);
+    bytes.extend(block_hash);
+    bytes.extend(selected);
+}
+
+fn decode_selected(bytes: &[u8], limit: usize) -> Result<(Hash, Hash, &[u8]), Error> {
+    let (identifiers, selected) = bytes.split_at_checked(64).ok_or(Error::InvalidJournal)?;
+    if selected.is_empty() || selected.len() > limit {
+        return Err(Error::InvalidJournal);
+    }
+    Ok((fixed(&identifiers[..32])?, fixed(&identifiers[32..])?, selected))
 }
 
 fn fixed<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
@@ -189,8 +208,39 @@ pub enum Status {
     HandoffOutcomeUnknown,
 }
 
+#[derive(Eq, PartialEq)]
+enum ShortEvidence {
+    Original(StoredOriginal),
+    Rpc { block_json: Vec<u8>, capture_digest: Hash, block_hash: Hash },
+}
+
+impl ShortEvidence {
+    fn check(&self, recovery: &FixedRecovery<'_>) -> Result<(), Error> {
+        match self {
+            Self::Original(original) => recovery.check_short_original(&original.verify()?).map_err(Error::Recovery),
+            Self::Rpc { block_json, capture_digest, block_hash } => {
+                rpc::with_verified(block_json, capture_digest, block_hash, |send| {
+                    recovery.check_short_send(send).map_err(Error::Recovery)
+                })
+            }
+        }
+    }
+
+    fn recover(&self, recovery: &FixedRecovery<'_>) -> Result<Signature, Error> {
+        match self {
+            Self::Original(original) => recovery.recover_from_short(&original.verify()?)
+                .map(|result| result.signature).map_err(Error::Recovery),
+            Self::Rpc { block_json, capture_digest, block_hash } => {
+                rpc::with_verified(block_json, capture_digest, block_hash, |send| {
+                    recovery.recover_from_short_send(send).map_err(Error::Recovery)
+                })
+            }
+        }
+    }
+}
+
 enum Event {
-    Charge(Hash, StoredOriginal),
+    Charge(Hash, ShortEvidence),
     Completion(Signature),
     LongOriginal(StoredOriginal),
     Handoff,
@@ -199,10 +249,16 @@ enum Event {
 impl Event {
     fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Charge(receipt, original) => {
+            Self::Charge(receipt, ShortEvidence::Original(original)) => {
                 let mut bytes = vec![1];
                 bytes.extend(receipt);
                 original.encode_into(&mut bytes);
+                bytes
+            }
+            Self::Charge(receipt, ShortEvidence::Rpc { block_json, capture_digest, block_hash }) => {
+                let mut bytes = vec![5];
+                bytes.extend(receipt);
+                encode_selected(&mut bytes, capture_digest, block_hash, block_json);
                 bytes
             }
             Self::Completion(signature) => std::iter::once(2).chain(*signature).collect(),
@@ -217,9 +273,15 @@ impl Event {
 
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
         match bytes.split_first() {
-            Some((1, body)) => {
+            Some((tag @ (1 | 5), body)) => {
                 let (receipt, original) = body.split_at_checked(32).ok_or(Error::InvalidJournal)?;
-                Ok(Self::Charge(fixed(receipt)?, StoredOriginal::decode(original)?))
+                let evidence = if *tag == 1 {
+                    ShortEvidence::Original(StoredOriginal::decode(original)?)
+                } else {
+                    let (capture_digest, block_hash, block_json) = decode_selected(original, rpc::MAX_CAPTURE_BYTES)?;
+                    ShortEvidence::Rpc { block_json: block_json.to_vec(), capture_digest, block_hash }
+                };
+                Ok(Self::Charge(fixed(receipt)?, evidence))
             }
             Some((2, body)) => Ok(Self::Completion(fixed(body)?)),
             Some((3, body)) => Ok(Self::LongOriginal(StoredOriginal::decode(body)?)),
@@ -231,7 +293,7 @@ impl Event {
 
 #[derive(Default)]
 struct State {
-    short: Option<(Hash, StoredOriginal)>,
+    short: Option<(Hash, ShortEvidence)>,
     completion: Option<Signature>,
     long: Option<StoredOriginal>,
     handoff: bool,
@@ -254,7 +316,7 @@ impl State {
                 if receipt == [0; 32] {
                     return Err(Error::Observation);
                 }
-                recovery.check_short_original(&short.verify()?).map_err(Error::Recovery)?;
+                short.check(recovery)?;
                 self.short = Some((receipt, short));
             }
             (Status::RecoveryOutcomeUnknown, Event::Completion(completion)) => {
@@ -317,25 +379,57 @@ impl<'a> RecoveryJournal<'a> {
         self.recover_with(observed, || {})
     }
 
+    /// Recover from an admitted exact block JSON capture before contract receive.
+    /// The caller authenticates the observer and selects the captured bytes.
+    pub fn recover_from_rpc(&mut self, observed: RpcObservation<'_>) -> Result<Signature, Error> {
+        self.recover_from_rpc_with(observed, || {})
+    }
+
+    fn recover_from_rpc_with(
+        &mut self,
+        observed: RpcObservation<'_>,
+        after_charge: impl FnOnce(),
+    ) -> Result<Signature, Error> {
+        if observed.block_json.is_empty() || observed.block_json.len() > rpc::MAX_CAPTURE_BYTES {
+            return Err(RpcError::Size.into());
+        }
+        let short = ShortEvidence::Rpc {
+            block_json: observed.block_json.to_vec(),
+            capture_digest: observed.capture_digest,
+            block_hash: observed.block_hash,
+        };
+        self.recover_evidence(observed.receipt_digest, short, after_charge)
+    }
+
     fn recover_with(
         &mut self,
         observed: ShortObservation<'_>,
         after_charge: impl FnOnce(),
     ) -> Result<Signature, Error> {
         self.log.check()?;
-        let short = observed.selection.verify()?;
-        let selected = StoredOriginal::from_verified(&short);
+        let selected = ShortEvidence::Original(StoredOriginal::from_verified(&observed.selection.verify()?));
+        self.recover_evidence(observed.receipt_digest, selected, after_charge)
+    }
+
+    fn recover_evidence(
+        &mut self,
+        receipt_digest: Hash,
+        selected: ShortEvidence,
+        after_charge: impl FnOnce(),
+    ) -> Result<Signature, Error> {
+        self.log.check()?;
         if let Some((receipt, original)) = &self.state.short {
-            if *receipt != observed.receipt_digest || *original != selected {
+            if *receipt != receipt_digest || *original != selected {
                 return Err(Error::DifferentOriginal);
             }
             return self.state.completion.ok_or(Error::RecoveryOutcomeUnknown);
         }
-        self.append(Event::Charge(observed.receipt_digest, selected))?;
+        self.append(Event::Charge(receipt_digest, selected))?;
         after_charge();
-        let completed = self.recovery.recover_from_short(&short).map_err(Error::Recovery)?;
-        self.append(Event::Completion(completed.signature))?;
-        Ok(completed.signature)
+        let (_, short) = self.state.short.as_ref().ok_or(Error::InvalidJournal)?;
+        let completed = short.recover(&self.recovery)?;
+        self.append(Event::Completion(completed))?;
+        Ok(completed)
     }
 
     /// Retain separately supplied exact long bytes after checking the durable completion.

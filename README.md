@@ -25,6 +25,33 @@ journal gives no authority to the receipt digest by itself.
    bytes and both identifiers. A repeated explicit request returns the same
    original and leaves the outcome unknown.
 
+## Observed RPC sends
+
+`recover_from_rpc` accepts one exact block JSON object from an admitted
+observation, a separately selected SHA-256 capture digest and the expected
+NoM block hash. It verifies the signed account fields and the short entry's
+BIP340 witness before recording the charge. RPC confirmation and paired block
+fields carry no authority in this path. The charge retains the exact JSON
+object, its two identifiers and the observer's receipt digest. Replay
+rechecks the capture before accepting the retained state. Original protobuf
+charges use their existing event format.
+
+The pinned node's address pool query is keyed by the sender account.
+`getAccountBlockByHash` reads committed blocks. The unreceived mailbox lists
+committed sends and can omit a send once a receive is present in the account
+store. These paths expose structured account objects. The source adapter
+must retain the selected object bytes and authenticate the observation and
+its receipt. A missed object or a failed publish response establishes no
+conclusion about disclosure. [Pinned ledger API](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L123-L185).
+[Pinned mailbox scan](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L343-L371).
+
+The RPC capture can supply the short witness before a receive is known.
+The long handoff still requires a separately selected signed protobuf
+original. A recovered completion or retained RPC object does not satisfy
+that handoff requirement.
+
+## Storage
+
 Setup uses a separate `create` operation. Reopen requires a private regular
 file and exclusive advisory ownership. It checks the agreement, record hash
 chain and state transitions. Reopen syncs a valid journal before making its
@@ -37,17 +64,18 @@ the in-memory owner refuse further use until the journal is reopened.
 ## Offline tests
 
 Use a sibling `ptlc-crypto-core` checkout at
-`cb13a2642f7a5db19464e16e3670664c648d02d9` with the pinned dependency
+`7233cf81dc77e30f182d46fa362fd1f409140e5f` with the pinned dependency
 sources available locally. Set `TMPDIR` to a
-dedicated scratch directory. The tests use the core's two existing synthetic
-account-block fixtures and write private regular files. Two tests kill a
-child holding the journal lock immediately after a durable transition.
+dedicated scratch directory. The tests use the core's synthetic account-block
+fixtures and local JSON projections of the same signed fields. Three tests
+kill a child holding the journal lock immediately after a durable transition.
 
 ```sh
 cargo test --offline --release
 ```
 
 [Native recovery journal verification](evidence/nom-recovery-journal.json).
+[Native RPC witness verification](evidence/nom-rpc-witness.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

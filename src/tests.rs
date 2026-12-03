@@ -102,6 +102,18 @@ fn observation(original: &StoredOriginal) -> ShortObservation<'_> {
     ShortObservation { selection: selection(original), receipt_digest: [2; 32] }
 }
 
+const SHORT_RPC: &[u8] = include_bytes!("../fixtures/nom_short_rpc_v1.json");
+const LONG_RPC: &[u8] = include_bytes!("../fixtures/nom_long_rpc_v1.json");
+
+fn rpc_observation(block_json: &[u8], block_hash: Hash) -> RpcObservation<'_> {
+    RpcObservation {
+        block_json,
+        capture_digest: Sha256::digest(block_json).into(),
+        block_hash,
+        receipt_digest: [2; 32],
+    }
+}
+
 #[test]
 fn retains_completion_and_handoff_in_separate_durable_steps() {
     let fixtures = fixtures();
@@ -168,7 +180,7 @@ fn rejects_a_framed_but_invalid_replayed_completion() {
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();
     let path = directory();
     let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
-    journal.append(Event::Charge([2; 32], fixtures.short)).unwrap();
+    journal.append(Event::Charge([2; 32], ShortEvidence::Original(fixtures.short))).unwrap();
     let mut altered = fixtures.completion;
     altered[63] ^= 1;
     journal.log.append(&Event::Completion(altered).encode()).unwrap();
@@ -190,6 +202,9 @@ fn crash_child() {
     };
     match cut.as_str() {
         "charge" => { journal.recover_with(observation(&fixtures.short), pause).unwrap(); }
+        "rpc-charge" => {
+            journal.recover_from_rpc_with(rpc_observation(SHORT_RPC, fixtures.short.block_hash), pause).unwrap();
+        }
         "handoff" => { journal.prepare_handoff_with(pause).unwrap(); }
         _ => panic!("unknown crash cut"),
     }
@@ -237,4 +252,86 @@ fn kill_after_handoff_preserves_unknown_and_the_exact_bytes() {
     let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
     assert_eq!(journal.prepare_handoff().unwrap(), fixtures.long);
+}
+
+#[test]
+fn recovers_from_the_exact_rpc_capture_before_receive() {
+    let fixtures = fixtures();
+    let block = fixture(SHORT_RPC, "18f692dc5f3119e322f90f70c1fc0cc5da2d5187ce1161938b8e32183dd33e33");
+    assert_eq!(block["confirmationDetail"], Value::Null);
+    assert_eq!(block["pairedAccountBlock"], Value::Null);
+    assert_eq!(fixed_hex::<32>(&block["hash"]), fixtures.short.block_hash);
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let select = || rpc_observation(SHORT_RPC, fixtures.short.block_hash);
+    assert_eq!(journal.recover_from_rpc(select()).unwrap(), fixtures.completion);
+    assert!(matches!(journal.prepare_handoff(), Err(Error::OutOfOrder)));
+    drop(journal);
+
+    let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
+    assert_eq!(journal.recover_from_rpc(select()).unwrap(), fixtures.completion);
+    let mut reformatted = SHORT_RPC.to_vec();
+    reformatted.push(b' ');
+    assert!(matches!(journal.recover_from_rpc(rpc_observation(&reformatted, fixtures.short.block_hash)),
+        Err(Error::DifferentOriginal)));
+    assert!(matches!(journal.recover(observation(&fixtures.short)), Err(Error::DifferentOriginal)));
+    journal.retain_long(selection(&fixtures.long)).unwrap();
+    assert_eq!(journal.prepare_handoff().unwrap(), fixtures.long);
+}
+
+#[test]
+fn refuses_invalid_rpc_captures_before_charging() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let hash = fixtures.short.block_hash;
+    let mut wrong_digest = rpc_observation(SHORT_RPC, hash);
+    wrong_digest.capture_digest[0] ^= 1;
+    assert!(matches!(journal.recover_from_rpc(wrong_digest), Err(Error::Rpc(RpcError::CaptureDigest))));
+    assert!(matches!(journal.recover_from_rpc(rpc_observation(SHORT_RPC, fixtures.long.block_hash)),
+        Err(Error::Rpc(RpcError::Send(ptlc_crypto_core::nom_send::SendError::Hash)))));
+    assert!(matches!(journal.recover_from_rpc(rpc_observation(LONG_RPC, fixtures.long.block_hash)),
+        Err(Error::Recovery(RecoveryError::Short(UnlockError::Entry)))));
+
+    let parsed = fixture(SHORT_RPC, "18f692dc5f3119e322f90f70c1fc0cc5da2d5187ce1161938b8e32183dd33e33");
+    for (field, invalid) in [
+        ("amount", Value::from("00")),
+        ("amount", Value::from("9".repeat(77))),
+        ("address", Value::from("z1invalid")),
+        ("momentumAcknowledged", Value::Array(vec![Value::from("00"), Value::from(1)])),
+        ("publicKey", Value::Null),
+    ] {
+        let mut value = parsed.clone();
+        value[field] = invalid;
+        let capture = serde_json::to_vec(&value).unwrap();
+        assert!(matches!(journal.recover_from_rpc(rpc_observation(&capture, hash)),
+            Err(Error::Rpc(RpcError::Encoding))), "{field}");
+    }
+    let mut snapshot = parsed.clone();
+    snapshot["signature"] = Value::from("A".repeat(86) + "==");
+    let snapshot = serde_json::to_vec(&snapshot).unwrap();
+    assert!(matches!(journal.recover_from_rpc(rpc_observation(&snapshot, hash)),
+        Err(Error::Rpc(RpcError::Send(ptlc_crypto_core::nom_send::SendError::Signature)))));
+    let duplicate = std::str::from_utf8(SHORT_RPC).unwrap().replace("\"version\": 1,", "\"version\": 1, \"version\": 1,");
+    assert!(matches!(journal.recover_from_rpc(rpc_observation(duplicate.as_bytes(), hash)),
+        Err(Error::Rpc(RpcError::Encoding))));
+    assert!(matches!(journal.recover_from_rpc(rpc_observation(&[0; rpc::MAX_CAPTURE_BYTES + 1], hash)),
+        Err(Error::Rpc(RpcError::Size))));
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+}
+
+#[test]
+fn kill_after_rpc_charge_preserves_capture_and_refuses_retry() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    drop(RecoveryJournal::create(&path, &terms).unwrap());
+    kill_after_sync(&path, "rpc-charge", &terms);
+    let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
+    assert_eq!(journal.status().unwrap(), Status::RecoveryOutcomeUnknown);
+    assert!(matches!(journal.recover_from_rpc(rpc_observation(SHORT_RPC, fixtures.short.block_hash)),
+        Err(Error::RecoveryOutcomeUnknown)));
+    assert!(matches!(journal.recover(observation(&fixtures.short)), Err(Error::DifferentOriginal)));
 }

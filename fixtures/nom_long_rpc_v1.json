@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "chainIdentifier": 69,
+  "blockType": 2,
+  "hash": "025aea98639c94bd9897e13294a424a1ef3c65e8672b85518f52d383804e53f9",
+  "previousHash": "95939f089d8545099800c61b55f11018636aadd594bd5ed5ee26951b2c33c99f",
+  "height": 2,
+  "momentumAcknowledged": {
+    "hash": "3e53453db59b985e45959d4550039e4e5f106a072dc5e5550147a73e829fff3e",
+    "height": 10109302
+  },
+  "address": "z1qz3s07e3cav9kmxtthpamjzyug43fda2r2g6u6",
+  "toAddress": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+  "amount": "0",
+  "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+  "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "descendantBlocks": [],
+  "data": "0zeR0/aboTxdg5c2nwBwyrmJXKt2euBX5BvmJP36BAbalUrWAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQBgq4n309uqCUqCHrj1vdolKyZ1tcgQpwPF5Jxx8uAtsOsocpc8qBzY7UwAsDwxox68lSPVq01exxiwLje3vjnw=",
+  "fusedPlasma": 73500,
+  "difficulty": 0,
+  "nonce": "0000000000000000",
+  "basePlasma": 0,
+  "usedPlasma": 73500,
+  "changesHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "publicKey": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+  "signature": "rkOXgD5X9u1wXUf11MRJ2z+Tp8xDC8GQgMaal5ZbKVx8VSOegX8W0UDxE08odt8nuYBkYXgQclh8LcC0u7LpBg==",
+  "token": null,
+  "confirmationDetail": null,
+  "pairedAccountBlock": null
+}

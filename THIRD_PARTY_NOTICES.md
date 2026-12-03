@@ -1,0 +1,20 @@
+# Third-party notices
+
+The RPC field layout follows the published account-block schema in go-zenon
+at `d44923bb3407adb8fe7649d33e6b4e47af861cd7`. The decoder is independently
+implemented using the field types and formats specified by that schema.
+[Account-block fields](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/account_block.go#L491-L528).
+[RPC wrapper](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger_types.go#L43-L82).
+
+`rpc/api/ledger.go`, `rpc/api/ledger_types.go` and `chain/nom/account_block.go`
+have matching Git blobs at the release pin and dev revision
+`e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254`.
+
+The local RPC JSON fixtures project existing signed synthetic values from
+`ptlc-crypto-core/tests/nom_send_v1.json`. No node or wallet generated the
+projection. The source fixture SHA-256 is
+`0474c6b5d2e98da3c6ce574d45315b2c87c8527c8a5a46be324d0cc566401496`.
+
+The RPC codec uses [`base64` 0.22.1](https://crates.io/crates/base64/0.22.1)
+(MIT or Apache-2.0) and [`bech32` 0.11.0](https://crates.io/crates/bech32/0.11.0)
+(MIT) as Cargo dependencies. Their original licenses remain with the crates.
