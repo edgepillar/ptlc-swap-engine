@@ -8,7 +8,8 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `8896bdcd35d2ba51b026d025579981b7b45b3038` |
+| Engine candidate | `0d03e37b99aa2713c9b7f44d6584a1bb1ce0090b` |
+| Earlier handoff-evidence candidate | `8896bdcd35d2ba51b026d025579981b7b45b3038` |
 | Earlier account-context candidate | `b97f3ebe0c999503feaa39bda6aaf6ebed164898` |
 | Earlier delayed-receive candidate | `e6da3af7149024c60d38982c80cd5458c5e8aa90` |
 | Earlier signed-view candidate | `7f49214c504aaa1929a5cb15ebcab30d65538dfd` |
@@ -33,7 +34,8 @@ Independent qualification of that revision remains open.
 | Contract execution and settlement | [Combined resolution review](evidence/nom-resolution-custody.json) | Establish canonicality, finality, matching receive execution, and payout from independent chain evidence for the selected deployment. |
 | Delayed short receipt and rollback | [Delayed-receive regression](evidence/delayed-receive-rollback-native.json) | Reproduce the strict long expiry, loss of the observed claim on rollback, and durable retention of the selected long original. Qualify a separately selected transcript with matching signed account and momentum records. |
 | Long original account context | [Account-context regression](evidence/long-account-context-native.json) | Verify the predecessor hash authenticated by the selected original and compare its membership and the signed acknowledgment across the selected views. Verify current account state separately. |
-| Long handoff evidence checks | [Current native regression](evidence/long-handoff-evidence-native.json) | Reproduce the separate outcomes for short refund, payout depth, long funding, expiry and uncertain handoff. Independently assess the current entry and authority before any external action. |
+| Long handoff evidence checks | [Handoff evidence regression](evidence/long-handoff-evidence-native.json) | Reproduce the separate outcomes for short refund, payout depth, long funding, expiry and uncertain handoff. Independently assess the current entry and authority before any external action. |
+| Retained frontier entry capture | [Current native regression](evidence/frontier-entry-capture-native.json) | Recheck the pinned RPC exchange and all long terms. Establish the entry's chain-state binding through independent evidence. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -146,7 +148,10 @@ The selected long original and unknown handoff phase stay retained. The
 account-context candidate passed 168 engine cases and four focused core original
 cases on the same platform. It checks an exact predecessor replaced at the
 same account position and a signed acknowledgment lost on a modeled fork.
-The current engine candidate passed 169 cases on that platform. The
+The earlier handoff-evidence candidate passed 169 cases on that platform.
+The current engine candidate passed 172 cases, including the exact
+frontier entry capture, mismatched terms, and unchanged funding-evidence
+disposition after a terms match. The
 same pinned core supplies the four original-wire cases from the
 account-context run. Independent reviewer acceptance remains open.
 

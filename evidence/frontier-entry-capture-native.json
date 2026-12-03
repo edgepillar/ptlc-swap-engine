@@ -1,0 +1,25 @@
+{
+  "actual_exit": 0,
+  "added_cases": [
+    "funding::tests::frontier_entry_matches_every_long_agreement_field",
+    "funding::tests::frontier_entry_requires_the_selected_request_and_a_correlated_bounded_result",
+    "retained_long_entry_capture_matches_terms_without_certifying_chain_state"
+  ],
+  "application_core": "NO_GO",
+  "case_count": 172,
+  "command": "cargo test --offline --locked --release --tests -p ptlc-swap-engine --jobs 2 -- --test-threads=4",
+  "core_tree": "1ce3c1fc5c1ec6c00692e8514be9107dafd955f9",
+  "engine_tree": "fcf1fed74411b5fefa3d6480e595e29ce6f48d48",
+  "fresh_target_directory": true,
+  "independent_review": "NOT_ESTABLISHED",
+  "lock_bytes_unchanged": true,
+  "output_complete": true,
+  "portable_input_sha256": "501a44e7f950e2ba7280a020d22b4464176d03b867904d465699e1d4ad7f0446",
+  "previous_native_evidence_sha256": "110328c006e3e592bd6549dc68317cc22f3bbbeb5a3c98624d168b8b7515e7bf",
+  "prior_core_test_count": 4,
+  "result": "PASS",
+  "schema": "ptlc-swap-engine-frontier-entry-capture-native-v1",
+  "stderr_sha256": "c2b8aa7509c82c5c6db2b3ab0e4f54cc120c105f9a8b09b2dbb7f8cbe808d874",
+  "stdout_sha256": "ba526b30ff201993308a459be9655002ccd18082dad9dcac84a90d5ed21e70a8",
+  "target": "aarch64-apple-darwin"
+}
