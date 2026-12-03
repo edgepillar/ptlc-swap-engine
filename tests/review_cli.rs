@@ -2444,7 +2444,9 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
     let input = root.join("funding-archive.json");
     let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_spend_archive_v1.json")).unwrap();
     let refunds: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_witness_v1.json")).unwrap();
-    let refund = &refunds["profiles"]["time"];
+    let claim_funding: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_proof_v1.json")).unwrap();
+    let claims: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_template_v1.json")).unwrap();
+    let claim: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_witness_v1.json")).unwrap();
     let write = |name: &str, field: &Value| {
         let path = root.join(name);
         fs::write(&path, Vec::from_hex(field.as_str().unwrap()).unwrap()).unwrap();
@@ -2459,7 +2461,8 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let serialized = String::from_utf8(output.stdout).unwrap();
         assert!(!serialized.contains(root.to_str().unwrap()));
-        assert!(!serialized.contains(refund["refund_hex"].as_str().unwrap()));
+        assert!(!serialized.contains(refunds["profiles"]["time"]["refund_hex"].as_str().unwrap()));
+        assert!(!serialized.contains(claim["transaction_hex"].as_str().unwrap()));
         serde_json::from_str::<Value>(&serialized).unwrap()
     };
     for (name, case) in vector["cases"].as_object().unwrap() {
@@ -2468,36 +2471,94 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             "height":block["height"],"block_hash":block["hash"],"sha256":block["sha256"],
             "raw_block":write(&format!("block-{}.bin",block["height"].as_u64().unwrap()), &block["hex"]),
         })).collect();
-        let funding = write("funding.bin", &refund["funding_hex"]);
+        let profile = case["profile"].as_str().unwrap_or("time");
+        let (funding_hex, locktime, txid, vout) = if profile == "claim" {
+            (&claim_funding["transaction_hex"], &claim_funding["refund_locktime"], &claim_funding["txid"], &claim_funding["vout"])
+        } else {
+            let refund = &refunds["profiles"][profile];
+            (&refund["funding_hex"], &refund["locktime"], &refund["txid"], &refund["vout"])
+        };
+        let funding = write("funding.bin", funding_hex);
         let mut config = json!({
             "schema":"ptlc-bitcoin-funding-proof-v1",
             "alice_xonly":refunds["alice_xonly"],"bob_xonly":refunds["bob_xonly"],"amount_sat":refunds["amount_sat"],
-            "refund_locktime":refund["locktime"],"txid":refund["txid"],"vout":refund["vout"],"raw_transaction":funding,
+            "refund_locktime":locktime,"txid":txid,"vout":vout,"raw_transaction":funding,
             "inclusion":{
                 "block_hash":archive[0]["hash"],"merkle_block":write("funding-proof.bin", &case["funding_merkle_hex"]),
             },
             "header_window":{
                 "headers":write("headers.bin", &case["headers_hex"]),"anchor_hash":vector["genesis_hash"],
-                "anchor_height":0,"tip_hash":case["tip_hash"],"validation":"bitcoin_core_regtest",
+                "anchor_height":0,"tip_hash":case["tip_hash"],"validation":case["validation"].as_str().unwrap_or("bitcoin_core_regtest"),
                 "block_archive":pins,
             },
-            "observed_refund":{
+        });
+        if profile == "claim" {
+            let template = &claims["cases"][0];
+            config["claim_template"] = json!({
+                "raw_transaction":write("claim-template.bin", &template["transaction_hex"]),
+                "recipient_output_key":template["recipient_output_key"], "fee_sat":template["fee_sat"],
+                "observed_claim":{
+                    "raw_transaction":write("claim.bin", &claim["transaction_hex"]), "sha256":claim["transaction_sha256"],
+                },
+            });
+        } else {
+            let refund = &refunds["profiles"][profile];
+            config["observed_refund"] = json!({
                 "recipient_output_key":refund["recipient_output_key"],"fee_sat":refund["fee_sat"],
                 "raw_transaction":write("refund.bin", &refund["refund_hex"]),"sha256":refund["refund_sha256"],
-            },
-        });
+            });
+        }
         let reviewed = report(&config);
         assert_eq!(reviewed["funding_spend_scan"], json!({
             "status":case["status"],"scope":"funding_to_selected_tip","funding_height":1,
-            "tip":{"hash":case["tip_hash"],"height":3},"header_window_sha256":case["headers_sha256"],
-            "archive_sha256":case["archive_sha256"],"block_count":3,"spends":case["spends"],
+            "tip":{"hash":case["tip_hash"],"height":archive.len()},"header_window_sha256":case["headers_sha256"],
+            "archive_sha256":case["archive_sha256"],"block_count":archive.len(),"spends":case["spends"],
             "canonicality":"not_established","finality":"not_established","utxo_status":"not_established",
             "action_permission":"none",
         }), "{name}");
         assert_eq!(reviewed["unspent_status"], "not_established");
+        let expected = match name.as_str() {
+            "no_spend" => "no_spend_observed_in_complete_archive",
+            "known_claim" => "claim_observed_in_complete_archive",
+            "known_refund" => "refund_observed_in_complete_archive",
+            "locked_refund" => "refund_locked_at_inclusion",
+            "missing_clock" => "refund_clock_not_established",
+            "different_witness" => "different_witness_for_known_transaction",
+            "competing" => "conflicting_spends_in_selected_window",
+            "before_funding" => "spend_before_funding",
+            _ => panic!("unexpected archive test {name}"),
+        };
+        let resolution = &reviewed["spend_resolution"];
+        assert_eq!(resolution["status"], expected, "{name}");
+        assert_eq!(resolution["source"], "complete_funding_block_archive");
+        assert_eq!(resolution["archive_sha256"], case["archive_sha256"]);
+        assert_eq!(resolution["selected_window"]["tip_hash"], case["tip_hash"]);
+        assert_eq!(resolution["outpoint"], json!({"txid":txid,"vout":vout}));
+        assert_eq!(resolution["canonicality"], "not_established");
+        assert_eq!(resolution["finality"], "not_established");
+        assert_eq!(resolution["action_permission"], "none");
+        match name.as_str() {
+            "known_refund" => assert_eq!(resolution["refund_inclusion_clock"], json!({
+                "kind":"previous_median_time_past","value":1_296_689_202u64,"locktime":locktime,
+            })),
+            "locked_refund" => assert_eq!(resolution["refund_inclusion_clock"], json!({
+                "kind":"including_block_height","value":2,"locktime":locktime,
+            })),
+            _ => assert!(resolution.get("refund_inclusion_clock").is_none()),
+        }
         if name == "known_refund" {
+            let outside = &refunds["cases"]["time_passed"];
+            config["observed_refund"]["inclusion"] = json!({
+                "raw_block":write("off-window-refund.bin", &outside["refund_block_hex"]),
+                "block_hash":outside["refund_block_hash"],"sha256":outside["refund_block_sha256"],
+            });
+            let alternate = report(&config);
+            assert_eq!(alternate["observed_refund"]["selected_window"]["status"], "refund_outside_selected_window");
+            assert_eq!(alternate["spend_resolution"], *resolution);
             config["observed_refund"] = Value::Null;
-            assert_eq!(report(&config)["funding_spend_scan"]["spends"][0]["classification"], "unclassified");
+            let unclassified = report(&config);
+            assert_eq!(unclassified["funding_spend_scan"]["spends"][0]["classification"], "unclassified");
+            assert_eq!(unclassified["spend_resolution"]["status"], "unclassified_spend_observed");
             let mut missing = config.clone();
             missing["header_window"]["block_archive"].as_array_mut().unwrap().pop().unwrap();
             assert_proof_error(run(&missing), "bitcoin_spend_archive_coverage");

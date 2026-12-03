@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 
 use super::{RefundLocktime, funding_proof, spend_capture};
 
-const HEADER_BYTES: usize = 80;
-const MEDIAN_HEADERS: usize = 11;
+pub(super) const HEADER_BYTES: usize = 80;
+pub(super) const MEDIAN_HEADERS: usize = 11;
 const REGTEST_BITS: u32 = 0x207f_ffff;
 pub const MAX_HEADER_WINDOW_BYTES: usize = 4096 * HEADER_BYTES;
 
@@ -188,14 +188,9 @@ pub fn review_spends_with_policy(
     };
     let claim = claim.zip(positions.claim).map(|(spend, height)| placement(spend, height));
     let refund = refund.zip(positions.refund).map(|(spend, (height, prior_median))| {
-        let locktime = funding.refund_locktime;
-        let observed = match locktime {
-            RefundLocktime::BlockHeight(_) => Some(height),
-            RefundLocktime::UnixTime(_) => prior_median,
-        };
         RefundPlacement {
             position: placement(spend, height),
-            clock: observed.map(|next_block_clock| RefundClock { locktime, next_block_clock }),
+            clock: RefundClock::at_inclusion(funding.refund_locktime, height, prior_median),
         }
     });
     Ok(SpendWindow { window, claim, refund })
@@ -308,6 +303,14 @@ impl Window {
 }
 
 impl RefundClock {
+    pub(super) fn at_inclusion(locktime: RefundLocktime, height: u32, prior_median: Option<u32>) -> Option<Self> {
+        let observed = match locktime {
+            RefundLocktime::BlockHeight(_) => Some(height),
+            RefundLocktime::UnixTime(_) => prior_median,
+        };
+        observed.map(|next_block_clock| Self { locktime, next_block_clock })
+    }
+
     pub fn passed(self) -> bool {
         self.next_block_clock > self.locktime.value()
     }

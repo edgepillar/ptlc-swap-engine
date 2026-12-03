@@ -232,6 +232,7 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
     let mut claim = input.claim_template.map(|claim| review_claim_template(&matched, claim)).transpose()?;
     let mut observed_refund = input.observed_refund.map(|refund| review_refund_witness(&matched, refund)).transpose()?;
     let mut resolution = None;
+    let mut archive_resolution = None;
     if let Some(pin) = input.header_window {
         let claim_spend = claim.as_ref().and_then(|(_, spend)| *spend);
         let refund_spend = observed_refund.as_ref().map(|(_, spend)| *spend);
@@ -289,16 +290,15 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
                 SpendKind::Refund,
             );
             if let Some(clock) = selected.refund.and_then(|refund| refund.clock) {
-                let (kind, locktime) = match clock.locktime {
-                    RefundLocktime::BlockHeight(value) => ("including_block_height", value),
-                    RefundLocktime::UnixTime(value) => ("previous_median_time_past", value),
-                };
                 document["locktime_at_inclusion"] = json!(if clock.passed() { "satisfied" } else { "locked" });
-                document["inclusion_clock"] = json!({"kind":kind, "value":clock.next_block_clock, "locktime":locktime});
+                document["inclusion_clock"] = inclusion_clock_report(clock);
             }
         }
         if let Some(archive) = archive {
-            document["funding_spend_scan"] = spend_archive_report(window, archive, claim_spend, refund_spend);
+            archive_resolution = Some(archive_resolution_report(report.outpoint, &selected, &archive, claim_spend, refund_spend));
+            document["funding_spend_scan"] = spend_archive_report(
+                window, &archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
+            );
         }
     }
     if let Some((claim, _)) = claim {
@@ -307,10 +307,72 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
     if let Some((refund, _)) = observed_refund {
         document["observed_refund"] = refund;
     }
-    if has_both_spends {
+    if let Some(archive) = archive_resolution {
+        document["spend_resolution"] = archive;
+    } else if has_both_spends {
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
     Ok(document)
+}
+
+fn inclusion_clock_report(clock: refund_context::RefundClock) -> Value {
+    let (kind, locktime) = match clock.locktime {
+        RefundLocktime::BlockHeight(value) => ("including_block_height", value),
+        RefundLocktime::UnixTime(value) => ("previous_median_time_past", value),
+    };
+    json!({"kind":kind, "value":clock.next_block_clock, "locktime":locktime})
+}
+
+fn archive_resolution_report(
+    outpoint: OutPoint, selected: &refund_context::SpendWindow, archive: &funding_spends::Review,
+    claim: Option<ObservedSpend>, refund: Option<ObservedSpend>,
+) -> Value {
+    use funding_spends::Resolution;
+    use refund_context::SpendResolution;
+
+    let paired = selected.resolution();
+    let resolved = if paired == SpendResolution::ConflictingSpends {
+        Resolution::ConflictingSpends
+    } else {
+        archive.resolution(claim.map(ObservedSpend::identity), refund.map(ObservedSpend::identity))
+    };
+    let agrees_with_archive = |capture: Option<ObservedSpend>, placement: Option<refund_context::SpendPlacement>| {
+        let Some((capture, placement)) = capture.zip(placement) else { return true };
+        let Some(included) = capture.inclusion else { return true };
+        placement.height < selected.window.funding_height || archive.spends.iter().any(|spend| {
+            spend.txid == capture.txid && spend.wtxid == capture.wtxid && spend.block == included.block
+                && spend.height == placement.height && spend.transaction_index == included.index
+        })
+    };
+    let (status, clock) = match resolved {
+        Resolution::ConflictingSpends => ("conflicting_spends_in_selected_window", None),
+        _ if !agrees_with_archive(claim, selected.claim)
+            || !agrees_with_archive(refund, selected.refund.map(|refund| refund.position)) =>
+            ("conflicting_spend_evidence", None),
+        Resolution::SpendBeforeFunding => ("spend_before_funding", None),
+        _ if paired == SpendResolution::FundingOrderConflict => ("funding_order_conflict", None),
+        Resolution::NoSpendObserved => ("no_spend_observed_in_complete_archive", None),
+        Resolution::ClaimObserved => ("claim_observed_in_complete_archive", None),
+        Resolution::RefundObserved(clock) => ("refund_observed_in_complete_archive", Some(clock)),
+        Resolution::RefundLocked(clock) => ("refund_locked_at_inclusion", Some(clock)),
+        Resolution::RefundClockUnestablished => ("refund_clock_not_established", None),
+        Resolution::DifferentWitness => ("different_witness_for_known_transaction", None),
+        Resolution::Unclassified => ("unclassified_spend_observed", None),
+    };
+    let window = selected.window;
+    let mut report = json!({
+        "status":status,"source":"complete_funding_block_archive","archive_sha256":hex(&archive.archive_sha256),
+        "outpoint":{"txid":outpoint.txid.to_string(),"vout":outpoint.vout},
+        "selected_window":{
+            "tip_hash":window.tip.block_hash.to_string(),"tip_height":window.tip.height,
+            "headers_sha256":hex(&window.header_bytes_sha256),
+        },
+        "canonicality":"not_established","finality":"not_established","action_permission":"none",
+    });
+    if let Some(clock) = clock {
+        report["refund_inclusion_clock"] = inclusion_clock_report(clock);
+    }
+    report
 }
 
 fn spend_resolution_report(
@@ -399,6 +461,12 @@ struct ObservedSpend {
     txid: Txid,
     wtxid: Wtxid,
     inclusion: Option<spend_capture::Inclusion>,
+}
+
+impl ObservedSpend {
+    fn identity(self) -> funding_spends::TransactionIdentity {
+        funding_spends::TransactionIdentity { txid: self.txid, wtxid: self.wtxid }
+    }
 }
 
 fn review_claim_witness(
@@ -806,9 +874,11 @@ fn review_block_archive(
 }
 
 fn spend_archive_report(
-    window: refund_context::Window, checked: funding_spends::Review,
-    claim: Option<ObservedSpend>, refund: Option<ObservedSpend>,
+    window: refund_context::Window, checked: &funding_spends::Review,
+    claim: Option<funding_spends::TransactionIdentity>, refund: Option<funding_spends::TransactionIdentity>,
 ) -> Value {
+    use funding_spends::CaptureMatch;
+
     let status = match checked.spends.as_slice() {
         [] => "no_spend_observed",
         [spend] if spend.before_funding => "spend_before_funding",
@@ -818,15 +888,11 @@ fn spend_archive_report(
     let spends: Vec<_> = checked.spends.iter().map(|spend| {
         let txid = spend.txid;
         let wtxid = spend.wtxid;
-        let matches = |known: ObservedSpend| known.txid == txid && known.wtxid == wtxid;
-        let classification = if claim.is_some_and(matches) {
-            "matched_claim_capture"
-        } else if refund.is_some_and(matches) {
-            "matched_refund_capture"
-        } else if [claim, refund].into_iter().flatten().any(|known| known.txid == txid) {
-            "different_witness_for_known_transaction"
-        } else {
-            "unclassified"
+        let classification = match spend.classify(claim, refund) {
+            CaptureMatch::Claim => "matched_claim_capture",
+            CaptureMatch::Refund => "matched_refund_capture",
+            CaptureMatch::DifferentWitness => "different_witness_for_known_transaction",
+            CaptureMatch::Unclassified => "unclassified",
         };
         json!({
             "txid":txid.to_string(), "wtxid":wtxid.to_string(), "block_hash":spend.block.to_string(),

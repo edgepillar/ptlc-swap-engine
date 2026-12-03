@@ -356,6 +356,16 @@ and a reference before funding. The CLI refused incomplete coverage,
 reordered blocks and altered witness or funding captures.
 [Native full-block funding spend verification](evidence/bitcoin-funding-spend-archive-native.json).
 
+With a complete archive, `spend_resolution` uses that archive even when
+only one signed capture is supplied. An exact archived claim or refund
+must match a verified capture by both txid and wtxid. For a refund, the
+absolute lock is evaluated at the archive's inclusion block using the
+selected headers. An independently selected spend proof can remain
+outside the window while the same witness appears in the selected archive.
+The resolution binds the archive digest and selected tip. It preserves
+spends before funding, contradictory references and missing clock
+evidence as unresolved outcomes with no action permission.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp

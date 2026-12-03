@@ -3,12 +3,22 @@
 use bitcoin::{BlockHash, Txid, Wtxid, consensus::serialize, hashes::Hash};
 use sha2::{Digest, Sha256};
 
-use super::{funding_proof::MatchedOutput, refund_context::{MAX_HEADER_WINDOW_BYTES, Window}, spend_capture};
+use super::{
+    RefundLocktime,
+    funding_proof::MatchedOutput,
+    refund_context::{HEADER_BYTES, MAX_HEADER_WINDOW_BYTES, MEDIAN_HEADERS, RefundClock, Window},
+    spend_capture,
+};
 
 pub const MAX_BLOCKS: usize = 64;
 pub const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SPEND_REFERENCES: usize = 64;
-const HEADER_BYTES: usize = 80;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransactionIdentity {
+    pub txid: Txid,
+    pub wtxid: Wtxid,
+}
 
 #[derive(Clone, Copy)]
 pub struct BlockPin<'a> {
@@ -40,10 +50,68 @@ pub struct Spend {
     pub before_funding: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptureMatch {
+    Claim,
+    Refund,
+    DifferentWitness,
+    Unclassified,
+}
+
+impl Spend {
+    pub fn classify(&self, claim: Option<TransactionIdentity>, refund: Option<TransactionIdentity>) -> CaptureMatch {
+        let identity = TransactionIdentity { txid: self.txid, wtxid: self.wtxid };
+        if claim == Some(identity) {
+            CaptureMatch::Claim
+        } else if refund == Some(identity) {
+            CaptureMatch::Refund
+        } else if [claim, refund].into_iter().flatten().any(|known| known.txid == self.txid) {
+            CaptureMatch::DifferentWitness
+        } else {
+            CaptureMatch::Unclassified
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resolution {
+    NoSpendObserved,
+    ConflictingSpends,
+    SpendBeforeFunding,
+    ClaimObserved,
+    RefundObserved(RefundClock),
+    RefundLocked(RefundClock),
+    RefundClockUnestablished,
+    DifferentWitness,
+    Unclassified,
+}
+
 pub struct Review {
     pub archive_sha256: [u8; 32],
     pub block_count: usize,
     pub spends: Vec<Spend>,
+    sole_spend_refund_clock: Option<RefundClock>,
+}
+
+impl Review {
+    pub fn resolution(&self, claim: Option<TransactionIdentity>, refund: Option<TransactionIdentity>) -> Resolution {
+        let spend = match self.spends.as_slice() {
+            [] => return Resolution::NoSpendObserved,
+            [spend] if spend.before_funding => return Resolution::SpendBeforeFunding,
+            [spend] => spend,
+            _ => return Resolution::ConflictingSpends,
+        };
+        match spend.classify(claim, refund) {
+            CaptureMatch::Claim => Resolution::ClaimObserved,
+            CaptureMatch::Refund => match self.sole_spend_refund_clock {
+                Some(clock) if clock.passed() => Resolution::RefundObserved(clock),
+                Some(clock) => Resolution::RefundLocked(clock),
+                None => Resolution::RefundClockUnestablished,
+            },
+            CaptureMatch::DifferentWitness => Resolution::DifferentWitness,
+            CaptureMatch::Unclassified => Resolution::Unclassified,
+        }
+    }
 }
 
 /// Check complete coverage in an already verified header window. This
@@ -115,5 +183,28 @@ pub fn review(
             }
         }
     }
-    Ok(Review { archive_sha256: archive_digest.finalize().into(), block_count: archive.len(), spends })
+    let sole_spend_refund_clock = match spends.as_slice() {
+        [spend] => refund_clock(window, header_bytes, spend.height, funding.refund_locktime),
+        _ => None,
+    };
+    Ok(Review {
+        archive_sha256: archive_digest.finalize().into(), block_count: archive.len(), spends, sole_spend_refund_clock,
+    })
+}
+
+fn refund_clock(window: &Window, header_bytes: &[u8], height: u32, locktime: RefundLocktime) -> Option<RefundClock> {
+    let offset = (height - window.anchor.height) as usize;
+    let samples = offset.min(MEDIAN_HEADERS);
+    let prior_median = if samples == MEDIAN_HEADERS || (samples > 0 && window.regtest_work.is_some()) {
+        let prior = &header_bytes[(offset - samples) * HEADER_BYTES..offset * HEADER_BYTES];
+        let mut timestamps = [0; MEDIAN_HEADERS];
+        for (time, header) in timestamps.iter_mut().zip(prior.chunks_exact(HEADER_BYTES)) {
+            *time = u32::from_le_bytes(header[68..72].try_into().expect("timestamp in full header"));
+        }
+        timestamps[..samples].sort_unstable();
+        Some(timestamps[samples / 2])
+    } else {
+        None
+    };
+    RefundClock::at_inclusion(locktime, height, prior_median)
 }
