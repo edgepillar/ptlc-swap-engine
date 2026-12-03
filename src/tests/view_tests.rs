@@ -139,6 +139,59 @@ fn observes_the_selected_read_only_methods_and_replays_exact_replies() {
 }
 
 #[test]
+fn producer_pins_require_the_selected_key_for_every_signed_momentum() {
+    let fixture = vectors();
+    let selected = selection(&fixture["signed_anchor"]);
+    let wire = transcript(&blocks(&fixture, "signed_extension"));
+    let pins = signed_view_producers();
+    let complete = view::ProducerPins::new(selected, &pins).unwrap();
+    let view = view::verify_pinned_transcript(selected, &wire, &complete).unwrap();
+    assert_eq!(view.tip(), pins[1].momentum);
+    assert_eq!(view.producer_selection_digest(), Some(complete.digest()));
+    assert_eq!(view::verify_transcript(selected, &wire).unwrap().producer_selection_digest(), None);
+
+    let missing_predecessor = view::ProducerPins::new(selected, &pins[1..]).unwrap();
+    assert!(matches!(view::verify_pinned_transcript(selected, &wire, &missing_predecessor),
+        Err(view::Error::MissingProducerPin(id)) if id == pins[0].momentum));
+    let account: Value = serde_json::from_slice(SHORT_RPC).unwrap();
+    let other = rpc::fixed64(account["publicKey"].as_str().unwrap()).unwrap();
+    let wrong = view::ProducerPins::new(selected, &[pins[0], view::ProducerPin { public_key: other, ..pins[1] }]).unwrap();
+    assert!(matches!(view::verify_pinned_transcript(selected, &wire, &wrong),
+        Err(view::Error::ProducerKey(id)) if id == pins[1].momentum));
+}
+
+#[test]
+fn producer_pin_sets_are_bound_to_their_source_and_require_distinct_ids() {
+    let fixture = vectors();
+    let selected = selection(&fixture["signed_anchor"]);
+    let wire = transcript(&blocks(&fixture, "signed_extension"));
+    let pins = signed_view_producers();
+    let complete = view::ProducerPins::new(selected, &pins).unwrap();
+    let reordered = view::ProducerPins::new(view::Selection { first_request_id: 80, ..selected }, &[pins[1], pins[0]]).unwrap();
+    assert_eq!(complete.digest(), reordered.digest());
+    assert!(matches!(view::ProducerPins::new(selected, &[pins[0], pins[0]]), Err(view::Error::ProducerPins)));
+    assert!(matches!(view::ProducerPins::new(selected, &[view::ProducerPin { public_key: [0; 32], ..pins[0] }]),
+        Err(view::Error::ProducerPins)));
+    let wrong_source = view::Selection { source_id: [8; 32], ..selected };
+    assert!(matches!(view::verify_pinned_transcript(wrong_source, &wire, &complete), Err(view::Error::ProducerPins)));
+}
+
+#[test]
+fn pinned_observation_refuses_an_unselected_frontier_before_the_page_query() {
+    let fixture = vectors();
+    let selected = selection(&fixture["signed_anchor"]);
+    let wire = transcript(&blocks(&fixture, "signed_extension"));
+    let pins = signed_view_producers();
+    let only_first = view::ProducerPins::new(selected, &pins[..1]).unwrap();
+    let mut source = ViewSource { replies: vec![
+        (json!({"jsonrpc":"2.0","id":FIRST_ID,"method":"ledger.getFrontierMomentum","params":[]}), wire.frontier_before),
+    ].into() };
+    assert!(matches!(view::observe_pinned(&mut source, selected, &only_first),
+        Err(view::Error::MissingProducerPin(id)) if id == pins[1].momentum));
+    assert!(source.replies.is_empty());
+}
+
+#[test]
 fn rechecks_retained_sends_without_reversing_durable_disclosure() {
     let fixture = vectors();
     let baseline = window(&fixture, "baseline");

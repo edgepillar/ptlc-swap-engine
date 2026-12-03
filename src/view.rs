@@ -3,11 +3,13 @@
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
+use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 
 use crate::{Error as JournalError, Hash, RecoveryJournal, ShortEvidence, rpc, scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, checked_result}};
 
 const MAX_WINDOW: u64 = 64;
+const MAX_PRODUCER_PINS: usize = 2 * MAX_WINDOW as usize + 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MomentumId {
@@ -37,6 +39,81 @@ pub struct Selection {
     pub first_request_id: u64,
 }
 
+/// One independently supplied momentum identifier and expected producer key.
+#[derive(Clone, Copy)]
+pub struct ProducerPin {
+    pub momentum: MomentumId,
+    pub public_key: [u8; 32],
+}
+
+/// A bounded producer-key selection for one source, chain and anchor.
+#[derive(Clone)]
+pub struct ProducerPins {
+    selection: Selection,
+    producers: Vec<ProducerPin>,
+    digest: Hash,
+}
+
+impl ProducerPins {
+    pub fn new(selection: Selection, producers: &[ProducerPin]) -> Result<Self, Error> {
+        check_selection(selection)?;
+        if producers.is_empty() || producers.len() > MAX_PRODUCER_PINS {
+            return Err(Error::ProducerPins);
+        }
+        let mut producers = producers.to_vec();
+        producers.sort_by_key(|pin| (pin.momentum.height, pin.momentum.hash));
+        if producers.windows(2).any(|pair| pair[0].momentum == pair[1].momentum) {
+            return Err(Error::ProducerPins);
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"Zenon/PTLC/NoM/producer-selection/v1\0");
+        digest.update(selection.source_id);
+        digest.update(selection.chain_id.to_be_bytes());
+        digest.update(selection.anchor.height.to_be_bytes());
+        digest.update(selection.anchor.hash);
+        digest.update((producers.len() as u64).to_be_bytes());
+        for pin in &producers {
+            let momentum = pin.momentum;
+            let distance = momentum.height.checked_sub(selection.anchor.height).ok_or(Error::ProducerPins)?;
+            let key = VerifyingKey::from_bytes(&pin.public_key).map_err(|_| Error::ProducerPins)?;
+            if distance > MAX_WINDOW || momentum.hash == [0; 32] || (distance == 0 && momentum != selection.anchor)
+                || key.is_weak()
+            {
+                return Err(Error::ProducerPins);
+            }
+            digest.update(momentum.height.to_be_bytes());
+            digest.update(momentum.hash);
+            digest.update(pin.public_key);
+        }
+        Ok(Self { selection, producers, digest: digest.finalize().into() })
+    }
+
+    pub fn digest(&self) -> Hash {
+        self.digest
+    }
+
+    pub(crate) fn check_selection(&self, selected: Selection) -> Result<(), Error> {
+        if self.selection.source_id != selected.source_id || self.selection.chain_id != selected.chain_id
+            || self.selection.anchor != selected.anchor
+        {
+            return Err(Error::ProducerPins);
+        }
+        Ok(())
+    }
+
+    fn check_momentum(&self, raw: &RawValue, chain: u64) -> Result<CheckedMomentum, Error> {
+        let (momentum, public_key) = signed_momentum(raw, chain)?;
+        let id = momentum.id;
+        let key = (id.height, id.hash);
+        let index = self.producers.binary_search_by_key(&key, |pin| (pin.momentum.height, pin.momentum.hash))
+            .map_err(|_| Error::MissingProducerPin(id))?;
+        if self.producers[index].public_key != public_key {
+            return Err(Error::ProducerKey(id));
+        }
+        Ok(momentum)
+    }
+}
+
 /// Exact reply bodies in the order required by the selected view.
 pub struct Transcript {
     pub frontier_before: Vec<u8>,
@@ -54,6 +131,9 @@ pub enum Error {
     ChangedFrontier,
     MomentumHash,
     MomentumSignature,
+    ProducerPins,
+    MissingProducerPin(MomentumId),
+    ProducerKey(MomentumId),
     Parent,
     DifferentAnchor,
     AmbiguousMembership,
@@ -159,11 +239,15 @@ fn hash_bound_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMome
     Ok((CheckedMomentum { id, previous_hash, timestamp: block.timestamp, content: headers }, key, sig))
 }
 
-fn checked_momentum(capture: &RawValue, chain_id: u64) -> Result<CheckedMomentum, Error> {
+fn signed_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMomentum, [u8; 32]), Error> {
     let (momentum, key, sig) = hash_bound_momentum(capture, chain_id)?;
-    let key = VerifyingKey::from_bytes(&key).map_err(|_| Error::MomentumSignature)?;
-    key.verify_strict(&momentum.id.hash, &Signature::from_bytes(&sig)).map_err(|_| Error::MomentumSignature)?;
-    Ok(momentum)
+    let verifier = VerifyingKey::from_bytes(&key).map_err(|_| Error::MomentumSignature)?;
+    verifier.verify_strict(&momentum.id.hash, &Signature::from_bytes(&sig)).map_err(|_| Error::MomentumSignature)?;
+    Ok((momentum, key))
+}
+
+fn checked_momentum(capture: &RawValue, chain_id: u64) -> Result<CheckedMomentum, Error> {
+    signed_momentum(capture, chain_id).map(|(momentum, _)| momentum)
 }
 
 #[derive(Deserialize)]
@@ -178,6 +262,7 @@ pub struct View {
     selection: Selection,
     tip: MomentumId,
     momentums: Vec<CheckedMomentum>,
+    producer_selection: Option<Hash>,
 }
 
 fn check_selection(selection: Selection) -> Result<(), Error> {
@@ -192,7 +277,7 @@ fn check_selection(selection: Selection) -> Result<(), Error> {
 
 fn frontier(
     bytes: &[u8], id: u64, selection: Selection,
-    verify: fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
+    verify: &impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
 ) -> Result<MomentumId, Error> {
     let raw = checked_result(bytes, id).map_err(Error::Rpc)?;
     Ok(verify(&raw, selection.chain_id)?.id)
@@ -209,6 +294,14 @@ fn width(selection: Selection, tip: MomentumId) -> Result<u64, Error> {
 /// Recheck exact replies captured by the operator for this selection.
 pub fn verify_transcript(selection: Selection, transcript: &Transcript) -> Result<View, Error> {
     verify_window(selection, transcript, checked_momentum)
+}
+
+/// Verify a transcript against independently selected keys for every response momentum.
+pub fn verify_pinned_transcript(selection: Selection, transcript: &Transcript, producers: &ProducerPins) -> Result<View, Error> {
+    producers.check_selection(selection)?;
+    let mut view = verify_window(selection, transcript, |raw, chain| producers.check_momentum(raw, chain))?;
+    view.producer_selection = Some(producers.digest());
+    Ok(view)
 }
 
 #[cfg(test)]
@@ -234,18 +327,18 @@ pub(crate) fn fixture_model_window(
         timestamp = *time;
         checked
     }).collect();
-    View { selection, tip: previous, momentums }
+    View { selection, tip: previous, momentums, producer_selection: None }
 }
 
 fn verify_window(
     selection: Selection, transcript: &Transcript,
-    verify: fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
+    verify: impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
 ) -> Result<View, Error> {
     check_selection(selection)?;
-    let tip = frontier(&transcript.frontier_before, selection.first_request_id, selection, verify)?;
+    let tip = frontier(&transcript.frontier_before, selection.first_request_id, selection, &verify)?;
     let width = width(selection, tip)?;
     let after_id = selection.first_request_id + if width == 0 { 1 } else { 2 };
-    if frontier(&transcript.frontier_after, after_id, selection, verify)? != tip {
+    if frontier(&transcript.frontier_after, after_id, selection, &verify)? != tip {
         return Err(Error::ChangedFrontier);
     }
     let mut momentums = Vec::new();
@@ -276,7 +369,7 @@ fn verify_window(
             }
         }
     }
-    Ok(View { selection, tip, momentums })
+    Ok(View { selection, tip, momentums, producer_selection: None })
 }
 
 fn read<S: ObservationSource>(source: &mut S, id: u64, method: &str, params: Value) -> Result<Vec<u8>, Error> {
@@ -291,13 +384,28 @@ fn read<S: ObservationSource>(source: &mut S, id: u64, method: &str, params: Val
 
 /// Read the selected source's frontier, its anchor-to-tip window, and its frontier again.
 pub fn observe<S: ObservationSource>(source: &mut S, selection: Selection) -> Result<(View, Transcript), Error> {
+    observe_using(source, selection, checked_momentum)
+}
+
+/// Read a view while requiring the selected producer key for each returned momentum.
+pub fn observe_pinned<S: ObservationSource>(source: &mut S, selection: Selection, producers: &ProducerPins) -> Result<(View, Transcript), Error> {
+    producers.check_selection(selection)?;
+    let (mut view, transcript) = observe_using(source, selection, |raw, chain| producers.check_momentum(raw, chain))?;
+    view.producer_selection = Some(producers.digest());
+    Ok((view, transcript))
+}
+
+fn observe_using<S: ObservationSource>(
+    source: &mut S, selection: Selection,
+    verify: impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
+) -> Result<(View, Transcript), Error> {
     check_selection(selection)?;
     if source.source_id() != selection.source_id {
         return Err(Error::SourceMismatch);
     }
     let id = selection.first_request_id;
     let before = read(source, id, "ledger.getFrontierMomentum", json!([]))?;
-    let tip = frontier(&before, id, selection, checked_momentum)?;
+    let tip = frontier(&before, id, selection, &verify)?;
     let width = width(selection, tip)?;
     let (momentums, after_id) = if width == 0 {
         (None, id + 1)
@@ -306,14 +414,21 @@ pub fn observe<S: ObservationSource>(source: &mut S, selection: Selection) -> Re
         (Some(result), id + 2)
     };
     let after = read(source, after_id, "ledger.getFrontierMomentum", json!([]))?;
+    if source.source_id() != selection.source_id {
+        return Err(Error::SourceMismatch);
+    }
     let transcript = Transcript { frontier_before: before, momentums, frontier_after: after };
-    let view = verify_transcript(selection, &transcript)?;
+    let view = verify_window(selection, &transcript, verify)?;
     Ok((view, transcript))
 }
 
 impl View {
     pub fn tip(&self) -> MomentumId {
         self.tip
+    }
+
+    pub fn producer_selection_digest(&self) -> Option<Hash> {
+        self.producer_selection
     }
 
     pub(crate) fn chain_id(&self) -> u64 {

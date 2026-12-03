@@ -8,7 +8,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tests::{directory, fixed_hex, fixture};
+use crate::tests::{directory, fixed_hex, fixture, signed_view_producers};
 
 pub(crate) const FIRST_ID: u64 = 19;
 
@@ -192,4 +192,42 @@ fn refuses_a_torn_checkpoint_without_truncating_it() {
     let raw = fs::read(&log).unwrap();
     assert!(matches!(ViewHistory::open(&path, pin, Some(checkpoint.digest)), Err(Error::InvalidHistory)));
     assert_eq!(fs::read(log).unwrap(), raw);
+}
+
+#[test]
+fn pinned_history_requires_the_original_producer_selection_on_reopen_and_replay() {
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let selected = pin.selection(FIRST_ID);
+    let pins = signed_view_producers();
+    let policy = ProducerPins::new(selected, &pins).unwrap();
+    let path = directory();
+    let mut history = ViewHistory::create_pinned(&path, pin, policy.clone()).unwrap();
+    let first = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let head = history.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
+    drop(history);
+
+    assert!(matches!(ViewHistory::open(&path, pin, Some(head.digest)), Err(Error::InvalidHistory)));
+    let subset = ProducerPins::new(selected, &pins[..1]).unwrap();
+    assert!(matches!(ViewHistory::open_pinned(&path, pin, subset, Some(first.digest)), Err(Error::InvalidHistory)));
+    let history = ViewHistory::open_pinned(&path, pin, policy.clone(), Some(head.digest)).unwrap();
+    assert_eq!(history.latest().unwrap().unwrap().0, head);
+    assert_eq!(history.checked_view(&first.digest).unwrap().1.producer_selection_digest(), Some(policy.digest()));
+    assert_eq!(history.checked_pair(&first.digest).unwrap().unwrap().after.unwrap().producer_selection_digest(),
+        Some(policy.digest()));
+}
+
+#[test]
+fn pinned_history_refuses_to_append_a_view_with_a_valid_unpinned_frontier() {
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let pins = signed_view_producers();
+    let path = directory();
+    let policy = ProducerPins::new(pin.selection(FIRST_ID), &pins[..1]).unwrap();
+    let mut history = ViewHistory::create_pinned(&path, pin, policy).unwrap();
+    let first = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    assert!(matches!(history.append(FIRST_ID, &transcript(&data, "signed_extension")),
+        Err(Error::View(crate::view::Error::MissingProducerPin(id))) if id == pins[1].momentum));
+    assert_eq!(history.latest().unwrap().unwrap().0, first);
+    assert_eq!(fs::read_dir(path).unwrap().count(), 2);
 }

@@ -137,6 +137,22 @@ An observed shorter prefix advances the history with its own checkpoint.
 The earlier snapshot remains available by digest. Returning a new view
 leaves the separate recovery and handoff journal intact.
 
+### Independently selected producer keys
+
+`view::ProducerPins` binds an independently supplied set of momentum IDs and
+expected Ed25519 public keys to one source, chain and anchor. The pinned read
+and transcript verifiers check the key after verifying the momentum hash and
+signature. Both frontier replies and every momentum in the window must match
+the selection. A view exposes the selected pin-set digest. The ordinary
+structural view verifier continues to support historical captures.
+[Pinned consensus producer check](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/verifier/momentum.go#L439-L488).
+
+`ViewHistory::create_pinned` commits the pin-set digest in a separate history
+header. Append, reopen and replay use the same producer selection. The caller
+keeps the pins and any independent checkpoint outside that history. Tests use
+previously signed synthetic momentums. Live producer election, trusted pin
+provisioning and finality remain separate requirements.
+
 ## Selected payout evidence
 
 `payout::observed_payout` starts from the journal's retained zero-amount
@@ -360,6 +376,7 @@ cargo test --offline --release
 [Native plain reclaim verification](evidence/nom-plain-reclaim.json).
 [Native combined resolution verification](evidence/nom-resolution.json).
 [Native combined resolution custody verification](evidence/nom-resolution-custody.json).
+[Native producer pin verification](evidence/nom-producer-pins.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

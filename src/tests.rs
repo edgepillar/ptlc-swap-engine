@@ -36,6 +36,15 @@ pub(super) fn fixture(bytes: &[u8], digest: &str) -> Value {
     serde_json::from_slice(bytes).unwrap()
 }
 
+pub(super) fn signed_view_producers() -> [view::ProducerPin; 2] {
+    let public_key = fixed_hex(&Value::from("2bc2800b3316e009209ffd757dab19ccf0ae84bc7ae90654e1e81712d270f653"));
+    let selected = |height, hash| view::ProducerPin {
+        momentum: view::MomentumId { height, hash: fixed_hex(&Value::from(hash)) }, public_key,
+    };
+    [selected(10109302, "462e8bdf5489b42f6f26df92eadbd7e3e818c03f0997481890e084eadf68a396"),
+        selected(10109303, "78913d6c28018b0515f2b982c9dae3beac4e2651ccacc396a98404bdd54b1090")]
+}
+
 pub(super) struct Fixtures {
     pub(super) terms: Terms,
     pub(super) short: StoredOriginal,

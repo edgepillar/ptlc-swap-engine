@@ -5,9 +5,10 @@ use std::{fs::File, io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, pa
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, archive::PrivateDirectory, scan::MAX_REPLY_BYTES,
-    view::{MomentumId, Relation, Selection, Transcript, View, verify_transcript}};
+    view::{MomentumId, ProducerPins, Relation, Selection, Transcript, View, verify_pinned_transcript, verify_transcript}};
 
 const MAGIC: &[u8] = b"PTLC-NOM-VIEW-HISTORY-v1\0";
+const PINNED_MAGIC: &[u8] = b"PTLC-NOM-PRODUCER-PINNED-HISTORY-v1\0";
 const LOG_NAME: &str = "views-v1.log";
 const RECORD: usize = 64;
 const MAX_RECORDS: usize = 128;
@@ -22,15 +23,19 @@ pub struct AnchorPin {
 }
 
 impl AnchorPin {
-    fn header(&self) -> Result<Vec<u8>, Error> {
+    fn header(&self, producers: Option<&ProducerPins>) -> Result<Vec<u8>, Error> {
         if self.source_id == [0; 32] || self.chain_id == 0 || self.anchor.hash == [0; 32] || self.anchor.height == 0 {
             return Err(Error::Anchor);
         }
-        let mut bytes = Vec::from(MAGIC);
+        let mut bytes = Vec::from(if producers.is_some() { PINNED_MAGIC } else { MAGIC });
         bytes.extend(self.source_id);
         bytes.extend(self.chain_id.to_be_bytes());
         bytes.extend(self.anchor.height.to_be_bytes());
         bytes.extend(self.anchor.hash);
+        if let Some(producers) = producers {
+            producers.check_selection(self.selection(1)).map_err(Error::View)?;
+            bytes.extend(producers.digest());
+        }
         Ok(bytes)
     }
 
@@ -119,6 +124,7 @@ pub struct ViewHistory {
     path: PathBuf,
     log: File,
     pin: AnchorPin,
+    producers: Option<ProducerPins>,
     log_size: usize,
     checkpoints: Vec<Checkpoint>,
     tail: Hash,
@@ -135,14 +141,23 @@ pub(crate) struct ViewPair {
 
 impl ViewHistory {
     pub fn create(directory: &Path, pin: AnchorPin) -> Result<Self, Error> {
-        let header = pin.header()?;
+        Self::create_using(directory, pin, None)
+    }
+
+    /// Create a history whose append and replay checks require the selected producer pins.
+    pub fn create_pinned(directory: &Path, pin: AnchorPin, producers: ProducerPins) -> Result<Self, Error> {
+        Self::create_using(directory, pin, Some(producers))
+    }
+
+    fn create_using(directory: &Path, pin: AnchorPin, producers: Option<ProducerPins>) -> Result<Self, Error> {
+        let header = pin.header(producers.as_ref())?;
         let directory = PrivateDirectory::open(directory)?;
         let path = directory.path(LOG_NAME);
         let mut log = directory.open_file(&path, true)?;
         log.write_all(&header)?;
         log.sync_all()?;
         directory.sync()?;
-        let history = Self { directory, path, log, pin, log_size: header.len(), checkpoints: Vec::new(),
+        let history = Self { directory, path, log, pin, producers, log_size: header.len(), checkpoints: Vec::new(),
             tail: Sha256::digest(header).into(), latest: None, uncertain: false };
         history.check()?;
         Ok(history)
@@ -151,7 +166,16 @@ impl ViewHistory {
     /// Require a supplied independent checkpoint to appear in the verified history.
     /// Later complete checkpoints can be recovered after an interrupted return.
     pub fn open(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>) -> Result<Self, Error> {
-        let header = pin.header()?;
+        Self::open_using(directory, pin, required_checkpoint, None)
+    }
+
+    /// Reopen with the exact original producer selection and optional external checkpoint.
+    pub fn open_pinned(directory: &Path, pin: AnchorPin, producers: ProducerPins, required_checkpoint: Option<Hash>) -> Result<Self, Error> {
+        Self::open_using(directory, pin, required_checkpoint, Some(producers))
+    }
+
+    fn open_using(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>, producers: Option<ProducerPins>) -> Result<Self, Error> {
+        let header = pin.header(producers.as_ref())?;
         let directory = PrivateDirectory::open(directory)?;
         let path = directory.path(LOG_NAME);
         let log = directory.open_file(&path, false)?;
@@ -160,7 +184,7 @@ impl ViewHistory {
         if records.len() % RECORD != 0 {
             return Err(Error::InvalidHistory);
         }
-        let mut history = Self { directory, path, log, pin, log_size: bytes.len(), checkpoints: Vec::with_capacity(records.len() / RECORD),
+        let mut history = Self { directory, path, log, pin, producers, log_size: bytes.len(), checkpoints: Vec::with_capacity(records.len() / RECORD),
             tail: Sha256::digest(header).into(), latest: None, uncertain: false };
         let mut found = required_checkpoint.is_none();
         for record in records.chunks_exact(RECORD) {
@@ -171,7 +195,7 @@ impl ViewHistory {
             }
             let raw = history.load_snapshot(&snapshot)?;
             let (id, transcript) = decode(&raw)?;
-            let view = verify_transcript(pin.selection(id), &transcript).map_err(Error::View)?;
+            let view = history.verify(id, &transcript)?;
             let checkpoint = history.checkpoint(snapshot, digest, &view)?;
             found |= required_checkpoint == Some(digest);
             history.checkpoints.push(checkpoint);
@@ -223,12 +247,20 @@ impl ViewHistory {
         self.pin.source_id
     }
 
+    fn verify(&self, id: u64, transcript: &Transcript) -> Result<View, Error> {
+        let selection = self.pin.selection(id);
+        match &self.producers {
+            Some(producers) => verify_pinned_transcript(selection, transcript, producers),
+            None => verify_transcript(selection, transcript),
+        }.map_err(Error::View)
+    }
+
     /// Recheck a recorded checkpoint and its exact signed replies at read time.
     /// A retained snapshot alone cannot select a view.
     pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
         self.check()?;
         let checkpoint = *self.checkpoints.iter().find(|entry| &entry.digest == digest).ok_or(Error::MissingCheckpoint)?;
-        let header = self.pin.header()?;
+        let header = self.pin.header(self.producers.as_ref())?;
         let mut bytes = vec![0; self.log_size];
         self.log.read_exact_at(&mut bytes, 0)?;
         self.check()?;
@@ -241,7 +273,7 @@ impl ViewHistory {
             return Err(Error::InvalidHistory);
         }
         let (id, transcript) = decode(&self.load_snapshot(&checkpoint.snapshot)?)?;
-        let view = verify_transcript(self.pin.selection(id), &transcript).map_err(Error::View)?;
+        let view = self.verify(id, &transcript)?;
         if view.tip() != checkpoint.tip {
             return Err(Error::InvalidSnapshot);
         }
@@ -270,7 +302,7 @@ impl ViewHistory {
         -> Result<Checkpoint, Error>
     {
         self.check()?;
-        let view = verify_transcript(self.pin.selection(first_request_id), transcript).map_err(Error::View)?;
+        let view = self.verify(first_request_id, transcript)?;
         let raw = snapshot_bytes(first_request_id, transcript);
         let snapshot = Sha256::digest(&raw).into();
         if let Some((current, _)) = &self.latest {
