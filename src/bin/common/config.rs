@@ -130,9 +130,9 @@ pub struct Inputs<P, M> {
 }
 
 impl<P, M> Inputs<P, M> {
-    pub fn open_journal<'a>(&self, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, &'static str> {
+    pub fn open_journal<'a>(&self, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, Error> {
         RecoveryJournal::open_for_review_with_checkpoint(&self.directories.journal, terms,
-            self.required_journal_checkpoint).map_err(journal_error)
+            self.required_journal_checkpoint)
     }
 
     pub fn computed_producer_pins(&self) -> Result<ProducerPins, &'static str> {

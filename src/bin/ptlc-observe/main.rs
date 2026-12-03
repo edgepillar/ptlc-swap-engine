@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive,
+use ptlc_swap_engine::{Error, PreparedTerms, Status, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
@@ -114,6 +114,16 @@ fn journal_phase(status: Status) -> &'static str {
     }
 }
 
+fn journal_status_error(error: Error) -> &'static str {
+    match error {
+        Error::Busy => "journal_busy",
+        Error::AgreementMismatch => "journal_agreement_mismatch",
+        Error::InvalidJournal => "invalid_journal",
+        Error::Storage(error) if error.kind() == io::ErrorKind::NotFound => "journal_unavailable",
+        error => config::journal_error(error),
+    }
+}
+
 fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     let mut inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
     if inputs.capture_manifest.is_some() {
@@ -121,10 +131,12 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     }
     if matches!(action, Action::JournalCheckpoint | Action::JournalStatus) {
         let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
-        let journal = inputs.open_journal(&terms)?;
-        let checkpoint = journal.checkpoint().map_err(config::journal_error)?;
-        if matches!(action, Action::JournalStatus) {
-            let phase = journal_phase(journal.status().map_err(config::journal_error)?);
+        let report_status = matches!(action, Action::JournalStatus);
+        let map_error = if report_status { journal_status_error } else { config::journal_error };
+        let journal = inputs.open_journal(&terms).map_err(map_error)?;
+        let checkpoint = journal.checkpoint().map_err(map_error)?;
+        if report_status {
+            let phase = journal_phase(journal.status().map_err(map_error)?);
             return Ok(json!({
                 "schema":"ptlc-nom-journal-status-v1",
                 "status":phase,
@@ -157,7 +169,7 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
         return Ok(setup::initialize(&inputs.directories, &terms, inputs.anchor, producers, required,
             inputs.required_journal_checkpoint)?);
     }
-    let journal = inputs.open_journal(&terms)?;
+    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let paths = inputs.directories;
     let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required)
         .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;

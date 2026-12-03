@@ -66,7 +66,7 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
     {
         return Err("scan_attempt_policy".into());
     }
-    let journal = inputs.open_journal(&terms)?;
+    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let paths = inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
         .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;

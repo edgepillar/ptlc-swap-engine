@@ -55,7 +55,7 @@ fn run(action: Action, path: &Path) -> Result<Value, &'static str> {
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
     let required = inputs.policy.required_checkpoint.map(|value| value.0);
-    let journal = inputs.open_journal(&terms)?;
+    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let paths = inputs.directories;
     let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;

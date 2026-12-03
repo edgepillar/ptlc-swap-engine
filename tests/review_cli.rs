@@ -616,6 +616,53 @@ fn journal_status_reports_the_exact_phase_without_opening_other_stores() {
 }
 
 #[test]
+fn journal_status_distinguishes_lock_contention_from_invalid_inputs() {
+    let root = directory();
+    let input = root.join("journal status errors.json");
+    let (review, prior) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let views: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let config = observation_config(&review, prior, endpoint, &signed_entries(&views)[1]);
+    let before = retained_files(&root);
+    let check = |settings: &Value, code| {
+        fs::write(&input, serde_json::to_vec(settings).unwrap()).unwrap();
+        let refused = observe("--journal-status", &input);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-observation-error-v1","code":code}));
+    };
+
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, Option<Value>>(&input, "ptlc-nom-collection-observation-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let writer = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    check(&config, "journal_busy");
+    let legacy = observe("--journal-checkpoint", &input);
+    assert_eq!(legacy.status.code(), Some(1));
+    assert_eq!(serde_json::from_slice::<Value>(&legacy.stderr).unwrap()["code"], "recovery_journal");
+    drop(writer);
+    assert!(observe("--journal-status", &input).status.success());
+
+    let mut wrong_agreement = config.clone();
+    wrong_agreement["agreement"]["context_root"] = json!(hex(&[8; 32]));
+    check(&wrong_agreement, "journal_agreement_mismatch");
+    let mut missing = config.clone();
+    missing["directories"]["journal"] = json!(root.join("missing journal"));
+    check(&missing, "journal_unavailable");
+
+    let malformed = directory();
+    let log = malformed.join("nom-recovery-v1.log");
+    fs::write(&log, b"synthetic incomplete journal").unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut incomplete = config;
+    incomplete["directories"]["journal"] = json!(malformed);
+    check(&incomplete, "invalid_journal");
+    assert_eq!(fs::read(log).unwrap(), b"synthetic incomplete journal");
+    assert_eq!(retained_files(&root), before);
+}
+
+#[test]
 fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
     let root = directory();
     let input = root.join("observation input.json");

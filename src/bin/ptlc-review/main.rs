@@ -35,7 +35,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let anchor = inputs.anchor;
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
-    let journal = inputs.open_journal(&terms)?;
+    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let limits = inputs.policy;
     let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
         reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,

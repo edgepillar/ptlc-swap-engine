@@ -712,6 +712,10 @@ cargo run --offline --release --bin ptlc-observe -- --journal-status OBSERVATION
 The status report includes the reviewed checkpoint and any required journal
 checkpoint. It opens only the journal and reports the stored phase without
 advancing recovery or exposing completion or handoff bytes.
+On failure, `journal_busy` indicates a held exclusive lock.
+`journal_agreement_mismatch`, `invalid_journal` and
+`journal_unavailable` identify mismatched terms, rejected storage or journal
+bytes, and a missing journal path, respectively.
 
 Keep the returned `journal_checkpoint` outside the journal's backup and
 restore boundary. Give a trusted digest as the top-level
