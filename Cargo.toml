@@ -1,0 +1,16 @@
+[package]
+name = "ptlc-swap-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+description = "Offline recovery journal for fixed-recipient NoM swaps"
+publish = false
+
+[dependencies]
+ptlc-crypto-core = { path = "../ptlc-crypto-core", features = ["nom-original"] }
+sha2 = { version = "=0.10.9", default-features = false }
+
+[dev-dependencies]
+ptlc-crypto-core = { path = "../ptlc-crypto-core", features = ["musig2"] }
+serde_json = { version = "=1.0.151", default-features = false, features = ["std"] }

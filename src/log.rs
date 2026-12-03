@@ -1,0 +1,182 @@
+use std::{
+    fs::{self, File, Metadata, OpenOptions, TryLockError},
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+use sha2::{Digest, Sha256};
+
+use crate::{Error, Hash, MAX_ORIGINAL, fixed};
+
+const NAME: &str = "nom-recovery-v1.log";
+const MAGIC: &[u8] = b"PTLC-NOM-RECOVERY-v1\0";
+const HEADER: usize = MAGIC.len() + 32;
+const MAX_RECORD: usize = 1 + 96 + MAX_ORIGINAL;
+const MAX_FRAMES: usize = 4;
+const MAX_LOG: usize = HEADER + MAX_FRAMES * (4 + 32 + MAX_RECORD);
+
+fn private_regular(metadata: &Metadata) -> bool {
+    metadata.is_file() && metadata.nlink() == 1 && metadata.mode() & 0o077 == 0
+}
+
+fn same_inode(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+fn link(previous: &Hash, length: &[u8; 4], payload: &[u8]) -> Hash {
+    let mut hash = Sha256::new();
+    hash.update(b"Zenon/PTLC/NoM/recovery-log/v1\0");
+    hash.update(previous);
+    hash.update(length);
+    hash.update(payload);
+    hash.finalize().into()
+}
+
+pub(crate) struct Log {
+    path: PathBuf,
+    directory: File,
+    file: File,
+    length: usize,
+    tail: Hash,
+    write_unknown: bool,
+}
+
+impl Log {
+    fn acquire(directory_path: &Path, create: bool) -> Result<Self, Error> {
+        let info = fs::symlink_metadata(directory_path)?;
+        if !info.is_dir() || info.mode() & 0o077 != 0 {
+            return Err(Error::InvalidJournal);
+        }
+        let directory = File::open(directory_path)?;
+        if !same_inode(&info, &directory.metadata()?) {
+            return Err(Error::InvalidJournal);
+        }
+        let path = directory_path.join(NAME);
+        if !create && !private_regular(&fs::symlink_metadata(&path)?) {
+            return Err(Error::InvalidJournal);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create_new(create)
+            .mode(0o600)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => (),
+            Err(TryLockError::WouldBlock) => return Err(Error::Busy),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+        let log = Self { path, directory, file, length: 0, tail: [0; 32], write_unknown: false };
+        log.checked_metadata()?;
+        Ok(log)
+    }
+
+    fn checked_metadata(&self) -> Result<Metadata, Error> {
+        let parent = self.path.parent().ok_or(Error::InvalidJournal)?;
+        let directory = fs::symlink_metadata(parent)?;
+        let path = fs::symlink_metadata(&self.path)?;
+        let file = self.file.metadata()?;
+        if !directory.is_dir() || directory.mode() & 0o077 != 0
+            || !same_inode(&directory, &self.directory.metadata()?)
+            || !private_regular(&path) || !same_inode(&path, &file)
+        {
+            return Err(Error::InvalidJournal);
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if self.write_unknown {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        if self.checked_metadata()?.len() != self.length as u64 {
+            return Err(Error::InvalidJournal);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn confirm_durable(&self) -> Result<(), Error> {
+        self.check()?;
+        self.file.sync_all()?;
+        self.directory.sync_all()?;
+        self.check()
+    }
+
+    pub(crate) fn create(directory: &Path, binding: &Hash) -> Result<Self, Error> {
+        let mut log = Self::acquire(directory, true)?;
+        let mut header = Vec::from(MAGIC);
+        header.extend(binding);
+        log.file.write_all(&header)?;
+        log.length = HEADER;
+        log.tail = Sha256::digest(header).into();
+        log.confirm_durable()?;
+        Ok(log)
+    }
+
+    pub(crate) fn open(directory: &Path, binding: &Hash) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        let mut log = Self::acquire(directory, false)?;
+        if log.checked_metadata()?.len() > MAX_LOG as u64 {
+            return Err(Error::InvalidJournal);
+        }
+        let mut bytes = Vec::new();
+        (&log.file).take((MAX_LOG + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_LOG {
+            return Err(Error::InvalidJournal);
+        }
+        log.length = bytes.len();
+        log.check()?;
+        let (header, mut unread) = bytes.split_at_checked(HEADER).ok_or(Error::InvalidJournal)?;
+        if !header.starts_with(MAGIC) {
+            return Err(Error::InvalidJournal);
+        }
+        if &header[MAGIC.len()..] != binding {
+            return Err(Error::AgreementMismatch);
+        }
+        log.tail = Sha256::digest(header).into();
+        let mut records = Vec::new();
+        while !unread.is_empty() {
+            let (length, rest) = unread.split_at_checked(4).ok_or(Error::InvalidJournal)?;
+            let length = fixed(length)?;
+            let size = u32::from_be_bytes(length) as usize;
+            if size == 0 || size > MAX_RECORD || records.len() == MAX_FRAMES {
+                return Err(Error::InvalidJournal);
+            }
+            let (payload, rest) = rest.split_at_checked(size).ok_or(Error::InvalidJournal)?;
+            let (digest, rest) = rest.split_at_checked(32).ok_or(Error::InvalidJournal)?;
+            let expected = link(&log.tail, &length, payload);
+            if digest != expected {
+                return Err(Error::InvalidJournal);
+            }
+            log.tail = expected;
+            records.push(payload.to_vec());
+            unread = rest;
+        }
+        Ok((log, records))
+    }
+
+    pub(crate) fn append(&mut self, payload: &[u8]) -> Result<(), Error> {
+        self.write_unknown = true;
+        if payload.is_empty() || payload.len() > MAX_RECORD {
+            return Err(Error::InvalidJournal);
+        }
+        let length = (payload.len() as u32).to_be_bytes();
+        let tail = link(&self.tail, &length, payload);
+        let mut frame = Vec::from(length);
+        frame.extend(payload);
+        frame.extend(tail);
+        if self.checked_metadata()?.len() != self.length as u64 || self.length + frame.len() > MAX_LOG {
+            return Err(Error::InvalidJournal);
+        }
+        self.file.write_all(&frame)?;
+        self.file.sync_all()?;
+        let total = self.length + frame.len();
+        if self.checked_metadata()?.len() != total as u64 {
+            return Err(Error::InvalidJournal);
+        }
+        self.length = total;
+        self.tail = tail;
+        self.write_unknown = false;
+        Ok(())
+    }
+}
