@@ -4,6 +4,7 @@ use bitcoin::{
     Txid, Witness, Wtxid, consensus::serialize,
     secp256k1::{Message, Secp256k1, XOnlyPublicKey, schnorr::Signature},
 };
+use ptlc_crypto_core::{AdaptorPoint, CompletionSecret, PRESIGNATURE_BYTES, PreSignature, VerificationKey};
 use sha2::{Digest, Sha256};
 
 use super::{claim_template::{MAX_TEMPLATE_BYTES, MatchedClaim}, spend_capture};
@@ -22,6 +23,8 @@ pub enum Error {
     ScriptPath,
     AliceSignature,
     BobSignature,
+    AdaptorPreSignature,
+    AdaptorCompletion,
     BlockSize,
     BlockDigest,
     BlockEncoding,
@@ -62,11 +65,30 @@ pub struct Review {
     pub inclusion: Option<Inclusion>,
 }
 
+#[derive(Clone, Copy)]
+pub struct CompletionPin<'a> {
+    pub adaptor_point: [u8; 33],
+    pub wire: &'a [u8; PRESIGNATURE_BYTES],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Completion {
+    Matched,
+    DifferentNonce,
+}
+
 /// Check the exact template and its Alice/Bob signatures. An optional full
 /// block binds the exact witness to an independently selected header.
 pub fn review(
     claim: &MatchedClaim<'_>, capture: Capture<'_>, block: Option<BlockCapture<'_>>,
 ) -> Result<Review, Error> {
+    review_with_completion(claim, capture, block, None).map(|(review, _)| review)
+}
+
+/// Also verify an explicitly selected adaptor relationship without returning its scalar.
+pub fn review_with_completion(
+    claim: &MatchedClaim<'_>, capture: Capture<'_>, block: Option<BlockCapture<'_>>, pin: Option<CompletionPin<'_>>,
+) -> Result<(Review, Option<Completion>), Error> {
     let mut transaction = spend_capture::transaction(capture, MAX_CLAIM_BYTES)?;
     let [input] = transaction.input.as_mut_slice() else {
         return Err(Error::Template);
@@ -75,17 +97,35 @@ pub fn review(
     if <[u8; 32]>::from(Sha256::digest(serialize(&transaction))) != claim.report().raw_template_sha256 {
         return Err(Error::Template);
     }
-    let alice_nonce_x = check_witness(claim, &witness)?;
+    let alice = check_witness(claim, &witness)?;
+    let alice_nonce_x = alice[..32].try_into().map_err(|_| Error::WitnessShape)?;
+    let completion = pin.map(|pin| check_completion(claim, alice, pin)).transpose()?;
     transaction.input[0].witness = witness;
     let txid = claim.report().txid;
     let spent_outpoint = claim.funding.report().outpoint;
     let inclusion = block.map(|block| spend_capture::check_block(&transaction, txid, spent_outpoint, block)).transpose()?;
-    Ok(Review {
+    let review = Review {
         txid, wtxid: transaction.compute_wtxid(), transaction_sha256: capture.sha256, alice_nonce_x, inclusion,
-    })
+    };
+    Ok((review, completion))
 }
 
-fn check_witness(claim: &MatchedClaim<'_>, witness: &Witness) -> Result<[u8; 32], Error> {
+fn check_completion(claim: &MatchedClaim<'_>, signature: &[u8; 64], pin: CompletionPin<'_>) -> Result<Completion, Error> {
+    let point = AdaptorPoint::from_bytes(pin.adaptor_point).map_err(|_| Error::AdaptorPreSignature)?;
+    let pre = PreSignature::from_bytes(pin.wire).map_err(|_| Error::AdaptorPreSignature)?;
+    let key = VerificationKey::from_bytes(claim.funding.alice_xonly).map_err(|_| Error::AdaptorPreSignature)?;
+    let sighash = claim.report().sighash;
+    let verified = pre.verify(&key, &point, &sighash).map_err(|_| Error::AdaptorPreSignature)?;
+    let mut confirmed = match verified.extract(signature) {
+        Ok(scalar) => scalar,
+        Err(ptlc_crypto_core::Error::NonceMismatch) => return Ok(Completion::DifferentNonce),
+        Err(_) => return Err(Error::AdaptorCompletion),
+    };
+    drop(CompletionSecret::from_mut_bytes(&mut confirmed).map_err(|_| Error::AdaptorCompletion)?);
+    Ok(Completion::Matched)
+}
+
+fn check_witness<'a>(claim: &MatchedClaim<'_>, witness: &'a Witness) -> Result<&'a [u8; 64], Error> {
     let mut stack = witness.iter();
     let (Some(bob), Some(alice), Some(script), Some(control), None) =
         (stack.next(), stack.next(), stack.next(), stack.next(), stack.next())
@@ -108,7 +148,5 @@ fn check_witness(claim: &MatchedClaim<'_>, witness: &Witness) -> Result<[u8; 32]
         let signature = Signature::from_slice(signature).map_err(|_| error)?;
         secp.verify_schnorr(&signature, &message, &key).map_err(|_| error)?;
     }
-    let mut nonce = [0; 32];
-    nonce.copy_from_slice(&alice[..32]);
-    Ok(nonce)
+    Ok(alice)
 }

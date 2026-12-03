@@ -2367,10 +2367,23 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     let review = observed(&config);
     assert_eq!(review["status"], "verified_claim_signatures");
     assert_eq!(review["alice_pre_signature_nonce"], "matched");
+    assert!(review.get("alice_adaptor_completion").is_none());
     assert_eq!(review["txid"], witness["txid"]);
     assert_eq!(review["wtxid"], witness["wtxid"]);
     assert_eq!(review["witness_inclusion"], "not_established");
     assert_eq!(review["action_permission"], "none");
+    config["claim_template"]["observed_claim"]["verify_adaptor_completion"] = json!(true);
+    let linked = observed(&config);
+    assert_eq!(linked["alice_adaptor_completion"], "verified_for_selected_point");
+    assert_eq!(linked["witness_inclusion"], "not_established");
+    assert_eq!(linked["action_permission"], "none");
+    let receipt = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-receipt").arg(&input).output().unwrap();
+    assert!(receipt.status.success());
+    let receipt: Value = serde_json::from_slice(&receipt.stdout).unwrap();
+    assert_eq!(receipt["payload"]["report"]["claim_template"]["observed_claim"], linked);
+    let mut unpinned = config.clone();
+    unpinned["claim_template"]["alice_pre_signature"] = Value::Null;
+    assert_proof_error(run(&unpinned), "bitcoin_claim_adaptor_completion_requires_pre_signature");
     config["claim_template"]["observed_claim"]["inclusion"] = json!({
         "block_hash":witness["block_hash"], "raw_block":block, "sha256":witness["block_sha256"],
     });
@@ -2390,6 +2403,7 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     config["claim_template"]["observed_claim"]["inclusion"] = Value::Null;
     let review = observed(&config);
     assert_eq!(review["alice_pre_signature_nonce"], "different");
+    assert_eq!(review["alice_adaptor_completion"], "different_nonce");
     assert_eq!(review["wtxid"], witness["alternate_wtxid"]);
     assert!(review.get("selected_window").is_none());
 

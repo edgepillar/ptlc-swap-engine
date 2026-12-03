@@ -211,6 +211,13 @@ Alice's next. The optional verified `alice_pre_signature` supplies the
 nonce for a separate `alice_pre_signature_nonce` comparison.
 [BIP342 signature validation](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0342.mediawiki#signature-validation).
 
+Set `observed_claim.verify_adaptor_completion` to `true` to require the
+verified Alice pre-signature and check the completed signature against the
+same full compressed adaptor point. The report distinguishes
+`verified_for_selected_point` from a valid claim with a `different_nonce`.
+It contains only the outcome. The check leaves claim inclusion, the NoM
+receive outcome and action authority to their separate checks.
+
 To bind the witness to an independently selected header, add `inclusion`
 inside `observed_claim`. Supply `block_hash` in display order, `raw_block`
 as the full consensus-serialized block, and its independently selected

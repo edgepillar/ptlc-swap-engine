@@ -112,6 +112,8 @@ struct ObservedClaimInput {
     raw_transaction: PathBuf,
     sha256: Hex<32>,
     inclusion: Option<SpendInclusionInput>,
+    #[serde(default)]
+    verify_adaptor_completion: bool,
 }
 
 #[derive(Deserialize)]
@@ -578,7 +580,7 @@ fn review_claim_template(
         "signature_validity":"not_established", "relay_policy":"not_established",
         "action_permission":"none",
     });
-    let mut pre_nonce = None;
+    let mut selected_pre_signature = None;
     let mut nom_context = None;
     if let Some(pre) = input.alice_pre_signature {
         let (verified, nom) = if let Some(nom) = pre.nom_point_lock {
@@ -591,7 +593,7 @@ fn review_claim_template(
             (template.verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
                 .map_err(claim_error)?, None)
         };
-        pre_nonce = Some(pre.wire_hex.0);
+        selected_pre_signature = Some((verified.adaptor_point, pre.wire_hex.0));
         let mut pre_report = json!({
             "status":"verified_for_template", "alice_xonly":hex(&verified.alice_xonly),
             "adaptor_point":hex(&verified.adaptor_point), "wire_sha256":hex(&verified.wire_sha256),
@@ -602,7 +604,10 @@ fn review_claim_template(
         document["alice_pre_signature"] = pre_report;
     }
     let observed = if let Some(observed) = input.observed_claim {
-        let (report, spend) = review_claim_witness(&template, observed, pre_nonce.as_ref())?;
+        let pin = selected_pre_signature.as_ref().map(|(adaptor_point, wire)| claim_witness::CompletionPin {
+            adaptor_point: *adaptor_point, wire,
+        });
+        let (report, spend) = review_claim_witness(&template, observed, pin)?;
         document["observed_claim"] = report;
         Some(spend)
     } else {
@@ -625,8 +630,13 @@ impl ObservedSpend {
 }
 
 fn review_claim_witness(
-    claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<&[u8; PRESIGNATURE_BYTES]>,
+    claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<claim_witness::CompletionPin<'_>>,
 ) -> Result<(Value, ObservedSpend), &'static str> {
+    let completion_pin = if input.verify_adaptor_completion {
+        Some(pre.ok_or("bitcoin_claim_adaptor_completion_requires_pre_signature")?)
+    } else {
+        None
+    };
     let bytes = read_bounded(&input.raw_transaction, claim_witness::MAX_CLAIM_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_claim_capture_read",
         InputError::Size => "bitcoin_claim_capture_size",
@@ -635,7 +645,8 @@ fn review_claim_witness(
     let block = input.inclusion.map(|input| {
         load_spend_block(input, "bitcoin_claim_block_hash", "bitcoin_claim_block_read", "bitcoin_claim_block_size")
     }).transpose()?;
-    let checked = claim_witness::review(claim, capture, block.as_ref().map(OwnedBlockCapture::capture))
+    let (checked, completion) = claim_witness::review_with_completion(claim, capture,
+        block.as_ref().map(OwnedBlockCapture::capture), completion_pin)
         .map_err(witness_error)?;
     let inclusion = checked.inclusion.map(spend_inclusion);
     let mut report = json!({
@@ -647,10 +658,16 @@ fn review_claim_witness(
         "relay_policy":"not_established", "action_permission":"none",
     });
     if let Some(pre) = pre {
-        report["alice_pre_signature_nonce"] = json!(if checked.alice_nonce_x == pre[1..33] {
+        report["alice_pre_signature_nonce"] = json!(if checked.alice_nonce_x == pre.wire[1..33] {
             "matched"
         } else {
             "different"
+        });
+    }
+    if let Some(completion) = completion {
+        report["alice_adaptor_completion"] = json!(match completion {
+            claim_witness::Completion::Matched => "verified_for_selected_point",
+            claim_witness::Completion::DifferentNonce => "different_nonce",
         });
     }
     Ok((report, ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion }))
@@ -773,6 +790,8 @@ fn witness_error(failure: claim_witness::Error) -> &'static str {
         WitnessError::ScriptPath => "bitcoin_claim_witness_path",
         WitnessError::AliceSignature => "bitcoin_claim_alice_signature",
         WitnessError::BobSignature => "bitcoin_claim_bob_signature",
+        WitnessError::AdaptorPreSignature => "bitcoin_claim_adaptor_pre_signature",
+        WitnessError::AdaptorCompletion => "bitcoin_claim_adaptor_completion",
         WitnessError::BlockSize => "bitcoin_claim_block_size",
         WitnessError::BlockDigest => "bitcoin_claim_block_digest",
         WitnessError::BlockEncoding => "bitcoin_claim_block_encoding",
