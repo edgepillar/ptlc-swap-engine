@@ -187,6 +187,18 @@ impl ReviewHistory {
         after.reconcile_header(&before, header).map_err(Error::View)
     }
 
+    /// Compare a retained send under both the journal and the history read locks.
+    pub fn reconcile_retained_send(&self, baseline: &Hash, selected: &Hash,
+        journal: &crate::ReviewJournal<'_>, leg: crate::view::Leg,
+    ) -> Result<MembershipChange, Error> {
+        let journal = journal.journal();
+        if journal.recovery.chain_id() != self.0.pin.chain_id {
+            return Err(Error::View(crate::view::Error::Selection));
+        }
+        let header = crate::view::retained_header(journal, leg).map_err(Error::View)?;
+        self.reconcile_header(baseline, selected, &header)
+    }
+
     pub(crate) fn history(&self) -> &ViewHistory {
         &self.0
     }

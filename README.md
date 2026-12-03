@@ -728,6 +728,20 @@ The report binds the original's SHA-256 and NoM block hash to the verified
 journal checkpoint and phase. It returns only identifiers under a read lock.
 An absent long original yields `long_original_unavailable`.
 
+To compare the retained long original against two archived chain views, set
+`policy.required_checkpoint` to the selected view checkpoint in the
+observation configuration and supply the baseline checkpoint.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --verify-long-view OBSERVATION_CONFIG.json BASELINE_CHECKPOINT
+```
+
+The baseline must precede or equal the selected checkpoint in the same
+producer-pinned history. The report includes both positions, the branch
+relation, and the journal's verified handoff phase. The comparison reads
+both stores under shared locks. Canonicality, receive execution and payout
+require separate evidence.
+
 Compare two local journal copies using their observation configurations.
 
 ```sh

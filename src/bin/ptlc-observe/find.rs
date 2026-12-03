@@ -3,7 +3,7 @@ use std::path::Path;
 use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
     scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts,
         progress::AttemptState, trace::{RecordError, RecordedScan, ScanArchive}, verify_short_receipt},
-    view::{AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
+    view::{self, AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -110,12 +110,7 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
         }
         let reconciliation = match (baseline, required) {
             (Some(baseline), Some(selected)) => {
-                let change = history.reconcile_header(&baseline, &selected, &verified.block).map_err(|error| match error {
-                    view_history::Error::MissingCheckpoint => "baseline_checkpoint",
-                    view_history::Error::CheckpointOrder => "checkpoint_order",
-                    view_history::Error::View(_) => "view_membership",
-                    _ => "view_history",
-                })?;
+                let change = history.reconcile_header(&baseline, &selected, &verified.block).map_err(reconciliation_error)?;
                 Some((baseline, selected, change))
             }
             _ => None,
@@ -154,15 +149,7 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
             result["attempt"] = json!(config::hex(&attempt.0));
         }
         if let Some((baseline, selected, change)) = reconciliation {
-            let relation = match change.relation {
-                Relation::Same => "same",
-                Relation::Extension => "extension",
-                Relation::ShorterPrefix => "shorter_prefix",
-                Relation::Fork => "fork",
-            };
-            result["reconciliation"] = json!({"baseline_checkpoint":config::hex(&baseline),
-                "selected_checkpoint":config::hex(&selected),"relation":relation,
-                "before":membership_status(change.before),"after":membership_status(change.after)});
+            result["reconciliation"] = reconciliation_report(&baseline, &selected, change);
         }
         return Ok(result);
     }
@@ -218,6 +205,26 @@ fn membership_status(value: AccountMembership) -> Value {
         AccountMembership::DifferentBlock { momentum: id, block_hash } => {
             json!({"status":"different_block_at_position","momentum":momentum(id),"block_hash":config::hex(&block_hash)})
         }
+    }
+}
+
+pub(super) fn reconciliation_report(baseline: &[u8; 32], selected: &[u8; 32], change: view::MembershipChange) -> Value {
+    let relation = match change.relation {
+        Relation::Same => "same",
+        Relation::Extension => "extension",
+        Relation::ShorterPrefix => "shorter_prefix",
+        Relation::Fork => "fork",
+    };
+    json!({"baseline_checkpoint":config::hex(baseline),"selected_checkpoint":config::hex(selected),
+        "relation":relation,"before":membership_status(change.before),"after":membership_status(change.after)})
+}
+
+pub(super) fn reconciliation_error(error: view_history::Error) -> &'static str {
+    match error {
+        view_history::Error::MissingCheckpoint => "baseline_checkpoint",
+        view_history::Error::CheckpointOrder => "checkpoint_order",
+        view_history::Error::View(_) => "view_membership",
+        _ => "view_history",
     }
 }
 

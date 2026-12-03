@@ -677,6 +677,61 @@ fn long_original_review_binds_identity_and_preserves_handoff_state() {
 }
 
 #[test]
+fn retained_long_original_review_reconciles_two_signed_checkpoints_after_handoff() {
+    let root = directory();
+    let input = root.join("long view review input.json");
+    let (review, prior) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let entries = signed_entries(&signed);
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let mut config = observation_config(&review, prior, endpoint, &entries[1]);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, Option<Value>>(&input, "ptlc-nom-collection-observation-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let mut writer = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    writer.prepare_handoff().unwrap();
+    let journal_pin = writer.checkpoint().unwrap();
+    drop(writer);
+
+    let producers = inputs.computed_producer_pins().unwrap();
+    let mut history = ViewHistory::open_pinned(&inputs.directories.view_history, inputs.anchor, producers, None).unwrap();
+    let extension = history.append(91, &transcript(&entries)).unwrap();
+    let shortened = history.append(91, &transcript(&entries[..1])).unwrap();
+    drop(history);
+    config["required_journal_checkpoint"] = json!(hex(&journal_pin));
+    config["policy"]["required_checkpoint"] = json!(hex(&shortened.digest));
+    config["policy"]["transport"]["curl"] = json!(root.join("unavailable fixture curl"));
+    config["directories"]["captures"] = json!(root.join("unavailable capture archive"));
+    config["directories"]["rpc"] = json!(root.join("unavailable RPC archive"));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let archives = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let verify = |baseline: &[u8; 32]| Command::new(env!("CARGO_BIN_EXE_ptlc-observe"))
+        .arg("--verify-long-view").arg(&input).arg(hex(baseline)).output().unwrap();
+    let output = verify(&extension.digest);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema"], "ptlc-nom-long-view-review-v1");
+    assert_eq!(report["status"], "handoff_outcome_unknown");
+    assert_eq!(report["journal_checkpoint"], hex(&journal_pin));
+    assert_eq!(report["block_hash"], vector["long"]["unlock_hash"]);
+    assert_eq!(report["original_sha256"], vector["long"]["unlock_digest"]);
+    assert_eq!(report["reconciliation"], json!({
+        "baseline_checkpoint":hex(&extension.digest),"selected_checkpoint":hex(&shortened.digest),
+        "relation":"shorter_prefix","before":{"status":"outside_selected_view"},"after":{"status":"outside_selected_view"},
+    }));
+
+    config["policy"]["required_checkpoint"] = json!(hex(&extension.digest));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let reversed = verify(&shortened.digest);
+    assert_eq!(reversed.status.code(), Some(1));
+    assert!(reversed.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&reversed.stderr).unwrap()["code"], "checkpoint_order");
+    assert_eq!(retained_files(&root), archives);
+}
+
+#[test]
 fn journal_status_distinguishes_lock_contention_from_invalid_inputs() {
     let root = directory();
     let input = root.join("journal status errors.json");

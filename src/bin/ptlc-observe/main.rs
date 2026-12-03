@@ -220,6 +220,10 @@ fn review_long_original(path: &Path) -> Result<Value, Failure> {
     let inputs = JournalInputs::read(path)?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let journal = inputs.open(&terms).map_err(journal_status_error)?;
+    long_original_report(&journal, inputs.required_journal_checkpoint)
+}
+
+fn long_original_report(journal: &ReviewJournal<'_>, required: Option<[u8; 32]>) -> Result<Value, Failure> {
     let original = journal.review_long_original().map_err(journal_status_error)?
         .ok_or("long_original_unavailable")?;
     Ok(json!({
@@ -228,8 +232,27 @@ fn review_long_original(path: &Path) -> Result<Value, Failure> {
         "journal_checkpoint":config::hex(&original.checkpoint),
         "original_sha256":config::hex(&original.original_digest),
         "block_hash":config::hex(&original.block_hash),
-        "required_journal_checkpoint":inputs.required_journal_checkpoint.map(|pin| config::hex(&pin)),
+        "required_journal_checkpoint":required.map(|pin| config::hex(&pin)),
     }))
+}
+
+fn verify_long_view(path: &Path, baseline: Digest) -> Result<Value, Failure> {
+    let inputs = observation_inputs(&config::read_config_bytes(path)?)?;
+    let selected = inputs.policy.required_checkpoint.ok_or("required_checkpoint")?.0;
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    let journal = inputs.open_journal(&terms).map_err(journal_status_error)?;
+    let mut report = long_original_report(&journal, inputs.required_journal_checkpoint)?;
+    let producer_selection = inputs.policy.producer_selection.0;
+    let producers = inputs.producer_pins(producer_selection)?;
+    let history = ViewHistory::open_pinned_for_review(&inputs.directories.view_history, inputs.anchor, producers, Some(selected))
+        .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;
+    let change = history.reconcile_retained_send(&baseline.0, &selected, &journal, view::Leg::Long)
+        .map_err(find::reconciliation_error)?;
+    report["schema"] = json!("ptlc-nom-long-view-review-v1");
+    report["source_id"] = json!(config::hex(&inputs.anchor.source_id));
+    report["producer_selection"] = json!(config::hex(&producer_selection));
+    report["reconciliation"] = find::reconciliation_report(&baseline.0, &selected, change);
+    Ok(report)
 }
 
 fn inspect_journal(path: &Path, expected_digest: Option<Digest>) -> Result<Value, Failure> {
@@ -304,7 +327,7 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status|--journal-long-original] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json [JOURNAL_SHA256]\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status|--journal-long-original] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --verify-long-view OBSERVATION_CONFIG.json BASELINE_CHECKPOINT\n       ptlc-observe --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json [JOURNAL_SHA256]\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
@@ -312,6 +335,10 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => journal_report(Path::new(&path), false),
         (Some(flag), Some(path), None, None) if flag == "--journal-status" => journal_report(Path::new(&path), true),
         (Some(flag), Some(path), None, None) if flag == "--journal-long-original" => review_long_original(Path::new(&path)),
+        (Some(flag), Some(path), Some(checkpoint), None) if flag == "--verify-long-view" => {
+            checkpoint.to_str().and_then(Digest::parse).ok_or_else(|| Failure::from("baseline_checkpoint"))
+                .and_then(|checkpoint| verify_long_view(Path::new(&path), checkpoint))
+        }
         (Some(flag), Some(path), None, None) if flag == "--inspect-journal" => inspect_journal(Path::new(&path), None),
         (Some(flag), Some(path), Some(digest), None) if flag == "--inspect-journal" => {
             digest.to_str().and_then(Digest::parse).ok_or_else(|| Failure::from("journal_digest"))
