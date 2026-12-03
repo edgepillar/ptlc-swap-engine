@@ -284,7 +284,8 @@ struct Match {
 }
 
 impl Match {
-    fn review(self, journal: &ReviewJournal<'_>, journal_status: Status) -> VerifiedShortReceipt {
+    fn review(self, journal: &ReviewJournal<'_>) -> Result<VerifiedShortReceipt, ScanError> {
+        let journal_status = journal.status().map_err(ScanError::Journal)?;
         let journal_match = match journal.journal().state.short.as_ref() {
             None => ShortJournalMatch::Unrecorded,
             Some((charge, ShortEvidence::Rpc { block_json, capture_digest, block_hash }))
@@ -295,7 +296,7 @@ impl Match {
             }
             Some(_) => ShortJournalMatch::DifferentCharge,
         };
-        VerifiedShortReceipt { receipt: self.receipt, block: self.block, journal_status, journal_match }
+        Ok(VerifiedShortReceipt { receipt: self.receipt, block: self.block, journal_status, journal_match })
     }
 }
 
@@ -477,6 +478,7 @@ fn find_attempt<S: ObservationSource>(
         verifier, source, next_id: window.first_request_id, queries: 0, skipped: 0, trace,
     };
     let (matched, pool_limit_reached) = scan.search(window, &sender)?;
+    journal.log.check().map_err(ScanError::Journal)?;
     Ok(Search { matched, queries: scan.queries, skipped_objects: scan.skipped, pool_limit_reached })
 }
 
@@ -505,7 +507,7 @@ pub fn verify_short_receipt(
     window: Window<'_>,
     digest: &Hash,
 ) -> Result<VerifiedShortReceipt, ScanError> {
-    let journal_status = journal.status().map_err(ScanError::Journal)?;
+    journal.status().map_err(ScanError::Journal)?;
     let (sender, contract) = scan_addresses(&window)?;
     let retained = archive.load(digest).map_err(ScanError::Retention)?;
     if retained.receipt.source_id != window.source_id {
@@ -518,7 +520,7 @@ pub fn verify_short_receipt(
     if matched.receipt != retained.receipt {
         return Err(ScanError::ReplyBinding);
     }
-    Ok(matched.review(journal, journal_status))
+    matched.review(journal)
 }
 
 /// Verify and retain a short witness from a bounded scan under a shared read-only journal lock.

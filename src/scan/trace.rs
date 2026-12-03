@@ -194,12 +194,12 @@ impl ScanArchive {
     pub fn verify_witness(&self, journal: &ReviewJournal<'_>, window: Window<'_>, transcript: &Hash, receipt: &Hash)
         -> Result<VerifiedShortReceipt, ScanError>
     {
-        let status = journal.status().map_err(ScanError::Journal)?;
+        journal.status().map_err(ScanError::Journal)?;
         let matched = self.replay(journal, window, transcript)?.matched.ok_or(ScanError::TranscriptReceipt)?;
         if &matched.receipt.digest() != receipt {
             return Err(ScanError::TranscriptReceipt);
         }
-        Ok(matched.review(journal, status))
+        matched.review(journal)
     }
 
     fn replay(&self, journal: &ReviewJournal<'_>, window: Window<'_>, digest: &Hash) -> Result<Search, ScanError>

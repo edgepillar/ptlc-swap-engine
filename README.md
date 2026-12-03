@@ -599,6 +599,11 @@ are refused by both scan replay and short receipt verification. The
 recorder commits at the end of the attempt. A process killed before that
 point can lose its in-memory responses.
 
+The scan rechecks the recovery journal before reporting a match or an empty
+result. If this final check fails, captured replies remain incomplete
+evidence. Receipt review checks the journal again before reporting whether
+it contains the selected charge.
+
 For durable progress, set `policy.short_scan_attempt` to a new, nonzero
 32-byte hex identifier before recording. The scanner creates a private
 `.nscan-attempt` file and syncs each bounded response before requesting

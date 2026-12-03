@@ -206,12 +206,12 @@ impl ScanArchive {
     pub fn verify_attempt_witness(&self, journal: &ReviewJournal<'_>, window: Window<'_>, attempt: &Hash,
         transcript: &Hash, receipt: &Hash) -> Result<VerifiedShortReceipt, ScanError>
     {
-        let status = journal.status().map_err(ScanError::Journal)?;
+        journal.status().map_err(ScanError::Journal)?;
         let matched = self.replay_attempt(journal, window, attempt, transcript)?.matched.ok_or(ScanError::TranscriptReceipt)?;
         if &matched.receipt.digest() != receipt {
             return Err(ScanError::TranscriptReceipt);
         }
-        Ok(matched.review(journal, status))
+        matched.review(journal)
     }
 
     fn read_attempt(&self, attempt: &Hash) -> Result<Vec<u8>, ScanError> {
@@ -352,5 +352,55 @@ mod tests {
         assert_eq!(verified.queries, 2);
         assert!(matches!(verified.inspection, crate::scan::Inspection::NoWitnessInReplies { queries: 2, .. }));
         assert!(matches!(archive.verify_attempt(&journal, window(), &ATTEMPT, &[9; 32]), Err(ScanError::Transcript)));
+    }
+
+    #[test]
+    fn a_journal_change_during_scan_retains_replies_as_incomplete() {
+        struct InterruptedJournal {
+            history: EmptyHistory,
+            log: PathBuf,
+        }
+
+        impl ObservationSource for InterruptedJournal {
+            fn source_id(&self) -> Hash {
+                self.history.source_id()
+            }
+
+            fn read(&mut self, request: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+                let response = self.history.read(request, limit)?;
+                if self.history.reads == 2 {
+                    let mut synthetic = fs::read(&self.log)?;
+                    *synthetic.last_mut().unwrap() ^= 1;
+                    fs::write(&self.log, synthetic)?;
+                }
+                Ok(response)
+            }
+
+            fn retain_match(&mut self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()> {
+                self.history.retain_match(receipt, request, reply)
+            }
+        }
+
+        let root = directory();
+        let fixtures = fixtures();
+        let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+        drop(RecoveryJournal::create(&root, &terms).unwrap());
+        let journal_path = root.join("nom-recovery-v1.log");
+        let original = fs::read(&journal_path).unwrap();
+        let journal = RecoveryJournal::open_for_review(&root, &terms).unwrap();
+        let archive = ScanArchive::open(&root).unwrap();
+        let mut source = InterruptedJournal { history: EmptyHistory { reads: 0, stop: false }, log: journal_path.clone() };
+        let result = archive.record_attempt(&journal, &mut source, window(), &ATTEMPT);
+        let Err(RecordError::Incomplete { digest, responses: 2, cause: ScanError::Journal(crate::Error::InvalidJournal) }) = result else {
+            panic!("the observed replies must be retained as incomplete");
+        };
+        drop(journal);
+        fs::write(journal_path, original).unwrap();
+        let journal = RecoveryJournal::open_for_review(&root, &terms).unwrap();
+        let progress = archive.attempt_progress(&journal, &window(), &ATTEMPT).unwrap();
+        assert_eq!(progress.state, AttemptState::Incomplete);
+        assert_eq!(progress.responses, 2);
+        assert_eq!(progress.transcript, Some(digest));
+        assert!(matches!(archive.verify_attempt(&journal, window(), &ATTEMPT, &digest), Err(ScanError::IncompleteTranscript)));
     }
 }
