@@ -142,6 +142,11 @@ impl PreparedTerms {
         Ok(prepared)
     }
 
+    /// Return the digest binding all selected public recovery terms.
+    pub fn binding_digest(&self) -> Hash {
+        self.binding
+    }
+
     fn recovery(&self) -> Result<FixedRecovery<'_>, Error> {
         FixedRecovery::new(self.short.recovery_leg(), self.long.recovery_leg(), &self.adaptor)
             .map_err(Error::Recovery)

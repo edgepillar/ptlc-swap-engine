@@ -408,6 +408,22 @@ A successful match returns the digest under `ptlc-nom-resolution-receipt-check-v
 The match is evidence that the selected offline review was reproduced. Source
 authority and any external endorsement require independent evidence.
 
+### Compare two retained sources
+
+```sh
+cargo run --offline --release --bin ptlc-review -- --compare LEFT_CONFIG.json RIGHT_CONFIG.json
+```
+
+The command replays both review configurations with shared read-only access.
+The selections need distinct source identifiers, matching recovery terms and
+the same chain and common anchor. The report includes both verified heads,
+the last common momentum and the relation of the left view to the right
+view. A matching sequence yields `same`. A strict prefix yields `extension`
+or `shorter_prefix`, depending on direction. A different momentum within the
+shared height range yields `fork`. Each review retains its own time and depth
+policy. Comparing retained sequences leaves source independence, canonicality
+and finality to external evidence.
+
 ### Collect evidence in one observed window
 
 `exchange::Collection::observe` takes a caller-selected momentum tip and
@@ -582,6 +598,7 @@ cargo test --offline --release
 [Native journal and archive lock lifetime verification](evidence/nom-lock-lifetime.json).
 [Native local HTTP observation command verification](evidence/nom-observation-cli.json).
 [Native local archive initialization verification](evidence/nom-observation-setup.json).
+[Native retained source comparison verification](evidence/nom-source-comparison.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

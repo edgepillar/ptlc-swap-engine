@@ -1,7 +1,7 @@
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive, exchange::CaptureArchive,
-    exchange::resolution::review::Policy, view_history::ViewHistory};
+    exchange::resolution::review::Policy, view::{self, View}, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -15,6 +15,9 @@ struct Evaluation {
     agreement: [u8; 32],
     evidence: [u8; 32],
     chain_id: u64,
+    source: [u8; 32],
+    terms_binding: [u8; 32],
+    comparison_view: Option<View>,
 }
 
 #[derive(Deserialize)]
@@ -27,7 +30,7 @@ struct Limits {
     minimum_successors: u64,
 }
 
-fn run(path: &Path) -> Result<Evaluation, &'static str> {
+fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let inputs = config::read::<Limits, config::Hex<32>>(path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let anchor = inputs.anchor;
@@ -43,25 +46,61 @@ fn run(path: &Path) -> Result<Evaluation, &'static str> {
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
     let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest.0, policy,
         &inputs.funding, &inputs.assets).map_err(report::error)?;
+    let comparison_view = if include_view {
+        let (_, view) = history.checked_view(&evaluated.reconciliation.head.digest).map_err(|_| "view_history")?;
+        Some(view)
+    } else {
+        None
+    };
     Ok(Evaluation { report: report::review(&evaluated), agreement: inputs.terms.agreement_digest,
-        evidence: inputs.capture_manifest.0, chain_id: inputs.terms.chain_id })
+        evidence: inputs.capture_manifest.0, chain_id: inputs.terms.chain_id, source: anchor.source_id,
+        terms_binding: terms.binding_digest(), comparison_view })
+}
+
+fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
+    let left = run(left, true)?;
+    let right = run(right, true)?;
+    if left.terms_binding != right.terms_binding || left.chain_id != right.chain_id {
+        return Err("comparison_terms");
+    }
+    let left_view = left.comparison_view.as_ref().ok_or("view_history")?;
+    let right_view = right.comparison_view.as_ref().ok_or("view_history")?;
+    let branch = left_view.compare_sources(right_view).map_err(|error| match error {
+        view::Error::SameSource => "comparison_source",
+        view::Error::DifferentAnchor => "comparison_anchor",
+        view::Error::ProducerPins => "producer_selection",
+        _ => "view_history",
+    })?;
+    Ok(json!({
+        "schema":"ptlc-nom-source-comparison-v1",
+        "chain_id":left.chain_id,
+        "agreement_digest":config::hex(&left.agreement),
+        "terms_binding":config::hex(&left.terms_binding),
+        "left_relation_to_right":report::relation(branch.relation),
+        "common_tip":report::momentum(branch.common_tip),
+        "left":{"source_id":config::hex(&left.source), "capture_manifest":config::hex(&left.evidence), "review":left.report},
+        "right":{"source_id":config::hex(&right.source), "capture_manifest":config::hex(&right.evidence), "review":right.report},
+    }))
 }
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(arg), None, None, None) if arg == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--receipt" => {
-            run(Path::new(&path)).map(|evaluation| receipt::build(evaluation).document)
+            run(Path::new(&path), false).map(|evaluation| receipt::build(evaluation).document)
         }
         (Some(flag), Some(path), Some(receipt), None) if flag == "--verify-receipt" => {
             verify_receipt(Path::new(&path), Path::new(&receipt))
         }
-        (Some(path), None, None, None) if path != "--receipt" && path != "--verify-receipt" => {
-            run(Path::new(&path)).map(|evaluation| evaluation.report)
+        (Some(flag), Some(left), Some(right), None) if flag == "--compare" => {
+            compare(Path::new(&left), Path::new(&right))
+        }
+        (Some(path), None, None, None) if path != "--receipt" && path != "--verify-receipt" && path != "--compare" => {
+            run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }
         _ => Err("usage"),
     };
@@ -79,6 +118,6 @@ fn main() -> ExitCode {
 
 fn verify_receipt(config: &Path, path: &Path) -> Result<Value, &'static str> {
     let recorded = receipt::read(path)?;
-    let replay = receipt::build(run(config)?);
+    let replay = receipt::build(run(config, false)?);
     receipt::verify(&recorded, &replay)
 }

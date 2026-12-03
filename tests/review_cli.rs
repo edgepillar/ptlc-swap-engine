@@ -37,6 +37,10 @@ fn review(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(config).output().unwrap()
 }
 
+fn compare(left: &Path, right: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--compare").arg(left).arg(right).output().unwrap()
+}
+
 fn observe(action: &str, config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg(action).arg(config).output().unwrap()
 }
@@ -81,6 +85,7 @@ enum ArchiveSetup {
     Interrupted,
     Observe([u8; 32]),
     Uninitialized([u8; 32]),
+    Compare { source: [u8; 32], prefix: bool, context: u8 },
 }
 
 fn signed_entries(data: &Value) -> Vec<Value> {
@@ -140,6 +145,7 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
     let anchor = &signed["signed_anchor"];
     let source_id = match setup {
         ArchiveSetup::Observe(source_id) | ArchiveSetup::Uninitialized(source_id) => source_id,
+        ArchiveSetup::Compare { source, .. } => source,
         _ => [1; 32],
     };
     let anchor = AnchorPin { chain_id, source_id, anchor: MomentumId {
@@ -161,7 +167,8 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
         amount[16..].copy_from_slice(&row["amount"].as_str().unwrap().parse::<u128>().unwrap().to_be_bytes());
         payout::Asset { token: bytes(&row["token"]), amount }
     };
-    let funding = funding::Opening { context_root: [3; 32], minimum_gap_seconds: 900, short: deposit(short), long: deposit(long) };
+    let context = match setup { ArchiveSetup::Compare { context, .. } => context, _ => 3 };
+    let funding = funding::Opening { context_root: [context; 32], minimum_gap_seconds: 900, short: deposit(short), long: deposit(long) };
     let assets = payout::Opening { context_digest: funding.context_digest(), short: asset(short), long: asset(long) };
     let adaptor = bytes(&vector["adaptor"]);
     let leg = |row: &Value| {
@@ -235,7 +242,13 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
         let retained = captures.retain_resolution_at(&rpc, &journal, &history, &baseline.digest, &funding, &assets,
             ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence { unlock: RpcLegEvidence { create: receipt.digest(),
                 create_receive: None, unlock_receive: None, recipient_receive: None }, reclaim: None }), long: None }).unwrap();
-        (retained.digest, history.append(91, &transcript(&entries)).unwrap())
+        let head = if matches!(setup, ArchiveSetup::Compare { prefix: true, .. }) {
+            config["policy"]["maximum_age_seconds"] = json!(8);
+            baseline
+        } else {
+            history.append(91, &transcript(&entries)).unwrap()
+        };
+        (retained.digest, head)
     };
 
     config["capture_manifest"] = json!(hex(&manifest));
@@ -655,6 +668,51 @@ fn local_review_uses_real_archives_without_changing_retained_files() {
     assert!(report["long"].is_null());
     assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
     assert_eq!(retained_files(&root), before);
+}
+
+#[test]
+fn compares_distinct_signed_source_histories_and_preserves_archive_bytes() {
+    let left = directory();
+    let peer = directory();
+    let shorter = directory();
+    let another_swap = directory();
+    let prepare = |root: &Path, source, prefix, context| {
+        let input = root.join("review input.json");
+        let (config, _) = configure_archives(root, ArchiveSetup::Compare { source: [source; 32], prefix, context });
+        fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+        input
+    };
+    let left_config = prepare(&left, 5, false, 3);
+    let peer_config = prepare(&peer, 6, false, 3);
+    let shorter_config = prepare(&shorter, 7, true, 3);
+    let other_config = prepare(&another_swap, 8, false, 4);
+    let roots = [&left, &peer, &shorter, &another_swap];
+    let bytes_before: Vec<_> = roots.iter().map(|root| retained_files(root)).collect();
+    let _read_only: Vec<_> = roots.iter().map(|root| ReadOnlyStores::protect(root)).collect();
+    for (first, second, relation) in [
+        (&left_config, &peer_config, "same"),
+        (&left_config, &shorter_config, "extension"),
+        (&shorter_config, &left_config, "shorter_prefix"),
+    ] {
+        let output = compare(first, second);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stderr.is_empty());
+        for root in roots {
+            assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+        }
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["schema"], "ptlc-nom-source-comparison-v1");
+        assert_eq!(result["left_relation_to_right"], relation);
+        assert_ne!(result["left"]["source_id"], result["right"]["source_id"]);
+        assert_ne!(result["left"]["review"]["head"]["digest"], result["right"]["review"]["head"]["digest"]);
+        let common = if relation == "extension" { "right" } else { "left" };
+        assert_eq!(result["common_tip"], result[common]["review"]["head"]["tip"]);
+    }
+    assert_error(compare(&left_config, &left_config), "comparison_source");
+    assert_error(compare(&left_config, &other_config), "comparison_terms");
+    for (root, before) in roots.iter().zip(bytes_before) {
+        assert_eq!(retained_files(root), before);
+    }
 }
 
 #[test]

@@ -163,6 +163,11 @@ impl PendingAppend<'_> {
 pub struct ReviewHistory(ViewHistory);
 
 impl ReviewHistory {
+    /// Reverify the exact checkpoint under this shared read-only handle.
+    pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
+        self.0.checked_view(digest)
+    }
+
     pub(crate) fn history(&self) -> &ViewHistory {
         &self.0
     }

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::config::hex;
 
-fn momentum(id: MomentumId) -> Value {
+pub(super) fn momentum(id: MomentumId) -> Value {
     json!({"height": id.height, "hash": hex(&id.hash)})
 }
 
@@ -40,16 +40,19 @@ fn leg(old: Option<LegResolution>, current: Option<LegResolution>, depths: Optio
         "payout_depth":depth(depths.payout), "credit_depth":depth(depths.credit)})
 }
 
-pub fn review(value: &Review) -> Value {
-    let replay = &value.reconciliation;
-    let relation = match replay.relation {
+pub(super) fn relation(value: Relation) -> &'static str {
+    match value {
         Relation::Same => "same",
         Relation::Extension => "extension",
         Relation::ShorterPrefix => "shorter_prefix",
         Relation::Fork => "fork",
-    };
+    }
+}
+
+pub fn review(value: &Review) -> Value {
+    let replay = &value.reconciliation;
     json!({"schema":"ptlc-nom-resolution-report-v1", "baseline":checkpoint(replay.baseline), "head":checkpoint(replay.head),
-        "relation":relation, "tip_timestamp":value.tip_timestamp, "reference_time":value.policy.reference_time,
+        "relation":relation(replay.relation), "tip_timestamp":value.tip_timestamp, "reference_time":value.policy.reference_time,
         "age_seconds":value.age_seconds, "maximum_age_seconds":value.policy.maximum_age_seconds,
         "minimum_successors":value.policy.minimum_successors, "producer_selection":hex(&value.policy.producer_selection),
         "short":leg(replay.previous.short, replay.current.short, value.short),
