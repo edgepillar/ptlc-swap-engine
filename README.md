@@ -503,6 +503,23 @@ An invalid complete record, a damaged receipt, or an incomplete header
 prevents a report. Diagnosis only reads the files. An incomplete log remains
 ineligible for append and complete history comparison.
 
+To recover an incomplete log into a new private directory, supply the
+independently retained checkpoint that matches the last complete record and
+the exact SHA-256 of the source log, including the incomplete bytes.
+
+```sh
+ptlc-review --bitcoin-history-recover-copy SOURCE_DIR NEW_DIR REQUIRED_HEAD EXPECTED_LOG_SHA256
+```
+
+The destination must be absent and outside the source directory. The command
+checks every complete record and copies its exact bytes and the receipts it
+references. It syncs the receipts before writing the recovered log, syncs the
+directory and its parent, and checks the resulting copy before reporting its
+head and digest. The source remains intact. If a copy attempt is interrupted,
+keep its output and use a fresh destination for a new attempt. The copy
+qualifies only the retained history. Underlying proof replay, canonicality and
+action authority require separate evidence.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp

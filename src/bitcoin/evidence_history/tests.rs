@@ -129,6 +129,13 @@ fn bitcoin_evidence_history_recovers_after_actual_process_death() {
                 assert_eq!(inspection.trailing_bytes, PREFIX_BYTES);
                 expected_bytes.extend(&record[..PREFIX_BYTES]);
                 assert_eq!(inspection.log_sha256, <Hash>::from(Sha256::digest(&expected_bytes)));
+                let recovered_path = root.with_extension("recovered");
+                let recovered = History::recover_copy(&root, &recovered_path, initial.digest, inspection.log_sha256).unwrap();
+                assert_eq!(recovered.head, initial);
+                assert_eq!(recovered.copied_bytes, inspection.verified_bytes);
+                let mut reopened = History::open(&recovered_path).unwrap();
+                let result = reopened.append(initial.digest, transition()).unwrap();
+                assert_eq!(result, Append { checkpoint: new_head, already_recorded: false });
             }
             "record-synced" => {
                 let (review, selected) = History::inspect(&root, initial.digest).unwrap();

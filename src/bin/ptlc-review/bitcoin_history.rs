@@ -75,6 +75,21 @@ pub(super) fn inspect_tail(directory: &Path, required: &OsStr, expected_digest: 
     }))
 }
 
+pub(super) fn recover_copy(source: &Path, destination: &Path, required: &OsStr, expected_log: &OsStr)
+    -> Result<Value, &'static str>
+{
+    let required = parse_checkpoint(required)?;
+    let expected_log = parse_hash(expected_log, "bitcoin_history_log_digest_format")?;
+    let copy = History::recover_copy(source, destination, required, expected_log).map_err(history_error)?;
+    Ok(json!({
+        "schema":"ptlc-bitcoin-evidence-history-recovered-copy-v1","status":"copied",
+        "source_log_sha256":hex(&copy.source_log_sha256),"copy_log_sha256":hex(&copy.copy_log_sha256),
+        "head":checkpoint(copy.head),"copied_bytes":copy.copied_bytes,"transitions":copy.transitions,
+        "source_trailing_bytes":copy.source_trailing_bytes,"receipt_integrity":"matched_stored_bytes",
+        "canonicality":"not_established","finality":"not_established","action_permission":"none",
+    }))
+}
+
 pub(super) fn compare(left: &Path, right: &Path, required: &OsStr) -> Result<Value, &'static str> {
     let compared = History::compare(left, right, parse_checkpoint(required)?).map_err(history_error)?;
     let relation = match compared.relation {
@@ -130,6 +145,10 @@ fn history_error(error: evidence_history::Error) -> &'static str {
         Error::PriorReceiptMismatch => "bitcoin_history_prior_receipt_mismatch",
         Error::Capacity => "bitcoin_history_capacity",
         Error::WriteOutcomeUnknown => "bitcoin_history_write_outcome_unknown",
+        Error::SourceLogDigestMismatch => "bitcoin_history_log_digest_mismatch",
+        Error::NoIncompleteTail => "bitcoin_history_no_incomplete_tail",
+        Error::InvalidRecoveryDestination => "bitcoin_history_recovery_destination",
+        Error::RecoveryDestinationExists => "bitcoin_history_recovery_destination_exists",
         Error::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => "bitcoin_history_busy",
         Error::Storage(_) => "bitcoin_history_storage",
     }

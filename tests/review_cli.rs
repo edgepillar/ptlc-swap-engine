@@ -3122,6 +3122,108 @@ fn bitcoin_evidence_history_inspects_only_the_verified_prefix_of_a_torn_copy() {
 }
 
 #[test]
+fn bitcoin_evidence_history_recovers_only_the_pinned_prefix_into_a_new_copy() {
+    use ptlc_swap_engine::bitcoin::evidence_history::{History, Transition};
+    use std::{collections::BTreeMap, os::unix::fs::MetadataExt};
+
+    let root = directory();
+    let source = root.join("source");
+    let copy = root.join("copy");
+    let log_name = "bitcoin-evidence-history-v1.log";
+    let source_log = source.join(log_name);
+    private_directory(&source);
+    let snapshot = |directory: &Path| -> BTreeMap<_, _> {
+        fs::read_dir(directory).unwrap().map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        }).collect()
+    };
+    let initial_proof = b"synthetic initial proof for a recovery copy\n";
+    let first_proof = b"synthetic first proof for a recovery copy\n";
+    let mut owner = History::create(&source, initial_proof).unwrap();
+    let initial = owner.summary().unwrap().head;
+    let first = owner.append(initial.digest, Transition {
+        previous_proof: initial_proof, next_proof: first_proof, comparison: b"synthetic first comparison\n",
+    }).unwrap().checkpoint;
+    let prefix = fs::read(&source_log).unwrap();
+    let expected_files = snapshot(&source);
+    let second_transition = || Transition {
+        previous_proof: first_proof, next_proof: b"synthetic second proof for a recovery copy\n",
+        comparison: b"synthetic second comparison\n",
+    };
+    let second = owner.append(first.digest, second_transition()).unwrap().checkpoint;
+    drop(owner);
+    let complete = fs::read(&source_log).unwrap();
+    let full_digest = hex(&Sha256::digest(&complete));
+    let first_pin = hex(&first.digest);
+
+    let recover = |destination: &Path, pin: &str, digest: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-history-recover-copy").arg(&source)
+            .arg(destination).arg(pin).arg(digest).output().unwrap()
+    };
+    let refused = |output: Output, code: &str| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-bitcoin-evidence-history-error-v1","code":code}));
+    };
+    refused(recover(&copy, &first_pin, &full_digest), "bitcoin_history_no_incomplete_tail");
+
+    let mut corrupt = complete.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    corrupt.push(0);
+    fs::write(&source_log, &corrupt).unwrap();
+    refused(recover(&copy, &first_pin, &hex(&Sha256::digest(&corrupt))), "bitcoin_history_invalid");
+    assert_eq!(fs::read(&source_log).unwrap(), corrupt);
+    let torn = &complete[..prefix.len() + 31];
+    fs::write(&source_log, torn).unwrap();
+    let torn_digest = hex(&Sha256::digest(torn));
+    let originals = snapshot(&source);
+    refused(recover(&copy, &first_pin, &full_digest), "bitcoin_history_log_digest_mismatch");
+    refused(recover(&copy, &hex(&initial.digest), &torn_digest), "bitcoin_history_head_mismatch");
+    refused(recover(&copy, &hex(&second.digest), &torn_digest), "bitcoin_history_head_mismatch");
+    refused(recover(&source.join("nested"), &first_pin, &torn_digest), "bitcoin_history_recovery_destination");
+    assert!(!copy.exists());
+    assert_eq!(snapshot(&source), originals);
+
+    let recovered = recover(&copy, &first_pin, &torn_digest);
+    assert!(recovered.status.success(), "{}", String::from_utf8_lossy(&recovered.stderr));
+    assert!(recovered.stderr.is_empty());
+    let report = String::from_utf8(recovered.stdout).unwrap();
+    assert!(!report.contains(root.to_str().unwrap()));
+    let report: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["schema"], "ptlc-bitcoin-evidence-history-recovered-copy-v1");
+    assert_eq!(report["status"], "copied");
+    assert_eq!(report["head"]["checkpoint"], first_pin);
+    assert_eq!(report["source_log_sha256"], torn_digest);
+    assert_eq!(report["copy_log_sha256"], hex(&Sha256::digest(&prefix)));
+    assert_eq!(report["copied_bytes"], prefix.len());
+    assert_eq!(report["source_trailing_bytes"], 31);
+    assert_eq!(report["transitions"], 1);
+    assert_eq!(report["canonicality"], "not_established");
+    assert_eq!(report["finality"], "not_established");
+    assert_eq!(report["action_permission"], "none");
+    assert_eq!(snapshot(&copy), expected_files);
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o077, 0);
+    for name in expected_files.keys() {
+        let original = fs::metadata(source.join(name)).unwrap();
+        let restored = fs::metadata(copy.join(name)).unwrap();
+        assert_eq!(restored.nlink(), 1);
+        assert_ne!((original.dev(), original.ino()), (restored.dev(), restored.ino()));
+    }
+    refused(recover(&copy, &first_pin, &torn_digest), "bitcoin_history_recovery_destination_exists");
+    assert_eq!(snapshot(&copy), expected_files);
+
+    let mut recovered = History::open(&copy).unwrap();
+    assert_eq!(recovered.summary().unwrap().head, first);
+    let continued = recovered.append(first.digest, second_transition()).unwrap();
+    assert_eq!(continued.checkpoint, second);
+    assert!(!continued.already_recorded);
+    assert_eq!(fs::read(copy.join(log_name)).unwrap(), complete);
+    assert_eq!(snapshot(&source), originals);
+}
+
+#[test]
 fn bitcoin_regtest_header_window_requires_genesis_work_and_contextual_median_time() {
     use bitcoin::hex::FromHex;
 

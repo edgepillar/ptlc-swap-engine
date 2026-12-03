@@ -259,7 +259,8 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--bitcoin-comparison-receipt" || arg == "--verify-bitcoin-comparison-receipt" =>
             "ptlc-bitcoin-view-comparison-receipt-error-v1",
         Some(arg) if arg == "--bitcoin-history-init" || arg == "--bitcoin-history-append"
-            || arg == "--bitcoin-history-inspect" || arg == "--bitcoin-history-compare" || arg == "--bitcoin-history-inspect-tail" =>
+            || arg == "--bitcoin-history-inspect" || arg == "--bitcoin-history-compare"
+            || arg == "--bitcoin-history-inspect-tail" || arg == "--bitcoin-history-recover-copy" =>
             "ptlc-bitcoin-evidence-history-error-v1",
         _ => "ptlc-nom-resolution-error-v1",
     };
@@ -281,7 +282,8 @@ fn main() -> ExitCode {
                 "       ptlc-review --bitcoin-history-append PRIVATE_DIR APPEND_CONFIG.json\n",
                 "       ptlc-review --bitcoin-history-inspect PRIVATE_DIR SELECTED_CHECKPOINT\n",
                 "       ptlc-review --bitcoin-history-compare LEFT_DIR RIGHT_DIR REQUIRED_CHECKPOINT\n",
-                "       ptlc-review --bitcoin-history-inspect-tail PRIVATE_DIR REQUIRED_CHECKPOINT [EXPECTED_LOG_SHA256]",
+                "       ptlc-review --bitcoin-history-inspect-tail PRIVATE_DIR REQUIRED_CHECKPOINT [EXPECTED_LOG_SHA256]\n",
+                "       ptlc-review --bitcoin-history-recover-copy SOURCE_DIR NEW_DIR REQUIRED_HEAD EXPECTED_LOG_SHA256",
             ));
             return ExitCode::SUCCESS;
         }
@@ -328,12 +330,18 @@ fn main() -> ExitCode {
         (Some(flag), Some(directory), Some(checkpoint), digest, None) if flag == "--bitcoin-history-inspect-tail" => {
             bitcoin_history::inspect_tail(Path::new(&directory), &checkpoint, digest.as_deref())
         }
+        (Some(flag), Some(source), Some(destination), Some(checkpoint), Some(digest))
+            if flag == "--bitcoin-history-recover-copy" && args.next().is_none() =>
+        {
+            bitcoin_history::recover_copy(Path::new(&source), Path::new(&destination), &checkpoint, &digest)
+        }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-compare" && path != "--bitcoin-receipt" && path != "--verify-bitcoin-receipt"
             && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt"
             && path != "--bitcoin-history-init" && path != "--bitcoin-history-append" && path != "--bitcoin-history-inspect"
-            && path != "--bitcoin-history-compare" && path != "--bitcoin-history-inspect-tail" =>
+            && path != "--bitcoin-history-compare" && path != "--bitcoin-history-inspect-tail"
+            && path != "--bitcoin-history-recover-copy" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }

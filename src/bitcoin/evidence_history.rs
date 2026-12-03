@@ -1,10 +1,16 @@
 //! Bounded, append-only retention of verified Bitcoin evidence receipts.
 
-use std::{io::{self, Seek, SeekFrom, Write}, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeSet,
+    fs::{self, DirBuilder},
+    io::{self, Seek, SeekFrom, Write},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, archive::PrivateDirectory, log::LockedFile};
+use crate::{Hash, archive::PrivateDirectory, log::{LockedFile, open_directory, same_inode}};
 
 #[cfg(test)]
 mod tests;
@@ -63,6 +69,15 @@ pub struct TailInspection {
     pub trailing_bytes: usize,
 }
 
+pub struct RecoveredCopy {
+    pub source_log_sha256: Hash,
+    pub copy_log_sha256: Hash,
+    pub head: Checkpoint,
+    pub transitions: usize,
+    pub copied_bytes: usize,
+    pub source_trailing_bytes: usize,
+}
+
 #[derive(Debug)]
 pub enum Error {
     InvalidHistory,
@@ -73,6 +88,10 @@ pub enum Error {
     PriorReceiptMismatch,
     Capacity,
     WriteOutcomeUnknown,
+    SourceLogDigestMismatch,
+    NoIncompleteTail,
+    InvalidRecoveryDestination,
+    RecoveryDestinationExists,
     Storage(io::Error),
 }
 
@@ -145,6 +164,64 @@ impl History {
             verified_transitions: checkpoints.len() - 1,
             verified_bytes: log_bytes.len() - trailing_bytes,
             trailing_bytes,
+        })
+    }
+
+    /// Copy the pinned complete prefix of a torn log into a new private directory.
+    /// The source stays read-only and an existing destination is refused.
+    pub fn recover_copy(source: &Path, destination: &Path, required_head: Hash, expected_log: Hash)
+        -> Result<RecoveredCopy, Error>
+    {
+        let source = PrivateDirectory::open(source)?;
+        let path = source.path(LOG_NAME);
+        let log = source.open_read(&path)?;
+        let bytes = source.read_file(&path, &log, MAX_LOG_BYTES)?;
+        let source_log_sha256: Hash = Sha256::digest(&bytes).into();
+        if source_log_sha256 != expected_log {
+            return Err(Error::SourceLogDigestMismatch);
+        }
+        let (checkpoints, source_trailing_bytes) = read_checkpoints(&source, &bytes, true)?;
+        if source_trailing_bytes == 0 {
+            return Err(Error::NoIncompleteTail);
+        }
+        let head = checkpoints[checkpoints.len() - 1];
+        if head.digest != required_head {
+            return Err(Error::HeadMismatch);
+        }
+
+        let name = destination.file_name().ok_or(Error::InvalidRecoveryDestination)?;
+        let parent = destination.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = fs::canonicalize(parent)?;
+        if parent.starts_with(fs::canonicalize(source.path(""))?) {
+            return Err(Error::InvalidRecoveryDestination);
+        }
+        let parent_directory = open_directory(&parent)?;
+        let destination = parent.join(name);
+        check_log_bytes(&source, &path, &log, &bytes)?;
+        DirBuilder::new().mode(0o700).create(&destination).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists { Error::RecoveryDestinationExists }
+            else { Error::Storage(error) }
+        })?;
+        let target = PrivateDirectory::open(&destination)?;
+        copy_retained_receipts(&source, &target, &checkpoints)?;
+
+        let copied_bytes = bytes.len() - source_trailing_bytes;
+        let prefix = &bytes[..copied_bytes];
+        check_log_bytes(&source, &path, &log, &bytes)?;
+        let target_path = target.path(LOG_NAME);
+        let mut target_log = target.open_file(&target_path, true)?;
+        target_log.write_all(prefix)?;
+        target_log.sync_all()?;
+        target.sync()?;
+        if !same_inode(&fs::symlink_metadata(&parent)?, &parent_directory.metadata()?) {
+            return Err(Error::InvalidRecoveryDestination);
+        }
+        parent_directory.sync_all()?;
+        check_log_bytes(&target, &target_path, &target_log, prefix)?;
+        read_checkpoints(&target, prefix, false)?;
+        Ok(RecoveredCopy {
+            source_log_sha256, copy_log_sha256: Sha256::digest(prefix).into(), head,
+            transitions: checkpoints.len() - 1, copied_bytes, source_trailing_bytes,
         })
     }
 
@@ -329,11 +406,34 @@ fn retain(directory: &PrivateDirectory, kind: &str, digest: Hash, bytes: &[u8]) 
 }
 
 fn check_retained(directory: &PrivateDirectory, kind: &str, digest: Hash) -> Result<(), Error> {
+    read_retained(directory, kind, digest).map(|_| ())
+}
+
+fn read_retained(directory: &PrivateDirectory, kind: &str, digest: Hash) -> Result<Vec<u8>, Error> {
     let path = directory.digest_path(&digest, kind);
     let file = directory.open_read(&path)?;
     let bytes = directory.read_file(&path, &file, MAX_RECEIPT_BYTES)?;
     if receipt_digest(&bytes)? != digest {
         return Err(Error::InvalidReceipt);
     }
+    Ok(bytes)
+}
+
+fn copy_retained_receipts(source: &PrivateDirectory, target: &PrivateDirectory, checkpoints: &[Checkpoint]) -> Result<(), Error> {
+    let mut receipts = BTreeSet::new();
+    for checkpoint in checkpoints {
+        receipts.insert((PROOF, checkpoint.proof_sha256));
+        if let Some(digest) = checkpoint.comparison_sha256 {
+            receipts.insert((COMPARISON, digest));
+        }
+    }
+    for (kind, digest) in receipts {
+        let bytes = read_retained(source, kind, digest)?;
+        let path = target.digest_path(&digest, kind);
+        let mut file = target.open_file(&path, true)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    target.sync()?;
     Ok(())
 }
