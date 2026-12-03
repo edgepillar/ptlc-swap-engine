@@ -8,7 +8,8 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `f46049fcca3c360256aa95c1484d234bc0d7e806` |
+| Engine candidate | `ae5a229068b14e7938b57ea4c0e9172158127132` |
+| Earlier shared-state candidate | `f46049fcca3c360256aa95c1484d234bc0d7e806` |
 | Earlier reclaim-lock candidate | `e6b9f11121a15f75746757696fa7ac7d1e8507c6` |
 | Earlier anchor-snapshot candidate | `ca57556d54d97eea19f04c51a4a4f799d9e87ba8` |
 | Earlier entry-patch candidate | `b968be4053b412a7d4b91ca2f38186daf22a9214` |
@@ -45,7 +46,8 @@ Independent qualification of that revision remains open.
 | PTLC entry state | [Earlier native regression](evidence/entry-patch-window-native.json) | Verify the exact storage key, fixed-recipient terms and companion reclaim-lock state. |
 | PTLC anchor snapshot replay | [Earlier native regression](evidence/entry-anchor-snapshot-native.json), [retained snapshots](fixtures/nom_momentum_snapshot_v1.json) | Qualify the selected snapshot's authority and completeness independently. Check the frontier and source selection, then verify the entry and subsequent changes at the selected tip. |
 | PTLC reclaim lock | [Earlier native regression](evidence/reclaim-lock-state-native.json) | Recheck the companion key at the selected entry and tip. Establish the reclaim path, actor, time bound and any required signature separately from the stored lock. |
-| Cross-source PTLC storage | [Current native regression](evidence/shared-entry-state-native.json) | Verify both archive selections, compare at the full shared momentum ID and qualify each snapshot and source independently. |
+| Cross-source PTLC storage | [Earlier native regression](evidence/shared-entry-state-native.json) | Verify both archive selections, compare at the full shared momentum ID and qualify each snapshot and source independently. |
+| Long entry at handoff review | [Current native regression](evidence/entry-handoff-state-native.json) | Check the current entry write, deletion or uncertainty at the selected head. Independently qualify the source and any snapshot, validate the exact Create receive and reclaim policy, and verify the time budget. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -198,7 +200,7 @@ receipt field reports the applicable evidence source and momentum.
 [RC3 reclaim-lock storage and key](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L255-L305).
 [RC3 reclaim completion requirements](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L662-L705).
 
-The current candidate passed 185 cases on the same platform. The comparison
+The shared-state candidate passed 185 cases on the same platform. The comparison
 selects storage facts at the last common momentum before comparing the two
 sources. The native CLI control uses a signed prefix and extension with
 synthetic snapshot records. Equal entry bytes match, and two BIP-340
@@ -206,6 +208,17 @@ reclaim-lock records with different key bytes disagree. Withholding one
 snapshot leaves the corresponding state unobserved. A separate regression
 verifies that a later deletion leaves the earlier common state available
 for comparison.
+
+The current candidate passed 187 cases on the same platform. The opt-in
+handoff audit includes entry state, its exact momentum match to a verified
+Create receive, companion reclaim-lock state, and the confirmation budget.
+The tests distinguish a different momentum at the same height, a signed
+deletion, and conditional snapshot evidence. The CLI control reports a
+reference time at expiry even without a selected short-claim proof. These
+checks preserve the separate funding and settlement observations and carry no
+action authority.
+[Pinned Create receive storage behavior](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L285-L315).
+[Pinned Unlock expiry comparison](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L413-L424).
 
 The selected corpus still lacks a positive PTLC write commitment. The
 snapshot route requires independent qualification of the export's authority
