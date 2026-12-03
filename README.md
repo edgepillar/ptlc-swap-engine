@@ -275,6 +275,25 @@ time locks. Five selected inclusion windows exercised equality,
 first eligibility, and incomplete previous-header history.
 [Native refund witness and inclusion clock verification](evidence/bitcoin-refund-witness-native.json).
 
+### Competing Bitcoin spend observations
+
+Supply both `claim_template.observed_claim` and `observed_refund` to
+include a `spend_resolution` report for their shared funding outpoint.
+A witness-committed claim in the selected header window must follow
+funding. A refund must follow funding and satisfy its lock at inclusion.
+Changing the caller-selected window can change which of the two retained
+captures is observed. Without a selected window the report leaves the
+pair unresolved. With a selected window it binds the exact tip and
+header archive digest.
+
+If both witness-committed spends occur in the selected window,
+`spend_resolution.status` is `conflicting_spends_in_selected_window`.
+Both observations and their independent ordering and locktime results
+remain visible. The report leaves canonicality and finality unestablished
+and carries no action permission. Bitcoin Core separately validates
+input availability against the UTXO view.
+[Bitcoin Core input availability check](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/consensus/tx_verify.cpp#L163-L174).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,

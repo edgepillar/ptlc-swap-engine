@@ -62,12 +62,48 @@ pub struct SpendWindow {
     pub refund: Option<RefundPlacement>,
 }
 
+/// The supplied claim and refund in this window. This carries no chain authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpendResolution {
+    Unresolved,
+    ClaimObserved,
+    RefundObserved,
+    FundingOrderConflict,
+    RefundLocked,
+    RefundClockUnestablished,
+    ConflictingSpends,
+}
+
+impl SpendWindow {
+    pub fn resolution(&self) -> SpendResolution {
+        use SpendResolution::*;
+
+        match (self.claim, self.refund) {
+            (Some(_), Some(_)) => ConflictingSpends,
+            (Some(claim), None) if claim.order.follows_funding() => ClaimObserved,
+            (None, Some(refund)) if refund.position.order.follows_funding() => match refund.clock {
+                Some(clock) if clock.passed() => RefundObserved,
+                Some(_) => RefundLocked,
+                None => RefundClockUnestablished,
+            },
+            (None, None) => Unresolved,
+            _ => FundingOrderConflict,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FundingOrder {
     LaterBlock,
     SameBlock,
     BeforeFunding,
     ConflictingFundingPosition,
+}
+
+impl FundingOrder {
+    fn follows_funding(self) -> bool {
+        matches!(self, Self::LaterBlock | Self::SameBlock)
+    }
 }
 
 /// Check a contiguous window between selected hashes. The caller supplies the

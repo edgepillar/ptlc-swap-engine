@@ -215,13 +215,17 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
         "canonicality":"not_established", "finality":"not_established", "unspent_status":"not_established",
         "witness_validity":"not_established", "action_permission":"none",
     });
+    let has_both_spends = input.observed_refund.is_some()
+        && input.claim_template.as_ref().is_some_and(|claim| claim.observed_claim.is_some());
     let mut claim = input.claim_template.map(|claim| review_claim_template(&matched, claim)).transpose()?;
     let mut observed_refund = input.observed_refund.map(|refund| review_refund_witness(&matched, refund)).transpose()?;
+    let mut resolution = None;
     if let Some(pin) = input.header_window {
         let claim_inclusion = claim.as_ref().and_then(|(_, inclusion)| *inclusion);
         let refund_inclusion = observed_refund.as_ref().and_then(|(_, inclusion)| *inclusion);
         let selected = review_window(pin, &matched, claim_inclusion, refund_inclusion)?;
         let window = selected.window;
+        resolution = Some((selected.resolution(), window));
         let refund = window.refund_clock(contract.refund_locktime());
         let (clock, locktime) = match refund.locktime {
             RefundLocktime::BlockHeight(value) => ("next_block_height", value),
@@ -278,7 +282,36 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
     if let Some((refund, _)) = observed_refund {
         document["observed_refund"] = refund;
     }
+    if has_both_spends {
+        document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
+    }
     Ok(document)
+}
+
+fn spend_resolution_report(
+    outpoint: OutPoint, selected: Option<(refund_context::SpendResolution, refund_context::Window)>,
+) -> Value {
+    use refund_context::SpendResolution;
+
+    let status = match selected.map(|(resolution, _)| resolution) {
+        None => "selected_window_required",
+        Some(SpendResolution::Unresolved) => "spend_not_established_in_selected_window",
+        Some(SpendResolution::ClaimObserved) => "claim_observed_in_selected_window",
+        Some(SpendResolution::RefundObserved) => "refund_observed_in_selected_window",
+        Some(SpendResolution::FundingOrderConflict) => "funding_order_conflict",
+        Some(SpendResolution::RefundLocked) => "refund_locked_at_inclusion",
+        Some(SpendResolution::RefundClockUnestablished) => "refund_clock_not_established",
+        Some(SpendResolution::ConflictingSpends) => "conflicting_spends_in_selected_window",
+    };
+    let window = selected.map(|(_, window)| json!({
+        "tip_hash":window.tip.block_hash.to_string(), "tip_height":window.tip.height,
+        "headers_sha256":hex(&window.header_bytes_sha256),
+    }));
+    json!({
+        "status":status, "outpoint":{"txid":outpoint.txid.to_string(),"vout":outpoint.vout},
+        "selected_window":window, "canonicality":"not_established", "finality":"not_established",
+        "action_permission":"none",
+    })
 }
 
 fn review_claim_template(

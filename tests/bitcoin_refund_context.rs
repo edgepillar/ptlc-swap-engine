@@ -1,5 +1,10 @@
 use bitcoin::{BlockHash, hex::FromHex};
-use ptlc_swap_engine::bitcoin::{RefundLocktime, refund_context::{self, Anchor, Error, RefundClock, TimingAssumptions}};
+use ptlc_swap_engine::bitcoin::{
+    RefundLocktime, refund_context::{
+        self, Anchor, Error, FundingOrder, RefundClock, RefundPlacement, SpendPlacement, SpendResolution, SpendWindow,
+        TimingAssumptions,
+    },
+};
 use serde_json::Value;
 
 struct Vector {
@@ -68,6 +73,19 @@ fn bitcoin_refund_context_requires_selected_ancestry_and_funding_membership() {
     assert_eq!(review(&vector.headers[..10 * 80]), Err(Error::WindowSize));
     assert_eq!(review(&vector.headers[..vector.headers.len() - 1]), Err(Error::HeaderEncoding));
     assert_eq!(review(&vec![0; refund_context::MAX_HEADER_WINDOW_BYTES + 1]), Err(Error::WindowSize));
+}
+
+#[test]
+fn bitcoin_spend_resolution_distinguishes_missing_clock_and_conflicting_spends() {
+    let vector = Vector::load();
+    let window = refund_context::review(&vector.headers, vector.anchor, vector.tip, vector.anchor.block_hash).unwrap();
+    let position = SpendPlacement { height: window.tip.height, order: FundingOrder::LaterBlock };
+    let mut checked = SpendWindow {
+        window, claim: None, refund: Some(RefundPlacement { position, clock: None }),
+    };
+    assert_eq!(checked.resolution(), SpendResolution::RefundClockUnestablished);
+    checked.claim = Some(position);
+    assert_eq!(checked.resolution(), SpendResolution::ConflictingSpends);
 }
 
 #[test]
