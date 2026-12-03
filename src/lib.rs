@@ -7,6 +7,7 @@ mod log;
 mod rpc;
 pub mod account_rpc;
 pub mod archive;
+pub mod bitcoin;
 pub mod exchange;
 pub mod funding;
 pub mod local_http;

@@ -1,5 +1,13 @@
 # Third-party notices
 
+The two-leaf Bitcoin funding profile implements the public script policy
+used by the community simulator. Its Rust implementation and synthetic
+conformance vectors are independent. The vectors cover small height opcodes,
+the BIP65 height-to-time threshold and signed script-number padding. The
+pinned Rust core computes the BIP341 public commitment.
+[Community script policy](https://github.com/sol-znn/ptlc-console/blob/3b6e5601da164c2c8a8274eac1a1a507924e9697/sim/btc/btc.go#L49-L104).
+[BIP65](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0065.mediawiki).
+
 The RPC field layout follows the published account-block schema in go-zenon
 at `d44923bb3407adb8fe7649d33e6b4e47af861cd7`. The decoder is independently
 implemented using the field types and formats specified by that schema.

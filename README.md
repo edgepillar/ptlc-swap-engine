@@ -7,6 +7,34 @@ the agreement, selects the observed original and supplies a digest of its
 admission receipt. Admission can precede contract receive execution. The
 journal gives no authority to the receipt digest by itself.
 
+## NoM to Bitcoin funding output
+
+The two-leaf Bitcoin profile commits to Alice and Bob's claim keys and
+Alice's refund key under the published BIP341 NUMS internal point. The claim
+leaf requires both signatures. The refund leaf requires Alice's signature
+and the agreed absolute locktime through CHECKLOCKTIMEVERIFY. Refund heights
+and Unix-time locktimes have distinct types and require separate timing
+evidence when composed with NoM.
+[BIP341](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0341.mediawiki).
+[Pinned community contract construction](https://github.com/sol-znn/ptlc-console/blob/3b6e5601da164c2c8a8274eac1a1a507924e9697/sim/btc/btc.go#L32-L104).
+
+```sh
+cargo run --offline --release --bin ptlc-review -- --bitcoin-funding BITCOIN_CONFIG.json
+```
+
+Supply `schema` set to `ptlc-bitcoin-funding-review-v1`, the lowercase
+32-byte hex keys `alice_xonly` and `bob_xonly`, `refund_locktime` as a
+uint32, `amount_sat` as an integer and the canonical 43-byte serialized
+Bitcoin TxOut as lowercase `output_hex`. The check matches the amount and
+exact version 1 witness program. Its report includes the checked output
+digest, leaf hashes, and locktime kind. Transaction inclusion, the selected
+outpoint's unspent status and spend authorization require independent
+evidence. The report grants no action permission.
+
+The library also matches a claim or refund script and its 65-byte control
+block to the agreed commitment. Execution and witness signature validation
+remain separate requirements.
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix

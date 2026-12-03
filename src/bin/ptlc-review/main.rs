@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 mod config;
 #[path = "../common/observation_report.rs"]
 mod observation_report;
+mod bitcoin_funding;
 mod entry_patch;
 mod receipt;
 mod report;
@@ -245,9 +246,11 @@ fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let outcome = match (args.next(), args.next(), args.next(), args.next()) {
+    let first = args.next();
+    let bitcoin_mode = first.as_deref().is_some_and(|arg| arg == "--bitcoin-funding");
+    let outcome = match (first, args.next(), args.next(), args.next()) {
         (Some(arg), None, None, None) if arg == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--receipt" => {
@@ -259,7 +262,10 @@ fn main() -> ExitCode {
         (Some(flag), Some(left), Some(right), None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
         }
-        (Some(path), None, None, None) if path != "--receipt" && path != "--verify-receipt" && path != "--compare" => {
+        (Some(flag), Some(path), None, None) if flag == "--bitcoin-funding" => bitcoin_funding::review(Path::new(&path)),
+        (Some(path), None, None, None) if path != "--receipt" && path != "--verify-receipt"
+            && path != "--compare" && path != "--bitcoin-funding" =>
+        {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }
         _ => Err("usage"),
@@ -270,7 +276,8 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         },
         Err(code) => {
-            let _ = writeln!(io::stderr().lock(), "{}", json!({"schema":"ptlc-nom-resolution-error-v1", "code":code}));
+            let schema = if bitcoin_mode { "ptlc-bitcoin-funding-error-v1" } else { "ptlc-nom-resolution-error-v1" };
+            let _ = writeln!(io::stderr().lock(), "{}", json!({"schema":schema, "code":code}));
             if code == "usage" { ExitCode::from(2) } else { ExitCode::FAILURE }
         }
     }

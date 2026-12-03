@@ -2137,6 +2137,40 @@ fn compare_checks_exact_entry_storage_at_the_shared_checkpoint() {
 }
 
 #[test]
+fn bitcoin_funding_cli_matches_an_exact_txout_and_refuses_a_different_amount() {
+    let root = directory();
+    let input = root.join("bitcoin funding.json");
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_v1b_funding_v1.json")).unwrap();
+    let row = &vector["cases"][4];
+    let mut config = json!({
+        "schema":"ptlc-bitcoin-funding-review-v1", "alice_xonly":vector["alice_xonly"], "bob_xonly":vector["bob_xonly"],
+        "amount_sat":vector["amount_sat"], "refund_locktime":row["refund_locktime"], "output_hex":row["output_hex"],
+    });
+    let run = |config: &Value| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding").arg(&input).output().unwrap()
+    };
+    let output = run(&config);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report, json!({
+        "schema":"ptlc-bitcoin-funding-report-v1", "status":"matched_output",
+        "output_sha256":hex(&Sha256::digest(bytes::<43>(&row["output_hex"]))),
+        "amount_sat":vector["amount_sat"], "refund_locktime":{"kind":"unix_time","value":row["refund_locktime"]},
+        "script_pubkey":row["script_pubkey"], "claim_leaf":row["leaf_hashes"][0], "refund_leaf":row["leaf_hashes"][1],
+        "transaction_inclusion":"not_established", "unspent_status":"not_established", "action_permission":"none",
+    }));
+
+    config["amount_sat"] = json!(vector["amount_sat"].as_u64().unwrap() + 1);
+    let output = run(&config);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error, json!({"schema":"ptlc-bitcoin-funding-error-v1", "code":"bitcoin_output_amount"}));
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");

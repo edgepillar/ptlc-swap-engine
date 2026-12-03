@@ -1,0 +1,89 @@
+{
+  "schema": "ptlc-bitcoin-v1b-public-funding-v1",
+  "alice_xonly": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "bob_xonly": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "amount_sat": 1000000,
+  "claim_script": "2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac",
+  "cases": [
+    {
+      "refund_locktime": 1,
+      "refund_kind": "block_height",
+      "refund_script": "51b1752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+      "script_pubkey": "51209450906ad86010548128cb2afb785be9044d3c4dcd0cbfe89fe61b1dc3da9198",
+      "leaf_hashes": [
+        "df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33",
+        "68071a5557944412e8f27a0c2da6c8bc588022756c26be044755f219e0b6bda6"
+      ],
+      "merkle_root": "2c72edbd025bc79c6b98f950423912a663037a0099885287d83bc508021b844f",
+      "control_blocks": [
+        "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac068071a5557944412e8f27a0c2da6c8bc588022756c26be044755f219e0b6bda6",
+        "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33"
+      ],
+      "output_hex": "40420f00000000002251209450906ad86010548128cb2afb785be9044d3c4dcd0cbfe89fe61b1dc3da9198"
+    },
+    {
+      "refund_locktime": 144,
+      "refund_kind": "block_height",
+      "refund_script": "029000b1752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+      "script_pubkey": "5120a1b3fc86aa5ac6874a94543f03cd4aa9a0add3684f48c06f717172b76b449b14",
+      "leaf_hashes": [
+        "df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33",
+        "abe3a0a105dd5126087f354151aeca82d61347891bccaac3cc1e7b605f8cb1b1"
+      ],
+      "merkle_root": "63f5c0523cbcefc59fec1ba079cd595ca2eede12830e71a829628072955a56ef",
+      "control_blocks": [
+        "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0abe3a0a105dd5126087f354151aeca82d61347891bccaac3cc1e7b605f8cb1b1",
+        "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33"
+      ],
+      "output_hex": "40420f0000000000225120a1b3fc86aa5ac6874a94543f03cd4aa9a0add3684f48c06f717172b76b449b14"
+    },
+    {
+      "refund_locktime": 499999999,
+      "refund_kind": "block_height",
+      "refund_script": "04ff64cd1db1752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+      "script_pubkey": "512017793d80e54fccc19914af981d5c6c9f25c861000b8ac948a30ffbd3fb93fd0a",
+      "leaf_hashes": [
+        "df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33",
+        "67b6b64f2a548de37aa430b9c9e868b3d3d04cdc457922d37010eb9afd68d44a"
+      ],
+      "merkle_root": "791bea032d464fd2da3273ec2d5b188e9c2cb72f01e4f70368da903a5bd44e7a",
+      "control_blocks": [
+        "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac067b6b64f2a548de37aa430b9c9e868b3d3d04cdc457922d37010eb9afd68d44a",
+        "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33"
+      ],
+      "output_hex": "40420f000000000022512017793d80e54fccc19914af981d5c6c9f25c861000b8ac948a30ffbd3fb93fd0a"
+    },
+    {
+      "refund_locktime": 500000000,
+      "refund_kind": "unix_time",
+      "refund_script": "040065cd1db1752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+      "script_pubkey": "512037aadd9459f4756951a8cfec2ba99f43f71ce8087d90ba27d91730ef82ceb7c6",
+      "leaf_hashes": [
+        "df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33",
+        "18b29ddcdb46e06719c9cfc939313a1199c6d58a2d48f9bef18636b4df67e403"
+      ],
+      "merkle_root": "a2ce63337978ec3427d85c0d806119189a1364a86e9c7689e9c012953006fb11",
+      "control_blocks": [
+        "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac018b29ddcdb46e06719c9cfc939313a1199c6d58a2d48f9bef18636b4df67e403",
+        "c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33"
+      ],
+      "output_hex": "40420f000000000022512037aadd9459f4756951a8cfec2ba99f43f71ce8087d90ba27d91730ef82ceb7c6"
+    },
+    {
+      "refund_locktime": 2147483648,
+      "refund_kind": "unix_time",
+      "refund_script": "050000008000b1752079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+      "script_pubkey": "512018ad13a051d8757aebb67d9ad48825dfdbcd4d2e83c04b20bed76a67f7331376",
+      "leaf_hashes": [
+        "df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33",
+        "96c3d266dfc40ab4af14aef11390374c7c32b62d481543cb53ffff4ca91b235d"
+      ],
+      "merkle_root": "a0998b982ce5693c030529a98272be6da17b22e860f062e535f1a9cfee6d89cd",
+      "control_blocks": [
+        "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac096c3d266dfc40ab4af14aef11390374c7c32b62d481543cb53ffff4ca91b235d",
+        "c150929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33"
+      ],
+      "output_hex": "40420f000000000022512018ad13a051d8757aebb67d9ad48825dfdbcd4d2e83c04b20bed76a67f7331376"
+    }
+  ]
+}
