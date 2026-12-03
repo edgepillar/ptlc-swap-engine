@@ -9,7 +9,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, log::{private_regular, same_inode}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Receipt, contains_capture}};
+use crate::{Hash, log::{LockedFile, private_regular, same_inode}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Receipt, contains_capture}};
 
 const MAGIC: &[u8] = b"PTLC-NOM-RPC-EXCHANGE-v1\0";
 const HEADER: usize = MAGIC.len() + 5 * 32 + 2 * 4;
@@ -117,7 +117,7 @@ impl PrivateDirectory {
         Ok(())
     }
 
-    pub(crate) fn check_file(&self, path: &Path, file: &File) -> io::Result<()> {
+    pub(crate) fn check_file(&self, path: &Path, file: &LockedFile) -> io::Result<()> {
         self.check_directory()?;
         let metadata = fs::symlink_metadata(path)?;
         if !private_regular(&metadata) || !same_inode(&metadata, &file.metadata()?) {
@@ -126,7 +126,7 @@ impl PrivateDirectory {
         Ok(())
     }
 
-    pub(crate) fn open_file(&self, path: &Path, create: bool) -> io::Result<File> {
+    pub(crate) fn open_file(&self, path: &Path, create: bool) -> io::Result<LockedFile> {
         self.check_directory()?;
         if !create && !private_regular(&fs::symlink_metadata(path)?) {
             return Err(invalid());
@@ -135,7 +135,7 @@ impl PrivateDirectory {
         self.lock_opened(path, file, false)
     }
 
-    pub(crate) fn open_read(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn open_read(&self, path: &Path) -> io::Result<LockedFile> {
         self.check_directory()?;
         if !private_regular(&fs::symlink_metadata(path)?) {
             return Err(invalid());
@@ -143,21 +143,21 @@ impl PrivateDirectory {
         self.lock_opened(path, File::open(path)?, true)
     }
 
-    fn lock_opened(&self, path: &Path, file: File, shared: bool) -> io::Result<File> {
-        let locked = if shared { file.try_lock_shared() } else { file.try_lock() };
-        match locked {
-            Ok(()) => (),
+    fn lock_opened(&self, path: &Path, file: File, shared: bool) -> io::Result<LockedFile> {
+        let file = match LockedFile::try_acquire(file, shared) {
+            Ok(file) => file,
             Err(TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::WouldBlock, "RPC exchange is being retained")),
             Err(TryLockError::Error(error)) => return Err(error),
-        }
+        };
         self.check_file(path, &file)?;
         Ok(file)
     }
 
-    pub(crate) fn read_file(&self, path: &Path, mut file: &File, maximum: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_file(&self, path: &Path, file: &LockedFile, maximum: usize) -> io::Result<Vec<u8>> {
+        let mut reader = &**file;
         let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(0))?;
-        file.take((maximum + 1) as u64).read_to_end(&mut bytes)?;
+        reader.seek(SeekFrom::Start(0))?;
+        reader.take((maximum + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > maximum || file.metadata()?.len() != bytes.len() as u64 {
             return Err(invalid());
         }

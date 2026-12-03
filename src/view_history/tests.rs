@@ -34,6 +34,25 @@ pub(crate) fn transcript(data: &Value, view: &str) -> Transcript {
 }
 
 #[test]
+fn history_owner_releases_the_log_lock_before_a_duplicate_closes() {
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let path = directory();
+    let mut history = ViewHistory::create(&path, pin).unwrap();
+    let checkpoint = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    let duplicate = history.log.try_clone().unwrap();
+    assert!(matches!(ViewHistory::open(&path, pin, None),
+        Err(Error::Storage(error)) if error.kind() == io::ErrorKind::WouldBlock));
+
+    drop(history);
+    let history = ViewHistory::open(&path, pin, Some(checkpoint.digest)).unwrap();
+    assert_eq!(history.latest().unwrap().unwrap().0, checkpoint);
+    drop(duplicate);
+    assert!(matches!(ViewHistory::open(&path, pin, None),
+        Err(Error::Storage(error)) if error.kind() == io::ErrorKind::WouldBlock));
+}
+
+#[test]
 fn reopens_complete_views_and_reuses_identical_snapshots() {
     let data = vectors();
     let pin = pin(&data, "signed_anchor");

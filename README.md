@@ -484,6 +484,11 @@ deletion, rollback or replacement. The hash chain detects corruption and
 provides no independent storage anchor. An I/O failure during append makes
 the in-memory owner refuse further use until the journal is reopened.
 
+Journal, view history and retained archive owners explicitly release their
+advisory locks when dropped. A duplicated descriptor can outlive its owner
+without delaying subsequent access. Independently opened readers and writers
+still obey the shared and exclusive lock rules.
+
 ## Offline tests
 
 Use a sibling `ptlc-crypto-core` checkout at
@@ -525,6 +530,7 @@ cargo test --offline --release
 [Native manifest-only recovery and legacy compatibility verification](evidence/nom-collection-manifest.json).
 [Native offline recovery command verification](evidence/nom-recovery-cli.json).
 [Native read-only recovery check verification](evidence/nom-recovery-preview.json).
+[Native journal and archive lock lifetime verification](evidence/nom-lock-lifetime.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

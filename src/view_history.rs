@@ -1,10 +1,10 @@
 //! Durable history of checked NoM RPC views for one source and anchor.
 
-use std::{fs::File, io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::{Path, PathBuf}};
+use std::{io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::{Path, PathBuf}};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, archive::PrivateDirectory, scan::MAX_REPLY_BYTES,
+use crate::{Hash, archive::PrivateDirectory, log::LockedFile, scan::MAX_REPLY_BYTES,
     view::{MomentumId, ProducerPins, Relation, Selection, Transcript, View, verify_pinned_transcript, verify_transcript}};
 
 const MAGIC: &[u8] = b"PTLC-NOM-VIEW-HISTORY-v1\0";
@@ -122,7 +122,7 @@ fn checkpoint_digest(previous: &Hash, snapshot: &Hash) -> Hash {
 pub struct ViewHistory {
     directory: PrivateDirectory,
     path: PathBuf,
-    log: File,
+    log: LockedFile,
     pin: AnchorPin,
     producers: Option<ProducerPins>,
     log_size: usize,

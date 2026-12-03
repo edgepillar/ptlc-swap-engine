@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     io::{Read, Write},
+    ops::{Deref, DerefMut},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -24,6 +25,41 @@ pub(crate) fn same_inode(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
+/// Owns one advisory lock on a separately opened file description.
+pub(crate) struct LockedFile(File);
+
+impl LockedFile {
+    pub(crate) fn try_acquire(file: File, shared: bool) -> Result<Self, TryLockError> {
+        if shared {
+            file.try_lock_shared()?;
+        } else {
+            file.try_lock()?;
+        }
+        Ok(Self(file))
+    }
+}
+
+impl Deref for LockedFile {
+    type Target = File;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for LockedFile {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        // A duplicated or inherited descriptor can otherwise outlive the lock owner.
+        let _ = self.0.unlock();
+    }
+}
+
 fn link(previous: &Hash, length: &[u8; 4], payload: &[u8]) -> Hash {
     let mut hash = Sha256::new();
     hash.update(b"Zenon/PTLC/NoM/recovery-log/v1\0");
@@ -36,7 +72,7 @@ fn link(previous: &Hash, length: &[u8; 4], payload: &[u8]) -> Hash {
 pub(crate) struct Log {
     path: PathBuf,
     directory: File,
-    file: File,
+    file: LockedFile,
     length: usize,
     tail: Hash,
     write_unknown: bool,
@@ -62,12 +98,11 @@ impl Log {
             .create_new(create)
             .mode(0o600)
             .open(&path)?;
-        let locked = if read_only { file.try_lock_shared() } else { file.try_lock() };
-        match locked {
-            Ok(()) => (),
+        let file = match LockedFile::try_acquire(file, read_only) {
+            Ok(file) => file,
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+        };
         let log = Self { path, directory, file, length: 0, tail: [0; 32], write_unknown: false };
         log.checked_metadata()?;
         Ok(log)
@@ -121,7 +156,7 @@ impl Log {
             return Err(Error::InvalidJournal);
         }
         let mut bytes = Vec::new();
-        (&log.file).take((MAX_LOG + 1) as u64).read_to_end(&mut bytes)?;
+        (&*log.file).take((MAX_LOG + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_LOG {
             return Err(Error::InvalidJournal);
         }
@@ -179,5 +214,47 @@ impl Log {
         self.tail = tail;
         self.write_unknown = false;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::directory;
+
+    #[test]
+    fn journal_owner_releases_exclusive_lock_while_a_duplicate_is_open() {
+        let path = directory();
+        let binding = [1; 32];
+        let mut initial = Log::create(&path, &binding).unwrap();
+        initial.append(b"synthetic record").unwrap();
+        let duplicate = initial.file.try_clone().unwrap();
+        assert!(matches!(Log::open(&path, &binding, false), Err(Error::Busy)));
+
+        drop(initial);
+        let (reopened, records) = Log::open(&path, &binding, false).unwrap();
+        assert_eq!(records, [b"synthetic record".to_vec()]);
+        drop(duplicate);
+        assert!(matches!(Log::open(&path, &binding, true), Err(Error::Busy)));
+        drop(reopened);
+        assert!(Log::open(&path, &binding, true).is_ok());
+    }
+
+    #[test]
+    fn independent_shared_journal_owners_release_only_their_own_locks() {
+        let path = directory();
+        let binding = [2; 32];
+        drop(Log::create(&path, &binding).unwrap());
+        let (left, _) = Log::open(&path, &binding, true).unwrap();
+        let (right, _) = Log::open(&path, &binding, true).unwrap();
+        let left_duplicate = left.file.try_clone().unwrap();
+        let right_duplicate = right.file.try_clone().unwrap();
+        drop(left);
+        assert!(matches!(Log::open(&path, &binding, false), Err(Error::Busy)));
+        drop(right);
+        let writer = Log::open(&path, &binding, false).unwrap();
+        drop((left_duplicate, right_duplicate));
+        assert!(matches!(Log::open(&path, &binding, true), Err(Error::Busy)));
+        drop(writer);
     }
 }
