@@ -737,9 +737,10 @@ cargo run --offline --release --bin ptlc-observe -- --inspect-journal JOURNAL_OR
 ```
 
 The report gives the last verified checkpoint and phase, the verified byte
-count, and the trailing byte count. A required checkpoint must belong to the
-verified prefix. The command leaves the whole file intact. Recovery and
-ordinary journal review require a complete journal.
+count, and the trailing byte count. The `journal_sha256` field identifies
+the whole inspected file, including its trailing bytes. A required checkpoint
+must belong to the verified prefix. The command leaves the whole file intact.
+Recovery and ordinary journal review require a complete journal.
 
 The journal review commands also accept a smaller configuration with
 `schema` set to `ptlc-nom-journal-review-v1`, `journal` set to the journal

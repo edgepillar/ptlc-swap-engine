@@ -805,6 +805,7 @@ fn journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy() {
     assert_eq!(expected["verified_prefix"]["phase"], "long_original_retained");
     assert_eq!(expected["verified_prefix"]["bytes"], complete.len());
     assert_eq!(expected["trailing_bytes"], 0);
+    assert_eq!(expected["journal_sha256"], hex(&Sha256::digest(&complete)));
 
     let mut torn = complete;
     torn.extend([0, 0]);
@@ -817,11 +818,23 @@ fn journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy() {
     assert_eq!(partial["status"], "incomplete_tail");
     assert_eq!(partial["verified_prefix"], expected["verified_prefix"]);
     assert_eq!(partial["trailing_bytes"], 2);
+    assert_eq!(partial["journal_sha256"], hex(&Sha256::digest(&torn)));
     assert_eq!(partial["required_journal_checkpoint"], expected["verified_prefix"]["checkpoint"]);
     let refused = observe("--journal-status", &input);
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
     assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "invalid_journal");
+    assert_eq!(fs::read(&log).unwrap(), torn);
+
+    *torn.last_mut().unwrap() = 1;
+    fs::write(&log, &torn).unwrap();
+    let other = observe("--inspect-journal", &input);
+    assert!(other.status.success(), "{}", String::from_utf8_lossy(&other.stderr));
+    let other: Value = serde_json::from_slice(&other.stdout).unwrap();
+    assert_eq!(other["verified_prefix"], partial["verified_prefix"]);
+    assert_eq!(other["trailing_bytes"], partial["trailing_bytes"]);
+    assert_eq!(other["journal_sha256"], hex(&Sha256::digest(&torn)));
+    assert_ne!(other["journal_sha256"], partial["journal_sha256"]);
     assert_eq!(fs::read(&log).unwrap(), torn);
 
     let complete_tail = torn.len() - 3;

@@ -163,6 +163,11 @@ impl Log {
         self.tail()
     }
 
+    pub(crate) fn checkpoint_with_digest(&self) -> Result<(Hash, Hash), Error> {
+        let checkpoint = self.checkpoint()?;
+        Ok((checkpoint, self.contents.clone().finalize().into()))
+    }
+
     pub(crate) fn checkpoints(&self) -> Result<&[Hash], Error> {
         self.check()?;
         Ok(&self.checkpoints)

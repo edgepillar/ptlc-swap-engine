@@ -224,6 +224,7 @@ fn inspect_journal(path: &Path) -> Result<Value, Failure> {
     Ok(json!({
         "schema":"ptlc-nom-journal-inspection-v1",
         "status":if inspection.trailing_bytes == 0 { "complete" } else { "incomplete_tail" },
+        "journal_sha256":config::hex(&inspection.journal_sha256),
         "verified_prefix":{"checkpoint":config::hex(&inspection.verified_checkpoint),
             "phase":journal_phase(inspection.verified_phase),"bytes":inspection.verified_bytes},
         "trailing_bytes":inspection.trailing_bytes,

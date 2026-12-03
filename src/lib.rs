@@ -409,6 +409,7 @@ pub struct JournalComparison {
 /// Diagnostic evidence about the complete, replayed prefix of a journal file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JournalInspection {
+    pub journal_sha256: Hash,
     pub verified_checkpoint: Hash,
     pub verified_phase: Status,
     pub verified_bytes: usize,
@@ -488,7 +489,8 @@ impl<'a> RecoveryJournal<'a> {
         let (log, records, tail) = log::Log::read_prefix(directory, &terms.binding, true)?;
         log.require_checkpoint(required)?;
         let state = State::replay(records, &recovery)?;
-        Ok(JournalInspection { verified_checkpoint: log.checkpoint()?, verified_phase: state.status(),
+        let (verified_checkpoint, journal_sha256) = log.checkpoint_with_digest()?;
+        Ok(JournalInspection { journal_sha256, verified_checkpoint, verified_phase: state.status(),
             verified_bytes: tail.start, trailing_bytes: tail.len() })
     }
 
