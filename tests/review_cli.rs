@@ -1,11 +1,12 @@
-use std::{collections::VecDeque, env, fs, io, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output},
-    sync::atomic::{AtomicUsize, Ordering}};
+use std::{collections::VecDeque, env, fs, io::{self, BufRead, BufReader, Read, Write}, net::{Ipv4Addr, SocketAddr, TcpListener},
+    os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ptlc_crypto_core::{AdaptorPoint, VerificationKey, musig2_compat::import_legacy, nom_unlock::FixedUnlock};
 use ptlc_swap_engine::{LegTerms, PreparedTerms, RecoveryJournal, Terms, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionPlan, LegBlocks, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RpcLegEvidence}, funding, payout,
-    scan::{ObservationSource, Receipt}, view::{MomentumId, ProducerPin, ProducerPins, Selection, Transcript},
+    local_http::LoopbackHttpSource, scan::{ObservationSource, Receipt}, view::{MomentumId, ProducerPin, ProducerPins, Selection, Transcript},
     view_history::{AnchorPin, ViewHistory}};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -34,6 +35,10 @@ fn hex(value: &[u8]) -> String {
 
 fn review(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(config).output().unwrap()
+}
+
+fn observe(action: &str, config: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg(action).arg(config).output().unwrap()
 }
 
 fn recover(config: &Path) -> Output {
@@ -67,7 +72,40 @@ fn assert_error(output: Output, code: &str) {
 }
 
 fn configure(root: &Path) -> Value {
-    configure_archives(root, false).0
+    configure_archives(root, ArchiveSetup::Review).0
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveSetup {
+    Review,
+    Interrupted,
+    Observe([u8; 32]),
+}
+
+fn signed_entries(data: &Value) -> Vec<Value> {
+    data["views"]["signed_extension"].as_array().unwrap().iter()
+        .map(|key| data["records"][key.as_str().unwrap()].clone()).collect()
+}
+
+fn reply(id: u64, result: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"result":result})).unwrap()
+}
+
+fn transcript(rows: &[Value]) -> Transcript {
+    let tip = rows.last().unwrap();
+    Transcript { frontier_before: reply(91, tip.clone()),
+        momentums: Some(reply(92, json!({"count":tip["height"],"list":rows}))), frontier_after: reply(93, tip.clone()) }
+}
+
+fn observation_replies(entries: &[Value], anchor_height: u64, body: &Value) -> [(Value, Vec<u8>); 4] {
+    let window = transcript(entries);
+    let query = |id, method, params| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+    [
+        (query(91, "ledger.getFrontierMomentum", json!([])), window.frontier_before),
+        (query(92, "ledger.getMomentumsByHeight", json!([anchor_height + 1, entries.len()])), window.momentums.unwrap()),
+        (query(94, "ledger.getAccountBlockByHash", json!([body["hash"]])), reply(94, body.clone())),
+        (query(93, "ledger.getFrontierMomentum", json!([])), window.frontier_after),
+    ]
 }
 
 struct CollectionReplies<'a> {
@@ -93,16 +131,14 @@ impl ObservationSource for CollectionReplies<'_> {
     }
 }
 
-fn configure_archives(root: &Path, interrupted_collection: bool) -> (Value, [u8; 32]) {
+fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
     let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
     let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
-    let mut entries = Vec::new();
-    for key in signed["views"]["signed_extension"].as_array().unwrap() {
-        entries.push(signed["records"][key.as_str().unwrap()].clone());
-    }
+    let entries = signed_entries(&signed);
     let chain_id = vector["chain_id"].as_u64().unwrap();
     let anchor = &signed["signed_anchor"];
-    let anchor = AnchorPin { chain_id, source_id: [1; 32], anchor: MomentumId {
+    let source_id = match setup { ArchiveSetup::Observe(source_id) => source_id, _ => [1; 32] };
+    let anchor = AnchorPin { chain_id, source_id, anchor: MomentumId {
         height: anchor["height"].as_str().unwrap().parse().unwrap(), hash: bytes(&anchor["hash_hex"]),
     } };
     let pins: Vec<_> = entries.iter().map(|row| ProducerPin {
@@ -146,27 +182,16 @@ fn configure_archives(root: &Path, interrupted_collection: bool) -> (Value, [u8;
     let prepared = PreparedTerms::new(&terms).unwrap();
     let journal = RecoveryJournal::create(&journal_path, &prepared).unwrap();
     let mut history = ViewHistory::create_pinned(&history_path, anchor, producers).unwrap();
-    let reply = |id, result| serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"result":result})).unwrap();
-    let transcript = |rows: &[Value]| {
-        let tip = rows.last().unwrap();
-        Transcript { frontier_before: reply(91, tip.clone()),
-            momentums: Some(reply(92, json!({"count":tip["height"],"list":rows}))), frontier_after: reply(93, tip.clone()) }
-    };
     let baseline = history.append(91, &transcript(&entries[..1])).unwrap();
     let rpc = ExchangeArchive::open(&rpc_path).unwrap();
     let body = &short["create"];
     let captures = CaptureArchive::open(&capture_path).unwrap();
-    let (manifest, head) = if interrupted_collection {
+    let (manifest, head) = if matches!(setup, ArchiveSetup::Observe(_)) {
+        ([0; 32], baseline)
+    } else if matches!(setup, ArchiveSetup::Interrupted) {
         let log_path = history_path.join("views-v1.log");
         let before = fs::read(&log_path).unwrap();
-        let window = transcript(&entries);
-        let query = |id, method, params| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        let replies = [
-            (query(91, "ledger.getFrontierMomentum", json!([])), window.frontier_before),
-            (query(92, "ledger.getMomentumsByHeight", json!([anchor.anchor.height + 1, entries.len()])), window.momentums.unwrap()),
-            (query(94, "ledger.getAccountBlockByHash", json!([body["hash"]])), reply(94, body.clone())),
-            (query(93, "ledger.getFrontierMomentum", json!([])), window.frontier_after),
-        ];
+        let replies = observation_replies(&entries, anchor.anchor.height, body);
         let mut source = CollectionReplies { source_id: anchor.source_id, rpc: &rpc, replies: replies.into() };
         let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
         let retained = collection.observe(&mut source, CollectionPlan { expected_tip: pins[1].momentum, first_request_id: 91,
@@ -264,11 +289,160 @@ impl Drop for ReadOnlyStores {
     }
 }
 
+fn observation_config(review_config: &Value, prior: [u8; 32], endpoint: SocketAddr, tip: &Value) -> Value {
+    let mut config = review_config.clone();
+    config.as_object_mut().unwrap().remove("capture_manifest");
+    let curl = env::var_os("PTLC_TEST_CURL").map(PathBuf::from).unwrap_or_else(|| {
+        env::split_paths(&env::var_os("PATH").unwrap_or_default()).map(|directory| directory.join("curl"))
+            .find(|path| path.is_absolute() && path.is_file()).expect("select a trusted absolute curl path")
+    });
+    config["schema"] = json!("ptlc-nom-collection-observation-v1");
+    config["policy"] = json!({
+        "producer_selection":review_config["policy"]["producer_selection"],
+        "required_checkpoint":hex(&prior),
+        "expected_tip":{"height":tip["height"],"hash":tip["hash"]},
+        "first_request_id":91,
+        "short":{"create":review_config["agreement"]["short"]["entry_id"]},
+        "transport":{"curl":curl,"endpoint":endpoint.to_string(),"operator_source":hex(&[12; 32])},
+    });
+    config
+}
+
+fn serve_observation(listener: TcpListener, exchanges: [(Value, Vec<u8>); 4]) {
+    for (expected, reply) in exchanges {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    assert!(peer.ip().is_loopback());
+                    break stream;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "expected a local ledger read");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("local observation listener failed: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut input = BufReader::new(&mut stream);
+        let mut line = String::new();
+        input.read_line(&mut line).unwrap();
+        assert_eq!(line, "POST / HTTP/1.1\r\n");
+        let mut length = None;
+        loop {
+            line.clear();
+            assert!(input.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+        }
+        let length = length.unwrap();
+        assert!(length > 0 && length <= 1024);
+        let mut body = vec![0; length];
+        input.read_exact(&mut body).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+        drop(input);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            reply.len()).unwrap();
+        stream.write_all(&reply).unwrap();
+    }
+}
+
+#[test]
+fn observation_command_collects_exact_loopback_reads_for_offline_review() {
+    let root = directory();
+    let input = root.join("observation input.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (mut review_config, prior) = configure_archives(&root, ArchiveSetup::Observe(source_id));
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let entries = signed_entries(&signed);
+    let config = observation_config(&review_config, prior, endpoint, &entries[1]);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let before = retained_files(&root);
+    let source = observe("--source-id", &input);
+    assert!(source.status.success(), "{}", String::from_utf8_lossy(&source.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&source.stdout).unwrap(),
+        json!({"schema":"ptlc-nom-observation-source-v1","source_id":hex(&source_id)}));
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert_eq!(retained_files(&root), before);
+
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let anchor_height = review_config["history"]["anchor"]["height"].as_u64().unwrap();
+    let exchanges = observation_replies(&entries, anchor_height, &vector["short"]["create"]);
+    let server = thread::spawn(move || serve_observation(listener, exchanges));
+    let _read_only = ReadOnlyStores::protect_selected(&root, &["journal"]);
+    let observed = observe("--collect", &input);
+    assert!(observed.status.success(), "{}", String::from_utf8_lossy(&observed.stderr));
+    server.join().unwrap();
+    assert!(!String::from_utf8_lossy(&observed.stdout).contains(root.to_str().unwrap()));
+    assert!(!String::from_utf8_lossy(&observed.stdout).contains(&endpoint.to_string()));
+    let result: Value = serde_json::from_slice(&observed.stdout).unwrap();
+    assert_eq!(result["schema"], "ptlc-nom-observation-result-v1");
+    assert_eq!(result["source_id"], hex(&source_id));
+    assert_eq!(result["tip"], config["policy"]["expected_tip"]);
+    assert_ne!(result["checkpoint"], hex(&prior));
+    assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 1);
+    let archived = retained_files(&root);
+    for (path, original) in before {
+        if path.starts_with(root.join("journal")) {
+            assert_eq!(fs::read(path).unwrap(), original);
+        }
+    }
+    review_config["capture_manifest"] = result["capture_manifest"].clone();
+    review_config["policy"]["expected_head"] = result["checkpoint"].clone();
+    fs::write(&input, serde_json::to_vec(&review_config).unwrap()).unwrap();
+    let report = review(&input);
+    assert!(report.status.success(), "{}", String::from_utf8_lossy(&report.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&report.stdout).unwrap()["head"]["digest"], result["checkpoint"]);
+    assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
+fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
+    let root = directory();
+    let input = root.join("observation input.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (review_config, prior) = configure_archives(&root, ArchiveSetup::Observe(source_id));
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let entries = signed_entries(&signed);
+    let config = observation_config(&review_config, prior, endpoint, &entries[1]);
+    let before = retained_files(&root);
+    let mut wrong_source = config.clone();
+    wrong_source["history"]["source_id"] = json!(hex(&[9; 32]));
+    let mut remote = config;
+    remote["policy"]["transport"]["endpoint"] = json!(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 1)).to_string());
+    for (attempt, code) in [(wrong_source, "source_selection"), (remote, "rpc_transport")] {
+        fs::write(&input, serde_json::to_vec(&attempt).unwrap()).unwrap();
+        let output = observe("--collect", &input);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-observation-error-v1", "code":code}));
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+        assert_eq!(retained_files(&root), before);
+    }
+}
+
 #[test]
 fn recovery_command_completes_one_checkpoint_and_then_repeats_without_writing() {
     let root = directory();
     let input = root.join("recovery input.json");
-    let (review_config, prior_checkpoint) = configure_archives(&root, true);
+    let (review_config, prior_checkpoint) = configure_archives(&root, ArchiveSetup::Interrupted);
     let config = recovery_config(&review_config, prior_checkpoint);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let before = retained_files(&root);
@@ -334,7 +508,7 @@ fn recovery_command_completes_one_checkpoint_and_then_repeats_without_writing() 
 fn recovery_command_refuses_unmatched_selections_without_changing_archives() {
     let root = directory();
     let input = root.join("recovery input.json");
-    let (review_config, prior_checkpoint) = configure_archives(&root, true);
+    let (review_config, prior_checkpoint) = configure_archives(&root, ArchiveSetup::Interrupted);
     let config = recovery_config(&review_config, prior_checkpoint);
     let before = retained_files(&root);
     for (field, code) in [("producer_selection", "producer_selection"), ("required_checkpoint", "required_checkpoint"),
@@ -358,7 +532,7 @@ fn recovery_command_refuses_unmatched_selections_without_changing_archives() {
 fn recovery_check_replays_account_receipts_before_reporting_a_checkpoint() {
     let root = directory();
     let input = root.join("recovery input.json");
-    let (review_config, prior_checkpoint) = configure_archives(&root, true);
+    let (review_config, prior_checkpoint) = configure_archives(&root, ArchiveSetup::Interrupted);
     let config = recovery_config(&review_config, prior_checkpoint);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let mut exchanges = fs::read_dir(root.join("rpc")).unwrap();

@@ -30,16 +30,23 @@ impl LoopbackHttpSource {
         operator_source: Hash,
         archive: ExchangeArchive,
     ) -> io::Result<Self> {
-        if !curl.is_absolute() || !endpoint.ip().is_loopback() || endpoint.port() == 0
-            || operator_source == [0; 32]
-        {
+        if !curl.is_absolute() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid local RPC configuration"));
+        }
+        let id = Self::source_identifier(endpoint, operator_source)?;
+        Ok(Self { curl: curl.to_owned(), endpoint, id, archive })
+    }
+
+    /// Compute the history source pin without opening a connection.
+    pub fn source_identifier(endpoint: SocketAddr, operator_source: Hash) -> io::Result<Hash> {
+        if !endpoint.ip().is_loopback() || endpoint.port() == 0 || operator_source == [0; 32] {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid local RPC configuration"));
         }
         let mut hash = Sha256::new();
         hash.update(b"Zenon/PTLC/NoM/loopback-source/v1\0");
         hash.update(operator_source);
         hash.update(endpoint.to_string().as_bytes());
-        Ok(Self { curl: curl.to_owned(), endpoint, id: hash.finalize().into(), archive })
+        Ok(hash.finalize().into())
     }
 }
 

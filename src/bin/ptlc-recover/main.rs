@@ -51,7 +51,7 @@ fn result(schema: &str, retained: &RetainedResolution) -> Value {
 }
 
 fn run(action: Action, path: &Path) -> Result<Value, &'static str> {
-    let inputs = config::read::<Limits>(path, "ptlc-nom-collection-recovery-v1")?;
+    let inputs = config::read::<Limits, config::Hex<32>>(path, "ptlc-nom-collection-recovery-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
     let required = inputs.policy.required_checkpoint.map(|value| value.0);
@@ -59,7 +59,7 @@ fn run(action: Action, path: &Path) -> Result<Value, &'static str> {
     let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
     let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
-    let manifest = &inputs.capture_manifest;
+    let manifest = &inputs.capture_manifest.0;
     let snapshot = inputs.policy.snapshot.as_ref().map(|selected| &selected.0);
     match action {
         Action::Check => {

@@ -473,6 +473,42 @@ read-only review after the listener and writer handles close. A failed
 closing HTTP read leaves the matched account exchange in the archive and
 stops before the checkpoint or manifest write.
 
+### Collect from a local fixture over HTTP
+
+`ptlc-observe` uses the same `directories`, `history` and `agreement`
+fields as the review configuration. Use schema
+`ptlc-nom-collection-observation-v1` and omit `capture_manifest`.
+Open an existing journal and a producer-pinned view history. Supply the
+following fields in `policy`.
+
+- `producer_selection` and optional `required_checkpoint` select the known
+  producer set and a retained history checkpoint.
+- `transport` contains the path to a trusted absolute `curl` executable, a
+  numeric loopback `endpoint` with port, and a 32-byte `operator_source` in
+  lowercase hex.
+- `expected_tip` contains a momentum `height` and `hash`. `first_request_id`
+  is the first JSON-RPC identifier for the collection.
+- Each selected `short` or `long` leg has a required `create` block hash
+  and optional `create_receive`, `unlock_receive` and `recipient_receive`
+  hashes. The optional `reclaim` object has a required `send` hash and
+  optional `contract_receive` and `funder_receive` hashes.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --source-id OBSERVATION_CONFIG.json
+cargo run --offline --release --bin ptlc-observe -- --collect OBSERVATION_CONFIG.json
+```
+
+`--source-id` derives the source identifier from the chosen operator value
+and endpoint. The collection compares this identifier with the configured
+source pin before contacting the listener. The command shares the journal
+lock, takes exclusive ownership of the history, and retains matched account
+replies and the checked view. Its output contains the manifest and
+checkpoint references for offline review. If the checkpoint write outcome
+is unknown, the error includes the retained manifest and snapshot digests
+for `ptlc-recover`. The native test uses an ephemeral loopback fixture with
+retained synthetic signed replies. Listener authentication and live chain
+qualification require independent evidence.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -531,6 +567,7 @@ cargo test --offline --release
 [Native offline recovery command verification](evidence/nom-recovery-cli.json).
 [Native read-only recovery check verification](evidence/nom-recovery-preview.json).
 [Native journal and archive lock lifetime verification](evidence/nom-lock-lifetime.json).
+[Native local HTTP observation command verification](evidence/nom-observation-cli.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

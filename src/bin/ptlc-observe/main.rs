@@ -1,0 +1,162 @@
+use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
+
+use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive,
+    exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
+    local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[path = "../common/config.rs"]
+mod config;
+
+type Digest = config::Hex<32>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transport {
+    curl: PathBuf,
+    endpoint: SocketAddr,
+    operator_source: Digest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reclaim {
+    send: Digest,
+    contract_receive: Option<Digest>,
+    funder_receive: Option<Digest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Leg {
+    create: Digest,
+    create_receive: Option<Digest>,
+    unlock_receive: Option<Digest>,
+    recipient_receive: Option<Digest>,
+    reclaim: Option<Reclaim>,
+}
+
+impl From<Leg> for LegBlocks {
+    fn from(leg: Leg) -> Self {
+        Self { create: leg.create.0, create_receive: leg.create_receive.map(|hash| hash.0),
+            unlock_receive: leg.unlock_receive.map(|hash| hash.0), recipient_receive: leg.recipient_receive.map(|hash| hash.0),
+            reclaim: leg.reclaim.map(|reclaim| ReclaimBlocks { send: reclaim.send.0,
+                contract_receive: reclaim.contract_receive.map(|hash| hash.0),
+                funder_receive: reclaim.funder_receive.map(|hash| hash.0) }) }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    producer_selection: Digest,
+    required_checkpoint: Option<Digest>,
+    expected_tip: config::Momentum,
+    first_request_id: u64,
+    short: Option<Leg>,
+    long: Option<Leg>,
+    transport: Transport,
+}
+
+enum Action {
+    SourceId,
+    Collect,
+}
+
+struct Failure {
+    code: &'static str,
+    retained: Option<(view_history::Checkpoint, [u8; 32])>,
+}
+
+impl From<&'static str> for Failure {
+    fn from(code: &'static str) -> Self {
+        Self { code, retained: None }
+    }
+}
+
+fn observation_failure(error: CollectionError) -> Failure {
+    let code = match error {
+        CollectionError::Plan => "collection_plan",
+        CollectionError::ProducerSelectionRequired => "producer_selection",
+        CollectionError::UnexpectedTip(_) => "unexpected_tip",
+        CollectionError::View(view::Error::ChangedFrontier) => "frontier_changed",
+        CollectionError::View(_) => "rpc_view",
+        CollectionError::MissingBlock(_) => "missing_block",
+        CollectionError::Account { .. } => "rpc_account",
+        CollectionError::Evidence(_) => "archive_evidence",
+        CollectionError::History(_) => "view_history",
+        CollectionError::HistoryAfterManifest { checkpoint, manifest, .. } => {
+            return Failure { code: "checkpoint_write_outcome_unknown", retained: Some((checkpoint, manifest)) };
+        }
+    };
+    code.into()
+}
+
+fn run(action: Action, path: &Path) -> Result<Value, Failure> {
+    let inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
+    if inputs.capture_manifest.is_some() {
+        return Err("config_format".into());
+    }
+    let transport = &inputs.policy.transport;
+    let source_id = LoopbackHttpSource::source_identifier(transport.endpoint, transport.operator_source.0)
+        .map_err(|_| "rpc_transport")?;
+    if matches!(action, Action::SourceId) {
+        return Ok(json!({"schema":"ptlc-nom-observation-source-v1", "source_id":config::hex(&source_id)}));
+    }
+    if source_id != inputs.anchor.source_id {
+        return Err("source_selection".into());
+    }
+    let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    let required = inputs.policy.required_checkpoint.map(|selected| selected.0);
+    let paths = inputs.directories;
+    let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
+    let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required)
+        .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;
+    let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
+    let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
+    let source_archive = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
+    let mut source = LoopbackHttpSource::new(&transport.curl, transport.endpoint, transport.operator_source.0, source_archive)
+        .map_err(|_| "rpc_transport")?;
+    let plan = CollectionPlan { expected_tip: inputs.policy.expected_tip.into(), first_request_id: inputs.policy.first_request_id,
+        short: inputs.policy.short.map(LegBlocks::from), long: inputs.policy.long.map(LegBlocks::from) };
+    let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
+    let retained = collection.observe(&mut source, plan, &inputs.funding, &inputs.assets).map_err(observation_failure)?;
+    let checkpoint = retained.checkpoint;
+    Ok(json!({
+        "schema":"ptlc-nom-observation-result-v1",
+        "source_id":config::hex(&source_id),
+        "capture_manifest":config::hex(&retained.digest),
+        "checkpoint":config::hex(&checkpoint.digest),
+        "snapshot":config::hex(&checkpoint.snapshot),
+        "tip":{"height":checkpoint.tip.height,"hash":config::hex(&checkpoint.tip.hash)},
+    }))
+}
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let outcome = match (args.next(), args.next(), args.next()) {
+        (Some(flag), None, None) if flag == "--help" => {
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe --source-id OBSERVATION_CONFIG.json\n       ptlc-observe --collect OBSERVATION_CONFIG.json");
+            return ExitCode::SUCCESS;
+        }
+        (Some(flag), Some(path), None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
+        (Some(flag), Some(path), None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
+        _ => Err("usage".into()),
+    };
+    match outcome {
+        Ok(result) if writeln!(io::stdout().lock(), "{result}").is_ok() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(failure) => {
+            let mut error = json!({"schema":"ptlc-nom-observation-error-v1","code":failure.code});
+            if let Some((checkpoint, manifest)) = failure.retained {
+                error["checkpoint"] = json!(config::hex(&checkpoint.digest));
+                error["snapshot"] = json!(config::hex(&checkpoint.snapshot));
+                error["capture_manifest"] = json!(config::hex(&manifest));
+            }
+            let _ = writeln!(io::stderr().lock(), "{error}");
+            if failure.code == "usage" { ExitCode::from(2) } else { ExitCode::FAILURE }
+        }
+    }
+}

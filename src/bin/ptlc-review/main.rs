@@ -28,7 +28,7 @@ struct Limits {
 }
 
 fn run(path: &Path) -> Result<Evaluation, &'static str> {
-    let inputs = config::read::<Limits>(path, "ptlc-nom-resolution-review-v1")?;
+    let inputs = config::read::<Limits, config::Hex<32>>(path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let anchor = inputs.anchor;
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
@@ -41,10 +41,10 @@ fn run(path: &Path) -> Result<Evaluation, &'static str> {
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
     let captures = CaptureArchive::open(&directories.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
-    let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest, policy,
+    let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest.0, policy,
         &inputs.funding, &inputs.assets).map_err(report::error)?;
     Ok(Evaluation { report: report::review(&evaluated), agreement: inputs.terms.agreement_digest,
-        evidence: inputs.capture_manifest, chain_id: inputs.terms.chain_id })
+        evidence: inputs.capture_manifest.0, chain_id: inputs.terms.chain_id })
 }
 
 fn main() -> ExitCode {

@@ -34,7 +34,7 @@ pub struct Directories {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Momentum {
+pub struct Momentum {
     height: u64,
     hash: Hex<32>,
 }
@@ -101,16 +101,16 @@ struct Agreement {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config<P> {
+struct Config<P, M> {
     schema: String,
     directories: Directories,
     history: History,
     agreement: Agreement,
     policy: P,
-    capture_manifest: Hex<32>,
+    capture_manifest: M,
 }
 
-pub struct Inputs<P> {
+pub struct Inputs<P, M> {
     pub directories: Directories,
     pub anchor: AnchorPin,
     producers: Vec<ProducerPin>,
@@ -118,10 +118,10 @@ pub struct Inputs<P> {
     pub funding: funding::Opening,
     pub assets: payout::Opening,
     pub policy: P,
-    pub capture_manifest: [u8; 32],
+    pub capture_manifest: M,
 }
 
-impl<P> Inputs<P> {
+impl<P, M> Inputs<P, M> {
     pub fn producer_pins(&self, expected: [u8; 32]) -> Result<ProducerPins, &'static str> {
         let anchor = self.anchor;
         let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
@@ -159,12 +159,14 @@ pub fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, InputError> 
     Ok(payload)
 }
 
-pub fn read<P: DeserializeOwned>(path: &Path, schema: &str) -> Result<Inputs<P>, &'static str> {
+pub fn read<P: DeserializeOwned, M: DeserializeOwned>(path: &Path, schema: &str)
+    -> Result<Inputs<P, M>, &'static str>
+{
     let payload = read_bounded(path, MAX_CONFIG_BYTES).map_err(|error| match error {
         InputError::Read => "config_read",
         InputError::Size => "config_size",
     })?;
-    let config: Config<P> = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
+    let config: Config<P, M> = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
     if config.schema != schema {
         return Err("config_schema");
     }
@@ -180,5 +182,5 @@ pub fn read<P: DeserializeOwned>(path: &Path, schema: &str) -> Result<Inputs<P>,
         momentum: producer.momentum.into(), public_key: producer.public_key.0,
     }).collect();
     Ok(Inputs { directories: config.directories, anchor, producers, terms, funding, assets, policy: config.policy,
-        capture_manifest: config.capture_manifest.0 })
+        capture_manifest: config.capture_manifest })
 }
