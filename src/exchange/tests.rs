@@ -137,7 +137,11 @@ fn scenario() -> Scenario {
 
 impl Scenario {
     fn journal(&self) -> RecoveryJournal<'_> {
-        let mut journal = RecoveryJournal::create(&directory(), &self.terms).unwrap();
+        self.journal_at(&directory())
+    }
+
+    fn journal_at(&self, path: &std::path::Path) -> RecoveryJournal<'_> {
+        let mut journal = RecoveryJournal::create(path, &self.terms).unwrap();
         assert_eq!(journal.recover(ShortObservation { selection: self.short.selection(), receipt_digest: [8; 32] }).unwrap(),
             self.expected_long);
         journal.retain_long(self.long.selection()).unwrap();

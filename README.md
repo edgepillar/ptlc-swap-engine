@@ -426,6 +426,14 @@ checkpoint. The regression uses scripted replies with retained synthetic
 signatures. Atomic node snapshots and live finality require independent
 evidence.
 
+With `LoopbackHttpSource`, open the same private RPC archive directory for
+the source and for `Collection::rpc_archive`. Use the source's configured
+identifier in the history anchor and its producer selection. The loopback
+regression checks exact HTTP request order, retained reply bytes and
+read-only review after the listener and writer handles close. A failed
+closing HTTP read leaves the matched account exchange in the archive and
+stops before the checkpoint or manifest write.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -473,6 +481,7 @@ cargo test --offline --release
 [Native read-only review verification](evidence/nom-read-only-review.json).
 [Native reproducible review receipt verification](evidence/nom-review-receipts.json).
 [Native bounded collection verification](evidence/nom-collection.json).
+[Native loopback collection and offline replay verification](evidence/nom-collection-loopback.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

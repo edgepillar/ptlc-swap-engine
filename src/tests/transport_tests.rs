@@ -17,7 +17,7 @@ use crate::{
 
 const REQUEST_ID: u64 = 42;
 
-fn selected_curl() -> PathBuf {
+pub(crate) fn selected_curl() -> PathBuf {
     if let Some(path) = env::var_os("PTLC_TEST_CURL") {
         return PathBuf::from(path);
     }
@@ -37,17 +37,17 @@ fn exact_reply() -> Vec<u8> {
     format!(r#"{{"jsonrpc":"2.0","id":{REQUEST_ID},"result":{block}}}"#).into_bytes()
 }
 
-fn normal_http(status: &str, extra_header: &str, body: &[u8]) -> Vec<u8> {
+pub(crate) fn normal_http(status: &str, extra_header: &str, body: &[u8]) -> Vec<u8> {
     let mut output = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra_header}\r\n", body.len()).into_bytes();
     output.extend(body);
     output
 }
 
-fn scripted_server(response: Vec<u8>) -> (SocketAddr, JoinHandle<Vec<u8>>) {
+pub(crate) fn scripted_exchanges(script: Vec<(Value, Vec<u8>)>) -> (SocketAddr, JoinHandle<Vec<Vec<u8>>>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let endpoint = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
-    let server = thread::spawn(move || {
+    let server = thread::spawn(move || script.into_iter().map(|(expected, response)| {
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut stream = loop {
             match listener.accept() {
@@ -56,7 +56,7 @@ fn scripted_server(response: Vec<u8>) -> (SocketAddr, JoinHandle<Vec<u8>>) {
                     break stream;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "expected one local request");
+                    assert!(Instant::now() < deadline, "expected a local request");
                     thread::sleep(Duration::from_millis(5));
                 }
                 Err(error) => panic!("local listener failed: {error}"),
@@ -85,11 +85,15 @@ fn scripted_server(response: Vec<u8>) -> (SocketAddr, JoinHandle<Vec<u8>>) {
         let mut request = vec![0; length.unwrap()];
         std::io::Read::read_exact(&mut reader, &mut request).unwrap();
         drop(reader);
-        assert_eq!(serde_json::from_slice::<Value>(&request).unwrap(), exact_request());
+        assert_eq!(serde_json::from_slice::<Value>(&request).unwrap(), expected);
         let _ = stream.write_all(&response);
         request
-    });
+    }).collect());
     (endpoint, server)
+}
+
+fn scripted_server(response: Vec<u8>) -> (SocketAddr, JoinHandle<Vec<Vec<u8>>>) {
+    scripted_exchanges(vec![(exact_request(), response)])
 }
 
 fn archive_receipt(source: Hash, request: &[u8], reply: &[u8], block_hash: Hash) -> Receipt {
@@ -122,7 +126,7 @@ fn loopback_http_scan_retains_exact_exchange_before_recovery() {
     }).unwrap();
     let Outcome::Recovered { signature, receipt } = result else { panic!("missing recovered completion"); };
     assert_eq!(signature, fixtures.completion);
-    let request = server.join().unwrap();
+    let request = server.join().unwrap().pop().unwrap();
     assert_eq!(receipt, archive_receipt(id, &request, &reply, hashes[0]));
     drop(journal);
     drop(source);
@@ -149,7 +153,7 @@ fn loopback_account_lookup_replays_the_exact_request_and_reply() {
     let block_hash = fixed_hex(&exact_request()["params"][0]);
     let capture = account_rpc::fetch(&mut source, account_rpc::Selection { source_id, request_id: REQUEST_ID, block_hash })
         .unwrap().unwrap();
-    let request = server.join().unwrap();
+    let request = server.join().unwrap().pop().unwrap();
     drop(source);
     let archive = ExchangeArchive::open(&archive_path).unwrap();
     let retained = archive.load(&capture.receipt.digest()).unwrap();

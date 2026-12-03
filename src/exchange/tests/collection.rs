@@ -1,8 +1,10 @@
-use std::{collections::VecDeque, fs, io};
+use std::{collections::VecDeque, fs, io, path::{Path, PathBuf}};
 
 use super::*;
-use crate::{archive::ExchangeArchive, scan::{MAX_REPLY_BYTES, ObservationSource, Receipt, validate_read}, view::Transcript,
-    view_history::tests::{FIRST_ID, pin, transcript, vectors}};
+use crate::{archive::ExchangeArchive, local_http::LoopbackHttpSource,
+    scan::{MAX_REPLY_BYTES, ObservationSource, Receipt, ScanError, validate_read},
+    tests::transport_tests::{normal_http, scripted_exchanges, selected_curl}, view::Transcript,
+    view_history::{AnchorPin, tests::{FIRST_ID, pin, transcript, vectors}}};
 
 struct Source<'a> {
     source: Hash,
@@ -46,26 +48,42 @@ fn close(transcript: &Transcript) -> (Value, Vec<u8>) {
 }
 
 struct Lane {
-    rpc_path: std::path::PathBuf,
-    capture_path: std::path::PathBuf,
+    rpc_path: PathBuf,
+    capture_path: PathBuf,
+    history_path: PathBuf,
     rpc: ExchangeArchive,
     captures: CaptureArchive,
     history: ViewHistory,
-    anchor: crate::view_history::AnchorPin,
+    anchor: AnchorPin,
     producers: [view::ProducerPin; 2],
 }
 
 fn lane(data: &Value) -> Lane {
-    let anchor = pin(data, "signed_anchor");
-    let producers = crate::tests::signed_view_producers();
+    lane_for(pin(data, "signed_anchor"), directory())
+}
+
+fn producer_policy(anchor: AnchorPin, producers: &[view::ProducerPin]) -> view::ProducerPins {
     let selection = view::Selection { source_id: anchor.source_id, chain_id: anchor.chain_id, anchor: anchor.anchor,
         first_request_id: FIRST_ID };
-    let policy = view::ProducerPins::new(selection, &producers).unwrap();
-    let rpc_path = directory();
+    view::ProducerPins::new(selection, producers).unwrap()
+}
+
+fn lane_for(anchor: AnchorPin, rpc_path: PathBuf) -> Lane {
+    let producers = crate::tests::signed_view_producers();
     let capture_path = directory();
+    let history_path = directory();
+    let history = ViewHistory::create_pinned(&history_path, anchor, producer_policy(anchor, &producers)).unwrap();
     Lane { rpc: ExchangeArchive::open(&rpc_path).unwrap(), captures: CaptureArchive::open(&capture_path).unwrap(),
-        history: ViewHistory::create_pinned(&directory(), anchor, policy).unwrap(), rpc_path, capture_path,
-        anchor, producers }
+        history, rpc_path, capture_path, history_path, anchor, producers }
+}
+
+fn retained_exchange(path: &Path, archive: &ExchangeArchive) -> crate::archive::StoredExchange {
+    let mut entries = fs::read_dir(path).unwrap();
+    let object = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
+    assert_eq!(object.extension().unwrap(), "nrpc");
+    let digest = fixed_hex(&Value::from(object.file_stem().unwrap().to_str().unwrap()));
+    archive.load(&digest).unwrap()
 }
 
 fn selected_create(value: &Value) -> LegBlocks {
@@ -166,4 +184,88 @@ fn a_checked_window_is_not_committed_for_cross_leg_funding_evidence() {
         Err(CollectionError::Evidence(CaptureError::Resolution(resolution::Error { leg: Leg::Short, .. })))));
     assert!(lane.history.latest().unwrap().is_none());
     assert_eq!(fs::read_dir(lane.capture_path).unwrap().count(), 0);
+}
+
+#[test]
+fn loopback_collection_replays_after_transport_and_writer_handles_are_closed() {
+    let test = scenario();
+    let journal_path = directory();
+    let journal = test.journal_at(&journal_path);
+    let data = vectors();
+    let mut anchor = pin(&data, "signed_anchor");
+    let transcript = transcript(&data, "signed_first");
+    let short: Value = serde_json::from_slice(&test.short.create).unwrap();
+    let selected_short = selected_create(&short);
+    let (query, reply) = account(FIRST_ID + 3, selected_short.create, &short);
+    let mut script = opening(anchor.anchor, &transcript, 1);
+    script.extend([(query, reply.clone()), close(&transcript)]);
+    let (endpoint, server) = scripted_exchanges(script.into_iter().map(|(query, reply)| {
+        (query, normal_http("200 OK", "Content-Type: application/json\r\n", &reply))
+    }).collect());
+    let rpc_path = directory();
+    let mut source = LoopbackHttpSource::new(&selected_curl(), endpoint, [12; 32], ExchangeArchive::open(&rpc_path).unwrap()).unwrap();
+    anchor.source_id = source.source_id();
+    let Lane { rpc, captures, mut history, capture_path, history_path, producers, .. } = lane_for(anchor, rpc_path.clone());
+    let plan = CollectionPlan { expected_tip: producers[0].momentum, first_request_id: FIRST_ID,
+        short: Some(selected_short), long: None };
+    let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
+    let retained = collection.observe(&mut source, plan, &test.funding, &test.assets).unwrap();
+    let requests = server.join().unwrap();
+    let tip_time = history.latest().unwrap().unwrap().1.tip_timestamp().unwrap();
+    drop((source, history, journal, rpc, captures));
+
+    let rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let exchanged = retained_exchange(&rpc_path, &rpc);
+    assert_eq!(exchanged.receipt.source_id, anchor.source_id);
+    assert_eq!((exchanged.request, exchanged.reply), (requests[2].clone(), reply));
+    let checkpoint = retained.checkpoint;
+    let producer_policy = producer_policy(anchor, &producers);
+    let policy = resolution::review::Policy { expected_head: checkpoint.digest,
+        producer_selection: producer_policy.digest(), reference_time: tip_time,
+        maximum_age_seconds: 0, minimum_successors: 1 };
+    let history = ViewHistory::open_pinned_for_review(&history_path, anchor, producer_policy, Some(checkpoint.digest)).unwrap();
+    let (id, replayed) = history.history().retained_transcript(&checkpoint.snapshot).unwrap();
+    assert_eq!(id, FIRST_ID);
+    assert_eq!(replayed.frontier_before, transcript.frontier_before);
+    assert_eq!(replayed.momentums, transcript.momentums);
+    assert_eq!(replayed.frontier_after, transcript.frontier_after);
+    let journal = RecoveryJournal::open_for_review(&journal_path, &test.terms).unwrap();
+    let reviewed = CaptureArchive::open(&capture_path).unwrap().review_read_only(&rpc, &journal, &history,
+        &retained.digest, policy, &test.funding, &test.assets).unwrap();
+    assert_eq!(reviewed.reconciliation.current, retained.observation);
+    assert_eq!(journal.journal().status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
+fn closing_http_failure_keeps_the_account_exchange_and_refuses_a_checkpoint() {
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let mut anchor = pin(&data, "signed_anchor");
+    let transcript = transcript(&data, "signed_first");
+    let short: Value = serde_json::from_slice(&test.short.create).unwrap();
+    let selected_short = selected_create(&short);
+    let (query, reply) = account(FIRST_ID + 3, selected_short.create, &short);
+    let mut script: Vec<_> = opening(anchor.anchor, &transcript, 1).into_iter().map(|(query, reply)| {
+        (query, normal_http("200 OK", "Content-Type: application/json\r\n", &reply))
+    }).collect();
+    script.push((query, normal_http("200 OK", "Content-Type: application/json\r\n", &reply)));
+    script.push((close(&transcript).0, normal_http("503 Unavailable", "", b"")));
+    let (endpoint, server) = scripted_exchanges(script);
+    let rpc_path = directory();
+    let mut source = LoopbackHttpSource::new(&selected_curl(), endpoint, [12; 32], ExchangeArchive::open(&rpc_path).unwrap()).unwrap();
+    anchor.source_id = source.source_id();
+    let mut lane = lane_for(anchor, rpc_path);
+    let plan = CollectionPlan { expected_tip: lane.producers[0].momentum, first_request_id: FIRST_ID,
+        short: Some(selected_short), long: None };
+    let mut collection = Collection { journal: &journal, history: &mut lane.history, rpc_archive: &lane.rpc, captures: &lane.captures };
+    let result = collection.observe(&mut source, plan, &test.funding, &test.assets);
+    assert!(matches!(result, Err(CollectionError::View(view::Error::Rpc(ScanError::Read(error))))
+        if error.kind() == io::ErrorKind::InvalidData));
+    let requests = server.join().unwrap();
+    let exchanged = retained_exchange(&lane.rpc_path, &lane.rpc);
+    assert_eq!((exchanged.request, exchanged.reply), (requests[2].clone(), reply));
+    assert!(lane.history.latest().unwrap().is_none());
+    assert_eq!(fs::read_dir(lane.capture_path).unwrap().count(), 0);
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
 }

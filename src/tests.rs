@@ -16,7 +16,7 @@ use super::*;
 
 pub(super) mod momentum;
 mod scan_tests;
-mod transport_tests;
+pub(crate) mod transport_tests;
 mod view_tests;
 
 pub(super) fn fixed_hex<const N: usize>(value: &Value) -> [u8; N] {
