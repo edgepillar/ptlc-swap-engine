@@ -645,7 +645,9 @@ fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
 
     let wrong_id = reply(53, json!({"list":[],"count":1,"more":false}));
     let served_wrong_id = wrong_id.clone();
-    let server = thread::spawn(move || serve_observation(listener, [(pool, empty_pool), (history, served_wrong_id)]));
+    let broken = listener.try_clone().unwrap();
+    let broken_responses = [(pool.clone(), empty_pool.clone()), (history.clone(), served_wrong_id)];
+    let server = thread::spawn(move || serve_observation(broken, broken_responses));
     let stopped = observe("--record-short-scan", &input);
     assert_eq!(stopped.status.code(), Some(1));
     assert!(stopped.stdout.is_empty());
@@ -659,6 +661,29 @@ fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
     assert_eq!(hex(&Sha256::digest(&raw)), incomplete);
     assert!(raw.ends_with(&wrong_id));
     assert_ne!(incomplete, digest);
+
+    let attempt = hex(&[7; 32]);
+    config["policy"]["short_scan_attempt"] = json!(attempt);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let server = thread::spawn(move || serve_observation(listener, [
+        (pool, empty_pool), (history, reply(52, json!({"list":[],"count":1,"more":false}))),
+    ]));
+    let sealed = observe("--record-short-scan", &input);
+    assert!(sealed.status.success(), "{}", String::from_utf8_lossy(&sealed.stderr));
+    server.join().unwrap();
+    let sealed_report: Value = serde_json::from_slice(&sealed.stdout).unwrap();
+    assert_eq!(sealed_report["status"], "no_witness_in_replies");
+    assert_eq!(sealed_report["attempt"], attempt);
+    let sealed_digest = sealed_report["transcript"].as_str().unwrap();
+    let progress = observe("--short-scan-progress", &input);
+    assert!(progress.status.success(), "{}", String::from_utf8_lossy(&progress.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&progress.stdout).unwrap(), json!({
+        "schema":"ptlc-nom-short-scan-progress-v1","attempt":attempt,"status":"complete",
+        "responses":2,"transcript":sealed_digest,
+    }));
+    let attempt_path = root.join("captures").join(format!("{attempt}.nscan-attempt"));
+    let sealed_bytes = fs::read(&attempt_path).unwrap();
+    assert_eq!(hex(&Sha256::digest(&sealed_bytes)), sealed_digest);
     for (path, original) in prior_files {
         assert_eq!(fs::read(path).unwrap(), original);
     }
@@ -666,6 +691,12 @@ fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
     let stored = retained_files(&root);
     let _read_only = ReadOnlyStores::protect(&root);
     config["policy"]["transport"]["curl"] = json!(root.join("unavailable fixture curl"));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let replayed_attempt = Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg("--verify-short-scan")
+        .arg(&input).arg(sealed_digest).output().unwrap();
+    assert!(replayed_attempt.status.success(), "{}", String::from_utf8_lossy(&replayed_attempt.stderr));
+    assert_eq!(replayed_attempt.stdout, sealed.stdout);
+    config["policy"].as_object_mut().unwrap().remove("short_scan_attempt");
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let verify = || Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg("--verify-short-scan")
         .arg(&input).arg(digest).output().unwrap();

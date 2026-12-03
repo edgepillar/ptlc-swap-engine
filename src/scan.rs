@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::{Error, Hash, RecoveryJournal, ReviewJournal, RpcObservation, ShortEvidence, Signature, Status,
     archive::ExchangeArchive, rpc, view::AccountHeader};
 
+pub mod progress;
 pub mod trace;
 
 const MAX_KNOWN_HASHES: usize = 8;
@@ -71,6 +72,7 @@ pub enum ScanError {
     ReplyBinding,
     Transcript,
     IncompleteTranscript,
+    ScanAttemptExists,
     TranscriptReceipt,
     Retention(io::Error),
     Journal(Error),
@@ -264,14 +266,16 @@ struct BlockHint {
     to_address: String,
 }
 
-struct Scan<'a, 't, S> {
+struct Scan<'a, 't, 'trace, S> {
     verifier: ReplyVerifier<'a, 't>,
     source: &'a mut S,
     next_id: u64,
     queries: usize,
     skipped: usize,
-    trace: Option<&'a mut Vec<trace::CapturedExchange>>,
+    trace: Option<TraceSink<'trace>>,
 }
+
+type TraceSink<'a> = &'a mut dyn FnMut(trace::CapturedExchange) -> io::Result<()>;
 
 struct Match {
     capture: Box<RawValue>,
@@ -392,7 +396,7 @@ impl ReplyVerifier<'_, '_> {
     }
 }
 
-impl<S: ObservationSource> Scan<'_, '_, S> {
+impl<S: ObservationSource> Scan<'_, '_, '_, S> {
     fn query(&mut self, query: Query<'_>) -> Result<(Option<Match>, u64), ScanError> {
         if self.source.source_id() != self.verifier.source_id {
             return Err(ScanError::SourceMismatch);
@@ -408,7 +412,7 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
         let checked = self.verifier.check(query, id, &request, &reply);
         let checked = if let Some(trace) = &mut self.trace {
             if reply.len() <= MAX_REPLY_BYTES {
-                trace.push(trace::CapturedExchange { request, reply });
+                trace(trace::CapturedExchange { request, reply }).map_err(ScanError::Retention)?;
             }
             checked?
         } else {
@@ -462,7 +466,7 @@ fn find_attempt<S: ObservationSource>(
     journal: &RecoveryJournal<'_>,
     source: &mut S,
     window: Window<'_>,
-    trace: Option<&mut Vec<trace::CapturedExchange>>,
+    trace: Option<TraceSink<'_>>,
 ) -> Result<Search, ScanError> {
     let (sender, contract) = scan_addresses(&window)?;
     if source.source_id() != window.source_id {
@@ -531,7 +535,7 @@ fn inspect_using<S: ObservationSource>(
     journal: &ReviewJournal<'_>,
     source: &mut S,
     window: Window<'_>,
-    trace: Option<&mut Vec<trace::CapturedExchange>>,
+    trace: Option<TraceSink<'_>>,
 ) -> Result<Inspection, ScanError> {
     journal.status().map_err(ScanError::Journal)?;
     Ok(find_attempt(journal.journal(), source, window, trace)?.inspection())

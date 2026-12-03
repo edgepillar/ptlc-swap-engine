@@ -2,7 +2,7 @@ use std::path::Path;
 
 use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
     scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts,
-        trace::{RecordError, RecordedScan, ScanArchive}, verify_short_receipt},
+        progress::AttemptState, trace::{RecordError, RecordedScan, ScanArchive}, verify_short_receipt},
     view::{AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ struct Limits {
     required_checkpoint: Option<Digest>,
     baseline_checkpoint: Option<Digest>,
     short_scan_transcript: Option<Digest>,
+    short_scan_attempt: Option<Digest>,
     #[serde(default)]
     require_journal_match: bool,
     transport: Transport,
@@ -30,6 +31,7 @@ pub(super) enum Action {
     VerifyReceipt(Digest),
     RecordScan,
     VerifyScan(Digest),
+    ScanProgress,
 }
 
 pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
@@ -58,6 +60,12 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
     if limits.short_scan_transcript.is_some() && !verify_receipt {
         return Err("short_scan_policy".into());
     }
+    let attempt = limits.short_scan_attempt;
+    if attempt.is_some() && (matches!(action, Action::Find)
+        || (verify_receipt && limits.short_scan_transcript.is_none()))
+    {
+        return Err("scan_attempt_policy".into());
+    }
     let journal = inputs.open_journal(&terms)?;
     let paths = inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
@@ -65,15 +73,34 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
     let known_hashes: Vec<_> = limits.known_hashes.iter().map(|hash| hash.0).collect();
     let window = Window { source_id, first_request_id: limits.first_request_id, known_hashes: &known_hashes,
         sender: limits.sender.0, first_account_height: limits.first_account_height };
+    if matches!(action, Action::ScanProgress) {
+        let attempt = attempt.ok_or("scan_attempt_policy")?;
+        let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
+        let progress = archive.attempt_progress(&journal, &window, &attempt.0).map_err(scan_archive_error)?;
+        let status = match progress.state {
+            AttemptState::Unsealed => "unsealed",
+            AttemptState::TornTail => "torn_tail",
+            AttemptState::Complete => "complete",
+            AttemptState::Incomplete => "incomplete",
+        };
+        return Ok(json!({"schema":"ptlc-nom-short-scan-progress-v1","attempt":config::hex(&attempt.0),
+            "status":status,"responses":progress.responses,"transcript":progress.transcript.map(|digest| config::hex(&digest))}));
+    }
     if let Action::VerifyScan(selected) = action {
         let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
-        let checked = archive.verify(&journal, window, &selected.0).map_err(scan_archive_error)?;
-        return Ok(scan_report(checked, source_id));
+        let checked = match attempt {
+            Some(attempt) => archive.verify_attempt(&journal, window, &attempt.0, &selected.0),
+            None => archive.verify(&journal, window, &selected.0),
+        }.map_err(scan_archive_error)?;
+        return Ok(scan_report(checked, source_id, attempt));
     }
     if let Action::VerifyReceipt(selected) = action {
         let verified = if let Some(transcript) = limits.short_scan_transcript {
             let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
-            archive.verify_witness(&journal, window, &transcript.0, &selected.0).map_err(scan_archive_error)?
+            match attempt {
+                Some(attempt) => archive.verify_attempt_witness(&journal, window, &attempt.0, &transcript.0, &selected.0),
+                None => archive.verify_witness(&journal, window, &transcript.0, &selected.0),
+            }.map_err(scan_archive_error)?
         } else {
             let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
             verify_short_receipt(&journal, &rpc, window, &selected.0).map_err(error_code)?
@@ -119,6 +146,9 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
         if let Some(transcript) = limits.short_scan_transcript {
             result["transcript"] = json!(config::hex(&transcript.0));
         }
+        if let Some(attempt) = attempt {
+            result["attempt"] = json!(config::hex(&attempt.0));
+        }
         if let Some((baseline, selected, change)) = reconciliation {
             let relation = match change.relation {
                 Relation::Same => "same",
@@ -137,18 +167,24 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
         .map_err(|_| "rpc_transport")?;
     if matches!(action, Action::RecordScan) {
         let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
-        let recorded = archive.record(&journal, &mut source, window).map_err(scan_record_error)?;
-        return Ok(scan_report(recorded, source_id));
+        let recorded = match attempt {
+            Some(attempt) => archive.record_attempt(&journal, &mut source, window, &attempt.0),
+            None => archive.record(&journal, &mut source, window),
+        }.map_err(scan_record_error)?;
+        return Ok(scan_report(recorded, source_id, attempt));
     }
     let inspected = inspect_attempts(&journal, &mut source, window).map_err(error_code)?;
     Ok(inspection_report(inspected, source_id))
 }
 
-fn scan_report(recorded: RecordedScan, source_id: [u8; 32]) -> Value {
+fn scan_report(recorded: RecordedScan, source_id: [u8; 32], attempt: Option<Digest>) -> Value {
     let mut report = inspection_report(recorded.inspection, source_id);
     report["schema"] = json!("ptlc-nom-short-scan-v1");
     report["transcript"] = json!(config::hex(&recorded.digest));
     report["queries"] = json!(recorded.queries);
+    if let Some(attempt) = attempt {
+        report["attempt"] = json!(config::hex(&attempt.0));
+    }
     report
 }
 
@@ -205,6 +241,7 @@ fn error_code(error: ScanError) -> &'static str {
         ScanError::ReplySize | ScanError::ReplyShape | ScanError::ReplyBinding => "rpc_reply",
         ScanError::Transcript => "scan_transcript",
         ScanError::IncompleteTranscript => "scan_incomplete",
+        ScanError::ScanAttemptExists => "scan_attempt_exists",
         ScanError::TranscriptReceipt => "scan_receipt",
         ScanError::Retention(_) => "rpc_archive",
         ScanError::Journal(_) => "recovery_journal",

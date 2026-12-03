@@ -599,6 +599,24 @@ are refused by both scan replay and short receipt verification. The
 recorder commits at the end of the attempt. A process killed before that
 point can lose its in-memory responses.
 
+For durable progress, set `policy.short_scan_attempt` to a new, nonzero
+32-byte hex identifier before recording. The scanner creates a private
+`.nscan-attempt` file and syncs each bounded response before requesting
+the next. It never resumes or replaces an existing attempt. Keep the
+identifier with the scan configuration.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --short-scan-progress SCAN_CONFIG.json
+```
+
+The progress command checks the retained frame chain. An unsealed attempt
+or torn final frame reports only its intact prefix. A sealed attempt
+reports a transcript digest. With the same attempt identifier configured,
+`--verify-short-scan` and transcript-backed `--verify-short` require
+a complete seal and the exact digest. The format protects responses
+synced before process termination. Source authority and responses
+outside that retained prefix still require independent evidence.
+
 Replay checks the transcript digest and window, runs the same query
 sequence over the saved bytes, and requires every exchange to be consumed.
 It renders the same result without contacting the source or modifying

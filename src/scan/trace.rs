@@ -11,7 +11,7 @@ use super::{Inspection, MAX_KNOWN_HASHES, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Ob
 
 const MAGIC: &[u8] = b"PTLC-NOM-SHORT-SCAN-v1\0";
 const INCOMPLETE_MAGIC: &[u8] = b"PTLC-NOM-INCOMPLETE-SHORT-SCAN-v1\0";
-const MAX_EXCHANGES: usize = MAX_KNOWN_HASHES + POOL_PAGES as usize + 1;
+pub(super) const MAX_EXCHANGES: usize = MAX_KNOWN_HASHES + POOL_PAGES as usize + 1;
 const MAX_BYTES: usize = INCOMPLETE_MAGIC.len() + 32 + 1 + MAX_EXCHANGES * (8 + MAX_REQUEST_BYTES + MAX_REPLY_BYTES);
 
 pub(super) struct CapturedExchange {
@@ -20,7 +20,7 @@ pub(super) struct CapturedExchange {
 }
 
 /// Private storage for completed scans, including those with no matching witness.
-pub struct ScanArchive(PrivateDirectory);
+pub struct ScanArchive(pub(super) PrivateDirectory);
 
 #[derive(Debug)]
 pub struct RecordedScan {
@@ -35,7 +35,7 @@ pub enum RecordError {
     Incomplete { digest: Hash, responses: usize, cause: ScanError },
 }
 
-fn scope(journal: &ReviewJournal<'_>, window: &Window<'_>) -> Result<Hash, ScanError> {
+pub(super) fn scope(journal: &ReviewJournal<'_>, window: &Window<'_>) -> Result<Hash, ScanError> {
     if window.known_hashes.len() > MAX_KNOWN_HASHES {
         return Err(ScanError::Window);
     }
@@ -58,15 +58,31 @@ fn encode(magic: &[u8], scope: &Hash, exchanges: &[CapturedExchange]) -> Vec<u8>
     raw.extend(scope);
     raw.push(exchanges.len() as u8);
     for exchange in exchanges {
-        raw.extend((exchange.request.len() as u32).to_be_bytes());
-        raw.extend((exchange.reply.len() as u32).to_be_bytes());
-        raw.extend(&exchange.request);
-        raw.extend(&exchange.reply);
+        encode_exchange(&mut raw, exchange);
     }
     raw
 }
 
-type Exchange<'a> = (&'a [u8], &'a [u8]);
+pub(super) fn encode_exchange(raw: &mut Vec<u8>, exchange: &CapturedExchange) {
+    raw.extend((exchange.request.len() as u32).to_be_bytes());
+    raw.extend((exchange.reply.len() as u32).to_be_bytes());
+    raw.extend(&exchange.request);
+    raw.extend(&exchange.reply);
+}
+
+pub(super) type Exchange<'a> = (&'a [u8], &'a [u8]);
+
+pub(super) fn decode_exchange(raw: &[u8], complete: bool) -> Result<(Exchange<'_>, &[u8]), ScanError> {
+    let (lengths, payload) = raw.split_at_checked(8).ok_or(ScanError::Transcript)?;
+    let request_len = u32::from_be_bytes(lengths[..4].try_into().map_err(|_| ScanError::Transcript)?) as usize;
+    let reply_len = u32::from_be_bytes(lengths[4..].try_into().map_err(|_| ScanError::Transcript)?) as usize;
+    if request_len == 0 || request_len > MAX_REQUEST_BYTES || (complete && reply_len == 0) || reply_len > MAX_REPLY_BYTES {
+        return Err(ScanError::Transcript);
+    }
+    let (request, payload) = payload.split_at_checked(request_len).ok_or(ScanError::Transcript)?;
+    let (reply, remaining) = payload.split_at_checked(reply_len).ok_or(ScanError::Transcript)?;
+    Ok(((request, reply), remaining))
+}
 
 fn decode<'a>(raw: &'a [u8], scope: &Hash) -> Result<VecDeque<Exchange<'a>>, ScanError> {
     let (complete, rest) = if let Some(rest) = raw.strip_prefix(INCOMPLETE_MAGIC) {
@@ -81,15 +97,8 @@ fn decode<'a>(raw: &'a [u8], scope: &Hash) -> Result<VecDeque<Exchange<'a>>, Sca
     }
     let mut exchanges = VecDeque::with_capacity(count.into());
     for _ in 0..count {
-        let (lengths, payload) = rest.split_at_checked(8).ok_or(ScanError::Transcript)?;
-        let request_len = u32::from_be_bytes(lengths[..4].try_into().map_err(|_| ScanError::Transcript)?) as usize;
-        let reply_len = u32::from_be_bytes(lengths[4..].try_into().map_err(|_| ScanError::Transcript)?) as usize;
-        if request_len == 0 || request_len > MAX_REQUEST_BYTES || (complete && reply_len == 0) || reply_len > MAX_REPLY_BYTES {
-            return Err(ScanError::Transcript);
-        }
-        let (request, payload) = payload.split_at_checked(request_len).ok_or(ScanError::Transcript)?;
-        let (reply, remaining) = payload.split_at_checked(reply_len).ok_or(ScanError::Transcript)?;
-        exchanges.push_back((request, reply));
+        let (exchange, remaining) = decode_exchange(rest, complete)?;
+        exchanges.push_back(exchange);
         rest = remaining;
     }
     if !rest.is_empty() {
@@ -128,6 +137,21 @@ impl ObservationSource for Replay<'_> {
     }
 }
 
+pub(super) fn replay_exchanges(journal: &ReviewJournal<'_>, window: Window<'_>, exchanges: VecDeque<Exchange<'_>>)
+    -> Result<Search, ScanError>
+{
+    let mut source = Replay { source_id: window.source_id, exchanges, mismatched: false };
+    let checked = find_attempt(journal.journal(), &mut source, window, None);
+    if source.mismatched {
+        return Err(ScanError::Transcript);
+    }
+    let checked = checked?;
+    if !source.exchanges.is_empty() {
+        return Err(ScanError::Transcript);
+    }
+    Ok(checked)
+}
+
 impl ScanArchive {
     pub fn open(directory: &Path) -> io::Result<Self> {
         PrivateDirectory::open(directory).map(Self)
@@ -139,7 +163,10 @@ impl ScanArchive {
     {
         let scope = scope(journal, &window).map_err(RecordError::Scan)?;
         let mut exchanges = Vec::new();
-        let (magic, inspection) = match inspect_using(journal, source, window, Some(&mut exchanges)) {
+        let (magic, inspection) = match inspect_using(journal, source, window, Some(&mut |exchange| {
+            exchanges.push(exchange);
+            Ok(())
+        })) {
             Ok(inspection) => (MAGIC, Ok(inspection)),
             Err(cause) if exchanges.is_empty() => return Err(RecordError::Scan(cause)),
             Err(cause) => (INCOMPLETE_MAGIC, Err(cause)),
@@ -185,16 +212,7 @@ impl ScanArchive {
             return Err(ScanError::Transcript);
         }
         let exchanges = decode(&raw, &scope)?;
-        let mut source = Replay { source_id: window.source_id, exchanges, mismatched: false };
-        let checked = find_attempt(journal.journal(), &mut source, window, None);
-        if source.mismatched {
-            return Err(ScanError::Transcript);
-        }
-        let checked = checked?;
-        if !source.exchanges.is_empty() {
-            return Err(ScanError::Transcript);
-        }
-        Ok(checked)
+        replay_exchanges(journal, window, exchanges)
     }
 }
 
