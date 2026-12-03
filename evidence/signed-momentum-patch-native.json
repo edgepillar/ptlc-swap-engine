@@ -1,0 +1,26 @@
+{
+  "actual_exit": 0,
+  "added_cases": [
+    "tests::view_tests::refuses_unpinned_incomplete_reordered_and_changed_patch_evidence",
+    "tests::view_tests::replays_confirmed_storage_operations_from_the_preserved_signed_window",
+    "view::patch::tests::checks_complete_encoding_even_after_a_selected_write",
+    "view::patch::tests::replays_ordered_operations_and_distinguishes_empty_value_from_delete"
+  ],
+  "application_core": "NO_GO",
+  "case_count": 176,
+  "command": "cargo test --offline --locked --release --tests -p ptlc-swap-engine --jobs 2 -- --test-threads=4",
+  "core_tree": "1ce3c1fc5c1ec6c00692e8514be9107dafd955f9",
+  "engine_tree": "f9f349c2db30f8b712c7fbb2ec11bf60cd764a38",
+  "fresh_target_directory": true,
+  "independent_review": "NOT_ESTABLISHED",
+  "lock_bytes_unchanged": true,
+  "output_complete": true,
+  "portable_input_sha256": "501a44e7f950e2ba7280a020d22b4464176d03b867904d465699e1d4ad7f0446",
+  "previous_native_evidence_sha256": "fb1fceecde1a58cd5ad3f07457f7d00a942ea56b23c9db122eb66b6be322f7f9",
+  "prior_core_test_count": 4,
+  "result": "PASS",
+  "schema": "ptlc-swap-engine-signed-momentum-patch-native-v1",
+  "stderr_sha256": "72b75fd66640a29c82f91a4675de6b6a19ccb6ebfd036eca817cf281136506d4",
+  "stdout_sha256": "673b509b7a8b03f77c38860782646525f8857bf9852dd9b502af7ab43267dd7c",
+  "target": "aarch64-apple-darwin"
+}
