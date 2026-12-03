@@ -2,6 +2,8 @@
 
 use ptlc_crypto_core::{VerificationKey, taproot::TwoLeafCommitment};
 
+pub mod funding_proof;
+
 // BIP341's published point with unknown discrete logarithm.
 const NUMS_INTERNAL_KEY: [u8; 32] = [
     0x50, 0x92, 0x9b, 0x74, 0xc1, 0xa0, 0x49, 0x54,

@@ -247,10 +247,14 @@ fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
-    let bitcoin_mode = first.as_deref().is_some_and(|arg| arg == "--bitcoin-funding");
+    let schema = match first.as_deref() {
+        Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
+        Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
+        _ => "ptlc-nom-resolution-error-v1",
+    };
     let outcome = match (first, args.next(), args.next(), args.next()) {
         (Some(arg), None, None, None) if arg == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-review REVIEW_CONFIG.json\n       ptlc-review --receipt REVIEW_CONFIG.json\n       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--receipt" => {
@@ -263,8 +267,11 @@ fn main() -> ExitCode {
             compare(Path::new(&left), Path::new(&right))
         }
         (Some(flag), Some(path), None, None) if flag == "--bitcoin-funding" => bitcoin_funding::review(Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--bitcoin-funding-proof" => {
+            bitcoin_funding::review_proof(Path::new(&path))
+        }
         (Some(path), None, None, None) if path != "--receipt" && path != "--verify-receipt"
-            && path != "--compare" && path != "--bitcoin-funding" =>
+            && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }
@@ -276,7 +283,6 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         },
         Err(code) => {
-            let schema = if bitcoin_mode { "ptlc-bitcoin-funding-error-v1" } else { "ptlc-nom-resolution-error-v1" };
             let _ = writeln!(io::stderr().lock(), "{}", json!({"schema":schema, "code":code}));
             if code == "usage" { ExitCode::from(2) } else { ExitCode::FAILURE }
         }

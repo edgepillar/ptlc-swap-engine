@@ -43,6 +43,31 @@ cases for changed amounts, scripts and control blocks. The first run found
 an incorrect expected length in the BIP341 test. Its original result is
 preserved alongside the completed rerun. [Native funding verification](evidence/bitcoin-v1b-funding-native.json).
 
+### Selected Bitcoin outpoint and block proof
+
+```sh
+cargo run --offline --release --bin ptlc-review -- --bitcoin-funding-proof PROOF_CONFIG.json
+```
+
+Set `schema` to `ptlc-bitcoin-funding-proof-v1` and supply the two x-only
+keys, `refund_locktime` and `amount_sat` described above. Supply the independently
+selected lowercase `txid` in Bitcoin display order, its zero-based `vout`, and
+`raw_transaction` as the path to a binary consensus-serialized transaction.
+The transaction limit is 4,000,000 bytes. The review computes the txid and
+matches the agreed script and amount at that output index.
+
+For block membership, optionally supply an `inclusion` object with a lowercase
+`block_hash` selected independently of the proof and `merkle_block` pointing to
+the decoded binary bytes of a Bitcoin Core `gettxoutproof` result. The proof
+limit is 1,000,000 bytes. Relative paths are interpreted from the current
+working directory. The report binds the raw transaction, selected output and
+proof by SHA-256. A successful proof matches the txid under the selected
+header's transaction Merkle root and reports its index in that proof.
+The txid excludes input witness bytes. Witness validity, proof of work,
+chain canonicality, finality and unspent status remain unresolved. The
+command performs offline file reads and grants no action permission.
+[Bitcoin Core gettxoutproof](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/gettxoutproof/).
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix

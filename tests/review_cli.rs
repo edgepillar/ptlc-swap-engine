@@ -2171,6 +2171,62 @@ fn bitcoin_funding_cli_matches_an_exact_txout_and_refuses_a_different_amount() {
 }
 
 #[test]
+fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_status() {
+    use bitcoin::hex::FromHex;
+
+    let root = directory();
+    let input = root.join("bitcoin proof.json");
+    let transaction = root.join("transaction.bin");
+    let merkle_block = root.join("proof.bin");
+    let profile: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_v1b_funding_v1.json")).unwrap();
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_proof_v1.json")).unwrap();
+    fs::write(&transaction, Vec::from_hex(vector["transaction_hex"].as_str().unwrap()).unwrap()).unwrap();
+    fs::write(&merkle_block, Vec::from_hex(vector["merkle_block_hex"].as_str().unwrap()).unwrap()).unwrap();
+    let mut config = json!({
+        "schema":"ptlc-bitcoin-funding-proof-v1",
+        "alice_xonly":profile["alice_xonly"], "bob_xonly":profile["bob_xonly"],
+        "refund_locktime":vector["refund_locktime"], "amount_sat":profile["amount_sat"],
+        "txid":vector["txid"], "vout":vector["vout"], "raw_transaction":transaction,
+        "inclusion":{"block_hash":vector["block_hash"], "merkle_block":merkle_block},
+    });
+    let run = |config: &Value| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
+    };
+    let output = run(&config);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema"], "ptlc-bitcoin-funding-proof-report-v1");
+    assert_eq!(report["txid"], vector["txid"]);
+    assert_eq!(report["vout"], vector["vout"]);
+    assert_eq!(report["raw_transaction_sha256"], vector["raw_transaction_sha256"]);
+    assert_eq!(report["output_sha256"], vector["output_sha256"]);
+    assert_eq!(report["transaction_inclusion"], "matched_selected_header");
+    assert_eq!(report["inclusion"], json!({
+        "block_hash":vector["block_hash"], "proof_index":vector["proof_index"], "proof_sha256":vector["merkle_block_sha256"],
+    }));
+    for field in ["canonicality", "finality", "unspent_status", "witness_validity"] {
+        assert_eq!(report[field], "not_established");
+    }
+    assert_eq!(report["action_permission"], "none");
+
+    config["inclusion"] = Value::Null;
+    let output = run(&config);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["transaction_inclusion"], "not_established");
+    assert_eq!(report["inclusion"], Value::Null);
+
+    config["inclusion"] = json!({"merkle_block":merkle_block});
+    let output = run(&config);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error, json!({"schema":"ptlc-bitcoin-funding-proof-error-v1", "code":"bitcoin_config_format"}));
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");

@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 base64 = "=0.22.1"
 bech32 = "=0.11.0"
+bitcoin = { version = "=0.32.102", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false }
 ptlc-crypto-core = { path = "../ptlc-crypto-core", features = ["nom-original"] }
 serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }
