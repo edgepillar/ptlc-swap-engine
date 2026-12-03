@@ -65,44 +65,7 @@ impl ObservationSource for LoopbackHttpSource {
         if reply_limit == 0 || reply_limit > MAX_REPLY_BYTES {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid RPC response byte limit"));
         }
-        let limit = reply_limit + STATUS_BYTES;
-        let url = format!("http://{}/", self.endpoint);
-        let mut child = Command::new(&self.curl)
-            .env_clear()
-            .args([
-                "--disable", "--silent", "--fail", "--globoff", "--http1.1", "--proto", "=http",
-                "--noproxy", "*", "--connect-timeout", "2", "--max-time", "5",
-                "--header", "Content-Type: application/json", "--header", "Accept: application/json",
-                "--header", "Connection: close", "--data-binary", "@-", "--write-out", "\n%{http_code}",
-            ])
-            .arg("--max-filesize").arg(reply_limit.to_string())
-            .arg("--url").arg(url)
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .spawn()?;
-        let transfer = (|| -> io::Result<Vec<u8>> {
-            let mut stdin = child.stdin.take().ok_or_else(|| io::Error::other("RPC request pipe is missing"))?;
-            stdin.write_all(request)?;
-            drop(stdin);
-            let stdout = child.stdout.take().ok_or_else(|| io::Error::other("RPC reply pipe is missing"))?;
-            let mut bytes = Vec::new();
-            stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
-            if bytes.len() > limit {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "RPC reply exceeds the byte limit"));
-            }
-            Ok(bytes)
-        })();
-        let mut bytes = match transfer {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                stop_child(&mut child);
-                return Err(error);
-            }
-        };
-        if !child.wait()?.success() || !bytes.ends_with(b"\n200") {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "local RPC transfer did not return HTTP 200"));
-        }
-        bytes.truncate(bytes.len() - STATUS_BYTES);
-        Ok(bytes)
+        post_json(&self.curl, self.endpoint, request, reply_limit)
     }
 
     fn retain_match(&mut self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()> {
@@ -111,4 +74,45 @@ impl ObservationSource for LoopbackHttpSource {
         }
         self.archive.retain(receipt, request, reply)
     }
+}
+
+pub(crate) fn post_json(curl: &Path, endpoint: SocketAddr, request: &[u8], reply_limit: usize) -> io::Result<Vec<u8>> {
+    let limit = reply_limit + STATUS_BYTES;
+    let url = format!("http://{}/", endpoint);
+    let mut child = Command::new(curl)
+        .env_clear()
+        .args([
+            "--disable", "--silent", "--fail", "--globoff", "--http1.1", "--proto", "=http",
+            "--noproxy", "*", "--connect-timeout", "2", "--max-time", "5",
+            "--header", "Content-Type: application/json", "--header", "Accept: application/json",
+            "--header", "Connection: close", "--data-binary", "@-", "--write-out", "\n%{http_code}",
+        ])
+        .arg("--max-filesize").arg(reply_limit.to_string())
+        .arg("--url").arg(url)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn()?;
+    let transfer = (|| -> io::Result<Vec<u8>> {
+        let mut stdin = child.stdin.take().ok_or_else(|| io::Error::other("RPC request pipe is missing"))?;
+        stdin.write_all(request)?;
+        drop(stdin);
+        let stdout = child.stdout.take().ok_or_else(|| io::Error::other("RPC reply pipe is missing"))?;
+        let mut bytes = Vec::new();
+        stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "RPC reply exceeds the byte limit"));
+        }
+        Ok(bytes)
+    })();
+    let mut bytes = match transfer {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            stop_child(&mut child);
+            return Err(error);
+        }
+    };
+    if !child.wait()?.success() || !bytes.ends_with(b"\n200") {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "local RPC transfer did not return HTTP 200"));
+    }
+    bytes.truncate(bytes.len() - STATUS_BYTES);
+    Ok(bytes)
 }

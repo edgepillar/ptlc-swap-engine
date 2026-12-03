@@ -347,13 +347,16 @@ impl Drop for ReadOnlyStores {
     }
 }
 
+fn test_curl() -> PathBuf {
+    env::var_os("PTLC_TEST_CURL").map(PathBuf::from).unwrap_or_else(|| {
+        env::split_paths(&env::var_os("PATH").unwrap_or_default()).map(|directory| directory.join("curl"))
+            .find(|path| path.is_absolute() && path.is_file()).expect("select a trusted absolute curl path")
+    })
+}
+
 fn observation_config(review_config: &Value, prior: [u8; 32], endpoint: SocketAddr, tip: &Value) -> Value {
     let mut config = review_config.clone();
     config.as_object_mut().unwrap().remove("capture_manifest");
-    let curl = env::var_os("PTLC_TEST_CURL").map(PathBuf::from).unwrap_or_else(|| {
-        env::split_paths(&env::var_os("PATH").unwrap_or_default()).map(|directory| directory.join("curl"))
-            .find(|path| path.is_absolute() && path.is_file()).expect("select a trusted absolute curl path")
-    });
     config["schema"] = json!("ptlc-nom-collection-observation-v1");
     config["policy"] = json!({
         "producer_selection":review_config["policy"]["producer_selection"],
@@ -361,12 +364,12 @@ fn observation_config(review_config: &Value, prior: [u8; 32], endpoint: SocketAd
         "expected_tip":{"height":tip["height"],"hash":tip["hash"]},
         "first_request_id":91,
         "short":{"create":review_config["agreement"]["short"]["entry_id"]},
-        "transport":{"curl":curl,"endpoint":endpoint.to_string(),"operator_source":hex(&[12; 32])},
+        "transport":{"curl":test_curl(),"endpoint":endpoint.to_string(),"operator_source":hex(&[12; 32])},
     });
     config
 }
 
-fn serve_observation<const N: usize>(listener: TcpListener, exchanges: [(Value, Vec<u8>); N]) {
+fn serve_observation(listener: TcpListener, exchanges: impl IntoIterator<Item = (Value, Vec<u8>)>) {
     for (expected, reply) in exchanges {
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut stream = loop {
@@ -412,6 +415,104 @@ fn serve_observation<const N: usize>(listener: TcpListener, exchanges: [(Value, 
             reply.len()).unwrap();
         stream.write_all(&reply).unwrap();
     }
+}
+
+#[test]
+fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_change() {
+    use bitcoin::{block::Header, consensus::deserialize, hex::FromHex};
+
+    let root = directory();
+    let retained = root.join("bitcoin-captures");
+    private_directory(&retained);
+    let refused_captures = root.join("refused-captures");
+    private_directory(&refused_captures);
+    let archive: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_spend_archive_v1.json")).unwrap();
+    let funding: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_proof_v1.json")).unwrap();
+    let terms: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_v1b_funding_v1.json")).unwrap();
+    let selected = &archive["cases"]["known_claim"];
+    let blocks = selected["archive"].as_array().unwrap();
+    let headers = Vec::from_hex(selected["headers_hex"].as_str().unwrap()).unwrap();
+    let tip_height = headers.len() / 80 - 1;
+    let frontier = json!({"chain":"regtest","blocks":tip_height,"bestblockhash":selected["tip_hash"]});
+    let mut calls = vec![("getblockchaininfo", json!([]), frontier.clone())];
+    for bytes in headers.chunks_exact(80).rev() {
+        let header: Header = deserialize(bytes).unwrap();
+        calls.push(("getblockheader", json!([header.block_hash().to_string(),false]), json!(hex(bytes))));
+    }
+    calls.push(("gettxoutproof", json!([[funding["txid"]],blocks[0]["hash"]]), selected["funding_merkle_hex"].clone()));
+    for block in blocks {
+        calls.push(("getblock", json!([block["hash"],0]), block["hex"].clone()));
+    }
+    calls.push(("getblockchaininfo", json!([]), frontier));
+
+    let raw_funding = root.join("funding.bin");
+    fs::write(&raw_funding, Vec::from_hex(funding["transaction_hex"].as_str().unwrap()).unwrap()).unwrap();
+    let config_path = root.join("observation.json");
+    let config = json!({
+        "schema":"ptlc-bitcoin-regtest-observation-v1","curl":test_curl(),"operator_source":hex(&[22; 32]),
+        "tip":{"height":tip_height,"hash":selected["tip_hash"]},"funding_block":{"height":1,"hash":blocks[0]["hash"]},
+        "alice_xonly":terms["alice_xonly"],"bob_xonly":terms["bob_xonly"],"refund_locktime":funding["refund_locktime"],
+        "amount_sat":terms["amount_sat"],"txid":funding["txid"],"vout":funding["vout"],"raw_transaction":raw_funding,
+    });
+    let run = |directory: &Path, plan: Vec<(&str, Value, Value)>, wrong_id: bool| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut config = config.clone();
+        config["endpoint"] = json!(listener.local_addr().unwrap().to_string());
+        config["capture_directory"] = json!(directory);
+        fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let exchanges = plan.into_iter().enumerate().map(|(index, (method, params, result))| {
+            let id = index + 1;
+            (json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+                serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id + usize::from(wrong_id),"result":result})).unwrap())
+        }).collect::<Vec<_>>();
+        let server = thread::spawn(move || serve_observation(listener, exchanges));
+        let output = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-regtest-observe").arg(&config_path).output().unwrap();
+        server.join().unwrap();
+        output
+    };
+    let output = run(&retained, calls.clone(), false);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result = String::from_utf8(output.stdout).unwrap();
+    assert!(!result.contains(root.to_str().unwrap()));
+    let report: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(report["archive_sha256"], selected["archive_sha256"]);
+    assert_eq!(report["headers_sha256"], selected["headers_sha256"]);
+    assert_eq!(report["spend_references"], 1);
+    assert_eq!(report["action_permission"], "none");
+    assert_eq!(report["source_authentication"], "not_established");
+    assert_eq!(fs::read_dir(&retained).unwrap().count(), 3 + blocks.len());
+    let proof = root.join("replay.json");
+    fs::write(&proof, serde_json::to_vec(&report["proof_config"]).unwrap()).unwrap();
+    let offline = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&proof)
+        .current_dir(&retained).output().unwrap();
+    assert!(offline.status.success(), "{}", String::from_utf8_lossy(&offline.stderr));
+    let replayed: Value = serde_json::from_slice(&offline.stdout).unwrap();
+    assert_eq!(replayed["funding_spend_scan"]["archive_sha256"], report["archive_sha256"]);
+    assert_eq!(replayed["funding_spend_scan"]["spends"][0]["wtxid"], selected["spends"][0]["wtxid"]);
+
+    let refuse = |output: Output, code| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-bitcoin-regtest-observation-error-v1","code":code}));
+        assert_eq!(fs::read_dir(&refused_captures).unwrap().count(), 0);
+    };
+    let mut other = calls.clone();
+    other.last_mut().unwrap().2["bestblockhash"] = json!("22".repeat(32));
+    refuse(run(&refused_captures, other, false), "bitcoin_observation_changed_tip");
+    let mut wrong_network = vec![calls[0].clone()];
+    wrong_network[0].2["chain"] = json!("main");
+    refuse(run(&refused_captures, wrong_network, false), "bitcoin_observation_network");
+    refuse(run(&refused_captures, vec![calls[0].clone()], true), "bitcoin_observation_reply");
+    let mut wrong_block = calls;
+    wrong_block.pop();
+    let invalid = wrong_block.last_mut().unwrap();
+    assert_eq!(invalid.0,"getblock");
+    let mut bytes = Vec::from_hex(invalid.2.as_str().unwrap()).unwrap();
+    bytes[0] ^= 1;
+    invalid.2 = json!(hex(&bytes));
+    refuse(run(&refused_captures, wrong_block, false), "bitcoin_observation_archive");
 }
 
 #[test]

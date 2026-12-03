@@ -386,6 +386,32 @@ windows from the exact regtest genesis and checked independent refusal
 vectors for target, work and median-time errors.
 [Native regtest header verification](evidence/bitcoin-regtest-headers-native.json).
 
+### Observe a selected regtest funding archive over loopback
+
+```sh
+ptlc-review --bitcoin-regtest-observe OBSERVATION_CONFIG.json
+```
+
+Use `ptlc-bitcoin-regtest-observation-v1` with the exact funding terms
+and `raw_transaction` from the offline proof config. Supply independently
+selected `tip` and `funding_block` objects with `height` and `hash`.
+Select a numeric loopback `endpoint` with a port, a nonzero 32-byte
+`operator_source` and an absolute path to a trusted `curl` executable.
+Use a provisioned private `capture_directory`. This entry point accepts
+an operator-controlled loopback RPC gateway. Gateway authentication is
+external to the observer.
+
+The observer reads the selected tip before and after the collection.
+It walks the exact parent hashes to regtest genesis, verifies the selected
+funding proof and checks every raw block from funding to the tip. It
+retains the decoded Bitcoin bytes by SHA-256 after these checks. Use the
+report's `proof_config` with `--bitcoin-funding-proof` from inside the
+capture directory to replay the archive offline. Source authentication,
+canonicality and finality require separate evidence.
+[Bitcoin Core chain view](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblockchaininfo/).
+[Raw header bytes](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblockheader/), [raw block bytes](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblock/).
+[Funding proof](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/gettxoutproof/).
+
 Add `header_window.block_archive` to enumerate references to the funding
 outpoint in every full block from its funding height through the selected
 tip, inclusive. Each ordered entry supplies `height`, `block_hash`,

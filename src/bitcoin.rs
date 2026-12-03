@@ -8,6 +8,7 @@ pub mod evidence_history;
 pub mod funding_proof;
 pub mod funding_spends;
 pub mod nom_point_lock;
+pub mod observe;
 pub mod refund_context;
 pub mod refund_witness;
 pub mod spend_capture;
