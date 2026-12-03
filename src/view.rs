@@ -178,6 +178,16 @@ pub struct MembershipChange {
     pub after: AccountMembership,
 }
 
+/// Account link evidence for a retained long original in two checked views.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LongSendContext {
+    pub send: MembershipChange,
+    pub predecessor: Option<(AccountHeader, MembershipChange)>,
+    pub acknowledgment: MomentumId,
+    pub acknowledgment_before: bool,
+    pub acknowledgment_after: bool,
+}
+
 #[derive(Deserialize)]
 struct WireHeader {
     address: String,
@@ -534,6 +544,19 @@ impl View {
             before: prior.membership_at(header)?, after: self.membership_at(header)? })
     }
 
+    pub(crate) fn reconcile_long_context(&self, prior: &Self, send: RetainedSend) -> Result<LongSendContext, Error> {
+        let predecessor = send.predecessor()?.map(|header| {
+            self.reconcile_header(prior, &header).map(|change| (header, change))
+        }).transpose()?;
+        Ok(LongSendContext {
+            send: self.reconcile_header(prior, &send.header)?,
+            predecessor,
+            acknowledgment: send.acknowledged,
+            acknowledgment_before: prior.contains_momentum(send.acknowledged),
+            acknowledgment_after: self.contains_momentum(send.acknowledged),
+        })
+    }
+
     pub(crate) fn account_position(&self, header: &AccountHeader) -> Result<Option<(MomentumId, &AccountHeader)>, Error> {
         let mut matches = self.momentums.iter().flat_map(|momentum| {
             momentum.content.iter().filter(|candidate| candidate.address == header.address && candidate.height == header.height)
@@ -603,6 +626,20 @@ pub(crate) struct RetainedSend {
     pub(crate) header: AccountHeader,
     pub(crate) acknowledged: MomentumId,
     pub(crate) amount: [u8; 32],
+    pub(crate) previous_hash: Option<Hash>,
+}
+
+impl RetainedSend {
+    fn predecessor(&self) -> Result<Option<AccountHeader>, Error> {
+        let hash = self.previous_hash.ok_or(Error::Selection)?;
+        match (self.header.height, hash == [0; 32]) {
+            (1, true) => Ok(None),
+            (2.., false) => Ok(Some(AccountHeader {
+                address: self.header.address, height: self.header.height - 1, hash,
+            })),
+            _ => Err(Error::Selection),
+        }
+    }
 }
 
 pub(crate) fn retained_send(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<RetainedSend, Error> {
@@ -619,6 +656,7 @@ pub(crate) fn retained_send(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<R
                         header: AccountHeader { address, height, hash: *send.block_hash() },
                         acknowledged: MomentumId { height: ack_height, hash },
                         amount: *send.amount(),
+                        previous_hash: None,
                     })
                 }).map_err(Error::Journal);
             }
@@ -631,12 +669,32 @@ pub(crate) fn retained_send(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<R
         header: AccountHeader { address, height, hash: *send.block_hash() },
         acknowledged: MomentumId { height: ack_height, hash },
         amount: *send.amount(),
+        previous_hash: Some(*send.previous_hash()),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_context_predecessor_requires_a_consistent_account_height_and_hash() {
+        let mut send = RetainedSend {
+            header: AccountHeader { address: [2; 20], height: 1, hash: [3; 32] },
+            acknowledged: MomentumId { height: 4, hash: [4; 32] },
+            amount: [0; 32],
+            previous_hash: Some([0; 32]),
+        };
+        assert_eq!(send.predecessor().unwrap(), None);
+        send.previous_hash = Some([1; 32]);
+        assert!(matches!(send.predecessor(), Err(Error::Selection)));
+        send.header.height = 9;
+        assert_eq!(send.predecessor().unwrap(), Some(AccountHeader { address: [2; 20], height: 8, hash: [1; 32] }));
+        send.previous_hash = Some([0; 32]);
+        assert!(matches!(send.predecessor(), Err(Error::Selection)));
+        send.header.height = 0;
+        assert!(matches!(send.predecessor(), Err(Error::Selection)));
+    }
 
     #[test]
     fn fork_comparison_keeps_only_the_common_momentum_prefix() {

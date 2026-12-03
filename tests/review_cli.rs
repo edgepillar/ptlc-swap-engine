@@ -1704,6 +1704,26 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
         assert_eq!(report["long_confirmation_after_short"]["observed_short_claim"], Value::Null);
         fs::write(&receipt, output.stdout).unwrap();
         assert!(verify_receipt(&input, &receipt).status.success());
+        let mut contextual = config.clone();
+        contextual["policy"]["retained_long_original"]["include_account_context"] = json!(true);
+        write(&contextual);
+        let output = review(&input);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let fixture: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+        let long = &fixture["long"];
+        let previous = &fixture["short"]["create"];
+        let context = &report["retained_long_original"]["account_context"];
+        assert_eq!(context["predecessor"], json!({
+            "height":previous["height"], "hash":previous["hash"],
+            "before":{"status":"outside_selected_view"}, "after":{"status":"outside_selected_view"},
+        }));
+        assert_eq!(context["acknowledgment"], json!({
+            "momentum":long["unlock_position"]["acknowledged"], "before":false, "after":false,
+        }));
+        assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+        write(&config);
+        assert!(verify_receipt(&input, &receipt).status.success());
     }
     assert_eq!(retained_files(&root), archived);
 

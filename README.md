@@ -465,6 +465,16 @@ if it remains a valid `required_journal_checkpoint` prefix. A selection at the
 new tail can report `handoff_outcome_unknown`. This review emits only the
 identifiers and evidence status, with `action_permission: "none"`.
 
+Set `include_account_context` within that policy object to also report the
+signed predecessor's exact hash and account height, its membership at both
+checkpoints, and presence of the signed momentum acknowledgment in each
+window. The predecessor belongs to the Unlock sender's account. In the
+bilateral fixture it is the short Create. The predecessor is null for a valid
+first account block. A different block at the predecessor position reports
+its own hash. This context covers
+the selected windows. Current account frontier and execution eligibility
+require separate evidence.
+
 #### Review the funding sequence
 
 Set `policy.include_funding_sequence` to `true` to compare the momentum
@@ -886,8 +896,8 @@ lexically before those checks. The caller controls the ancestor paths.
 
 ## Offline tests
 
-Use a sibling `ptlc-crypto-core` checkout at
-`7680da431a02f04fdaf0cb0edd8943a0a8bc816b` with the pinned dependency
+Use the sibling `ptlc-crypto-core` revision pinned in the
+[recovery review](NOM_RECOVERY_REVIEW.md#source-selection), with its dependency
 sources available locally. Set `TMPDIR` to a
 dedicated scratch directory. The tests use the core's synthetic account-block
 fixtures and local JSON projections of the same signed fields. The recovery

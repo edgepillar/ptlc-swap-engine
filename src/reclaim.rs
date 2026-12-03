@@ -90,6 +90,7 @@ fn verify_send(selected: &Send<'_>, chain_id: u64, funder: [u8; 20], entry_id: H
         header: AccountHeader { address: fields.sender, height: fields.height, hash: selected.block_hash },
         acknowledged: MomentumId { height: fields.momentum_height, hash: fields.momentum_hash },
         amount: fields.amount,
+        previous_hash: Some(fields.previous_hash),
     })
 }
 

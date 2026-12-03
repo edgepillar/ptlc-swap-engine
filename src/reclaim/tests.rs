@@ -53,7 +53,7 @@ fn scenario(at: u64, success: bool) -> Scenario {
     let reclaim = rehash(&mut original, m1, (21, [21; 32]), &[]);
     // The source VM uses unsigned account candidates. Only the execution
     // checks below use this modeled send. The public path verifies the signature.
-    let send = RetainedSend { header: reclaim, acknowledged: m1, amount: [0; 32] };
+    let send = RetainedSend { header: reclaim, acknowledged: m1, amount: [0; 32], previous_hash: None };
     let mut parent = if success { data["refund"].clone() } else { data["early_failure"].clone() };
     parent["fromBlockHash"] = Value::from(hex(&reclaim.hash));
     let tail = (creation_header.height, creation_header.hash);

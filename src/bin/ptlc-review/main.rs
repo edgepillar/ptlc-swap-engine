@@ -43,6 +43,8 @@ struct LongOriginalPins {
     journal_checkpoint: config::Hex<32>,
     original_sha256: config::Hex<32>,
     block_hash: config::Hex<32>,
+    #[serde(default)]
+    include_account_context: bool,
 }
 
 impl LongOriginalPins {
@@ -69,7 +71,8 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if limits.retained_long_original.is_some() && limits.long_confirmation_after_short_seconds.is_none() {
         return Err("long_confirmation_budget_required");
     }
-    let long_original = limits.retained_long_original.as_ref().map(|pins| pins.select(&journal)).transpose()?;
+    let long_original = limits.retained_long_original.as_ref().map(|pins|
+        pins.select(&journal).map(|original| (original, pins.include_account_context))).transpose()?;
     let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
         reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,
         minimum_successors: limits.minimum_successors };
@@ -102,10 +105,20 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         let timing = evaluated.after_short_claim(budget).map_err(|_| "timing_overflow")?;
         report["long_confirmation_after_short"] = report::after_short_claim(budget, timing);
     }
-    if let Some(original) = long_original {
-        let change = history.reconcile_retained_send(&evaluated.reconciliation.baseline.digest,
-            &evaluated.reconciliation.head.digest, &journal, view::Leg::Long).map_err(|_| "long_membership")?;
-        report["retained_long_original"] = report::long_original(original, change);
+    if let Some((original, include_account_context)) = long_original {
+        let baseline = &evaluated.reconciliation.baseline.digest;
+        let head = &evaluated.reconciliation.head.digest;
+        let long_report = if include_account_context {
+            let context = history.reconcile_long_send_context(baseline, head, &journal).map_err(|_| "long_membership")?;
+            let mut result = report::long_original(original, context.send);
+            result["account_context"] = report::long_account_context(context);
+            result
+        } else {
+            let change = history.reconcile_retained_send(baseline, head, &journal, view::Leg::Long)
+                .map_err(|_| "long_membership")?;
+            report::long_original(original, change)
+        };
+        report["retained_long_original"] = long_report;
     }
     if let Some(required) = inputs.required_journal_checkpoint {
         let reviewed = journal.checkpoint().map_err(config::journal_error)?;

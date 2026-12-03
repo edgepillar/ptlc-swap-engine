@@ -5,7 +5,7 @@ use std::{io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::{Path,
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, archive::PrivateDirectory, log::LockedFile, scan::MAX_REPLY_BYTES,
-    view::{AccountHeader, MembershipChange, MomentumId, ProducerPins, Relation, Selection, Transcript, View,
+    view::{AccountHeader, LongSendContext, MembershipChange, MomentumId, ProducerPins, Relation, Selection, Transcript, View,
         verify_pinned_transcript, verify_transcript}};
 
 const MAGIC: &[u8] = b"PTLC-NOM-VIEW-HISTORY-v1\0";
@@ -172,6 +172,11 @@ impl ReviewHistory {
 
     /// Compare an account position at two checkpoints in record order.
     pub fn reconcile_header(&self, baseline: &Hash, selected: &Hash, header: &AccountHeader) -> Result<MembershipChange, Error> {
+        let (before, after) = self.ordered_views(baseline, selected)?;
+        after.as_ref().unwrap_or(&before).reconcile_header(&before, header).map_err(Error::View)
+    }
+
+    fn ordered_views(&self, baseline: &Hash, selected: &Hash) -> Result<(View, Option<View>), Error> {
         let position = |digest| self.0.checkpoints.iter().position(|checkpoint| &checkpoint.digest == digest)
             .ok_or(Error::MissingCheckpoint);
         let start = position(baseline)?;
@@ -180,11 +185,8 @@ impl ReviewHistory {
             return Err(Error::CheckpointOrder);
         }
         let (_, before) = self.checked_view(baseline)?;
-        if start == end {
-            return before.reconcile_header(&before, header).map_err(Error::View);
-        }
-        let (_, after) = self.checked_view(selected)?;
-        after.reconcile_header(&before, header).map_err(Error::View)
+        let after = if start == end { None } else { Some(self.checked_view(selected)?.1) };
+        Ok((before, after))
     }
 
     /// Compare a retained send under both the journal and the history read locks.
@@ -197,6 +199,19 @@ impl ReviewHistory {
         }
         let header = crate::view::retained_header(journal, leg).map_err(Error::View)?;
         self.reconcile_header(baseline, selected, &header)
+    }
+
+    /// Observe the long original's predecessor and acknowledgment without advancing either log.
+    pub fn reconcile_long_send_context(&self, baseline: &Hash, selected: &Hash,
+        journal: &crate::ReviewJournal<'_>,
+    ) -> Result<LongSendContext, Error> {
+        let journal = journal.journal();
+        if journal.recovery.chain_id() != self.0.pin.chain_id {
+            return Err(Error::View(crate::view::Error::Selection));
+        }
+        let send = crate::view::retained_send(journal, crate::view::Leg::Long).map_err(Error::View)?;
+        let (before, after) = self.ordered_views(baseline, selected)?;
+        after.as_ref().unwrap_or(&before).reconcile_long_context(&before, send).map_err(Error::View)
     }
 
     pub(crate) fn history(&self) -> &ViewHistory {

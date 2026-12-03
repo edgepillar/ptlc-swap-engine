@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use ptlc_swap_engine::{LongOriginalReview, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
     Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, LegDepth, Review}}},
-    funding, view::MembershipChange, view_history::Checkpoint};
+    funding, view::{LongSendContext, MembershipChange}, view_history::Checkpoint};
 use serde_json::{Value, json};
 
 use super::{config::hex, observation_report::{journal_phase, membership_status, momentum, relation}};
@@ -55,6 +55,18 @@ pub(super) fn long_original(original: LongOriginalReview, membership: Membership
         "original_sha256":hex(&original.original_digest), "block_hash":hex(&original.block_hash),
         "before":membership_status(membership.before), "after":membership_status(membership.after),
         "action_permission":"none",
+    })
+}
+
+pub(super) fn long_account_context(context: LongSendContext) -> Value {
+    let predecessor = context.predecessor.map(|(header, change)| json!({
+        "height":header.height, "hash":hex(&header.hash),
+        "before":membership_status(change.before), "after":membership_status(change.after),
+    }));
+    json!({
+        "predecessor":predecessor,
+        "acknowledgment":{"momentum":momentum(context.acknowledgment),
+            "before":context.acknowledgment_before,"after":context.acknowledgment_after},
     })
 }
 

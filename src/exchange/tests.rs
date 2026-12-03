@@ -159,6 +159,35 @@ impl Scenario {
 }
 
 #[test]
+fn long_account_context_checks_exact_predecessor_and_acknowledgment_across_a_fork() {
+    use crate::view::{AccountMembership, MembershipChange};
+
+    let test = scenario();
+    let journal = test.journal();
+    let previous = rpc_header(&serde_json::from_slice(&test.short.create).unwrap());
+    assert_eq!(previous.address, test.funding.short.funder);
+    assert_ne!(previous.address, test.funding.long.funder);
+    let before = test.view();
+    let mut fork = test.windows[..2].to_vec();
+    fork[0].0.hash = [0x41; 32];
+    fork[1].0.hash = [0x42; 32];
+    let replacement = fork[0].2.iter_mut().find(|header| **header == previous).unwrap();
+    replacement.hash = [0x43; 32];
+    let after = view::fixture_model_window(test.terms.chain_id, test.anchor, &fork);
+    let retained = view::retained_send(&journal, Leg::Long).unwrap();
+    let context = after.reconcile_long_context(&before, retained).unwrap();
+
+    assert_eq!(context.send, MembershipChange { relation: Relation::Fork,
+        before: AccountMembership::Included { momentum: test.windows[2].0 }, after: AccountMembership::Unobserved });
+    assert_eq!(context.predecessor, Some((previous, MembershipChange {
+        relation: Relation::Fork, before: AccountMembership::Included { momentum: test.windows[0].0 },
+        after: AccountMembership::DifferentBlock { momentum: fork[0].0, block_hash: [0x43; 32] },
+    })));
+    assert_eq!(context.acknowledgment, test.windows[1].0);
+    assert!(context.acknowledgment_before && !context.acknowledgment_after);
+}
+
+#[test]
 fn funding_sequence_uses_the_signed_short_create_and_loses_an_unobserved_long_receive() {
     use resolution::{Evidence, FundingSequence, FundingSequenceRelation};
 
