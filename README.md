@@ -544,6 +544,23 @@ for `ptlc-recover`. The native test uses an ephemeral loopback fixture with
 retained synthetic signed replies. Listener authentication and live chain
 qualification require independent evidence.
 
+### Inspect a short witness
+
+`ptlc-observe --find-short SCAN_CONFIG.json` uses schema
+`ptlc-nom-short-observation-v1` with the observation configuration's
+`directories`, `history` and `agreement`. The policy supplies
+`producer_selection`, optional `required_checkpoint`, `transport`,
+`first_request_id`, `known_hashes`, `sender` and `first_account_height`.
+`sender` is a 20-byte address in lowercase hex. The scan checks up to eight
+known hashes, four sender pool pages and one account history window.
+
+The command verifies a matched public short witness and retains the exact
+RPC exchange. Its report contains the receipt and account block digests.
+The journal and view history are opened with shared read-only locks. The
+inspection invokes public completion verification. An empty result measures
+only the queried replies. Source authority, disclosure outside those replies
+and chain inclusion require separate evidence.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -606,6 +623,7 @@ cargo test --offline --release
 [Native local archive initialization verification](evidence/nom-observation-setup.json).
 [Native retained source comparison verification](evidence/nom-source-comparison.json).
 [Native collection process interruption verification](evidence/nom-collection-crash.json).
+[Native read-only short witness inspection verification](evidence/nom-short-inspection.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

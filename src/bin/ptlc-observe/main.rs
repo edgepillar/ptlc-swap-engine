@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 #[path = "../common/config.rs"]
 mod config;
+mod find;
 mod setup;
 
 type Digest = config::Hex<32>;
@@ -151,13 +152,14 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next()) {
         (Some(flag), None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe --find-short SCAN_CONFIG.json");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
         (Some(flag), Some(path), None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
         (Some(flag), Some(path), None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
+        (Some(flag), Some(path), None) if flag == "--find-short" => find::run(Path::new(&path)),
         _ => Err("usage".into()),
     };
     match outcome {

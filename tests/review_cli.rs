@@ -330,7 +330,7 @@ fn observation_config(review_config: &Value, prior: [u8; 32], endpoint: SocketAd
     config
 }
 
-fn serve_observation(listener: TcpListener, exchanges: [(Value, Vec<u8>); 4]) {
+fn serve_observation<const N: usize>(listener: TcpListener, exchanges: [(Value, Vec<u8>); N]) {
     for (expected, reply) in exchanges {
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut stream = loop {
@@ -527,6 +527,72 @@ fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
             json!({"schema":"ptlc-nom-observation-error-v1", "code":code}));
         assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
         assert_eq!(retained_files(&root), before);
+    }
+}
+
+#[test]
+fn short_observation_command_retains_the_verified_public_witness_without_mutating_journal_or_history() {
+    let root = directory();
+    let input = root.join("short observation input.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (review, prior) = configure_archives(&root, ArchiveSetup::Uninitialized(source_id));
+    let momentums: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let mut config = observation_config(&review, prior, endpoint, &signed_entries(&momentums)[1]);
+    let signed: Value = serde_json::from_slice(include_bytes!("../../ptlc-crypto-core/tests/nom_send_v1.json")).unwrap();
+    for leg in signed["vectors"].as_array().unwrap() {
+        let label = leg["leg"].as_str().unwrap();
+        let entry: [u8; 32] = bytes(&leg["entry_id"]);
+        let recipient: [u8; 20] = bytes(&leg["block"]["address_hex"]);
+        let entry_key: [u8; 32] = bytes(&leg["entry_key"]);
+        let adaptor: [u8; 33] = bytes(&leg["adaptor_point"]);
+        let legacy: [u8; 65] = bytes(&leg["legacy_pre_signature"]);
+        let chain = leg["block"]["chain_id"].as_str().unwrap().parse().unwrap();
+        let unlock = FixedUnlock::new(chain, entry, recipient).unwrap();
+        let pre = import_legacy(&legacy, &VerificationKey::from_bytes(entry_key).unwrap(),
+            &AdaptorPoint::from_bytes(adaptor).unwrap(), unlock.message()).unwrap().to_bytes();
+        config["agreement"]["adaptor"] = json!(hex(&adaptor));
+        let selected = &mut config["agreement"][label];
+        selected["entry_id"] = json!(hex(&entry));
+        selected["recipient"] = json!(hex(&recipient));
+        selected["entry_key"] = json!(hex(&entry_key));
+        selected["pre_signature"] = json!(hex(&pre));
+    }
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let initialized = observe("--initialize", &input);
+    assert!(initialized.status.success(), "{}", String::from_utf8_lossy(&initialized.stderr));
+    let block: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_short_rpc_v1.json")).unwrap();
+    let sender = bech32::decode(block["address"].as_str().unwrap()).unwrap().1;
+    config["schema"] = json!("ptlc-nom-short-observation-v1");
+    config["policy"] = json!({"producer_selection":config["policy"]["producer_selection"],
+        "first_request_id":51, "first_account_height":2, "known_hashes":[block["hash"]],
+        "sender":hex(&sender), "transport":config["policy"]["transport"]});
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let prior_files = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect_selected(&root, &["journal", "views", "captures"]);
+    let expected_request = json!({"jsonrpc":"2.0","id":51,"method":"ledger.getAccountBlockByHash","params":[block["hash"]]});
+    let expected_reply = reply(51, block.clone());
+    let served_reply = expected_reply.clone();
+    let server = thread::spawn(move || serve_observation(listener, [(expected_request, served_reply)]));
+    let output = observe("--find-short", &input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    server.join().unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result.as_object().unwrap().len(), 5);
+    assert_eq!(result["schema"], "ptlc-nom-short-observation-result-v1");
+    assert_eq!(result["status"], "matched");
+    assert_eq!(result["source_id"], hex(&source_id));
+    assert_eq!(result["block_hash"], block["hash"]);
+    let rpc = ExchangeArchive::open(&root.join("rpc")).unwrap();
+    let retained = rpc.load(&bytes(&result["receipt"])).unwrap();
+    assert_eq!(retained.reply, expected_reply);
+    assert_eq!(retained.receipt.source_id, source_id);
+    assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 1);
+    for (path, original) in prior_files {
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 }
 

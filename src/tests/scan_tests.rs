@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use serde_json::json;
 
 use super::*;
-use crate::scan::{MAX_REPLY_BYTES, ObservationSource, Outcome, Receipt, ScanError, Window, scan_attempts};
+use crate::scan::{Inspection, MAX_REPLY_BYTES, ObservationSource, Outcome, Receipt, ScanError, Window, inspect_attempts, scan_attempts};
 
 const SOURCE_ID: Hash = [3; 32];
 const FIRST_ID: u64 = 100;
@@ -19,17 +19,19 @@ struct Source {
     exchanges: VecDeque<Exchange>,
     calls: u64,
     retention_fails: bool,
+    changes_source_after_read: bool,
 }
 
 impl Source {
     fn new(directory: &Path, exchanges: Vec<Exchange>) -> Self {
-        Self { directory: directory.to_owned(), exchanges: exchanges.into(), calls: 0, retention_fails: false }
+        Self { directory: directory.to_owned(), exchanges: exchanges.into(), calls: 0,
+            retention_fails: false, changes_source_after_read: false }
     }
 }
 
 impl ObservationSource for Source {
     fn source_id(&self) -> Hash {
-        SOURCE_ID
+        if self.changes_source_after_read && self.calls > 0 { [4; 32] } else { SOURCE_ID }
     }
 
     fn read(&mut self, request: &[u8], reply_limit: usize) -> io::Result<Vec<u8>> {
@@ -104,6 +106,22 @@ fn short_json() -> &'static str {
 
 fn unrelated() -> String {
     short_json().replace("z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady", &sender())
+}
+
+#[test]
+fn read_only_scan_refuses_a_source_changed_while_receiving_a_reply() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    drop(RecoveryJournal::create(&path, &terms).unwrap());
+    let journal = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+    let mut source = Source::new(&path, vec![hash_query(FIRST_ID, short_json())]);
+    source.changes_source_after_read = true;
+    let hashes = [fixtures.short.block_hash];
+    assert!(matches!(inspect_attempts(&journal, &mut source, plan(&hashes)), Err(ScanError::SourceMismatch)));
+    assert_eq!(source.calls, 1);
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+    assert_eq!(fs::read_dir(path).unwrap().count(), 1);
 }
 
 #[test]

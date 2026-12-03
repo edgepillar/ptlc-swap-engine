@@ -4,10 +4,10 @@ use std::io;
 
 use ptlc_crypto_core::nom_unlock::PTLC_CONTRACT;
 use serde::Deserialize;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{json, value::RawValue};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Hash, RecoveryJournal, RpcObservation, Signature, Status, rpc};
+use crate::{Error, Hash, RecoveryJournal, ReviewJournal, RpcObservation, Signature, Status, rpc};
 
 const MAX_KNOWN_HASHES: usize = 8;
 const POOL_PAGE_SIZE: u64 = 16;
@@ -22,7 +22,7 @@ pub trait ObservationSource {
     fn source_id(&self) -> Hash;
     fn read(&mut self, exact_request: &[u8], reply_limit: usize) -> io::Result<Vec<u8>>;
 
-    /// Durably retain the exact matched exchange before the recovery charge.
+    /// Durably retain the exact matched exchange before returning its receipt.
     fn retain_match(&mut self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()>;
 }
 
@@ -74,6 +74,12 @@ pub enum ScanError {
 pub enum Outcome {
     Recovered { signature: Signature, receipt: Receipt },
     AlreadyRecorded(Status),
+    NoWitnessInReplies { queries: usize, skipped_objects: usize, pool_limit_reached: bool },
+}
+
+#[derive(Debug)]
+pub enum Inspection {
+    Matched(Receipt),
     NoWitnessInReplies { queries: usize, skipped_objects: usize, pool_limit_reached: bool },
 }
 
@@ -236,7 +242,7 @@ struct BlockHint {
 }
 
 struct Scan<'a, 't, S> {
-    journal: &'a mut RecoveryJournal<'t>,
+    journal: &'a RecoveryJournal<'t>,
     source: &'a mut S,
     source_id: Hash,
     contract: String,
@@ -245,13 +251,31 @@ struct Scan<'a, 't, S> {
     skipped: usize,
 }
 
+struct Match {
+    capture: Box<RawValue>,
+    receipt: Receipt,
+}
+
+struct Search {
+    matched: Option<Match>,
+    queries: usize,
+    skipped_objects: usize,
+    pool_limit_reached: bool,
+}
+
 impl<S: ObservationSource> Scan<'_, '_, S> {
-    fn query(&mut self, query: Query<'_>) -> Result<(Option<Outcome>, u64), ScanError> {
+    fn query(&mut self, query: Query<'_>) -> Result<(Option<Match>, u64), ScanError> {
+        if self.source.source_id() != self.source_id {
+            return Err(ScanError::SourceMismatch);
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.queries += 1;
         let request = query.request(id);
         let bytes = self.source.read(&request, MAX_REPLY_BYTES).map_err(ScanError::Read)?;
+        if self.source.source_id() != self.source_id {
+            return Err(ScanError::SourceMismatch);
+        }
         let result = checked_result(&bytes, id)?;
         let (captures, count) = match query {
             Query::Hash(_) if result.get() == "null" => return Ok((None, 0)),
@@ -311,29 +335,38 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
                 continue;
             }
             self.source.retain_match(&receipt, &request, &bytes).map_err(ScanError::Retention)?;
-            let signature = self.journal.recover_from_rpc(RpcObservation {
-                block_json: capture,
-                capture_digest: receipt.capture_digest,
-                block_hash,
-                receipt_digest: receipt.digest(),
-            }).map_err(ScanError::Journal)?;
-            return Ok((Some(Outcome::Recovered { signature, receipt }), count));
+            return Ok((Some(Match { capture: raw, receipt }), count));
         }
         Ok((None, count))
     }
+
+    fn search(&mut self, window: Window<'_>, sender: &str) -> Result<(Option<Match>, bool), ScanError> {
+        for hash in window.known_hashes {
+            if let (Some(matched), _) = self.query(Query::Hash(*hash))? {
+                return Ok((Some(matched), false));
+            }
+        }
+        let mut pool_limit_reached = false;
+        for page in 0..POOL_PAGES {
+            let (matched, count) = self.query(Query::Pool { sender, page })?;
+            if matched.is_some() {
+                return Ok((matched, false));
+            }
+            pool_limit_reached = count > (page + 1) * POOL_PAGE_SIZE;
+            if !pool_limit_reached {
+                break;
+            }
+        }
+        let (matched, _) = self.query(Query::Account { sender, height: window.first_account_height })?;
+        Ok((matched, pool_limit_reached))
+    }
 }
 
-/// Scan known block identifiers, the sender's pool, then one account history window.
-/// Failed or empty reads make no statement about disclosure outside these replies.
-pub fn scan_attempts<S: ObservationSource>(
-    journal: &mut RecoveryJournal<'_>,
+fn find_attempt<S: ObservationSource>(
+    journal: &RecoveryJournal<'_>,
     source: &mut S,
     window: Window<'_>,
-) -> Result<Outcome, ScanError> {
-    let status = journal.status().map_err(ScanError::Journal)?;
-    if status != Status::Empty {
-        return Ok(Outcome::AlreadyRecorded(status));
-    }
+) -> Result<Search, ScanError> {
     if window.first_request_id == 0 || window.first_request_id > u64::MAX - MAX_KNOWN_HASHES as u64 - POOL_PAGES - 1
         || window.first_account_height == 0 || window.first_account_height > u64::MAX - HISTORY_SIZE
         || window.known_hashes.len() > MAX_KNOWN_HASHES || window.known_hashes.contains(&[0; 32])
@@ -350,28 +383,45 @@ pub fn scan_attempts<S: ObservationSource>(
     let mut scan = Scan {
         journal, source, source_id: window.source_id, contract, next_id: window.first_request_id, queries: 0, skipped: 0,
     };
-    for hash in window.known_hashes {
-        if let (Some(outcome), _) = scan.query(Query::Hash(*hash))? {
-            return Ok(outcome);
-        }
-    }
-    let mut pool_limit_reached = false;
-    for page in 0..POOL_PAGES {
-        let (outcome, count) = scan.query(Query::Pool { sender: &sender, page })?;
-        if let Some(outcome) = outcome {
-            return Ok(outcome);
-        }
-        pool_limit_reached = count > (page + 1) * POOL_PAGE_SIZE;
-        if !pool_limit_reached {
-            break;
-        }
-    }
-    if let (Some(outcome), _) = scan.query(Query::Account { sender: &sender, height: window.first_account_height })? {
-        return Ok(outcome);
-    }
-    Ok(Outcome::NoWitnessInReplies {
-        queries: scan.queries,
-        skipped_objects: scan.skipped,
-        pool_limit_reached,
+    let (matched, pool_limit_reached) = scan.search(window, &sender)?;
+    Ok(Search { matched, queries: scan.queries, skipped_objects: scan.skipped, pool_limit_reached })
+}
+
+/// Verify and retain a short witness from a bounded scan under a shared read-only journal lock.
+/// This path checks the public completion and returns its receipt.
+pub fn inspect_attempts<S: ObservationSource>(
+    journal: &ReviewJournal<'_>,
+    source: &mut S,
+    window: Window<'_>,
+) -> Result<Inspection, ScanError> {
+    journal.status().map_err(ScanError::Journal)?;
+    let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal.journal(), source, window)?;
+    Ok(match matched {
+        Some(matched) => Inspection::Matched(matched.receipt),
+        None => Inspection::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached },
     })
+}
+
+/// Scan known block identifiers, the sender's pool, then one account history window.
+/// Failed or empty reads make no statement about disclosure outside these replies.
+pub fn scan_attempts<S: ObservationSource>(
+    journal: &mut RecoveryJournal<'_>,
+    source: &mut S,
+    window: Window<'_>,
+) -> Result<Outcome, ScanError> {
+    let status = journal.status().map_err(ScanError::Journal)?;
+    if status != Status::Empty {
+        return Ok(Outcome::AlreadyRecorded(status));
+    }
+    let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal, source, window)?;
+    let Some(Match { capture, receipt }) = matched else {
+        return Ok(Outcome::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached });
+    };
+    let signature = journal.recover_from_rpc(RpcObservation {
+        block_json: capture.get().as_bytes(),
+        capture_digest: receipt.capture_digest,
+        block_hash: receipt.block_hash,
+        receipt_digest: receipt.digest(),
+    }).map_err(ScanError::Journal)?;
+    Ok(Outcome::Recovered { signature, receipt })
 }
