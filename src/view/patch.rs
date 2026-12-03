@@ -5,6 +5,8 @@ use sha3::{Digest, Sha3_256};
 use super::{MomentumId, View};
 use crate::Hash;
 
+pub mod snapshot;
+
 /// Offline input limit per raw patch.
 pub const MAX_PATCH_BYTES: usize = 512 * 1024;
 
@@ -71,22 +73,28 @@ fn last_operation<'a>(
     momentum: MomentumId, mut bytes: &'a [u8], selected_key: &[u8],
 ) -> Result<KeyChange<'a>, Error> {
     let mut last = KeyChange::Unobserved;
-    while let Some((&kind, rest)) = bytes.split_first() {
-        bytes = rest;
-        let key = read_field(&mut bytes).ok_or(Error::Encoding(momentum))?;
-        let operation = match kind {
-            0 => KeyChange::Deleted { momentum },
-            1 => {
-                let value = read_field(&mut bytes).ok_or(Error::Encoding(momentum))?;
-                KeyChange::Written { momentum, value }
-            }
-            _ => return Err(Error::Encoding(momentum)),
-        };
+    while !bytes.is_empty() {
+        let (key, value) = read_record(&mut bytes).ok_or(Error::Encoding(momentum))?;
         if key == selected_key {
-            last = operation;
+            last = match value {
+                Some(value) => KeyChange::Written { momentum, value },
+                None => KeyChange::Deleted { momentum },
+            };
         }
     }
     Ok(last)
+}
+
+fn read_record<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], Option<&'a [u8]>)> {
+    let (&kind, rest) = bytes.split_first()?;
+    *bytes = rest;
+    let key = read_field(bytes)?;
+    let value = match kind {
+        0 => None,
+        1 => Some(read_field(bytes)?),
+        _ => return None,
+    };
+    Some((key, value))
 }
 
 fn read_field<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {

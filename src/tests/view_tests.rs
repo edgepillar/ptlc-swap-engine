@@ -112,6 +112,93 @@ fn locates_the_ptlc_entry_delete_in_an_exact_signed_patch() {
 }
 
 #[test]
+fn replays_preserved_anchor_ptlc_entries_to_the_signed_tip() {
+    use crate::{funding::{self, entry::state}, payout, view::patch::snapshot};
+
+    let data = vectors();
+    let selected = selection(&data["signed_anchor"]);
+    let [first, second] = signed_view_producers();
+    let rows = blocks(&data, "signed_extension");
+    let pins = view::ProducerPins::new(selected, &[first, second]).unwrap();
+    let view = view::verify_pinned_transcript(selected, &transcript(&rows), &pins).unwrap();
+    let [first_bytes, second_bytes] = signed_patch_bytes();
+    let patches = [Patch { momentum: first.momentum, bytes: &first_bytes },
+        Patch { momentum: second.momentum, bytes: &second_bytes }];
+    let dumps = fixture(include_bytes!("../../fixtures/nom_momentum_snapshot_v1.json"),
+        "efb1f308b760cd06d81fe80e61a7d729805212ba6d9873cfea406511b3da428f");
+    let before = hex(&dumps[data["signed_anchor"]["hash_hex"].as_str().unwrap()]);
+    let after = hex(&dumps[rows[0]["hash"].as_str().unwrap()]);
+    let digest = |value: &str| fixed_hex(&Value::from(value));
+    let baseline = || snapshot::Snapshot { bytes: &before,
+        selection_digest: digest("c3d3a27708893cf9d705361c0a78a74c656e88ef2cacd993348b4eea0115b189") };
+
+    let mut terms = fixtures().terms;
+    let mut funding = funding::Opening {
+        context_root: [9; 32],
+        short: funding::Deposit { funder: terms.long.recipient, expires_at: 1000 },
+        long: funding::Deposit { funder: terms.short.recipient, expires_at: 2000 },
+        minimum_gap_seconds: 150,
+    };
+    let asset = |token, amount| {
+        let mut word = [0; 32];
+        word[31] = amount;
+        payout::Asset { token: [token; 10], amount: word }
+    };
+    let mut assets = payout::Opening { context_digest: funding.context_digest(), short: asset(2, 200), long: asset(1, 100) };
+    terms.agreement_digest = assets.agreement_digest();
+    let prepared = PreparedTerms::new(&terms).unwrap();
+    let check = state::replay_long_from_snapshot(&view, &patches, baseline(), &prepared, &funding, &assets).unwrap();
+    assert_eq!(check.anchor, selected.anchor);
+    assert_eq!(check.snapshot_sha256, digest("1327fe5c64f86eaf0745bbdac1cae4430ad36415c07bbe29e23f5d75d9787a93"));
+    assert_eq!(check.anchor_state, state::AnchorState::MatchedTerms);
+    assert_eq!(check.last_change, state::Observation::Unobserved);
+    assert_eq!(state::replay_long_from_snapshot(&view, &patches[..1], baseline(), &prepared, &funding, &assets),
+        Err(state::Error::Patch(patch::Error::WindowMismatch)));
+
+    let wrong_frontier = snapshot::Snapshot { bytes: &after,
+        selection_digest: digest("ca748bd80fa745b682c89786df322c573ed85244fd06e7420a633eadcf3d2ab9") };
+    assert_eq!(state::replay_long_from_snapshot(&view, &patches, wrong_frontier, &prepared, &funding, &assets),
+        Err(state::Error::Snapshot(snapshot::Error::Frontier)));
+    let unpinned = view::verify_transcript(selected, &transcript(&rows)).unwrap();
+    assert_eq!(state::replay_long_from_snapshot(&unpinned, &patches, baseline(), &prepared, &funding, &assets),
+        Err(state::Error::Snapshot(snapshot::Error::UnpinnedView)));
+    let other = view::Selection { source_id: [1; 32], ..selected };
+    let other_pins = view::ProducerPins::new(other, &[first, second]).unwrap();
+    let other_view = view::verify_pinned_transcript(other, &transcript(&rows), &other_pins).unwrap();
+    assert_eq!(state::replay_long_from_snapshot(&other_view, &patches, baseline(), &prepared, &funding, &assets),
+        Err(state::Error::Snapshot(snapshot::Error::Digest)));
+
+    let at_first = view::Selection { anchor: first.momentum, ..selected };
+    let at_first_pins = view::ProducerPins::new(at_first, &[first]).unwrap();
+    let at_first_wire = Transcript { frontier_before: reply(FIRST_ID, &rows[0]), momentums: None,
+        frontier_after: reply(FIRST_ID + 1, &rows[0]) };
+    let at_first = view::verify_pinned_transcript(at_first, &at_first_wire, &at_first_pins).unwrap();
+    let at_first_snapshot = snapshot::Snapshot { bytes: &after,
+        selection_digest: digest("3431d9eb7164bc529ad9a6bfa6ccdd746e0b4e3368367aedda60e4775b6fc52f") };
+    let check = state::replay_long_from_snapshot(&at_first, &[], at_first_snapshot, &prepared, &funding, &assets).unwrap();
+    assert_eq!(check.anchor, first.momentum);
+    assert_eq!(check.anchor_state, state::AnchorState::MatchedTerms);
+    assert_eq!(check.last_change, state::Observation::Unobserved);
+
+    std::mem::swap(&mut terms.short, &mut terms.long);
+    std::mem::swap(&mut funding.short, &mut funding.long);
+    funding.short.expires_at = 800;
+    std::mem::swap(&mut assets.short, &mut assets.long);
+    assets.context_digest = funding.context_digest();
+    terms.agreement_digest = assets.agreement_digest();
+    let prepared = PreparedTerms::new(&terms).unwrap();
+    let check = state::replay_long_from_snapshot(&view, &patches, baseline(), &prepared, &funding, &assets).unwrap();
+    assert_eq!(check.anchor_state, state::AnchorState::MatchedTerms);
+    assert_eq!(check.last_change, state::Observation::Deleted { deleted_at: first.momentum });
+
+    assets.long.amount[31] ^= 1;
+    terms.agreement_digest = assets.agreement_digest();
+    let prepared = PreparedTerms::new(&terms).unwrap();
+    assert_eq!(state::replay_long_from_snapshot(&view, &patches, baseline(), &prepared, &funding, &assets),
+        Err(state::Error::SnapshotTermsMismatch));
+}
+
+#[test]
 fn refuses_unpinned_incomplete_reordered_and_changed_patch_evidence() {
     let data = vectors();
     let selected = selection(&data["signed_anchor"]);

@@ -51,6 +51,7 @@ struct LongOriginalPins {
     include_handoff_checks: bool,
     frontier_entry_capture: Option<EntryCaptureFiles>,
     entry_patch_window: Option<Vec<entry_patch::FilePin>>,
+    entry_patch_snapshot: Option<entry_patch::SnapshotPin>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +95,9 @@ impl EntryCaptureFiles {
 
 impl LongOriginalPins {
     fn select(&self, journal: &ReviewJournal<'_>) -> Result<LongOriginalReview, &'static str> {
+        if self.entry_patch_snapshot.is_some() && self.entry_patch_window.is_none() {
+            return Err("entry_patch_window_required");
+        }
         let original = journal.review_long_original().map_err(config::journal_error)?
             .ok_or("long_original_unavailable")?;
         if original.checkpoint != self.journal_checkpoint.0 {
@@ -176,7 +180,9 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         }
         if let Some(patches) = &pins.entry_patch_window {
             let view = selected_view.as_ref().ok_or("view_history")?;
-            long_report["entry_patch_window"] = entry_patch::review(patches, view, &terms, &inputs.funding, &inputs.assets)?;
+            long_report["entry_patch_window"] = entry_patch::review(
+                patches, pins.entry_patch_snapshot.as_ref(), view, &terms, &inputs.funding, &inputs.assets,
+            )?;
         }
         report["retained_long_original"] = long_report;
     }

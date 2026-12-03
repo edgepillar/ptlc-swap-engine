@@ -39,6 +39,14 @@ SHA-256 is `baee8cf033644a8623e97a8d9d6b69aa910827377a7bb4930d92bce8a669f8c2`.
 The source is distributed under the same MIT notice in [LICENSE-MIT](LICENSE-MIT).
 [Pinned source fixture](https://github.com/edgepillar/ptlc-research/blob/5d0b459e94869b9f724bceea00c68b9b98fe4da8/compatibility/fixtures/nom_multi_rollback_v1.json).
 
+`fixtures/nom_momentum_snapshot_v1.json` preserves the exact
+`global_dump_hex` of the `before-insertion` and `after-insertion` checkpoints
+from the same synthetic record, keyed by momentum hash. The fixture SHA-256
+is `efb1f308b760cd06d81fe80e61a7d729805212ba6d9873cfea406511b3da428f`.
+The dumps were captured by the published native harness against source
+`45e1bbb48ce6fc19d44c5fbf59ccf5784981fced`.
+[Pinned native fixture generator](https://github.com/edgepillar/ptlc-research/blob/5d0b459e94869b9f724bceea00c68b9b98fe4da8/compatibility/nom_multi_rollback_test.go.txt#L168-L195).
+
 The patch reader is independently implemented from the release-pinned
 commitment and the wire format emitted by the selected GoLevelDB dependency.
 [NoM momentum packing](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/supervisor.go#L435-L460).

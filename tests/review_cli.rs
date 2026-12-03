@@ -1924,6 +1924,51 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
     fs::write(&receipt, output.stdout).unwrap();
     assert!(verify_receipt(&input, &receipt).status.success());
 
+    let dumps: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_snapshot_v1.json")).unwrap();
+    let dump = |hash: &Value| {
+        let encoded = dumps[hash.as_str().unwrap()].as_str().unwrap();
+        (0..encoded.len()).step_by(2)
+            .map(|at| u8::from_str_radix(&encoded[at..at + 2], 16).unwrap()).collect::<Vec<_>>()
+    };
+    let snapshot = root.join("state snapshot.bin");
+    fs::write(&snapshot, dump(&view["signed_anchor"]["hash_hex"])).unwrap();
+    let baseline_pin = "0bf7c53a153963ded7dd56f1e37e82b8965639bd3f5d4f2e40c4b096040cf7ef";
+    fn config_patch(config: &mut Value) -> &mut Value {
+        &mut config["policy"]["retained_long_original"]
+    }
+    config["policy"]["retained_long_original"]["entry_patch_snapshot"] =
+        json!({"path":snapshot, "selection_digest":baseline_pin});
+    write(&config);
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    let output = make_receipt(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = &document["payload"]["report"]["retained_long_original"]["entry_patch_window"];
+    assert_eq!(report["status"], "anchor_absent");
+    assert_eq!(report["anchor_snapshot"], json!({
+        "status":"absent",
+        "anchor":{"height":10109301,"hash":view["signed_anchor"]["hash_hex"]},
+        "sha256":"1327fe5c64f86eaf0745bbdac1cae4430ad36415c07bbe29e23f5d75d9787a93",
+        "selection_digest":baseline_pin, "authority":"not_established", "completeness":"not_established",
+    }));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    fs::write(&receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &receipt).status.success());
+
+    let window = config_patch(&mut config)["entry_patch_window"].take();
+    write(&config);
+    assert_error(review(&input), "entry_patch_window_required");
+    config_patch(&mut config)["entry_patch_window"] = window;
+    write(&config);
+    fs::write(&snapshot, dump(&entries[0]["hash"])).unwrap();
+    assert_error(verify_receipt(&input, &receipt), "entry_snapshot_digest");
+    config_patch(&mut config)["entry_patch_snapshot"]["selection_digest"] =
+        json!("79edf73731106bccdb78f8d7a303c6513e5d79a5c202d7bc7640b88888774002");
+    write(&config);
+    assert_error(review(&input), "entry_snapshot_frontier");
+    config_patch(&mut config).as_object_mut().unwrap().remove("entry_patch_snapshot").unwrap();
+    write(&config);
+
     let path = root.join("patch 1.bin");
     fs::write(&path, b"changed").unwrap();
     assert_error(verify_receipt(&input, &receipt), "entry_patch_digest");

@@ -532,6 +532,26 @@ companion reclaim lock require independent evidence. The receipt records
 `action_permission: "none"`.
 [Pinned PTLC storage schema](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L51-L59).
 
+When an independently selected full momentum database dump is available, set
+`policy.retained_long_original.entry_patch_snapshot` with its `path` and
+`selection_digest`. Use the raw `DumpDB().Dump()` bytes from the selected
+anchor, bounded to 512 KiB. The selection digest is SHA-256 over the ASCII
+domain `Zenon/PTLC/NoM/entry-snapshot/v1`, a zero byte, the 32-byte source ID,
+the big-endian uint64 chain ID and anchor height, the 32-byte anchor hash,
+and the 32-byte SHA-256 of the raw dump.
+
+Use the digest from a separately qualified snapshot export. The verifier
+requires ordered, unique put records and matching frontier metadata, then
+checks the long entry at the anchor and replays the entire patch window.
+Use an empty patch array when a producer-pinned anchor is also the tip.
+The receipt records the snapshot digest and distinguishes
+`anchor_matched_terms` and `anchor_absent` when the long key has no subsequent
+operation. The dump's authority and completeness still require independent
+qualification. A missing key in the supplied dump alone conveys uncertainty
+about the chain state.
+[Pinned database dump format](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/db/patch.go#L214-L234).
+[Pinned frontier bookkeeping](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/db/store.go#L29-L45).
+
 #### Review the funding sequence
 
 Set `policy.include_funding_sequence` to `true` to compare the momentum

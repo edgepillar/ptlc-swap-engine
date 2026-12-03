@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use ptlc_swap_engine::{PreparedTerms, funding::{self, entry::state}, payout, view::{MomentumId, View, patch}};
+use ptlc_swap_engine::view::patch::snapshot;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -16,10 +17,18 @@ pub(super) struct FilePin {
     sha256: config::Hex<32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SnapshotPin {
+    path: PathBuf,
+    selection_digest: config::Hex<32>,
+}
+
 pub(super) fn review(
-    pins: &[FilePin], view: &View, terms: &PreparedTerms, funding: &funding::Opening, assets: &payout::Opening,
+    pins: &[FilePin], baseline: Option<&SnapshotPin>, view: &View,
+    terms: &PreparedTerms, funding: &funding::Opening, assets: &payout::Opening,
 ) -> Result<Value, &'static str> {
-    if pins.is_empty() || pins.len() != view.successor_count() {
+    if (pins.is_empty() && baseline.is_none()) || pins.len() != view.successor_count() {
         return Err("entry_patch_window");
     }
     let mut digest = Sha256::new();
@@ -43,9 +52,55 @@ pub(super) fn review(
         momentum: MomentumId { height: pin.height, hash: pin.hash.0 },
         bytes: raw,
     }).collect();
-    let observation = state::replay_long(view, &patches, terms, funding, assets).map_err(|error| match error {
+    let (observation, anchor_check, unchanged_status) = if let Some(pin) = baseline {
+        let bytes = config::read_bounded(&pin.path, snapshot::MAX_SNAPSHOT_BYTES).map_err(|error| match error {
+            config::InputError::Read => "entry_snapshot_read",
+            config::InputError::Size => "entry_snapshot_size",
+        })?;
+        let snapshot = snapshot::Snapshot { bytes: &bytes, selection_digest: pin.selection_digest.0 };
+        let checked = state::replay_long_from_snapshot(view, &patches, snapshot, terms, funding, assets).map_err(state_error)?;
+        let (anchor_status, unchanged) = match checked.anchor_state {
+            state::AnchorState::MatchedTerms => ("matched_terms", "anchor_matched_terms"),
+            state::AnchorState::Absent => ("absent", "anchor_absent"),
+        };
+        let anchor_check = json!({
+            "status":anchor_status, "anchor":observation_report::momentum(checked.anchor),
+            "sha256":config::hex(&checked.snapshot_sha256), "selection_digest":config::hex(&pin.selection_digest.0),
+            "authority":"not_established", "completeness":"not_established",
+        });
+        (checked.last_change, Some(anchor_check), unchanged)
+    } else {
+        (state::replay_long(view, &patches, terms, funding, assets).map_err(state_error)?, None, "unobserved")
+    };
+    let (status, last_change) = match observation {
+        state::Observation::MatchedTerms { written_at } => ("matched_terms", Some(written_at)),
+        state::Observation::Deleted { deleted_at } => ("deleted", Some(deleted_at)),
+        state::Observation::Unobserved => (unchanged_status, None),
+    };
+    let mut report = json!({
+        "status":status, "scope":"producer_pinned_selected_view", "tip":observation_report::momentum(view.tip()),
+        "last_change":last_change.map(observation_report::momentum), "patch_count":pins.len(),
+        "window_sha256":config::hex(&digest.finalize()),
+        "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
+    });
+    if let Some(anchor_check) = anchor_check {
+        report["anchor_snapshot"] = anchor_check;
+    }
+    Ok(report)
+}
+
+fn state_error(error: state::Error) -> &'static str {
+    match error {
         state::Error::Agreement => "entry_patch_agreement",
         state::Error::TermsMismatch => "entry_patch_terms",
+        state::Error::SnapshotTermsMismatch => "entry_snapshot_terms",
+        state::Error::Snapshot(error) => match error {
+            snapshot::Error::UnpinnedView => "entry_patch_producers",
+            snapshot::Error::Size => "entry_snapshot_size",
+            snapshot::Error::Digest => "entry_snapshot_digest",
+            snapshot::Error::Encoding => "entry_snapshot_encoding",
+            snapshot::Error::Frontier => "entry_snapshot_frontier",
+        },
         state::Error::Patch(error) => match error {
             patch::Error::UnpinnedView => "entry_patch_producers",
             patch::Error::EmptyWindow | patch::Error::WindowMismatch => "entry_patch_window",
@@ -53,16 +108,5 @@ pub(super) fn review(
             patch::Error::Commitment(_) => "entry_patch_commitment",
             patch::Error::Encoding(_) => "entry_patch_encoding",
         },
-    })?;
-    let (status, last_change) = match observation {
-        state::Observation::MatchedTerms { written_at } => ("matched_terms", Some(written_at)),
-        state::Observation::Deleted { deleted_at } => ("deleted", Some(deleted_at)),
-        state::Observation::Unobserved => ("unobserved", None),
-    };
-    Ok(json!({
-        "status":status, "scope":"producer_pinned_selected_view", "tip":observation_report::momentum(view.tip()),
-        "last_change":last_change.map(observation_report::momentum), "patch_count":pins.len(),
-        "window_sha256":config::hex(&digest.finalize()),
-        "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
-    }))
+    }
 }
