@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use bitcoin::OutPoint;
+use ptlc_crypto_core::PRESIGNATURE_BYTES;
 use ptlc_swap_engine::bitcoin::{Contract, Error, RefundLocktime, claim_template, funding_proof, refund_context};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -58,6 +59,14 @@ struct ClaimTemplateInput {
     raw_transaction: PathBuf,
     recipient_output_key: Hex<32>,
     fee_sat: u64,
+    alice_pre_signature: Option<AlicePreSignatureInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlicePreSignatureInput {
+    expected_adaptor_point: Hex<33>,
+    wire_hex: Hex<PRESIGNATURE_BYTES>,
 }
 
 pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
@@ -185,8 +194,9 @@ fn review_claim_template(
         recipient_output_key: input.recipient_output_key.0,
         fee_sat: input.fee_sat,
     };
-    let claim = claim_template::review(matched, terms, &bytes).map_err(claim_error)?;
-    Ok(json!({
+    let template = claim_template::match_template(matched, terms, &bytes).map_err(claim_error)?;
+    let claim = template.report();
+    let mut document = json!({
         "status":"matched_unsigned_template", "txid":claim.txid.to_string(),
         "raw_template_sha256":hex(&claim.raw_template_sha256),
         "recipient_output_key":hex(&terms.recipient_output_key),
@@ -195,7 +205,16 @@ fn review_claim_template(
         "sighash":hex(&claim.sighash),
         "signature_validity":"not_established", "relay_policy":"not_established",
         "action_permission":"none",
-    }))
+    });
+    if let Some(pre) = input.alice_pre_signature {
+        let verified = template.verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
+            .map_err(claim_error)?;
+        document["alice_pre_signature"] = json!({
+            "status":"verified_for_template", "alice_xonly":hex(&verified.alice_xonly),
+            "adaptor_point":hex(&verified.adaptor_point), "wire_sha256":hex(&verified.wire_sha256),
+        });
+    }
+    Ok(document)
 }
 
 fn claim_error(failure: claim_template::Error) -> &'static str {
@@ -210,6 +229,9 @@ fn claim_error(failure: claim_template::Error) -> &'static str {
         ClaimError::Recipient => "bitcoin_claim_recipient",
         ClaimError::Fee => "bitcoin_claim_fee",
         ClaimError::Sighash => "bitcoin_claim_sighash",
+        ClaimError::AdaptorPoint => "bitcoin_claim_adaptor_point",
+        ClaimError::PreSignatureEncoding => "bitcoin_claim_presignature_encoding",
+        ClaimError::PreSignature => "bitcoin_claim_presignature",
     }
 }
 

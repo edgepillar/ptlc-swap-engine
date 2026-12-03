@@ -52,6 +52,7 @@ pub struct MatchedOutput {
     report: Review,
     pub(super) previous_output: TxOut,
     pub(super) claim_leaf: [u8; 32],
+    pub(super) alice_xonly: [u8; 32],
 }
 
 impl MatchedOutput {
@@ -72,7 +73,7 @@ pub fn review(
     Ok(match_output(contract, outpoint, bytes, proof)?.report())
 }
 
-/// Retain the exact previous output and claim leaf for a subsequent template review.
+/// Retain the exact previous output, claim leaf and Alice's claim key.
 pub fn match_output(
     contract: &Contract,
     outpoint: OutPoint,
@@ -103,6 +104,7 @@ pub fn match_output(
         },
         previous_output: output.clone(),
         claim_leaf: contract.commitment().leaf_hashes()[0],
+        alice_xonly: contract.alice_xonly,
     })
 }
 

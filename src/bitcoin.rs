@@ -45,6 +45,7 @@ pub enum ScriptPath {
 pub struct Contract {
     claim: [u8; 68],
     refund: Vec<u8>,
+    alice_xonly: [u8; 32],
     amount_sat: u64,
     locktime: RefundLocktime,
     taproot: TwoLeafCommitment,
@@ -75,7 +76,7 @@ impl Contract {
         let claim = claim_script(alice, bob);
         let refund = refund_script(refund_locktime, alice);
         let taproot = TwoLeafCommitment::new(NUMS_INTERNAL_KEY, &claim, &refund).map_err(|_| Error::Commitment)?;
-        Ok(Self { claim, refund, amount_sat, locktime, taproot })
+        Ok(Self { claim, refund, alice_xonly: alice, amount_sat, locktime, taproot })
     }
 
     pub fn refund_locktime(&self) -> RefundLocktime {

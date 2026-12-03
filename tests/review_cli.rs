@@ -2290,6 +2290,31 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     config["claim_template"]["fee_sat"] = json!(row["fee_sat"].as_u64().unwrap() + 1);
     assert_proof_error(run(&config), "bitcoin_claim_fee");
     config["claim_template"]["fee_sat"] = row["fee_sat"].clone();
+
+    let presignatures: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
+    let pre = &presignatures["cases"][0];
+    config["claim_template"]["alice_pre_signature"] = json!({
+        "expected_adaptor_point":pre["expected_adaptor_point"], "wire_hex":pre["wire_hex"],
+    });
+    let output = run(&config);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let reported = String::from_utf8(output.stdout).unwrap();
+    assert!(!reported.contains(pre["wire_hex"].as_str().unwrap()));
+    let report: Value = serde_json::from_str(&reported).unwrap();
+    assert_eq!(report["claim_template"]["alice_pre_signature"], json!({
+        "status":"verified_for_template",
+        "alice_xonly":presignatures["alice_xonly"],
+        "adaptor_point":pre["expected_adaptor_point"],
+        "wire_sha256":pre["wire_sha256"],
+    }));
+    assert_eq!(report["claim_template"]["signature_validity"], "not_established");
+    assert_eq!(report["claim_template"]["action_permission"], "none");
+    let wrong = &presignatures["cases"][2];
+    config["claim_template"]["alice_pre_signature"] = json!({
+        "expected_adaptor_point":wrong["expected_adaptor_point"], "wire_hex":wrong["wire_hex"],
+    });
+    assert_proof_error(run(&config), "bitcoin_claim_presignature");
+
     config["inclusion"] = Value::Null;
     assert_proof_error(run(&config), "bitcoin_header_window_requires_inclusion");
 }

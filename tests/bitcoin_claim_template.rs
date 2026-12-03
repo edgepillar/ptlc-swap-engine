@@ -102,3 +102,61 @@ fn bitcoin_claim_template_requires_the_selected_recipient_and_exact_fee() {
     transaction.output[0].script_pubkey = ScriptBuf::from_bytes(original);
     assert_eq!(claim_template::review(&funding, recursive, &serialize(&transaction)), Err(Error::Recipient));
 }
+
+fn pre_signature(row: &Value) -> ([u8; 33], [u8; 65]) {
+    (
+        <[u8; 33]>::from_hex(row["expected_adaptor_point"].as_str().unwrap()).unwrap(),
+        <[u8; 65]>::from_hex(row["wire_hex"].as_str().unwrap()).unwrap(),
+    )
+}
+
+#[test]
+fn bitcoin_claim_verifies_alice_presignature_for_both_v1_nonce_parities() {
+    let (funding, claims) = setup();
+    let cases: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
+    let (terms, bytes) = template(&claims["cases"][0]);
+    let checked = claim_template::match_template(&funding, terms, &bytes).unwrap();
+    assert_eq!(checked.report().sighash,
+        <[u8; 32]>::from_hex(cases["bitcoin_claim_sighash"].as_str().unwrap()).unwrap());
+    let mut parities = Vec::new();
+    for row in cases["cases"].as_array().unwrap().iter().filter(|row| row["valid_for_role"] == "alice") {
+        let (adaptor, wire) = pre_signature(row);
+        let verified = checked.verify_alice_pre_signature(adaptor, &wire).unwrap();
+        assert_eq!(verified.alice_xonly, <[u8; 32]>::from_hex(cases["alice_xonly"].as_str().unwrap()).unwrap());
+        assert_eq!(verified.adaptor_point, adaptor);
+        assert_eq!(verified.wire_sha256, <[u8; 32]>::from_hex(row["wire_sha256"].as_str().unwrap()).unwrap());
+        parities.push(wire[0]);
+    }
+    assert_eq!(parities, [2u8, 3]);
+}
+
+#[test]
+fn bitcoin_claim_rejects_presignature_for_changed_terms_or_role() {
+    let (funding, claims) = setup();
+    let cases: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
+    let (adaptor, wire) = pre_signature(&cases["cases"][0]);
+    for row in &claims["cases"].as_array().unwrap()[1..] {
+        let (terms, bytes) = template(row);
+        let altered = claim_template::match_template(&funding, terms, &bytes).unwrap();
+        assert_eq!(altered.verify_alice_pre_signature(adaptor, &wire), Err(Error::PreSignature));
+    }
+
+    let (terms, bytes) = template(&claims["cases"][0]);
+    let checked = claim_template::match_template(&funding, terms, &bytes).unwrap();
+    let mut opposite_adaptor = adaptor;
+    opposite_adaptor[0] ^= 1;
+    assert_eq!(checked.verify_alice_pre_signature(opposite_adaptor, &wire), Err(Error::PreSignature));
+    let mut opposite_nonce = wire;
+    opposite_nonce[0] ^= 1;
+    assert_eq!(checked.verify_alice_pre_signature(adaptor, &opposite_nonce), Err(Error::PreSignature));
+
+    let bob = &cases["cases"][2];
+    assert_eq!(bob["valid_for_role"], "bob");
+    let (bob_adaptor, bob_wire) = pre_signature(bob);
+    assert_eq!(checked.verify_alice_pre_signature(bob_adaptor, &bob_wire), Err(Error::PreSignature));
+    assert_eq!(checked.verify_alice_pre_signature([0; 33], &wire), Err(Error::AdaptorPoint));
+    assert_eq!(checked.verify_alice_pre_signature(adaptor, &wire[..64]), Err(Error::PreSignatureEncoding));
+    let mut zero_scalar = wire;
+    zero_scalar[33..].fill(0);
+    assert_eq!(checked.verify_alice_pre_signature(adaptor, &zero_scalar), Err(Error::PreSignatureEncoding));
+}

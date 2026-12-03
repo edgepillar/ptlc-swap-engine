@@ -1,0 +1,26 @@
+{
+  "schema": "ptlc-bitcoin-claim-alice-presignature-vector-v1",
+  "bitcoin_claim_sighash": "3c67afe8eaa10e01e3cb7511ee1e7ed2421a4e1f4cbaf43394be7e9d3c9ba913",
+  "alice_xonly": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "oracle_revision": "91c2522b7ba60b1720936ececb2a7b1d1e217a83",
+  "cases": [
+    {
+      "valid_for_role": "alice",
+      "expected_adaptor_point": "02a6ba711278475eb61a55d3d388dc0784eb5fdf7f1134452fb0ac704cf3cc317c",
+      "wire_hex": "0250929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0a964458c8c263d0991c39f170fecc28e292d7619c314bade5cdf2a884afa6723",
+      "wire_sha256": "281adbc50c778b488d0e2b2edd6d77b606d220b12c12e02267220bc31d45d29f"
+    },
+    {
+      "valid_for_role": "alice",
+      "expected_adaptor_point": "03309c03692490247d52249346be2d624842a07fa338ab1b79a39269ca93063c3d",
+      "wire_hex": "03f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f99e72c67c5299577fcb55c997c74e420246f30d83e32577970e0257e9e79dd895",
+      "wire_sha256": "0539c21e60cd3607febd39bf80b1b1dbc42ef3f75fa6ede6870133c3c83c157a"
+    },
+    {
+      "valid_for_role": "bob",
+      "expected_adaptor_point": "02b5b95d4f733b1173e85c03b072b7d544c5e300a90d880691078f71ec673f3b8d",
+      "wire_hex": "02e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd1312ede0d2a08478e691317c326f384547dfd284c7a00996aa9aaaba5dea4a45be",
+      "wire_sha256": "0d616704c9bde1911d32ee70c0fde26931101791949d16c0c5a016a5aae05377"
+    }
+  ]
+}

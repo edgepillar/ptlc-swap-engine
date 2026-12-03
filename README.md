@@ -102,6 +102,20 @@ The locked native suite passed 201 engine cases and 21 core cases on
 digests and refusal of changed outpoints, witness data, recipient scripts
 and fee amounts. [Native claim template verification](evidence/bitcoin-claim-template-native.json).
 
+To check an existing public pre-signature, include `alice_pre_signature`
+inside `claim_template`. Supply `expected_adaptor_point` as 33 bytes of
+lowercase compressed SEC1 hex selected from the authenticated agreement
+independently of the pre-signature. Supply `wire_hex` as the 65-byte
+canonical v1 pre-signature in lowercase hex. The checker uses Alice's
+BIP340 key from the verified claim leaf and the exact reviewed BIP342
+digest. The expected adaptor point retains its compressed parity.
+
+A successful `alice_pre_signature` result records the key, adaptor point
+and SHA-256 of the public wire. Signature validity for the completed
+Bitcoin witness and its NoM counterpart remains `not_established`. The
+template's `action_permission` stays `none`.
+[Pinned v1 public verifier](https://github.com/edgepillar/ptlc-research/blob/e6ee348c6520a2a0862e421347547dfeca346356/public_crypto/src/lib.rs).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
