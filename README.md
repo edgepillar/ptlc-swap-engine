@@ -663,6 +663,11 @@ hash, capture digest and original JSON bytes. Set
 A matching charge can report `recovery_outcome_unknown` after an
 interruption. Verification leaves the journal read-only.
 
+With `required_journal_checkpoint`, the report includes the selected prefix
+in `journal_checkpoints.required` and the exact tail used to check the charge
+in `journal_checkpoints.reviewed`. This applies to both archived exchanges and
+replayed scan transcripts.
+
 For two-checkpoint reconciliation, also set `policy.baseline_checkpoint` in
 the verification configuration. The baseline must precede or equal
 `required_checkpoint` in the retained history, even when the selected

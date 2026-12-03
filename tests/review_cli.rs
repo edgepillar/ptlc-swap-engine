@@ -898,20 +898,35 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     let inputs = cli_config::read::<Value, Option<Value>>(&input, "ptlc-nom-short-observation-v1").unwrap();
     let terms = PreparedTerms::new(&inputs.terms).unwrap();
     let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    let opening = journal.checkpoint().unwrap();
     journal.recover_from_rpc(RpcObservation {
         block_json: &serde_json::to_vec(&block).unwrap(),
         capture_digest: retained.receipt.capture_digest,
         block_hash: retained.receipt.block_hash,
         receipt_digest: retained.receipt.digest(),
     }).unwrap();
+    let reviewed = journal.checkpoint().unwrap();
+    assert_ne!(opening, reviewed);
     drop(journal);
 
     let recorded = retained_files(&root);
     let _review_only = ReadOnlyStores::protect_selected(&root, &["journal", "views"]);
+    config["required_journal_checkpoint"] = json!(hex(&opening));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let confirmed = verify_short(&input, digest);
     assert!(confirmed.status.success(), "{}", String::from_utf8_lossy(&confirmed.stderr));
-    assert_eq!(serde_json::from_slice::<Value>(&confirmed.stdout).unwrap()["journal"],
+    let mut report: Value = serde_json::from_slice(&confirmed.stdout).unwrap();
+    assert_eq!(report["journal"],
         json!({"status":"long_completion_retained","admission":"exact_charge"}));
+    assert_eq!(report["journal_checkpoints"], json!({"required":hex(&opening),"reviewed":hex(&reviewed)}));
+
+    report.as_object_mut().unwrap().remove("transcript");
+    config["policy"].as_object_mut().unwrap().remove("short_scan_transcript");
+    config["directories"]["rpc"] = json!(root.join("rpc"));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let from_exchange = verify_short(&input, digest);
+    assert!(from_exchange.status.success(), "{}", String::from_utf8_lossy(&from_exchange.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&from_exchange.stdout).unwrap(), report);
     assert_eq!(retained_files(&root), recorded);
 }
 

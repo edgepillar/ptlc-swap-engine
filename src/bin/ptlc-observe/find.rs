@@ -143,6 +143,10 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
             "membership":membership,
             "journal":journal_status(verified.journal_status, verified.journal_match),
         });
+        if let Some(required) = inputs.required_journal_checkpoint {
+            let reviewed = journal.checkpoint().map_err(config::journal_error)?;
+            result["journal_checkpoints"] = json!({"required":config::hex(&required),"reviewed":config::hex(&reviewed)});
+        }
         if let Some(transcript) = limits.short_scan_transcript {
             result["transcript"] = json!(config::hex(&transcript.0));
         }
