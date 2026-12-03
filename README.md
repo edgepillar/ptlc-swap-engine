@@ -408,6 +408,24 @@ A successful match returns the digest under `ptlc-nom-resolution-receipt-check-v
 The match is evidence that the selected offline review was reproduced. Source
 authority and any external endorsement require independent evidence.
 
+### Collect evidence in one observed window
+
+`exchange::Collection::observe` takes a caller-selected momentum tip and
+account block hashes for the supplied legs. It reads the pinned frontier and
+momentum page, retrieves up to fourteen account blocks by hash, then reads
+the frontier again. Repeated block selections reuse the matched RPC receipt
+within the collection. The exact frontier replies and verified account
+exchanges feed the existing history and resolution archive.
+[Pinned ledger read methods](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go).
+
+A changed frontier, missing account block or mismatched funding proof stops
+collection before a new checkpoint or resolution manifest. Successfully
+matched RPC receipts remain available. The checkpoint is synced before the
+manifest. If the manifest write fails, the error identifies the retained
+checkpoint. The regression uses scripted replies with retained synthetic
+signatures. Atomic node snapshots and live finality require independent
+evidence.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -454,6 +472,7 @@ cargo test --offline --release
 [Native offline review command verification](evidence/nom-review-cli.json).
 [Native read-only review verification](evidence/nom-read-only-review.json).
 [Native reproducible review receipt verification](evidence/nom-review-receipts.json).
+[Native bounded collection verification](evidence/nom-collection.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

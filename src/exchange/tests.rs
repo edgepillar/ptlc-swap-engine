@@ -7,6 +7,7 @@ use crate::{LegTerms, PreparedTerms, Selection, ShortObservation, Status, Stored
     rpc::{self, RpcBlock}, tests::{directory, fixture, fixed_hex}, view::AccountHeader};
 
 mod capture;
+mod collection;
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap()

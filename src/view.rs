@@ -392,8 +392,30 @@ pub fn observe<S: ObservationSource>(source: &mut S, selection: Selection) -> Re
 
 /// Read a view while requiring the selected producer key for each returned momentum.
 pub fn observe_pinned<S: ObservationSource>(source: &mut S, selection: Selection, producers: &ProducerPins) -> Result<(View, Transcript), Error> {
+    let pending = begin_pinned_read(source, selection, producers)?;
+    finish_pinned_read(source, pending, producers)
+}
+
+pub(crate) struct PendingRead {
+    selection: Selection,
+    pub(crate) tip: MomentumId,
+    before: Vec<u8>,
+    momentums: Option<Vec<u8>>,
+    after_id: u64,
+}
+
+pub(crate) fn begin_pinned_read<S: ObservationSource>(
+    source: &mut S, selection: Selection, producers: &ProducerPins,
+) -> Result<PendingRead, Error> {
     producers.check_selection(selection)?;
-    let (mut view, transcript) = observe_using(source, selection, |raw, chain| producers.check_momentum(raw, chain))?;
+    begin_read(source, selection, &|raw, chain| producers.check_momentum(raw, chain))
+}
+
+pub(crate) fn finish_pinned_read<S: ObservationSource>(
+    source: &mut S, pending: PendingRead, producers: &ProducerPins,
+) -> Result<(View, Transcript), Error> {
+    producers.check_selection(pending.selection)?;
+    let (mut view, transcript) = finish_read(source, pending, |raw, chain| producers.check_momentum(raw, chain))?;
     view.producer_selection = Some(producers.digest());
     Ok((view, transcript))
 }
@@ -402,13 +424,21 @@ fn observe_using<S: ObservationSource>(
     source: &mut S, selection: Selection,
     verify: impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
 ) -> Result<(View, Transcript), Error> {
+    let pending = begin_read(source, selection, &verify)?;
+    finish_read(source, pending, verify)
+}
+
+fn begin_read<S: ObservationSource>(
+    source: &mut S, selection: Selection,
+    verify: &impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
+) -> Result<PendingRead, Error> {
     check_selection(selection)?;
     if source.source_id() != selection.source_id {
         return Err(Error::SourceMismatch);
     }
     let id = selection.first_request_id;
     let before = read(source, id, "ledger.getFrontierMomentum", json!([]))?;
-    let (tip, _) = frontier(&before, id, selection, &verify)?;
+    let (tip, _) = frontier(&before, id, selection, verify)?;
     let width = width(selection, tip)?;
     let (momentums, after_id) = if width == 0 {
         (None, id + 1)
@@ -416,6 +446,17 @@ fn observe_using<S: ObservationSource>(
         let result = read(source, id + 1, "ledger.getMomentumsByHeight", json!([selection.anchor.height + 1, width]))?;
         (Some(result), id + 2)
     };
+    Ok(PendingRead { selection, tip, before, momentums, after_id })
+}
+
+fn finish_read<S: ObservationSource>(
+    source: &mut S, pending: PendingRead,
+    verify: impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
+) -> Result<(View, Transcript), Error> {
+    let PendingRead { selection, before, momentums, after_id, .. } = pending;
+    if source.source_id() != selection.source_id {
+        return Err(Error::SourceMismatch);
+    }
     let after = read(source, after_id, "ledger.getFrontierMomentum", json!([]))?;
     if source.source_id() != selection.source_id {
         return Err(Error::SourceMismatch);

@@ -267,6 +267,10 @@ impl ViewHistory {
         self.pin.source_id
     }
 
+    pub(crate) fn pinned_selection(&self, first_request_id: u64) -> Option<(Selection, &ProducerPins)> {
+        self.producers.as_ref().map(|pins| (self.pin.selection(first_request_id), pins))
+    }
+
     fn verify(&self, id: u64, transcript: &Transcript) -> Result<View, Error> {
         let selection = self.pin.selection(id);
         match &self.producers {

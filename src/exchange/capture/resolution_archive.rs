@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, RecoveryJournal, ReviewJournal, ShortEvidence, account_rpc, archive::ExchangeArchive, exchange::resolution,
-    funding, payout, reclaim, view::Leg, view_history::{Checkpoint, ReviewHistory, ViewHistory}};
+    funding, payout, reclaim, view::{Leg, View}, view_history::{Checkpoint, ReviewHistory, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, Format, MAX_MANIFEST_BYTES, Manifest, NO_OBJECT, PER_LEG,
     RESOLUTION_PER_LEG, RESOLUTION_REFERENCES, RpcLegEvidence, StoredLeg, load_leg, read_rpc};
@@ -30,6 +30,12 @@ pub struct RetainedResolution {
     pub digest: Hash,
     pub checkpoint: Checkpoint,
     pub observation: resolution::Observation,
+}
+
+pub(in crate::exchange) struct PreparedResolution {
+    binding: Hash,
+    objects: [Hash; RESOLUTION_REFERENCES],
+    observation: resolution::Observation,
 }
 
 fn candidate_pin(journal: &RecoveryJournal<'_>, leg: Leg) -> Hash {
@@ -154,6 +160,20 @@ impl CaptureArchive {
         assets: &payout::Opening,
         evidence: ResolutionRpcEvidence,
     ) -> Result<RetainedResolution, CaptureError> {
+        let (checkpoint, view) = history.checked_view(selected).map_err(CaptureError::History)?;
+        let prepared = Self::prepare_resolution(rpc_archive, journal, &view, history.source_id(), funding, assets, evidence)?;
+        self.retain_prepared_resolution(checkpoint, prepared)
+    }
+
+    pub(in crate::exchange) fn prepare_resolution(
+        rpc_archive: &ExchangeArchive,
+        journal: &RecoveryJournal<'_>,
+        view: &View,
+        source_id: Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+        evidence: ResolutionRpcEvidence,
+    ) -> Result<PreparedResolution, CaptureError> {
         journal.status().map_err(CaptureError::Journal)?;
         if evidence.short.is_none() && evidence.long.is_none() {
             return Err(CaptureError::Manifest);
@@ -163,13 +183,22 @@ impl CaptureArchive {
         let mut objects = [NO_OBJECT; RESOLUTION_REFERENCES];
         objects[..RESOLUTION_PER_LEG].copy_from_slice(&short);
         objects[RESOLUTION_PER_LEG..].copy_from_slice(&long);
-        let (checkpoint, view) = history.checked_view(selected).map_err(CaptureError::History)?;
-        let short = load_resolution_leg(rpc_archive, history.source_id(), journal, Leg::Short, &short)?;
-        let long = load_resolution_leg(rpc_archive, history.source_id(), journal, Leg::Long, &long)?;
-        let observation = resolution::observe(journal, &view, funding, assets,
+        let short = load_resolution_leg(rpc_archive, source_id, journal, Leg::Short, &short)?;
+        let long = load_resolution_leg(rpc_archive, source_id, journal, Leg::Long, &long)?;
+        let observation = resolution::observe(journal, view, funding, assets,
             short.as_ref().map(StoredResolutionLeg::borrow), long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::Resolution)?;
-        let digest = self.retain_manifest(Manifest { format: Format::ResolutionRpcReceipts, binding: journal.terms.binding,
+        Ok(PreparedResolution { binding: journal.terms.binding, objects, observation })
+    }
+
+    pub(in crate::exchange) fn retain_prepared_resolution(
+        &self, checkpoint: Checkpoint, prepared: PreparedResolution,
+    ) -> Result<RetainedResolution, CaptureError> {
+        if checkpoint.tip != prepared.observation.tip {
+            return Err(CaptureError::Manifest);
+        }
+        let PreparedResolution { binding, objects, observation } = prepared;
+        let digest = self.retain_manifest(Manifest { format: Format::ResolutionRpcReceipts, binding,
             checkpoint: checkpoint.digest, objects })?;
         Ok(RetainedResolution { digest, checkpoint, observation })
     }
