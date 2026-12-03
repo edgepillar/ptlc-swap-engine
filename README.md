@@ -239,6 +239,11 @@ The report binds the window digest, heights and claim successor count
 to the selected branch. Canonicality, finality and spendability require
 their own evidence.
 
+The locked native suite passed 208 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The CLI exercised five selected synthetic branch
+layouts plus a claim outside the selected window.
+[Native funding and claim order verification](evidence/bitcoin-claim-order-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
