@@ -1,0 +1,45 @@
+{
+  "actual_exit": 0,
+  "application_core": "NO_GO",
+  "case_count": 166,
+  "command": "cargo test --offline --locked --release --tests -p ptlc-swap-engine --jobs 2 -- --test-threads=4",
+  "core_revision": "7680da431a02f04fdaf0cb0edd8943a0a8bc816b",
+  "engine_tree": "9724d7b678f7323ce6be4bac8685e419b79d7b56",
+  "fresh_target_directory": true,
+  "harnesses": [
+    {
+      "passed": 134,
+      "source": "src/lib.rs"
+    },
+    {
+      "passed": 0,
+      "source": "src/bin/ptlc-observe/main.rs"
+    },
+    {
+      "passed": 0,
+      "source": "src/bin/ptlc-recover/main.rs"
+    },
+    {
+      "passed": 1,
+      "source": "src/bin/ptlc-review/main.rs"
+    },
+    {
+      "passed": 31,
+      "source": "tests/review_cli.rs"
+    }
+  ],
+  "independent_review": "NOT_ESTABLISHED",
+  "lock_bytes_unchanged": true,
+  "new_cases": [
+    "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original"
+  ],
+  "output_complete": true,
+  "portable_input_sha256": "501a44e7f950e2ba7280a020d22b4464176d03b867904d465699e1d4ad7f0446",
+  "previous_native_evidence_sha256": "67d636be8b40836e54e92ab11b96d8ba37e49b2eba5fcded573e255ab9f24623",
+  "result": "PASS",
+  "retained_case_count": 165,
+  "schema": "ptlc-swap-engine-delayed-receive-rollback-native-v1",
+  "stderr_sha256": "98bf854a652a19e04a25cf5bf7d447865340702460f99ee4b6288ed3e373a5cc",
+  "stdout_sha256": "93dca1a60c59ad5e5058e2ba0afcf4efbf692b055dccaeccb150d214ce2052e0",
+  "target": "aarch64-apple-darwin"
+}

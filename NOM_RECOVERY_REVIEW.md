@@ -8,8 +8,9 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `7f49214c504aaa1929a5cb15ebcab30d65538dfd` |
-| Previous complete native regression | `a7a7dcbb09a5a4faabbd10a3b0b97fb9781d6478` |
+| Engine candidate | `e6da3af7149024c60d38982c80cd5458c5e8aa90` |
+| Earlier signed-view candidate | `7f49214c504aaa1929a5cb15ebcab30d65538dfd` |
+| Earlier complete native regression | `a7a7dcbb09a5a4faabbd10a3b0b97fb9781d6478` |
 | Rust verification core | `7680da431a02f04fdaf0cb0edd8943a0a8bc816b` |
 | Node source reference | [go-zenon RC3 `d44923b`](https://github.com/zenon-network/go-zenon/tree/d44923bb3407adb8fe7649d33e6b4e47af861cd7) |
 
@@ -27,6 +28,7 @@ Independent qualification of that revision remains open.
 | Long original identity | [Long original review](evidence/long-original-review-frozen-dependency-check.json) | Bind the exact SHA-256 and NoM block hash to the signed original, journal tail, and recovery phase before considering an external handoff. |
 | Signed view comparison | [Original interrupted run](evidence/long-view-review-partial.json), [completed CLI harness](evidence/long-view-cli-resume.json), [clean Cargo regression](evidence/long-view-clean-cargo.json) | Confirm exact membership in independently selected producer-pinned views, including loss or replacement at the same account position and retention of the journal handoff phase. Establish producer eligibility and the status of the selected views separately. |
 | Contract execution and settlement | [Combined resolution review](evidence/nom-resolution-custody.json) | Establish canonicality, finality, matching receive execution, and payout from independent chain evidence for the selected deployment. |
+| Delayed short receipt and rollback | [Current native regression](evidence/delayed-receive-rollback-native.json) | Reproduce the strict long expiry, loss of the observed claim on rollback, and durable retention of the selected long original. Qualify a separately selected transcript with matching signed account and momentum records. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -45,9 +47,11 @@ durable event.
 Use the source revisions above and the [portable Cargo workspace manifest](qualification/Cargo.workspace.toml),
 [unchanged Cargo lockfile](qualification/Cargo.workspace.lock), and
 [projected core manifest](qualification/ptlc-crypto-core.Cargo.toml).
-Verify their SHA-256 values and the source files against the
-[portable resolution receipt](evidence/portable-cargo-resolution.json) and
-[clean native evidence](evidence/long-view-clean-cargo.json).
+Verify their SHA-256 values against the
+[portable resolution receipt](evidence/portable-cargo-resolution.json).
+Check the selected engine tree against the current native regression receipt
+listed above. The earlier [clean native evidence](evidence/long-view-clean-cargo.json)
+keeps its original source selection.
 
 Stage the inputs in private managed scratch. Keep patched crates and Git
 dependencies outside the workspace directory to preserve Cargo membership.
@@ -126,8 +130,14 @@ Three binary harnesses contained zero cases. Cargo exited zero with complete
 streams and the lockfile digest matched after the run. The evidence collector
 expected three harnesses and failed after Cargo completed. The original failed
 task and command streams are preserved. A separate readback verified every
-harness summary, test name, and retained input pin. Independent reviewer
-acceptance remains open.
+harness summary, test name, and retained input pin.
+
+The current candidate rebuilt the portable inputs and passed 166 native
+cases on `aarch64-apple-darwin`. Its combined delayed-receive regression
+uses retained signed account blocks with modeled momentum views. The short
+receive appears at the long expiry and becomes unobserved after rollback.
+The selected long original and unknown handoff phase stay retained.
+Independent reviewer acceptance remains open.
 
 ## Review handoff
 
