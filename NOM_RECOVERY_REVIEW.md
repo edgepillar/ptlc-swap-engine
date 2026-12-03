@@ -8,10 +8,12 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `e6da3af7149024c60d38982c80cd5458c5e8aa90` |
+| Engine candidate | `b97f3ebe0c999503feaa39bda6aaf6ebed164898` |
+| Earlier delayed-receive candidate | `e6da3af7149024c60d38982c80cd5458c5e8aa90` |
 | Earlier signed-view candidate | `7f49214c504aaa1929a5cb15ebcab30d65538dfd` |
 | Earlier complete native regression | `a7a7dcbb09a5a4faabbd10a3b0b97fb9781d6478` |
-| Rust verification core | `7680da431a02f04fdaf0cb0edd8943a0a8bc816b` |
+| Rust verification core | `1eb0deb25d7c6b8bbdd37ba9a246920bd7cf7f58` |
+| Earlier Rust verification core | `7680da431a02f04fdaf0cb0edd8943a0a8bc816b` |
 | Node source reference | [go-zenon RC3 `d44923b`](https://github.com/zenon-network/go-zenon/tree/d44923bb3407adb8fe7649d33e6b4e47af861cd7) |
 
 The [dev source comparison](evidence/go-zenon-dev-source-delta.json) records
@@ -28,7 +30,8 @@ Independent qualification of that revision remains open.
 | Long original identity | [Long original review](evidence/long-original-review-frozen-dependency-check.json) | Bind the exact SHA-256 and NoM block hash to the signed original, journal tail, and recovery phase before considering an external handoff. |
 | Signed view comparison | [Original interrupted run](evidence/long-view-review-partial.json), [completed CLI harness](evidence/long-view-cli-resume.json), [clean Cargo regression](evidence/long-view-clean-cargo.json) | Confirm exact membership in independently selected producer-pinned views, including loss or replacement at the same account position and retention of the journal handoff phase. Establish producer eligibility and the status of the selected views separately. |
 | Contract execution and settlement | [Combined resolution review](evidence/nom-resolution-custody.json) | Establish canonicality, finality, matching receive execution, and payout from independent chain evidence for the selected deployment. |
-| Delayed short receipt and rollback | [Current native regression](evidence/delayed-receive-rollback-native.json) | Reproduce the strict long expiry, loss of the observed claim on rollback, and durable retention of the selected long original. Qualify a separately selected transcript with matching signed account and momentum records. |
+| Delayed short receipt and rollback | [Delayed-receive regression](evidence/delayed-receive-rollback-native.json) | Reproduce the strict long expiry, loss of the observed claim on rollback, and durable retention of the selected long original. Qualify a separately selected transcript with matching signed account and momentum records. |
+| Long original account context | [Current native regression](evidence/long-account-context-native.json) | Verify the predecessor hash authenticated by the selected original and compare its membership and the signed acknowledgment across the selected views. Verify current account state separately. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -49,7 +52,7 @@ Use the source revisions above and the [portable Cargo workspace manifest](quali
 [projected core manifest](qualification/ptlc-crypto-core.Cargo.toml).
 Verify their SHA-256 values against the
 [portable resolution receipt](evidence/portable-cargo-resolution.json).
-Check the selected engine tree against the current native regression receipt
+Check the selected engine and core trees against the current native regression receipt
 listed above. The earlier [clean native evidence](evidence/long-view-clean-cargo.json)
 keeps its original source selection.
 
@@ -106,6 +109,7 @@ the curl digest used for the retained suite.
 
 ```sh
 cargo test --offline --locked --release --tests -p ptlc-swap-engine --jobs 2 -- --test-threads=4
+cargo test --offline --locked --release -p ptlc-crypto-core --features nom-original,musig2 --test nom_original --jobs 2
 ```
 
 Use the retained signed synthetic fixtures and the documented loopback test
@@ -132,11 +136,14 @@ expected three harnesses and failed after Cargo completed. The original failed
 task and command streams are preserved. A separate readback verified every
 harness summary, test name, and retained input pin.
 
-The current candidate rebuilt the portable inputs and passed 166 native
-cases on `aarch64-apple-darwin`. Its combined delayed-receive regression
+The earlier delayed-receive candidate rebuilt the portable inputs and passed
+166 native cases on `aarch64-apple-darwin`. Its combined regression
 uses retained signed account blocks with modeled momentum views. The short
 receive appears at the long expiry and becomes unobserved after rollback.
-The selected long original and unknown handoff phase stay retained.
+The selected long original and unknown handoff phase stay retained. The
+current candidate passed 168 engine cases and four focused core original
+cases on the same platform. It checks an exact predecessor replaced at the
+same account position and a signed acknowledgment lost on a modeled fork.
 Independent reviewer acceptance remains open.
 
 ## Review handoff
