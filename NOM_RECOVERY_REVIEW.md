@@ -42,14 +42,66 @@ durable event.
 
 ## Native reproduction
 
-Obtain the approved offline workspace manifest, lockfile, and source inputs
-identified by the [locked source audit](evidence/locked-source-input-audit.json).
-Check the source revisions, the lock and manifest SHA-256 values, the build
-target, and the dependency inputs. Provision a private managed scratch area
-and record the Rust toolchain version and actual command exit.
+Use the source revisions above and the [portable Cargo workspace manifest](qualification/Cargo.workspace.toml),
+[unchanged Cargo lockfile](qualification/Cargo.workspace.lock), and
+[projected core manifest](qualification/ptlc-crypto-core.Cargo.toml).
+Verify their SHA-256 values and the source files against the
+[portable resolution receipt](evidence/portable-cargo-resolution.json) and
+[clean native evidence](evidence/long-view-clean-cargo.json).
+
+Stage the inputs in private managed scratch. Keep patched crates and Git
+dependencies outside the workspace directory to preserve Cargo membership.
+
+```text
+bundle/
+  cargo_graph.py             from qualification/cargo_graph.py
+  workspace/
+    Cargo.toml               from qualification/Cargo.workspace.toml
+    Cargo.lock               from qualification/Cargo.workspace.lock
+    ptlc-crypto-core/        pinned core, with Cargo.toml from the projection
+    ptlc-swap-engine/        pinned engine source and its synthetic fixtures
+  vendor/
+    <crate>-<version>/      each patched registry archive
+    musig2/                 pinned musig2 tree
+    secp256kfun/            pinned secp256kfun tree, including schnorr_fun/
+```
+
+The [locked source audit](evidence/locked-source-input-audit.json) lists
+the 18 patched registry archives, the two Git source archives, and the
+44 registry archives used to seed the private Cargo cache. Verify each
+registry archive against its audited SHA-256. Verify each retained Git
+archive against its SHA-256 and unpack its source tree under the named
+vendor directory. A reconstituted tree from the pinned Git revision can
+be checked by hashing the compact JSON map of relative POSIX file paths
+to file SHA-256 values with keys sorted and ASCII escaping. Compare that
+digest against the audited `source_tree_sha256`.
+
+Provision a private Cargo cache with the pinned registry archives and
+the corresponding registry index entries. Set `CARGO_HOME` to that cache
+and select the recorded Rust toolchain. Keep raw command output private
+and record each exit and stream's completeness. From `bundle/workspace`,
+run the following commands, checking the Cargo exit before reading its output.
+Use the graph checker from the qualification package.
 
 ```sh
-cargo test --offline --locked --release --tests -p ptlc-swap-engine -- --test-threads=4
+cargo metadata --offline --locked --filter-platform aarch64-apple-darwin --format-version 1 > ../cargo-metadata.json
+python3 ../cargo_graph.py < ../cargo-metadata.json
+```
+
+The normalized result should match the portable resolution receipt,
+including the 65 package identities, 129 dependency edges, and the
+SHA-256 covering the enabled features, dependency aliases and kinds,
+target predicates, workspace membership, and resolved root. Check the
+lockfile digest again after resolution.
+
+Use a fresh private build target for the native suite. Set the offline
+test transport to the recorded curl implementation through
+`PTLC_TEST_CURL`. Record the executable digest and platform. The
+[original environment check](evidence/nom-incomplete-scan.json) records
+the curl digest used for the retained suite.
+
+```sh
+cargo test --offline --locked --release --tests -p ptlc-swap-engine --jobs 2 -- --test-threads=4
 ```
 
 Use the retained signed synthetic fixtures and the documented loopback test
@@ -64,7 +116,9 @@ CLI cases using the retained executable. The [clean locked Cargo run](evidence/l
 then completed all 151 cases on `aarch64-apple-darwin` with a fresh build
 target. The original command exited zero with complete streams. The
 post-command evidence collector failed, and its task outcome is preserved
-alongside a separate reconciliation of the test result.
+alongside a separate reconciliation of the test result. The relative-path
+package has passed locked dependency resolution. A native run from that
+package and independent reviewer acceptance remain open.
 
 ## Review handoff
 

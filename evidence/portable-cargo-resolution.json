@@ -1,0 +1,43 @@
+{
+  "actual_exit": 0,
+  "application_core": "NO_GO",
+  "cargo_version": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "command": "cargo metadata --offline --locked --filter-platform aarch64-apple-darwin --format-version 1",
+  "core_source_revision": "7680da431a02f04fdaf0cb0edd8943a0a8bc816b",
+  "dependency_count": 129,
+  "engine_source_revision": "7f49214c504aaa1929a5cb15ebcab30d65538dfd",
+  "files_sha256": {
+    "qualification/Cargo.workspace.lock": "5e9b85ae4c5f8722b66a853b79da29fe40c5579ffda821e0dbef94245ab1fcdf",
+    "qualification/Cargo.workspace.toml": "b93b209e6a329084ed3a9393f9e12a9f8533237264543083e0cdb3d2f5907d32",
+    "qualification/cargo_graph.py": "b1dc077738c38dfe07bd1eaab765a10fb6be6fed847729aca164dd86e4645acc",
+    "qualification/ptlc-crypto-core.Cargo.toml": "66eecbd2701ba4ad4150b812416dd6ab19e5c3922ad7ec55308db6d60f4a9f9b"
+  },
+  "git_archive_count": 2,
+  "independent_review": "NOT_ESTABLISHED",
+  "input_evidence_sha256": {
+    "evidence/locked-source-input-audit.json": "b0de824888800b6fbf161d7218990f2ef8e20a636e10c0bdff6f2b1a883851ed",
+    "evidence/long-view-clean-cargo.json": "64b03ad766ced8fb0922e40299ef130bbe2474ba5759f3ba78153c13524c35e7",
+    "evidence/nom-scan-progress-locked-resolution.json": "da5e62bc4eef82105e0c5a7c7dbc4221ab9b961acbb24da9f535e8062308d8fb"
+  },
+  "live_rpc": "NOT_RUN",
+  "local_path_package_count": 22,
+  "lock_bytes_unchanged": true,
+  "normalized_graph_sha256": "54cc7270c0311318d96b60b6b7a0a5013331f8b7cb38404e06aeaec830c6ffd1",
+  "original_metadata_sha256": "54cd4a7581970385c71d164b15de1647f16008762de340a020089bdc162b79c9",
+  "output_complete": true,
+  "package_count": 65,
+  "patched_crate_archive_count": 18,
+  "portable_native_regression": "NOT_RUN",
+  "registry_archive_count": 44,
+  "registry_index_file_count": 45,
+  "result": "PASS",
+  "rust_tool_sha256": {
+    "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+    "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+    "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+  },
+  "schema": "ptlc-swap-engine-portable-cargo-resolution-v1",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stdout_sha256": "7a22ee088239d3c9f960878f1b41e639c1a96770b3af8d46950cf6becb468e51",
+  "target": "aarch64-apple-darwin"
+}
