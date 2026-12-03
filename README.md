@@ -116,6 +116,12 @@ The report keeps `cross_chain_clock_binding` and `canonicality` at
 `not_established` and `action_permission` at `none`.
 [Frozen reference timing assumptions](https://github.com/edgepillar/ptlc-research/blob/e6ee348c6520a2a0862e421347547dfeca346356/docs/TRANSACTION_GRAPH.md#timing-assumptions-and-inequalities).
 
+The locked native suite passed 198 engine cases and 21 core cases on
+`aarch64-apple-darwin`. It checked the linked header fixture, both strict
+locktime boundaries, the two timing margins, and the CLI's proof requirements.
+The evidence retains the initial test compilation failure and its successful
+rerun. [Native refund-context verification](evidence/bitcoin-refund-context-native.json).
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix
