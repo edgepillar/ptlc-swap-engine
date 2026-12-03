@@ -7,6 +7,8 @@ pub mod claim_witness;
 pub mod funding_proof;
 pub mod nom_point_lock;
 pub mod refund_context;
+pub mod refund_witness;
+pub mod spend_capture;
 
 // BIP341's published point with unknown discrete logarithm.
 const NUMS_INTERNAL_KEY: [u8; 32] = [
@@ -35,6 +37,14 @@ pub enum Error {
 pub enum RefundLocktime {
     BlockHeight(u32),
     UnixTime(u32),
+}
+
+impl RefundLocktime {
+    pub(super) fn value(self) -> u32 {
+        match self {
+            Self::BlockHeight(value) | Self::UnixTime(value) => value,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

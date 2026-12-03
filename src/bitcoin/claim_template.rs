@@ -11,7 +11,7 @@ use bitcoin::{
 use ptlc_crypto_core::{AdaptorPoint, PreSignature, VerificationKey};
 use sha2::{Digest, Sha256};
 
-use super::funding_proof::MatchedOutput;
+use super::funding_proof::{MatchedOutput, PayoutError};
 
 pub const MAX_TEMPLATE_BYTES: usize = 4096;
 
@@ -118,20 +118,13 @@ pub fn match_template<'a>(
     if input.sequence != Sequence::MAX || !input.script_sig.is_empty() || !input.witness.is_empty() {
         return Err(Error::InputShape);
     }
-    VerificationKey::from_bytes(terms.recipient_output_key).map_err(|_| Error::RecipientKey)?;
-    let mut recipient_script = [0; 34];
-    recipient_script[..2].copy_from_slice(&[0x51, 32]);
-    recipient_script[2..].copy_from_slice(&terms.recipient_output_key);
-    if output.script_pubkey.as_bytes() != recipient_script
-        || output.script_pubkey == funding.previous_output.script_pubkey
-    {
-        return Err(Error::Recipient);
-    }
-    let recipient_amount_sat = funding.previous_output.value.to_sat().checked_sub(terms.fee_sat)
-        .filter(|amount| *amount > 0).ok_or(Error::Fee)?;
-    if output.value.to_sat() != recipient_amount_sat {
-        return Err(Error::Fee);
-    }
+    let recipient_amount_sat = funding.match_payout(output, terms.recipient_output_key, terms.fee_sat).map_err(|error| {
+        match error {
+            PayoutError::Key => Error::RecipientKey,
+            PayoutError::Recipient => Error::Recipient,
+            PayoutError::Fee => Error::Fee,
+        }
+    })?;
     let leaf = TapLeafHash::from_byte_array(funding.claim_leaf);
     let sighash = SighashCache::new(&transaction).taproot_script_spend_signature_hash(
         0, &Prevouts::All(std::slice::from_ref(&funding.previous_output)), leaf, TapSighashType::Default,

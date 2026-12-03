@@ -2437,6 +2437,88 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
 }
 
 #[test]
+fn bitcoin_refund_cli_uses_the_inclusion_height_or_preceding_median_time() {
+    use bitcoin::hex::FromHex;
+
+    let root = directory();
+    let input = root.join("refund.json");
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_witness_v1.json")).unwrap();
+    let write = |name: &str, raw: &Value| {
+        let path = root.join(name);
+        fs::write(&path, Vec::from_hex(raw.as_str().unwrap()).unwrap()).unwrap();
+        path
+    };
+    let run = |config: &Value| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
+    };
+    for (name, case) in vector["cases"].as_object().unwrap() {
+        let profile = &vector["profiles"][case["profile"].as_str().unwrap()];
+        let mut config = json!({
+            "schema":"ptlc-bitcoin-funding-proof-v1",
+            "alice_xonly":vector["alice_xonly"], "bob_xonly":vector["bob_xonly"], "amount_sat":vector["amount_sat"],
+            "refund_locktime":profile["locktime"], "txid":profile["txid"], "vout":profile["vout"],
+            "raw_transaction":write("funding.bin", &profile["funding_hex"]),
+            "inclusion":{"block_hash":case["anchor_hash"], "merkle_block":write("funding-proof.bin", &case["funding_merkle_hex"])},
+            "header_window":{
+                "anchor_height":case["anchor_height"], "anchor_hash":case["anchor_hash"], "tip_hash":case["tip_hash"],
+                "headers":write("headers.bin", &case["headers_hex"]),
+            },
+            "observed_refund":{
+                "recipient_output_key":profile["recipient_output_key"], "fee_sat":profile["fee_sat"],
+                "raw_transaction":write("refund.bin", &profile["refund_hex"]), "sha256":profile["refund_sha256"],
+                "inclusion":{
+                    "block_hash":case["refund_block_hash"], "raw_block":write("refund-block.bin", &case["refund_block_hex"]),
+                    "sha256":case["refund_block_sha256"],
+                },
+            },
+        });
+        let output = run(&config);
+        assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        assert!(!serialized.contains(profile["refund_hex"].as_str().unwrap()));
+        let report: Value = serde_json::from_str(&serialized).unwrap();
+        let reviewed = &report["observed_refund"];
+        assert_eq!(reviewed["status"], "verified_refund_signature", "{name}");
+        assert_eq!(reviewed["txid"], profile["refund_txid"]);
+        assert_eq!(reviewed["wtxid"], profile["refund_wtxid"]);
+        assert_eq!(reviewed["sighash"], profile["refund_sighash"]);
+        assert_eq!(reviewed["recipient_amount_sat"], profile["refund_amount_sat"]);
+        assert_eq!(reviewed["witness_inclusion"], "matched_selected_header");
+        assert_eq!(reviewed["locktime_at_inclusion"], case["status"]);
+        assert_eq!(reviewed["selected_window"], json!({
+            "scope":"selected_linked_window","headers_sha256":case["headers_sha256"],
+            "funding_height":case["anchor_height"],"refund_height":case["refund_height"],
+            "refund_successors":1,"funding_index_in_refund_block":null,
+            "status":"ordered","order":"later_block",
+        }));
+        if case["clock"].is_null() {
+            assert!(reviewed.get("inclusion_clock").is_none());
+        } else {
+            let kind = if profile["kind"] == "block_height" { "including_block_height" } else { "previous_median_time_past" };
+            assert_eq!(reviewed["inclusion_clock"], json!({"kind":kind,"value":case["clock"],"locktime":profile["locktime"]}));
+        }
+        assert_eq!(reviewed["canonicality"], "not_established");
+        assert_eq!(reviewed["finality"], "not_established");
+        assert_eq!(reviewed["action_permission"], "none");
+
+        if name == "height_passed" {
+            config["observed_refund"]["inclusion"]["sha256"] = json!("00".repeat(32));
+            assert_proof_error(run(&config), "bitcoin_refund_block_digest");
+            config["observed_refund"]["inclusion"] = Value::Null;
+            let output = run(&config);
+            assert!(output.status.success());
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let reviewed = &report["observed_refund"];
+            assert_eq!(reviewed["witness_inclusion"], "not_established");
+            assert_eq!(reviewed["locktime_at_inclusion"], "not_established");
+            assert!(reviewed.get("selected_window").is_none());
+        }
+    }
+}
+
+#[test]
 fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     use bitcoin::hex::FromHex;
 

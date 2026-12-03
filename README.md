@@ -244,6 +244,31 @@ The locked native suite passed 208 engine cases and 21 core cases on
 layouts plus a claim outside the selected window.
 [Native funding and claim order verification](evidence/bitcoin-claim-order-native.json).
 
+### Observed Bitcoin refund witness
+
+Add `observed_refund` to the top-level Bitcoin funding proof input.
+Supply the independently selected `recipient_output_key`, `fee_sat`,
+`raw_transaction` and `sha256`. The 4,096-byte signed capture must spend
+the selected outpoint through the committed refund leaf. This profile
+requires version 2, one input and output, an empty scriptSig, the agreed
+`nLockTime` exactly and input sequence `0xfffffffe`. The three witness
+elements are Alice's 64-byte default-sighash signature, the refund script
+and its control block. The P2TR output and amount must match the selected
+recipient and fee.
+[BIP65 absolute locktime](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0065.mediawiki#summary).
+
+The optional `observed_refund.inclusion` accepts the same exact raw block
+pins as the claim proof. With a funding `header_window`, the report checks
+the refund's position relative to funding and evaluates the lock at the
+refund's own block. Height locks compare that block's height. Time locks
+compare the median timestamp of the 11 preceding selected headers. Both
+comparisons require a value strictly above the agreed locktime. A time
+lock with fewer than 11 preceding headers or a refund outside the selected
+window leaves `locktime_at_inclusion` at `not_established`. Signature
+validity, inclusion and lock satisfaction are distinct fields. Canonicality,
+finality and relay policy are unestablished. `action_permission` is `none`.
+[BIP113 previous-block median time](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0113.mediawiki#specification).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,

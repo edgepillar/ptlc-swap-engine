@@ -4,9 +4,10 @@ use bitcoin::{
     BlockHash, MerkleBlock, OutPoint, Transaction, TxOut,
     consensus::{deserialize, serialize},
 };
+use ptlc_crypto_core::VerificationKey;
 use sha2::{Digest, Sha256};
 
-use super::Contract;
+use super::{Contract, RefundLocktime};
 
 pub const MAX_TRANSACTION_BYTES: usize = 4_000_000;
 pub const MAX_PROOF_BYTES: usize = 1_000_000;
@@ -56,11 +57,37 @@ pub struct MatchedOutput {
     pub(super) bob_xonly: [u8; 32],
     pub(super) claim_script: [u8; 68],
     pub(super) claim_control: [u8; 65],
+    pub(super) refund_leaf: [u8; 32],
+    pub(super) refund_script: Vec<u8>,
+    pub(super) refund_control: [u8; 65],
+    pub(super) refund_locktime: RefundLocktime,
+}
+
+pub(super) enum PayoutError {
+    Key,
+    Recipient,
+    Fee,
 }
 
 impl MatchedOutput {
     pub fn report(&self) -> Review {
         self.report
+    }
+
+    pub(super) fn match_payout(&self, output: &TxOut, recipient: [u8; 32], fee_sat: u64) -> Result<u64, PayoutError> {
+        VerificationKey::from_bytes(recipient).map_err(|_| PayoutError::Key)?;
+        let mut script = [0; 34];
+        script[..2].copy_from_slice(&[0x51, 32]);
+        script[2..].copy_from_slice(&recipient);
+        if output.script_pubkey.as_bytes() != script || output.script_pubkey == self.previous_output.script_pubkey {
+            return Err(PayoutError::Recipient);
+        }
+        let amount = self.previous_output.value.to_sat().checked_sub(fee_sat)
+            .filter(|amount| *amount > 0).ok_or(PayoutError::Fee)?;
+        if output.value.to_sat() != amount {
+            return Err(PayoutError::Fee);
+        }
+        Ok(amount)
     }
 }
 
@@ -76,7 +103,7 @@ pub fn review(
     Ok(match_output(contract, outpoint, bytes, proof)?.report())
 }
 
-/// Retain the exact previous output, claim leaf and Alice's claim key.
+/// Retain the exact previous output and committed claim and refund paths.
 pub fn match_output(
     contract: &Contract,
     outpoint: OutPoint,
@@ -98,6 +125,8 @@ pub fn match_output(
     let encoded_output = serialize(output);
     contract.verify_funding_output(&encoded_output).map_err(Error::Output)?;
     let inclusion = proof.map(|proof| check_inclusion(outpoint, proof)).transpose()?;
+    let [claim_leaf, refund_leaf] = contract.commitment().leaf_hashes();
+    let [claim_control, refund_control] = contract.commitment().control_blocks();
     Ok(MatchedOutput {
         report: Review {
             outpoint,
@@ -106,11 +135,15 @@ pub fn match_output(
             inclusion,
         },
         previous_output: output.clone(),
-        claim_leaf: contract.commitment().leaf_hashes()[0],
+        claim_leaf,
         alice_xonly: contract.alice_xonly,
         bob_xonly: contract.bob_xonly,
         claim_script: contract.claim,
-        claim_control: contract.commitment().control_blocks()[0],
+        claim_control,
+        refund_leaf,
+        refund_script: contract.refund.clone(),
+        refund_control,
+        refund_locktime: contract.refund_locktime(),
     })
 }
 

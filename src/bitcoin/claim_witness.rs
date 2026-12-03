@@ -1,30 +1,16 @@
 //! Review a captured claim witness for the fixed two-signature tapscript.
 
-use std::collections::HashSet;
-
 use bitcoin::{
-    Block, BlockHash, OutPoint, Transaction, Txid, Witness, Wtxid,
-    consensus::{deserialize, serialize},
+    Txid, Witness, Wtxid, consensus::serialize,
     secp256k1::{Message, Secp256k1, XOnlyPublicKey, schnorr::Signature},
 };
 use sha2::{Digest, Sha256};
 
-use super::claim_template::{MAX_TEMPLATE_BYTES, MatchedClaim};
+use super::{claim_template::{MAX_TEMPLATE_BYTES, MatchedClaim}, spend_capture};
+
+pub use spend_capture::{BlockCapture, Capture, Inclusion, MAX_BLOCK_BYTES};
 
 pub const MAX_CLAIM_BYTES: usize = MAX_TEMPLATE_BYTES;
-pub const MAX_BLOCK_BYTES: usize = 4_000_000;
-
-#[derive(Clone, Copy)]
-pub struct Capture<'a> {
-    pub bytes: &'a [u8],
-    pub sha256: [u8; 32],
-}
-
-#[derive(Clone, Copy)]
-pub struct BlockCapture<'a> {
-    pub hash: BlockHash,
-    pub capture: Capture<'a>,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -47,13 +33,24 @@ pub enum Error {
     DifferentWitness,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Inclusion {
-    pub block: BlockHash,
-    pub index: usize,
-    pub block_sha256: [u8; 32],
-    pub spent_outpoint: OutPoint,
-    pub funding_index: Option<usize>,
+impl From<spend_capture::Error> for Error {
+    fn from(error: spend_capture::Error) -> Self {
+        use spend_capture::Error as CaptureError;
+        match error {
+            CaptureError::Size => Self::Size,
+            CaptureError::Digest => Self::Digest,
+            CaptureError::Encoding => Self::Encoding,
+            CaptureError::BlockSize => Self::BlockSize,
+            CaptureError::BlockDigest => Self::BlockDigest,
+            CaptureError::BlockEncoding => Self::BlockEncoding,
+            CaptureError::BlockHeader => Self::BlockHeader,
+            CaptureError::TransactionRoot => Self::TransactionRoot,
+            CaptureError::BlockTransactions => Self::BlockTransactions,
+            CaptureError::BlockWitnessCommitment => Self::BlockWitnessCommitment,
+            CaptureError::TransactionMissing => Self::TransactionMissing,
+            CaptureError::DifferentWitness => Self::DifferentWitness,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,16 +67,7 @@ pub struct Review {
 pub fn review(
     claim: &MatchedClaim<'_>, capture: Capture<'_>, block: Option<BlockCapture<'_>>,
 ) -> Result<Review, Error> {
-    if capture.bytes.len() > MAX_CLAIM_BYTES {
-        return Err(Error::Size);
-    }
-    if <[u8; 32]>::from(Sha256::digest(capture.bytes)) != capture.sha256 {
-        return Err(Error::Digest);
-    }
-    let mut transaction: Transaction = deserialize(capture.bytes).map_err(|_| Error::Encoding)?;
-    if serialize(&transaction) != capture.bytes {
-        return Err(Error::Encoding);
-    }
+    let mut transaction = spend_capture::transaction(capture, MAX_CLAIM_BYTES)?;
     let [input] = transaction.input.as_mut_slice() else {
         return Err(Error::Template);
     };
@@ -91,7 +79,7 @@ pub fn review(
     transaction.input[0].witness = witness;
     let txid = claim.report().txid;
     let spent_outpoint = claim.funding.report().outpoint;
-    let inclusion = block.map(|block| check_block(&transaction, txid, spent_outpoint, block)).transpose()?;
+    let inclusion = block.map(|block| spend_capture::check_block(&transaction, txid, spent_outpoint, block)).transpose()?;
     Ok(Review {
         txid, wtxid: transaction.compute_wtxid(), transaction_sha256: capture.sha256, alice_nonce_x, inclusion,
     })
@@ -123,49 +111,4 @@ fn check_witness(claim: &MatchedClaim<'_>, witness: &Witness) -> Result<[u8; 32]
     let mut nonce = [0; 32];
     nonce.copy_from_slice(&alice[..32]);
     Ok(nonce)
-}
-
-fn check_block(
-    transaction: &Transaction, txid: Txid, spent_outpoint: OutPoint, selected: BlockCapture<'_>,
-) -> Result<Inclusion, Error> {
-    let capture = selected.capture;
-    if capture.bytes.len() > MAX_BLOCK_BYTES {
-        return Err(Error::BlockSize);
-    }
-    if <[u8; 32]>::from(Sha256::digest(capture.bytes)) != capture.sha256 {
-        return Err(Error::BlockDigest);
-    }
-    let block: Block = deserialize(capture.bytes).map_err(|_| Error::BlockEncoding)?;
-    if serialize(&block) != capture.bytes || block.weight().to_wu() > MAX_BLOCK_BYTES as u64 {
-        return Err(Error::BlockEncoding);
-    }
-    if block.block_hash() != selected.hash {
-        return Err(Error::BlockHeader);
-    }
-    if !block.check_merkle_root() {
-        return Err(Error::TransactionRoot);
-    }
-    let mut ids = HashSet::with_capacity(block.txdata.len());
-    let mut member = None;
-    let mut funding_index = None;
-    for (index, candidate) in block.txdata.iter().enumerate() {
-        let id = candidate.compute_txid();
-        if candidate.is_coinbase() != (index == 0) || !ids.insert(id) {
-            return Err(Error::BlockTransactions);
-        }
-        if id == txid {
-            member = Some((index, candidate));
-        }
-        if id == spent_outpoint.txid {
-            funding_index = Some(index);
-        }
-    }
-    let (index, member) = member.ok_or(Error::TransactionMissing)?;
-    if member != transaction {
-        return Err(Error::DifferentWitness);
-    }
-    if !block.check_witness_commitment() {
-        return Err(Error::BlockWitnessCommitment);
-    }
-    Ok(Inclusion { block: selected.hash, index, block_sha256: capture.sha256, spent_outpoint, funding_index })
 }
