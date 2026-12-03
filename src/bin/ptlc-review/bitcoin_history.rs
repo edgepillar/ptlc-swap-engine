@@ -12,6 +12,7 @@ use super::{
     bitcoin_receipt::{build_comparison, build_proof, replay_transition},
     bitcoin_witness_history,
     config::{Hex, hex, read_config_bytes},
+    receipt::{self, BITCOIN_HISTORY_REPLAY, Receipt},
 };
 
 #[derive(Deserialize)]
@@ -69,6 +70,32 @@ pub(super) fn inspect(directory: &Path, selected: &OsStr) -> Result<Value, &'sta
 }
 
 pub(super) fn replay(directory: &Path, inputs: &Path) -> Result<Value, &'static str> {
+    Ok(evaluate_replay(directory, inputs)?.report)
+}
+
+pub(super) fn replay_receipt(directory: &Path, inputs: &Path) -> Result<Value, &'static str> {
+    Ok(build_replay_receipt(directory, inputs)?.document)
+}
+
+pub(super) fn verify_replay_receipt(directory: &Path, inputs: &Path, recorded: &Path) -> Result<Value, &'static str> {
+    let recorded = BITCOIN_HISTORY_REPLAY.read(recorded)?;
+    let replayed = build_replay_receipt(directory, inputs)?;
+    receipt::verify(&recorded, &replayed)
+}
+
+fn build_replay_receipt(directory: &Path, inputs: &Path) -> Result<Receipt, &'static str> {
+    let replayed = evaluate_replay(directory, inputs)?;
+    BITCOIN_HISTORY_REPLAY.issue_bounded(json!({
+        "log_sha256":hex(&replayed.log_sha256),"report":replayed.report,
+    }))
+}
+
+struct VerifiedReplay {
+    log_sha256: [u8; 32],
+    report: Value,
+}
+
+fn evaluate_replay(directory: &Path, inputs: &Path) -> Result<VerifiedReplay, &'static str> {
     let raw = read_config_bytes(inputs)?;
     let input: ReplayInput = serde_json::from_slice(&raw).map_err(|_| "bitcoin_history_config_format")?;
     if input.schema != "ptlc-bitcoin-history-replay-v1" {
@@ -114,7 +141,7 @@ pub(super) fn replay(directory: &Path, inputs: &Path) -> Result<Value, &'static 
     if let Some(trace) = witness_trace {
         report["witness_history"] = trace.report();
     }
-    Ok(report)
+    Ok(VerifiedReplay { log_sha256: history.log_sha256(), report })
 }
 
 pub(super) fn inspect_tail(directory: &Path, required: &OsStr, expected_digest: Option<&OsStr>) -> Result<Value, &'static str> {

@@ -37,6 +37,13 @@ pub(super) const BITCOIN_COMPARISON: Format = Format {
     max_bytes: MAX_RECEIPT_BYTES,
 };
 
+pub(super) const BITCOIN_HISTORY_REPLAY: Format = Format {
+    schema: "ptlc-bitcoin-evidence-history-replay-receipt-v1",
+    verification_schema: "ptlc-bitcoin-evidence-history-replay-receipt-check-v1",
+    domain: b"Zenon/PTLC/Bitcoin/evidence-history-replay-receipt/v1\0",
+    max_bytes: MAX_RECEIPT_BYTES,
+};
+
 pub(super) struct Receipt {
     pub(super) document: Value,
     pub(super) digest: [u8; 32],

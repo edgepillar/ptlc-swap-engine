@@ -125,6 +125,11 @@ impl ReplayHistory {
         self.0.summary()
     }
 
+    /// Digest of the complete log bytes selected when opening this replay.
+    pub fn log_sha256(&self) -> Hash {
+        Sha256::digest(&self.0.log_bytes).into()
+    }
+
     /// Match the exact replayed proof and incoming comparison receipts for one checkpoint.
     pub fn verify_receipts(&self, index: usize, proof: &[u8], comparison: Option<&[u8]>) -> Result<(), Error> {
         let checkpoint = self.0.checkpoints.get(index).ok_or(Error::ReceiptReplayMismatch)?;

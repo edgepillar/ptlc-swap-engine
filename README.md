@@ -596,6 +596,21 @@ adjacent comparison receipt, then checks them against the exact retained file
 bytes. It works on complete recovered copies with the original inputs.
 Replay leaves the history unchanged and grants no action permission.
 
+To retain the replay result as a deterministic receipt, use
+`--bitcoin-history-replay-receipt`. To verify it, supply the selected
+history, replay config and exact saved receipt bytes.
+
+```sh
+ptlc-review --bitcoin-history-replay-receipt PRIVATE_DIR REPLAY_CONFIG.json
+ptlc-review --verify-bitcoin-history-replay-receipt PRIVATE_DIR REPLAY_CONFIG.json RECEIPT.json
+```
+
+The receipt covers the complete journal SHA-256, the selected head and the
+replayed report. Verification regenerates the receipt from the original
+proof inputs and compares its exact bytes. A recovered copy with the same
+complete journal and proof inputs yields the same receipt. Both commands
+read the journal and leave its receipts unchanged.
+
 For witness continuity, include `witness_binding` in the replay config.
 Select `claim_template_sha256`, `alice_pre_signature_sha256` and the 33-byte
 `adaptor_point` in lowercase hex. After checking the retained proof and

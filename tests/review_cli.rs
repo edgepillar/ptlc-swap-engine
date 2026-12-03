@@ -2695,9 +2695,34 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             assert_eq!(trace["bitcoin"]["head_verified_input"], Value::Null);
             assert_eq!(trace["public_dissemination"], "not_established");
             assert_eq!(trace["action_permission"], "none");
+            let emitted = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-history-replay-receipt")
+                .arg(&store).arg(root.join(replay_path)).output().unwrap();
+            assert!(emitted.status.success(), "{}", String::from_utf8_lossy(&emitted.stderr));
+            let serialized = String::from_utf8(emitted.stdout).unwrap();
+            assert!(!serialized.contains(root.to_str().unwrap()));
+            assert!(!serialized.contains(claim["transaction_hex"].as_str().unwrap()));
+            let replay_receipt: Value = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(replay_receipt["payload"]["report"], reviewed);
+            assert_eq!(replay_receipt["payload"]["log_sha256"], hex(&Sha256::digest(&bytes_before)));
+            let receipt_path = root.join("claim-witness-replay-receipt.json");
+            fs::write(&receipt_path, serialized.as_bytes()).unwrap();
+            let verify_replay = || Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--verify-bitcoin-history-replay-receipt")
+                .arg(&store).arg(root.join(replay_path)).arg(&receipt_path).output().unwrap();
+            let verification = verify_replay();
+            assert!(verification.status.success(), "{}", String::from_utf8_lossy(&verification.stderr));
+            assert_eq!(serde_json::from_slice::<Value>(&verification.stdout).unwrap(), json!({
+                "schema":"ptlc-bitcoin-evidence-history-replay-receipt-check-v1",
+                "verified":true,"receipt_digest":replay_receipt["digest"],
+            }));
             replay.as_object_mut().unwrap().remove("witness_binding");
             let legacy_replay = history("--bitcoin-history-replay", &save(replay_path, &replay));
             assert!(legacy_replay.get("witness_history").is_none());
+            let omitted = verify_replay();
+            assert_eq!(omitted.status.code(), Some(1));
+            assert!(omitted.stdout.is_empty());
+            assert_eq!(serde_json::from_slice::<Value>(&omitted.stderr).unwrap(),
+                json!({"schema":"ptlc-bitcoin-evidence-history-error-v1","code":"receipt_mismatch"}));
+            assert_eq!(fs::read(receipt_path).unwrap(), serialized.as_bytes());
             assert_eq!(fs::read(log).unwrap(), bytes_before);
 
             let compare_proofs = |flag: &str, left: &Value, right: &Value| {
@@ -3214,6 +3239,14 @@ fn bitcoin_evidence_history_replays_a_recovered_history_from_original_proofs() {
     let pin = latest["head"]["checkpoint"].as_str().unwrap();
     let mut torn = fs::read(source.join(log_name)).unwrap();
     let expected_copy = torn.clone();
+    let summary_at_source = checked(replay(&source, pin, &[&before, &after, &before]));
+    let original = cli("--bitcoin-history-replay-receipt", &[source.as_os_str(), replay_path.as_os_str()]);
+    assert!(original.status.success(), "{}", String::from_utf8_lossy(&original.stderr));
+    let replay_receipt: Value = serde_json::from_slice(&original.stdout).unwrap();
+    assert_eq!(replay_receipt["payload"]["report"], summary_at_source);
+    assert_eq!(replay_receipt["payload"]["log_sha256"], hex(&Sha256::digest(&expected_copy)));
+    let replay_receipt_path = root.join("retained-replay-receipt.json");
+    fs::write(&replay_receipt_path, &original.stdout).unwrap();
     torn.push(0x5a);
     fs::write(source.join(log_name), &torn).unwrap();
     refused(replay(&source, pin, &[&before, &after, &before]), "bitcoin_history_invalid");
@@ -3230,7 +3263,20 @@ fn bitcoin_evidence_history_replays_a_recovered_history_from_original_proofs() {
     assert_eq!(result["canonicality"], "not_established");
     assert_eq!(result["finality"], "not_established");
     assert_eq!(result["action_permission"], "none");
+    let restored = cli("--bitcoin-history-replay-receipt", &[copy.as_os_str(), replay_path.as_os_str()]);
+    assert!(restored.status.success(), "{}", String::from_utf8_lossy(&restored.stderr));
+    assert_eq!(restored.stdout, original.stdout);
+    let verify = || cli("--verify-bitcoin-history-replay-receipt",
+        &[copy.as_os_str(), replay_path.as_os_str(), replay_receipt_path.as_os_str()]);
+    assert_eq!(checked(verify())["verified"], true);
+    let mut altered = original.stdout.clone();
+    altered.push(b'\n');
+    fs::write(&replay_receipt_path, &altered).unwrap();
+    refused(verify(), "receipt_mismatch");
+    assert_eq!(fs::read(&replay_receipt_path).unwrap(), altered);
+    fs::write(&replay_receipt_path, &original.stdout).unwrap();
     refused(replay(&copy, initial, &[&before]), "bitcoin_history_head_mismatch");
+    refused(verify(), "bitcoin_history_head_mismatch");
     refused(replay(&copy, pin, &[&before, &after]), "bitcoin_history_replay_count");
     refused(replay(&copy, pin, &[&before, &before, &after]), "bitcoin_history_replay_mismatch");
     let held = History::open(&copy).unwrap();

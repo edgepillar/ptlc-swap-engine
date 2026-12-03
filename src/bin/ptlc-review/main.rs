@@ -265,7 +265,8 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--bitcoin-history-init" || arg == "--bitcoin-history-append"
             || arg == "--bitcoin-history-inspect" || arg == "--bitcoin-history-compare"
             || arg == "--bitcoin-history-inspect-tail" || arg == "--bitcoin-history-recover-copy"
-            || arg == "--bitcoin-history-replay" =>
+            || arg == "--bitcoin-history-replay" || arg == "--bitcoin-history-replay-receipt"
+            || arg == "--verify-bitcoin-history-replay-receipt" =>
             "ptlc-bitcoin-evidence-history-error-v1",
         _ => "ptlc-nom-resolution-error-v1",
     };
@@ -289,7 +290,9 @@ fn main() -> ExitCode {
                 "       ptlc-review --bitcoin-history-compare LEFT_DIR RIGHT_DIR REQUIRED_CHECKPOINT\n",
                 "       ptlc-review --bitcoin-history-inspect-tail PRIVATE_DIR REQUIRED_CHECKPOINT [EXPECTED_LOG_SHA256]\n",
                 "       ptlc-review --bitcoin-history-recover-copy SOURCE_DIR NEW_DIR REQUIRED_HEAD EXPECTED_LOG_SHA256\n",
-                "       ptlc-review --bitcoin-history-replay PRIVATE_DIR REPLAY_CONFIG.json",
+                "       ptlc-review --bitcoin-history-replay PRIVATE_DIR REPLAY_CONFIG.json\n",
+                "       ptlc-review --bitcoin-history-replay-receipt PRIVATE_DIR REPLAY_CONFIG.json\n",
+                "       ptlc-review --verify-bitcoin-history-replay-receipt PRIVATE_DIR REPLAY_CONFIG.json RECEIPT.json",
             ));
             return ExitCode::SUCCESS;
         }
@@ -330,6 +333,12 @@ fn main() -> ExitCode {
         (Some(flag), Some(directory), Some(config), None, None) if flag == "--bitcoin-history-replay" => {
             bitcoin_history::replay(Path::new(&directory), Path::new(&config))
         }
+        (Some(flag), Some(directory), Some(config), None, None) if flag == "--bitcoin-history-replay-receipt" => {
+            bitcoin_history::replay_receipt(Path::new(&directory), Path::new(&config))
+        }
+        (Some(flag), Some(directory), Some(config), Some(receipt), None) if flag == "--verify-bitcoin-history-replay-receipt" => {
+            bitcoin_history::verify_replay_receipt(Path::new(&directory), Path::new(&config), Path::new(&receipt))
+        }
         (Some(flag), Some(directory), Some(checkpoint), None, None) if flag == "--bitcoin-history-inspect" => {
             bitcoin_history::inspect(Path::new(&directory), &checkpoint)
         }
@@ -350,7 +359,8 @@ fn main() -> ExitCode {
             && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt"
             && path != "--bitcoin-history-init" && path != "--bitcoin-history-append" && path != "--bitcoin-history-inspect"
             && path != "--bitcoin-history-compare" && path != "--bitcoin-history-inspect-tail"
-            && path != "--bitcoin-history-recover-copy" && path != "--bitcoin-history-replay" =>
+            && path != "--bitcoin-history-recover-copy" && path != "--bitcoin-history-replay"
+            && path != "--bitcoin-history-replay-receipt" && path != "--verify-bitcoin-history-replay-receipt" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }
