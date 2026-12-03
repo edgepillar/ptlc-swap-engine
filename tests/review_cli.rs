@@ -2193,6 +2193,12 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
         fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
         Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
     };
+    let assert_proof_error = |output: Output, code: &str| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error, json!({"schema":"ptlc-bitcoin-funding-proof-error-v1", "code":code}));
+    };
     let output = run(&config);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
@@ -2219,11 +2225,49 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     assert_eq!(report["inclusion"], Value::Null);
 
     config["inclusion"] = json!({"merkle_block":merkle_block});
+    assert_proof_error(run(&config), "bitcoin_config_format");
+
+    let window: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_refund_context_v1.json")).unwrap();
+    let headers = root.join("headers.bin");
+    let retained_headers: Vec<u8> = window["headers_hex"].as_array().unwrap().iter()
+        .flat_map(|row| Vec::from_hex(row.as_str().unwrap()).unwrap()).collect();
+    fs::write(&headers, retained_headers).unwrap();
+    config["inclusion"] = json!({"block_hash":vector["block_hash"], "merkle_block":merkle_block});
+    config["timing"] = json!({
+        "nom_disclosure_time":100, "nom_earliest_expiry":110, "nom_latest_expiry":120,
+        "bitcoin_earliest_refund":140, "nom_resolution_seconds":2, "bitcoin_resolution_seconds":10,
+        "safety_margin_seconds":2,
+    });
+    assert_proof_error(run(&config), "bitcoin_timing_requires_header_window");
+    config["header_window"] = json!({
+        "anchor_hash":window["anchor_hash"], "anchor_height":window["anchor_height"],
+        "tip_hash":window["tip_hash"], "headers":headers,
+    });
     let output = run(&config);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error, json!({"schema":"ptlc-bitcoin-funding-proof-error-v1", "code":"bitcoin_config_format"}));
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["header_window"]["headers_sha256"], window["headers_sha256"]);
+    assert_eq!(report["header_window"]["funding_successors"], window["funding_successors"]);
+    assert_eq!(report["header_window"]["tip_median_time_past"], window["median_time_past"]);
+    assert_eq!(report["header_window"]["refund_clock"], json!({
+        "clock":"next_block_height", "value":window["next_block_height"],
+        "locktime":vector["refund_locktime"], "passed":false,
+    }));
+    assert_eq!(report["timing"]["assumptions"], config["timing"]);
+    assert_eq!(report["timing"]["status"], "conditional_fit");
+    assert_eq!(report["timing"]["cross_chain_clock_binding"], "not_established");
+    assert_eq!(report["canonicality"], "not_established");
+    assert_eq!(report["action_permission"], "none");
+
+    config["timing"]["bitcoin_earliest_refund"] = json!(132);
+    let output = run(&config);
+    assert!(output.status.success());
+    let conflict: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(conflict["timing"]["status"], "conflict");
+    assert_eq!(conflict["timing"]["bitcoin_margin_fits"], false);
+    config["inclusion"] = Value::Null;
+    assert_proof_error(run(&config), "bitcoin_header_window_requires_inclusion");
 }
 
 #[test]

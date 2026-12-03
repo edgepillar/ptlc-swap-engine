@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use bitcoin::OutPoint;
-use ptlc_swap_engine::bitcoin::{Contract, Error, RefundLocktime, funding_proof};
+use ptlc_swap_engine::bitcoin::{Contract, Error, RefundLocktime, funding_proof, refund_context};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -31,6 +31,8 @@ struct ProofInput {
     vout: u32,
     raw_transaction: PathBuf,
     inclusion: Option<InclusionInput>,
+    header_window: Option<HeaderWindowInput>,
+    timing: Option<refund_context::TimingAssumptions>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +40,15 @@ struct ProofInput {
 struct InclusionInput {
     block_hash: Hex<32>,
     merkle_block: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeaderWindowInput {
+    anchor_height: u32,
+    anchor_hash: Hex<32>,
+    tip_hash: Hex<32>,
+    headers: PathBuf,
 }
 
 pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
@@ -70,6 +81,12 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
     if input.schema != "ptlc-bitcoin-funding-proof-v1" {
         return Err("bitcoin_config_schema");
     }
+    if input.timing.is_some() && input.header_window.is_none() {
+        return Err("bitcoin_timing_requires_header_window");
+    }
+    if input.header_window.is_some() && input.inclusion.is_none() {
+        return Err("bitcoin_header_window_requires_inclusion");
+    }
     let contract = Contract::new(input.alice_xonly.0, input.bob_xonly.0, input.refund_locktime, input.amount_sat)
         .map_err(error)?;
     let txid = hex(&input.txid.0).parse().map_err(|_| "bitcoin_transaction_id")?;
@@ -95,7 +112,7 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
         "block_hash":checked.block_hash.to_string(), "proof_index":checked.proof_index,
         "proof_sha256":hex(&checked.proof_sha256),
     }));
-    Ok(json!({
+    let mut document = json!({
         "schema":"ptlc-bitcoin-funding-proof-report-v1", "status":"matched_outpoint",
         "txid":report.outpoint.txid.to_string(), "vout":report.outpoint.vout,
         "amount_sat":input.amount_sat, "script_pubkey":hex(&contract.commitment().script_pubkey()),
@@ -104,7 +121,71 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
         "inclusion":inclusion,
         "canonicality":"not_established", "finality":"not_established", "unspent_status":"not_established",
         "witness_validity":"not_established", "action_permission":"none",
-    }))
+    });
+    if let Some(pin) = input.header_window {
+        let selected_block = report.inclusion.ok_or("bitcoin_header_window_requires_inclusion")?;
+        let window = review_window(pin, selected_block.block_hash)?;
+        let refund = window.refund_clock(contract.refund_locktime());
+        let (clock, locktime) = match refund.locktime {
+            RefundLocktime::BlockHeight(value) => ("next_block_height", value),
+            RefundLocktime::UnixTime(value) => ("tip_median_time_past", value),
+        };
+        document["header_window"] = json!({
+            "scope":"selected_linked_window",
+            "anchor":{"hash":window.anchor.block_hash.to_string(),"height":window.anchor.height},
+            "tip":{"hash":window.tip.block_hash.to_string(),"height":window.tip.height},
+            "headers_sha256":hex(&window.header_bytes_sha256),
+            "funding_height":window.funding_height,
+            "funding_successors":window.tip.height - window.funding_height,
+            "tip_median_time_past":window.tip_median_time_past,
+            "next_block_height":window.next_block_height,
+            "refund_clock":{"clock":clock,"value":refund.next_block_clock,"locktime":locktime,"passed":refund.passed()},
+        });
+        if let Some(assumptions) = input.timing {
+            let compared = assumptions.compare(refund).map_err(refund_error)?;
+            let fits = compared.nom_margin_fits && compared.bitcoin_margin_fits && !compared.refund_clock_passed;
+            document["timing"] = json!({
+                "scope":"caller_supplied_common_clock",
+                "status":if fits { "conditional_fit" } else { "conflict" },
+                "assumptions":assumptions,
+                "nom_resolution_bound":compared.nom_resolution_bound,
+                "bitcoin_resolution_bound":compared.bitcoin_resolution_bound,
+                "nom_margin_fits":compared.nom_margin_fits,
+                "bitcoin_margin_fits":compared.bitcoin_margin_fits,
+                "refund_clock_passed":compared.refund_clock_passed,
+                "cross_chain_clock_binding":"not_established",
+            });
+        }
+    }
+    Ok(document)
+}
+
+fn review_window(pin: HeaderWindowInput, funding: bitcoin::BlockHash) -> Result<refund_context::Window, &'static str> {
+    let anchor = refund_context::Anchor {
+        height: pin.anchor_height,
+        block_hash: hex(&pin.anchor_hash.0).parse().map_err(|_| "bitcoin_header_anchor")?,
+    };
+    let tip = hex(&pin.tip_hash.0).parse().map_err(|_| "bitcoin_header_tip")?;
+    let bytes = read_bounded(&pin.headers, refund_context::MAX_HEADER_WINDOW_BYTES).map_err(|failure| match failure {
+        InputError::Read => "bitcoin_header_window_read",
+        InputError::Size => "bitcoin_header_window_size",
+    })?;
+    refund_context::review(&bytes, anchor, tip, funding).map_err(refund_error)
+}
+
+fn refund_error(failure: refund_context::Error) -> &'static str {
+    use refund_context::Error as RefundError;
+    match failure {
+        RefundError::WindowSize => "bitcoin_header_window_size",
+        RefundError::HeaderEncoding => "bitcoin_header_encoding",
+        RefundError::Anchor => "bitcoin_header_anchor",
+        RefundError::Parent => "bitcoin_header_parent",
+        RefundError::Tip => "bitcoin_header_tip",
+        RefundError::Height => "bitcoin_header_height",
+        RefundError::FundingBlock => "bitcoin_funding_block_outside_window",
+        RefundError::TimingBounds => "bitcoin_timing_bounds",
+        RefundError::TimingOverflow => "bitcoin_timing_overflow",
+    }
 }
 
 fn proof_error(failure: funding_proof::Error) -> &'static str {

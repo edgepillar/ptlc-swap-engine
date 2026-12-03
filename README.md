@@ -74,6 +74,48 @@ transaction and partial tree, the SegWit txid boundary, exact output selection,
 and refusal of a missing match or mismatched selected header.
 [Native outpoint and block proof verification](evidence/bitcoin-funding-proof-native.json).
 
+### Refund clock and conditional NoM claim window
+
+With `inclusion` present, `header_window` accepts `anchor_height`,
+`anchor_hash`, `tip_hash`, and `headers`. Supply the independently selected
+anchor height and both hashes, and a file of 11 to 4,096 concatenated 80-byte
+headers ordered from anchor to tip. The review checks every parent link and
+requires the transaction proof's block to occur in that window. The report
+records its height and successor count within the selected branch.
+
+For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
+input sequence, the next candidate block must have height strictly above a
+height locktime. A time locktime must be strictly below the median timestamp
+of the 11 headers ending at the selected tip under BIP113. Equality leaves
+the refund lock engaged. Once the lock passes, the claim and refund can
+compete for the same output. The check covers the next-block absolute locktime.
+[Bitcoin Core next-block check](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/validation.cpp#L148-L168).
+[Bitcoin Core finality check](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/consensus/tx_verify.cpp#L17-L34).
+
+With that window present, optional `timing` compares a NoM-first claim
+schedule. All inputs are caller-selected positive integers in a common
+analysis clock in seconds. Its assumptions are:
+
+| Fields | Bound being supplied |
+| --- | --- |
+| `nom_disclosure_time` | Proposed NoM claim disclosure instant |
+| `nom_earliest_expiry`, `nom_latest_expiry` | Earliest and latest instants the NoM momentum clock could reach the entry expiry |
+| `bitcoin_earliest_refund` | Earliest possible Bitcoin refund instant under the admitted Bitcoin clock behavior |
+| `nom_resolution_seconds` | Upper bound for NoM claim inclusion, observation, and bounded rollback and reinclusion |
+| `bitcoin_resolution_seconds` | Upper bound for detection, recovery, Bitcoin claim inclusion and the chosen confirmation policy |
+| `safety_margin_seconds` | Extra positive margin applied to each inequality |
+
+The NoM disclosure plus its resolution budget and margin must precede the
+earliest NoM expiry. The latest possible NoM expiry plus the Bitcoin budget
+and margin must precede the earliest Bitcoin refund. This reserves time
+for the Bitcoin claim even if disclosure happens near NoM expiry. A passing
+result is `conditional_fit` and requires the selected next-block refund clock
+to be below or at the agreed threshold. Callers supply the mapping from
+NoM momentum time and Bitcoin height or median time into the analysis clock.
+The report keeps `cross_chain_clock_binding` and `canonicality` at
+`not_established` and `action_permission` at `none`.
+[Frozen reference timing assumptions](https://github.com/edgepillar/ptlc-research/blob/e6ee348c6520a2a0862e421347547dfeca346356/docs/TRANSACTION_GRAPH.md#timing-assumptions-and-inequalities).
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix
