@@ -2,6 +2,7 @@
 
 use ptlc_crypto_core::{VerificationKey, taproot::TwoLeafCommitment};
 
+pub mod claim_template;
 pub mod funding_proof;
 pub mod refund_context;
 

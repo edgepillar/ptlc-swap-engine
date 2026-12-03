@@ -74,6 +74,29 @@ transaction and partial tree, the SegWit txid boundary, exact output selection,
 and refusal of a missing match or mismatched selected header.
 [Native outpoint and block proof verification](evidence/bitcoin-funding-proof-native.json).
 
+### Fixed Bitcoin claim template
+
+The optional `claim_template` object supplies `raw_transaction` as a path
+to the binary unsigned claim, `recipient_output_key` as the independently
+selected 32-byte lowercase P2TR output key, and `fee_sat` as the agreed exact
+fee. The template file limit is 4,096 bytes. The review uses the previous
+output matched in the same funding review. It requires a version 2 transaction
+with locktime zero and one input referencing that exact outpoint. The input
+uses final sequence, an empty scriptSig and an empty witness. The only output
+pays the selected P2TR script the funding amount minus the agreed fee. The
+recipient amount must be positive and the payout must differ from the swap
+funding script.
+[Pinned community claim shape](https://github.com/sol-znn/ptlc-console/blob/3b6e5601da164c2c8a8274eac1a1a507924e9697/sim/btc/btc.go#L114-L144).
+
+The report gives the claim txid, exact template SHA-256, payout and fee,
+and the `SIGHASH_DEFAULT` digest for input zero under the checked claim
+leaf. Its BIP342 context has no annex or executed code separator. The
+signature digest commits to the previous output, sequence, payout and
+claim leaf. Signature validity and relay policy remain `not_established`,
+and `action_permission` is `none`.
+[BIP341 signature message](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0341.mediawiki#common-signature-message).
+[BIP342 tapscript extension](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0342.mediawiki#common-signature-message-extension).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,

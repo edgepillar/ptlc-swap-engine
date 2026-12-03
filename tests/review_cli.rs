@@ -2266,6 +2266,30 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     let conflict: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(conflict["timing"]["status"], "conflict");
     assert_eq!(conflict["timing"]["bitcoin_margin_fits"], false);
+
+    let claim: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_template_v1.json")).unwrap();
+    let row = &claim["cases"][0];
+    let template = root.join("claim.bin");
+    fs::write(&template, Vec::from_hex(row["transaction_hex"].as_str().unwrap()).unwrap()).unwrap();
+    config["claim_template"] = json!({
+        "raw_transaction":template, "recipient_output_key":row["recipient_output_key"], "fee_sat":row["fee_sat"],
+    });
+    let output = run(&config);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["claim_template"], json!({
+        "status":"matched_unsigned_template", "txid":row["txid"],
+        "raw_template_sha256":row["raw_template_sha256"],
+        "recipient_output_key":row["recipient_output_key"],
+        "recipient_amount_sat":row["recipient_amount_sat"], "fee_sat":row["fee_sat"],
+        "claim_leaf":claim["claim_leaf"], "sighash_type":"default", "sighash":row["sighash"],
+        "signature_validity":"not_established", "relay_policy":"not_established", "action_permission":"none",
+    }));
+    assert_eq!(report["timing"]["status"], "conflict");
+    config["claim_template"]["fee_sat"] = json!(row["fee_sat"].as_u64().unwrap() + 1);
+    assert_proof_error(run(&config), "bitcoin_claim_fee");
+    config["claim_template"]["fee_sat"] = row["fee_sat"].clone();
     config["inclusion"] = Value::Null;
     assert_proof_error(run(&config), "bitcoin_header_window_requires_inclusion");
 }

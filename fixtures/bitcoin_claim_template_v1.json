@@ -1,0 +1,35 @@
+{
+  "schema": "ptlc-bitcoin-fixed-claim-template-vector-v1",
+  "funding_txid": "7c7b91a2eff526957483d41a8b6f3250da6a00736830edce571ea1feadbc4b04",
+  "funding_vout": 1,
+  "claim_leaf": "df6587a7f3cf367a076047bc0e85893cabb6b1430f9e95ffc0003dad6593ba33",
+  "cases": [
+    {
+      "recipient_output_key": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "fee_sat": 900,
+      "recipient_amount_sat": 999100,
+      "transaction_hex": "0200000001044bbcadfea11e57ceed306873006ada50326f8b1ad483749526f5efa2917b7c0100000000ffffffff01bc3e0f0000000000225120f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f900000000",
+      "raw_template_sha256": "d2f09a421587d2b76dd09aae37d822881301c1e056f4bb2c1e06c1a9bcbd27b7",
+      "txid": "ef24771fd2a8c2231b688e90dd963316a80524bb2e733ba6a21ee0a84417f98b",
+      "sighash": "3c67afe8eaa10e01e3cb7511ee1e7ed2421a4e1f4cbaf43394be7e9d3c9ba913"
+    },
+    {
+      "recipient_output_key": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "fee_sat": 1200,
+      "recipient_amount_sat": 998800,
+      "transaction_hex": "0200000001044bbcadfea11e57ceed306873006ada50326f8b1ad483749526f5efa2917b7c0100000000ffffffff01903d0f0000000000225120f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f900000000",
+      "raw_template_sha256": "6b1b212c7a23c3bf1aa9db1ae19eb65ee778aea465a8ea49405f17d364fae072",
+      "txid": "900c8fa7897269ae374c7d3522cd0d7939104547fa9a18eaba03f6ba8f0012fd",
+      "sighash": "308f2383ee39f7efd4682d28d554f8c0786a2ea6b82f31ee328d9e529a987a3d"
+    },
+    {
+      "recipient_output_key": "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+      "fee_sat": 900,
+      "recipient_amount_sat": 999100,
+      "transaction_hex": "0200000001044bbcadfea11e57ceed306873006ada50326f8b1ad483749526f5efa2917b7c0100000000ffffffff01bc3e0f0000000000225120e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd1300000000",
+      "raw_template_sha256": "8bc22b39a51c462a3170f4118cfa3538e888445b21c0b7894c1015058fbdc32e",
+      "txid": "a9b48e96c3988a08a03336c4a80936aab70e54e5b249ba201816d4caded47f6d",
+      "sighash": "da626dfe8a5af62dc4581e9d6b01b26e0b7a1bb47d408796d96c243370e2c3a8"
+    }
+  ]
+}

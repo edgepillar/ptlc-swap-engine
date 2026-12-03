@@ -1,7 +1,7 @@
 //! Offline matching of a selected outpoint and optional block proof.
 
 use bitcoin::{
-    BlockHash, MerkleBlock, OutPoint, Transaction,
+    BlockHash, MerkleBlock, OutPoint, Transaction, TxOut,
     consensus::{deserialize, serialize},
 };
 use sha2::{Digest, Sha256};
@@ -47,6 +47,19 @@ pub struct Review {
     pub inclusion: Option<Inclusion>,
 }
 
+/// An output matched to the selected transaction, outpoint and contract.
+pub struct MatchedOutput {
+    report: Review,
+    pub(super) previous_output: TxOut,
+    pub(super) claim_leaf: [u8; 32],
+}
+
+impl MatchedOutput {
+    pub fn report(&self) -> Review {
+        self.report
+    }
+}
+
 /// Match the exact selected output and optionally the transaction ID's membership
 /// under the selected header. Membership leaves witness validity, header chain
 /// selection, confirmation depth and unspent status unresolved.
@@ -56,6 +69,16 @@ pub fn review(
     bytes: &[u8],
     proof: Option<Proof<'_>>,
 ) -> Result<Review, Error> {
+    Ok(match_output(contract, outpoint, bytes, proof)?.report())
+}
+
+/// Retain the exact previous output and claim leaf for a subsequent template review.
+pub fn match_output(
+    contract: &Contract,
+    outpoint: OutPoint,
+    bytes: &[u8],
+    proof: Option<Proof<'_>>,
+) -> Result<MatchedOutput, Error> {
     if bytes.len() > MAX_TRANSACTION_BYTES {
         return Err(Error::TransactionSize);
     }
@@ -71,11 +94,15 @@ pub fn review(
     let encoded_output = serialize(output);
     contract.verify_funding_output(&encoded_output).map_err(Error::Output)?;
     let inclusion = proof.map(|proof| check_inclusion(outpoint, proof)).transpose()?;
-    Ok(Review {
-        outpoint,
-        transaction_sha256: Sha256::digest(bytes).into(),
-        output_sha256: Sha256::digest(encoded_output).into(),
-        inclusion,
+    Ok(MatchedOutput {
+        report: Review {
+            outpoint,
+            transaction_sha256: Sha256::digest(bytes).into(),
+            output_sha256: Sha256::digest(encoded_output).into(),
+            inclusion,
+        },
+        previous_output: output.clone(),
+        claim_leaf: contract.commitment().leaf_hashes()[0],
     })
 }
 

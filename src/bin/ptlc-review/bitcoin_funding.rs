@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use bitcoin::OutPoint;
-use ptlc_swap_engine::bitcoin::{Contract, Error, RefundLocktime, funding_proof, refund_context};
+use ptlc_swap_engine::bitcoin::{Contract, Error, RefundLocktime, claim_template, funding_proof, refund_context};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,7 @@ struct ProofInput {
     inclusion: Option<InclusionInput>,
     header_window: Option<HeaderWindowInput>,
     timing: Option<refund_context::TimingAssumptions>,
+    claim_template: Option<ClaimTemplateInput>,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +50,14 @@ struct HeaderWindowInput {
     anchor_hash: Hex<32>,
     tip_hash: Hex<32>,
     headers: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimTemplateInput {
+    raw_transaction: PathBuf,
+    recipient_output_key: Hex<32>,
+    fee_sat: u64,
 }
 
 pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
@@ -105,9 +114,10 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
             })?;
         Ok((block_hash, bytes))
     }).transpose()?;
-    let report = funding_proof::review(&contract, outpoint, &transaction, proof.as_ref().map(|(block_hash, bytes)| {
+    let matched = funding_proof::match_output(&contract, outpoint, &transaction, proof.as_ref().map(|(block_hash, bytes)| {
         funding_proof::Proof { block_hash: *block_hash, bytes }
     })).map_err(proof_error)?;
+    let report = matched.report();
     let inclusion = report.inclusion.map(|checked| json!({
         "block_hash":checked.block_hash.to_string(), "proof_index":checked.proof_index,
         "proof_sha256":hex(&checked.proof_sha256),
@@ -157,7 +167,50 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
             });
         }
     }
+    if let Some(claim) = input.claim_template {
+        document["claim_template"] = review_claim_template(&matched, claim)?;
+    }
     Ok(document)
+}
+
+fn review_claim_template(
+    matched: &funding_proof::MatchedOutput,
+    input: ClaimTemplateInput,
+) -> Result<Value, &'static str> {
+    let bytes = read_bounded(&input.raw_transaction, claim_template::MAX_TEMPLATE_BYTES).map_err(|failure| match failure {
+        InputError::Read => "bitcoin_claim_read",
+        InputError::Size => "bitcoin_claim_size",
+    })?;
+    let terms = claim_template::Terms {
+        recipient_output_key: input.recipient_output_key.0,
+        fee_sat: input.fee_sat,
+    };
+    let claim = claim_template::review(matched, terms, &bytes).map_err(claim_error)?;
+    Ok(json!({
+        "status":"matched_unsigned_template", "txid":claim.txid.to_string(),
+        "raw_template_sha256":hex(&claim.raw_template_sha256),
+        "recipient_output_key":hex(&terms.recipient_output_key),
+        "recipient_amount_sat":claim.recipient_amount_sat, "fee_sat":terms.fee_sat,
+        "claim_leaf":hex(&claim.claim_leaf), "sighash_type":"default",
+        "sighash":hex(&claim.sighash),
+        "signature_validity":"not_established", "relay_policy":"not_established",
+        "action_permission":"none",
+    }))
+}
+
+fn claim_error(failure: claim_template::Error) -> &'static str {
+    use claim_template::Error as ClaimError;
+    match failure {
+        ClaimError::Size => "bitcoin_claim_size",
+        ClaimError::Encoding => "bitcoin_claim_encoding",
+        ClaimError::TransactionShape => "bitcoin_claim_transaction_shape",
+        ClaimError::Outpoint => "bitcoin_claim_outpoint",
+        ClaimError::InputShape => "bitcoin_claim_input_shape",
+        ClaimError::RecipientKey => "bitcoin_claim_recipient_key",
+        ClaimError::Recipient => "bitcoin_claim_recipient",
+        ClaimError::Fee => "bitcoin_claim_fee",
+        ClaimError::Sighash => "bitcoin_claim_sighash",
+    }
 }
 
 fn review_window(pin: HeaderWindowInput, funding: bitcoin::BlockHash) -> Result<refund_context::Window, &'static str> {
