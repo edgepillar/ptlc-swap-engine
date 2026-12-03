@@ -222,6 +222,12 @@ transaction identifiers and archive digests and leaves canonicality,
 finality and relay policy unestablished. `action_permission` is `none`.
 [BIP141 witness commitment](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0141.mediawiki#commitment-structure).
 
+The locked native suite passed 208 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The observed claim cases checked signature order,
+the leaf and control block, the last coinbase commitment output, and
+distinct valid witnesses sharing a transaction ID.
+[Native Bitcoin claim witness verification](evidence/bitcoin-claim-witness-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
