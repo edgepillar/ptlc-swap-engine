@@ -13,6 +13,7 @@ const MAX_KNOWN_HASHES: usize = 8;
 const POOL_PAGE_SIZE: u64 = 16;
 const POOL_PAGES: u64 = 4;
 const HISTORY_SIZE: u64 = 64;
+pub(crate) const MAX_REQUEST_BYTES: usize = 4096;
 pub const MAX_REPLY_BYTES: usize = 512 * 1024;
 
 /// An already authenticated, caller-selected observer.
@@ -106,6 +107,45 @@ struct Reply {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadRequest {
+    jsonrpc: String,
+    id: u64,
+    method: ReadMethod,
+    params: Vec<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+enum ReadMethod {
+    #[serde(rename = "ledger.getAccountBlockByHash")]
+    Hash,
+    #[serde(rename = "ledger.getUnconfirmedBlocksByAddress")]
+    Pool,
+    #[serde(rename = "ledger.getAccountBlocksByHeight")]
+    Account,
+}
+
+fn read_request(bytes: &[u8]) -> io::Result<ReadRequest> {
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "RPC request exceeds the size limit"));
+    }
+    let request: ReadRequest = rpc::decode_object(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "unsupported ledger read request"))?;
+    let expected = match request.method {
+        ReadMethod::Hash => 1,
+        ReadMethod::Pool | ReadMethod::Account => 3,
+    };
+    if request.jsonrpc != "2.0" || request.id == 0 || request.params.len() != expected {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid ledger read envelope"));
+    }
+    Ok(request)
+}
+
+pub(crate) fn validate_read(bytes: &[u8]) -> io::Result<()> {
+    read_request(bytes).map(|_| ())
+}
+
+#[derive(Deserialize)]
 struct BlockList {
     list: Box<RawValue>,
     count: u64,
@@ -118,6 +158,38 @@ impl BlockList {
             .map_err(|_| ScanError::ReplyShape)?;
         Ok(captures.unwrap_or_default())
     }
+}
+
+pub(crate) fn contains_capture(receipt: &Receipt, request: &[u8], body: &[u8]) -> io::Result<()> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "retained RPC receipt does not match the exchange");
+    let request = read_request(request).map_err(|_| invalid())?;
+    let reply: Reply = rpc::decode_object(body).map_err(|_| invalid())?;
+    if reply.jsonrpc != "2.0" || reply.id != request.id {
+        return Err(invalid());
+    }
+    let candidates = match request.method {
+        ReadMethod::Hash => {
+            let hash: String = serde_json::from_str(request.params[0].get()).map_err(|_| invalid())?;
+            if rpc::as_hex::<32>(&hash).map_err(|_| invalid())? != receipt.block_hash {
+                return Err(invalid());
+            }
+            vec![reply.result]
+        }
+        ReadMethod::Pool | ReadMethod::Account => {
+            let list: BlockList = rpc::decode_object(reply.result.get().as_bytes()).map_err(|_| invalid())?;
+            list.captures().map_err(|_| invalid())?
+        }
+    };
+    for candidate in candidates {
+        let capture = candidate.get().as_bytes();
+        if capture.len() <= rpc::MAX_CAPTURE_BYTES && <Hash>::from(Sha256::digest(capture)) == receipt.capture_digest {
+            let hint: BlockHint = rpc::decode_object(capture).map_err(|_| invalid())?;
+            if rpc::as_hex::<32>(&hint.hash).map_err(|_| invalid())? == receipt.block_hash {
+                return Ok(());
+            }
+        }
+    }
+    Err(invalid())
 }
 
 #[derive(Deserialize)]

@@ -16,11 +16,11 @@ const MAX_RECORD: usize = 1 + 96 + crate::rpc::MAX_CAPTURE_BYTES;
 const MAX_FRAMES: usize = 4;
 const MAX_LOG: usize = HEADER + MAX_FRAMES * (4 + 32 + MAX_RECORD);
 
-fn private_regular(metadata: &Metadata) -> bool {
+pub(crate) fn private_regular(metadata: &Metadata) -> bool {
     metadata.is_file() && metadata.nlink() == 1 && metadata.mode() & 0o077 == 0
 }
 
-fn same_inode(a: &Metadata, b: &Metadata) -> bool {
+pub(crate) fn same_inode(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 

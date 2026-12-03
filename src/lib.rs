@@ -5,6 +5,8 @@
 
 mod log;
 mod rpc;
+pub mod archive;
+pub mod local_http;
 pub mod scan;
 
 pub use rpc::{RpcError, RpcObservation};
@@ -372,6 +374,12 @@ impl<'a> RecoveryJournal<'a> {
     pub fn retained_completion(&self) -> Result<Option<Signature>, Error> {
         self.log.check()?;
         Ok(self.state.completion)
+    }
+
+    /// Identify the retained short admission after reopening the journal.
+    pub fn short_receipt_digest(&self) -> Result<Option<Hash>, Error> {
+        self.log.check()?;
+        Ok(self.state.short.as_ref().map(|(receipt, _)| *receipt))
     }
 
     fn append(&mut self, event: Event) -> Result<(), Error> {

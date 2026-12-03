@@ -75,6 +75,25 @@ journal records a charge, scans return the durable status without issuing
 more requests. `retained_completion` can read a durable public completion
 after reopen.
 
+### Local HTTP and retained exchanges
+
+`local_http::LoopbackHttpSource` connects to a caller-selected numeric
+loopback endpoint using an explicitly selected trusted curl executable. It
+allows the scanner's three ledger methods and checks the HTTP response code
+and streaming byte limit. It uses connection and transfer deadlines. The
+operator controls the local listener and configures its source identity.
+A loopback address supplies a routing boundary. Independent authentication
+of the listening process and its chain view remains an operator concern.
+[Pinned node HTTP defaults](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/node/defaults.go#L30-L47).
+
+`archive::ExchangeArchive` retains an exact request and reply in one private
+file named by the receipt digest. It checks the selected object inside the
+reply, syncs the file and directory, and verifies the retained bytes before
+the scanner can charge recovery. Reopen checks their digests and response
+binding. A partial file stays in place and refuses replacement. An exact
+repeat reuses the existing file. `short_receipt_digest` reconnects the
+journal to its archived exchange after a reopen.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -94,6 +113,8 @@ sources available locally. Set `TMPDIR` to a
 dedicated scratch directory. The tests use the core's synthetic account-block
 fixtures and local JSON projections of the same signed fields. Three tests
 kill a child holding the journal lock immediately after a durable transition.
+The HTTP tests also require curl and use synthetic replies over an ephemeral
+loopback listener. Set `PTLC_TEST_CURL` to select a trusted executable explicitly.
 
 ```sh
 cargo test --offline --release
@@ -102,6 +123,7 @@ cargo test --offline --release
 [Native recovery journal verification](evidence/nom-recovery-journal.json).
 [Native RPC witness verification](evidence/nom-rpc-witness.json).
 [Native attempt scan verification](evidence/nom-attempt-scan.json).
+[Native loopback HTTP verification](evidence/nom-loopback-rpc.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.
