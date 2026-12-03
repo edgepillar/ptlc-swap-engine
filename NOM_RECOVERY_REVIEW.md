@@ -8,7 +8,8 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `b97f3ebe0c999503feaa39bda6aaf6ebed164898` |
+| Engine candidate | `8896bdcd35d2ba51b026d025579981b7b45b3038` |
+| Earlier account-context candidate | `b97f3ebe0c999503feaa39bda6aaf6ebed164898` |
 | Earlier delayed-receive candidate | `e6da3af7149024c60d38982c80cd5458c5e8aa90` |
 | Earlier signed-view candidate | `7f49214c504aaa1929a5cb15ebcab30d65538dfd` |
 | Earlier complete native regression | `a7a7dcbb09a5a4faabbd10a3b0b97fb9781d6478` |
@@ -31,7 +32,8 @@ Independent qualification of that revision remains open.
 | Signed view comparison | [Original interrupted run](evidence/long-view-review-partial.json), [completed CLI harness](evidence/long-view-cli-resume.json), [clean Cargo regression](evidence/long-view-clean-cargo.json) | Confirm exact membership in independently selected producer-pinned views, including loss or replacement at the same account position and retention of the journal handoff phase. Establish producer eligibility and the status of the selected views separately. |
 | Contract execution and settlement | [Combined resolution review](evidence/nom-resolution-custody.json) | Establish canonicality, finality, matching receive execution, and payout from independent chain evidence for the selected deployment. |
 | Delayed short receipt and rollback | [Delayed-receive regression](evidence/delayed-receive-rollback-native.json) | Reproduce the strict long expiry, loss of the observed claim on rollback, and durable retention of the selected long original. Qualify a separately selected transcript with matching signed account and momentum records. |
-| Long original account context | [Current native regression](evidence/long-account-context-native.json) | Verify the predecessor hash authenticated by the selected original and compare its membership and the signed acknowledgment across the selected views. Verify current account state separately. |
+| Long original account context | [Account-context regression](evidence/long-account-context-native.json) | Verify the predecessor hash authenticated by the selected original and compare its membership and the signed acknowledgment across the selected views. Verify current account state separately. |
+| Long handoff evidence checks | [Current native regression](evidence/long-handoff-evidence-native.json) | Reproduce the separate outcomes for short refund, payout depth, long funding, expiry and uncertain handoff. Independently assess the current entry and authority before any external action. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -141,10 +143,12 @@ The earlier delayed-receive candidate rebuilt the portable inputs and passed
 uses retained signed account blocks with modeled momentum views. The short
 receive appears at the long expiry and becomes unobserved after rollback.
 The selected long original and unknown handoff phase stay retained. The
-current candidate passed 168 engine cases and four focused core original
+account-context candidate passed 168 engine cases and four focused core original
 cases on the same platform. It checks an exact predecessor replaced at the
 same account position and a signed acknowledgment lost on a modeled fork.
-Independent reviewer acceptance remains open.
+The current engine candidate passed 169 cases on that platform. The
+same pinned core supplies the four original-wire cases from the
+account-context run. Independent reviewer acceptance remains open.
 
 ## Review handoff
 
