@@ -1,0 +1,203 @@
+//! Observe fixed-recipient PTLC funding inside a selected momentum view.
+
+use ptlc_crypto_core::{nom_send::{AccountBlock, SendError}, nom_unlock::PTLC_CONTRACT};
+use sha2::{Digest, Sha256};
+
+use crate::{Hash, PreparedTerms, payout::{Asset, Opening as AssetOpening}, rpc::{RpcBlock, RpcError}, view::{self, AccountHeader, Leg, MomentumId, View}};
+
+const CREATE: [u8; 4] = [0x22, 0xce, 0xc8, 0xee];
+const BIP340_POINT_TYPE: u8 = 1;
+const CONTRACT_RECEIVE: u64 = 5;
+const SUCCESS: [u8; 8] = 1u64.to_be_bytes();
+
+#[derive(Clone, Copy)]
+pub struct Deposit {
+    pub funder: [u8; 20],
+    pub expires_at: u64,
+}
+
+/// Open the context digest used by the economic agreement.
+pub struct Opening {
+    pub context_root: Hash,
+    pub short: Deposit,
+    pub long: Deposit,
+    pub minimum_gap_seconds: u64,
+}
+
+impl Opening {
+    pub fn context_digest(&self) -> Hash {
+        let mut hash = Sha256::new();
+        hash.update(b"Zenon/PTLC/NoM/funding-context/v1\0");
+        hash.update(self.context_root);
+        for deposit in [self.short, self.long] {
+            hash.update(deposit.funder);
+            hash.update(deposit.expires_at.to_be_bytes());
+        }
+        hash.update(self.minimum_gap_seconds.to_be_bytes());
+        hash.finalize().into()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.context_root != [0; 32] && self.minimum_gap_seconds != 0
+            && self.long.expires_at.checked_sub(self.short.expires_at)
+                .is_some_and(|gap| gap >= self.minimum_gap_seconds)
+            && [self.short, self.long].iter().all(|deposit| {
+                deposit.funder[0] == 0 && deposit.funder != [0; 20]
+                    && (1..=i64::MAX as u64).contains(&deposit.expires_at)
+            })
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Terms,
+    Rpc(RpcError),
+    View(view::Error),
+    SendProfile,
+    CreateArguments,
+    Authorization,
+    Send(SendError),
+    ReceiveProfile,
+    ExecutionStatus,
+    Confirmation,
+    ExpiredAtConfirmation,
+}
+
+impl From<RpcError> for Error {
+    fn from(error: RpcError) -> Self {
+        Self::Rpc(error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Observation {
+    SendOutsideView(AccountHeader),
+    AwaitingReceive { send_included_at: MomentumId },
+    ReceiveOutsideView { send_included_at: MomentumId, receive: AccountHeader },
+    AcceptedInView {
+        send_included_at: MomentumId,
+        receive: AccountHeader,
+        receive_included_at: MomentumId,
+    },
+}
+
+fn create_data(deposit: Deposit, leg: &crate::Leg) -> [u8; 196] {
+    let mut data = [0; 196];
+    data[..4].copy_from_slice(&CREATE);
+    data[28..36].copy_from_slice(&deposit.expires_at.to_be_bytes());
+    data[67] = BIP340_POINT_TYPE;
+    data[99] = 128; // Point bytes offset after four head words.
+    data[112..132].copy_from_slice(&leg.recipient);
+    data[163] = 32;
+    data[164..].copy_from_slice(&leg.point_lock);
+    data
+}
+
+fn acknowledgement(fields: &AccountBlock<'_>) -> MomentumId {
+    MomentumId { height: fields.momentum_height, hash: fields.momentum_hash }
+}
+
+fn verify_send(
+    raw: &[u8],
+    chain_id: u64,
+    leg: &crate::Leg,
+    deposit: Deposit,
+    asset: Asset,
+) -> Result<(AccountHeader, MomentumId), Error> {
+    let wire = RpcBlock::parse(raw)?;
+    let data = wire.data()?;
+    let fields = wire.fields(&data, &[])?;
+    if fields.chain_id != chain_id || fields.sender != deposit.funder || fields.destination != PTLC_CONTRACT
+        || fields.amount != asset.amount || fields.token != asset.token || fields.height == 0
+        || (fields.height == 1) != (fields.previous_hash == [0; 32]) || !wire.descendant_blocks.is_empty()
+    {
+        return Err(Error::SendProfile);
+    }
+    if data != create_data(deposit, leg) {
+        return Err(Error::CreateArguments);
+    }
+    let (key, signature) = wire.authorization()?;
+    let key = key.try_into().map_err(|_| Error::Authorization)?;
+    let signature = signature.try_into().map_err(|_| Error::Authorization)?;
+    fields.verify(&leg.entry_id, &wire.advertised_hash()?, &key, &signature).map_err(Error::Send)?;
+    let header = AccountHeader { address: fields.sender, height: fields.height, hash: leg.entry_id };
+    Ok((header, acknowledgement(&fields)))
+}
+
+fn verify_receive(
+    raw: &[u8],
+    chain_id: u64,
+    send_hash: Hash,
+    send_included_at: MomentumId,
+) -> Result<AccountHeader, Error> {
+    let wire = RpcBlock::parse(raw)?;
+    let data = wire.data()?;
+    if data != SUCCESS {
+        return Err(Error::ExecutionStatus);
+    }
+    let fields = wire.fields(&data, &[])?;
+    if fields.version != 1 || fields.chain_id != chain_id || fields.block_type != CONTRACT_RECEIVE
+        || fields.sender != PTLC_CONTRACT || fields.height == 0
+        || (fields.height == 1) != (fields.previous_hash == [0; 32])
+        || fields.from_block_hash != send_hash || acknowledgement(&fields) != send_included_at
+        || fields.amount != [0; 32] || fields.token != [0; 10] || fields.destination != [0; 20]
+        || fields.fused_plasma != 0 || fields.difficulty != 0 || fields.nonce != [0; 8]
+        || !wire.descendant_blocks.is_empty()
+    {
+        return Err(Error::ReceiveProfile);
+    }
+    let (key, signature) = wire.authorization()?;
+    if !key.is_empty() || !signature.is_empty() {
+        return Err(Error::Authorization);
+    }
+    let hash = fields.computed_hash();
+    if hash == [0; 32] || wire.advertised_hash()? != hash {
+        return Err(Error::ReceiveProfile);
+    }
+    Ok(AccountHeader { address: fields.sender, height: fields.height, hash })
+}
+
+/// Check a signed Create and, when supplied, its successful contract receive.
+/// Funding observation does not admit recovery terms or certify the view's authority.
+pub fn observed_funding(
+    terms: &PreparedTerms,
+    view: &View,
+    leg: Leg,
+    funding: &Opening,
+    assets: &AssetOpening,
+    send: &[u8],
+    receive: Option<&[u8]>,
+) -> Result<Observation, Error> {
+    if view.chain_id() != terms.chain_id || !funding.is_valid()
+        || funding.context_digest() != assets.context_digest || !assets.matches(terms.agreement_digest)
+    {
+        return Err(Error::Terms);
+    }
+    let (selected, deposit, asset) = match leg {
+        Leg::Short => (&terms.short, funding.short, assets.short),
+        Leg::Long => (&terms.long, funding.long, assets.long),
+    };
+    let (send, acknowledged) = verify_send(send, terms.chain_id, selected, deposit, asset)?;
+    let Some(send_included_at) = view.membership(&send).map_err(Error::View)? else {
+        return Ok(Observation::SendOutsideView(send));
+    };
+    if acknowledged.height >= send_included_at.height || !view.contains_momentum(acknowledged) {
+        return Err(Error::Confirmation);
+    }
+    let Some(raw) = receive else { return Ok(Observation::AwaitingReceive { send_included_at }); };
+    let receive = verify_receive(raw, terms.chain_id, send.hash, send_included_at)?;
+    let Some(receive_included_at) = view.membership(&receive).map_err(Error::View)? else {
+        return Ok(Observation::ReceiveOutsideView { send_included_at, receive });
+    };
+    if receive_included_at.height <= send_included_at.height {
+        return Err(Error::Confirmation);
+    }
+    let confirmed_at = view.momentum_timestamp(send_included_at).ok_or(Error::Confirmation)?;
+    if confirmed_at >= deposit.expires_at {
+        return Err(Error::ExpiredAtConfirmation);
+    }
+    Ok(Observation::AcceptedInView { send_included_at, receive, receive_included_at })
+}
+
+#[cfg(test)]
+mod tests;

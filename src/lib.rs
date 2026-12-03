@@ -6,6 +6,7 @@
 mod log;
 mod rpc;
 pub mod archive;
+pub mod funding;
 pub mod local_http;
 pub mod scan;
 pub mod view;
@@ -77,6 +78,8 @@ pub struct Terms {
 
 struct Leg {
     unlock: FixedUnlock,
+    entry_id: Hash,
+    point_lock: [u8; 32],
     recipient: [u8; 20],
     entry_key: VerificationKey,
     pre_signature: PreSignature,
@@ -86,6 +89,8 @@ impl Leg {
     fn new(chain: u64, terms: &LegTerms) -> Result<Self, Error> {
         Ok(Self {
             unlock: FixedUnlock::new(chain, terms.entry_id, terms.recipient).map_err(Error::Unlock)?,
+            entry_id: terms.entry_id,
+            point_lock: terms.entry_key,
             recipient: terms.recipient,
             entry_key: VerificationKey::from_bytes(terms.entry_key).map_err(Error::Core)?,
             pre_signature: PreSignature::from_bytes(&terms.pre_signature).map_err(Error::Core)?,
@@ -101,6 +106,7 @@ impl Leg {
 pub struct PreparedTerms {
     binding: Hash,
     agreement_digest: Hash,
+    chain_id: u64,
     short: Leg,
     long: Leg,
     adaptor: AdaptorPoint,
@@ -125,6 +131,7 @@ impl PreparedTerms {
         let prepared = Self {
             binding: hash.finalize().into(),
             agreement_digest: terms.agreement_digest,
+            chain_id: terms.chain_id,
             short: Leg::new(terms.chain_id, &terms.short)?,
             long: Leg::new(terms.chain_id, &terms.long)?,
             adaptor: AdaptorPoint::from_bytes(terms.adaptor).map_err(Error::Core)?,

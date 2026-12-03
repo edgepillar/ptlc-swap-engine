@@ -163,6 +163,36 @@ must follow that acknowledgment. The API distinguishes payout, recipient
 receipt, method error and unavailable view evidence. Results leave recovery
 and handoff records intact and do not establish spendability or finality.
 
+## Funding observation
+
+`funding::observed_funding` checks the ordinary fixed-recipient BIP340
+`Create` path for one role. The caller opens the agreed asset amounts and
+tokens with `payout::Opening`. Its context digest commits the outer agreement
+root, short and long funder addresses and expiration times in that order,
+and the selected minimum expiration gap. Times and the gap are in seconds
+and encoded as 8-byte big-endian integers. The caller chooses the gap as
+part of its protocol policy.
+
+The signed user send must hash to the selected entry identifier and carry
+the agreed funder, asset, recipient, point lock and expiration. Its momentum
+acknowledgment must occur before the exact send header in the selected view.
+An accepted observation also requires an exact successful contract receive
+in a later momentum. The receive must name the send and acknowledge the
+momentum that included it, with a confirmation timestamp strictly before
+expiration. The verifier distinguishes missing send membership, missing
+receive evidence and receive membership outside the view. A non-success
+status is outside the acceptance profile. Refunds require separate evidence.
+[Pinned Create execution](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L256-L317).
+[Pinned confirmation context](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/supervisor.go#L235-L284).
+[Pinned embedded receive and refund](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/vm.go#L408-L530).
+
+Funding observation is read-only. It leaves recovery pre-signature checks
+to recovery admission. It establishes neither the current entry state nor
+the authority or finality of the supplied view. The tests reuse two
+retained synthetic signed sends and one source receive fixture. Tests of
+their view membership use a synthetic hash-bound window. A fully signed
+funding and recovery transcript remains open.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -196,6 +226,7 @@ cargo test --offline --release
 [Native momentum view verification](evidence/nom-momentum-view.json).
 [Native payout-path verification](evidence/nom-payout.json).
 [Native view-history verification](evidence/nom-view-history.json).
+[Native funding observation verification](evidence/nom-funding.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

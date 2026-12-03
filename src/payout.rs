@@ -34,6 +34,13 @@ impl Opening {
         }
         hash.finalize().into()
     }
+
+    pub(crate) fn matches(&self, agreement_digest: Hash) -> bool {
+        self.context_digest != [0; 32] && self.agreement_digest() == agreement_digest
+            && [&self.short, &self.long].iter().all(|asset| {
+                asset.amount != [0; 32] && asset.amount[0] & 0x80 == 0 && asset.token != [0; 10]
+            })
+    }
 }
 
 #[derive(Debug)]
@@ -210,10 +217,7 @@ pub fn observed_payout(
     contract_receive: Option<&[u8]>,
     recipient_receive: Option<&[u8]>,
 ) -> Result<Observation, Error> {
-    if opening.context_digest == [0; 32] || opening.agreement_digest() != journal.terms.agreement_digest
-        || [&opening.short, &opening.long].iter().any(|asset| {
-            asset.amount == [0; 32] || asset.amount[0] & 0x80 != 0 || asset.token == [0; 10]
-        }) || view.chain_id() != journal.recovery.chain_id()
+    if !opening.matches(journal.terms.agreement_digest) || view.chain_id() != journal.recovery.chain_id()
     {
         return Err(Error::Terms);
     }

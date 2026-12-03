@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::*;
 
+pub(super) mod momentum;
 mod scan_tests;
 mod transport_tests;
 mod view_tests;

@@ -305,6 +305,10 @@ impl View {
         self.selection.anchor == id || self.momentums.iter().any(|momentum| momentum.id == id)
     }
 
+    pub(crate) fn momentum_timestamp(&self, id: MomentumId) -> Option<u64> {
+        self.momentums.iter().find(|momentum| momentum.id == id).map(|momentum| momentum.timestamp)
+    }
+
     /// Evaluate an exact account header only within this checked window.
     pub fn membership(&self, header: &AccountHeader) -> Result<Option<MomentumId>, Error> {
         let mut matches = self.momentums.iter().flat_map(|momentum| {

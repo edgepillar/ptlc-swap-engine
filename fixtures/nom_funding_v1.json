@@ -1,0 +1,78 @@
+{
+  "long": {
+    "address": "z1qqv7jsjaedas69qfny3wfyyuky40kpgqy26xsm",
+    "amount": "100",
+    "blockType": 2,
+    "chainIdentifier": 69,
+    "data": "Is7I7gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAiIiIiIiIiIiIiIiIiIiIiIiIiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACB5vmZ++dy7rFWgYpXOhwsHApv82y3OKNlZ8oFbFvgXmA==",
+    "descendantBlocks": [],
+    "difficulty": 0,
+    "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "fusedPlasma": 0,
+    "hash": "c88b4d82c0a91efa38cef2c6462b242c556240ee9b403f9cda605b6d08902aac",
+    "height": 7,
+    "momentumAcknowledged": {
+      "hash": "5495b790d15f98d057bf9de30a3536a2118f96ca25171b8b070a52d8c61a12cb",
+      "height": 99
+    },
+    "nonce": "0000000000000000",
+    "previousHash": "f7623a975398484274e477f543edc576a8d7fd07bd438e0ffc795c7e63728297",
+    "publicKey": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83/MH50=",
+    "signature": "L3QEpO/Qv/Ttkn7gKOZ2vBysjPFalspJrgNinCywXgLkhJ2zRjO/S6FjPefqogEprIsKQk5Fu02vpEqaL9zvCQ==",
+    "toAddress": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+    "tokenStandard": "zts1qyqszqgpqyqszqgptgmk9a",
+    "version": 1
+  },
+  "schema": "nom-funding-rpc-fixture-v1",
+  "short": {
+    "address": "z1qz3s07e3cav9kmxtthpamjzyug43fda2r2g6u6",
+    "amount": "200",
+    "blockType": 2,
+    "chainIdentifier": 69,
+    "data": "Is7I7gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAARERERERERERERERERERERERERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDGBH+UQe19bTBFQG6VwHzYXHeOS4zvPKerrAm5XHCe5Q==",
+    "descendantBlocks": [],
+    "difficulty": 0,
+    "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "fusedPlasma": 0,
+    "hash": "7c6f0f26b3402880b55402c30abab3f10237cb10c758128586775fb50fdc6b2d",
+    "height": 9,
+    "momentumAcknowledged": {
+      "hash": "5495b790d15f98d057bf9de30a3536a2118f96ca25171b8b070a52d8c61a12cb",
+      "height": 99
+    },
+    "nonce": "0000000000000000",
+    "previousHash": "c439b5847381c54be55731b65a979755f70b6f37c5abd2111e95457c6520f662",
+    "publicKey": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+    "signature": "UjZVmLDAPszjK3w5qETfBM1YWIF+3l8uU5qR0R3C76+0QROrN52ZHP9p/PT7ihLH9xJKKTBT2/vEWDTDWdTlDA==",
+    "toAddress": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+    "tokenStandard": "zts1qgpqyqszqgpqyqszu9lu3v",
+    "version": 1
+  },
+  "source_commit": "c26baa97f29cd4b8258b95d7648fe2f6cce58139",
+  "source_fixture": "compatibility/fixtures/nom_account_authorization_v1.json",
+  "source_receive": {
+    "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+    "amount": "0",
+    "blockType": 5,
+    "chainIdentifier": 69,
+    "data": "AAAAAAAAAAE=",
+    "descendantBlocks": [],
+    "difficulty": 0,
+    "fromBlockHash": "a35460139d22f80b9130295c54f7e5407652debae48537633905a938ac271057",
+    "fusedPlasma": 0,
+    "hash": "0032b6d5a2f15829a63e6f6bb3d62b64454c5052e156c3520d3952ae2f9154bc",
+    "height": 1,
+    "momentumAcknowledged": {
+      "hash": "0000000000000000000000000000000000000000000000000000000000000065",
+      "height": 101
+    },
+    "nonce": "0000000000000000",
+    "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "publicKey": null,
+    "signature": null,
+    "toAddress": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f",
+    "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+    "version": 1
+  },
+  "source_sha256": "98ded6b18c01b436cf92d409693ede954700e362690369e3fe81a782f1bcb4ce"
+}
