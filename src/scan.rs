@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Hash, RecoveryJournal, ReviewJournal, RpcObservation, Signature, Status,
+use crate::{Error, Hash, RecoveryJournal, ReviewJournal, RpcObservation, ShortEvidence, Signature, Status,
     archive::ExchangeArchive, rpc, view::AccountHeader};
 
 const MAX_KNOWN_HASHES: usize = 8;
@@ -89,6 +89,16 @@ pub enum Inspection {
 pub struct VerifiedShortReceipt {
     pub receipt: Receipt,
     pub block: AccountHeader,
+    pub journal_status: Status,
+    pub journal_match: ShortJournalMatch,
+}
+
+/// How the verified RPC receipt relates to the short charge in the reviewed journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShortJournalMatch {
+    Unrecorded,
+    ExactCharge,
+    DifferentCharge,
 }
 
 enum Query<'a> {
@@ -259,7 +269,8 @@ struct Scan<'a, 't, S> {
 
 struct Match {
     capture: Box<RawValue>,
-    verified: VerifiedShortReceipt,
+    receipt: Receipt,
+    block: AccountHeader,
 }
 
 struct ReplyVerifier<'a, 't> {
@@ -344,7 +355,7 @@ impl ReplyVerifier<'_, '_> {
                 skipped += 1;
                 continue;
             };
-            let matched = Match { capture: raw, verified: VerifiedShortReceipt { receipt, block } };
+            let matched = Match { capture: raw, receipt, block };
             return Ok(CheckedReply { matched: Some(matched), count, skipped });
         }
         Ok(CheckedReply { matched: None, count, skipped })
@@ -367,7 +378,7 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
         let checked = self.verifier.check(query, id, &request, &reply)?;
         self.skipped += checked.skipped;
         if let Some(ref matched) = checked.matched {
-            self.source.retain_match(&matched.verified.receipt, &request, &reply).map_err(ScanError::Retention)?;
+            self.source.retain_match(&matched.receipt, &request, &reply).map_err(ScanError::Retention)?;
         }
         Ok((checked.matched, checked.count))
     }
@@ -443,14 +454,14 @@ fn retained_query<'a>(request: &[u8], window: &Window<'_>, sender: &'a str) -> R
     Ok((query, parsed.id))
 }
 
-/// Recheck one retained exchange and its public witness against the selected scan window.
+/// Recheck one retained exchange and compare it with the journal's selected short charge.
 pub fn verify_short_receipt(
     journal: &ReviewJournal<'_>,
     archive: &ExchangeArchive,
     window: Window<'_>,
     digest: &Hash,
 ) -> Result<VerifiedShortReceipt, ScanError> {
-    journal.status().map_err(ScanError::Journal)?;
+    let journal_status = journal.status().map_err(ScanError::Journal)?;
     let (sender, contract) = scan_addresses(&window)?;
     let retained = archive.load(digest).map_err(ScanError::Retention)?;
     if retained.receipt.source_id != window.source_id {
@@ -460,10 +471,20 @@ pub fn verify_short_receipt(
     let verifier = ReplyVerifier { journal: journal.journal(), source_id: window.source_id, contract };
     let checked = verifier.check(query, id, &retained.request, &retained.reply)?;
     let matched = checked.matched.ok_or(ScanError::ReplyBinding)?;
-    if matched.verified.receipt != retained.receipt {
+    if matched.receipt != retained.receipt {
         return Err(ScanError::ReplyBinding);
     }
-    Ok(matched.verified)
+    let journal_match = match journal.journal().state.short.as_ref() {
+        None => ShortJournalMatch::Unrecorded,
+        Some((charge, ShortEvidence::Rpc { block_json, capture_digest, block_hash }))
+            if charge == digest && capture_digest == &matched.receipt.capture_digest
+                && block_hash == &matched.receipt.block_hash && block_json.as_slice() == matched.capture.get().as_bytes() =>
+        {
+            ShortJournalMatch::ExactCharge
+        }
+        Some(_) => ShortJournalMatch::DifferentCharge,
+    };
+    Ok(VerifiedShortReceipt { receipt: matched.receipt, block: matched.block, journal_status, journal_match })
 }
 
 /// Verify and retain a short witness from a bounded scan under a shared read-only journal lock.
@@ -476,7 +497,7 @@ pub fn inspect_attempts<S: ObservationSource>(
     journal.status().map_err(ScanError::Journal)?;
     let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal.journal(), source, window)?;
     Ok(match matched {
-        Some(matched) => Inspection::Matched(matched.verified.receipt),
+        Some(matched) => Inspection::Matched(matched.receipt),
         None => Inspection::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached },
     })
 }
@@ -493,10 +514,9 @@ pub fn scan_attempts<S: ObservationSource>(
         return Ok(Outcome::AlreadyRecorded(status));
     }
     let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal, source, window)?;
-    let Some(Match { capture, verified }) = matched else {
+    let Some(Match { capture, receipt, .. }) = matched else {
         return Ok(Outcome::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached });
     };
-    let receipt = verified.receipt;
     let signature = journal.recover_from_rpc(RpcObservation {
         block_json: capture.get().as_bytes(),
         capture_digest: receipt.capture_digest,

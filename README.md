@@ -576,6 +576,14 @@ selection, the membership status is `not_checked`. A receipt covers its
 retained exchange. Coverage of earlier attempts and finality require
 separate evidence.
 
+The `journal` report gives the reviewed recovery phase and whether the
+receipt is unrecorded, matches the exact short RPC charge, or differs
+from the charge. Exact matching checks the receipt digest, node block
+hash, capture digest and original JSON bytes. Set
+`policy.require_journal_match` to true to require an exact charge.
+A matching charge can report `recovery_outcome_unknown` after an
+interruption. Verification leaves the journal read-only.
+
 For two-checkpoint reconciliation, also set `policy.baseline_checkpoint` in
 the verification configuration. The baseline must precede or equal
 `required_checkpoint` in the retained history, even when the selected

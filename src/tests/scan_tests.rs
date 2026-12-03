@@ -3,7 +3,8 @@ use std::collections::VecDeque;
 use serde_json::json;
 
 use super::*;
-use crate::scan::{Inspection, MAX_REPLY_BYTES, ObservationSource, Outcome, Receipt, ScanError, Window, inspect_attempts, scan_attempts};
+use crate::scan::{Inspection, MAX_REPLY_BYTES, ObservationSource, Outcome, Receipt, ScanError, ShortJournalMatch,
+    Window, account_by_hash_request, inspect_attempts, scan_attempts, verify_short_receipt};
 
 const SOURCE_ID: Hash = [3; 32];
 const FIRST_ID: u64 = 100;
@@ -106,6 +107,65 @@ fn short_json() -> &'static str {
 
 fn unrelated() -> String {
     short_json().replace("z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady", &sender())
+}
+
+#[test]
+fn short_receipt_review_binds_the_exact_charge_without_advancing_recovery() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let archive = crate::archive::ExchangeArchive::open(&directory()).unwrap();
+    let hashes = [fixtures.short.block_hash];
+    let retain = |id| {
+        let request = account_by_hash_request(id, hashes[0]);
+        let reply = envelope(id, short_json());
+        let receipt = Receipt { source_id: SOURCE_ID, block_hash: hashes[0],
+            request_digest: Sha256::digest(&request).into(), reply_digest: Sha256::digest(&reply).into(),
+            capture_digest: Sha256::digest(short_json()).into() };
+        archive.retain(&receipt, &request, &reply).unwrap();
+        receipt
+    };
+    let selected = retain(FIRST_ID);
+    let second = retain(FIRST_ID + 1);
+    let check = |path: &Path, id, receipt: Receipt, status, relation| {
+        let log_path = path.join("nom-recovery-v1.log");
+        let before = fs::read(&log_path).unwrap();
+        let journal = RecoveryJournal::open_for_review(path, &terms).unwrap();
+        let mut window = plan(&hashes);
+        window.first_request_id = id;
+        let verified = verify_short_receipt(&journal, &archive, window, &receipt.digest()).unwrap();
+        assert_eq!(verified.receipt, receipt);
+        assert_eq!(verified.journal_status, status);
+        assert_eq!(verified.journal_match, relation);
+        assert_eq!(fs::read(log_path).unwrap(), before);
+    };
+    drop(RecoveryJournal::create(&path, &terms).unwrap());
+    check(&path, FIRST_ID, selected, Status::Empty, ShortJournalMatch::Unrecorded);
+
+    let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
+    journal.append(Event::Charge(selected.digest(), ShortEvidence::Rpc {
+        block_json: short_json().as_bytes().to_vec(), capture_digest: selected.capture_digest,
+        block_hash: selected.block_hash,
+    })).unwrap();
+    drop(journal);
+    check(&path, FIRST_ID, selected, Status::RecoveryOutcomeUnknown, ShortJournalMatch::ExactCharge);
+    check(&path, FIRST_ID + 1, second, Status::RecoveryOutcomeUnknown, ShortJournalMatch::DifferentCharge);
+
+    let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
+    journal.append(Event::Completion(fixtures.completion)).unwrap();
+    drop(journal);
+    check(&path, FIRST_ID, selected, Status::LongCompletionRetained, ShortJournalMatch::ExactCharge);
+
+    let alternate_path = directory();
+    let mut journal = RecoveryJournal::create(&alternate_path, &terms).unwrap();
+    let alternate = serde_json::to_vec_pretty(&serde_json::from_str::<Value>(short_json()).unwrap()).unwrap();
+    assert_ne!(alternate.as_slice(), short_json().as_bytes());
+    let alternate_digest = Sha256::digest(&alternate).into();
+    journal.append(Event::Charge(selected.digest(), ShortEvidence::Rpc {
+        block_json: alternate, capture_digest: alternate_digest, block_hash: selected.block_hash,
+    })).unwrap();
+    drop(journal);
+    check(&alternate_path, FIRST_ID, selected, Status::RecoveryOutcomeUnknown, ShortJournalMatch::DifferentCharge);
 }
 
 #[test]

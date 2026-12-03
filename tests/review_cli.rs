@@ -4,12 +4,16 @@ use std::{collections::VecDeque, env, fs, io::{self, BufRead, BufReader, Read, W
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ptlc_crypto_core::{AdaptorPoint, VerificationKey, musig2_compat::import_legacy, nom_unlock::FixedUnlock};
-use ptlc_swap_engine::{LegTerms, PreparedTerms, RecoveryJournal, Terms, archive::ExchangeArchive,
+use ptlc_swap_engine::{LegTerms, PreparedTerms, RecoveryJournal, RpcObservation, Terms, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionPlan, LegBlocks, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RpcLegEvidence}, funding, payout,
     local_http::LoopbackHttpSource, scan::{ObservationSource, Receipt}, view::{MomentumId, ProducerPin, ProducerPins, Selection, Transcript},
     view_history::{AnchorPin, ViewHistory}};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+#[allow(dead_code)]
+#[path = "../src/bin/common/config.rs"]
+mod cli_config;
 
 fn private_directory(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -626,8 +630,19 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
         "schema":"ptlc-nom-short-receipt-check-v1","source_id":hex(&source_id),
         "receipt":digest,"block_hash":block["hash"],
         "membership":{"status":"outside_selected_view","checkpoint":hex(&checkpoint.digest),"momentum":null},
+        "journal":{"status":"empty","admission":"unrecorded"},
     }));
 
+    config["policy"]["require_journal_match"] = json!(true);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    for (output, code) in [(verify_short(&input, digest), "short_journal_mismatch"),
+        (observe("--find-short", &input), "journal_match_policy")]
+    {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap()["code"], code);
+    }
+    config["policy"]["require_journal_match"] = json!(false);
     config["policy"]["required_checkpoint"] = Value::Null;
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let without_view = verify_short(&input, digest);
@@ -659,6 +674,29 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     assert!(wrong_window.stdout.is_empty());
     assert_eq!(serde_json::from_slice::<Value>(&wrong_window.stderr).unwrap()["code"], "rpc_reply");
     assert_eq!(retained_files(&root), archived);
+
+    drop(_read_only);
+    config["policy"]["known_hashes"] = json!([block["hash"]]);
+    config["policy"]["require_journal_match"] = json!(true);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, Option<Value>>(&input, "ptlc-nom-short-observation-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    journal.recover_from_rpc(RpcObservation {
+        block_json: &serde_json::to_vec(&block).unwrap(),
+        capture_digest: retained.receipt.capture_digest,
+        block_hash: retained.receipt.block_hash,
+        receipt_digest: retained.receipt.digest(),
+    }).unwrap();
+    drop(journal);
+
+    let recorded = retained_files(&root);
+    let _review_only = ReadOnlyStores::protect_selected(&root, &["journal", "views", "captures"]);
+    let confirmed = verify_short(&input, digest);
+    assert!(confirmed.status.success(), "{}", String::from_utf8_lossy(&confirmed.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&confirmed.stdout).unwrap()["journal"],
+        json!({"status":"long_completion_retained","admission":"exact_charge"}));
+    assert_eq!(retained_files(&root), recorded);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive, local_http::LoopbackHttpSource,
-    scan::{Inspection, ScanError, Window, inspect_attempts, verify_short_receipt},
+use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
+    scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts, verify_short_receipt},
     view::{AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +14,8 @@ struct Limits {
     producer_selection: Digest,
     required_checkpoint: Option<Digest>,
     baseline_checkpoint: Option<Digest>,
+    #[serde(default)]
+    require_journal_match: bool,
     transport: Transport,
     first_request_id: u64,
     known_hashes: Vec<Digest>,
@@ -40,6 +42,9 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
     if baseline.is_some() && (verify.is_none() || required.is_none()) {
         return Err("baseline_checkpoint".into());
     }
+    if limits.require_journal_match && verify.is_none() {
+        return Err("journal_match_policy".into());
+    }
     let paths = inputs.directories;
     let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
     let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
@@ -50,6 +55,9 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
         sender: limits.sender.0, first_account_height: limits.first_account_height };
     if let Some(selected) = verify {
         let verified = verify_short_receipt(&journal, &rpc, window, &selected.0).map_err(error_code)?;
+        if limits.require_journal_match && verified.journal_match != ShortJournalMatch::ExactCharge {
+            return Err("short_journal_mismatch".into());
+        }
         let reconciliation = match (baseline, required) {
             (Some(baseline), Some(selected)) => {
                 let change = history.reconcile_header(&baseline, &selected, &verified.block).map_err(|error| match error {
@@ -83,6 +91,7 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
             "schema":"ptlc-nom-short-receipt-check-v1","source_id":config::hex(&source_id),
             "receipt":config::hex(&verified.receipt.digest()),"block_hash":config::hex(&verified.block.hash),
             "membership":membership,
+            "journal":journal_status(verified.journal_status, verified.journal_match),
         });
         if let Some((baseline, selected, change)) = reconciliation {
             let relation = match change.relation {
@@ -126,6 +135,22 @@ fn membership_status(value: AccountMembership) -> Value {
             json!({"status":"different_block_at_position","momentum":momentum(id),"block_hash":config::hex(&block_hash)})
         }
     }
+}
+
+fn journal_status(status: Status, relation: ShortJournalMatch) -> Value {
+    let status = match status {
+        Status::Empty => "empty",
+        Status::RecoveryOutcomeUnknown => "recovery_outcome_unknown",
+        Status::LongCompletionRetained => "long_completion_retained",
+        Status::LongOriginalRetained => "long_original_retained",
+        Status::HandoffOutcomeUnknown => "handoff_outcome_unknown",
+    };
+    let admission = match relation {
+        ShortJournalMatch::Unrecorded => "unrecorded",
+        ShortJournalMatch::ExactCharge => "exact_charge",
+        ShortJournalMatch::DifferentCharge => "different_charge",
+    };
+    json!({"status":status,"admission":admission})
 }
 
 fn error_code(error: ScanError) -> &'static str {
