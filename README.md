@@ -388,6 +388,26 @@ callers. They verify the stored bytes under the selected terms and checkpoint.
 Write durability and handoff approval remain the responsibility of the
 exclusive owner.
 
+### Reproduce a saved review
+
+The receipt mode binds the resolution manifest digest, agreement digest, chain
+identifier and full review report. The report includes the selected head,
+producer selection, reference time and depth policy. Local paths stay in the
+input configuration. A receipt uses schema `ptlc-nom-resolution-receipt-v1`.
+Its digest is SHA-256 of the ASCII domain `Zenon/PTLC/NoM/review-receipt/v1`, a
+zero byte and the compact JSON serialization of `payload`.
+
+```sh
+cargo run --offline --release --bin ptlc-review -- --receipt REVIEW_CONFIG.json > RECEIPT.json
+cargo run --offline --release --bin ptlc-review -- --verify-receipt REVIEW_CONFIG.json RECEIPT.json
+```
+
+Preserve the emitted receipt bytes, including the terminal newline. Verification
+reads at most 16 KiB, reruns the archive checks and compares the resulting bytes.
+A successful match returns the digest under `ptlc-nom-resolution-receipt-check-v1`.
+The match is evidence that the selected offline review was reproduced. Source
+authority and any external endorsement require independent evidence.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -433,6 +453,7 @@ cargo test --offline --release
 [Native head and depth review verification](evidence/nom-head-review.json).
 [Native offline review command verification](evidence/nom-review-cli.json).
 [Native read-only review verification](evidence/nom-read-only-review.json).
+[Native reproducible review receipt verification](evidence/nom-review-receipts.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

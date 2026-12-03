@@ -132,19 +132,32 @@ pub struct Inputs {
     pub capture_manifest: [u8; 32],
 }
 
-pub fn read(path: &Path) -> Result<Inputs, &'static str> {
-    if !fs::metadata(path).map_err(|_| "config_read")?.is_file() {
-        return Err("config_read");
+pub enum InputError {
+    Read,
+    Size,
+}
+
+pub fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, InputError> {
+    if !fs::metadata(path).map_err(|_| InputError::Read)?.is_file() {
+        return Err(InputError::Read);
     }
-    let file = File::open(path).map_err(|_| "config_read")?;
-    if !file.metadata().map_err(|_| "config_read")?.is_file() {
-        return Err("config_read");
+    let file = File::open(path).map_err(|_| InputError::Read)?;
+    if !file.metadata().map_err(|_| InputError::Read)?.is_file() {
+        return Err(InputError::Read);
     }
     let mut payload = Vec::new();
-    file.take((MAX_CONFIG_BYTES + 1) as u64).read_to_end(&mut payload).map_err(|_| "config_read")?;
-    if payload.len() > MAX_CONFIG_BYTES {
-        return Err("config_size");
+    file.take((maximum + 1) as u64).read_to_end(&mut payload).map_err(|_| InputError::Read)?;
+    if payload.len() > maximum {
+        return Err(InputError::Size);
     }
+    Ok(payload)
+}
+
+pub fn read(path: &Path) -> Result<Inputs, &'static str> {
+    let payload = read_bounded(path, MAX_CONFIG_BYTES).map_err(|error| match error {
+        InputError::Read => "config_read",
+        InputError::Size => "config_size",
+    })?;
     let config: Config = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
     if config.schema != SCHEMA {
         return Err("config_schema");

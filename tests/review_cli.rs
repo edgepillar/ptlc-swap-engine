@@ -35,6 +35,28 @@ fn review(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(config).output().unwrap()
 }
 
+fn make_receipt(config: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--receipt").arg(config).output().unwrap()
+}
+
+fn verify_receipt(config: &Path, receipt: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--verify-receipt").arg(config).arg(receipt).output().unwrap()
+}
+
+fn receipt_digest(payload: &Value) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"Zenon/PTLC/NoM/review-receipt/v1\0");
+    digest.update(serde_json::to_vec(payload).unwrap());
+    hex(&digest.finalize())
+}
+
+fn assert_error(output: Output, code: &str) {
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error, json!({"schema":"ptlc-nom-resolution-error-v1", "code":code}));
+}
+
 fn configure(root: &Path) -> Value {
     let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
     let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
@@ -226,4 +248,82 @@ fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() 
         assert_eq!(error["code"], code);
     }
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn review_receipts_reproduce_independently_of_config_path_spelling() {
+    let root = directory();
+    let input = root.join("review.json");
+    let alternative = root.join("review alternate.json");
+    let receipt_path = root.join("review receipt.json");
+    let mut config = configure(&root);
+    let original_archives = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let original: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(original["schema"], "ptlc-nom-resolution-receipt-v1");
+    assert_eq!(original["payload"]["capture_manifest"], config["capture_manifest"]);
+    assert_eq!(original["payload"]["chain_id"], config["agreement"]["chain_id"]);
+    assert_eq!(original["digest"], receipt_digest(&original["payload"]));
+    let standalone: Value = serde_json::from_slice(&review(&input).stdout).unwrap();
+    assert_eq!(original["payload"]["report"], standalone);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+
+    config["directories"]["view_history"] = json!(root.join("views/./"));
+    fs::write(&alternative, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let replay = make_receipt(&alternative);
+    assert!(replay.status.success());
+    assert_eq!(replay.stdout, output.stdout);
+    fs::write(&receipt_path, &output.stdout).unwrap();
+    let checked = verify_receipt(&alternative, &receipt_path);
+    assert!(checked.status.success());
+    let verification: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(verification, json!({"schema":"ptlc-nom-resolution-receipt-check-v1", "receipt_digest":original["digest"], "verified":true}));
+    assert_eq!(retained_files(&root), original_archives);
+}
+
+#[test]
+fn review_receipts_reject_self_consistent_changes_and_a_different_policy() {
+    let root = directory();
+    let input = root.join("review.json");
+    let receipt_path = root.join("review receipt.json");
+    let mut config = configure(&root);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    let mut changed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    changed["payload"]["report"]["age_seconds"] = json!(0);
+    changed["digest"] = json!(receipt_digest(&changed["payload"]));
+    fs::write(&receipt_path, format!("{changed}\n")).unwrap();
+    assert_error(verify_receipt(&input, &receipt_path), "receipt_mismatch");
+
+    fs::write(&receipt_path, &output.stdout).unwrap();
+    config["policy"]["minimum_successors"] = json!(3);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert!(review(&input).status.success());
+    assert_error(verify_receipt(&input, &receipt_path), "receipt_mismatch");
+}
+
+#[test]
+fn review_receipt_verification_bounds_input_and_rechecks_the_archived_rpc_exchange() {
+    let root = directory();
+    let input = root.join("review.json");
+    let receipt_path = root.join("review receipt.json");
+    let config = configure(&root);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    fs::write(&receipt_path, vec![b' '; 16 * 1024 + 1]).unwrap();
+    assert_error(verify_receipt(&input, &receipt_path), "receipt_size");
+
+    fs::write(&receipt_path, &output.stdout).unwrap();
+    let object = fs::read_dir(root.join("rpc")).unwrap().next().unwrap().unwrap().path();
+    let mut changed = fs::read(&object).unwrap();
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(&object, &changed).unwrap();
+    assert_error(verify_receipt(&input, &receipt_path), "rpc_archive");
+    assert_eq!(fs::read(object).unwrap(), changed);
 }
