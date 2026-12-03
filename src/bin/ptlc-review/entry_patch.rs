@@ -38,6 +38,10 @@ impl StorageReview {
     pub(super) fn at(&self, checkpoint: MomentumId) -> Option<state::trace::StorageFacts> {
         self.trace.at(checkpoint)
     }
+
+    pub(super) fn expected_entry_sha256(&self) -> [u8; 32] {
+        self.trace.expected_entry_sha256()
+    }
 }
 
 pub(super) fn review(

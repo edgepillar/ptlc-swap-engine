@@ -47,6 +47,14 @@ The dumps were captured by the published native harness against source
 `45e1bbb48ce6fc19d44c5fbf59ccf5784981fced`.
 [Pinned native fixture generator](https://github.com/edgepillar/ptlc-research/blob/5d0b459e94869b9f724bceea00c68b9b98fe4da8/compatibility/nom_multi_rollback_test.go.txt#L168-L195).
 
+`fixtures/nom_long_create_native_patch_v1.json` projects the exact
+`after_vm_patch_hex` bytes, source hashes and public entry identifiers from
+the `long-create` event of the `complete` bilateral graph record. The fixture
+SHA-256 is `4bbaea07151c564c06ce0b39d8e43912bc47485af0c2a26533f75d6e59e9ae1a`.
+The retained account patch supplies a native storage-encoding control.
+Chain state verification uses the signed momentum patch commitment.
+[Pinned bilateral graph fixture](https://github.com/edgepillar/ptlc-research/blob/5d0b459e94869b9f724bceea00c68b9b98fe4da8/compatibility/fixtures/nom_bilateral_graph_v1.json).
+
 The patch reader is independently implemented from the release-pinned
 commitment and the wire format emitted by the selected GoLevelDB dependency.
 [NoM momentum packing](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/supervisor.go#L435-L460).

@@ -2,11 +2,12 @@ use std::num::NonZeroU64;
 
 use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
     Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, LegDepth, Review}}},
-    funding::{self, entry::state::trace::{Basis, Fact, StorageFacts}},
+    funding::{self, entry::state::trace::{Basis, Fact}},
     view::{AccountMembership, LongSendContext, MembershipChange, MomentumId}, view_history::Checkpoint};
 use serde_json::{Value, json};
 
-use super::{config::hex, entry_patch::storage_fact, observation_report::{journal_phase, membership_status, momentum, relation}};
+use super::{config::hex, entry_patch::{StorageReview, storage_fact},
+    observation_report::{journal_phase, membership_status, momentum, relation}};
 
 fn checkpoint(value: Checkpoint) -> Value {
     json!({"digest": hex(&value.digest), "tip": momentum(value.tip)})
@@ -140,22 +141,27 @@ pub(super) fn long_handoff_checks(
 }
 
 pub(super) fn entry_handoff_checks(
-    review: &Review, facts: StorageFacts, expires_at: u64, confirmation_budget: NonZeroU64,
-) -> Value {
+    review: &Review, storage: &StorageReview, expires_at: u64, confirmation_budget: NonZeroU64,
+) -> Result<Value, &'static str> {
+    let head = review.reconciliation.head.tip;
+    let facts = storage.at(head).ok_or("entry_handoff_head")?;
     let long = review.reconciliation.current.long;
     let accepted_at = long.and_then(|leg| match leg.unlock.funding {
         funding::Observation::AcceptedInView { receive_included_at, .. } => Some(receive_included_at),
         _ => None,
     });
+    let at_receive = accepted_at.map(|id| {
+        storage.at(id).map(|facts| facts.entry).ok_or("entry_handoff_create_momentum")
+    }).transpose()?.unwrap_or_default();
     let resolved = long.is_some_and(|leg| matches!(leg.resolution, Resolution::Claimed(_) | Resolution::Reclaimed(_)));
-    json!({
-        "checkpoint":momentum(review.reconciliation.head.tip),
+    Ok(json!({
+        "checkpoint":momentum(head),
         "current_entry":current_entry_check(facts.entry, resolved),
-        "funding_write":funding_write_check(facts.entry, accepted_at),
+        "funding_write":funding_write_check(at_receive, accepted_at, storage.expected_entry_sha256()),
         "reclaim_policy":reclaim_policy_check(facts.reclaim_lock),
         "deadline":entry_deadline(expires_at, review.tip_timestamp, review.policy.reference_time, confirmation_budget),
         "action_permission":"none",
-    })
+    }))
 }
 
 fn current_entry_check(fact: Fact, resolved: bool) -> Value {
@@ -171,11 +177,13 @@ fn current_entry_check(fact: Fact, resolved: bool) -> Value {
     result
 }
 
-fn funding_write_check(fact: Fact, accepted_at: Option<MomentumId>) -> Value {
-    let (status, reason) = match (accepted_at, fact) {
+fn funding_write_check(at_receive: Fact, accepted_at: Option<MomentumId>, expected_entry: [u8; 32]) -> Value {
+    let (status, reason) = match (accepted_at, at_receive) {
         (None, _) => ("unknown", "long_create_receive_unobserved"),
+        (Some(accepted), Fact::Known { basis: Basis::SignedPatch, momentum, value_sha256: Some(value) })
+            if accepted == momentum && value == expected_entry => ("observed", "long_entry_written_at_create_receive"),
         (Some(accepted), Fact::Known { basis: Basis::SignedPatch, momentum, value_sha256: Some(_) })
-            if accepted == momentum => ("observed", "long_entry_written_at_create_receive"),
+            if accepted == momentum => ("conflict", "long_entry_write_terms_mismatch"),
         (Some(_), Fact::Known { basis: Basis::SignedPatch, value_sha256: Some(_), .. }) =>
             ("conflict", "long_entry_write_at_different_momentum"),
         (Some(_), _) => ("unknown", "long_entry_write_unobserved"),
@@ -339,12 +347,14 @@ mod tests {
         assert_eq!(current_entry_check(snapshot, false)["status"], "unknown");
         assert_eq!(current_entry_check(Fact::Unobserved, false)["reason"], "long_entry_unobserved");
 
-        assert_eq!(funding_write_check(written, Some(receive)), json!({
+        assert_eq!(funding_write_check(written, Some(receive), [4; 32]), json!({
             "status":"observed", "reason":"long_entry_written_at_create_receive", "create_receive":momentum(receive),
         }));
-        assert_eq!(funding_write_check(written, Some(other))["reason"], "long_entry_write_at_different_momentum");
-        assert_eq!(funding_write_check(written, None)["status"], "unknown");
-        assert_eq!(funding_write_check(snapshot, Some(receive))["reason"], "long_entry_write_unobserved");
+        assert_eq!(funding_write_check(written, Some(receive), [7; 32])["reason"], "long_entry_write_terms_mismatch");
+        assert_eq!(funding_write_check(written, Some(other), [4; 32])["reason"], "long_entry_write_at_different_momentum");
+        assert_eq!(funding_write_check(written, None, [4; 32])["status"], "unknown");
+        assert_eq!(funding_write_check(snapshot, Some(receive), [4; 32])["reason"], "long_entry_write_unobserved");
+        assert_eq!(funding_write_check(deleted, Some(other), [4; 32])["status"], "unknown");
         assert_eq!(reclaim_policy_check(written)["reason"], "unexpected_long_reclaim_lock_in_view");
         assert_eq!(reclaim_policy_check(deleted)["status"], "observed");
         assert_eq!(reclaim_policy_check(snapshot)["status"], "unknown");

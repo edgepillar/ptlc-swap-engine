@@ -33,6 +33,7 @@ pub struct StorageFacts {
 #[derive(Debug, Eq, PartialEq)]
 pub struct Trace {
     checkpoints: Vec<(MomentumId, StorageFacts)>,
+    expected_entry_sha256: Hash,
 }
 
 impl Trace {
@@ -40,7 +41,12 @@ impl Trace {
         self.checkpoints.iter().find(|(id, _)| *id == checkpoint).map(|(_, facts)| *facts)
     }
 
-    pub(super) fn new(anchor: MomentumId, anchor_values: Option<[Option<&[u8]>; 2]>) -> Self {
+    /// SHA-256 of the agreement's canonical RC3 PTLC entry encoding.
+    pub fn expected_entry_sha256(&self) -> Hash {
+        self.expected_entry_sha256
+    }
+
+    pub(super) fn new(anchor: MomentumId, anchor_values: Option<[Option<&[u8]>; 2]>, expected_entry: &[u8]) -> Self {
         let facts = if let Some([entry, lock]) = anchor_values {
             StorageFacts {
                 entry: known(Basis::AnchorSnapshot, anchor, entry),
@@ -49,7 +55,7 @@ impl Trace {
         } else {
             StorageFacts::default()
         };
-        Self { checkpoints: vec![(anchor, facts)] }
+        Self { checkpoints: vec![(anchor, facts)], expected_entry_sha256: Sha256::digest(expected_entry).into() }
     }
 
     pub(super) fn observe(&mut self, checkpoint: MomentumId, [entry, lock]: [KeyChange<'_>; 2]) {
@@ -85,7 +91,7 @@ mod tests {
         let anchor = MomentumId { height: 4, hash: [1; 32] };
         let common = MomentumId { height: 5, hash: [2; 32] };
         let next = MomentumId { height: 6, hash: [3; 32] };
-        let mut trace = Trace::new(anchor, Some([Some(b"entry"), None]));
+        let mut trace = Trace::new(anchor, Some([Some(b"entry"), None]), b"entry");
         let write = KeyChange::Written { momentum: common, value: b"lock" };
         trace.observe(common, [KeyChange::Unobserved, write]);
         trace.observe(next, [KeyChange::Deleted { momentum: next }, write]);
@@ -102,5 +108,7 @@ mod tests {
         assert_eq!(after.entry, Fact::Known { basis: Basis::SignedPatch, momentum: next, value_sha256: None });
         assert_eq!(after.reclaim_lock, trace.at(common).unwrap().reclaim_lock);
         assert_eq!(trace.at(MomentumId { hash: [4; 32], ..common }), None);
+        let expected: Hash = Sha256::digest(b"entry").into();
+        assert_eq!(trace.expected_entry_sha256(), expected);
     }
 }

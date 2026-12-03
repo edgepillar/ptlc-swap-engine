@@ -494,11 +494,16 @@ reports the entry's current storage state, the match between the entry write
 and a verified Create receive, and the companion reclaim-lock state. In the
 plain Create profile a signed reclaim-lock write is a conflict. A snapshot
 fact supplies conditional context while its authority remains unverified.
+The Create link compares the exact agreed entry bytes at the verified receive
+momentum. It retains that historical result when later patches change the
+current state. The account block hash omits `ChangesHash`, so the link
+requires the signed momentum patch at the receive checkpoint.
 The deadline check uses the selected tip time, review reference time and
 configured long confirmation budget, with the bound strictly before expiry.
 Funding acceptance, source authority, execution and finality retain their
 own evidence requirements. The result carries `action_permission: "none"`.
 [Pinned Create receive storage behavior](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L285-L315).
+[Pinned account hash fields](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/account_block.go#L241-L280).
 [Pinned Unlock expiry comparison](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L413-L424).
 
 For a retained RC3 `embedded.ptlc.getById` exchange, set

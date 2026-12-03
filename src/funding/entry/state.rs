@@ -79,12 +79,14 @@ pub fn replay_long_with_reclaim_lock(
 ) -> Result<EntryObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
     let [entry, reclaim_lock] = storage_keys(terms);
-    let mut storage = trace::Trace::new(view.anchor(), None);
+    let canonical = long_value(terms, funding, assets);
+    let expected_entry = canonical.as_flattened();
+    let mut storage = trace::Trace::new(view.anchor(), None, expected_entry);
     let [entry_change, reclaim_change] = patch::replay_keys(
         view, patches, [&entry, &reclaim_lock], |id, changes| storage.observe(id, changes),
     ).map_err(Error::Patch)?;
     Ok(EntryObservation {
-        entry: match_long_change(entry_change, terms, funding, assets)?,
+        entry: match_long_change(entry_change, expected_entry)?,
         reclaim_lock: reclaim_observation(reclaim_change, None),
         storage,
     })
@@ -102,12 +104,14 @@ pub fn replay_long_from_snapshot(
     let keys = [entry.as_slice(), reclaim_lock.as_slice()];
     let snapshot = snapshot::verify_keys(view, snapshot, keys).map_err(Error::Snapshot)?;
     let [anchor_entry, anchor_lock] = snapshot.values;
+    let canonical = long_value(terms, funding, assets);
+    let expected_entry = canonical.as_flattened();
     let anchor_state = match anchor_entry {
         None => AnchorState::Absent,
-        Some(value) if value == long_value(terms, funding, assets).as_flattened() => AnchorState::MatchedTerms,
+        Some(value) if value == expected_entry => AnchorState::MatchedTerms,
         Some(_) => return Err(Error::SnapshotTermsMismatch),
     };
-    let mut storage = trace::Trace::new(snapshot.anchor, Some(snapshot.values));
+    let mut storage = trace::Trace::new(snapshot.anchor, Some(snapshot.values), expected_entry);
     let [entry_change, reclaim_change] = if view.successor_count() == 0 && patches.is_empty() {
         [KeyChange::Unobserved; 2]
     } else {
@@ -118,7 +122,7 @@ pub fn replay_long_from_snapshot(
         anchor: snapshot.anchor,
         snapshot_sha256: snapshot.snapshot_sha256,
         anchor_state,
-        last_change: match_long_change(entry_change, terms, funding, assets)?,
+        last_change: match_long_change(entry_change, expected_entry)?,
         reclaim_lock: reclaim_observation(reclaim_change, Some((snapshot.anchor, anchor_lock))),
         storage,
     })
@@ -179,12 +183,10 @@ fn reclaim_lock_value(value: &[u8]) -> ReclaimLockState {
     }
 }
 
-fn match_long_change(
-    change: KeyChange<'_>, terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
-) -> Result<Observation, Error> {
+fn match_long_change(change: KeyChange<'_>, expected: &[u8]) -> Result<Observation, Error> {
     match change {
         KeyChange::Written { momentum, value } => {
-            if value != long_value(terms, funding, assets).as_flattened() {
+            if value != expected {
                 return Err(Error::TermsMismatch);
             }
             Ok(Observation::MatchedTerms { written_at: momentum })

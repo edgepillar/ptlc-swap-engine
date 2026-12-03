@@ -194,10 +194,9 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 &terms, &inputs.funding, &inputs.assets,
             )?;
             if pins.include_entry_handoff_checks {
-                let facts = reviewed.storage.at(evaluated.reconciliation.head.tip).ok_or("entry_handoff_head")?;
                 let budget = limits.long_confirmation_after_short_seconds.ok_or("long_confirmation_budget_required")?;
                 long_report["handoff_checks"]["entry"] =
-                    report::entry_handoff_checks(&evaluated, facts, inputs.funding.long.expires_at, budget);
+                    report::entry_handoff_checks(&evaluated, &reviewed.storage, inputs.funding.long.expires_at, budget)?;
             }
             long_report["entry_patch_window"] = reviewed.report;
             entry_storage = Some(reviewed.storage);

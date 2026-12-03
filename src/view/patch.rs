@@ -92,7 +92,7 @@ fn apply_operations<'a>(
     Ok(())
 }
 
-fn read_record<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], Option<&'a [u8]>)> {
+pub(crate) fn read_record<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], Option<&'a [u8]>)> {
     let (&kind, rest) = bytes.split_first()?;
     *bytes = rest;
     let key = read_field(bytes)?;
