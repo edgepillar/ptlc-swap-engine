@@ -209,6 +209,12 @@ fn scan_transcript_replays_a_match_and_checks_its_complete_scope() {
     let replayed = archive.verify(&journal, plan(&hashes), &recorded.digest).unwrap();
     assert_eq!(replayed.queries, 2);
     assert!(matches!(replayed.inspection, Inspection::Matched(other) if other == receipt));
+    let verified = archive.verify_witness(&journal, plan(&hashes), &recorded.digest, &receipt.digest()).unwrap();
+    assert_eq!(verified.receipt, receipt);
+    assert_eq!(verified.block.hash, hashes[0]);
+    assert_eq!(verified.journal_match, ShortJournalMatch::Unrecorded);
+    assert!(matches!(archive.verify_witness(&journal, plan(&hashes), &recorded.digest, &[9; 32]),
+        Err(ScanError::TranscriptReceipt)));
 
     let different_unused_height = Window { first_account_height: 3, ..plan(&hashes) };
     assert!(matches!(archive.verify(&journal, different_unused_height, &recorded.digest), Err(ScanError::Transcript)));

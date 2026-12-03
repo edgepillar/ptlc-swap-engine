@@ -14,6 +14,7 @@ struct Limits {
     producer_selection: Digest,
     required_checkpoint: Option<Digest>,
     baseline_checkpoint: Option<Digest>,
+    short_scan_transcript: Option<Digest>,
     #[serde(default)]
     require_journal_match: bool,
     transport: Transport,
@@ -53,6 +54,9 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
     if limits.require_journal_match && !verify_receipt {
         return Err("journal_match_policy".into());
     }
+    if limits.short_scan_transcript.is_some() && !verify_receipt {
+        return Err("short_scan_policy".into());
+    }
     let journal = inputs.open_journal(&terms)?;
     let paths = inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
@@ -65,9 +69,14 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
         let checked = archive.verify(&journal, window, &selected.0).map_err(scan_archive_error)?;
         return Ok(scan_report(checked, source_id));
     }
-    let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
     if let Action::VerifyReceipt(selected) = action {
-        let verified = verify_short_receipt(&journal, &rpc, window, &selected.0).map_err(error_code)?;
+        let verified = if let Some(transcript) = limits.short_scan_transcript {
+            let archive = ScanArchive::open(&paths.captures).map_err(|_| "scan_archive")?;
+            archive.verify_witness(&journal, window, &transcript.0, &selected.0).map_err(scan_archive_error)?
+        } else {
+            let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
+            verify_short_receipt(&journal, &rpc, window, &selected.0).map_err(error_code)?
+        };
         if limits.require_journal_match && verified.journal_match != ShortJournalMatch::ExactCharge {
             return Err("short_journal_mismatch".into());
         }
@@ -106,6 +115,9 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
             "membership":membership,
             "journal":journal_status(verified.journal_status, verified.journal_match),
         });
+        if let Some(transcript) = limits.short_scan_transcript {
+            result["transcript"] = json!(config::hex(&transcript.0));
+        }
         if let Some((baseline, selected, change)) = reconciliation {
             let relation = match change.relation {
                 Relation::Same => "same",
@@ -119,6 +131,7 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
         }
         return Ok(result);
     }
+    let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
     let mut source = LoopbackHttpSource::new(&transport.curl, transport.endpoint, transport.operator_source.0, rpc)
         .map_err(|_| "rpc_transport")?;
     if matches!(action, Action::RecordScan) {
@@ -190,6 +203,7 @@ fn error_code(error: ScanError) -> &'static str {
         ScanError::Read(_) => "rpc_read",
         ScanError::ReplySize | ScanError::ReplyShape | ScanError::ReplyBinding => "rpc_reply",
         ScanError::Transcript => "scan_transcript",
+        ScanError::TranscriptReceipt => "scan_receipt",
         ScanError::Retention(_) => "rpc_archive",
         ScanError::Journal(_) => "recovery_journal",
     }

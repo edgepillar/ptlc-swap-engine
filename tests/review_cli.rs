@@ -654,6 +654,13 @@ fn short_scan_command_replays_a_complete_no_witness_scan_offline() {
     let replayed = verify();
     assert!(replayed.status.success(), "{}", String::from_utf8_lossy(&replayed.stderr));
     assert_eq!(replayed.stdout, recorded.stdout);
+    config["policy"]["short_scan_transcript"] = json!(digest);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let no_witness = verify_short(&input, &hex(&[9; 32]));
+    assert_eq!(no_witness.status.code(), Some(1));
+    assert!(no_witness.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&no_witness.stderr).unwrap()["code"], "scan_receipt");
+    config["policy"].as_object_mut().unwrap().remove("short_scan_transcript");
     config["policy"]["first_account_height"] = json!(3);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let refused = verify();
@@ -719,11 +726,13 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
         "sender":hex(&sender), "transport":config["policy"]["transport"]});
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let prior_files = retained_files(&root);
-    let _read_only = ReadOnlyStores::protect_selected(&root, &["journal", "views", "captures"]);
+    let _read_only = ReadOnlyStores::protect_selected(&root, &["journal", "views"]);
     let expected_request = json!({"jsonrpc":"2.0","id":51,"method":"ledger.getAccountBlockByHash","params":[block["hash"]]});
     let expected_reply = reply(51, block.clone());
     let served_reply = expected_reply.clone();
-    let server = thread::spawn(move || serve_observation(listener, [(expected_request, served_reply)]));
+    let served_request = expected_request.clone();
+    let individual_listener = listener.try_clone().unwrap();
+    let server = thread::spawn(move || serve_observation(individual_listener, [(served_request, served_reply)]));
     let output = observe("--find-short", &input);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stderr.is_empty());
@@ -743,20 +752,41 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
         assert_eq!(fs::read(path).unwrap(), original);
     }
 
+    let server = thread::spawn(move || serve_observation(listener, [(expected_request, expected_reply)]));
+    let scan = observe("--record-short-scan", &input);
+    assert!(scan.status.success(), "{}", String::from_utf8_lossy(&scan.stderr));
+    server.join().unwrap();
+    let scan: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(scan["receipt"], result["receipt"]);
+    assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 1);
     let archived = retained_files(&root);
-    let _rpc_read_only = ReadOnlyStores::protect_selected(&root, &["rpc"]);
+    let _capture_read_only = ReadOnlyStores::protect_selected(&root, &["rpc", "captures"]);
     config["policy"]["transport"]["curl"] = json!(root.join("unavailable fixture curl"));
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let digest = result["receipt"].as_str().unwrap();
     let offline = verify_short(&input, digest);
     assert!(offline.status.success(), "{}", String::from_utf8_lossy(&offline.stderr));
     assert!(!String::from_utf8_lossy(&offline.stdout).contains(root.to_str().unwrap()));
-    assert_eq!(serde_json::from_slice::<Value>(&offline.stdout).unwrap(), json!({
+    let offline_report: Value = serde_json::from_slice(&offline.stdout).unwrap();
+    assert_eq!(offline_report, json!({
         "schema":"ptlc-nom-short-receipt-check-v1","source_id":hex(&source_id),
         "receipt":digest,"block_hash":block["hash"],
         "membership":{"status":"outside_selected_view","checkpoint":hex(&checkpoint.digest),"momentum":null},
         "journal":{"status":"empty","admission":"unrecorded"},
     }));
+
+    config["policy"]["short_scan_transcript"] = scan["transcript"].clone();
+    config["directories"]["rpc"] = json!(root.join("unavailable individual receipt archive"));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let from_scan = verify_short(&input, digest);
+    assert!(from_scan.status.success(), "{}", String::from_utf8_lossy(&from_scan.stderr));
+    let mut scan_report: Value = serde_json::from_slice(&from_scan.stdout).unwrap();
+    assert_eq!(scan_report.as_object_mut().unwrap().remove("transcript"), Some(scan["transcript"].clone()));
+    assert_eq!(scan_report, offline_report);
+    let wrong_receipt = verify_short(&input, &hex(&[9; 32]));
+    assert_eq!(wrong_receipt.status.code(), Some(1));
+    assert!(wrong_receipt.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&wrong_receipt.stderr).unwrap()["code"], "scan_receipt");
 
     config["policy"]["require_journal_match"] = json!(true);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
@@ -797,7 +827,7 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     let wrong_window = verify_short(&input, digest);
     assert_eq!(wrong_window.status.code(), Some(1));
     assert!(wrong_window.stdout.is_empty());
-    assert_eq!(serde_json::from_slice::<Value>(&wrong_window.stderr).unwrap()["code"], "rpc_reply");
+    assert_eq!(serde_json::from_slice::<Value>(&wrong_window.stderr).unwrap()["code"], "scan_transcript");
     config["required_journal_checkpoint"] = json!(hex(&[9; 32]));
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let refused = verify_short(&input, digest);
@@ -823,7 +853,7 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     drop(journal);
 
     let recorded = retained_files(&root);
-    let _review_only = ReadOnlyStores::protect_selected(&root, &["journal", "views", "captures"]);
+    let _review_only = ReadOnlyStores::protect_selected(&root, &["journal", "views"]);
     let confirmed = verify_short(&input, digest);
     assert!(confirmed.status.success(), "{}", String::from_utf8_lossy(&confirmed.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&confirmed.stdout).unwrap()["journal"],

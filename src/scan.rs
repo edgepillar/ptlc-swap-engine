@@ -70,6 +70,7 @@ pub enum ScanError {
     ReplyShape,
     ReplyBinding,
     Transcript,
+    TranscriptReceipt,
     Retention(io::Error),
     Journal(Error),
 }
@@ -277,6 +278,22 @@ struct Match {
     block: AccountHeader,
 }
 
+impl Match {
+    fn review(self, journal: &ReviewJournal<'_>, journal_status: Status) -> VerifiedShortReceipt {
+        let journal_match = match journal.journal().state.short.as_ref() {
+            None => ShortJournalMatch::Unrecorded,
+            Some((charge, ShortEvidence::Rpc { block_json, capture_digest, block_hash }))
+                if charge == &self.receipt.digest() && capture_digest == &self.receipt.capture_digest
+                    && block_hash == &self.receipt.block_hash && block_json.as_slice() == self.capture.get().as_bytes() =>
+            {
+                ShortJournalMatch::ExactCharge
+            }
+            Some(_) => ShortJournalMatch::DifferentCharge,
+        };
+        VerifiedShortReceipt { receipt: self.receipt, block: self.block, journal_status, journal_match }
+    }
+}
+
 struct ReplyVerifier<'a, 't> {
     journal: &'a RecoveryJournal<'t>,
     source_id: Hash,
@@ -294,6 +311,16 @@ struct Search {
     queries: usize,
     skipped_objects: usize,
     pool_limit_reached: bool,
+}
+
+impl Search {
+    fn inspection(&self) -> Inspection {
+        match &self.matched {
+            Some(matched) => Inspection::Matched(matched.receipt),
+            None => Inspection::NoWitnessInReplies { queries: self.queries, skipped_objects: self.skipped_objects,
+                pool_limit_reached: self.pool_limit_reached },
+        }
+    }
 }
 
 impl ReplyVerifier<'_, '_> {
@@ -479,17 +506,7 @@ pub fn verify_short_receipt(
     if matched.receipt != retained.receipt {
         return Err(ScanError::ReplyBinding);
     }
-    let journal_match = match journal.journal().state.short.as_ref() {
-        None => ShortJournalMatch::Unrecorded,
-        Some((charge, ShortEvidence::Rpc { block_json, capture_digest, block_hash }))
-            if charge == digest && capture_digest == &matched.receipt.capture_digest
-                && block_hash == &matched.receipt.block_hash && block_json.as_slice() == matched.capture.get().as_bytes() =>
-        {
-            ShortJournalMatch::ExactCharge
-        }
-        Some(_) => ShortJournalMatch::DifferentCharge,
-    };
-    Ok(VerifiedShortReceipt { receipt: matched.receipt, block: matched.block, journal_status, journal_match })
+    Ok(matched.review(journal, journal_status))
 }
 
 /// Verify and retain a short witness from a bounded scan under a shared read-only journal lock.
@@ -509,11 +526,7 @@ fn inspect_using<S: ObservationSource>(
     trace: Option<&mut Vec<trace::CapturedExchange>>,
 ) -> Result<Inspection, ScanError> {
     journal.status().map_err(ScanError::Journal)?;
-    let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal.journal(), source, window, trace)?;
-    Ok(match matched {
-        Some(matched) => Inspection::Matched(matched.receipt),
-        None => Inspection::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached },
-    })
+    Ok(find_attempt(journal.journal(), source, window, trace)?.inspection())
 }
 
 /// Scan known block identifiers, the sender's pool, then one account history window.

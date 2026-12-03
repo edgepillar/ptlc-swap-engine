@@ -614,6 +614,14 @@ selection, the membership status is `not_checked`. A receipt covers its
 retained exchange. Coverage of earlier attempts and finality require
 separate evidence.
 
+To select a matched receipt from a complete scan, use its reported
+`receipt` digest with `--verify-short` and set
+`policy.short_scan_transcript` to the reported `transcript` digest.
+The command replays the whole scan before comparing the selected witness
+with the journal and any requested view checkpoints. The response
+includes the transcript digest. This path reads the witness from the
+transcript without creating a second archive copy.
+
 The `journal` report gives the reviewed recovery phase and whether the
 receipt is unrecorded, matches the exact short RPC charge, or differs
 from the charge. Exact matching checks the receipt digest, node block

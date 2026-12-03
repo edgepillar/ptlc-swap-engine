@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::{Hash, ReviewJournal, archive::PrivateDirectory};
 
 use super::{Inspection, MAX_KNOWN_HASHES, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ObservationSource,
-    POOL_PAGES, Receipt, ScanError, Window, inspect_attempts, inspect_using};
+    POOL_PAGES, Receipt, ScanError, Search, VerifiedShortReceipt, Window, find_attempt, inspect_using};
 
 const MAGIC: &[u8] = b"PTLC-NOM-SHORT-SCAN-v1\0";
 const MAX_EXCHANGES: usize = MAX_KNOWN_HASHES + POOL_PAGES as usize + 1;
@@ -136,6 +136,25 @@ impl ScanArchive {
     pub fn verify(&self, journal: &ReviewJournal<'_>, window: Window<'_>, digest: &Hash)
         -> Result<RecordedScan, ScanError>
     {
+        journal.status().map_err(ScanError::Journal)?;
+        let checked = self.replay(journal, window, digest)?;
+        Ok(RecordedScan { digest: *digest, queries: checked.queries, inspection: checked.inspection() })
+    }
+
+    /// Replay the complete transcript and review the independently selected witness receipt.
+    pub fn verify_witness(&self, journal: &ReviewJournal<'_>, window: Window<'_>, transcript: &Hash, receipt: &Hash)
+        -> Result<VerifiedShortReceipt, ScanError>
+    {
+        let status = journal.status().map_err(ScanError::Journal)?;
+        let matched = self.replay(journal, window, transcript)?.matched.ok_or(ScanError::TranscriptReceipt)?;
+        if &matched.receipt.digest() != receipt {
+            return Err(ScanError::TranscriptReceipt);
+        }
+        Ok(matched.review(journal, status))
+    }
+
+    fn replay(&self, journal: &ReviewJournal<'_>, window: Window<'_>, digest: &Hash) -> Result<Search, ScanError>
+    {
         let scope = scope(journal, &window)?;
         let path = self.0.digest_path(digest, "nscan");
         let file = self.0.open_read(&path).map_err(ScanError::Retention)?;
@@ -144,13 +163,16 @@ impl ScanArchive {
             return Err(ScanError::Transcript);
         }
         let exchanges = decode(&raw, &scope)?;
-        let queries = exchanges.len();
         let mut source = Replay { source_id: window.source_id, exchanges, mismatched: false };
-        let inspection = inspect_attempts(journal, &mut source, window);
-        if source.mismatched || !source.exchanges.is_empty() {
+        let checked = find_attempt(journal.journal(), &mut source, window, None);
+        if source.mismatched {
             return Err(ScanError::Transcript);
         }
-        Ok(RecordedScan { digest: *digest, queries, inspection: inspection? })
+        let checked = checked?;
+        if !source.exchanges.is_empty() {
+            return Err(ScanError::Transcript);
+        }
+        Ok(checked)
     }
 }
 
