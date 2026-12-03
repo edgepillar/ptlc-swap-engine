@@ -269,6 +269,12 @@ validity, inclusion and lock satisfaction are distinct fields. Canonicality,
 finality and relay policy are unestablished. `action_permission` is `none`.
 [BIP113 previous-block median time](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0113.mediawiki#specification).
 
+The locked native suite passed 210 engine cases and 21 core cases on
+`aarch64-apple-darwin`. Two signed synthetic refunds covered height and
+time locks. Five selected inclusion windows exercised equality,
+first eligibility, and incomplete previous-header history.
+[Native refund witness and inclusion clock verification](evidence/bitcoin-refund-witness-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
