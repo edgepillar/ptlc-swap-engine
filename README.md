@@ -717,6 +717,19 @@ On failure, `journal_busy` indicates a held exclusive lock.
 `journal_unavailable` identify mismatched terms, rejected storage or journal
 bytes, and a missing journal path, respectively.
 
+Compare two local journal copies using their observation configurations.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json
+```
+
+Both copies must validate under the same terms and meet any required
+checkpoint in their configuration. The report includes their latest
+common checkpoint, each copy's tail and phase, and one of `same`,
+`left_is_prefix`, `right_is_prefix` or `diverged`. The relation describes
+the retained histories. Use an independently held checkpoint to establish
+which history satisfies the operator's recovery policy.
+
 Keep the returned `journal_checkpoint` outside the journal's backup and
 restore boundary. Give a trusted digest as the top-level
 `required_journal_checkpoint` in an observation, short witness scan,

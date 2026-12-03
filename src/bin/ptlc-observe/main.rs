@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{Error, PreparedTerms, Status, archive::ExchangeArchive,
+use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, Status, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
@@ -124,11 +124,41 @@ fn journal_status_error(error: Error) -> &'static str {
     }
 }
 
-fn run(action: Action, path: &Path) -> Result<Value, Failure> {
-    let mut inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
+fn observation_inputs(path: &Path) -> Result<config::Inputs<Limits, Option<Digest>>, Failure> {
+    let inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
     if inputs.capture_manifest.is_some() {
         return Err("config_format".into());
     }
+    Ok(inputs)
+}
+
+fn compare_journals(left: &Path, right: &Path) -> Result<Value, Failure> {
+    let left = observation_inputs(left)?;
+    let right = observation_inputs(right)?;
+    let left_terms = PreparedTerms::new(&left.terms).map_err(|_| "terms")?;
+    let right_terms = PreparedTerms::new(&right.terms).map_err(|_| "terms")?;
+    let left_journal = left.open_journal(&left_terms).map_err(journal_status_error)?;
+    let right_journal = right.open_journal(&right_terms).map_err(journal_status_error)?;
+    let result = left_journal.compare(&right_journal).map_err(journal_status_error)?;
+    let relation = match result.relation {
+        JournalRelation::Same => "same",
+        JournalRelation::LeftIsPrefix => "left_is_prefix",
+        JournalRelation::RightIsPrefix => "right_is_prefix",
+        JournalRelation::Diverged => "diverged",
+    };
+    Ok(json!({
+        "schema":"ptlc-nom-journal-comparison-v1",
+        "relation":relation,
+        "common_checkpoint":config::hex(&result.common_checkpoint),
+        "left":{"journal_checkpoint":config::hex(&result.left_checkpoint),"status":journal_phase(result.left_status),
+            "required_journal_checkpoint":left.required_journal_checkpoint.map(|pin| config::hex(&pin))},
+        "right":{"journal_checkpoint":config::hex(&result.right_checkpoint),"status":journal_phase(result.right_status),
+            "required_journal_checkpoint":right.required_journal_checkpoint.map(|pin| config::hex(&pin))},
+    }))
+}
+
+fn run(action: Action, path: &Path) -> Result<Value, Failure> {
+    let mut inputs = observation_inputs(path)?;
     if matches!(action, Action::JournalCheckpoint | Action::JournalStatus) {
         let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
         let report_status = matches!(action, Action::JournalStatus);
@@ -197,13 +227,14 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--journal-checkpoint|--journal-status|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--journal-checkpoint|--journal-status|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => run(Action::JournalCheckpoint, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--journal-status" => run(Action::JournalStatus, Path::new(&path)),
+        (Some(flag), Some(left), Some(right), None) if flag == "--compare-journals" => compare_journals(Path::new(&left), Path::new(&right)),
         (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--find-short" => find::run(Path::new(&path), find::Action::Find),

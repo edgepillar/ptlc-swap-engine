@@ -663,6 +663,83 @@ fn journal_status_distinguishes_lock_contention_from_invalid_inputs() {
 }
 
 #[test]
+fn compare_journals_reports_exact_prefixes_and_divergence_under_read_locks() {
+    let left = directory();
+    let right = directory();
+    let foreign = directory();
+    let views: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let entries = signed_entries(&views);
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let write_config = |root: &Path, setup| {
+        let (review, prior) = configure_archives(root, setup);
+        let mut config = observation_config(&review, prior, endpoint, &entries[1]);
+        for store in ["view_history", "captures", "rpc"] {
+            config["directories"][store] = json!(root.join(format!("unavailable {store}")));
+        }
+        config["policy"]["transport"]["curl"] = json!(root.join("unavailable fixture curl"));
+        let path = root.join("journal comparison input.json");
+        fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        (path, config)
+    };
+    let (left_input, _) = write_config(&left, ArchiveSetup::RetainedLongOriginal);
+    let (right_input, mut right_config) = write_config(&right, ArchiveSetup::Review);
+    let (foreign_input, _) = write_config(&foreign, ArchiveSetup::Compare { source: [1; 32], prefix: false, context: 4 });
+    let compare = |first: &Path, second: &Path| Command::new(env!("CARGO_BIN_EXE_ptlc-observe"))
+        .arg("--compare-journals").arg(first).arg(second).output().unwrap();
+    let report = |first, second| {
+        let output = compare(first, second);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let left_before = retained_files(&left);
+    let right_before = retained_files(&right);
+    let _left_read_only = ReadOnlyStores::protect(&left);
+    let prefix = report(&left_input, &right_input);
+    assert_eq!(prefix["schema"], "ptlc-nom-journal-comparison-v1");
+    assert_eq!(prefix["relation"], "right_is_prefix");
+    assert_eq!(prefix["common_checkpoint"], prefix["right"]["journal_checkpoint"]);
+    assert_eq!(prefix["left"]["status"], "long_original_retained");
+    assert_eq!(prefix["right"]["status"], "empty");
+    assert_eq!(report(&right_input, &left_input)["relation"], "left_is_prefix");
+    let same = report(&left_input, &left_input);
+    assert_eq!(same["relation"], "same");
+    assert_eq!(same["common_checkpoint"], prefix["left"]["journal_checkpoint"]);
+    let mismatched = compare(&left_input, &foreign_input);
+    assert_eq!(mismatched.status.code(), Some(1));
+    assert!(mismatched.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&mismatched.stderr).unwrap()["code"], "journal_agreement_mismatch");
+
+    right_config["required_journal_checkpoint"] = prefix["left"]["journal_checkpoint"].clone();
+    fs::write(&right_input, serde_json::to_vec(&right_config).unwrap()).unwrap();
+    let rollback = compare(&left_input, &right_input);
+    assert_eq!(rollback.status.code(), Some(1));
+    assert!(rollback.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&rollback.stderr).unwrap()["code"], "required_journal_checkpoint");
+    assert_eq!(retained_files(&right), right_before);
+
+    right_config["required_journal_checkpoint"] = prefix["common_checkpoint"].clone();
+    fs::write(&right_input, serde_json::to_vec(&right_config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, Option<Value>>(&right_input, "ptlc-nom-collection-observation-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let short: Value = serde_json::from_slice::<Value>(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap()["short"].clone();
+    let original = STANDARD.decode(short["unlock_original"].as_str().unwrap()).unwrap();
+    let mut writer = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    writer.recover(ShortObservation { selection: unlock_selection(&short, &original), receipt_digest: [9; 32] }).unwrap();
+    drop(writer);
+
+    let right_diverged = retained_files(&right);
+    let _right_read_only = ReadOnlyStores::protect(&right);
+    let diverged = report(&left_input, &right_input);
+    assert_eq!(diverged["relation"], "diverged");
+    assert_eq!(diverged["common_checkpoint"], prefix["common_checkpoint"]);
+    assert_eq!(diverged["right"]["required_journal_checkpoint"], prefix["common_checkpoint"]);
+    assert_eq!(diverged["right"]["status"], "long_completion_retained");
+    assert_ne!(diverged["left"]["journal_checkpoint"], diverged["right"]["journal_checkpoint"]);
+    assert_eq!(retained_files(&left), left_before);
+    assert_eq!(retained_files(&right), right_diverged);
+}
+
+#[test]
 fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
     let root = directory();
     let input = root.join("observation input.json");

@@ -372,6 +372,26 @@ pub struct RecoveryJournal<'a> {
 /// A shared read-only handle to the journal's checked bytes.
 pub struct ReviewJournal<'a>(RecoveryJournal<'a>);
 
+/// Structural relation between two validated journals for one agreement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JournalRelation {
+    Same,
+    LeftIsPrefix,
+    RightIsPrefix,
+    Diverged,
+}
+
+/// Checkpoint and recovery phase evidence from a read-only comparison.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JournalComparison {
+    pub relation: JournalRelation,
+    pub common_checkpoint: Hash,
+    pub left_checkpoint: Hash,
+    pub right_checkpoint: Hash,
+    pub left_status: Status,
+    pub right_status: Status,
+}
+
 impl<'a> ReviewJournal<'a> {
     pub fn status(&self) -> Result<Status, Error> {
         self.0.status()
@@ -380,6 +400,27 @@ impl<'a> ReviewJournal<'a> {
     /// Return the checked journal tail without syncing or advancing it.
     pub fn checkpoint(&self) -> Result<Hash, Error> {
         self.0.checkpoint()
+    }
+
+    /// Compare retained histories under the same terms and their held read locks.
+    pub fn compare(&self, other: &ReviewJournal<'_>) -> Result<JournalComparison, Error> {
+        if self.0.terms.binding_digest() != other.0.terms.binding_digest() {
+            return Err(Error::AgreementMismatch);
+        }
+        let left = self.0.log.checkpoints()?;
+        let right = other.0.log.checkpoints()?;
+        let left_checkpoint = *left.last().ok_or(Error::InvalidJournal)?;
+        let right_checkpoint = *right.last().ok_or(Error::InvalidJournal)?;
+        let common_checkpoint = left.iter().zip(right).take_while(|(a, b)| a == b)
+            .last().map(|(checkpoint, _)| *checkpoint).ok_or(Error::InvalidJournal)?;
+        let relation = match (left_checkpoint == common_checkpoint, right_checkpoint == common_checkpoint) {
+            (true, true) => JournalRelation::Same,
+            (true, false) => JournalRelation::LeftIsPrefix,
+            (false, true) => JournalRelation::RightIsPrefix,
+            (false, false) => JournalRelation::Diverged,
+        };
+        Ok(JournalComparison { relation, common_checkpoint, left_checkpoint, right_checkpoint,
+            left_status: self.0.state.status(), right_status: other.0.state.status() })
     }
 
     pub(crate) fn journal(&self) -> &RecoveryJournal<'a> {

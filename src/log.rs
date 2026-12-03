@@ -85,7 +85,7 @@ pub(crate) struct Log {
     file: LockedFile,
     length: usize,
     contents: Sha256,
-    tail: Hash,
+    checkpoints: Vec<Hash>,
     write_unknown: bool,
 }
 
@@ -113,7 +113,7 @@ impl Log {
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         };
-        let log = Self { path, directory, file, length: 0, contents: Sha256::new(), tail: [0; 32], write_unknown: false };
+        let log = Self { path, directory, file, length: 0, contents: Sha256::new(), checkpoints: Vec::new(), write_unknown: false };
         log.checked_metadata()?;
         Ok(log)
     }
@@ -160,7 +160,16 @@ impl Log {
 
     pub(crate) fn checkpoint(&self) -> Result<Hash, Error> {
         self.check()?;
-        Ok(self.tail)
+        self.tail()
+    }
+
+    pub(crate) fn checkpoints(&self) -> Result<&[Hash], Error> {
+        self.check()?;
+        Ok(&self.checkpoints)
+    }
+
+    fn tail(&self) -> Result<Hash, Error> {
+        self.checkpoints.last().copied().ok_or(Error::InvalidJournal)
     }
 
     pub(crate) fn create(directory: &Path, binding: &Hash) -> Result<Self, Error> {
@@ -170,7 +179,7 @@ impl Log {
         log.file.write_all(&header)?;
         log.length = HEADER;
         log.contents.update(&header);
-        log.tail = Sha256::digest(header).into();
+        log.checkpoints.push(Sha256::digest(header).into());
         log.confirm_durable()?;
         Ok(log)
     }
@@ -196,8 +205,7 @@ impl Log {
         if &header[MAGIC.len()..] != binding {
             return Err(Error::AgreementMismatch);
         }
-        log.tail = Sha256::digest(header).into();
-        let mut found_required = required.is_none_or(|checkpoint| checkpoint == log.tail);
+        log.checkpoints.push(Sha256::digest(header).into());
         let mut records = Vec::new();
         while !unread.is_empty() {
             let (length, rest) = unread.split_at_checked(4).ok_or(Error::InvalidJournal)?;
@@ -208,16 +216,15 @@ impl Log {
             }
             let (payload, rest) = rest.split_at_checked(size).ok_or(Error::InvalidJournal)?;
             let (digest, rest) = rest.split_at_checked(32).ok_or(Error::InvalidJournal)?;
-            let expected = link(&log.tail, &length, payload);
+            let expected = link(&log.tail()?, &length, payload);
             if digest != expected {
                 return Err(Error::InvalidJournal);
             }
-            log.tail = expected;
-            found_required |= required == Some(expected);
+            log.checkpoints.push(expected);
             records.push(payload.to_vec());
             unread = rest;
         }
-        if !found_required {
+        if required.is_some_and(|checkpoint| !log.checkpoints.contains(&checkpoint)) {
             return Err(Error::JournalCheckpointMissing);
         }
         Ok((log, records))
@@ -225,11 +232,11 @@ impl Log {
 
     pub(crate) fn append(&mut self, payload: &[u8]) -> Result<(), Error> {
         self.write_unknown = true;
-        if payload.is_empty() || payload.len() > MAX_RECORD {
+        if payload.is_empty() || payload.len() > MAX_RECORD || self.checkpoints.len() > MAX_FRAMES {
             return Err(Error::InvalidJournal);
         }
         let length = (payload.len() as u32).to_be_bytes();
-        let tail = link(&self.tail, &length, payload);
+        let tail = link(&self.tail()?, &length, payload);
         let mut frame = Vec::from(length);
         frame.extend(payload);
         frame.extend(tail);
@@ -244,7 +251,7 @@ impl Log {
         self.check_contents(total, &contents)?;
         self.length = total;
         self.contents = contents;
-        self.tail = tail;
+        self.checkpoints.push(tail);
         self.write_unknown = false;
         Ok(())
     }
