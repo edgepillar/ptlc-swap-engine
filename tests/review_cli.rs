@@ -577,7 +577,10 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     let producers = ProducerPins::new(Selection { source_id, chain_id: anchor.chain_id,
         anchor: anchor.anchor, first_request_id: 1 }, &pins).unwrap();
     let mut history = ViewHistory::open_pinned(&root.join("views"), anchor, producers, None).unwrap();
-    let checkpoint = history.append(91, &transcript(&signed_entries(&momentums)[..1])).unwrap();
+    let signed_views = signed_entries(&momentums);
+    let checkpoint = history.append(91, &transcript(&signed_views[..1])).unwrap();
+    let extension = history.append(91, &transcript(&signed_views)).unwrap();
+    let shortened = history.append(91, &transcript(&signed_views[..1])).unwrap();
     drop(history);
     let block: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_short_rpc_v1.json")).unwrap();
     let sender = bech32::decode(block["address"].as_str().unwrap()).unwrap().1;
@@ -631,6 +634,24 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     assert!(without_view.status.success());
     assert_eq!(serde_json::from_slice::<Value>(&without_view.stdout).unwrap()["membership"], json!({"status":"not_checked"}));
 
+    config["policy"]["baseline_checkpoint"] = json!(hex(&extension.digest));
+    config["policy"]["required_checkpoint"] = json!(hex(&shortened.digest));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let reconciled = verify_short(&input, digest);
+    assert!(reconciled.status.success(), "{}", String::from_utf8_lossy(&reconciled.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&reconciled.stdout).unwrap()["reconciliation"], json!({
+        "baseline_checkpoint":hex(&extension.digest), "selected_checkpoint":hex(&shortened.digest),
+        "relation":"shorter_prefix", "before":{"status":"outside_selected_view"}, "after":{"status":"outside_selected_view"},
+    }));
+    config["policy"]["baseline_checkpoint"] = json!(hex(&shortened.digest));
+    config["policy"]["required_checkpoint"] = json!(hex(&extension.digest));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let reversed = verify_short(&input, digest);
+    assert_eq!(reversed.status.code(), Some(1));
+    assert!(reversed.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&reversed.stderr).unwrap()["code"], "checkpoint_order");
+
+    config["policy"]["baseline_checkpoint"] = Value::Null;
     config["policy"]["known_hashes"] = json!([hex(&[9; 32])]);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let wrong_window = verify_short(&input, digest);

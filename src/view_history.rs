@@ -5,7 +5,8 @@ use std::{io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::{Path,
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, archive::PrivateDirectory, log::LockedFile, scan::MAX_REPLY_BYTES,
-    view::{MomentumId, ProducerPins, Relation, Selection, Transcript, View, verify_pinned_transcript, verify_transcript}};
+    view::{AccountHeader, MembershipChange, MomentumId, ProducerPins, Relation, Selection, Transcript, View,
+        verify_pinned_transcript, verify_transcript}};
 
 const MAGIC: &[u8] = b"PTLC-NOM-VIEW-HISTORY-v1\0";
 const PINNED_MAGIC: &[u8] = b"PTLC-NOM-PRODUCER-PINNED-HISTORY-v1\0";
@@ -58,6 +59,7 @@ pub enum Error {
     InvalidHistory,
     InvalidSnapshot,
     MissingCheckpoint,
+    CheckpointOrder,
     Capacity,
     WriteOutcomeUnknown,
     View(crate::view::Error),
@@ -166,6 +168,23 @@ impl ReviewHistory {
     /// Reverify the exact checkpoint under this shared read-only handle.
     pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
         self.0.checked_view(digest)
+    }
+
+    /// Compare an account position at two checkpoints in record order.
+    pub fn reconcile_header(&self, baseline: &Hash, selected: &Hash, header: &AccountHeader) -> Result<MembershipChange, Error> {
+        let position = |digest| self.0.checkpoints.iter().position(|checkpoint| &checkpoint.digest == digest)
+            .ok_or(Error::MissingCheckpoint);
+        let start = position(baseline)?;
+        let end = position(selected)?;
+        if start > end {
+            return Err(Error::CheckpointOrder);
+        }
+        let (_, before) = self.checked_view(baseline)?;
+        if start == end {
+            return before.reconcile_header(&before, header).map_err(Error::View);
+        }
+        let (_, after) = self.checked_view(selected)?;
+        after.reconcile_header(&before, header).map_err(Error::View)
     }
 
     pub(crate) fn history(&self) -> &ViewHistory {

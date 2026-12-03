@@ -163,6 +163,21 @@ pub struct SendChange {
     pub after: Option<MomentumId>,
 }
 
+/// Evidence about one account position inside a checked momentum window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccountMembership {
+    Unobserved,
+    Included { momentum: MomentumId },
+    DifferentBlock { momentum: MomentumId, block_hash: Hash },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MembershipChange {
+    pub relation: Relation,
+    pub before: AccountMembership,
+    pub after: AccountMembership,
+}
+
 #[derive(Deserialize)]
 struct WireHeader {
     address: String,
@@ -500,7 +515,23 @@ impl View {
 
     /// Evaluate an exact account header only within this checked window.
     pub fn membership(&self, header: &AccountHeader) -> Result<Option<MomentumId>, Error> {
-        Ok(self.account_position(header)?.and_then(|(id, candidate)| (candidate == header).then_some(id)))
+        Ok(match self.membership_at(header)? {
+            AccountMembership::Included { momentum } => Some(momentum),
+            _ => None,
+        })
+    }
+
+    fn membership_at(&self, header: &AccountHeader) -> Result<AccountMembership, Error> {
+        Ok(match self.account_position(header)? {
+            None => AccountMembership::Unobserved,
+            Some((momentum, candidate)) if candidate == header => AccountMembership::Included { momentum },
+            Some((momentum, candidate)) => AccountMembership::DifferentBlock { momentum, block_hash: candidate.hash },
+        })
+    }
+
+    pub(crate) fn reconcile_header(&self, prior: &Self, header: &AccountHeader) -> Result<MembershipChange, Error> {
+        Ok(MembershipChange { relation: self.relation_to(prior)?,
+            before: prior.membership_at(header)?, after: self.membership_at(header)? })
     }
 
     pub(crate) fn account_position(&self, header: &AccountHeader) -> Result<Option<(MomentumId, &AccountHeader)>, Error> {
@@ -621,5 +652,30 @@ mod tests {
         let expected = BranchComparison { relation: Relation::Fork, common_tip: common };
         assert_eq!(left.compare_branch(&right).unwrap(), expected);
         assert_eq!(right.compare_branch(&left).unwrap(), expected);
+    }
+
+    #[test]
+    fn reconciles_an_account_header_through_loss_and_a_different_block() {
+        let anchor = MomentumId { height: 100, hash: [1; 32] };
+        let first = MomentumId { height: 101, hash: [2; 32] };
+        let included = MomentumId { height: 102, hash: [3; 32] };
+        let replaced = MomentumId { height: 102, hash: [4; 32] };
+        let wanted = AccountHeader { address: [5; 20], height: 6, hash: [7; 32] };
+        let other = AccountHeader { hash: [8; 32], ..wanted };
+        let history = |rows: &[_]| fixture_model_window(69, anchor, rows);
+        let full = history(&[(first, 1, Vec::new()), (included, 2, vec![wanted])]);
+        let prefix = history(&[(first, 1, Vec::new())]);
+        let fork = history(&[(first, 1, Vec::new()), (replaced, 2, vec![other])]);
+        let before = AccountMembership::Included { momentum: included };
+        assert_eq!(prefix.reconcile_header(&full, &wanted).unwrap(), MembershipChange {
+            relation: Relation::ShorterPrefix, before, after: AccountMembership::Unobserved,
+        });
+        assert_eq!(fork.reconcile_header(&full, &wanted).unwrap(), MembershipChange {
+            relation: Relation::Fork, before,
+            after: AccountMembership::DifferentBlock { momentum: replaced, block_hash: other.hash },
+        });
+        assert_eq!(full.reconcile_header(&prefix, &wanted).unwrap(), MembershipChange {
+            relation: Relation::Extension, before: AccountMembership::Unobserved, after: before,
+        });
     }
 }

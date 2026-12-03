@@ -576,6 +576,13 @@ selection, the membership status is `not_checked`. A receipt covers its
 retained exchange. Coverage of earlier attempts and finality require
 separate evidence.
 
+For two-checkpoint reconciliation, also set `policy.baseline_checkpoint` in
+the verification configuration. The baseline must precede or equal
+`required_checkpoint` in the retained history, even when the selected
+momentum height decreases. The report gives the branch relation and the
+account position in each checked view. A matching block, an unobserved
+position and a different block at that position have separate results.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -640,6 +647,7 @@ cargo test --offline --release
 [Native collection process interruption verification](evidence/nom-collection-crash.json).
 [Native read-only short witness inspection verification](evidence/nom-short-inspection.json).
 [Native offline short receipt verification](evidence/nom-short-receipt.json).
+[Native short receipt checkpoint reconciliation verification](evidence/nom-short-reconciliation.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

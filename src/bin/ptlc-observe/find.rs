@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive, local_http::LoopbackHttpSource,
-    scan::{Inspection, ScanError, Window, inspect_attempts, verify_short_receipt}, view_history::{self, ViewHistory}};
+    scan::{Inspection, ScanError, Window, inspect_attempts, verify_short_receipt},
+    view::{AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -12,6 +13,7 @@ use super::{Digest, Failure, Transport, config};
 struct Limits {
     producer_selection: Digest,
     required_checkpoint: Option<Digest>,
+    baseline_checkpoint: Option<Digest>,
     transport: Transport,
     first_request_id: u64,
     known_hashes: Vec<Digest>,
@@ -34,6 +36,10 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
     let producers = inputs.producer_pins(limits.producer_selection.0)?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let required = limits.required_checkpoint.map(|selected| selected.0);
+    let baseline = limits.baseline_checkpoint.map(|selected| selected.0);
+    if baseline.is_some() && (verify.is_none() || required.is_none()) {
+        return Err("baseline_checkpoint".into());
+    }
     let paths = inputs.directories;
     let journal = RecoveryJournal::open_for_review(&paths.journal, &terms).map_err(|_| "recovery_journal")?;
     let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
@@ -44,20 +50,52 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
         sender: limits.sender.0, first_account_height: limits.first_account_height };
     if let Some(selected) = verify {
         let verified = verify_short_receipt(&journal, &rpc, window, &selected.0).map_err(error_code)?;
+        let reconciliation = match (baseline, required) {
+            (Some(baseline), Some(selected)) => {
+                let change = history.reconcile_header(&baseline, &selected, &verified.block).map_err(|error| match error {
+                    view_history::Error::MissingCheckpoint => "baseline_checkpoint",
+                    view_history::Error::CheckpointOrder => "checkpoint_order",
+                    view_history::Error::View(_) => "view_membership",
+                    _ => "view_history",
+                })?;
+                Some((baseline, selected, change))
+            }
+            _ => None,
+        };
         let membership = if let Some(checkpoint) = required {
-            let (_, view) = history.checked_view(&checkpoint).map_err(|_| "view_history")?;
-            let included = view.membership(&verified.block).map_err(|_| "view_membership")?;
+            let included = match reconciliation {
+                Some((_, _, change)) => match change.after {
+                    AccountMembership::Included { momentum } => Some(momentum),
+                    _ => None,
+                },
+                None => {
+                    let (_, view) = history.checked_view(&checkpoint).map_err(|_| "view_history")?;
+                    view.membership(&verified.block).map_err(|_| "view_membership")?
+                }
+            };
             json!({"status":if included.is_some() { "in_selected_view" } else { "outside_selected_view" },
                 "checkpoint":config::hex(&checkpoint),
-                "momentum":included.map(|id| json!({"height":id.height,"hash":config::hex(&id.hash)}))})
+                "momentum":included.map(momentum)})
         } else {
             json!({"status":"not_checked"})
         };
-        return Ok(json!({
+        let mut result = json!({
             "schema":"ptlc-nom-short-receipt-check-v1","source_id":config::hex(&source_id),
             "receipt":config::hex(&verified.receipt.digest()),"block_hash":config::hex(&verified.block.hash),
             "membership":membership,
-        }));
+        });
+        if let Some((baseline, selected, change)) = reconciliation {
+            let relation = match change.relation {
+                Relation::Same => "same",
+                Relation::Extension => "extension",
+                Relation::ShorterPrefix => "shorter_prefix",
+                Relation::Fork => "fork",
+            };
+            result["reconciliation"] = json!({"baseline_checkpoint":config::hex(&baseline),
+                "selected_checkpoint":config::hex(&selected),"relation":relation,
+                "before":membership_status(change.before),"after":membership_status(change.after)});
+        }
+        return Ok(result);
     }
     let mut source = LoopbackHttpSource::new(&transport.curl, transport.endpoint, transport.operator_source.0, rpc)
         .map_err(|_| "rpc_transport")?;
@@ -74,6 +112,20 @@ pub(super) fn run(path: &Path, verify: Option<Digest>) -> Result<Value, Failure>
             "skipped_objects":skipped_objects,"pool_limit_reached":pool_limit_reached,
         }),
     })
+}
+
+fn momentum(id: MomentumId) -> Value {
+    json!({"height":id.height,"hash":config::hex(&id.hash)})
+}
+
+fn membership_status(value: AccountMembership) -> Value {
+    match value {
+        AccountMembership::Unobserved => json!({"status":"outside_selected_view"}),
+        AccountMembership::Included { momentum: id } => json!({"status":"in_selected_view","momentum":momentum(id)}),
+        AccountMembership::DifferentBlock { momentum: id, block_hash } => {
+            json!({"status":"different_block_at_position","momentum":momentum(id),"block_hash":config::hex(&block_hash)})
+        }
+    }
 }
 
 fn error_code(error: ScanError) -> &'static str {
