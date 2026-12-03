@@ -3,11 +3,12 @@ use std::path::Path;
 use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_http::LoopbackHttpSource,
     scan::{Inspection, ScanError, ShortJournalMatch, Window, inspect_attempts,
         progress::AttemptState, trace::{RecordError, RecordedScan, ScanArchive}, verify_short_receipt},
-    view::{self, AccountMembership, MomentumId, Relation}, view_history::{self, ViewHistory}};
+    view::{self, AccountMembership}, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Digest, Failure, Retained, Transport, config, journal_phase};
+use super::observation_report::{membership_status, momentum, relation};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,29 +195,9 @@ fn inspection_report(inspected: Inspection, source_id: [u8; 32]) -> Value {
     }
 }
 
-fn momentum(id: MomentumId) -> Value {
-    json!({"height":id.height,"hash":config::hex(&id.hash)})
-}
-
-fn membership_status(value: AccountMembership) -> Value {
-    match value {
-        AccountMembership::Unobserved => json!({"status":"outside_selected_view"}),
-        AccountMembership::Included { momentum: id } => json!({"status":"in_selected_view","momentum":momentum(id)}),
-        AccountMembership::DifferentBlock { momentum: id, block_hash } => {
-            json!({"status":"different_block_at_position","momentum":momentum(id),"block_hash":config::hex(&block_hash)})
-        }
-    }
-}
-
 pub(super) fn reconciliation_report(baseline: &[u8; 32], selected: &[u8; 32], change: view::MembershipChange) -> Value {
-    let relation = match change.relation {
-        Relation::Same => "same",
-        Relation::Extension => "extension",
-        Relation::ShorterPrefix => "shorter_prefix",
-        Relation::Fork => "fork",
-    };
     json!({"baseline_checkpoint":config::hex(baseline),"selected_checkpoint":config::hex(selected),
-        "relation":relation,"before":membership_status(change.before),"after":membership_status(change.after)})
+        "relation":relation(change.relation),"before":membership_status(change.before),"after":membership_status(change.after)})
 }
 
 pub(super) fn reconciliation_error(error: view_history::Error) -> &'static str {

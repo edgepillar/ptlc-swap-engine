@@ -1,15 +1,11 @@
 use std::num::NonZeroU64;
 
-use ptlc_swap_engine::{exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
+use ptlc_swap_engine::{LongOriginalReview, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
     Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, LegDepth, Review}}},
-    funding, view::{MomentumId, Relation}, view_history::Checkpoint};
+    funding, view::MembershipChange, view_history::Checkpoint};
 use serde_json::{Value, json};
 
-use super::config::hex;
-
-pub(super) fn momentum(id: MomentumId) -> Value {
-    json!({"height": id.height, "hash": hex(&id.hash)})
-}
+use super::{config::hex, observation_report::{journal_phase, membership_status, momentum, relation}};
 
 fn checkpoint(value: Checkpoint) -> Value {
     json!({"digest": hex(&value.digest), "tip": momentum(value.tip)})
@@ -43,15 +39,6 @@ fn leg(old: Option<LegResolution>, current: Option<LegResolution>, depths: Optio
         "payout_depth":depth(depths.payout), "credit_depth":depth(depths.credit)})
 }
 
-pub(super) fn relation(value: Relation) -> &'static str {
-    match value {
-        Relation::Same => "same",
-        Relation::Extension => "extension",
-        Relation::ShorterPrefix => "shorter_prefix",
-        Relation::Fork => "fork",
-    }
-}
-
 pub fn review(value: &Review) -> Value {
     let replay = &value.reconciliation;
     json!({"schema":"ptlc-nom-resolution-report-v1", "baseline":checkpoint(replay.baseline), "head":checkpoint(replay.head),
@@ -60,6 +47,15 @@ pub fn review(value: &Review) -> Value {
         "minimum_successors":value.policy.minimum_successors, "producer_selection":hex(&value.policy.producer_selection),
         "short":leg(replay.previous.short, replay.current.short, value.short),
         "long":leg(replay.previous.long, replay.current.long, value.long)})
+}
+
+pub(super) fn long_original(original: LongOriginalReview, membership: MembershipChange) -> Value {
+    json!({
+        "journal_checkpoint":hex(&original.checkpoint), "journal_phase":journal_phase(original.status),
+        "original_sha256":hex(&original.original_digest), "block_hash":hex(&original.block_hash),
+        "before":membership_status(membership.before), "after":membership_status(membership.after),
+        "action_permission":"none",
+    })
 }
 
 fn window(value: funding::ConfirmationWindow) -> Value {
@@ -128,6 +124,7 @@ pub fn error(error: CaptureError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ptlc_swap_engine::view::MomentumId;
 
     #[test]
     fn report_keeps_a_late_short_receive_and_the_long_bound_distinct() {

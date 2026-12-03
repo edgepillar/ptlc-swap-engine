@@ -439,6 +439,25 @@ and uses `observed_short_claim: null` when the selected view provides no
 verified short claim. It carries `action_permission: "none"`. Payout and
 recipient credit depth remain separate parts of the review.
 
+#### Bind a retained long original to the review
+
+Set `policy.retained_long_original` to an object with the independently
+selected `journal_checkpoint`, `original_sha256` and `block_hash`. All
+three values are 32-byte lowercase hex digests. This selection also requires
+`policy.long_confirmation_after_short_seconds`.
+
+The review checks the exact journal tail and both original identifiers within
+the shared read locks. It reports the retained journal phase and membership of
+the exact long send at the same baseline and head used for the payout review.
+The receipt binds these results with the short-claim proof and long timing
+assessment from that review. Absence from the selected view
+and a different block at the same account position are separate outcomes.
+
+When the journal advances, the prior exact checkpoint refuses selection even
+if it remains a valid `required_journal_checkpoint` prefix. A selection at the
+new tail can report `handoff_outcome_unknown`. This review emits only the
+identifiers and evidence status, with `action_permission: "none"`.
+
 #### Review the funding sequence
 
 Set `policy.include_funding_sequence` to `true` to compare the momentum

@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Status, Terms, archive::ExchangeArchive,
+use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 
 #[path = "../common/config.rs"]
 mod config;
+#[path = "../common/observation_report.rs"]
+mod observation_report;
+use observation_report::journal_phase;
 mod find;
 mod setup;
 
@@ -102,16 +105,6 @@ fn observation_failure(error: CollectionError) -> Failure {
         }
     };
     code.into()
-}
-
-fn journal_phase(status: Status) -> &'static str {
-    match status {
-        Status::Empty => "empty",
-        Status::RecoveryOutcomeUnknown => "recovery_outcome_unknown",
-        Status::LongCompletionRetained => "long_completion_retained",
-        Status::LongOriginalRetained => "long_original_retained",
-        Status::HandoffOutcomeUnknown => "handoff_outcome_unknown",
-    }
 }
 
 fn journal_status_error(error: Error) -> &'static str {

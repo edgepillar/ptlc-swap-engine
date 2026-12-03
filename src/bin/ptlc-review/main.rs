@@ -1,12 +1,14 @@
 use std::{env, io::{self, Write}, num::NonZeroU64, path::Path, process::ExitCode};
 
-use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive, exchange::CaptureArchive, funding,
+use ptlc_swap_engine::{LongOriginalReview, PreparedTerms, ReviewJournal, archive::ExchangeArchive, exchange::CaptureArchive, funding,
     exchange::resolution::review::Policy, view::{self, View}, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[path = "../common/config.rs"]
 mod config;
+#[path = "../common/observation_report.rs"]
+mod observation_report;
 mod receipt;
 mod report;
 
@@ -30,8 +32,31 @@ struct Limits {
     minimum_successors: u64,
     disclosure_budget: Option<funding::DisclosureBudget>,
     long_confirmation_after_short_seconds: Option<NonZeroU64>,
+    retained_long_original: Option<LongOriginalPins>,
     #[serde(default)]
     include_funding_sequence: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LongOriginalPins {
+    journal_checkpoint: config::Hex<32>,
+    original_sha256: config::Hex<32>,
+    block_hash: config::Hex<32>,
+}
+
+impl LongOriginalPins {
+    fn select(&self, journal: &ReviewJournal<'_>) -> Result<LongOriginalReview, &'static str> {
+        let original = journal.review_long_original().map_err(config::journal_error)?
+            .ok_or("long_original_unavailable")?;
+        if original.checkpoint != self.journal_checkpoint.0 {
+            return Err("long_journal_checkpoint_mismatch");
+        }
+        if original.original_digest != self.original_sha256.0 || original.block_hash != self.block_hash.0 {
+            return Err("long_original_identity_mismatch");
+        }
+        Ok(original)
+    }
 }
 
 fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
@@ -41,6 +66,10 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
     let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let limits = inputs.policy;
+    if limits.retained_long_original.is_some() && limits.long_confirmation_after_short_seconds.is_none() {
+        return Err("long_confirmation_budget_required");
+    }
+    let long_original = limits.retained_long_original.as_ref().map(|pins| pins.select(&journal)).transpose()?;
     let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
         reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,
         minimum_successors: limits.minimum_successors };
@@ -73,6 +102,11 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         let timing = evaluated.after_short_claim(budget).map_err(|_| "timing_overflow")?;
         report["long_confirmation_after_short"] = report::after_short_claim(budget, timing);
     }
+    if let Some(original) = long_original {
+        let change = history.reconcile_retained_send(&evaluated.reconciliation.baseline.digest,
+            &evaluated.reconciliation.head.digest, &journal, view::Leg::Long).map_err(|_| "long_membership")?;
+        report["retained_long_original"] = report::long_original(original, change);
+    }
     if let Some(required) = inputs.required_journal_checkpoint {
         let reviewed = journal.checkpoint().map_err(config::journal_error)?;
         report["journal_checkpoints"] = json!({"required":config::hex(&required),"reviewed":config::hex(&reviewed)});
@@ -101,8 +135,8 @@ fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
         "chain_id":left.chain_id,
         "agreement_digest":config::hex(&left.agreement),
         "terms_binding":config::hex(&left.terms_binding),
-        "left_relation_to_right":report::relation(branch.relation),
-        "common_tip":report::momentum(branch.common_tip),
+        "left_relation_to_right":observation_report::relation(branch.relation),
+        "common_tip":observation_report::momentum(branch.common_tip),
         "left":{"source_id":config::hex(&left.source), "capture_manifest":config::hex(&left.evidence), "review":left.report},
         "right":{"source_id":config::hex(&right.source), "capture_manifest":config::hex(&right.evidence), "review":right.report},
     }))

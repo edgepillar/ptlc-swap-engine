@@ -1667,6 +1667,102 @@ fn post_short_claim_timing_binds_the_budget_and_keeps_missing_claim_unobserved()
 }
 
 #[test]
+fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
+    let root = directory();
+    let input = root.join("bound long review.json");
+    let receipt = root.join("bound long receipt.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = inputs.open_journal(&terms).unwrap();
+    let original = journal.review_long_original().unwrap().unwrap();
+    drop(journal);
+    let pin = hex(&original.checkpoint);
+    config["required_journal_checkpoint"] = json!(pin);
+    config["policy"]["retained_long_original"] = json!({
+        "journal_checkpoint":pin, "original_sha256":hex(&original.original_digest), "block_hash":hex(&original.block_hash),
+    });
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    write(&config);
+
+    let archived = retained_files(&root);
+    {
+        let _read_only = ReadOnlyStores::protect(&root);
+        let output = make_receipt(&input);
+        assert!(output.status.success());
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = &document["payload"]["report"];
+        assert_eq!(report["head"]["digest"], config["policy"]["expected_head"]);
+        assert_eq!(report["retained_long_original"], json!({
+            "journal_checkpoint":pin, "journal_phase":"long_original_retained",
+            "original_sha256":hex(&original.original_digest), "block_hash":hex(&original.block_hash),
+            "before":{"status":"outside_selected_view"}, "after":{"status":"outside_selected_view"},
+            "action_permission":"none",
+        }));
+        assert_eq!(report["long_confirmation_after_short"]["observed_short_claim"], Value::Null);
+        fs::write(&receipt, output.stdout).unwrap();
+        assert!(verify_receipt(&input, &receipt).status.success());
+    }
+    assert_eq!(retained_files(&root), archived);
+
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    journal.prepare_handoff().unwrap();
+    let after = journal.checkpoint().unwrap();
+    drop(journal);
+    let archived = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    assert_error(review(&input), "long_journal_checkpoint_mismatch");
+
+    config["policy"]["retained_long_original"]["journal_checkpoint"] = json!(hex(&after));
+    write(&config);
+    let output = review(&input);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["retained_long_original"]["journal_phase"], "handoff_outcome_unknown");
+    assert_eq!(report["retained_long_original"]["original_sha256"], hex(&original.original_digest));
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
+fn retained_long_review_requires_the_budget_and_both_original_identifiers() {
+    let root = directory();
+    let input = root.join("bound long review.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = inputs.open_journal(&terms).unwrap();
+    let original = journal.review_long_original().unwrap().unwrap();
+    drop(journal);
+
+    let pins = json!({"journal_checkpoint":hex(&original.checkpoint),"original_sha256":hex(&original.original_digest),
+        "block_hash":hex(&original.block_hash)});
+    config["policy"]["retained_long_original"] = pins.clone();
+    let archived = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    write(&config);
+    assert_error(review(&input), "long_confirmation_budget_required");
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    for field in ["original_sha256", "block_hash"] {
+        config["policy"]["retained_long_original"] = pins.clone();
+        config["policy"]["retained_long_original"][field] = json!("ab".repeat(32));
+        write(&config);
+        assert_error(review(&input), "long_original_identity_mismatch");
+    }
+    assert_eq!(retained_files(&root), archived);
+
+    let mut missing = configure(&directory());
+    missing["policy"]["retained_long_original"] = pins;
+    missing["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    write(&missing);
+    assert_error(review(&input), "long_original_unavailable");
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");
