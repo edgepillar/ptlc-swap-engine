@@ -116,9 +116,18 @@ CLI cases using the retained executable. The [clean locked Cargo run](evidence/l
 then completed all 151 cases on `aarch64-apple-darwin` with a fresh build
 target. The original command exited zero with complete streams. The
 post-command evidence collector failed, and its task outcome is preserved
-alongside a separate reconciliation of the test result. The relative-path
-package has passed locked dependency resolution. A native run from that
-package and independent reviewer acceptance remain open.
+alongside a separate reconciliation of the test result.
+
+The [portable native regression](evidence/portable-cargo-native-regression.json)
+rebuilt the relative-path package with a fresh build target and a fresh Cargo
+home seeded with the audited registry archives and index entries.
+All 151 named cases matched the earlier run across the same five harnesses.
+Three binary harnesses contained zero cases. Cargo exited zero with complete
+streams and the lockfile digest matched after the run. The evidence collector
+expected three harnesses and failed after Cargo completed. The original failed
+task and command streams are preserved. A separate readback verified every
+harness summary, test name, and retained input pin. Independent reviewer
+acceptance remains open.
 
 ## Review handoff
 
