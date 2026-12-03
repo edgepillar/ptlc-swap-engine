@@ -3,7 +3,11 @@ use std::{cmp::Ordering, path::Path};
 use ptlc_swap_engine::bitcoin::{funding_proof, funding_spends::Spend, refund_context::Anchor, view_comparison};
 use serde_json::{Value, json};
 
-use super::{bitcoin_funding::{ProofEvaluation, ProofView, evaluate_proof}, config::hex};
+use super::{
+    bitcoin_funding::{CrossChainFundingReview, ProofEvaluation, ProofView, evaluate_proof},
+    config::hex,
+    observation_report::momentum,
+};
 
 pub(super) fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
     let left = evaluate_proof(left)?;
@@ -50,14 +54,68 @@ pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation)
         None => json!({"status":"complete_archives_required"}),
     };
     let outpoint = left.funding.outpoint;
-    Ok(json!({
+    let mut report = json!({
         "schema":"ptlc-bitcoin-view-comparison-v1","scope":"caller_selected_header_windows",
         "outpoint":{"txid":outpoint.txid.to_string(),"vout":outpoint.vout},
         "funding_capture_sha256":hex(&left.funding.transaction_sha256),
         "relation":relation,"last_common":branches.last_common.map(header),
         "header_work_order":work_order,"left":side(left,a),"right":side(right,b),"spend_comparison":spends,
         "canonicality":"not_established","finality":"not_established","action_permission":"none",
+    });
+    match (&left.cross_chain_funding, &right.cross_chain_funding) {
+        (Some(left), Some(right)) => report["cross_chain_funding"] = compare_cross_chain_funding(left, right)?,
+        (None, None) => (),
+        (left, right) => report["cross_chain_funding"] = json!({
+            "status":"both_funding_reviews_required","left_reviewed":left.is_some(),"right_reviewed":right.is_some(),
+            "action_permission":"none",
+        }),
+    }
+    Ok(report)
+}
+
+fn compare_cross_chain_funding(left: &CrossChainFundingReview, right: &CrossChainFundingReview) -> Result<Value, &'static str> {
+    if left.terms != right.terms {
+        return Err("bitcoin_compare_cross_chain_terms");
+    }
+    let minima_match = left.policy == right.policy;
+    let clock_assumptions_match = left.assumptions == right.assumptions;
+    let policy_matches = minima_match && clock_assumptions_match;
+    let same_nom_selection = left.nom_anchor == right.nom_anchor && left.nom_producer_selection == right.nom_producer_selection;
+    let nom_relation = match (same_nom_selection, left.nom_checkpoint.digest == right.nom_checkpoint.digest) {
+        (false, _) => "different_selection",
+        (true, true) => "same_checkpoint",
+        (true, false) => "different_checkpoints",
+    };
+    let differences = policy_matches.then(|| {
+        let mut left_only = Vec::new();
+        let mut right_only = Vec::new();
+        for ((condition, left_met), (_, right_met)) in left.conditions.iter().zip(&right.conditions) {
+            match (*left_met, *right_met) {
+                (true, false) => left_only.push(*condition),
+                (false, true) => right_only.push(*condition),
+                _ => (),
+            }
+        }
+        json!({"met_only_in_left":left_only,"met_only_in_right":right_only})
+    });
+    let terms = left.terms;
+    Ok(json!({
+        "status":if policy_matches { "compared_same_policy" } else { "policy_changed" },
+        "terms":{"nom_chain_id":terms.nom_chain_id,"nom_entry_id":hex(&terms.nom_entry_id),
+            "nom_create_sha256":hex(&terms.nom_capture_sha256),"claim_template_sha256":hex(&terms.claim_template_sha256),
+            "alice_pre_signature_sha256":hex(&terms.alice_pre_signature_sha256)},
+        "successor_minima_match":minima_match,"clock_assumptions_match":clock_assumptions_match,
+        "nom_checkpoint_relation":nom_relation,"condition_differences":differences,
+        "left":funding_side(left),"right":funding_side(right),
+        "cross_chain_clock_binding":"not_established","canonicality":"not_established","finality":"not_established",
+        "action_permission":"none",
     }))
+}
+
+fn funding_side(review: &CrossChainFundingReview) -> Value {
+    json!({"nom_source_id":hex(&review.nom_anchor.source_id),"nom_anchor":momentum(review.nom_anchor.anchor),
+        "nom_checkpoint":hex(&review.nom_checkpoint.digest),"nom_tip":momentum(review.nom_checkpoint.tip),
+        "nom_producer_selection":hex(&review.nom_producer_selection),"conditions_met":review.conditions_met()})
 }
 
 fn header(header: Anchor) -> Value {

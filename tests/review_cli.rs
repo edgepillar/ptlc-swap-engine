@@ -3789,14 +3789,48 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     let receipt: Value = serde_json::from_slice(&receipt.stdout).unwrap();
     assert_eq!(receipt["payload"]["report"]["cross_chain_funding"], matched);
 
+    let compare_joint = |flag: &str, left: &Value, right: &Value| {
+        let left_path = root.join("joint-compare-left.json");
+        let right_path = root.join("joint-compare-right.json");
+        fs::write(&left_path, serde_json::to_vec(left).unwrap()).unwrap();
+        fs::write(&right_path, serde_json::to_vec(right).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).arg(left_path).arg(right_path).output().unwrap()
+    };
+    let compare_checked = |flag: &str, left: &Value, right: &Value| {
+        let output = compare_joint(flag, left, right);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        serde_json::from_str::<Value>(&serialized).unwrap()
+    };
+    let retained = root.join("retained-accepted-view");
+    private_directory(&retained);
+    for file in fs::read_dir(&view_dir).unwrap() {
+        let file = file.unwrap();
+        assert!(file.file_type().unwrap().is_file());
+        fs::copy(file.path(), retained.join(file.file_name())).unwrap();
+    }
+    let mut pinned = joint.clone();
+    pinned.pointer_mut(confirmation_path).unwrap()["view_history"] = json!(retained);
+
     let mut shallow = joint.clone();
     shallow["cross_chain_funding"] = json!({"minimum_bitcoin_successors":1,"minimum_nom_successors":2});
+    let minima = compare_checked("--bitcoin-compare", &joint, &shallow);
+    assert_eq!(minima["cross_chain_funding"]["status"], "policy_changed");
+    assert_eq!(minima["cross_chain_funding"]["successor_minima_match"], false);
+    assert_eq!(minima["cross_chain_funding"]["clock_assumptions_match"], true);
+    assert_eq!(minima["cross_chain_funding"]["condition_differences"], Value::Null);
     let shallow = review_joint(&shallow);
     assert_eq!(shallow["status"], "conditions_not_met");
     assert_eq!(shallow["bitcoin"]["minimum_met"], false);
     assert_eq!(shallow["nom"]["minimum_met"], false);
     let mut inconsistent_clock = joint.clone();
     inconsistent_clock["timing"]["nom_disclosure_time"] = json!(2_000_000_001u64);
+    let clock = compare_checked("--bitcoin-compare", &joint, &inconsistent_clock);
+    assert_eq!(clock["cross_chain_funding"]["status"], "policy_changed");
+    assert_eq!(clock["cross_chain_funding"]["successor_minima_match"], true);
+    assert_eq!(clock["cross_chain_funding"]["clock_assumptions_match"], false);
+    assert_eq!(clock["cross_chain_funding"]["condition_differences"], Value::Null);
     let inconsistent_clock = review_joint(&inconsistent_clock);
     assert_eq!(inconsistent_clock["status"], "conditions_not_met");
     assert_eq!(inconsistent_clock["caller_timing_model_fits"], false);
@@ -3804,6 +3838,23 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     spent["header_window"]["headers"] = json!(binary("joint-spent-headers.bin", &bitcoin["headers_hex"]));
     spent["header_window"]["tip_hash"] = bitcoin["tip_hash"].clone();
     spent["header_window"]["block_archive"] = json!(block_pins);
+    let compared = compare_checked("--bitcoin-compare", &joint, &spent);
+    assert_eq!(compared["relation"], "left_tip_is_ancestor");
+    let combined = &compared["cross_chain_funding"];
+    assert_eq!(combined["status"], "compared_same_policy");
+    assert_eq!(combined["nom_checkpoint_relation"], "same_checkpoint");
+    assert_eq!(combined["terms"]["nom_entry_id"], vector["create_hash"]);
+    assert_eq!(combined["left"]["conditions_met"], true);
+    assert_eq!(combined["right"]["conditions_met"], false);
+    assert_eq!(combined["condition_differences"], json!({
+        "met_only_in_left":["no_bitcoin_spend_in_selected_view"],"met_only_in_right":[],
+    }));
+    assert_eq!(combined["action_permission"], "none");
+    let reversed = compare_checked("--bitcoin-compare", &spent, &joint);
+    assert_eq!(reversed["cross_chain_funding"]["condition_differences"]["met_only_in_right"],
+        json!(["no_bitcoin_spend_in_selected_view"]));
+    let paired_receipt = compare_checked("--bitcoin-comparison-receipt", &joint, &spent);
+    assert_eq!(&paired_receipt["payload"]["report"]["cross_chain_funding"], combined);
     let spent = review_joint(&spent);
     assert_eq!(spent["status"], "conditions_not_met");
     assert_eq!(spent["bitcoin"]["no_spend_observed_in_selected_view"], false);
@@ -3813,6 +3864,27 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     let mut missing_patches = joint.clone();
     missing_patches.pointer_mut(confirmation_path).unwrap()["entry_patch_window"] = Value::Null;
     assert_proof_error(run_proof(&missing_patches), "bitcoin_cross_chain_funding_nom");
+
+    let mut legacy = joint.clone();
+    legacy["cross_chain_funding"] = Value::Null;
+    let partial = compare_checked("--bitcoin-compare", &joint, &legacy);
+    assert_eq!(partial["cross_chain_funding"], json!({
+        "status":"both_funding_reviews_required","left_reviewed":true,"right_reviewed":false,"action_permission":"none",
+    }));
+    let reformatted_path = root.join("reformatted-create.json");
+    let mut reformatted = selected["create_block_json"].as_str().unwrap().as_bytes().to_vec();
+    reformatted.push(b'\n');
+    fs::write(&reformatted_path, &reformatted).unwrap();
+    let mut different_capture = joint.clone();
+    let point_lock = &mut different_capture["claim_template"]["alice_pre_signature"]["nom_point_lock"];
+    point_lock["create_block"] = json!(reformatted_path);
+    point_lock["create_sha256"] = json!(hex(&Sha256::digest(&reformatted)));
+    assert_eq!(review_joint(&different_capture)["status"], "conditions_met_in_selected_views");
+    let mismatch = compare_joint("--bitcoin-compare", &joint, &different_capture);
+    assert_eq!(mismatch.status.code(), Some(1));
+    assert!(mismatch.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&mismatch.stderr).unwrap(),
+        json!({"schema":"ptlc-bitcoin-view-comparison-error-v1","code":"bitcoin_compare_cross_chain_terms"}));
 
     confirmation["entry_patch_window"][1]["sha256"] = json!("00".repeat(32));
     assert_proof_error(run(&confirmation), "entry_patch_digest");
@@ -3863,6 +3935,14 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
             }));
             let mut deleted = joint.clone();
             *deleted.pointer_mut(confirmation_path).unwrap() = confirmation.clone();
+            let compared = compare_checked("--bitcoin-compare", &pinned, &deleted);
+            let combined = &compared["cross_chain_funding"];
+            assert_eq!(compared["relation"], "same_tip");
+            assert_eq!(combined["nom_checkpoint_relation"], "different_checkpoints");
+            assert_eq!(combined["left"]["nom_checkpoint"], accepted);
+            assert_eq!(combined["right"]["nom_checkpoint"], confirmation["expected_head"]);
+            assert_eq!(combined["condition_differences"]["met_only_in_left"],
+                json!(["nom_receive_write_remains_current","no_nom_companion_reclaim_conflict_at_tip"]));
             let deleted = review_joint(&deleted);
             assert_eq!(deleted["status"], "conditions_not_met");
             assert_eq!(deleted["nom"]["receive_momentum_write_matches"], true);

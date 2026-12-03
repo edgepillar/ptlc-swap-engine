@@ -317,7 +317,7 @@ impl RefundClock {
 }
 
 /// Caller-selected bounds in one analysis clock, in seconds.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimingAssumptions {
     pub nom_disclosure_time: u64,

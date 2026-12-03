@@ -592,6 +592,17 @@ must also fit. The report binds both selected views to one receipt. It
 leaves cross-chain clock binding, canonicality and finality unestablished
 and grants no action permission.
 
+`--bitcoin-compare` and comparison receipts also compare these conditions
+when both inputs supply a joint funding review. The comparison requires an
+exact match for the fixed NoM Create capture, Bitcoin claim template and
+Alice's pre-signature. It shows which conditions hold in only one selected
+view when the successor minima and caller clock assumptions are identical.
+Changed policy, a missing joint review and different NoM checkpoint
+selections are reported explicitly. To compare distinct NoM heads, point
+each input at the retained view history for its independently selected head.
+The NoM checkpoint relation identifies the selections and confers no
+canonicality or reorganization classification.
+
 The locked native suite passed 198 engine cases and 21 core cases on
 `aarch64-apple-darwin`. It checked the linked header fixture, both strict
 locktime boundaries, the two timing margins, and the CLI's proof requirements.

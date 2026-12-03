@@ -9,7 +9,7 @@ use ptlc_swap_engine::{
     },
     funding::{self, Deposit, Observation, entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState}},
     payout::Asset,
-    view_history::{AnchorPin, ViewHistory},
+    view_history::{AnchorPin, Checkpoint, ViewHistory},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -51,9 +51,9 @@ struct ProofInput {
     observed_refund: Option<ObservedRefundInput>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct CrossChainFundingInput {
+pub(super) struct CrossChainFundingInput {
     minimum_bitcoin_successors: u32,
     minimum_nom_successors: u64,
 }
@@ -195,6 +195,32 @@ pub(super) struct ProofEvaluation {
     pub report: Value,
     pub funding: funding_proof::Review,
     pub view: Option<ProofView>,
+    pub cross_chain_funding: Option<CrossChainFundingReview>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct CrossChainTerms {
+    pub nom_chain_id: u64,
+    pub nom_entry_id: [u8; 32],
+    pub nom_capture_sha256: [u8; 32],
+    pub claim_template_sha256: [u8; 32],
+    pub alice_pre_signature_sha256: [u8; 32],
+}
+
+pub(super) struct CrossChainFundingReview {
+    pub terms: CrossChainTerms,
+    pub policy: CrossChainFundingInput,
+    pub assumptions: refund_context::TimingAssumptions,
+    pub nom_anchor: AnchorPin,
+    pub nom_checkpoint: Checkpoint,
+    pub nom_producer_selection: [u8; 32],
+    pub conditions: [(&'static str, bool); 7],
+}
+
+impl CrossChainFundingReview {
+    pub fn conditions_met(&self) -> bool {
+        self.conditions.iter().all(|(_, met)| *met)
+    }
 }
 
 pub(super) struct ProofView {
@@ -261,6 +287,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let mut resolution = None;
     let mut archive_resolution = None;
     let mut view = None;
+    let mut cross_chain_funding = None;
     if let Some(pin) = input.header_window {
         let claim_spend = claim.as_ref().and_then(|claim| claim.spend);
         let refund_spend = observed_refund.as_ref().map(|(_, spend)| *spend);
@@ -294,7 +321,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 "future_time":"not_established",
             });
         }
-        let timing_fits = if let Some(assumptions) = input.timing {
+        let timing = if let Some(assumptions) = input.timing {
             let compared = assumptions.compare(refund).map_err(refund_error)?;
             let fits = compared.nom_margin_fits && compared.bitcoin_margin_fits && !compared.refund_clock_passed;
             document["timing"] = json!({
@@ -308,14 +335,16 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 "refund_clock_passed":compared.refund_clock_passed,
                 "cross_chain_clock_binding":"not_established",
             });
-            Some(fits)
+            Some((assumptions, fits))
         } else {
             None
         };
         if let Some(policy) = input.cross_chain_funding {
             let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or("bitcoin_cross_chain_funding_nom")?;
-            let timing_fits = timing_fits.ok_or("bitcoin_cross_chain_funding_inputs")?;
-            document["cross_chain_funding"] = review_cross_chain_funding(policy, &checked, nom, timing_fits)?;
+            let timing = timing.ok_or("bitcoin_cross_chain_funding_inputs")?;
+            let (funding_report, reviewed) = review_cross_chain_funding(policy, &checked, nom, timing)?;
+            document["cross_chain_funding"] = funding_report;
+            cross_chain_funding = Some(reviewed);
         }
         if let (Some(claim), Some(included)) = (&mut claim, claim_inclusion) {
             claim.report["observed_claim"]["selected_window"] =
@@ -350,16 +379,17 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     } else if has_both_spends {
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
-    Ok(ProofEvaluation { report: document, funding: report, view })
+    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding })
 }
 
 fn review_cross_chain_funding(
-    policy: CrossChainFundingInput, bitcoin: &ProofView, nom: &NomFundingContext, timing_fits: bool,
-) -> Result<Value, &'static str> {
+    policy: CrossChainFundingInput, bitcoin: &ProofView, nom: &NomFundingContext,
+    (assumptions, timing_fits): (refund_context::TimingAssumptions, bool),
+) -> Result<(Value, CrossChainFundingReview), &'static str> {
     let window = bitcoin.selected.window;
     let archive = bitcoin.archive.as_ref().filter(|_| window.regtest_work.is_some())
         .ok_or("bitcoin_cross_chain_funding_bitcoin")?;
-    let confirmed = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_funding_nom")?;
+    let (anchor, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_funding_nom")?;
     let entry = confirmed.entry_state.as_ref().ok_or("bitcoin_cross_chain_funding_nom")?;
     let nom_successors = match confirmed.observation {
         Observation::AcceptedInView { receive_included_at, .. } =>
@@ -380,23 +410,35 @@ fn review_cross_chain_funding(
         ReclaimLockObservation::Anchor { state, .. } | ReclaimLockObservation::SignedPatch { state, .. } =>
             *state == ReclaimLockState::Absent,
     };
-    let conditions_met = bitcoin_depth_met && no_bitcoin_spend && nom_depth_met && nom_write_remains_current
-        && nom_tip_before_expiry && no_reclaim_conflict && timing_fits;
-    Ok(json!({
+    let review = CrossChainFundingReview {
+        terms: nom.terms, policy, assumptions, nom_anchor: *anchor, nom_checkpoint: confirmed.checkpoint,
+        nom_producer_selection: confirmed.producer_selection,
+        conditions: [
+            ("bitcoin_successor_depth", bitcoin_depth_met),
+            ("no_bitcoin_spend_in_selected_view", no_bitcoin_spend),
+            ("nom_successor_depth_after_receive", nom_depth_met),
+            ("nom_receive_write_remains_current", nom_write_remains_current),
+            ("nom_tip_precedes_expiry", nom_tip_before_expiry),
+            ("no_nom_companion_reclaim_conflict_at_tip", no_reclaim_conflict),
+            ("caller_timing_model_fits", timing_fits),
+        ],
+    };
+    let report = json!({
         "scope":"caller_selected_nom_and_bitcoin_regtest_views",
-        "status":if conditions_met { "conditions_met_in_selected_views" } else { "conditions_not_met" },
+        "status":if review.conditions_met() { "conditions_met_in_selected_views" } else { "conditions_not_met" },
         "bitcoin":{"headers_sha256":hex(&window.header_bytes_sha256),"archive_sha256":hex(&archive.archive_sha256),
-            "successors":bitcoin_successors,"minimum_successors":policy.minimum_bitcoin_successors,
+            "successors":bitcoin_successors,"minimum_successors":review.policy.minimum_bitcoin_successors,
             "minimum_met":bitcoin_depth_met,"no_spend_observed_in_selected_view":no_bitcoin_spend},
         "nom":{"checkpoint":hex(&confirmed.checkpoint.digest),"successors_after_receive":nom_successors,
-            "minimum_successors":policy.minimum_nom_successors,"minimum_met":nom_depth_met,
+            "minimum_successors":review.policy.minimum_nom_successors,"minimum_met":nom_depth_met,
             "receive_momentum_write_matches":nom_write_matches,"tip_entry_matches":nom_tip_matches,
             "receive_write_remains_current":nom_write_remains_current,
             "tip_timestamp":confirmed.tip_timestamp,"expires_at":nom.expires_at,"tip_before_expiry":nom_tip_before_expiry,
             "no_companion_reclaim_conflict_at_tip":no_reclaim_conflict},
         "caller_timing_model_fits":timing_fits,"cross_chain_clock_binding":"not_established",
         "canonicality":"not_established","finality":"not_established","action_permission":"none",
-    }))
+    });
+    Ok((report, review))
 }
 
 fn inclusion_clock_report(clock: refund_context::RefundClock) -> Value {
@@ -493,7 +535,8 @@ struct ClaimReview {
 
 struct NomFundingContext {
     expires_at: u64,
-    confirmed: Option<nom_point_lock::ConfirmationReview>,
+    terms: CrossChainTerms,
+    confirmed: Option<(AnchorPin, nom_point_lock::ConfirmationReview)>,
 }
 
 fn review_claim_template(
@@ -790,11 +833,18 @@ fn review_nom_point_lock(
     let confirmed = if let Some(input) = input.confirmation {
         let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input)?;
         attach_nom_confirmation(&mut document, anchor, &confirmed, window);
-        Some(confirmed)
+        Some((anchor, confirmed))
     } else {
         None
     };
-    Ok((checked.bitcoin, document, NomFundingContext { expires_at: terms.deposit.expires_at, confirmed }))
+    let context = NomFundingContext {
+        expires_at: terms.deposit.expires_at, confirmed,
+        terms: CrossChainTerms {
+            nom_chain_id: terms.chain_id, nom_entry_id: checked.create.hash, nom_capture_sha256: checked.capture_sha256,
+            claim_template_sha256: template.report().raw_template_sha256, alice_pre_signature_sha256: checked.bitcoin.wire_sha256,
+        },
+    };
+    Ok((checked.bitcoin, document, context))
 }
 
 fn review_nom_confirmation(
