@@ -45,6 +45,10 @@ fn observe(action: &str, config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg(action).arg(config).output().unwrap()
 }
 
+fn verify_short(config: &Path, digest: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg("--verify-short").arg(config).arg(digest).output().unwrap()
+}
+
 fn recover(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish").arg(config).output().unwrap()
 }
@@ -563,11 +567,23 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let initialized = observe("--initialize", &input);
     assert!(initialized.status.success(), "{}", String::from_utf8_lossy(&initialized.stderr));
+    let anchor = AnchorPin { source_id, chain_id: config["agreement"]["chain_id"].as_u64().unwrap(), anchor: MomentumId {
+        height: review["history"]["anchor"]["height"].as_u64().unwrap(), hash: bytes(&review["history"]["anchor"]["hash"]),
+    }};
+    let pins: Vec<_> = review["history"]["producers"].as_array().unwrap().iter().map(|row| ProducerPin {
+        momentum: MomentumId { height: row["momentum"]["height"].as_u64().unwrap(), hash: bytes(&row["momentum"]["hash"]) },
+        public_key: bytes(&row["public_key"]),
+    }).collect();
+    let producers = ProducerPins::new(Selection { source_id, chain_id: anchor.chain_id,
+        anchor: anchor.anchor, first_request_id: 1 }, &pins).unwrap();
+    let mut history = ViewHistory::open_pinned(&root.join("views"), anchor, producers, None).unwrap();
+    let checkpoint = history.append(91, &transcript(&signed_entries(&momentums)[..1])).unwrap();
+    drop(history);
     let block: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_short_rpc_v1.json")).unwrap();
     let sender = bech32::decode(block["address"].as_str().unwrap()).unwrap().1;
     config["schema"] = json!("ptlc-nom-short-observation-v1");
     config["policy"] = json!({"producer_selection":config["policy"]["producer_selection"],
-        "first_request_id":51, "first_account_height":2, "known_hashes":[block["hash"]],
+        "required_checkpoint":hex(&checkpoint.digest), "first_request_id":51, "first_account_height":2, "known_hashes":[block["hash"]],
         "sender":hex(&sender), "transport":config["policy"]["transport"]});
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let prior_files = retained_files(&root);
@@ -594,6 +610,34 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     for (path, original) in prior_files {
         assert_eq!(fs::read(path).unwrap(), original);
     }
+
+    let archived = retained_files(&root);
+    let _rpc_read_only = ReadOnlyStores::protect_selected(&root, &["rpc"]);
+    config["policy"]["transport"]["curl"] = json!(root.join("unavailable fixture curl"));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let digest = result["receipt"].as_str().unwrap();
+    let offline = verify_short(&input, digest);
+    assert!(offline.status.success(), "{}", String::from_utf8_lossy(&offline.stderr));
+    assert!(!String::from_utf8_lossy(&offline.stdout).contains(root.to_str().unwrap()));
+    assert_eq!(serde_json::from_slice::<Value>(&offline.stdout).unwrap(), json!({
+        "schema":"ptlc-nom-short-receipt-check-v1","source_id":hex(&source_id),
+        "receipt":digest,"block_hash":block["hash"],
+        "membership":{"status":"outside_selected_view","checkpoint":hex(&checkpoint.digest),"momentum":null},
+    }));
+
+    config["policy"]["required_checkpoint"] = Value::Null;
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let without_view = verify_short(&input, digest);
+    assert!(without_view.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&without_view.stdout).unwrap()["membership"], json!({"status":"not_checked"}));
+
+    config["policy"]["known_hashes"] = json!([hex(&[9; 32])]);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let wrong_window = verify_short(&input, digest);
+    assert_eq!(wrong_window.status.code(), Some(1));
+    assert!(wrong_window.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&wrong_window.stderr).unwrap()["code"], "rpc_reply");
+    assert_eq!(retained_files(&root), archived);
 }
 
 #[test]

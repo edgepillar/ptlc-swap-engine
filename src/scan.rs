@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Hash, RecoveryJournal, ReviewJournal, RpcObservation, Signature, Status, rpc};
+use crate::{Error, Hash, RecoveryJournal, ReviewJournal, RpcObservation, Signature, Status,
+    archive::ExchangeArchive, rpc, view::AccountHeader};
 
 const MAX_KNOWN_HASHES: usize = 8;
 const POOL_PAGE_SIZE: u64 = 16;
@@ -81,6 +82,13 @@ pub enum Outcome {
 pub enum Inspection {
     Matched(Receipt),
     NoWitnessInReplies { queries: usize, skipped_objects: usize, pool_limit_reached: bool },
+}
+
+/// The retained short witness rechecked against the selected scan and terms.
+#[derive(Debug)]
+pub struct VerifiedShortReceipt {
+    pub receipt: Receipt,
+    pub block: AccountHeader,
 }
 
 enum Query<'a> {
@@ -242,10 +250,8 @@ struct BlockHint {
 }
 
 struct Scan<'a, 't, S> {
-    journal: &'a RecoveryJournal<'t>,
+    verifier: ReplyVerifier<'a, 't>,
     source: &'a mut S,
-    source_id: Hash,
-    contract: String,
     next_id: u64,
     queries: usize,
     skipped: usize,
@@ -253,7 +259,19 @@ struct Scan<'a, 't, S> {
 
 struct Match {
     capture: Box<RawValue>,
-    receipt: Receipt,
+    verified: VerifiedShortReceipt,
+}
+
+struct ReplyVerifier<'a, 't> {
+    journal: &'a RecoveryJournal<'t>,
+    source_id: Hash,
+    contract: String,
+}
+
+struct CheckedReply {
+    matched: Option<Match>,
+    count: u64,
+    skipped: usize,
 }
 
 struct Search {
@@ -263,22 +281,11 @@ struct Search {
     pool_limit_reached: bool,
 }
 
-impl<S: ObservationSource> Scan<'_, '_, S> {
-    fn query(&mut self, query: Query<'_>) -> Result<(Option<Match>, u64), ScanError> {
-        if self.source.source_id() != self.source_id {
-            return Err(ScanError::SourceMismatch);
-        }
-        let id = self.next_id;
-        self.next_id += 1;
-        self.queries += 1;
-        let request = query.request(id);
-        let bytes = self.source.read(&request, MAX_REPLY_BYTES).map_err(ScanError::Read)?;
-        if self.source.source_id() != self.source_id {
-            return Err(ScanError::SourceMismatch);
-        }
-        let result = checked_result(&bytes, id)?;
+impl ReplyVerifier<'_, '_> {
+    fn check(&self, query: Query<'_>, id: u64, request: &[u8], reply: &[u8]) -> Result<CheckedReply, ScanError> {
+        let result = checked_result(reply, id)?;
         let (captures, count) = match query {
-            Query::Hash(_) if result.get() == "null" => return Ok((None, 0)),
+            Query::Hash(_) if result.get() == "null" => return Ok(CheckedReply { matched: None, count: 0, skipped: 0 }),
             Query::Hash(_) => (vec![result], 1),
             Query::Pool { page, .. } => {
                 let list: BlockList = rpc::decode_object(result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
@@ -300,9 +307,10 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
             }
         };
 
-        let request_digest = Sha256::digest(&request).into();
-        let reply_digest = Sha256::digest(&bytes).into();
+        let request_digest = Sha256::digest(request).into();
+        let reply_digest = Sha256::digest(reply).into();
         let mut last_height = 0;
+        let mut skipped = 0;
         for raw in captures {
             let capture = raw.get().as_bytes();
             let hint: BlockHint = rpc::decode_object(capture).map_err(|_| ScanError::ReplyShape)?;
@@ -327,17 +335,41 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
                 capture_digest: Sha256::digest(capture).into(),
                 block_hash,
             };
-            let matched = rpc::with_verified(capture, &receipt.capture_digest, &block_hash, |send| {
-                self.journal.recovery.check_short_send(send).map_err(Error::Recovery)
+            let block = rpc::with_verified(capture, &receipt.capture_digest, &block_hash, |send| {
+                self.journal.recovery.check_short_send(send).map_err(Error::Recovery)?;
+                let (address, height) = send.account_position();
+                Ok(AccountHeader { address, height, hash: *send.block_hash() })
             });
-            if matched.is_err() {
-                self.skipped += 1;
+            let Ok(block) = block else {
+                skipped += 1;
                 continue;
-            }
-            self.source.retain_match(&receipt, &request, &bytes).map_err(ScanError::Retention)?;
-            return Ok((Some(Match { capture: raw, receipt }), count));
+            };
+            let matched = Match { capture: raw, verified: VerifiedShortReceipt { receipt, block } };
+            return Ok(CheckedReply { matched: Some(matched), count, skipped });
         }
-        Ok((None, count))
+        Ok(CheckedReply { matched: None, count, skipped })
+    }
+}
+
+impl<S: ObservationSource> Scan<'_, '_, S> {
+    fn query(&mut self, query: Query<'_>) -> Result<(Option<Match>, u64), ScanError> {
+        if self.source.source_id() != self.verifier.source_id {
+            return Err(ScanError::SourceMismatch);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.queries += 1;
+        let request = query.request(id);
+        let reply = self.source.read(&request, MAX_REPLY_BYTES).map_err(ScanError::Read)?;
+        if self.source.source_id() != self.verifier.source_id {
+            return Err(ScanError::SourceMismatch);
+        }
+        let checked = self.verifier.check(query, id, &request, &reply)?;
+        self.skipped += checked.skipped;
+        if let Some(ref matched) = checked.matched {
+            self.source.retain_match(&matched.verified.receipt, &request, &reply).map_err(ScanError::Retention)?;
+        }
+        Ok((checked.matched, checked.count))
     }
 
     fn search(&mut self, window: Window<'_>, sender: &str) -> Result<(Option<Match>, bool), ScanError> {
@@ -362,11 +394,7 @@ impl<S: ObservationSource> Scan<'_, '_, S> {
     }
 }
 
-fn find_attempt<S: ObservationSource>(
-    journal: &RecoveryJournal<'_>,
-    source: &mut S,
-    window: Window<'_>,
-) -> Result<Search, ScanError> {
+fn scan_addresses(window: &Window<'_>) -> Result<(String, String), ScanError> {
     if window.first_request_id == 0 || window.first_request_id > u64::MAX - MAX_KNOWN_HASHES as u64 - POOL_PAGES - 1
         || window.first_account_height == 0 || window.first_account_height > u64::MAX - HISTORY_SIZE
         || window.known_hashes.len() > MAX_KNOWN_HASHES || window.known_hashes.contains(&[0; 32])
@@ -374,17 +402,68 @@ fn find_attempt<S: ObservationSource>(
     {
         return Err(ScanError::Window);
     }
-    if source.source_id() != window.source_id {
-        return Err(ScanError::SourceMismatch);
-    }
     let hrp = bech32::Hrp::parse("z").map_err(|_| ScanError::Window)?;
     let sender = bech32::encode::<bech32::Bech32>(hrp, &window.sender).map_err(|_| ScanError::Window)?;
     let contract = bech32::encode::<bech32::Bech32>(hrp, &PTLC_CONTRACT).map_err(|_| ScanError::Window)?;
+    Ok((sender, contract))
+}
+
+fn find_attempt<S: ObservationSource>(
+    journal: &RecoveryJournal<'_>,
+    source: &mut S,
+    window: Window<'_>,
+) -> Result<Search, ScanError> {
+    let (sender, contract) = scan_addresses(&window)?;
+    if source.source_id() != window.source_id {
+        return Err(ScanError::SourceMismatch);
+    }
+    let verifier = ReplyVerifier { journal, source_id: window.source_id, contract };
     let mut scan = Scan {
-        journal, source, source_id: window.source_id, contract, next_id: window.first_request_id, queries: 0, skipped: 0,
+        verifier, source, next_id: window.first_request_id, queries: 0, skipped: 0,
     };
     let (matched, pool_limit_reached) = scan.search(window, &sender)?;
     Ok(Search { matched, queries: scan.queries, skipped_objects: scan.skipped, pool_limit_reached })
+}
+
+fn retained_query<'a>(request: &[u8], window: &Window<'_>, sender: &'a str) -> Result<(Query<'a>, u64), ScanError> {
+    let parsed = read_request(request).map_err(|_| ScanError::ReplyBinding)?;
+    let offset = parsed.id.checked_sub(window.first_request_id).ok_or(ScanError::ReplyBinding)?;
+    let known = window.known_hashes.len() as u64;
+    let query = match parsed.method {
+        ReadMethod::Hash if offset < known => Query::Hash(window.known_hashes[offset as usize]),
+        ReadMethod::Pool if (known..known + POOL_PAGES).contains(&offset) => Query::Pool { sender, page: offset - known },
+        ReadMethod::Account if (known + 1..=known + POOL_PAGES).contains(&offset) => {
+            Query::Account { sender, height: window.first_account_height }
+        }
+        _ => return Err(ScanError::ReplyBinding),
+    };
+    if query.request(parsed.id) != request {
+        return Err(ScanError::ReplyBinding);
+    }
+    Ok((query, parsed.id))
+}
+
+/// Recheck one retained exchange and its public witness against the selected scan window.
+pub fn verify_short_receipt(
+    journal: &ReviewJournal<'_>,
+    archive: &ExchangeArchive,
+    window: Window<'_>,
+    digest: &Hash,
+) -> Result<VerifiedShortReceipt, ScanError> {
+    journal.status().map_err(ScanError::Journal)?;
+    let (sender, contract) = scan_addresses(&window)?;
+    let retained = archive.load(digest).map_err(ScanError::Retention)?;
+    if retained.receipt.source_id != window.source_id {
+        return Err(ScanError::SourceMismatch);
+    }
+    let (query, id) = retained_query(&retained.request, &window, &sender)?;
+    let verifier = ReplyVerifier { journal: journal.journal(), source_id: window.source_id, contract };
+    let checked = verifier.check(query, id, &retained.request, &retained.reply)?;
+    let matched = checked.matched.ok_or(ScanError::ReplyBinding)?;
+    if matched.verified.receipt != retained.receipt {
+        return Err(ScanError::ReplyBinding);
+    }
+    Ok(matched.verified)
 }
 
 /// Verify and retain a short witness from a bounded scan under a shared read-only journal lock.
@@ -397,7 +476,7 @@ pub fn inspect_attempts<S: ObservationSource>(
     journal.status().map_err(ScanError::Journal)?;
     let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal.journal(), source, window)?;
     Ok(match matched {
-        Some(matched) => Inspection::Matched(matched.receipt),
+        Some(matched) => Inspection::Matched(matched.verified.receipt),
         None => Inspection::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached },
     })
 }
@@ -414,9 +493,10 @@ pub fn scan_attempts<S: ObservationSource>(
         return Ok(Outcome::AlreadyRecorded(status));
     }
     let Search { matched, queries, skipped_objects, pool_limit_reached } = find_attempt(journal, source, window)?;
-    let Some(Match { capture, receipt }) = matched else {
+    let Some(Match { capture, verified }) = matched else {
         return Ok(Outcome::NoWitnessInReplies { queries, skipped_objects, pool_limit_reached });
     };
+    let receipt = verified.receipt;
     let signature = journal.recover_from_rpc(RpcObservation {
         block_json: capture.get().as_bytes(),
         capture_digest: receipt.capture_digest,
@@ -424,4 +504,28 @@ pub fn scan_attempts<S: ObservationSource>(
         receipt_digest: receipt.digest(),
     }).map_err(ScanError::Journal)?;
     Ok(Outcome::Recovered { signature, receipt })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_pool_and_account_requests_require_exact_window_positions() {
+        let sender = "synthetic";
+        let window = Window { source_id: [1; 32], first_request_id: 100, known_hashes: &[[2; 32]],
+            sender: [0; 20], first_account_height: 9 };
+        let pool = Query::Pool { sender, page: 3 }.request(104);
+        assert!(matches!(retained_query(&pool, &window, sender), Ok((Query::Pool { page: 3, .. }, 104))));
+        let wrong_page = Query::Pool { sender, page: 2 }.request(104);
+        assert!(matches!(retained_query(&wrong_page, &window, sender), Err(ScanError::ReplyBinding)));
+        let wrong_pool_sender = Query::Pool { sender: "other", page: 3 }.request(104);
+        assert!(matches!(retained_query(&wrong_pool_sender, &window, sender), Err(ScanError::ReplyBinding)));
+        let account = Query::Account { sender, height: 9 }.request(105);
+        assert!(matches!(retained_query(&account, &window, sender), Ok((Query::Account { height: 9, .. }, 105))));
+        let wrong_height = Query::Account { sender, height: 10 }.request(105);
+        assert!(matches!(retained_query(&wrong_height, &window, sender), Err(ScanError::ReplyBinding)));
+        let outside = Query::Account { sender, height: 9 }.request(106);
+        assert!(matches!(retained_query(&outside, &window, sender), Err(ScanError::ReplyBinding)));
+    }
 }

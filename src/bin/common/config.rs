@@ -9,17 +9,23 @@ const MAX_CONFIG_BYTES: usize = 32 * 1024;
 #[derive(Clone, Copy)]
 pub struct Hex<const N: usize>(pub [u8; N]);
 
-impl<'de, const N: usize> Deserialize<'de> for Hex<N> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
+impl<const N: usize> Hex<N> {
+    pub fn parse(raw: &str) -> Option<Self> {
         if raw.len() != 2 * N || !raw.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
-            return Err(D::Error::custom("invalid lowercase hex field"));
+            return None;
         }
         let mut decoded = [0; N];
         for (index, byte) in decoded.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&raw[2 * index..2 * index + 2], 16).map_err(D::Error::custom)?;
+            *byte = u8::from_str_radix(&raw[2 * index..2 * index + 2], 16).ok()?;
         }
-        Ok(Self(decoded))
+        Some(Self(decoded))
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for Hex<N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).ok_or_else(|| D::Error::custom("invalid lowercase hex field"))
     }
 }
 

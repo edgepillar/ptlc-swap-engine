@@ -150,16 +150,20 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let outcome = match (args.next(), args.next(), args.next()) {
-        (Some(flag), None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe --find-short SCAN_CONFIG.json");
+    let outcome = match (args.next(), args.next(), args.next(), args.next()) {
+        (Some(flag), None, None, None) if flag == "--help" => {
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe --find-short SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
-        (Some(flag), Some(path), None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
-        (Some(flag), Some(path), None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
-        (Some(flag), Some(path), None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
-        (Some(flag), Some(path), None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
-        (Some(flag), Some(path), None) if flag == "--find-short" => find::run(Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--find-short" => find::run(Path::new(&path), None),
+        (Some(flag), Some(path), Some(digest), None) if flag == "--verify-short" => {
+            digest.to_str().and_then(Digest::parse).ok_or_else(|| Failure::from("receipt_digest"))
+                .and_then(|digest| find::run(Path::new(&path), Some(digest)))
+        }
         _ => Err("usage".into()),
     };
     match outcome {

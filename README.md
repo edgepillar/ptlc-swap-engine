@@ -561,6 +561,21 @@ inspection invokes public completion verification. An empty result measures
 only the queried replies. Source authority, disclosure outside those replies
 and chain inclusion require separate evidence.
 
+### Recheck a short witness receipt offline
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --verify-short SCAN_CONFIG.json RECEIPT_DIGEST
+```
+
+Use the original scan window and the receipt digest reported by
+`--find-short`. The command reopens the exact request and reply from the
+archive and verifies the public witness against the selected terms. With
+`policy.required_checkpoint`, it reports the matching account header's
+membership in that precise producer-pinned view. Without a checkpoint
+selection, the membership status is `not_checked`. A receipt covers its
+retained exchange. Coverage of earlier attempts and finality require
+separate evidence.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -624,6 +639,7 @@ cargo test --offline --release
 [Native retained source comparison verification](evidence/nom-source-comparison.json).
 [Native collection process interruption verification](evidence/nom-collection-crash.json).
 [Native read-only short witness inspection verification](evidence/nom-short-inspection.json).
+[Native offline short receipt verification](evidence/nom-short-receipt.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.
