@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::scan::{Inspection, MAX_REPLY_BYTES, ObservationSource, Outcome, Receipt, ScanError, ShortJournalMatch,
-    Window, account_by_hash_request, inspect_attempts, scan_attempts, verify_short_receipt};
+    Window, account_by_hash_request, inspect_attempts, scan_attempts, trace::ScanArchive, verify_short_receipt};
 
 const SOURCE_ID: Hash = [3; 32];
 const FIRST_ID: u64 = 100;
@@ -101,7 +101,7 @@ fn account(id: u64, count: u64, blocks: &[&str]) -> Exchange {
     exchange
 }
 
-fn short_json() -> &'static str {
+pub(super) fn short_json() -> &'static str {
     std::str::from_utf8(SHORT_RPC).unwrap().trim()
 }
 
@@ -166,6 +166,46 @@ fn short_receipt_review_binds_the_exact_charge_without_advancing_recovery() {
     })).unwrap();
     drop(journal);
     check(&alternate_path, FIRST_ID, selected, Status::RecoveryOutcomeUnknown, ShortJournalMatch::DifferentCharge);
+}
+
+#[test]
+fn retained_scan_receipt_reports_unknown_after_process_termination() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let opening = journal.checkpoint().unwrap();
+    drop(journal);
+
+    let archive = ScanArchive::open(&directory()).unwrap();
+    let mut source = Source::new(&path, vec![hash_query(FIRST_ID, short_json())]);
+    let hashes = [fixtures.short.block_hash];
+    let attempt = [6; 32];
+    let review = RecoveryJournal::open_for_review_with_checkpoint(&path, &terms, Some(opening)).unwrap();
+    let recorded = archive.record_attempt(&review, &mut source, plan(&hashes), &attempt).unwrap();
+    let Inspection::Matched(receipt) = recorded.inspection else {
+        panic!("the synthetic scan must contain its selected witness");
+    };
+    assert_eq!(source.calls, 1);
+    drop(review);
+
+    kill_after_sync(&path, "rpc-receipt", &terms, Some(receipt.digest()));
+    let log = path.join("nom-recovery-v1.log");
+    let retained = fs::read(&log).unwrap();
+    let review = RecoveryJournal::open_for_review_with_checkpoint(&path, &terms, Some(opening)).unwrap();
+    assert_ne!(review.checkpoint().unwrap(), opening);
+    let checked = archive.verify_attempt_witness(&review, plan(&hashes), &attempt, &recorded.digest, &receipt.digest()).unwrap();
+    assert_eq!(checked.receipt, receipt);
+    assert_eq!(checked.journal_status, Status::RecoveryOutcomeUnknown);
+    assert_eq!(checked.journal_match, ShortJournalMatch::ExactCharge);
+    drop(review);
+
+    let mut journal = RecoveryJournal::open_with_checkpoint(&path, &terms, Some(opening)).unwrap();
+    let observed = RpcObservation { receipt_digest: receipt.digest(),
+        ..rpc_observation(short_json().as_bytes(), fixtures.short.block_hash) };
+    assert_eq!(journal.retained_completion().unwrap(), None);
+    assert!(matches!(journal.recover_from_rpc(observed), Err(Error::RecoveryOutcomeUnknown)));
+    assert_eq!(fs::read(log).unwrap(), retained);
 }
 
 #[test]

@@ -729,8 +729,10 @@ Use a sibling `ptlc-crypto-core` checkout at
 `7680da431a02f04fdaf0cb0edd8943a0a8bc816b` with the pinned dependency
 sources available locally. Set `TMPDIR` to a
 dedicated scratch directory. The tests use the core's synthetic account-block
-fixtures and local JSON projections of the same signed fields. Three tests
+fixtures and local JSON projections of the same signed fields. Four tests
 kill a child holding the journal lock immediately after a durable transition.
+One replays a sealed scan receipt after the short charge survives process
+termination and checks that recovery remains unknown.
 The HTTP tests also require curl and use synthetic replies over an ephemeral
 loopback listener. Set `PTLC_TEST_CURL` to select a trusted executable explicitly.
 

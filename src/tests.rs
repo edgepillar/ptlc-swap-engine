@@ -334,18 +334,29 @@ fn crash_child() {
         "rpc-charge" => {
             journal.recover_from_rpc_with(rpc_observation(SHORT_RPC, fixtures.short.block_hash), pause).unwrap();
         }
+        "rpc-receipt" => {
+            let capture = scan_tests::short_json().as_bytes();
+            let receipt = Value::String(env::var("PTLC_RECOVERY_TEST_RECEIPT").unwrap());
+            let observation = RpcObservation { receipt_digest: fixed_hex(&receipt),
+                ..rpc_observation(capture, fixtures.short.block_hash) };
+            journal.recover_from_rpc_with(observation, pause).unwrap();
+        }
         "handoff" => { journal.prepare_handoff_with(pause).unwrap(); }
         _ => panic!("unknown crash cut"),
     }
 }
 
-fn kill_after_sync(path: &Path, cut: &str, terms: &PreparedTerms) {
-    let mut child = Command::new(env::current_exe().unwrap())
-        .args(["--exact", "tests::crash_child", "--nocapture"])
+fn kill_after_sync(path: &Path, cut: &str, terms: &PreparedTerms, receipt: Option<Hash>) {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command.args(["--exact", "tests::crash_child", "--nocapture"])
         .env("PTLC_RECOVERY_TEST_CUT", cut)
         .env("PTLC_RECOVERY_TEST_DIR", path)
-        .stdout(Stdio::piped())
-        .spawn().unwrap();
+        .stdout(Stdio::piped());
+    if let Some(receipt) = receipt {
+        let hex: String = receipt.iter().map(|byte| format!("{byte:02x}")).collect();
+        command.env("PTLC_RECOVERY_TEST_RECEIPT", hex);
+    }
+    let mut child = command.spawn().unwrap();
     let stdout = child.stdout.take().unwrap();
     let synced = BufReader::new(stdout).lines().any(|line| line.unwrap() == "journal frame synced");
     let competing = RecoveryJournal::open(path, terms);
@@ -361,7 +372,7 @@ fn kill_after_charge_preserves_unknown_without_retry() {
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();
     let path = directory();
     drop(RecoveryJournal::create(&path, &terms).unwrap());
-    kill_after_sync(&path, "charge", &terms);
+    kill_after_sync(&path, "charge", &terms, None);
     let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
     assert_eq!(journal.status().unwrap(), Status::RecoveryOutcomeUnknown);
     assert!(matches!(journal.recover(observation(&fixtures.short)), Err(Error::RecoveryOutcomeUnknown)));
@@ -377,7 +388,7 @@ fn kill_after_handoff_preserves_unknown_and_the_exact_bytes() {
     journal.recover(observation(&fixtures.short)).unwrap();
     journal.retain_long(selection(&fixtures.long)).unwrap();
     drop(journal);
-    kill_after_sync(&path, "handoff", &terms);
+    kill_after_sync(&path, "handoff", &terms, None);
     let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
     assert_eq!(journal.prepare_handoff().unwrap(), fixtures.long);
@@ -457,7 +468,7 @@ fn kill_after_rpc_charge_preserves_capture_and_refuses_retry() {
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();
     let path = directory();
     drop(RecoveryJournal::create(&path, &terms).unwrap());
-    kill_after_sync(&path, "rpc-charge", &terms);
+    kill_after_sync(&path, "rpc-charge", &terms, None);
     let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
     assert_eq!(journal.status().unwrap(), Status::RecoveryOutcomeUnknown);
     assert!(matches!(journal.recover_from_rpc(rpc_observation(SHORT_RPC, fixtures.short.block_hash)),
