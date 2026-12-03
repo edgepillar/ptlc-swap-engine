@@ -697,6 +697,24 @@ successor minima, NoM anchor, source and producer selection match. Comparison
 receipts and history replay retain that result with the proof bindings. The
 comparison establishes no canonical branch, event chronology or known reorg.
 
+### Check both selected refund outcomes
+
+Set `cross_chain_refund` with `minimum_bitcoin_successors` and
+`minimum_nom_successors` to review refund evidence for the same point-lock
+profile. Supply the complete regtest funding-spend archive and pinned
+NoM Create confirmation. Supply `observed_refund` and `observed_reclaim`
+when their original captures are available.
+
+The Bitcoin refund qualifies only when the verified witness matches the
+sole ordered spend in the selected archive and its lock was satisfied at
+inclusion. The NoM refund qualifies only with the verified funder receive
+in the selected view. The successor thresholds count from those exact
+placements. A missing placement cannot satisfy a zero threshold. The report
+distinguishes each side's evidence from its depth result and records whether
+the combined conditions hold on both, one or neither side. A proof receipt
+retains the result. Cross-chain clock binding, canonicality and finality
+remain unestablished, and the report authorizes no action.
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix

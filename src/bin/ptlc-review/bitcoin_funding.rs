@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
+    bitcoin_refund_pair,
     bitcoin_settlement,
     config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
     entry_patch::{self, FilePin, PatchWindow},
@@ -51,6 +52,7 @@ struct ProofInput {
     timing: Option<refund_context::TimingAssumptions>,
     cross_chain_funding: Option<CrossChainFundingInput>,
     cross_chain_settlement: Option<bitcoin_settlement::Policy>,
+    cross_chain_refund: Option<bitcoin_settlement::Policy>,
     claim_template: Option<ClaimTemplateInput>,
     observed_refund: Option<ObservedRefundInput>,
 }
@@ -283,6 +285,14 @@ pub(super) struct CrossChainTerms {
     pub alice_pre_signature_sha256: [u8; 32],
 }
 
+impl CrossChainTerms {
+    pub(super) fn binding_report(self, point: &[u8; 33]) -> Value {
+        json!({"nom_chain_id":self.nom_chain_id,"nom_entry_id":hex(&self.nom_entry_id),
+            "nom_create_sha256":hex(&self.nom_capture_sha256),"claim_template_sha256":hex(&self.claim_template_sha256),
+            "alice_pre_signature_sha256":hex(&self.alice_pre_signature_sha256),"adaptor_point":hex(point)})
+    }
+}
+
 pub(super) struct CrossChainFundingReview {
     pub terms: CrossChainTerms,
     pub policy: CrossChainFundingInput,
@@ -317,6 +327,15 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     }
     if input.cross_chain_funding.is_some() && (input.timing.is_none() || input.claim_template.is_none()) {
         return Err("bitcoin_cross_chain_funding_inputs");
+    }
+    if input.cross_chain_refund.is_some() {
+        let header = input.header_window.as_ref().ok_or("bitcoin_cross_chain_refund_archive_required")?;
+        if header.validation != refund_context::HeaderPolicy::BitcoinCoreRegtest {
+            return Err("bitcoin_cross_chain_refund_regtest_required");
+        }
+        if header.block_archive.is_none() {
+            return Err("bitcoin_cross_chain_refund_archive_required");
+        }
     }
     if input.header_window.is_some() && input.inclusion.is_none() {
         return Err("bitcoin_header_window_requires_inclusion");
@@ -460,6 +479,21 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
             document["funding_spend_scan"] = spend_archive_report(
                 window, archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
             );
+            if let Some(policy) = input.cross_chain_refund {
+                let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or("bitcoin_cross_chain_refund_nom_required")?;
+                let (anchor, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_refund_nom_required")?;
+                let refund = match (resolved, archive.spends.as_slice()) {
+                    (ArchiveResolution::Observed(funding_spends::Resolution::RefundObserved(clock)), [spend]) =>
+                        Some((*spend, clock)),
+                    _ => None,
+                };
+                document["cross_chain_refund"] = bitcoin_refund_pair::report(policy,
+                    bitcoin_refund_pair::BitcoinEvidence { window, archive_sha256: archive.archive_sha256,
+                        status: archive_outcome(resolved).0, refund },
+                    bitcoin_refund_pair::NomEvidence { anchor: *anchor, checkpoint: confirmed.checkpoint,
+                        producer_selection: confirmed.producer_selection, reclaim: confirmed.reclaim.as_ref(),
+                        terms: nom.terms, adaptor_point: nom.adaptor_point });
+            }
             if let (Some(claim), Some(completion)) = (&mut claim, requested_completion) {
                 let placement = completion_placement(archive, resolved, completion.check);
                 claim.report["observed_claim"]["adaptor_completion_placement"] =
@@ -560,7 +594,7 @@ fn review_cross_chain_funding(
     Ok((report, review))
 }
 
-fn inclusion_clock_report(clock: refund_context::RefundClock) -> Value {
+pub(super) fn inclusion_clock_report(clock: refund_context::RefundClock) -> Value {
     let (kind, locktime) = match clock.locktime {
         RefundLocktime::BlockHeight(value) => ("including_block_height", value),
         RefundLocktime::UnixTime(value) => ("previous_median_time_past", value),
@@ -610,22 +644,7 @@ fn resolve_archive(
 fn archive_resolution_report(
     outpoint: OutPoint, window: refund_context::Window, archive: &funding_spends::Review, resolved: ArchiveResolution,
 ) -> Value {
-    use ArchiveResolution::*;
-    use funding_spends::Resolution::*;
-
-    let (status, clock) = match resolved {
-        Observed(ConflictingSpends) => ("conflicting_spends_in_selected_window", None),
-        ConflictingEvidence => ("conflicting_spend_evidence", None),
-        Observed(SpendBeforeFunding) => ("spend_before_funding", None),
-        FundingOrderConflict => ("funding_order_conflict", None),
-        Observed(NoSpendObserved) => ("no_spend_observed_in_complete_archive", None),
-        Observed(ClaimObserved) => ("claim_observed_in_complete_archive", None),
-        Observed(RefundObserved(clock)) => ("refund_observed_in_complete_archive", Some(clock)),
-        Observed(RefundLocked(clock)) => ("refund_locked_at_inclusion", Some(clock)),
-        Observed(RefundClockUnestablished) => ("refund_clock_not_established", None),
-        Observed(DifferentWitness) => ("different_witness_for_known_transaction", None),
-        Observed(Unclassified) => ("unclassified_spend_observed", None),
-    };
+    let (status, clock) = archive_outcome(resolved);
     let mut report = json!({
         "status":status,"source":"complete_funding_block_archive","archive_sha256":hex(&archive.archive_sha256),
         "outpoint":{"txid":outpoint.txid.to_string(),"vout":outpoint.vout},
@@ -639,6 +658,25 @@ fn archive_resolution_report(
         report["refund_inclusion_clock"] = inclusion_clock_report(clock);
     }
     report
+}
+
+fn archive_outcome(resolved: ArchiveResolution) -> (&'static str, Option<refund_context::RefundClock>) {
+    use ArchiveResolution::*;
+    use funding_spends::Resolution::*;
+
+    match resolved {
+        Observed(ConflictingSpends) => ("conflicting_spends_in_selected_window", None),
+        ConflictingEvidence => ("conflicting_spend_evidence", None),
+        Observed(SpendBeforeFunding) => ("spend_before_funding", None),
+        FundingOrderConflict => ("funding_order_conflict", None),
+        Observed(NoSpendObserved) => ("no_spend_observed_in_complete_archive", None),
+        Observed(ClaimObserved) => ("claim_observed_in_complete_archive", None),
+        Observed(RefundObserved(clock)) => ("refund_observed_in_complete_archive", Some(clock)),
+        Observed(RefundLocked(clock)) => ("refund_locked_at_inclusion", Some(clock)),
+        Observed(RefundClockUnestablished) => ("refund_clock_not_established", None),
+        Observed(DifferentWitness) => ("different_witness_for_known_transaction", None),
+        Observed(Unclassified) => ("unclassified_spend_observed", None),
+    }
 }
 
 fn completion_placement(

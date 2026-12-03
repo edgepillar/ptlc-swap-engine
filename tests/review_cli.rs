@@ -3993,6 +3993,36 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     assert!(receipt.status.success());
     let receipt: Value = serde_json::from_slice(&receipt.stdout).unwrap();
     assert_eq!(receipt["payload"]["report"]["cross_chain_funding"], matched);
+    assert!(receipt["payload"]["report"].get("cross_chain_refund").is_none());
+
+    let mut paired_refund = joint.clone();
+    paired_refund["cross_chain_funding"] = Value::Null;
+    paired_refund["cross_chain_refund"] = json!({"minimum_bitcoin_successors":0,"minimum_nom_successors":0});
+    let output = run_proof(&paired_refund);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let refund = &report["cross_chain_refund"];
+    assert_eq!(refund["status"], "refund_conditions_not_met");
+    assert_eq!(refund["binding"]["nom_entry_id"], selected["entry_id"]);
+    assert_eq!(refund["bitcoin"]["status"], "no_spend_observed_in_complete_archive");
+    assert_eq!(refund["bitcoin"]["successors"], Value::Null);
+    assert_eq!(refund["nom"]["status"], "reclaim_evidence_not_supplied");
+    assert_eq!(refund["nom"]["checkpoint"], accepted);
+    assert_eq!(refund["nom"]["successors"], Value::Null);
+    assert_eq!(refund["action_permission"], "none");
+    let receipt = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-receipt").arg(&input).output().unwrap();
+    assert!(receipt.status.success());
+    let refund_receipt: Value = serde_json::from_slice(&receipt.stdout).unwrap();
+    assert_eq!(&refund_receipt["payload"]["report"]["cross_chain_refund"], refund);
+
+    let mut missing_archive = paired_refund.clone();
+    missing_archive["header_window"]["block_archive"] = Value::Null;
+    assert_proof_error(run_proof(&missing_archive), "bitcoin_cross_chain_refund_archive_required");
+    let mut missing_nom = paired_refund.clone();
+    missing_nom.pointer_mut(confirmation_path).map(|value| *value = Value::Null).unwrap();
+    assert_proof_error(run_proof(&missing_nom), "bitcoin_cross_chain_refund_nom_required");
+    paired_refund["header_window"]["validation"] = json!("linked");
+    assert_proof_error(run_proof(&paired_refund), "bitcoin_cross_chain_refund_regtest_required");
 
     let compare_joint = |flag: &str, left: &Value, right: &Value| {
         let left_path = root.join("joint-compare-left.json");

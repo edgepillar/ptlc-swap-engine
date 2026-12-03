@@ -16,8 +16,8 @@ pub(super) use comparison::compare;
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Policy {
-    minimum_bitcoin_successors: u32,
-    minimum_nom_successors: u64,
+    pub(super) minimum_bitcoin_successors: u32,
+    pub(super) minimum_nom_successors: u64,
 }
 
 pub(super) struct BitcoinEvidence<'a> {
@@ -106,9 +106,7 @@ impl Review {
     }
 
     fn binding(&self) -> Value {
-        json!({"nom_chain_id":self.terms.nom_chain_id,"nom_entry_id":hex(&self.terms.nom_entry_id),
-            "nom_create_sha256":hex(&self.terms.nom_capture_sha256),"claim_template_sha256":hex(&self.terms.claim_template_sha256),
-            "alice_pre_signature_sha256":hex(&self.terms.alice_pre_signature_sha256),"adaptor_point":hex(&self.adaptor_point)})
+        self.terms.binding_report(&self.adaptor_point)
     }
 
     fn bitcoin_side(&self) -> Value {
