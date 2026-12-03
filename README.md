@@ -193,6 +193,12 @@ because this mode has no anchor dump. The result carries no action
 permission and leaves canonicality and finality unestablished.
 [Pinned NoM PTLC storage layout](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go).
 
+The locked native suite passed 206 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The extended CLI case exercised an exact write,
+deletion at a later tip, writes before and after the receive, opposite
+point parity, and incomplete or mismatched patch windows.
+[Native signed entry-state verification](evidence/bitcoin-nom-entry-state-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
