@@ -1,11 +1,12 @@
-use std::{env, fs, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output},
+use std::{collections::VecDeque, env, fs, io, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output},
     sync::atomic::{AtomicUsize, Ordering}};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ptlc_crypto_core::{AdaptorPoint, VerificationKey, musig2_compat::import_legacy, nom_unlock::FixedUnlock};
 use ptlc_swap_engine::{LegTerms, PreparedTerms, RecoveryJournal, Terms, archive::ExchangeArchive,
-    exchange::{CaptureArchive, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RpcLegEvidence}, funding, payout,
-    scan::Receipt, view::{MomentumId, ProducerPin, ProducerPins, Selection, Transcript}, view_history::{AnchorPin, ViewHistory}};
+    exchange::{CaptureArchive, Collection, CollectionPlan, LegBlocks, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RpcLegEvidence}, funding, payout,
+    scan::{ObservationSource, Receipt}, view::{MomentumId, ProducerPin, ProducerPins, Selection, Transcript},
+    view_history::{AnchorPin, ViewHistory}};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -35,6 +36,10 @@ fn review(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(config).output().unwrap()
 }
 
+fn recover(config: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish").arg(config).output().unwrap()
+}
+
 fn make_receipt(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--receipt").arg(config).output().unwrap()
 }
@@ -58,6 +63,33 @@ fn assert_error(output: Output, code: &str) {
 }
 
 fn configure(root: &Path) -> Value {
+    configure_archives(root, false).0
+}
+
+struct CollectionReplies<'a> {
+    replies: VecDeque<(Value, Vec<u8>)>,
+    rpc: &'a ExchangeArchive,
+    source_id: [u8; 32],
+}
+
+impl ObservationSource for CollectionReplies<'_> {
+    fn source_id(&self) -> [u8; 32] {
+        self.source_id
+    }
+
+    fn read(&mut self, request: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+        let (expected, reply) = self.replies.pop_front().expect("unexpected read");
+        assert_eq!(serde_json::from_slice::<Value>(request).unwrap(), expected);
+        assert!(reply.len() <= limit);
+        Ok(reply)
+    }
+
+    fn retain_match(&mut self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()> {
+        self.rpc.retain(receipt, request, reply)
+    }
+}
+
+fn configure_archives(root: &Path, interrupted_collection: bool) -> (Value, [u8; 32]) {
     let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
     let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
     let mut entries = Vec::new();
@@ -119,16 +151,40 @@ fn configure(root: &Path) -> Value {
     let baseline = history.append(91, &transcript(&entries[..1])).unwrap();
     let rpc = ExchangeArchive::open(&rpc_path).unwrap();
     let body = &short["create"];
-    let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":12,"method":"ledger.getAccountBlockByHash","params":[body["hash"]]})).unwrap();
-    let result = reply(12, body.clone());
-    let receipt = Receipt { source_id: anchor.source_id, block_hash: bytes(&body["hash"]), request_digest: Sha256::digest(&request).into(),
-        reply_digest: Sha256::digest(&result).into(), capture_digest: Sha256::digest(serde_json::to_vec(body).unwrap()).into() };
-    rpc.retain(&receipt, &request, &result).unwrap();
     let captures = CaptureArchive::open(&capture_path).unwrap();
-    let retained = captures.retain_resolution_at(&rpc, &journal, &history, &baseline.digest, &funding, &assets,
-        ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence { unlock: RpcLegEvidence { create: receipt.digest(),
-            create_receive: None, unlock_receive: None, recipient_receive: None }, reclaim: None }), long: None }).unwrap();
-    let head = history.append(91, &transcript(&entries)).unwrap();
+    let (manifest, head) = if interrupted_collection {
+        let log_path = history_path.join("views-v1.log");
+        let before = fs::read(&log_path).unwrap();
+        let window = transcript(&entries);
+        let query = |id, method, params| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let replies = [
+            (query(91, "ledger.getFrontierMomentum", json!([])), window.frontier_before),
+            (query(92, "ledger.getMomentumsByHeight", json!([anchor.anchor.height + 1, entries.len()])), window.momentums.unwrap()),
+            (query(94, "ledger.getAccountBlockByHash", json!([body["hash"]])), reply(94, body.clone())),
+            (query(93, "ledger.getFrontierMomentum", json!([])), window.frontier_after),
+        ];
+        let mut source = CollectionReplies { source_id: anchor.source_id, rpc: &rpc, replies: replies.into() };
+        let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
+        let retained = collection.observe(&mut source, CollectionPlan { expected_tip: pins[1].momentum, first_request_id: 91,
+            short: Some(LegBlocks { create: bytes(&body["hash"]), create_receive: None, unlock_receive: None,
+                recipient_receive: None, reclaim: None }), long: None }, &funding, &assets).unwrap();
+        assert!(source.replies.is_empty());
+        drop(history);
+        // Restore only the synthetic history prefix to model a stop after manifest sync.
+        fs::write(&log_path, before).unwrap();
+        (retained.digest, retained.checkpoint)
+    } else {
+        let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":12,"method":"ledger.getAccountBlockByHash","params":[body["hash"]]})).unwrap();
+        let result = reply(12, body.clone());
+        let receipt = Receipt { source_id: anchor.source_id, block_hash: bytes(&body["hash"]),
+            request_digest: Sha256::digest(&request).into(), reply_digest: Sha256::digest(&result).into(),
+            capture_digest: Sha256::digest(serde_json::to_vec(body).unwrap()).into() };
+        rpc.retain(&receipt, &request, &result).unwrap();
+        let retained = captures.retain_resolution_at(&rpc, &journal, &history, &baseline.digest, &funding, &assets,
+            ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence { unlock: RpcLegEvidence { create: receipt.digest(),
+                create_receive: None, unlock_receive: None, recipient_receive: None }, reclaim: None }), long: None }).unwrap();
+        (retained.digest, history.append(91, &transcript(&entries)).unwrap())
+    };
 
     let leg_to_json = |leg: &LegTerms, deposit: funding::Deposit, asset: payout::Asset| {
         json!({"entry_id":hex(&leg.entry_id), "recipient":hex(&leg.recipient), "entry_key":hex(&leg.entry_key),
@@ -137,15 +193,24 @@ fn configure(root: &Path) -> Value {
     };
     let pins: Vec<_> = pins.iter().map(|pin| json!({"momentum":{"height":pin.momentum.height, "hash":hex(&pin.momentum.hash)},
         "public_key":hex(&pin.public_key)})).collect();
-    json!({"schema":"ptlc-nom-resolution-review-v1",
+    let config = json!({"schema":"ptlc-nom-resolution-review-v1",
         "directories":{"journal":journal_path,"view_history":history_path,"captures":capture_path,"rpc":rpc_path},
-        "capture_manifest":hex(&retained.digest),
+        "capture_manifest":hex(&manifest),
         "history":{"source_id":hex(&anchor.source_id),"anchor":{"height":anchor.anchor.height,"hash":hex(&anchor.anchor.hash)},"producers":pins},
         "agreement":{"chain_id":chain_id,"adaptor":hex(&terms.adaptor),"context_root":hex(&funding.context_root),
             "minimum_gap_seconds":funding.minimum_gap_seconds,"short":leg_to_json(&terms.short,funding.short,assets.short),
             "long":leg_to_json(&terms.long,funding.long,assets.long)},
         "policy":{"expected_head":hex(&head.digest),"producer_selection":hex(&producer_selection),"reference_time":706,
-            "maximum_age_seconds":4,"minimum_successors":2}})
+            "maximum_age_seconds":4,"minimum_successors":2}});
+    (config, baseline.digest)
+}
+
+fn recovery_config(review_config: &Value, prior_checkpoint: [u8; 32]) -> Value {
+    let mut config = review_config.clone();
+    config["schema"] = json!("ptlc-nom-collection-recovery-v1");
+    config["policy"] = json!({"producer_selection":review_config["policy"]["producer_selection"],
+        "required_checkpoint":hex(&prior_checkpoint)});
+    config
 }
 
 fn retained_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -164,8 +229,12 @@ struct ReadOnlyStores(Vec<(PathBuf, fs::Permissions)>);
 
 impl ReadOnlyStores {
     fn protect(root: &Path) -> Self {
+        Self::protect_selected(root, &["journal", "views", "captures", "rpc"])
+    }
+
+    fn protect_selected(root: &Path, names: &[&str]) -> Self {
         let mut restore = Self(Vec::new());
-        for name in ["journal", "views", "captures", "rpc"] {
+        for name in names {
             let directory = root.join(name);
             for entry in fs::read_dir(&directory).unwrap() {
                 let path = entry.unwrap().path();
@@ -188,6 +257,72 @@ impl Drop for ReadOnlyStores {
         for (path, permissions) in self.0.drain(..).rev() {
             fs::set_permissions(path, permissions).unwrap();
         }
+    }
+}
+
+#[test]
+fn recovery_command_completes_one_checkpoint_and_then_repeats_without_writing() {
+    let root = directory();
+    let input = root.join("recovery input.json");
+    let (review_config, prior_checkpoint) = configure_archives(&root, true);
+    let config = recovery_config(&review_config, prior_checkpoint);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let before = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect_selected(&root, &["journal", "captures", "rpc"]);
+
+    let output = recover(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["schema"], "ptlc-nom-collection-recovery-result-v1");
+    assert_eq!(result["capture_manifest"], config["capture_manifest"]);
+    assert_eq!(result["checkpoint"], review_config["policy"]["expected_head"]);
+    let snapshot = result["snapshot"].as_str().unwrap();
+    assert_eq!(hex(&Sha256::digest(fs::read(root.join("views").join(format!("{snapshot}.nview"))).unwrap())), snapshot);
+
+    let after = retained_files(&root);
+    assert_eq!(before.len(), after.len());
+    let log_path = root.join("views").join("views-v1.log");
+    for ((path, original), (checked_path, current)) in before.iter().zip(&after) {
+        assert_eq!(path, checked_path);
+        if *path == log_path {
+            assert_eq!(current.len(), original.len() + 64);
+            assert!(current.starts_with(original));
+        } else {
+            assert_eq!(original, current);
+        }
+    }
+    let again = recover(&input);
+    assert!(again.status.success());
+    assert_eq!(again.stdout, output.stdout);
+    assert_eq!(retained_files(&root), after);
+
+    fs::write(&input, serde_json::to_vec(&review_config).unwrap()).unwrap();
+    let reviewed = review(&input);
+    assert!(reviewed.status.success(), "{}", String::from_utf8_lossy(&reviewed.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&reviewed.stdout).unwrap()["head"]["digest"], result["checkpoint"]);
+}
+
+#[test]
+fn recovery_command_refuses_unmatched_selections_without_changing_archives() {
+    let root = directory();
+    let input = root.join("recovery input.json");
+    let (review_config, prior_checkpoint) = configure_archives(&root, true);
+    let config = recovery_config(&review_config, prior_checkpoint);
+    let before = retained_files(&root);
+    for (field, code) in [("producer_selection", "producer_selection"), ("required_checkpoint", "required_checkpoint"),
+        ("snapshot", "snapshot_selection")]
+    {
+        let mut altered = config.clone();
+        altered["policy"][field] = json!("09".repeat(32));
+        fs::write(&input, serde_json::to_vec(&altered).unwrap()).unwrap();
+        let output = recover(&input);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-collection-recovery-error-v1", "code":code}));
+        assert_eq!(retained_files(&root), before);
     }
 }
 

@@ -2,9 +2,7 @@ use ptlc_swap_engine::{exchange::{CaptureError, resolution::{LegResolution, Reso
     funding, view::{MomentumId, Relation}, view_history::Checkpoint};
 use serde_json::{Value, json};
 
-pub(super) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+use super::config::hex;
 
 fn momentum(id: MomentumId) -> Value {
     json!({"height": id.height, "hash": hex(&id.hash)})

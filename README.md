@@ -439,6 +439,27 @@ A different predecessor or mismatched snapshot refuses completion.
 These calls supply no fresh RPC observation. Atomic node snapshots and live
 finality require independent evidence.
 
+### Complete a retained collection from the command line
+
+`ptlc-recover` uses the same `directories`, `history`, `agreement` and
+`capture_manifest` fields as the review configuration. Use schema
+`ptlc-nom-collection-recovery-v1`. Set `policy.producer_selection` to the
+independently selected digest. Set `policy.required_checkpoint` to a known
+earlier checkpoint when available. For a legacy manifest, supply its exact
+snapshot digest in `policy.snapshot`. Both optional fields accept null.
+
+```sh
+cargo run --offline --release --bin ptlc-recover -- --finish RECOVERY_CONFIG.json
+```
+
+The command shares the read-only journal lock and takes exclusive ownership
+of the view history. It checks the selected retained evidence and commits at
+most one checkpoint. The result gives the manifest, checkpoint and snapshot
+digests and the observed momentum tip. Errors report fixed codes. After
+`checkpoint_write_outcome_unknown`, reopen the history and recheck the same
+manifest to determine whether the checkpoint was committed. An exact repeat
+at the same head returns the same result. The command uses local files.
+
 With `LoopbackHttpSource`, open the same private RPC archive directory for
 the source and for `Collection::rpc_archive`. Use the source's configured
 identifier in the history anchor and its producer selection. The loopback
@@ -497,6 +518,7 @@ cargo test --offline --release
 [Native loopback collection and offline replay verification](evidence/nom-collection-loopback.json).
 [Native collection interruption and offline completion verification](evidence/nom-collection-restart.json).
 [Native manifest-only recovery and legacy compatibility verification](evidence/nom-collection-manifest.json).
+[Native offline recovery command verification](evidence/nom-recovery-cli.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

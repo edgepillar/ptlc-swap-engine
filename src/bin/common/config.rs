@@ -1,11 +1,10 @@
 use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}};
 
-use ptlc_swap_engine::{LegTerms, Terms, exchange::resolution::review::Policy, funding, payout,
-    view::{MomentumId, ProducerPin}, view_history::AnchorPin};
-use serde::{Deserialize, Deserializer, de::Error as _};
+use ptlc_swap_engine::{LegTerms, Terms, funding, payout,
+    view::{MomentumId, ProducerPin, ProducerPins, Selection}, view_history::AnchorPin};
+use serde::{Deserialize, Deserializer, de::{DeserializeOwned, Error as _}};
 
 const MAX_CONFIG_BYTES: usize = 32 * 1024;
-const SCHEMA: &str = "ptlc-nom-resolution-review-v1";
 
 #[derive(Clone, Copy)]
 pub struct Hex<const N: usize>(pub [u8; N]);
@@ -102,34 +101,41 @@ struct Agreement {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Limits {
-    expected_head: Hex<32>,
-    producer_selection: Hex<32>,
-    reference_time: u64,
-    maximum_age_seconds: u64,
-    minimum_successors: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
+struct Config<P> {
     schema: String,
     directories: Directories,
     history: History,
     agreement: Agreement,
-    policy: Limits,
+    policy: P,
     capture_manifest: Hex<32>,
 }
 
-pub struct Inputs {
+pub struct Inputs<P> {
     pub directories: Directories,
     pub anchor: AnchorPin,
-    pub producers: Vec<ProducerPin>,
+    producers: Vec<ProducerPin>,
     pub terms: Terms,
     pub funding: funding::Opening,
     pub assets: payout::Opening,
-    pub policy: Policy,
+    pub policy: P,
     pub capture_manifest: [u8; 32],
+}
+
+impl<P> Inputs<P> {
+    pub fn producer_pins(&self, expected: [u8; 32]) -> Result<ProducerPins, &'static str> {
+        let anchor = self.anchor;
+        let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
+            anchor: anchor.anchor, first_request_id: 1 };
+        let producers = ProducerPins::new(selection, &self.producers).map_err(|_| "producer_pins")?;
+        if producers.digest() != expected {
+            return Err("producer_selection");
+        }
+        Ok(producers)
+    }
+}
+
+pub fn hex(value: &[u8]) -> String {
+    value.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub enum InputError {
@@ -153,13 +159,13 @@ pub fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, InputError> 
     Ok(payload)
 }
 
-pub fn read(path: &Path) -> Result<Inputs, &'static str> {
+pub fn read<P: DeserializeOwned>(path: &Path, schema: &str) -> Result<Inputs<P>, &'static str> {
     let payload = read_bounded(path, MAX_CONFIG_BYTES).map_err(|error| match error {
         InputError::Read => "config_read",
         InputError::Size => "config_size",
     })?;
-    let config: Config = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
-    if config.schema != SCHEMA {
+    let config: Config<P> = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
+    if config.schema != schema {
         return Err("config_schema");
     }
 
@@ -173,10 +179,6 @@ pub fn read(path: &Path) -> Result<Inputs, &'static str> {
     let producers = config.history.producers.into_iter().map(|producer| ProducerPin {
         momentum: producer.momentum.into(), public_key: producer.public_key.0,
     }).collect();
-    let limits = config.policy;
-    let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
-        reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,
-        minimum_successors: limits.minimum_successors };
-    Ok(Inputs { directories: config.directories, anchor, producers, terms, funding, assets, policy,
+    Ok(Inputs { directories: config.directories, anchor, producers, terms, funding, assets, policy: config.policy,
         capture_manifest: config.capture_manifest.0 })
 }

@@ -1,9 +1,11 @@
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, archive::ExchangeArchive, exchange::CaptureArchive,
-    view::{ProducerPins, Selection}, view_history::ViewHistory};
+    exchange::resolution::review::Policy, view_history::ViewHistory};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[path = "../common/config.rs"]
 mod config;
 mod receipt;
 mod report;
@@ -15,21 +17,31 @@ struct Evaluation {
     chain_id: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    expected_head: config::Hex<32>,
+    producer_selection: config::Hex<32>,
+    reference_time: u64,
+    maximum_age_seconds: u64,
+    minimum_successors: u64,
+}
+
 fn run(path: &Path) -> Result<Evaluation, &'static str> {
-    let inputs = config::read(path)?;
+    let inputs = config::read::<Limits>(path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let anchor = inputs.anchor;
-    let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id, anchor: anchor.anchor, first_request_id: 1 };
-    let producers = ProducerPins::new(selection, &inputs.producers).map_err(|_| "producer_pins")?;
-    if producers.digest() != inputs.policy.producer_selection {
-        return Err("producer_selection");
-    }
+    let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
+    let limits = inputs.policy;
+    let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
+        reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,
+        minimum_successors: limits.minimum_successors };
     let directories = inputs.directories;
     let journal = RecoveryJournal::open_for_review(&directories.journal, &terms).map_err(|_| "recovery_journal")?;
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
     let captures = CaptureArchive::open(&directories.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
-    let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest, inputs.policy,
+    let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest, policy,
         &inputs.funding, &inputs.assets).map_err(report::error)?;
     Ok(Evaluation { report: report::review(&evaluated), agreement: inputs.terms.agreement_digest,
         evidence: inputs.capture_manifest, chain_id: inputs.terms.chain_id })

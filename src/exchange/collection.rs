@@ -1,6 +1,6 @@
 //! Collect account evidence between the two reads of a selected momentum frontier.
 
-use crate::{Hash, RecoveryJournal, account_rpc, archive::ExchangeArchive, funding, payout, scan::ObservationSource,
+use crate::{Hash, RecoveryJournal, ReviewJournal, account_rpc, archive::ExchangeArchive, funding, payout, scan::ObservationSource,
     view::{self, MomentumId}, view_history::{self, Checkpoint, PendingAppend, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence,
@@ -74,7 +74,17 @@ fn commit_resolution(pending: PendingAppend<'_>, retained: RetainedResolution)
     Ok(retained)
 }
 
-impl Collection<'_, '_> {
+impl<'a, 'terms> Collection<'a, 'terms> {
+    /// Keep the journal under a shared read-only lock while the history owner can append.
+    pub fn with_read_only_journal(
+        journal: &'a ReviewJournal<'terms>,
+        history: &'a mut ViewHistory,
+        rpc_archive: &'a ExchangeArchive,
+        captures: &'a CaptureArchive,
+    ) -> Self {
+        Self { journal: journal.journal(), history, rpc_archive, captures }
+    }
+
     /// Collect, verify and retain an exchange against one caller-selected frontier.
     /// The source retains each by-hash exchange in the supplied RPC archive.
     pub fn observe<S: ObservationSource>(

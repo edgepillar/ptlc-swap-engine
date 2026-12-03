@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Evaluation, config::{InputError, read_bounded}, report::hex};
+use super::{Evaluation, config::{InputError, hex, read_bounded}};
 
 const MAX_RECEIPT_BYTES: usize = 16 * 1024;
 
