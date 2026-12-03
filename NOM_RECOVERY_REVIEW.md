@@ -25,7 +25,7 @@ Independent qualification of that revision remains open.
 | Durable transition order | [Four process termination cuts](evidence/recovery-transition-crashes-frozen-dependency-check.json), [persistence failure](evidence/state-after-persistence-frozen-dependency-check.json) | Confirm that the charge is synced before recovery, the completion before return, and the handoff record before releasing the long original. Verify that an unresolved charge remains unknown on reopen. |
 | Partial writes and restored copies | [Actual partial write](evidence/real-partial-journal-write-frozen-dependency-check.json), [diagnostics](evidence/journal-required-digest-frozen-dependency-check.json), [journal comparison](evidence/journal-comparison-frozen-dependency-check.json) | Recheck torn-frame refusal and retained bytes. Verify rollback detection with a checkpoint held outside the restore boundary. Record the host and filesystem used for durability tests. |
 | Long original identity | [Long original review](evidence/long-original-review-frozen-dependency-check.json) | Bind the exact SHA-256 and NoM block hash to the signed original, journal tail, and recovery phase before considering an external handoff. |
-| Signed view comparison | [Long view candidate](evidence/long-view-review-partial.json) | Complete the CLI harness. Confirm exact membership in independently selected producer-pinned views, including loss or replacement at the same account position and retention of the journal handoff phase. Establish producer eligibility and the status of the selected views separately. |
+| Signed view comparison | [Original interrupted run](evidence/long-view-review-partial.json), [completed CLI harness](evidence/long-view-cli-resume.json), [clean Cargo regression](evidence/long-view-clean-cargo.json) | Confirm exact membership in independently selected producer-pinned views, including loss or replacement at the same account position and retention of the journal handoff phase. Establish producer eligibility and the status of the selected views separately. |
 | Contract execution and settlement | [Combined resolution review](evidence/nom-resolution-custody.json) | Establish canonicality, finality, matching receive execution, and payout from independent chain evidence for the selected deployment. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
@@ -58,12 +58,13 @@ digest records. Run the CLI cases for the same archived view, shorter signed
 history, and reversed checkpoint order. Test the operational failure paths
 on the declared platform and filesystem.
 
-The previous complete native regression ran 150 cases with retained
-dependency artifacts. The long-view candidate completed 126 cases in four
-harnesses. Its 25-case CLI harness stopped at a storage boundary. The
-compiled observer also passed two standalone archived-input checks for
-same-view comparison and reversed checkpoint order. A clean locked Cargo
-run and complete candidate CLI execution remain pending.
+The original candidate run completed 126 cases before a storage stop.
+The [CLI continuation](evidence/long-view-cli-resume.json) completed all 25
+CLI cases using the retained executable. The [clean locked Cargo run](evidence/long-view-clean-cargo.json)
+then completed all 151 cases on `aarch64-apple-darwin` with a fresh build
+target. The original command exited zero with complete streams. The
+post-command evidence collector failed, and its task outcome is preserved
+alongside a separate reconciliation of the test result.
 
 ## Review handoff
 

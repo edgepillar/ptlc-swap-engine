@@ -1,0 +1,63 @@
+{
+  "actual_exit": 0,
+  "application_core": "NO_GO",
+  "candidate_executable_pins": {
+    "ptlc-observe": "c2faf031a7eb7fdd9db24d8f37846e406fd5a368bfabe1489507e817d3126e2a",
+    "ptlc-recover": "3e8e461436f7bff6587c43504c23161c4bcfa678f4142b893261d532cd105927",
+    "ptlc-review": "a123c381897f3ac74f2c9d7e0cd1322f9b28091d35d35717f0c48998ba8ab123",
+    "review-cli-tests": "01c3cfa89e892d0b69188ecb20955d31f7205be01469f058524b9cee2585fc81"
+  },
+  "candidate_partial_evidence_sha256": "073e7ca12227c05c80702b654ccb3252f0f702dc5f9fdfce0c8731aa8246792e",
+  "candidate_source_revision": "7f49214c504aaa1929a5cb15ebcab30d65538dfd",
+  "clean_cargo_rebuild": "NOT_RUN",
+  "engine_review_revision": "17f22d4f4e4f1ab35a1698153453fa524e6e3c3b",
+  "live_rpc": "NOT_RUN",
+  "original_stop": {
+    "actual_exit": -9,
+    "output_complete": false,
+    "reason": "DISK_OR_TASK_QUOTA",
+    "stderr_sha256": "47d988eff18c7224a67330b71c0c3d5a132e84c7366522f5d07904ed3845d1b6",
+    "stdout_sha256": "e6c78e7ec45f40389836fa42c061c29f087e00d7b4d02bfc4a6aca79b3a13ec5"
+  },
+  "output_complete": true,
+  "passed_tests": [
+    "compare_journals_reports_exact_prefixes_and_divergence_under_read_locks",
+    "compares_distinct_signed_source_histories_and_preserves_archive_bytes",
+    "journal_checkpoint_cli_pins_the_same_journal_across_offline_commands",
+    "journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy",
+    "journal_review_configuration_preserves_terms_and_checkpoint_validation",
+    "journal_status_distinguishes_lock_contention_from_invalid_inputs",
+    "journal_status_reports_the_exact_phase_without_opening_other_stores",
+    "local_review_rejects_oversized_and_ambiguous_config_without_opening_stores",
+    "local_review_returns_only_bounded_error_codes_on_policy_failure",
+    "local_review_uses_real_archives_without_changing_retained_files",
+    "long_original_review_binds_identity_and_preserves_handoff_state",
+    "observation_command_collects_exact_loopback_reads_for_offline_review",
+    "observation_command_refuses_remote_or_unpinned_sources_before_transport",
+    "observation_initialization_refuses_missing_history_with_retained_evidence",
+    "observation_initialization_resumes_a_clean_journal_only_setup",
+    "recovery_check_replays_account_receipts_before_reporting_a_checkpoint",
+    "recovery_command_completes_one_checkpoint_and_then_repeats_without_writing",
+    "recovery_command_refuses_unmatched_selections_without_changing_archives",
+    "retained_long_original_review_reconciles_two_signed_checkpoints_after_handoff",
+    "review_receipt_verification_bounds_input_and_rechecks_the_archived_rpc_exchange",
+    "review_receipts_bind_both_the_required_journal_checkpoint_and_the_reviewed_tail",
+    "review_receipts_reject_self_consistent_changes_and_a_different_policy",
+    "review_receipts_reproduce_independently_of_config_path_spelling",
+    "short_observation_command_retains_the_verified_public_witness_without_mutating_journal_or_history",
+    "short_scan_command_replays_a_complete_no_witness_scan_offline"
+  ],
+  "policy_change": {
+    "clean_test_admission_mib": 192,
+    "current_policy_sha256": "faed227832a8d97f1ed31814d338b1519ac79200271c0ad2d4f8e9dde84c4791",
+    "current_scratch_mib": 4352,
+    "minimum_free_gib": 10,
+    "preserved_closed_tasks": 51,
+    "previous_policy_sha256": "1d5e639d99accee9a21959d0771bb3436b85c3dfe1d0ce569570689daf1ad19b",
+    "prior_scratch_mib": 4096
+  },
+  "result": "PASS",
+  "schema": "ptlc-swap-engine-long-view-cli-resume-v1",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stdout_sha256": "8905afca2355dd33cecdb710f823fcbc3f94a29581d8302883ecd4fb1a4bbcbd"
+}
