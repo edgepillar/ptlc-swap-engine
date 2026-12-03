@@ -294,6 +294,12 @@ and carries no action permission. Bitcoin Core separately validates
 input availability against the UTXO view.
 [Bitcoin Core input availability check](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/consensus/tx_verify.cpp#L163-L174).
 
+The locked native suite passed 212 engine cases and 21 core cases on
+`aarch64-apple-darwin`. Seven synthetic windows exercised a branch
+change between the same two captures, unresolved observations, conflicting
+funding order, a locked refund, and contradictory spend commitments.
+[Native competing spend verification](evidence/bitcoin-competing-spends-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
