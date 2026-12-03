@@ -1,0 +1,27 @@
+{
+  "schema": "ptlc-bitcoin-nom-point-lock-vector-v1",
+  "chain_id": 31001,
+  "recipient": "0051515151515151515151515151515151515151",
+  "funder": "00054f341a2fa584bb0c540fbf5232fcef6f76c5",
+  "expires_at": 2000000000,
+  "token": "21212121212121212121",
+  "amount": "0000000000000000000000000000000000000000000000000000000000000384",
+  "acknowledged_height": 17,
+  "acknowledged_hash": "ff62ecf57829c8d0b577e3209cd2e43c458c127901f9721ec7d7ee91403be357",
+  "cases": [
+    {
+      "case": "shared_point",
+      "entry_id": "9188ff73ae3c4753c2478b48a79d5ac35daaa9b4f05d5da052c92cdd3e3bde1f",
+      "point_lock": "02a6ba711278475eb61a55d3d388dc0784eb5fdf7f1134452fb0ac704cf3cc317c",
+      "create_block_json": "{\"version\":1,\"chainIdentifier\":31001,\"blockType\":2,\"hash\":\"9188ff73ae3c4753c2478b48a79d5ac35daaa9b4f05d5da052c92cdd3e3bde1f\",\"previousHash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"height\":1,\"momentumAcknowledged\":{\"height\":17,\"hash\":\"ff62ecf57829c8d0b577e3209cd2e43c458c127901f9721ec7d7ee91403be357\"},\"address\":\"z1qqz57dq697jcfwcv2s8m753jlnhk7ak9whaqdf\",\"toAddress\":\"z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady\",\"amount\":\"900\",\"tokenStandard\":\"zts1yysjzgfpyysjzgfpr82dua\",\"fromBlockHash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"descendantBlocks\":[],\"data\":\"Is7I7gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB3NZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAABRUVFRUVFRUVFRUVFRUVFRUVFRAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACECprpxEnhHXrYaVdPTiNwHhOtf338RNEUvsKxwTPPMMXwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"fusedPlasma\":0,\"difficulty\":0,\"nonce\":\"0000000000000000\",\"publicKey\":\"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\",\"signature\":\"w9DXy+p3oZhsXoNW/zyRbDi0VADtW2AEZ6cs84G3Z7/pVZLifQDDFJ7NTB4TFBJY5V6oh3fjVm8upHRitLlqCg==\"}",
+      "create_sha256": "f9d44e896c2416299f2930106260a55b6d0ed7c6b664cb2c282857fcbb6b3e53"
+    },
+    {
+      "case": "opposite_parity",
+      "entry_id": "d8a73e123d2164279f6678b784c7131cc04fe666ddadf8bfbd6d4e64134d49ad",
+      "point_lock": "03a6ba711278475eb61a55d3d388dc0784eb5fdf7f1134452fb0ac704cf3cc317c",
+      "create_block_json": "{\"version\":1,\"chainIdentifier\":31001,\"blockType\":2,\"hash\":\"d8a73e123d2164279f6678b784c7131cc04fe666ddadf8bfbd6d4e64134d49ad\",\"previousHash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"height\":1,\"momentumAcknowledged\":{\"height\":17,\"hash\":\"ff62ecf57829c8d0b577e3209cd2e43c458c127901f9721ec7d7ee91403be357\"},\"address\":\"z1qqz57dq697jcfwcv2s8m753jlnhk7ak9whaqdf\",\"toAddress\":\"z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady\",\"amount\":\"900\",\"tokenStandard\":\"zts1yysjzgfpyysjzgfpr82dua\",\"fromBlockHash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"descendantBlocks\":[],\"data\":\"Is7I7gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB3NZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAABRUVFRUVFRUVFRUVFRUVFRUVFRAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACEDprpxEnhHXrYaVdPTiNwHhOtf338RNEUvsKxwTPPMMXwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"fusedPlasma\":0,\"difficulty\":0,\"nonce\":\"0000000000000000\",\"publicKey\":\"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\",\"signature\":\"vQ3v5Jny1gRxAYCCmVTpp3EZDAr0O7ur+x4XUj/fs2JqePjnxAGvUIQM/Iq9TLvEfMg+a/swQuv+fjPTUumSBA==\"}",
+      "create_sha256": "ba5506b284d0caa2b736e9d0968e0edc19bb6a78225e5a90b67a39e8b1e4b1dc"
+    }
+  ]
+}

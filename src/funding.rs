@@ -8,6 +8,7 @@ use crate::{Hash, PreparedTerms, payout::{Asset, Opening as AssetOpening}, rpc::
 
 const CREATE: [u8; 4] = [0x22, 0xce, 0xc8, 0xee];
 const BIP340_POINT_TYPE: u8 = 1;
+const SECP256K1_POINT_TYPE: u8 = 2;
 const CONTRACT_RECEIVE: u64 = 5;
 const SUCCESS: [u8; 8] = 1u64.to_be_bytes();
 
@@ -153,15 +154,33 @@ pub enum Observation {
     },
 }
 
-fn create_data(deposit: Deposit, leg: &crate::Leg) -> [u8; 196] {
-    let mut data = [0; 196];
+pub(crate) enum CreatePoint<'a> {
+    Bip340(&'a [u8; 32]),
+    Secp256k1(&'a [u8; 33]),
+}
+
+pub(crate) struct CreateSelection<'a> {
+    pub(crate) chain_id: u64,
+    pub(crate) entry_id: Hash,
+    pub(crate) recipient: [u8; 20],
+    pub(crate) deposit: Deposit,
+    pub(crate) asset: Asset,
+    pub(crate) point: CreatePoint<'a>,
+}
+
+fn create_data(selected: &CreateSelection<'_>) -> Vec<u8> {
+    let (point_type, point): (u8, &[u8]) = match selected.point {
+        CreatePoint::Bip340(point) => (BIP340_POINT_TYPE, point),
+        CreatePoint::Secp256k1(point) => (SECP256K1_POINT_TYPE, point),
+    };
+    let mut data = vec![0; 164 + point.len().next_multiple_of(32)];
     data[..4].copy_from_slice(&CREATE);
-    data[28..36].copy_from_slice(&deposit.expires_at.to_be_bytes());
-    data[67] = BIP340_POINT_TYPE;
+    data[28..36].copy_from_slice(&selected.deposit.expires_at.to_be_bytes());
+    data[67] = point_type;
     data[99] = 128; // Point bytes offset after four head words.
-    data[112..132].copy_from_slice(&leg.recipient);
-    data[163] = 32;
-    data[164..].copy_from_slice(&leg.point_lock);
+    data[112..132].copy_from_slice(&selected.recipient);
+    data[163] = point.len() as u8;
+    data[164..164 + point.len()].copy_from_slice(point);
     data
 }
 
@@ -176,23 +195,34 @@ fn verify_send(
     deposit: Deposit,
     asset: Asset,
 ) -> Result<(AccountHeader, MomentumId), Error> {
+    verify_create_send(raw, CreateSelection {
+        chain_id, entry_id: leg.entry_id, recipient: leg.recipient,
+        deposit, asset, point: CreatePoint::Bip340(&leg.point_lock),
+    })
+}
+
+pub(crate) fn verify_create_send(
+    raw: &[u8],
+    selected: CreateSelection<'_>,
+) -> Result<(AccountHeader, MomentumId), Error> {
     let wire = RpcBlock::parse(raw)?;
     let data = wire.data()?;
     let fields = wire.fields(&data, &[])?;
-    if fields.chain_id != chain_id || fields.sender != deposit.funder || fields.destination != PTLC_CONTRACT
-        || fields.amount != asset.amount || fields.token != asset.token || fields.height == 0
+    if fields.chain_id != selected.chain_id || fields.sender != selected.deposit.funder
+        || fields.destination != PTLC_CONTRACT || fields.amount != selected.asset.amount
+        || fields.token != selected.asset.token || fields.height == 0
         || (fields.height == 1) != (fields.previous_hash == [0; 32]) || !wire.descendant_blocks.is_empty()
     {
         return Err(Error::SendProfile);
     }
-    if data != create_data(deposit, leg) {
+    if data != create_data(&selected) {
         return Err(Error::CreateArguments);
     }
     let (key, signature) = wire.authorization()?;
     let key = key.try_into().map_err(|_| Error::Authorization)?;
     let signature = signature.try_into().map_err(|_| Error::Authorization)?;
-    fields.verify(&leg.entry_id, &wire.advertised_hash()?, &key, &signature).map_err(Error::Send)?;
-    let header = AccountHeader { address: fields.sender, height: fields.height, hash: leg.entry_id };
+    fields.verify(&selected.entry_id, &wire.advertised_hash()?, &key, &signature).map_err(Error::Send)?;
+    let header = AccountHeader { address: fields.sender, height: fields.height, hash: selected.entry_id };
     Ok((header, acknowledgement(&fields)))
 }
 

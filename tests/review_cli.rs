@@ -2309,6 +2309,33 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     }));
     assert_eq!(report["claim_template"]["signature_validity"], "not_established");
     assert_eq!(report["claim_template"]["action_permission"], "none");
+
+    let point_locks: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_nom_point_lock_v1.json")).unwrap();
+    let selected_lock = &point_locks["cases"][0];
+    let create_block = root.join("nom-create.json");
+    fs::write(&create_block, selected_lock["create_block_json"].as_str().unwrap()).unwrap();
+    config["claim_template"]["alice_pre_signature"]["nom_point_lock"] = json!({
+        "chain_id":point_locks["chain_id"], "entry_id":selected_lock["entry_id"],
+        "funder":point_locks["funder"], "recipient":point_locks["recipient"],
+        "expires_at":point_locks["expires_at"], "token":point_locks["token"], "amount":point_locks["amount"],
+        "create_block":create_block, "create_sha256":selected_lock["create_sha256"],
+    });
+    let output = run(&config);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entry = &report["claim_template"]["alice_pre_signature"]["nom_point_lock"];
+    assert_eq!(entry["status"], "matched_account_signed_create");
+    assert_eq!(entry["capture_sha256"], selected_lock["create_sha256"]);
+    assert_eq!(entry["entry_id"], selected_lock["entry_id"]);
+    assert_eq!(entry["recipient"], point_locks["recipient"]);
+    assert_eq!(entry["point_type"], 2);
+    assert_eq!(entry["confirmation"], "not_established");
+    assert_eq!(entry["receive_execution"], "not_established");
+    assert_eq!(report["claim_template"]["action_permission"], "none");
+    config["claim_template"]["alice_pre_signature"]["nom_point_lock"]["recipient"] = point_locks["funder"].clone();
+    assert_proof_error(run(&config), "bitcoin_nom_create_arguments");
+
     let wrong = &presignatures["cases"][2];
     config["claim_template"]["alice_pre_signature"] = json!({
         "expected_adaptor_point":wrong["expected_adaptor_point"], "wire_hex":wrong["wire_hex"],

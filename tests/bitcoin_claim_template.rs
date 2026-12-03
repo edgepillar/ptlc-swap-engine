@@ -2,8 +2,14 @@ use bitcoin::{
     OutPoint, ScriptBuf, Sequence, Transaction, absolute::LockTime,
     consensus::{deserialize, serialize}, hex::FromHex, transaction::Version,
 };
-use ptlc_swap_engine::bitcoin::{Contract, claim_template::{self, Error, Terms}, funding_proof::{self, MatchedOutput}};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ptlc_swap_engine::{
+    bitcoin::{Contract, claim_template::{self, Error, Terms}, funding_proof::{self, MatchedOutput}, nom_point_lock},
+    funding::{self, Deposit},
+    payout::Asset,
+};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 fn setup() -> (MatchedOutput, Value) {
     let profile: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_v1b_funding_v1.json")).unwrap();
@@ -159,4 +165,95 @@ fn bitcoin_claim_rejects_presignature_for_changed_terms_or_role() {
     let mut zero_scalar = wire;
     zero_scalar[33..].fill(0);
     assert_eq!(checked.verify_alice_pre_signature(adaptor, &zero_scalar), Err(Error::PreSignatureEncoding));
+}
+
+fn point_lock_terms(fixture: &Value, row: &Value) -> nom_point_lock::Terms {
+    nom_point_lock::Terms {
+        chain_id: fixture["chain_id"].as_u64().unwrap(),
+        entry_id: <[u8; 32]>::from_hex(row["entry_id"].as_str().unwrap()).unwrap(),
+        recipient: <[u8; 20]>::from_hex(fixture["recipient"].as_str().unwrap()).unwrap(),
+        deposit: Deposit {
+            funder: <[u8; 20]>::from_hex(fixture["funder"].as_str().unwrap()).unwrap(),
+            expires_at: fixture["expires_at"].as_u64().unwrap(),
+        },
+        asset: Asset {
+            token: <[u8; 10]>::from_hex(fixture["token"].as_str().unwrap()).unwrap(),
+            amount: <[u8; 32]>::from_hex(fixture["amount"].as_str().unwrap()).unwrap(),
+        },
+    }
+}
+
+fn create_capture(row: &Value) -> nom_point_lock::Capture<'_> {
+    nom_point_lock::Capture {
+        bytes: row["create_block_json"].as_str().unwrap().as_bytes(),
+        expected_sha256: <[u8; 32]>::from_hex(row["create_sha256"].as_str().unwrap()).unwrap(),
+    }
+}
+
+#[test]
+fn bitcoin_nom_point_lock_binds_both_compressed_parities_to_signed_create() {
+    let (funding, claims) = setup();
+    let pre: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
+    let locks: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_nom_point_lock_v1.json")).unwrap();
+    let (terms, bytes) = template(&claims["cases"][0]);
+    let claim = claim_template::match_template(&funding, terms, &bytes).unwrap();
+    let (point, wire) = pre_signature(&pre["cases"][0]);
+    for (index, row) in locks["cases"].as_array().unwrap().iter().enumerate() {
+        let nom = point_lock_terms(&locks, row);
+        let mut selected_point = point;
+        let mut selected_wire = wire;
+        selected_point[0] ^= index as u8;
+        selected_wire[0] ^= index as u8;
+        assert_eq!(selected_point, <[u8; 33]>::from_hex(row["point_lock"].as_str().unwrap()).unwrap());
+        let capture = create_capture(row);
+        let digest = capture.expected_sha256;
+        let matched = nom_point_lock::review(&claim, selected_point, &selected_wire, &nom, capture).unwrap();
+        assert_eq!(matched.bitcoin.adaptor_point, selected_point);
+        assert_eq!(matched.create.hash, nom.entry_id);
+        assert_eq!(matched.create.address, nom.deposit.funder);
+        assert_eq!(matched.create.height, 1);
+        assert_eq!(matched.capture_sha256, digest);
+        assert_eq!(matched.acknowledged.height, locks["acknowledged_height"].as_u64().unwrap());
+        assert_eq!(matched.acknowledged.hash, <[u8; 32]>::from_hex(locks["acknowledged_hash"].as_str().unwrap()).unwrap());
+    }
+}
+
+#[test]
+fn bitcoin_nom_point_lock_refuses_changed_terms_point_or_account_signature() {
+    use nom_point_lock::Error as LockError;
+
+    let (funding, claims) = setup();
+    let pre: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
+    let locks: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_nom_point_lock_v1.json")).unwrap();
+    let (terms, bytes) = template(&claims["cases"][0]);
+    let claim = claim_template::match_template(&funding, terms, &bytes).unwrap();
+    let (point, wire) = pre_signature(&pre["cases"][0]);
+    let row = &locks["cases"][0];
+    let nom = point_lock_terms(&locks, row);
+    let verify = |terms: &nom_point_lock::Terms, capture: nom_point_lock::Capture<'_>| {
+        nom_point_lock::review(&claim, point, &wire, terms, capture)
+    };
+
+    let opposite = &locks["cases"][1];
+    assert!(matches!(verify(&point_lock_terms(&locks, opposite), create_capture(opposite)),
+        Err(LockError::Create(funding::Error::CreateArguments))));
+    let mut changed_recipient = nom;
+    changed_recipient.recipient[19] ^= 1;
+    assert!(matches!(verify(&changed_recipient, create_capture(row)), Err(LockError::Create(funding::Error::CreateArguments))));
+    let mut changed_amount = nom;
+    changed_amount.asset.amount[31] ^= 1;
+    assert!(matches!(verify(&changed_amount, create_capture(row)), Err(LockError::Create(funding::Error::SendProfile))));
+    let mut wrong_id = nom;
+    wrong_id.entry_id[31] ^= 1;
+    assert!(matches!(verify(&wrong_id, create_capture(row)), Err(LockError::Create(funding::Error::Send(_)))));
+    let selected = create_capture(row);
+    let mut changed = selected.bytes.to_vec();
+    changed.push(b' ');
+    assert!(matches!(verify(&nom, nom_point_lock::Capture { bytes: &changed, ..selected }), Err(LockError::CaptureDigest)));
+
+    let mut bad: Value = serde_json::from_slice(selected.bytes).unwrap();
+    bad["signature"] = Value::String(STANDARD.encode([0u8; 64]));
+    let raw = serde_json::to_vec(&bad).unwrap();
+    let capture = nom_point_lock::Capture { bytes: &raw, expected_sha256: Sha256::digest(&raw).into() };
+    assert!(matches!(verify(&nom, capture), Err(LockError::Create(funding::Error::Send(_)))));
 }

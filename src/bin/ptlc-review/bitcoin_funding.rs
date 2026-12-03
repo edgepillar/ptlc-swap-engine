@@ -2,7 +2,11 @@ use std::path::{Path, PathBuf};
 
 use bitcoin::OutPoint;
 use ptlc_crypto_core::PRESIGNATURE_BYTES;
-use ptlc_swap_engine::bitcoin::{Contract, Error, RefundLocktime, claim_template, funding_proof, refund_context};
+use ptlc_swap_engine::{
+    bitcoin::{Contract, Error, RefundLocktime, claim_template, funding_proof, nom_point_lock, refund_context},
+    funding::{self, Deposit},
+    payout::Asset,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -67,6 +71,21 @@ struct ClaimTemplateInput {
 struct AlicePreSignatureInput {
     expected_adaptor_point: Hex<33>,
     wire_hex: Hex<PRESIGNATURE_BYTES>,
+    nom_point_lock: Option<NomPointLockInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NomPointLockInput {
+    chain_id: u64,
+    entry_id: Hex<32>,
+    recipient: Hex<20>,
+    funder: Hex<20>,
+    expires_at: u64,
+    token: Hex<10>,
+    amount: Hex<32>,
+    create_block: PathBuf,
+    create_sha256: Hex<32>,
 }
 
 pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
@@ -207,14 +226,68 @@ fn review_claim_template(
         "action_permission":"none",
     });
     if let Some(pre) = input.alice_pre_signature {
-        let verified = template.verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
-            .map_err(claim_error)?;
-        document["alice_pre_signature"] = json!({
+        let (verified, nom) = if let Some(nom) = pre.nom_point_lock {
+            let (verified, document) = review_nom_point_lock(
+                &template, pre.expected_adaptor_point.0, &pre.wire_hex.0, nom,
+            )?;
+            (verified, Some(document))
+        } else {
+            (template.verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
+                .map_err(claim_error)?, None)
+        };
+        let mut pre_report = json!({
             "status":"verified_for_template", "alice_xonly":hex(&verified.alice_xonly),
             "adaptor_point":hex(&verified.adaptor_point), "wire_sha256":hex(&verified.wire_sha256),
         });
+        if let Some(nom) = nom {
+            pre_report["nom_point_lock"] = nom;
+        }
+        document["alice_pre_signature"] = pre_report;
     }
     Ok(document)
+}
+
+fn review_nom_point_lock(
+    template: &claim_template::MatchedClaim,
+    point: [u8; 33],
+    alice_wire: &[u8],
+    input: NomPointLockInput,
+) -> Result<(claim_template::PreSignatureReview, Value), &'static str> {
+    let bytes = read_bounded(&input.create_block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
+        InputError::Read => "bitcoin_nom_create_read",
+        InputError::Size => "bitcoin_nom_create_size",
+    })?;
+    let terms = nom_point_lock::Terms {
+        chain_id: input.chain_id, entry_id: input.entry_id.0, recipient: input.recipient.0,
+        deposit: Deposit { funder: input.funder.0, expires_at: input.expires_at },
+        asset: Asset { token: input.token.0, amount: input.amount.0 },
+    };
+    let capture = nom_point_lock::Capture { bytes: &bytes, expected_sha256: input.create_sha256.0 };
+    let checked = nom_point_lock::review(template, point, alice_wire, &terms, capture).map_err(nom_point_lock_error)?;
+    Ok((checked.bitcoin, json!({
+        "status":"matched_account_signed_create", "point_type":2,
+        "chain_id":terms.chain_id, "entry_id":hex(&checked.create.hash),
+        "funder":hex(&checked.create.address), "account_height":checked.create.height,
+        "recipient":hex(&terms.recipient), "expires_at":terms.deposit.expires_at,
+        "token":hex(&terms.asset.token), "amount":hex(&terms.asset.amount),
+        "capture_sha256":hex(&checked.capture_sha256),
+        "acknowledgement":{"height":checked.acknowledged.height,"hash":hex(&checked.acknowledged.hash)},
+        "confirmation":"not_established","receive_execution":"not_established",
+    })))
+}
+
+fn nom_point_lock_error(failure: nom_point_lock::Error) -> &'static str {
+    use nom_point_lock::Error as NomError;
+    match failure {
+        NomError::Bitcoin(error) => claim_error(error),
+        NomError::Terms => "bitcoin_nom_create_terms",
+        NomError::CaptureSize => "bitcoin_nom_create_size",
+        NomError::CaptureDigest => "bitcoin_nom_create_digest",
+        NomError::Create(funding::Error::SendProfile) => "bitcoin_nom_create_profile",
+        NomError::Create(funding::Error::CreateArguments) => "bitcoin_nom_create_arguments",
+        NomError::Create(funding::Error::Authorization | funding::Error::Send(_)) => "bitcoin_nom_create_authorization",
+        NomError::Create(_) => "bitcoin_nom_create",
+    }
 }
 
 fn claim_error(failure: claim_template::Error) -> &'static str {

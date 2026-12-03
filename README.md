@@ -122,6 +122,25 @@ claim terms, a negated adaptor point, and a fixture valid for Bob's key.
 The fixtures were assembled with the public affine conformance oracle.
 [Native pre-signature verification](evidence/bitcoin-claim-presignature-native.json).
 
+For the NoM leg of this profile, `nom_point_lock` within
+`alice_pre_signature` checks the exact retained NoM account-signed `Create`
+against the same full compressed adaptor point. Supply `chain_id`,
+`entry_id`, `funder`, `recipient`, `expires_at`, `token`, and `amount`
+from the selected swap terms and NoM entry selection. Use lowercase
+20-byte hex for each address, 10-byte hex for the token and 32-byte
+big-endian hex for the amount. Supply `create_block` as the path to the
+original RPC block object and `create_sha256` as its independently selected
+32-byte SHA-256 in lowercase hex. The capture limit is 16,384 bytes.
+
+The check requires the canonical type-2 `Create` arguments, including
+the full 33-byte point and the nonzero fixed recipient. It recomputes the
+NoM account block hash and verifies the funder's account signature.
+The report records the signed send's selected entry ID and momentum
+acknowledgement. Its `confirmation` and `receive_execution` remain
+`not_established`. The Bitcoin template's `action_permission` stays `none`.
+[Pinned community swap order](https://github.com/sol-znn/ptlc-console/blob/3b6e5601da164c2c8a8274eac1a1a507924e9697/sim/swap/swap.go#L444-L467).
+[Pinned NoM point and destination checks](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L99-L140).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,

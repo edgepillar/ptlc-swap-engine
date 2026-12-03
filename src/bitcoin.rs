@@ -4,6 +4,7 @@ use ptlc_crypto_core::{VerificationKey, taproot::TwoLeafCommitment};
 
 pub mod claim_template;
 pub mod funding_proof;
+pub mod nom_point_lock;
 pub mod refund_context;
 
 // BIP341's published point with unknown discrete logarithm.
