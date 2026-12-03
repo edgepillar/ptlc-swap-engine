@@ -32,6 +32,19 @@ encodings for addresses, hashes and binary fields. No new signatures were
 generated. The view verifier uses the release-pinned hash layout and the
 existing SHA3 and Ed25519 dependencies.
 
+`fixtures/nom_momentum_patch_v1.json` preserves the two raw
+`exact_apply_patch_hex` values from `preserved-batch-two-actual-pops`, keyed
+by their signed momentum hashes. The second patch is empty. The fixture's
+SHA-256 is `baee8cf033644a8623e97a8d9d6b69aa910827377a7bb4930d92bce8a669f8c2`.
+The source is distributed under the same MIT notice in [LICENSE-MIT](LICENSE-MIT).
+[Pinned source fixture](https://github.com/edgepillar/ptlc-research/blob/5d0b459e94869b9f724bceea00c68b9b98fe4da8/compatibility/fixtures/nom_multi_rollback_v1.json).
+
+The patch reader is independently implemented from the release-pinned
+commitment and the wire format emitted by the selected GoLevelDB dependency.
+[NoM momentum packing](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/supervisor.go#L435-L460).
+[NoM patch commitment](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/db/patch.go#L184-L190).
+[GoLevelDB record encoding](https://github.com/syndtr/goleveldb/blob/2ae1ddf74ef7/leveldb/batch.go#L82-L105).
+
 The payout tests project account blocks from the research fixture
 `compatibility/fixtures/nom_account_authorization_v1.json`, SHA-256
 `98ded6b18c01b436cf92d409693ede954700e362690369e3fe81a782f1bcb4ce`.

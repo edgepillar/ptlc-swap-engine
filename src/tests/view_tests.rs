@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{scan::{MAX_REPLY_BYTES, ObservationSource, Receipt, validate_read}, view::{self, AccountHeader, MomentumId, Relation, Transcript}};
+use crate::view::patch::{self, KeyChange, Patch};
 
 const FIRST_ID: u64 = 10;
 const SOURCE: Hash = [7; 32];
@@ -37,6 +38,63 @@ fn transcript(blocks: &[Value]) -> Transcript {
 
 fn window(data: &Value, name: &str) -> view::View {
     view::fixture_hash_window(selection(&data["anchor"]), &transcript(&blocks(data, name))).unwrap()
+}
+
+fn signed_patch_bytes() -> [Vec<u8>; 2] {
+    let data = fixture(include_bytes!("../../fixtures/nom_momentum_patch_v1.json"),
+        "baee8cf033644a8623e97a8d9d6b69aa910827377a7bb4930d92bce8a669f8c2");
+    let records = data.as_object().unwrap();
+    signed_view_producers().map(|pin| {
+        let (_, bytes) = records.iter().find(|(id, _)| rpc::as_hex(id).ok() == Some(pin.momentum.hash)).unwrap();
+        hex(bytes)
+    })
+}
+
+#[test]
+fn replays_confirmed_storage_operations_from_the_preserved_signed_window() {
+    let data = vectors();
+    let selected = selection(&data["signed_anchor"]);
+    let [first, second] = signed_view_producers();
+    let pins = view::ProducerPins::new(selected, &[first, second]).unwrap();
+    let view = view::verify_pinned_transcript(selected, &transcript(&blocks(&data, "signed_extension")), &pins).unwrap();
+    let [first_bytes, second_bytes] = signed_patch_bytes();
+    let patches = [Patch { momentum: first.momentum, bytes: &first_bytes },
+        Patch { momentum: second.momentum, bytes: &second_bytes }];
+    assert!(second_bytes.is_empty());
+
+    let confirmation = hex(&Value::from("05628769756a336587f2730ff2cf2bff664d3b6ea6b75b85cf418c4fd2476259ea"));
+    assert_eq!(patch::replay_key(&view, &patches, &confirmation),
+        Ok(KeyChange::Written { momentum: first.momentum, value: &first.momentum.height.to_be_bytes() }));
+    let removed = hex(&Value::from("0401b3b6e5adcb4c15ff06318c6318c6318c6318c605fc57744bcfa266b413a0d51817e05d0d10da8f365e283b1c8d6b484efbc4ac24"));
+    assert_eq!(patch::replay_key(&view, &patches, &removed), Ok(KeyChange::Deleted { momentum: first.momentum }));
+    assert_eq!(patch::replay_key(&view, &patches, &removed[..removed.len() - 1]), Ok(KeyChange::Unobserved));
+}
+
+#[test]
+fn refuses_unpinned_incomplete_reordered_and_changed_patch_evidence() {
+    let data = vectors();
+    let selected = selection(&data["signed_anchor"]);
+    let [first, second] = signed_view_producers();
+    let pins = view::ProducerPins::new(selected, &[first, second]).unwrap();
+    let transcript = transcript(&blocks(&data, "signed_extension"));
+    let view = view::verify_pinned_transcript(selected, &transcript, &pins).unwrap();
+    let unpinned = view::verify_transcript(selected, &transcript).unwrap();
+    let [mut first_bytes, second_bytes] = signed_patch_bytes();
+    let patches = [Patch { momentum: first.momentum, bytes: &first_bytes },
+        Patch { momentum: second.momentum, bytes: &second_bytes }];
+    assert_eq!(patch::replay_key(&unpinned, &patches, b"key"), Err(patch::Error::UnpinnedView));
+    assert_eq!(patch::replay_key(&view, &patches[..1], b"key"), Err(patch::Error::WindowMismatch));
+    let [first_patch, second_patch] = patches;
+    assert_eq!(patch::replay_key(&view, &[second_patch, first_patch], b"key"), Err(patch::Error::WindowMismatch));
+
+    first_bytes[4] ^= 1;
+    let changed = [Patch { momentum: first.momentum, bytes: &first_bytes },
+        Patch { momentum: second.momentum, bytes: &second_bytes }];
+    assert_eq!(patch::replay_key(&view, &changed, b"key"), Err(patch::Error::Commitment(first.momentum)));
+    let oversized = vec![0; patch::MAX_PATCH_BYTES + 1];
+    let oversized = [Patch { momentum: first.momentum, bytes: &oversized },
+        Patch { momentum: second.momentum, bytes: &second_bytes }];
+    assert_eq!(patch::replay_key(&view, &oversized, b"key"), Err(patch::Error::PatchSize(first.momentum)));
 }
 
 #[test]
@@ -205,6 +263,7 @@ fn a_pinned_anchor_only_window_retains_the_verified_frontier_timestamp() {
     assert_eq!(verified.tip(), selected.anchor);
     assert_eq!(verified.tip_timestamp(), Some(701));
     assert_eq!(verified.producer_selection_digest(), Some(pins.digest()));
+    assert_eq!(patch::replay_key(&verified, &[], b"key"), Err(patch::Error::EmptyWindow));
 }
 
 #[test]

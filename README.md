@@ -500,6 +500,18 @@ and keeps the long funding evidence check separate.
 [Pinned RPC method](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/embedded/ptlc.go#L39-L57).
 [Pinned JSON entry fields](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L148-L191).
 
+The separate Rust API [`view::patch::replay_key`](src/view/patch.rs) checks
+archived `Patch.Dump()` bytes against the signed `ChangesHash` of every
+momentum after the selected anchor through the tip. It requires a
+producer-pinned view and the complete ordered patch sequence. The last put
+or delete for the exact physical key determines the result. An untouched key
+remains unobserved because the API has no baseline value at the anchor.
+The preserved signed fixture covers a generic ledger write and delete across
+a two-momentum window. A PTLC entry requires a source-pinned storage key,
+decoded terms and a matching signed patch or independently qualified anchor.
+Producer eligibility, source authority, canonicality and finality remain
+independent requirements. The recovery CLI does not consume this result.
+
 #### Review the funding sequence
 
 Set `policy.include_funding_sequence` to `true` to compare the momentum

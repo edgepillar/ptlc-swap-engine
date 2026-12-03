@@ -1,5 +1,7 @@
 //! Check bounded signed momentum views without changing the recovery journal.
 
+pub mod patch;
+
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -217,6 +219,7 @@ struct CheckedMomentum {
     id: MomentumId,
     previous_hash: Hash,
     timestamp: u64,
+    changes_hash: Hash,
     content: Vec<AccountHeader>,
 }
 
@@ -258,7 +261,8 @@ fn hash_bound_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMome
     hash.update(block.timestamp.to_be_bytes());
     hash.update(Sha3_256::digest(data));
     hash.update(content.finalize());
-    hash.update(hex_hash(&block.changes_hash)?);
+    let changes_hash = hex_hash(&block.changes_hash)?;
+    hash.update(changes_hash);
     if block.version == 2 {
         hash.update(block.next_fusion_price.ok_or(Error::Encoding)?.to_be_bytes());
         hash.update(block.next_work_price.ok_or(Error::Encoding)?.to_be_bytes());
@@ -268,7 +272,7 @@ fn hash_bound_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMome
     }
     let key = rpc::fixed64(&block.public_key).map_err(|_| Error::Encoding)?;
     let sig = rpc::fixed64(&block.signature).map_err(|_| Error::Encoding)?;
-    Ok((CheckedMomentum { id, previous_hash, timestamp: block.timestamp, content: headers }, key, sig))
+    Ok((CheckedMomentum { id, previous_hash, timestamp: block.timestamp, changes_hash, content: headers }, key, sig))
 }
 
 fn signed_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMomentum, [u8; 32]), Error> {
@@ -356,7 +360,8 @@ pub(crate) fn fixture_model_window(
     let momentums: Vec<_> = rows.iter().map(|(id, time, headers)| {
         assert_eq!(id.height, previous.height + 1);
         assert!(*time > timestamp);
-        let checked = CheckedMomentum { id: *id, previous_hash: previous.hash, timestamp: *time, content: headers.clone() };
+        let checked = CheckedMomentum { id: *id, previous_hash: previous.hash, timestamp: *time,
+            changes_hash: [0; 32], content: headers.clone() };
         previous = *id;
         timestamp = *time;
         checked
