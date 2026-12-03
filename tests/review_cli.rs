@@ -3652,11 +3652,14 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
         },
     });
     let input = root.join("confirmation.json");
+    let run_proof = |config: &Value| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
+    };
     let run = |confirmation: &Value| {
         let mut config = config.clone();
         config["claim_template"]["alice_pre_signature"]["nom_point_lock"]["confirmation"] = confirmation.clone();
-        fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
+        run_proof(&config)
     };
     let observe = |confirmation: &Value| {
         let output = run(confirmation);
@@ -3735,6 +3738,82 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
         "patch_count":3, "window_sha256":hex(&digest.finalize()),
         "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
     }));
+
+    let archives: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_spend_archive_v1.json")).unwrap();
+    let bitcoin = &archives["cases"]["known_claim"];
+    let blocks = bitcoin["archive"].as_array().unwrap();
+    let block_pins: Vec<_> = blocks.iter().map(|block| json!({
+        "height":block["height"],"block_hash":block["hash"],"sha256":block["sha256"],
+        "raw_block":binary(&format!("funding-archive-{}.bin",block["height"].as_u64().unwrap()), &block["hex"]),
+    })).collect();
+    let short_headers = root.join("funding-and-genesis-headers.bin");
+    let headers = bitcoin["headers_hex"].as_str().unwrap();
+    fs::write(&short_headers, Vec::from_hex(&headers[..2 * 80 * 2]).unwrap()).unwrap();
+    let mut joint = config.clone();
+    let confirmation_path = "/claim_template/alice_pre_signature/nom_point_lock/confirmation";
+    joint["claim_template"]["alice_pre_signature"]["nom_point_lock"]["confirmation"] = confirmation.clone();
+    joint["inclusion"] = json!({
+        "block_hash":blocks[0]["hash"],"merkle_block":binary("joint-funding-proof.bin", &bitcoin["funding_merkle_hex"]),
+    });
+    joint["header_window"] = json!({
+        "anchor_height":0,"anchor_hash":archives["genesis_hash"],"tip_hash":blocks[0]["hash"],"headers":short_headers,
+        "validation":"bitcoin_core_regtest","block_archive":[block_pins[0]],
+    });
+    joint["timing"] = json!({
+        "nom_disclosure_time":1_999_999_990u64,"nom_earliest_expiry":2_000_000_005u64,"nom_latest_expiry":2_000_000_015u64,
+        "bitcoin_earliest_refund":2_000_000_050u64,"nom_resolution_seconds":3,"bitcoin_resolution_seconds":5,"safety_margin_seconds":1,
+    });
+    joint["cross_chain_funding"] = json!({"minimum_bitcoin_successors":0,"minimum_nom_successors":1});
+    let review_joint = |config: &Value| {
+        let output = run_proof(config);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        serde_json::from_str::<Value>(&serialized).unwrap()["cross_chain_funding"].clone()
+    };
+    let matched = review_joint(&joint);
+    assert_eq!(matched["status"], "conditions_met_in_selected_views");
+    assert_eq!(matched["bitcoin"]["successors"], 0);
+    assert_eq!(matched["nom"]["successors_after_receive"], 1);
+    assert_eq!(matched["nom"]["checkpoint"], accepted);
+    assert_eq!(matched["nom"]["tip_timestamp"], vector["records"]["next"]["timestamp"]);
+    assert_eq!(matched["nom"]["expires_at"], locks["expires_at"]);
+    assert_eq!(matched["nom"]["receive_write_remains_current"], true);
+    assert_eq!(matched["caller_timing_model_fits"], true);
+    assert_eq!(matched["cross_chain_clock_binding"], "not_established");
+    assert_eq!(matched["canonicality"], "not_established");
+    assert_eq!(matched["finality"], "not_established");
+    assert_eq!(matched["action_permission"], "none");
+    let receipt = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-receipt").arg(&input).output().unwrap();
+    assert!(receipt.status.success());
+    let receipt: Value = serde_json::from_slice(&receipt.stdout).unwrap();
+    assert_eq!(receipt["payload"]["report"]["cross_chain_funding"], matched);
+
+    let mut shallow = joint.clone();
+    shallow["cross_chain_funding"] = json!({"minimum_bitcoin_successors":1,"minimum_nom_successors":2});
+    let shallow = review_joint(&shallow);
+    assert_eq!(shallow["status"], "conditions_not_met");
+    assert_eq!(shallow["bitcoin"]["minimum_met"], false);
+    assert_eq!(shallow["nom"]["minimum_met"], false);
+    let mut inconsistent_clock = joint.clone();
+    inconsistent_clock["timing"]["nom_disclosure_time"] = json!(2_000_000_001u64);
+    let inconsistent_clock = review_joint(&inconsistent_clock);
+    assert_eq!(inconsistent_clock["status"], "conditions_not_met");
+    assert_eq!(inconsistent_clock["caller_timing_model_fits"], false);
+    let mut spent = joint.clone();
+    spent["header_window"]["headers"] = json!(binary("joint-spent-headers.bin", &bitcoin["headers_hex"]));
+    spent["header_window"]["tip_hash"] = bitcoin["tip_hash"].clone();
+    spent["header_window"]["block_archive"] = json!(block_pins);
+    let spent = review_joint(&spent);
+    assert_eq!(spent["status"], "conditions_not_met");
+    assert_eq!(spent["bitcoin"]["no_spend_observed_in_selected_view"], false);
+    let mut missing_archive = joint.clone();
+    missing_archive["header_window"]["block_archive"] = Value::Null;
+    assert_proof_error(run_proof(&missing_archive), "bitcoin_cross_chain_funding_bitcoin");
+    let mut missing_patches = joint.clone();
+    missing_patches.pointer_mut(confirmation_path).unwrap()["entry_patch_window"] = Value::Null;
+    assert_proof_error(run_proof(&missing_patches), "bitcoin_cross_chain_funding_nom");
+
     confirmation["entry_patch_window"][1]["sha256"] = json!("00".repeat(32));
     assert_proof_error(run(&confirmation), "entry_patch_digest");
     confirmation["entry_patch_window"] = current.clone();
@@ -3782,6 +3861,13 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
                 "status":"present", "source":"signed_patch", "point_type":"ed25519",
                 "momentum":{"height":vector["records"]["deleted"]["height"],"hash":vector["records"]["deleted"]["hash"]},
             }));
+            let mut deleted = joint.clone();
+            *deleted.pointer_mut(confirmation_path).unwrap() = confirmation.clone();
+            let deleted = review_joint(&deleted);
+            assert_eq!(deleted["status"], "conditions_not_met");
+            assert_eq!(deleted["nom"]["receive_momentum_write_matches"], true);
+            assert_eq!(deleted["nom"]["receive_write_remains_current"], false);
+            assert_eq!(deleted["nom"]["no_companion_reclaim_conflict_at_tip"], false);
         } else {
             assert_eq!(entry["reclaim_lock_at_tip"]["status"], "unobserved");
         }

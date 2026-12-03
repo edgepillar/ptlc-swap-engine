@@ -574,6 +574,24 @@ The report keeps `cross_chain_clock_binding` and `canonicality` at
 `not_established` and `action_permission` at `none`.
 [Frozen reference timing assumptions](https://github.com/edgepillar/ptlc-research/blob/e6ee348c6520a2a0862e421347547dfeca346356/docs/TRANSACTION_GRAPH.md#timing-assumptions-and-inequalities).
 
+### Check funding conditions in both selected views
+
+Set `cross_chain_funding` to an object with `minimum_bitcoin_successors`
+and `minimum_nom_successors`. This option requires `timing`, an exact
+Bitcoin Core regtest header window with its complete funding spend archive,
+and the NoM point lock with selected-view confirmation and a signed entry
+patch window. Each successor minimum counts blocks after the matched Bitcoin
+funding block or NoM contract receive momentum, respectively.
+
+The joint report checks that the Bitcoin funding archive has no observed
+spend and that the NoM receive's exact entry write remains the last observed
+write at the selected tip. It requires the signed NoM tip timestamp to be
+strictly before the entry expiry and checks for a conflicting companion
+reclaim value observed at the tip. The caller's conditional timing model
+must also fit. The report binds both selected views to one receipt. It
+leaves cross-chain clock binding, canonicality and finality unestablished
+and grants no action permission.
+
 The locked native suite passed 198 engine cases and 21 core cases on
 `aarch64-apple-darwin`. It checked the linked header fixture, both strict
 locktime boundaries, the two timing margins, and the CLI's proof requirements.

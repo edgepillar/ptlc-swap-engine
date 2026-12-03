@@ -64,6 +64,7 @@ pub enum ConfirmationError {
 
 pub struct ConfirmationReview {
     pub checkpoint: Checkpoint,
+    pub tip_timestamp: Option<u64>,
     pub producer_selection: Hash,
     pub observation: funding::Observation,
     pub receive_capture_sha256: Option<Hash>,
@@ -122,7 +123,8 @@ impl MatchedCreate {
             state::replay_point_lock(&view, patches, self.report.create.hash, expected.as_flattened(), receive)
                 .map_err(ConfirmationError::EntryPatch)
         }).transpose()?;
-        Ok(ConfirmationReview { checkpoint, producer_selection, observation, receive_capture_sha256, entry_state })
+        Ok(ConfirmationReview { checkpoint, tip_timestamp: view.tip_timestamp(), producer_selection,
+            observation, receive_capture_sha256, entry_state })
     }
 }
 

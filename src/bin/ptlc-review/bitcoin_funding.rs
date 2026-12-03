@@ -7,7 +7,7 @@ use ptlc_swap_engine::{
         Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof, funding_spends, nom_point_lock,
         refund_context, refund_witness, spend_capture,
     },
-    funding::{self, Deposit, Observation, entry::state::EntryChange},
+    funding::{self, Deposit, Observation, entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState}},
     payout::Asset,
     view_history::{AnchorPin, ViewHistory},
 };
@@ -46,8 +46,16 @@ struct ProofInput {
     inclusion: Option<InclusionInput>,
     header_window: Option<HeaderWindowInput>,
     timing: Option<refund_context::TimingAssumptions>,
+    cross_chain_funding: Option<CrossChainFundingInput>,
     claim_template: Option<ClaimTemplateInput>,
     observed_refund: Option<ObservedRefundInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrossChainFundingInput {
+    minimum_bitcoin_successors: u32,
+    minimum_nom_successors: u64,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +212,9 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     if input.timing.is_some() && input.header_window.is_none() {
         return Err("bitcoin_timing_requires_header_window");
     }
+    if input.cross_chain_funding.is_some() && (input.timing.is_none() || input.claim_template.is_none()) {
+        return Err("bitcoin_cross_chain_funding_inputs");
+    }
     if input.header_window.is_some() && input.inclusion.is_none() {
         return Err("bitcoin_header_window_requires_inclusion");
     }
@@ -251,7 +262,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let mut archive_resolution = None;
     let mut view = None;
     if let Some(pin) = input.header_window {
-        let claim_spend = claim.as_ref().and_then(|(_, spend)| *spend);
+        let claim_spend = claim.as_ref().and_then(|claim| claim.spend);
         let refund_spend = observed_refund.as_ref().map(|(_, spend)| *spend);
         let claim_inclusion = claim_spend.and_then(|spend| spend.inclusion);
         let refund_inclusion = refund_spend.and_then(|spend| spend.inclusion);
@@ -283,7 +294,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 "future_time":"not_established",
             });
         }
-        if let Some(assumptions) = input.timing {
+        let timing_fits = if let Some(assumptions) = input.timing {
             let compared = assumptions.compare(refund).map_err(refund_error)?;
             let fits = compared.nom_margin_fits && compared.bitcoin_margin_fits && !compared.refund_clock_passed;
             document["timing"] = json!({
@@ -297,9 +308,17 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 "refund_clock_passed":compared.refund_clock_passed,
                 "cross_chain_clock_binding":"not_established",
             });
+            Some(fits)
+        } else {
+            None
+        };
+        if let Some(policy) = input.cross_chain_funding {
+            let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or("bitcoin_cross_chain_funding_nom")?;
+            let timing_fits = timing_fits.ok_or("bitcoin_cross_chain_funding_inputs")?;
+            document["cross_chain_funding"] = review_cross_chain_funding(policy, &checked, nom, timing_fits)?;
         }
-        if let (Some((document, _)), Some(included)) = (&mut claim, claim_inclusion) {
-            document["observed_claim"]["selected_window"] =
+        if let (Some(claim), Some(included)) = (&mut claim, claim_inclusion) {
+            claim.report["observed_claim"]["selected_window"] =
                 placement_report(window, selected.claim, included, SpendKind::Claim);
         }
         if let (Some((document, _)), Some(included)) = (&mut observed_refund, refund_inclusion) {
@@ -320,8 +339,8 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         }
         view = Some(checked);
     }
-    if let Some((claim, _)) = claim {
-        document["claim_template"] = claim;
+    if let Some(claim) = claim {
+        document["claim_template"] = claim.report;
     }
     if let Some((refund, _)) = observed_refund {
         document["observed_refund"] = refund;
@@ -332,6 +351,52 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
     Ok(ProofEvaluation { report: document, funding: report, view })
+}
+
+fn review_cross_chain_funding(
+    policy: CrossChainFundingInput, bitcoin: &ProofView, nom: &NomFundingContext, timing_fits: bool,
+) -> Result<Value, &'static str> {
+    let window = bitcoin.selected.window;
+    let archive = bitcoin.archive.as_ref().filter(|_| window.regtest_work.is_some())
+        .ok_or("bitcoin_cross_chain_funding_bitcoin")?;
+    let confirmed = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_funding_nom")?;
+    let entry = confirmed.entry_state.as_ref().ok_or("bitcoin_cross_chain_funding_nom")?;
+    let nom_successors = match confirmed.observation {
+        Observation::AcceptedInView { receive_included_at, .. } =>
+            confirmed.checkpoint.tip.height.checked_sub(receive_included_at.height),
+        _ => None,
+    };
+    let bitcoin_successors = window.tip.height - window.funding_height;
+    let bitcoin_depth_met = bitcoin_successors >= policy.minimum_bitcoin_successors;
+    let nom_depth_met = nom_successors.is_some_and(|count| count >= policy.minimum_nom_successors);
+    let no_bitcoin_spend = archive.spends.is_empty()
+        && bitcoin.selected.claim.is_none() && bitcoin.selected.refund.is_none();
+    let nom_write_matches = matches!(entry.at_receive, Some(EntryChange::MatchedTerms(_)));
+    let nom_tip_matches = matches!(entry.at_tip, EntryChange::MatchedTerms(_));
+    let nom_write_remains_current = nom_write_matches && entry.at_receive == Some(entry.at_tip);
+    let nom_tip_before_expiry = confirmed.tip_timestamp.is_some_and(|timestamp| timestamp < nom.expires_at);
+    let no_reclaim_conflict = match &entry.reclaim_lock {
+        ReclaimLockObservation::Unobserved => true,
+        ReclaimLockObservation::Anchor { state, .. } | ReclaimLockObservation::SignedPatch { state, .. } =>
+            *state == ReclaimLockState::Absent,
+    };
+    let conditions_met = bitcoin_depth_met && no_bitcoin_spend && nom_depth_met && nom_write_remains_current
+        && nom_tip_before_expiry && no_reclaim_conflict && timing_fits;
+    Ok(json!({
+        "scope":"caller_selected_nom_and_bitcoin_regtest_views",
+        "status":if conditions_met { "conditions_met_in_selected_views" } else { "conditions_not_met" },
+        "bitcoin":{"headers_sha256":hex(&window.header_bytes_sha256),"archive_sha256":hex(&archive.archive_sha256),
+            "successors":bitcoin_successors,"minimum_successors":policy.minimum_bitcoin_successors,
+            "minimum_met":bitcoin_depth_met,"no_spend_observed_in_selected_view":no_bitcoin_spend},
+        "nom":{"checkpoint":hex(&confirmed.checkpoint.digest),"successors_after_receive":nom_successors,
+            "minimum_successors":policy.minimum_nom_successors,"minimum_met":nom_depth_met,
+            "receive_momentum_write_matches":nom_write_matches,"tip_entry_matches":nom_tip_matches,
+            "receive_write_remains_current":nom_write_remains_current,
+            "tip_timestamp":confirmed.tip_timestamp,"expires_at":nom.expires_at,"tip_before_expiry":nom_tip_before_expiry,
+            "no_companion_reclaim_conflict_at_tip":no_reclaim_conflict},
+        "caller_timing_model_fits":timing_fits,"cross_chain_clock_binding":"not_established",
+        "canonicality":"not_established","finality":"not_established","action_permission":"none",
+    }))
 }
 
 fn inclusion_clock_report(clock: refund_context::RefundClock) -> Value {
@@ -420,10 +485,21 @@ fn spend_resolution_report(
     })
 }
 
+struct ClaimReview {
+    report: Value,
+    spend: Option<ObservedSpend>,
+    nom: Option<NomFundingContext>,
+}
+
+struct NomFundingContext {
+    expires_at: u64,
+    confirmed: Option<nom_point_lock::ConfirmationReview>,
+}
+
 fn review_claim_template(
     matched: &funding_proof::MatchedOutput,
     input: ClaimTemplateInput,
-) -> Result<(Value, Option<ObservedSpend>), &'static str> {
+) -> Result<ClaimReview, &'static str> {
     let bytes = read_bounded(&input.raw_transaction, claim_template::MAX_TEMPLATE_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_claim_read",
         InputError::Size => "bitcoin_claim_size",
@@ -445,11 +521,13 @@ fn review_claim_template(
         "action_permission":"none",
     });
     let mut pre_nonce = None;
+    let mut nom_context = None;
     if let Some(pre) = input.alice_pre_signature {
         let (verified, nom) = if let Some(nom) = pre.nom_point_lock {
-            let (verified, document) = review_nom_point_lock(
+            let (verified, document, context) = review_nom_point_lock(
                 &template, pre.expected_adaptor_point.0, &pre.wire_hex.0, nom,
             )?;
+            nom_context = Some(context);
             (verified, Some(document))
         } else {
             (template.verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
@@ -472,7 +550,7 @@ fn review_claim_template(
     } else {
         None
     };
-    Ok((document, observed))
+    Ok(ClaimReview { report: document, spend: observed, nom: nom_context })
 }
 
 #[derive(Clone, Copy)]
@@ -686,7 +764,7 @@ fn review_nom_point_lock(
     point: [u8; 33],
     alice_wire: &[u8],
     input: NomPointLockInput,
-) -> Result<(claim_template::PreSignatureReview, Value), &'static str> {
+) -> Result<(claim_template::PreSignatureReview, Value, NomFundingContext), &'static str> {
     let bytes = read_bounded(&input.create_block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_nom_create_read",
         InputError::Size => "bitcoin_nom_create_size",
@@ -709,11 +787,14 @@ fn review_nom_point_lock(
         "acknowledgement":{"height":checked.acknowledged.height,"hash":hex(&checked.acknowledged.hash)},
         "confirmation":"not_established","receive_execution":"not_established",
     });
-    if let Some(input) = input.confirmation {
+    let confirmed = if let Some(input) = input.confirmation {
         let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input)?;
-        attach_nom_confirmation(&mut document, anchor, confirmed, window);
-    }
-    Ok((checked.bitcoin, document))
+        attach_nom_confirmation(&mut document, anchor, &confirmed, window);
+        Some(confirmed)
+    } else {
+        None
+    };
+    Ok((checked.bitcoin, document, NomFundingContext { expires_at: terms.deposit.expires_at, confirmed }))
 }
 
 fn review_nom_confirmation(
@@ -755,7 +836,7 @@ struct PatchWindowPin {
 }
 
 fn attach_nom_confirmation(
-    document: &mut Value, anchor: AnchorPin, checked: nom_point_lock::ConfirmationReview, window: Option<PatchWindowPin>,
+    document: &mut Value, anchor: AnchorPin, checked: &nom_point_lock::ConfirmationReview, window: Option<PatchWindowPin>,
 ) {
     let (status, send, receive, executed) = match checked.observation {
         Observation::SendOutsideView(_) => ("send_outside_view", None, None, false),
@@ -778,13 +859,13 @@ fn attach_nom_confirmation(
         "send_included_at":send.map(momentum), "receive":receive,
         "receive_capture_sha256":checked.receive_capture_sha256.map(|hash| hex(&hash)),
     });
-    if let (Some(entry), Some(window)) = (checked.entry_state, window) {
+    if let (Some(entry), Some(window)) = (&checked.entry_state, window) {
         document["selected_view"]["entry_state"] = json!({
             "scope":"producer_pinned_selected_view",
             "funding_write":entry.at_receive.map(entry_change)
                 .unwrap_or_else(|| json!({"status":"receive_not_established"})),
             "at_tip":entry_change(entry.at_tip),
-            "reclaim_lock_at_tip":entry_patch::reclaim_lock_report(entry.reclaim_lock),
+            "reclaim_lock_at_tip":entry_patch::reclaim_lock_report(&entry.reclaim_lock),
             "patch_count":window.count, "window_sha256":hex(&window.digest),
             "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
         });

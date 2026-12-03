@@ -128,7 +128,7 @@ pub(super) fn review(
         report["anchor_snapshot"] = anchor_check;
     }
     if include_reclaim_lock {
-        report["reclaim_lock"] = reclaim_lock_report(reclaim_lock);
+        report["reclaim_lock"] = reclaim_lock_report(&reclaim_lock);
     }
     Ok(Review { report, storage: StorageReview { trace, include_reclaim_lock } })
 }
@@ -183,8 +183,8 @@ pub(super) fn storage_fact(fact: Fact) -> Value {
     }
 }
 
-pub(super) fn reclaim_lock_report(observation: state::ReclaimLockObservation) -> Value {
-    let (source, momentum, state) = match observation {
+pub(super) fn reclaim_lock_report(observation: &state::ReclaimLockObservation) -> Value {
+    let (source, momentum, state) = match *observation {
         state::ReclaimLockObservation::Unobserved => return json!({"status":"unobserved"}),
         state::ReclaimLockObservation::Anchor { momentum, state } => ("anchor_snapshot", momentum, state),
         state::ReclaimLockObservation::SignedPatch { momentum, state } => ("signed_patch", momentum, state),
