@@ -1,0 +1,25 @@
+{
+  "actual_exit": 0,
+  "added_cases": [
+    "tests::view_tests::replays_preserved_anchor_ptlc_entries_to_the_signed_tip",
+    "view::patch::snapshot::tests::rejects_noncanonical_dumps_even_with_a_matching_selection_pin"
+  ],
+  "application_core": "NO_GO",
+  "case_count": 181,
+  "command": "cargo test --offline --locked --release --tests -p ptlc-swap-engine --jobs 2 -- --test-threads=4",
+  "core_tree": "1ce3c1fc5c1ec6c00692e8514be9107dafd955f9",
+  "engine_tree": "cdf0809c03186ece696579cd08fbf6fd8a6c325c",
+  "fresh_target_directory": true,
+  "independent_review": "NOT_ESTABLISHED",
+  "lock_bytes_unchanged": true,
+  "output_complete": true,
+  "portable_input_sha256": "501a44e7f950e2ba7280a020d22b4464176d03b867904d465699e1d4ad7f0446",
+  "previous_native_evidence_sha256": "81818eda296fdfb3bfd41ccf45754987f0720009060bdf34b0528eea7fd0cd0c",
+  "prior_core_test_count": 4,
+  "result": "PASS",
+  "schema": "ptlc-swap-engine-entry-anchor-snapshot-native-v1",
+  "snapshot_fixture_sha256": "efb1f308b760cd06d81fe80e61a7d729805212ba6d9873cfea406511b3da428f",
+  "stderr_sha256": "c34cceda472573e08207de457ca92efd4d51f9820c5a802175d339255ec6a149",
+  "stdout_sha256": "7a3c8cbb496f3d59a8ae8f5e17b458f1c83452c29acc70a23835c21d218c2018",
+  "target": "aarch64-apple-darwin"
+}

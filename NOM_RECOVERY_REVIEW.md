@@ -8,7 +8,8 @@ swap. The application and core dispositions are **NO-GO**.
 
 | Component | Selected revision |
 | --- | --- |
-| Engine candidate | `b968be4053b412a7d4b91ca2f38186daf22a9214` |
+| Engine candidate | `ca57556d54d97eea19f04c51a4a4f799d9e87ba8` |
+| Earlier entry-patch candidate | `b968be4053b412a7d4b91ca2f38186daf22a9214` |
 | Earlier signed-patch candidate | `8fe76de13fdef9c1435ab17cd659efed6d4febac` |
 | Earlier frontier-entry candidate | `0d03e37b99aa2713c9b7f44d6584a1bb1ce0090b` |
 | Earlier handoff-evidence candidate | `8896bdcd35d2ba51b026d025579981b7b45b3038` |
@@ -39,7 +40,8 @@ Independent qualification of that revision remains open.
 | Long handoff evidence checks | [Handoff evidence regression](evidence/long-handoff-evidence-native.json) | Reproduce the separate outcomes for short refund, payout depth, long funding, expiry and uncertain handoff. Independently assess the current entry and authority before any external action. |
 | Retained frontier entry capture | [Earlier native regression](evidence/frontier-entry-capture-native.json) | Recheck the pinned RPC exchange and all long terms. Establish the entry's chain-state binding through independent evidence. |
 | Signed momentum patch window | [Earlier native regression](evidence/signed-momentum-patch-native.json), [retained patches](fixtures/nom_momentum_patch_v1.json) | Verify the complete ordered window against independently selected producers. Establish source authority, canonicality and finality. |
-| PTLC entry state | [Current native regression](evidence/entry-patch-window-native.json) | Verify the exact storage key, fixed-recipient terms, a matched write or independently qualified baseline, and companion reclaim-lock state. |
+| PTLC entry state | [Earlier native regression](evidence/entry-patch-window-native.json) | Verify the exact storage key, fixed-recipient terms and companion reclaim-lock state. |
+| PTLC anchor snapshot replay | [Current native regression](evidence/entry-anchor-snapshot-native.json), [retained snapshots](fixtures/nom_momentum_snapshot_v1.json) | Qualify the selected snapshot's authority and completeness independently. Check the frontier and source selection, then verify the entry and subsequent changes at the selected tip. |
 
 Use [the recovery transitions](src/lib.rs), [journal framing and storage](src/log.rs),
 [view history](src/view_history.rs), and [CLI review](src/bin/ptlc-observe/main.rs)
@@ -162,18 +164,30 @@ or reordered patches, changed bytes, and malformed operation records. The
 same pinned core supplies the four original-wire cases from the account-context
 run. Independent reviewer acceptance remains open.
 
-The current candidate passed 179 cases on the same platform. The native
+The entry-patch candidate passed 179 cases on the same platform. The native
 suite derives the RC3 PTLC entry key and verifies a delete in the first
 retained signed patch. A synthetic ABI value covers the exact write
 comparison, including the fixed destination and point lock. The CLI test
 replays the signed patch window into a receipt and rejects changed bytes
 even after the local file digest is updated. The first compile failed in
 two test closures. The original command streams and source tree are pinned
-in the current receipt. The completed regression used the corrected source.
+in its receipt. The completed regression used the corrected source.
 
-The corpus inspection found no PTLC entry write matching a retained
-momentum commitment. A positive entry state review still needs a matched
-write or separately qualified baseline and the entry's decoded terms.
+The current candidate passed 181 cases on the same platform. The captured
+synthetic native dump contains two PTLC entries at the selected anchor. Full
+replay verified the long terms of one entry through the signed tip and the
+deletion of the other. An anchor-only view checked the surviving entry
+against the exact dump from the first signed successor. A separate byte
+comparison against both retained successor checkpoints reproduced the PTLC
+storage prefix. The CLI receipt binds snapshot bytes to the selected source,
+chain and anchor. Tests refused a different source, a different frontier with
+a matching digest, a missing successor patch, and noncanonical snapshot
+records.
+
+The selected corpus still lacks a positive PTLC write commitment. The
+snapshot route requires independent qualification of the export's authority
+and completeness before the replay can serve as chain-state evidence. It
+conveys no action authority.
 [Account store namespace](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/momentum/ledger_store.go#L28-L43).
 [Storage prefix](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/account/keys.go#L5-L13).
 [PTLC key derivation](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L343-L369).
