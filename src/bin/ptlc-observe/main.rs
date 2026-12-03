@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, Status, archive::ExchangeArchive,
+use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Status, Terms, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
@@ -12,6 +12,8 @@ mod find;
 mod setup;
 
 type Digest = config::Hex<32>;
+const OBSERVATION_SCHEMA: &str = "ptlc-nom-collection-observation-v1";
+const JOURNAL_REVIEW_SCHEMA: &str = "ptlc-nom-journal-review-v1";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,8 +66,6 @@ struct Limits {
 enum Action {
     SourceId,
     Pins,
-    JournalCheckpoint,
-    JournalStatus,
     Initialize,
     Collect,
 }
@@ -124,21 +124,62 @@ fn journal_status_error(error: Error) -> &'static str {
     }
 }
 
-fn observation_inputs(path: &Path) -> Result<config::Inputs<Limits, Option<Digest>>, Failure> {
-    let inputs = config::read::<Limits, Option<Digest>>(path, "ptlc-nom-collection-observation-v1")?;
+fn observation_inputs(payload: &[u8]) -> Result<config::Inputs<Limits, Option<Digest>>, Failure> {
+    let inputs = config::parse::<Limits, Option<Digest>>(payload, OBSERVATION_SCHEMA)?;
     if inputs.capture_manifest.is_some() {
         return Err("config_format".into());
     }
     Ok(inputs)
 }
 
+#[derive(Deserialize)]
+struct SchemaSelection {
+    schema: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JournalConfig {
+    #[serde(rename = "schema")]
+    _schema: String,
+    journal: PathBuf,
+    agreement: config::Agreement,
+    required_journal_checkpoint: Option<Digest>,
+}
+
+struct JournalInputs {
+    path: PathBuf,
+    terms: Terms,
+    required_journal_checkpoint: Option<[u8; 32]>,
+}
+
+impl JournalInputs {
+    fn read(path: &Path) -> Result<Self, Failure> {
+        let payload = config::read_config_bytes(path)?;
+        let selected: SchemaSelection = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
+        if selected.schema == JOURNAL_REVIEW_SCHEMA {
+            let config: JournalConfig = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
+            let (terms, _, _) = config.agreement.terms_and_openings();
+            return Ok(Self { path: config.journal, terms,
+                required_journal_checkpoint: config.required_journal_checkpoint.map(|pin| pin.0) });
+        }
+        let inputs = observation_inputs(&payload)?;
+        Ok(Self { path: inputs.directories.journal, terms: inputs.terms,
+            required_journal_checkpoint: inputs.required_journal_checkpoint })
+    }
+
+    fn open<'a>(&self, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, Error> {
+        RecoveryJournal::open_for_review_with_checkpoint(&self.path, terms, self.required_journal_checkpoint)
+    }
+}
+
 fn compare_journals(left: &Path, right: &Path) -> Result<Value, Failure> {
-    let left = observation_inputs(left)?;
-    let right = observation_inputs(right)?;
+    let left = JournalInputs::read(left)?;
+    let right = JournalInputs::read(right)?;
     let left_terms = PreparedTerms::new(&left.terms).map_err(|_| "terms")?;
     let right_terms = PreparedTerms::new(&right.terms).map_err(|_| "terms")?;
-    let left_journal = left.open_journal(&left_terms).map_err(journal_status_error)?;
-    let right_journal = right.open_journal(&right_terms).map_err(journal_status_error)?;
+    let left_journal = left.open(&left_terms).map_err(journal_status_error)?;
+    let right_journal = right.open(&right_terms).map_err(journal_status_error)?;
     let result = left_journal.compare(&right_journal).map_err(journal_status_error)?;
     let relation = match result.relation {
         JournalRelation::Same => "same",
@@ -157,25 +198,26 @@ fn compare_journals(left: &Path, right: &Path) -> Result<Value, Failure> {
     }))
 }
 
-fn run(action: Action, path: &Path) -> Result<Value, Failure> {
-    let mut inputs = observation_inputs(path)?;
-    if matches!(action, Action::JournalCheckpoint | Action::JournalStatus) {
-        let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
-        let report_status = matches!(action, Action::JournalStatus);
-        let map_error = if report_status { journal_status_error } else { config::journal_error };
-        let journal = inputs.open_journal(&terms).map_err(map_error)?;
-        let checkpoint = journal.checkpoint().map_err(map_error)?;
-        if report_status {
-            let phase = journal_phase(journal.status().map_err(map_error)?);
-            return Ok(json!({
-                "schema":"ptlc-nom-journal-status-v1",
-                "status":phase,
-                "journal_checkpoint":config::hex(&checkpoint),
-                "required_journal_checkpoint":inputs.required_journal_checkpoint.map(|required| config::hex(&required)),
-            }));
-        }
-        return Ok(json!({"schema":"ptlc-nom-journal-checkpoint-v1", "journal_checkpoint":config::hex(&checkpoint)}));
+fn journal_report(path: &Path, report_status: bool) -> Result<Value, Failure> {
+    let inputs = JournalInputs::read(path)?;
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    let map_error = if report_status { journal_status_error } else { config::journal_error };
+    let journal = inputs.open(&terms).map_err(map_error)?;
+    let checkpoint = journal.checkpoint().map_err(map_error)?;
+    if report_status {
+        let phase = journal_phase(journal.status().map_err(map_error)?);
+        return Ok(json!({
+            "schema":"ptlc-nom-journal-status-v1",
+            "status":phase,
+            "journal_checkpoint":config::hex(&checkpoint),
+            "required_journal_checkpoint":inputs.required_journal_checkpoint.map(|required| config::hex(&required)),
+        }));
     }
+    Ok(json!({"schema":"ptlc-nom-journal-checkpoint-v1", "journal_checkpoint":config::hex(&checkpoint)}))
+}
+
+fn run(action: Action, path: &Path) -> Result<Value, Failure> {
+    let mut inputs = observation_inputs(&config::read_config_bytes(path)?)?;
     let transport = &inputs.policy.transport;
     let source_id = LoopbackHttpSource::source_identifier(transport.endpoint, transport.operator_source.0)
         .map_err(|_| "rpc_transport")?;
@@ -232,8 +274,8 @@ fn main() -> ExitCode {
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
-        (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => run(Action::JournalCheckpoint, Path::new(&path)),
-        (Some(flag), Some(path), None, None) if flag == "--journal-status" => run(Action::JournalStatus, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => journal_report(Path::new(&path), false),
+        (Some(flag), Some(path), None, None) if flag == "--journal-status" => journal_report(Path::new(&path), true),
         (Some(flag), Some(left), Some(right), None) if flag == "--compare-journals" => compare_journals(Path::new(&left), Path::new(&right)),
         (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),

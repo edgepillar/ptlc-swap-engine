@@ -96,13 +96,24 @@ impl Leg {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Agreement {
+pub struct Agreement {
     chain_id: u64,
     adaptor: Hex<33>,
     context_root: Hex<32>,
     minimum_gap_seconds: u64,
     short: Leg,
     long: Leg,
+}
+
+impl Agreement {
+    pub fn terms_and_openings(&self) -> (Terms, funding::Opening, payout::Opening) {
+        let funding = funding::Opening { context_root: self.context_root.0, minimum_gap_seconds: self.minimum_gap_seconds,
+            short: self.short.deposit(), long: self.long.deposit() };
+        let assets = payout::Opening { context_digest: funding.context_digest(), short: self.short.asset(), long: self.long.asset() };
+        let terms = Terms { agreement_digest: assets.agreement_digest(), chain_id: self.chain_id, adaptor: self.adaptor.0,
+            short: self.short.terms(), long: self.long.terms() };
+        (terms, funding, assets)
+    }
 }
 
 #[derive(Deserialize)]
@@ -180,29 +191,33 @@ pub fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, InputError> 
     Ok(payload)
 }
 
-pub fn read<P: DeserializeOwned, M: DeserializeOwned>(path: &Path, schema: &str)
-    -> Result<Inputs<P, M>, &'static str>
-{
-    let payload = read_bounded(path, MAX_CONFIG_BYTES).map_err(|error| match error {
+pub fn read_config_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
+    read_bounded(path, MAX_CONFIG_BYTES).map_err(|error| match error {
         InputError::Read => "config_read",
         InputError::Size => "config_size",
-    })?;
-    let config: Config<P, M> = serde_json::from_slice(&payload).map_err(|_| "config_format")?;
+    })
+}
+
+pub fn parse<P: DeserializeOwned, M: DeserializeOwned>(payload: &[u8], schema: &str)
+    -> Result<Inputs<P, M>, &'static str>
+{
+    let config: Config<P, M> = serde_json::from_slice(payload).map_err(|_| "config_format")?;
     if config.schema != schema {
         return Err("config_schema");
     }
 
-    let agreement = config.agreement;
-    let funding = funding::Opening { context_root: agreement.context_root.0, minimum_gap_seconds: agreement.minimum_gap_seconds,
-        short: agreement.short.deposit(), long: agreement.long.deposit() };
-    let assets = payout::Opening { context_digest: funding.context_digest(), short: agreement.short.asset(), long: agreement.long.asset() };
-    let terms = Terms { agreement_digest: assets.agreement_digest(), chain_id: agreement.chain_id, adaptor: agreement.adaptor.0,
-        short: agreement.short.terms(), long: agreement.long.terms() };
-    let anchor = AnchorPin { source_id: config.history.source_id.0, chain_id: agreement.chain_id, anchor: config.history.anchor.into() };
+    let (terms, funding, assets) = config.agreement.terms_and_openings();
+    let anchor = AnchorPin { source_id: config.history.source_id.0, chain_id: terms.chain_id, anchor: config.history.anchor.into() };
     let producers = config.history.producers.into_iter().map(|producer| ProducerPin {
         momentum: producer.momentum.into(), public_key: producer.public_key.0,
     }).collect();
     Ok(Inputs { directories: config.directories, anchor, producers, terms, funding, assets, policy: config.policy,
         capture_manifest: config.capture_manifest,
         required_journal_checkpoint: config.required_journal_checkpoint.map(|value| value.0) })
+}
+
+pub fn read<P: DeserializeOwned, M: DeserializeOwned>(path: &Path, schema: &str)
+    -> Result<Inputs<P, M>, &'static str>
+{
+    parse(&read_config_bytes(path)?, schema)
 }

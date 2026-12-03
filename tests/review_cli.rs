@@ -740,6 +740,54 @@ fn compare_journals_reports_exact_prefixes_and_divergence_under_read_locks() {
 }
 
 #[test]
+fn journal_review_configuration_preserves_terms_and_checkpoint_validation() {
+    let root = directory();
+    let legacy_path = root.join("observation input.json");
+    let review_path = root.join("journal review input.json");
+    let (review, prior) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let views: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let mut legacy = observation_config(&review, prior, endpoint, &signed_entries(&views)[1]);
+    fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let before = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let checkpoint = observe("--journal-checkpoint", &legacy_path);
+    assert!(checkpoint.status.success());
+    let pin = serde_json::from_slice::<Value>(&checkpoint.stdout).unwrap()["journal_checkpoint"].clone();
+    legacy["required_journal_checkpoint"] = pin.clone();
+    fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut minimal = json!({
+        "schema":"ptlc-nom-journal-review-v1",
+        "journal":legacy["directories"]["journal"],
+        "agreement":legacy["agreement"],
+        "required_journal_checkpoint":pin,
+    });
+    fs::write(&review_path, serde_json::to_vec(&minimal).unwrap()).unwrap();
+    assert_eq!(observe("--journal-checkpoint", &review_path).stdout, checkpoint.stdout);
+    let status = observe("--journal-status", &review_path);
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    assert_eq!(status.stdout, observe("--journal-status", &legacy_path).stdout);
+    let mixed = Command::new(env!("CARGO_BIN_EXE_ptlc-observe")).arg("--compare-journals")
+        .arg(&legacy_path).arg(&review_path).output().unwrap();
+    assert!(mixed.status.success(), "{}", String::from_utf8_lossy(&mixed.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&mixed.stdout).unwrap()["relation"], "same");
+
+    minimal["required_journal_checkpoint"] = json!(hex(&[9; 32]));
+    fs::write(&review_path, serde_json::to_vec(&minimal).unwrap()).unwrap();
+    let missing = observe("--journal-status", &review_path);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&missing.stderr).unwrap()["code"], "required_journal_checkpoint");
+    minimal["history"] = json!({});
+    fs::write(&review_path, serde_json::to_vec(&minimal).unwrap()).unwrap();
+    let unexpected = observe("--journal-status", &review_path);
+    assert_eq!(unexpected.status.code(), Some(1));
+    assert!(unexpected.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&unexpected.stderr).unwrap()["code"], "config_format");
+    assert_eq!(retained_files(&root), before);
+}
+
+#[test]
 fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
     let root = directory();
     let input = root.join("observation input.json");

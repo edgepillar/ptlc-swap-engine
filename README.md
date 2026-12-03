@@ -730,6 +730,12 @@ common checkpoint, each copy's tail and phase, and one of `same`,
 the retained histories. Use an independently held checkpoint to establish
 which history satisfies the operator's recovery policy.
 
+The three journal review commands also accept a smaller configuration with
+`schema` set to `ptlc-nom-journal-review-v1`, `journal` set to the journal
+directory, the original complete `agreement` object, and optional
+`required_journal_checkpoint`. A comparison can mix this format with the
+observation configuration format.
+
 Keep the returned `journal_checkpoint` outside the journal's backup and
 restore boundary. Give a trusted digest as the top-level
 `required_journal_checkpoint` in an observation, short witness scan,
