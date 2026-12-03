@@ -295,7 +295,7 @@ pub(crate) fn observe_with_acknowledgment(
     Ok((observation, acknowledged))
 }
 
-fn check_confirmation(
+pub(crate) fn check_confirmation(
     view: &View,
     chain_id: u64,
     expires_at: u64,

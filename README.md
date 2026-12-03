@@ -147,6 +147,26 @@ point parities and refusal of a different point, recipient, amount,
 capture digest or account signature.
 [Native cross-chain point-lock verification](evidence/bitcoin-nom-point-lock-native.json).
 
+For a selected-view confirmation review, add `confirmation` inside
+`nom_point_lock`. Supply `view_history` as the path to a retained
+producer-pinned history, `expected_head` as its independently selected
+current checkpoint digest, and `producer_selection` as the digest of its
+selected producer keys. The `history` object supplies `source_id`, the
+`anchor` momentum identifier, and the `producers` list, using the same
+pin format as the NoM resolution review. The history is reopened read-only
+and the selected head's signed replies are checked again.
+
+An optional `receive` object supplies `block` as the exact contract
+receive RPC object and `sha256` as its independently selected digest.
+The receive must reference the matched Create, commit to the momentum
+that included it, and occur in a later momentum in the selected view.
+The confirming timestamp must be strictly earlier than the entry expiry.
+The report distinguishes a send outside the view, an included send awaiting
+a selected receive, a receive outside the view, and successful execution in
+the view. It records the source, checkpoint, and matched momentum IDs.
+Canonicality and current entry state require separate evidence.
+[Pinned NoM Create receive rules](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L311-L344).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,

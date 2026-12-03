@@ -4,14 +4,18 @@ use bitcoin::OutPoint;
 use ptlc_crypto_core::PRESIGNATURE_BYTES;
 use ptlc_swap_engine::{
     bitcoin::{Contract, Error, RefundLocktime, claim_template, funding_proof, nom_point_lock, refund_context},
-    funding::{self, Deposit},
+    funding::{self, Deposit, Observation},
     payout::Asset,
+    view_history::{AnchorPin, ViewHistory},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::config::{Hex, InputError, hex, read_bounded, read_config_bytes};
+use super::{
+    config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
+    observation_report::momentum,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +90,24 @@ struct NomPointLockInput {
     amount: Hex<32>,
     create_block: PathBuf,
     create_sha256: Hex<32>,
+    confirmation: Option<NomConfirmationInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NomConfirmationInput {
+    view_history: PathBuf,
+    history: config::History,
+    producer_selection: Hex<32>,
+    expected_head: Hex<32>,
+    receive: Option<NomReceiveInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NomReceiveInput {
+    block: PathBuf,
+    sha256: Hex<32>,
 }
 
 pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
@@ -263,8 +285,9 @@ fn review_nom_point_lock(
         asset: Asset { token: input.token.0, amount: input.amount.0 },
     };
     let capture = nom_point_lock::Capture { bytes: &bytes, expected_sha256: input.create_sha256.0 };
-    let checked = nom_point_lock::review(template, point, alice_wire, &terms, capture).map_err(nom_point_lock_error)?;
-    Ok((checked.bitcoin, json!({
+    let matched = nom_point_lock::match_create(template, point, alice_wire, &terms, capture).map_err(nom_point_lock_error)?;
+    let checked = matched.report();
+    let mut document = json!({
         "status":"matched_account_signed_create", "point_type":2,
         "chain_id":terms.chain_id, "entry_id":hex(&checked.create.hash),
         "funder":hex(&checked.create.address), "account_height":checked.create.height,
@@ -273,7 +296,76 @@ fn review_nom_point_lock(
         "capture_sha256":hex(&checked.capture_sha256),
         "acknowledgement":{"height":checked.acknowledged.height,"hash":hex(&checked.acknowledged.hash)},
         "confirmation":"not_established","receive_execution":"not_established",
-    })))
+    });
+    if let Some(input) = input.confirmation {
+        let (anchor, confirmed) = review_nom_confirmation(&matched, terms.chain_id, input)?;
+        attach_nom_confirmation(&mut document, anchor, confirmed);
+    }
+    Ok((checked.bitcoin, document))
+}
+
+fn review_nom_confirmation(
+    matched: &nom_point_lock::MatchedCreate,
+    chain_id: u64,
+    input: NomConfirmationInput,
+) -> Result<(AnchorPin, nom_point_lock::ConfirmationReview), &'static str> {
+    let (anchor, pins) = input.history.selection(chain_id);
+    let producers = config::computed_producer_pins(anchor, &pins).map_err(|_| "bitcoin_nom_producer_pins")?;
+    if producers.digest() != input.producer_selection.0 {
+        return Err("bitcoin_nom_producer_selection");
+    }
+    let head = input.expected_head.0;
+    let history = ViewHistory::open_pinned_for_review(&input.view_history, anchor, producers, Some(head))
+        .map_err(|_| "bitcoin_nom_view_history")?;
+    let receive = input.receive.map(|receive| -> Result<_, &'static str> {
+        let bytes = read_bounded(&receive.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
+            InputError::Read => "bitcoin_nom_receive_read",
+            InputError::Size => "bitcoin_nom_receive_size",
+        })?;
+        Ok((bytes, receive.sha256.0))
+    }).transpose()?;
+    let capture = receive.as_ref().map(|(bytes, digest)| nom_point_lock::Capture {
+        bytes, expected_sha256: *digest,
+    });
+    let confirmed = matched.confirm_in_history(&history, head, capture).map_err(nom_confirmation_error)?;
+    Ok((anchor, confirmed))
+}
+
+fn attach_nom_confirmation(document: &mut Value, anchor: AnchorPin, checked: nom_point_lock::ConfirmationReview) {
+    let (status, send, receive, executed) = match checked.observation {
+        Observation::SendOutsideView(_) => ("send_outside_view", None, None, false),
+        Observation::AwaitingReceive { send_included_at } =>
+            ("awaiting_receive", Some(send_included_at), None, false),
+        Observation::ReceiveOutsideView { send_included_at, receive } =>
+            ("receive_outside_view", Some(send_included_at),
+                Some(json!({"height":receive.height,"hash":hex(&receive.hash)})), false),
+        Observation::AcceptedInView { send_included_at, receive, receive_included_at } =>
+            ("accepted_in_view", Some(send_included_at),
+                Some(json!({"height":receive.height,"hash":hex(&receive.hash),
+                    "included_at":momentum(receive_included_at)})), true),
+    };
+    document["confirmation"] = json!(if send.is_some() { "send_in_selected_view" } else { "send_outside_view" });
+    document["receive_execution"] = json!(if executed { "success_in_selected_view" } else { "not_established" });
+    document["selected_view"] = json!({
+        "status":status, "source_id":hex(&anchor.source_id), "anchor":momentum(anchor.anchor),
+        "checkpoint":hex(&checked.checkpoint.digest), "snapshot":hex(&checked.checkpoint.snapshot),
+        "tip":momentum(checked.checkpoint.tip), "producer_selection":hex(&checked.producer_selection),
+        "send_included_at":send.map(momentum), "receive":receive,
+        "receive_capture_sha256":checked.receive_capture_sha256.map(|hash| hex(&hash)),
+    });
+}
+
+fn nom_confirmation_error(failure: nom_point_lock::ConfirmationError) -> &'static str {
+    use nom_point_lock::ConfirmationError as ConfirmError;
+    match failure {
+        ConfirmError::History(_) => "bitcoin_nom_view_history",
+        ConfirmError::Head => "bitcoin_nom_view_head",
+        ConfirmError::Selection => "bitcoin_nom_view_selection",
+        ConfirmError::ReceiveCapture => "bitcoin_nom_receive_digest",
+        ConfirmError::Funding(funding::Error::ExecutionStatus) => "bitcoin_nom_receive_status",
+        ConfirmError::Funding(funding::Error::ExpiredAtConfirmation) => "bitcoin_nom_receive_expiry",
+        ConfirmError::Funding(_) => "bitcoin_nom_receive_context",
+    }
 }
 
 fn nom_point_lock_error(failure: nom_point_lock::Error) -> &'static str {

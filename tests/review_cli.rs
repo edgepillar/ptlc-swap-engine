@@ -83,6 +83,13 @@ fn assert_error(output: Output, code: &str) {
     assert_eq!(error, json!({"schema":"ptlc-nom-resolution-error-v1", "code":code}));
 }
 
+fn assert_proof_error(output: Output, code: &str) {
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error, json!({"schema":"ptlc-bitcoin-funding-proof-error-v1", "code":code}));
+}
+
 fn configure(root: &Path) -> Value {
     configure_archives(root, ArchiveSetup::Review).0
 }
@@ -2193,12 +2200,6 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
         fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
         Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
     };
-    let assert_proof_error = |output: Output, code: &str| {
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-        assert_eq!(error, json!({"schema":"ptlc-bitcoin-funding-proof-error-v1", "code":code}));
-    };
     let output = run(&config);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
@@ -2344,6 +2345,150 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
 
     config["inclusion"] = Value::Null;
     assert_proof_error(run(&config), "bitcoin_header_window_requires_inclusion");
+}
+
+#[test]
+fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
+    use bitcoin::hex::FromHex;
+
+    let root = directory();
+    let view_dir = root.join("views");
+    private_directory(&view_dir);
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_nom_confirmation_v1.json")).unwrap();
+    let chain_id = vector["chain_id"].as_u64().unwrap();
+    let id = |row: &Value| MomentumId { height: row["height"].as_u64().unwrap(), hash: bytes(&row["hash"]) };
+    let anchor = AnchorPin { source_id: bytes(&vector["source_id"]), chain_id, anchor: id(&vector["anchor"]) };
+    let pins: Vec<_> = vector["records"].as_object().unwrap().values().map(|row| ProducerPin {
+        momentum: id(row), public_key: STANDARD.decode(row["publicKey"].as_str().unwrap()).unwrap().try_into().unwrap(),
+    }).collect();
+    let selection = Selection { source_id: anchor.source_id, chain_id, anchor: anchor.anchor, first_request_id: 1 };
+    let producers = ProducerPins::new(selection, &pins).unwrap();
+    let producer_digest = hex(&producers.digest());
+    drop(ViewHistory::create_pinned(&view_dir, anchor, producers.clone()).unwrap());
+    let append = |name: &str| {
+        let rows: Vec<_> = vector["views"][name].as_array().unwrap().iter()
+            .map(|key| vector["records"][key.as_str().unwrap()].clone()).collect();
+        let tip = rows.last().unwrap().clone();
+        let transcript = Transcript {
+            frontier_before: reply(1, tip.clone()),
+            momentums: Some(reply(2, json!({"count":tip["height"],"list":rows}))),
+            frontier_after: reply(3, tip),
+        };
+        let mut history = ViewHistory::open_pinned(&view_dir, anchor, producers.clone(), None).unwrap();
+        let checkpoint = history.append(1, &transcript).unwrap();
+        hex(&checkpoint.digest)
+    };
+    let config_pins: Vec<_> = pins.iter().map(|pin| json!({
+        "momentum":{"height":pin.momentum.height,"hash":hex(&pin.momentum.hash)},
+        "public_key":hex(&pin.public_key),
+    })).collect();
+    let profile: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_v1b_funding_v1.json")).unwrap();
+    let proof: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_proof_v1.json")).unwrap();
+    let claims: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_template_v1.json")).unwrap();
+    let signatures: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
+    let locks: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_nom_point_lock_v1.json")).unwrap();
+    let binary = |name: &str, field: &Value| {
+        let path = root.join(name);
+        fs::write(&path, Vec::from_hex(field.as_str().unwrap()).unwrap()).unwrap();
+        path
+    };
+    let selected = &locks["cases"][0];
+    let create = root.join("create.json");
+    fs::write(&create, selected["create_block_json"].as_str().unwrap()).unwrap();
+    assert_eq!(selected["entry_id"], vector["create_hash"]);
+    let claim = &claims["cases"][0];
+    let pre = &signatures["cases"][0];
+    let config = json!({
+        "schema":"ptlc-bitcoin-funding-proof-v1",
+        "alice_xonly":profile["alice_xonly"], "bob_xonly":profile["bob_xonly"],
+        "refund_locktime":proof["refund_locktime"], "amount_sat":profile["amount_sat"],
+        "txid":proof["txid"], "vout":proof["vout"],
+        "raw_transaction":binary("funding.bin", &proof["transaction_hex"]),
+        "claim_template":{
+            "raw_transaction":binary("claim.bin", &claim["transaction_hex"]),
+            "recipient_output_key":claim["recipient_output_key"], "fee_sat":claim["fee_sat"],
+            "alice_pre_signature":{
+                "expected_adaptor_point":pre["expected_adaptor_point"], "wire_hex":pre["wire_hex"],
+                "nom_point_lock":{
+                    "chain_id":chain_id, "entry_id":selected["entry_id"], "recipient":locks["recipient"],
+                    "funder":locks["funder"], "expires_at":locks["expires_at"], "token":locks["token"],
+                    "amount":locks["amount"], "create_block":create, "create_sha256":selected["create_sha256"],
+                },
+            },
+        },
+    });
+    let input = root.join("confirmation.json");
+    let run = |confirmation: &Value| {
+        let mut config = config.clone();
+        config["claim_template"]["alice_pre_signature"]["nom_point_lock"]["confirmation"] = confirmation.clone();
+        fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&input).output().unwrap()
+    };
+    let observe = |confirmation: &Value| {
+        let output = run(confirmation);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        let report: Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(report["action_permission"], "none");
+        report["claim_template"]["alice_pre_signature"]["nom_point_lock"].clone()
+    };
+    let receive = |name: &str| {
+        let row = &vector["receives"][name];
+        let path = root.join(format!("{name}.json"));
+        fs::write(&path, row["block_json"].as_str().unwrap()).unwrap();
+        json!({"block":path, "sha256":row["capture_sha256"]})
+    };
+
+    let awaiting = append("awaiting");
+    let mut confirmation = json!({
+        "view_history":view_dir,
+        "history":{"source_id":vector["source_id"],"anchor":vector["anchor"],"producers":config_pins},
+        "producer_selection":producer_digest, "expected_head":awaiting,
+    });
+    let report = observe(&confirmation);
+    assert_eq!(report["selected_view"]["status"], "awaiting_receive");
+    assert_eq!(report["receive_execution"], "not_established");
+    confirmation["receive"] = receive("success");
+    assert_eq!(observe(&confirmation)["selected_view"]["status"], "receive_outside_view");
+
+    let accepted = append("accepted");
+    assert_proof_error(run(&confirmation), "bitcoin_nom_view_head");
+    confirmation["expected_head"] = json!(accepted);
+    let log = view_dir.join("views-v1.log");
+    let before = fs::read(&log).unwrap();
+    let report = observe(&confirmation);
+    assert_eq!(fs::read(&log).unwrap(), before);
+    assert_eq!(report["receive_execution"], "success_in_selected_view");
+    let selected_view = &report["selected_view"];
+    assert_eq!(selected_view["status"], "accepted_in_view");
+    assert_eq!(selected_view["checkpoint"], accepted);
+    assert_eq!(selected_view["send_included_at"]["hash"], vector["records"]["sent"]["hash"]);
+    assert_eq!(selected_view["receive"]["hash"], vector["receives"]["success"]["hash"]);
+    assert_eq!(selected_view["receive"]["included_at"]["hash"], vector["records"]["received"]["hash"]);
+    assert_eq!(selected_view["receive_capture_sha256"], vector["receives"]["success"]["capture_sha256"]);
+
+    confirmation["producer_selection"] = json!("00".repeat(32));
+    assert_proof_error(run(&confirmation), "bitcoin_nom_producer_selection");
+    confirmation["producer_selection"] = json!(producer_digest);
+    confirmation["receive"]["sha256"] = json!("00".repeat(32));
+    assert_proof_error(run(&confirmation), "bitcoin_nom_receive_digest");
+    confirmation["receive"] = receive("success");
+    for branch in ["receive_outside", "send_outside"] {
+        confirmation["expected_head"] = json!(append(branch));
+        let report = observe(&confirmation);
+        assert_eq!(report["selected_view"]["status"], format!("{branch}_view"));
+        assert_eq!(report["receive_execution"], "not_established");
+    }
+    for (branch, code) in [
+        ("expired", "bitcoin_nom_receive_expiry"),
+        ("failed", "bitcoin_nom_receive_status"),
+        ("wrong_context", "bitcoin_nom_receive_context"),
+    ] {
+        confirmation["expected_head"] = json!(append(branch));
+        confirmation["receive"] = receive(branch);
+        assert_proof_error(run(&confirmation), code);
+    }
 }
 
 #[test]

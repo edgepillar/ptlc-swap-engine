@@ -60,10 +60,26 @@ struct Producer {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct History {
+pub struct History {
     source_id: Hex<32>,
     anchor: Momentum,
     producers: Vec<Producer>,
+}
+
+impl History {
+    pub fn selection(self, chain_id: u64) -> (AnchorPin, Vec<ProducerPin>) {
+        let anchor = AnchorPin { source_id: self.source_id.0, chain_id, anchor: self.anchor.into() };
+        let pins = self.producers.into_iter().map(|producer| ProducerPin {
+            momentum: producer.momentum.into(), public_key: producer.public_key.0,
+        }).collect();
+        (anchor, pins)
+    }
+}
+
+pub fn computed_producer_pins(anchor: AnchorPin, pins: &[ProducerPin]) -> Result<ProducerPins, &'static str> {
+    let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
+        anchor: anchor.anchor, first_request_id: 1 };
+    ProducerPins::new(selection, pins).map_err(|_| "producer_pins")
 }
 
 #[derive(Deserialize)]
@@ -147,10 +163,7 @@ impl<P, M> Inputs<P, M> {
     }
 
     pub fn computed_producer_pins(&self) -> Result<ProducerPins, &'static str> {
-        let anchor = self.anchor;
-        let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
-            anchor: anchor.anchor, first_request_id: 1 };
-        ProducerPins::new(selection, &self.producers).map_err(|_| "producer_pins")
+        computed_producer_pins(self.anchor, &self.producers)
     }
 
     pub fn producer_pins(&self, expected: [u8; 32]) -> Result<ProducerPins, &'static str> {
@@ -207,10 +220,7 @@ pub fn parse<P: DeserializeOwned, M: DeserializeOwned>(payload: &[u8], schema: &
     }
 
     let (terms, funding, assets) = config.agreement.terms_and_openings();
-    let anchor = AnchorPin { source_id: config.history.source_id.0, chain_id: terms.chain_id, anchor: config.history.anchor.into() };
-    let producers = config.history.producers.into_iter().map(|producer| ProducerPin {
-        momentum: producer.momentum.into(), public_key: producer.public_key.0,
-    }).collect();
+    let (anchor, producers) = config.history.selection(terms.chain_id);
     Ok(Inputs { directories: config.directories, anchor, producers, terms, funding, assets, policy: config.policy,
         capture_manifest: config.capture_manifest,
         required_journal_checkpoint: config.required_journal_checkpoint.map(|value| value.0) })
