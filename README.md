@@ -117,6 +117,32 @@ short or long send in each window. A fork leaves recovery and handoff
 records intact. Eligibility of momentum producers, canonicality, receive
 execution and payout require independent evidence.
 
+## Selected payout evidence
+
+`payout::observed_payout` starts from the journal's retained zero-amount
+unlock send and a checked view. The view must include the momentum the
+unlock acknowledges, before the one that confirmed it. The check verifies the linked contract receive at
+the momentum that confirmed that send. It recomputes the parent and child
+account hashes, checks the status bytes and verifies the single payout's
+sender, fixed recipient, token, amount and account linkage. The parent's
+descendant commitment covers the payout. A separately listed child must
+appear in the same momentum as the parent.
+[Pinned child confirmation rule](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/momentum/ledger_store.go#L76-L100).
+
+The agreement digest for this check is SHA-256 of
+`Zenon/PTLC/NoM/payout-agreement/v1` followed by a NUL byte, the 32-byte
+context digest, and the short then long asset fields. Each asset contains
+the 10-byte token identifier followed by the 32-byte big-endian amount.
+The prepared terms already commit the destination of each leg. The caller
+retains the opening with the negotiated agreement.
+
+A supplied recipient receive must reference the exact payout and carry the
+recipient's valid account signature. Its acknowledgment must belong to the
+same checked view at or after the payout's inclusion, and its own inclusion
+must follow that acknowledgment. The API distinguishes payout, recipient
+receipt, method error and unavailable view evidence. Results leave recovery
+and handoff records intact and do not establish spendability or finality.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -131,7 +157,7 @@ the in-memory owner refuse further use until the journal is reopened.
 ## Offline tests
 
 Use a sibling `ptlc-crypto-core` checkout at
-`b03e702917c8850f376e7c4d68bbfb8152464dd2` with the pinned dependency
+`7680da431a02f04fdaf0cb0edd8943a0a8bc816b` with the pinned dependency
 sources available locally. Set `TMPDIR` to a
 dedicated scratch directory. The tests use the core's synthetic account-block
 fixtures and local JSON projections of the same signed fields. Three tests
@@ -148,6 +174,7 @@ cargo test --offline --release
 [Native attempt scan verification](evidence/nom-attempt-scan.json).
 [Native loopback HTTP verification](evidence/nom-loopback-rpc.json).
 [Native momentum view verification](evidence/nom-momentum-view.json).
+[Native payout-path verification](evidence/nom-payout.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

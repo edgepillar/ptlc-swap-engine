@@ -31,3 +31,12 @@ The projection preserves their signed values and header order, with RPC text
 encodings for addresses, hashes and binary fields. No new signatures were
 generated. The view verifier uses the release-pinned hash layout and the
 existing SHA3 and Ed25519 dependencies.
+
+The payout tests project account blocks from the research fixture
+`compatibility/fixtures/nom_account_authorization_v1.json`, SHA-256
+`98ded6b18c01b436cf92d409693ede954700e362690369e3fe81a782f1bcb4ce`.
+The parent and unsigned payout preserve their selected hash inputs. The
+signed recipient receive comes from the relocated authorization case.
+Its signer differs from that payout's payee and the linkage check rejects
+that combination. Integration controls use structural momentum views.
+[Pinned account hash](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/account_block.go#L230-L280).

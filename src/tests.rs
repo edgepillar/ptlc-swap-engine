@@ -18,7 +18,7 @@ mod scan_tests;
 mod transport_tests;
 mod view_tests;
 
-fn fixed_hex<const N: usize>(value: &Value) -> [u8; N] {
+pub(super) fn fixed_hex<const N: usize>(value: &Value) -> [u8; N] {
     hex(value).try_into().unwrap()
 }
 
@@ -30,18 +30,18 @@ fn hex(value: &Value) -> Vec<u8> {
         .collect()
 }
 
-fn fixture(bytes: &[u8], digest: &str) -> Value {
+pub(super) fn fixture(bytes: &[u8], digest: &str) -> Value {
     assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest);
     serde_json::from_slice(bytes).unwrap()
 }
 
-struct Fixtures {
-    terms: Terms,
-    short: StoredOriginal,
+pub(super) struct Fixtures {
+    pub(super) terms: Terms,
+    pub(super) short: StoredOriginal,
     short_alias: StoredOriginal,
     long: StoredOriginal,
     long_alias: StoredOriginal,
-    completion: Signature,
+    pub(super) completion: Signature,
 }
 
 fn wire(rows: &[Value], leg: &str, alias: bool) -> StoredOriginal {
@@ -54,7 +54,7 @@ fn wire(rows: &[Value], leg: &str, alias: bool) -> StoredOriginal {
     }
 }
 
-fn fixtures() -> Fixtures {
+pub(super) fn fixtures() -> Fixtures {
     let blocks = fixture(include_bytes!("../../ptlc-crypto-core/tests/nom_original_v1.json"),
         "edcc3975e31a9bf51950de5ba969e41e5c1bb8dab34e2b7a6e4079640024c813");
     let signed = fixture(include_bytes!("../../ptlc-crypto-core/tests/nom_send_v1.json"),
@@ -90,7 +90,7 @@ fn fixtures() -> Fixtures {
     }
 }
 
-fn directory() -> PathBuf {
+pub(super) fn directory() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let index = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("nom-recovery-{}-{index}", process::id()));
@@ -106,10 +106,10 @@ fn observation(original: &StoredOriginal) -> ShortObservation<'_> {
     ShortObservation { selection: selection(original), receipt_digest: [2; 32] }
 }
 
-const SHORT_RPC: &[u8] = include_bytes!("../fixtures/nom_short_rpc_v1.json");
+pub(super) const SHORT_RPC: &[u8] = include_bytes!("../fixtures/nom_short_rpc_v1.json");
 const LONG_RPC: &[u8] = include_bytes!("../fixtures/nom_long_rpc_v1.json");
 
-fn rpc_observation(block_json: &[u8], block_hash: Hash) -> RpcObservation<'_> {
+pub(super) fn rpc_observation(block_json: &[u8], block_hash: Hash) -> RpcObservation<'_> {
     RpcObservation {
         block_json,
         capture_digest: Sha256::digest(block_json).into(),

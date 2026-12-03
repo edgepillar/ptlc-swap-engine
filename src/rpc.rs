@@ -1,8 +1,8 @@
 //! Account verification for an exact captured NoM RPC block object.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ptlc_crypto_core::nom_send::{SendError, UserSend, VerifiedUserSend};
-use serde::{Deserialize, de::IgnoredAny};
+use ptlc_crypto_core::nom_send::{AccountBlock, SendError, VerifiedUserSend};
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
@@ -34,7 +34,7 @@ struct Acknowledgement {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RpcBlock {
+pub(crate) struct RpcBlock {
     version: u64,
     chain_identifier: u64,
     block_type: u64,
@@ -47,13 +47,13 @@ struct RpcBlock {
     amount: String,
     token_standard: String,
     from_block_hash: String,
-    descendant_blocks: Vec<IgnoredAny>,
-    data: String,
+    pub(crate) descendant_blocks: Vec<Box<RawValue>>,
+    data: Box<RawValue>,
     fused_plasma: u64,
     difficulty: u64,
     nonce: String,
-    public_key: String,
-    signature: String,
+    public_key: Box<RawValue>,
+    signature: Box<RawValue>,
 }
 
 pub(crate) fn as_hex<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
@@ -111,6 +111,55 @@ pub(crate) fn decode_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T
     serde_json::from_slice(bytes).map_err(|_| RpcError::Encoding)
 }
 
+fn nullable_bytes(raw: &RawValue) -> Result<Vec<u8>, RpcError> {
+    let text: Option<String> = serde_json::from_str(raw.get()).map_err(|_| RpcError::Encoding)?;
+    text.as_deref().map(decode64).transpose().map(Option::unwrap_or_default)
+}
+
+impl RpcBlock {
+    pub(crate) fn parse(capture: &[u8]) -> Result<Self, RpcError> {
+        if capture.is_empty() || capture.len() > MAX_CAPTURE_BYTES {
+            return Err(RpcError::Size);
+        }
+        decode_object(capture)
+    }
+
+    pub(crate) fn advertised_hash(&self) -> Result<Hash, RpcError> {
+        as_hex(&self.hash)
+    }
+
+    pub(crate) fn data(&self) -> Result<Vec<u8>, RpcError> {
+        nullable_bytes(&self.data)
+    }
+
+    pub(crate) fn authorization(&self) -> Result<(Vec<u8>, Vec<u8>), RpcError> {
+        Ok((nullable_bytes(&self.public_key)?, nullable_bytes(&self.signature)?))
+    }
+
+    pub(crate) fn fields<'a>(&self, data: &'a [u8], descendants: &'a [Hash]) -> Result<AccountBlock<'a>, RpcError> {
+        let momentum: Acknowledgement = decode_object(self.momentum_acknowledged.get().as_bytes())?;
+        Ok(AccountBlock {
+            version: self.version,
+            chain_id: self.chain_identifier,
+            block_type: self.block_type,
+            previous_hash: as_hex(&self.previous_hash)?,
+            height: self.height,
+            momentum_hash: as_hex(&momentum.hash)?,
+            momentum_height: momentum.height,
+            sender: as_bech32(&self.address, "z")?,
+            destination: as_bech32(&self.to_address, "z")?,
+            amount: as_amount(&self.amount)?,
+            token: as_bech32(&self.token_standard, "zts")?,
+            from_block_hash: as_hex(&self.from_block_hash)?,
+            descendant_hashes: descendants,
+            data,
+            fused_plasma: self.fused_plasma,
+            difficulty: self.difficulty,
+            nonce: as_hex(&self.nonce)?,
+        })
+    }
+}
+
 pub(crate) fn with_verified<T>(
     capture: &[u8],
     capture_digest: &Hash,
@@ -124,32 +173,15 @@ pub(crate) fn with_verified<T>(
     if &digest != capture_digest {
         return Err(Error::Rpc(RpcError::CaptureDigest));
     }
-    let block: RpcBlock = decode_object(capture)?;
+    let block = RpcBlock::parse(capture)?;
     if !block.descendant_blocks.is_empty() {
         return Err(Error::Rpc(RpcError::Send(SendError::Profile)));
     }
-    let data = decode64(&block.data)?;
-    let momentum: Acknowledgement = decode_object(block.momentum_acknowledged.get().as_bytes())?;
-    let send = UserSend {
-        version: block.version,
-        chain_id: block.chain_identifier,
-        block_type: block.block_type,
-        previous_hash: as_hex(&block.previous_hash)?,
-        height: block.height,
-        momentum_hash: as_hex(&momentum.hash)?,
-        momentum_height: momentum.height,
-        sender: as_bech32(&block.address, "z")?,
-        destination: as_bech32(&block.to_address, "z")?,
-        amount: as_amount(&block.amount)?,
-        token: as_bech32(&block.token_standard, "zts")?,
-        from_block_hash: as_hex(&block.from_block_hash)?,
-        descendant_hashes: &[],
-        data: &data,
-        fused_plasma: block.fused_plasma,
-        difficulty: block.difficulty,
-        nonce: as_hex(&block.nonce)?,
-    };
-    let verified = send.verify(selected_hash, &as_hex(&block.hash)?, &fixed64(&block.public_key)?,
-        &fixed64(&block.signature)?).map_err(RpcError::Send)?;
+    let data = block.data()?;
+    let send = block.fields(&data, &[])?;
+    let (key, signature) = block.authorization()?;
+    let key = key.try_into().map_err(|_| RpcError::Encoding)?;
+    let signature = signature.try_into().map_err(|_| RpcError::Encoding)?;
+    let verified = send.verify(selected_hash, &block.advertised_hash()?, &key, &signature).map_err(RpcError::Send)?;
     use_send(&verified)
 }

@@ -1,0 +1,264 @@
+//! Check a PTLC payout path inside a selected momentum view.
+
+use ptlc_crypto_core::{nom_send::AccountBlock, nom_unlock::PTLC_CONTRACT};
+use sha2::{Digest, Sha256};
+
+use crate::{Hash, RecoveryJournal, rpc::{RpcBlock, RpcError}, view::{self, AccountHeader, Leg, MomentumId, View}};
+
+const USER_RECEIVE: u64 = 3;
+const CONTRACT_SEND: u64 = 4;
+const CONTRACT_RECEIVE: u64 = 5;
+
+#[derive(Clone, Copy)]
+pub struct Asset {
+    pub token: [u8; 10],
+    pub amount: [u8; 32],
+}
+
+/// An opening of the economic terms selected when the journal was created.
+/// The context digest binds any additional authenticated agreement fields.
+pub struct Opening {
+    pub context_digest: Hash,
+    pub short: Asset,
+    pub long: Asset,
+}
+
+impl Opening {
+    pub fn agreement_digest(&self) -> Hash {
+        let mut hash = Sha256::new();
+        hash.update(b"Zenon/PTLC/NoM/payout-agreement/v1\0");
+        hash.update(self.context_digest);
+        for asset in [&self.short, &self.long] {
+            hash.update(asset.token);
+            hash.update(asset.amount);
+        }
+        hash.finalize().into()
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Terms,
+    View(view::Error),
+    Rpc(RpcError),
+    Hash,
+    Link,
+    ReceiveShape,
+    Authorization,
+    ExecutionStatus,
+    Descendants,
+    Payout,
+    Confirmation,
+}
+
+impl From<RpcError> for Error {
+    fn from(error: RpcError) -> Self {
+        Self::Rpc(error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Component {
+    UnlockSend,
+    ContractReceive,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfirmedPayout {
+    pub parent: AccountHeader,
+    pub child: AccountHeader,
+    pub included_at: MomentumId,
+}
+
+/// A result scoped to the supplied checked view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Observation {
+    OutsideView(Component),
+    AwaitingContractReceive,
+    MethodErrorInView { parent: AccountHeader, included_at: MomentumId },
+    PayoutInView(ConfirmedPayout),
+    RecipientOutsideView { payout: ConfirmedPayout, receipt: AccountHeader },
+    RecipientInView { payout: ConfirmedPayout, receipt: AccountHeader, included_at: MomentumId },
+}
+
+struct Parent {
+    header: AccountHeader,
+    child: Option<AccountHeader>,
+}
+
+fn header(wire: &RpcBlock, fields: &AccountBlock<'_>) -> Result<AccountHeader, Error> {
+    let hash = fields.computed_hash();
+    if hash != wire.advertised_hash()? || hash == [0; 32] {
+        return Err(Error::Hash);
+    }
+    Ok(AccountHeader { address: fields.sender, height: fields.height, hash })
+}
+
+fn acknowledgement(fields: &AccountBlock<'_>) -> MomentumId {
+    MomentumId { height: fields.momentum_height, hash: fields.momentum_hash }
+}
+
+fn empty_authorization(wire: &RpcBlock) -> Result<(), Error> {
+    let (key, signature) = wire.authorization()?;
+    if !key.is_empty() || !signature.is_empty() {
+        return Err(Error::Authorization);
+    }
+    Ok(())
+}
+
+fn receive_fields(fields: &AccountBlock<'_>, chain_id: u64, kind: u64) -> Result<(), Error> {
+    if fields.version != 1 || fields.chain_id != chain_id || fields.block_type != kind
+        || fields.height == 0 || fields.amount != [0; 32] || fields.token != [0; 10]
+        || fields.destination != [0; 20]
+        || (fields.height == 1) != (fields.previous_hash == [0; 32])
+    {
+        return Err(Error::ReceiveShape);
+    }
+    Ok(())
+}
+
+fn verify_child(
+    raw: &[u8],
+    chain_id: u64,
+    recipient: [u8; 20],
+    asset: Asset,
+    execution_context: MomentumId,
+) -> Result<AccountHeader, Error> {
+    let wire = RpcBlock::parse(raw)?;
+    if !wire.descendant_blocks.is_empty() {
+        return Err(Error::Descendants);
+    }
+    empty_authorization(&wire)?;
+    let data = wire.data()?;
+    let fields = wire.fields(&data, &[])?;
+    if fields.version != 1 || fields.chain_id != chain_id || fields.block_type != CONTRACT_SEND
+        || fields.sender != PTLC_CONTRACT || fields.destination != recipient || fields.height == 0
+        || fields.amount != asset.amount || fields.token != asset.token || fields.from_block_hash != [0; 32]
+        || !data.is_empty() || acknowledgement(&fields) != execution_context || fields.difficulty != 0
+    {
+        return Err(Error::Payout);
+    }
+    header(&wire, &fields)
+}
+
+fn verify_parent(
+    raw: &[u8],
+    chain_id: u64,
+    unlock_hash: Hash,
+    unlock_included: MomentumId,
+    recipient: [u8; 20],
+    asset: Asset,
+) -> Result<Parent, Error> {
+    let wire = RpcBlock::parse(raw)?;
+    empty_authorization(&wire)?;
+    let data = wire.data()?;
+    let child = match data.as_slice() {
+        [0, 0, 0, 0, 0, 0, 0, 1] => {
+            let [child] = wire.descendant_blocks.as_slice() else { return Err(Error::Descendants); };
+            Some(verify_child(child.get().as_bytes(), chain_id, recipient, asset, unlock_included)?)
+        }
+        [0, 0, 0, 0, 0, 0, 0, 2] if wire.descendant_blocks.is_empty() => None,
+        _ => return Err(Error::ExecutionStatus),
+    };
+    let hashes: Vec<Hash> = child.iter().map(|header| header.hash).collect();
+    let fields = wire.fields(&data, &hashes)?;
+    receive_fields(&fields, chain_id, CONTRACT_RECEIVE)?;
+    if fields.sender != PTLC_CONTRACT || fields.from_block_hash != unlock_hash || fields.difficulty != 0
+        || acknowledgement(&fields) != unlock_included
+    {
+        return Err(Error::Link);
+    }
+    if let Some(child) = child {
+        if child.height.checked_add(1) != Some(fields.height) || fields.previous_hash != child.hash {
+            return Err(Error::Link);
+        }
+    }
+    Ok(Parent { header: header(&wire, &fields)?, child })
+}
+
+fn verify_recipient(
+    raw: &[u8],
+    chain_id: u64,
+    expected_recipient: [u8; 20],
+    payout: AccountHeader,
+) -> Result<(AccountHeader, MomentumId), Error> {
+    let wire = RpcBlock::parse(raw)?;
+    if !wire.descendant_blocks.is_empty() {
+        return Err(Error::Descendants);
+    }
+    let data = wire.data()?;
+    let fields = wire.fields(&data, &[])?;
+    receive_fields(&fields, chain_id, USER_RECEIVE)?;
+    if fields.sender != expected_recipient || fields.from_block_hash != payout.hash {
+        return Err(Error::Link);
+    }
+    let advertised = wire.advertised_hash()?;
+    let (key, signature) = wire.authorization()?;
+    let key = key.try_into().map_err(|_| Error::Authorization)?;
+    let signature = signature.try_into().map_err(|_| Error::Authorization)?;
+    fields.verify_receive(&advertised, &advertised, &key, &signature).map_err(|_| Error::Authorization)?;
+    Ok((AccountHeader { address: fields.sender, height: fields.height, hash: advertised }, acknowledgement(&fields)))
+}
+
+/// Verify a PTLC receive, its committed payout and an optional signed recipient receive.
+/// The result assumes the caller's authority selection for the supplied momentum view.
+pub fn observed_payout(
+    journal: &RecoveryJournal<'_>,
+    view: &View,
+    leg: Leg,
+    opening: &Opening,
+    contract_receive: Option<&[u8]>,
+    recipient_receive: Option<&[u8]>,
+) -> Result<Observation, Error> {
+    if opening.context_digest == [0; 32] || opening.agreement_digest() != journal.terms.agreement_digest
+        || [&opening.short, &opening.long].iter().any(|asset| {
+            asset.amount == [0; 32] || asset.amount[0] & 0x80 != 0 || asset.token == [0; 10]
+        }) || view.chain_id() != journal.recovery.chain_id()
+    {
+        return Err(Error::Terms);
+    }
+    let (recipient, asset) = match leg {
+        Leg::Short => (journal.terms.short.recipient, opening.short),
+        Leg::Long => (journal.terms.long.recipient, opening.long),
+    };
+    let unlock = view::retained_send(journal, leg).map_err(Error::View)?;
+    if unlock.amount != [0; 32] {
+        return Err(Error::Terms);
+    }
+    let Some(unlock_included) = view.membership(&unlock.header).map_err(Error::View)? else {
+        return Ok(Observation::OutsideView(Component::UnlockSend));
+    };
+    if unlock.acknowledged.height >= unlock_included.height || !view.contains_momentum(unlock.acknowledged) {
+        return Err(Error::Confirmation);
+    }
+    let Some(raw) = contract_receive else { return Ok(Observation::AwaitingContractReceive); };
+    let result = verify_parent(raw, view.chain_id(), unlock.header.hash, unlock_included, recipient, asset)?;
+    let Some(parent_included) = view.membership(&result.header).map_err(Error::View)? else {
+        return Ok(Observation::OutsideView(Component::ContractReceive));
+    };
+    if parent_included.height <= unlock_included.height {
+        return Err(Error::Confirmation);
+    }
+    let Some(child) = result.child else {
+        return Ok(Observation::MethodErrorInView { parent: result.header, included_at: parent_included });
+    };
+    // The parent commits the child and their chain entries are applied together.
+    if let Some(child_included) = view.membership(&child).map_err(Error::View)? {
+        if child_included != parent_included {
+            return Err(Error::Confirmation);
+        }
+    }
+    let payout = ConfirmedPayout { parent: result.header, child, included_at: parent_included };
+    let Some(raw) = recipient_receive else { return Ok(Observation::PayoutInView(payout)); };
+    let (receipt, ack) = verify_recipient(raw, view.chain_id(), recipient, child)?;
+    let Some(included_at) = view.membership(&receipt).map_err(Error::View)? else {
+        return Ok(Observation::RecipientOutsideView { payout, receipt });
+    };
+    if ack.height < parent_included.height || !view.contains_momentum(ack) || included_at.height <= ack.height {
+        return Err(Error::Confirmation);
+    }
+    Ok(Observation::RecipientInView { payout, receipt, included_at })
+}
+
+#[cfg(test)]
+mod tests;

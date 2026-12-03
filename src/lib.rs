@@ -9,6 +9,7 @@ pub mod archive;
 pub mod local_http;
 pub mod scan;
 pub mod view;
+pub mod payout;
 
 pub use rpc::{RpcError, RpcObservation};
 
@@ -75,6 +76,7 @@ pub struct Terms {
 
 struct Leg {
     unlock: FixedUnlock,
+    recipient: [u8; 20],
     entry_key: VerificationKey,
     pre_signature: PreSignature,
 }
@@ -83,6 +85,7 @@ impl Leg {
     fn new(chain: u64, terms: &LegTerms) -> Result<Self, Error> {
         Ok(Self {
             unlock: FixedUnlock::new(chain, terms.entry_id, terms.recipient).map_err(Error::Unlock)?,
+            recipient: terms.recipient,
             entry_key: VerificationKey::from_bytes(terms.entry_key).map_err(Error::Core)?,
             pre_signature: PreSignature::from_bytes(&terms.pre_signature).map_err(Error::Core)?,
         })
@@ -96,6 +99,7 @@ impl Leg {
 /// Canonically bound recovery context that must outlive the journal owner.
 pub struct PreparedTerms {
     binding: Hash,
+    agreement_digest: Hash,
     short: Leg,
     long: Leg,
     adaptor: AdaptorPoint,
@@ -119,6 +123,7 @@ impl PreparedTerms {
         }
         let prepared = Self {
             binding: hash.finalize().into(),
+            agreement_digest: terms.agreement_digest,
             short: Leg::new(terms.chain_id, &terms.short)?,
             long: Leg::new(terms.chain_id, &terms.long)?,
             adaptor: AdaptorPoint::from_bytes(terms.adaptor).map_err(Error::Core)?,
@@ -342,6 +347,7 @@ impl State {
 /// Exclusive owner of a bounded local recovery journal.
 pub struct RecoveryJournal<'a> {
     log: log::Log,
+    terms: &'a PreparedTerms,
     recovery: FixedRecovery<'a>,
     state: State,
 }
@@ -351,7 +357,7 @@ impl<'a> RecoveryJournal<'a> {
     pub fn create(directory: &Path, terms: &'a PreparedTerms) -> Result<Self, Error> {
         let recovery = terms.recovery()?;
         let log = log::Log::create(directory, &terms.binding)?;
-        Ok(Self { log, recovery, state: State::default() })
+        Ok(Self { log, terms, recovery, state: State::default() })
     }
 
     /// Open and validate the existing journal under the exact selected terms.
@@ -363,7 +369,7 @@ impl<'a> RecoveryJournal<'a> {
             state.apply(Event::decode(&bytes)?, &recovery)?;
         }
         log.confirm_durable()?;
-        Ok(Self { log, recovery, state })
+        Ok(Self { log, terms, recovery, state })
     }
 
     pub fn status(&self) -> Result<Status, Error> {

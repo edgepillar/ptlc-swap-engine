@@ -297,6 +297,14 @@ impl View {
         self.tip
     }
 
+    pub(crate) fn chain_id(&self) -> u64 {
+        self.selection.chain_id
+    }
+
+    pub(crate) fn contains_momentum(&self, id: MomentumId) -> bool {
+        self.selection.anchor == id || self.momentums.iter().any(|momentum| momentum.id == id)
+    }
+
     /// Evaluate an exact account header only within this checked window.
     pub fn membership(&self, header: &AccountHeader) -> Result<Option<MomentumId>, Error> {
         let mut matches = self.momentums.iter().flat_map(|momentum| {
@@ -337,7 +345,17 @@ impl View {
     }
 }
 
-fn retained_header(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<AccountHeader, Error> {
+pub(crate) fn retained_header(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<AccountHeader, Error> {
+    retained_send(journal, leg).map(|send| send.header)
+}
+
+pub(crate) struct RetainedSend {
+    pub(crate) header: AccountHeader,
+    pub(crate) acknowledged: MomentumId,
+    pub(crate) amount: [u8; 32],
+}
+
+pub(crate) fn retained_send(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<RetainedSend, Error> {
     journal.log.check().map_err(Error::Journal)?;
     let original = match leg {
         Leg::Long => journal.state.long.as_ref().ok_or(Error::MissingSend)?,
@@ -346,12 +364,22 @@ fn retained_header(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<AccountHea
             ShortEvidence::Rpc { block_json, capture_digest, block_hash } => {
                 return rpc::with_verified(block_json, capture_digest, block_hash, |send| {
                     let (address, height) = send.account_position();
-                    Ok(AccountHeader { address, height, hash: *send.block_hash() })
+                    let (hash, ack_height) = send.acknowledgement();
+                    Ok(RetainedSend {
+                        header: AccountHeader { address, height, hash: *send.block_hash() },
+                        acknowledged: MomentumId { height: ack_height, hash },
+                        amount: *send.amount(),
+                    })
                 }).map_err(Error::Journal);
             }
         },
     };
     let send = original.verify().map_err(Error::Journal)?;
     let (address, height) = send.account_position();
-    Ok(AccountHeader { address, height, hash: *send.block_hash() })
+    let (hash, ack_height) = send.acknowledgement();
+    Ok(RetainedSend {
+        header: AccountHeader { address, height, hash: *send.block_hash() },
+        acknowledged: MomentumId { height: ack_height, hash },
+        amount: *send.amount(),
+    })
 }

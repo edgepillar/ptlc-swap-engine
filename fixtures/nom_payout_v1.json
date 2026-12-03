@@ -1,0 +1,76 @@
+{
+  "authorized_relocated_receipt": {
+    "address": "z1qz3s07e3cav9kmxtthpamjzyug43fda2r2g6u6",
+    "amount": "0",
+    "blockType": 3,
+    "chainIdentifier": 69,
+    "data": null,
+    "descendantBlocks": [],
+    "difficulty": 0,
+    "fromBlockHash": "359af76a5f0a807beeb55a3b7812adc56298d4e5d495d75057ef858831d4185e",
+    "fusedPlasma": 0,
+    "hash": "55305c771230dbce92cfb787e6d4beabe57c76e281451a45f0c95994313ebbc0",
+    "height": 1,
+    "momentumAcknowledged": {
+      "hash": "0000000000000000000000000000000000000000000000000000000000000067",
+      "height": 103
+    },
+    "nonce": "0000000000000000",
+    "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "publicKey": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+    "signature": "5uZ3ntq7p7NSWq5m3YUsuU+g2GKBJKFH/5HMT//9ooXidsGZYP4yPS2ifBfWH252ObflBabhRGOChno/o8iQDw==",
+    "toAddress": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f",
+    "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+    "version": 1
+  },
+  "contract_receive": {
+    "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+    "amount": "0",
+    "blockType": 5,
+    "chainIdentifier": 69,
+    "data": "AAAAAAAAAAE=",
+    "descendantBlocks": [
+      {
+        "address": "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady",
+        "amount": "200",
+        "blockType": 4,
+        "chainIdentifier": 69,
+        "data": null,
+        "descendantBlocks": [],
+        "difficulty": 0,
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "fusedPlasma": 0,
+        "hash": "359af76a5f0a807beeb55a3b7812adc56298d4e5d495d75057ef858831d4185e",
+        "height": 2,
+        "momentumAcknowledged": {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000067",
+          "height": 103
+        },
+        "nonce": "0000000000000000",
+        "previousHash": "0032b6d5a2f15829a63e6f6bb3d62b64454c5052e156c3520d3952ae2f9154bc",
+        "publicKey": null,
+        "signature": null,
+        "toAddress": "z1qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3v94tek",
+        "tokenStandard": "zts1qgpqyqszqgpqyqszu9lu3v",
+        "version": 1
+      }
+    ],
+    "difficulty": 0,
+    "fromBlockHash": "4cab7c9e05a953d8ddbf8c7031708bd3a7b69aedcea96b5997a5ef0fd3ce7225",
+    "fusedPlasma": 0,
+    "hash": "05a27f9fac596d9cefab6f1972a20d67588f7f39955d831eea3df54d34a31430",
+    "height": 3,
+    "momentumAcknowledged": {
+      "hash": "0000000000000000000000000000000000000000000000000000000000000067",
+      "height": 103
+    },
+    "nonce": "0000000000000000",
+    "previousHash": "359af76a5f0a807beeb55a3b7812adc56298d4e5d495d75057ef858831d4185e",
+    "publicKey": null,
+    "signature": null,
+    "toAddress": "z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f",
+    "tokenStandard": "zts1qqqqqqqqqqqqqqqqtq587y",
+    "version": 1
+  },
+  "source_sha256": "98ded6b18c01b436cf92d409693ede954700e362690369e3fe81a782f1bcb4ce"
+}
