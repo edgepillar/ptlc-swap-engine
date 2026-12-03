@@ -1,4 +1,6 @@
-use std::{collections::VecDeque, fs, io, path::{Path, PathBuf}};
+use std::{collections::VecDeque, env, fs, io::{self, BufRead, BufReader, Write},
+    os::unix::process::ExitStatusExt, path::{Path, PathBuf}, process::{Command, Stdio},
+    sync::mpsc, thread, time::Duration};
 
 use super::*;
 use crate::{archive::ExchangeArchive, local_http::LoopbackHttpSource,
@@ -361,4 +363,123 @@ fn failed_manifest_retention_preserves_the_reads_before_checkpoint_commit() {
     assert_eq!(retained_exchange(&lane.rpc_path, &lane.rpc).receipt.block_hash, rpc_header(&short).hash);
     assert_eq!(fs::read_dir(moved_archive).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&lane.history_path).unwrap().count(), 2);
+}
+
+const CRASH_READY: &str = "collection sync point reached";
+
+fn stop_at_collection_cut() -> ! {
+    println!("{CRASH_READY}");
+    io::stdout().flush().unwrap();
+    loop {
+        thread::park();
+    }
+}
+
+#[test]
+fn collection_crash_child() {
+    let Ok(cut) = env::var("PTLC_COLLECTION_TEST_CUT") else { return; };
+    let path = |name| PathBuf::from(env::var_os(name).unwrap());
+    let test = scenario();
+    let data = vectors();
+    let anchor = pin(&data, "signed_anchor");
+    let producers = crate::tests::signed_view_producers();
+    let mut history = ViewHistory::open_pinned(&path("PTLC_COLLECTION_TEST_HISTORY"), anchor,
+        producer_policy(anchor, &producers), None).unwrap();
+    let journal = RecoveryJournal::open_for_review(&path("PTLC_COLLECTION_TEST_JOURNAL"), &test.terms).unwrap();
+    let rpc = ExchangeArchive::open(&path("PTLC_COLLECTION_TEST_RPC")).unwrap();
+    let captures = CaptureArchive::open(&path("PTLC_COLLECTION_TEST_CAPTURES")).unwrap();
+    let window = transcript(&data, "signed_extension");
+    let short: Value = serde_json::from_slice(&test.short.create).unwrap();
+    let selected = selected_create(&short);
+    let mut script = opening(anchor.anchor, &window, 2);
+    script.extend([account(FIRST_ID + 3, selected.create, &short), close(&window)]);
+    let mut source = Source { source: anchor.source_id, pending: script, archive: &rpc };
+    let plan = CollectionPlan { expected_tip: producers[1].momentum, first_request_id: FIRST_ID,
+        short: Some(selected), long: None };
+    let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
+
+    match cut.as_str() {
+        "manifest" => {
+            let (_pending, _) = collection.stage(&mut source, plan, &test.funding, &test.assets).unwrap();
+            assert!(source.pending.is_empty());
+            stop_at_collection_cut();
+        }
+        "checkpoint" => {
+            collection.observe(&mut source, plan, &test.funding, &test.assets).unwrap();
+            assert!(source.pending.is_empty());
+            stop_at_collection_cut();
+        }
+        _ => panic!("unknown collection cut"),
+    }
+}
+
+#[test]
+fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
+    for (cut, committed) in [("manifest", false), ("checkpoint", true)] {
+        let test = scenario();
+        let journal_path = directory();
+        drop(test.journal_at(&journal_path));
+        let data = vectors();
+        let Lane { rpc_path, capture_path, history_path, rpc, captures, mut history, anchor, producers } = lane(&data);
+        let prior = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+        let log = history_path.join("views-v1.log");
+        let baseline = fs::read(&log).unwrap();
+        drop(history);
+
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "exchange::tests::collection::collection_crash_child", "--nocapture"])
+            .env("PTLC_COLLECTION_TEST_CUT", cut)
+            .env("PTLC_COLLECTION_TEST_HISTORY", &history_path)
+            .env("PTLC_COLLECTION_TEST_JOURNAL", &journal_path)
+            .env("PTLC_COLLECTION_TEST_RPC", &rpc_path)
+            .env("PTLC_COLLECTION_TEST_CAPTURES", &capture_path)
+            .stdout(Stdio::piped())
+            .spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (ready, observed) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let reached = BufReader::new(stdout).lines().map_while(Result::ok).any(|line| line == CRASH_READY);
+            let _ = ready.send(reached);
+        });
+        let synced = observed.recv_timeout(Duration::from_secs(10)).ok() == Some(true);
+        let refused = synced && matches!(ViewHistory::open_pinned_for_review(&history_path, anchor,
+            producer_policy(anchor, &producers), Some(prior.digest)),
+            Err(view_history::Error::Storage(error)) if error.kind() == io::ErrorKind::WouldBlock);
+        let killed = child.kill();
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        assert!(synced, "collection missed the {cut} sync point");
+        killed.unwrap();
+        assert_eq!(status.signal(), Some(9));
+        assert!(refused);
+
+        let manifest = only_digest(&capture_path, "nswap");
+        let raw_at_reopen = fs::read(&log).unwrap();
+        assert!(raw_at_reopen.starts_with(&baseline));
+        assert_eq!(raw_at_reopen.len(), baseline.len() + if committed { 64 } else { 0 });
+        let journal = RecoveryJournal::open_for_review(&journal_path, &test.terms).unwrap();
+        let reviewed = ViewHistory::open_pinned_for_review(&history_path, anchor,
+            producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
+        let preview = captures.preview_collection(&rpc, &journal, &reviewed, &manifest, None, &test.funding, &test.assets).unwrap();
+        assert_eq!(preview.already_recorded, committed);
+        assert_eq!(preview.retained.checkpoint.tip, producers[1].momentum);
+        assert_eq!(preview.current_head, Some(if committed { preview.retained.checkpoint.digest } else { prior.digest }));
+        assert_eq!(fs::read(&log).unwrap(), raw_at_reopen);
+        drop(reviewed);
+
+        let mut history = ViewHistory::open_pinned(&history_path, anchor,
+            producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
+        let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
+        let finished = collection.finish_manifest(&manifest, &test.funding, &test.assets).unwrap();
+        assert_eq!(finished.digest, manifest);
+        assert_eq!(finished.checkpoint, preview.retained.checkpoint);
+        assert_eq!(finished.observation, preview.retained.observation);
+        let raw_at_finish = fs::read(&log).unwrap();
+        assert_eq!(raw_at_finish.len(), baseline.len() + 64);
+        assert!(raw_at_finish.starts_with(&raw_at_reopen));
+        collection.finish_manifest(&manifest, &test.funding, &test.assets).unwrap();
+        assert_eq!(fs::read(&log).unwrap(), raw_at_finish);
+        assert_eq!(only_digest(&capture_path, "nswap"), manifest);
+        assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+    }
 }

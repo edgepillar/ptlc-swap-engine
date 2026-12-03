@@ -444,6 +444,12 @@ commit reports an error, preserve the snapshot and manifest references in
 `CollectionError::HistoryAfterManifest` and reopen the history to check the
 outcome. A torn history still refuses reopen.
 
+The collection regression sends SIGKILL to a test process at two sync
+boundaries. A stop after manifest sync leaves the previous checkpoint
+selected. A stop after checkpoint sync leaves the new checkpoint available.
+Both paths resume from the retained manifest, and repeating recovery
+preserves the history bytes.
+
 `Collection::finish_manifest` can complete a collection offline after a clean
 reopen. Supply the digest of the selected `.nswap` file. New collection
 manifests carry the exact snapshot digest alongside the expected checkpoint.
@@ -599,6 +605,7 @@ cargo test --offline --release
 [Native local HTTP observation command verification](evidence/nom-observation-cli.json).
 [Native local archive initialization verification](evidence/nom-observation-setup.json).
 [Native retained source comparison verification](evidence/nom-source-comparison.json).
+[Native collection process interruption verification](evidence/nom-collection-crash.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.
