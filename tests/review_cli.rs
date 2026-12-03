@@ -4,7 +4,7 @@ use std::{collections::VecDeque, env, fs, io::{self, BufRead, BufReader, Read, W
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ptlc_crypto_core::{AdaptorPoint, VerificationKey, musig2_compat::import_legacy, nom_unlock::FixedUnlock};
-use ptlc_swap_engine::{LegTerms, PreparedTerms, RecoveryJournal, RpcObservation, Terms, archive::ExchangeArchive,
+use ptlc_swap_engine::{LegTerms, PreparedTerms, RecoveryJournal, RpcObservation, ShortObservation, Terms, archive::ExchangeArchive,
     exchange::{CaptureArchive, Collection, CollectionPlan, LegBlocks, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RpcLegEvidence}, funding, payout,
     local_http::LoopbackHttpSource, scan::{ObservationSource, Receipt}, view::{MomentumId, ProducerPin, ProducerPins, Selection, Transcript},
     view_history::{AnchorPin, ViewHistory}};
@@ -90,10 +90,19 @@ fn configure(root: &Path) -> Value {
 #[derive(Clone, Copy)]
 enum ArchiveSetup {
     Review,
+    RetainedLongOriginal,
     Interrupted,
     Observe([u8; 32]),
     Uninitialized([u8; 32]),
     Compare { source: [u8; 32], prefix: bool, context: u8 },
+}
+
+fn unlock_selection<'a>(leg: &Value, original: &'a [u8]) -> ptlc_swap_engine::Selection<'a> {
+    ptlc_swap_engine::Selection {
+        original,
+        original_digest: bytes(&leg["unlock_digest"]),
+        block_hash: bytes(&leg["unlock_hash"]),
+    }
 }
 
 fn signed_entries(data: &Value) -> Vec<Value> {
@@ -218,7 +227,16 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
         return (config, [0; 32]);
     }
     let prepared = PreparedTerms::new(&terms).unwrap();
-    let journal = RecoveryJournal::create(&journal_path, &prepared).unwrap();
+    let mut journal = RecoveryJournal::create(&journal_path, &prepared).unwrap();
+    if matches!(setup, ArchiveSetup::RetainedLongOriginal) {
+        let short_wire = STANDARD.decode(short["unlock_original"].as_str().unwrap()).unwrap();
+        let completion = journal.recover(ShortObservation {
+            selection: unlock_selection(short, &short_wire), receipt_digest: [8; 32],
+        }).unwrap();
+        assert_eq!(completion, bytes(&vector["expected_long_completion"]));
+        let long_wire = STANDARD.decode(long["unlock_original"].as_str().unwrap()).unwrap();
+        journal.retain_long(unlock_selection(long, &long_wire)).unwrap();
+    }
     let mut history = ViewHistory::create_pinned(&history_path, anchor, producers).unwrap();
     let baseline = history.append(91, &transcript(&entries[..1])).unwrap();
     let rpc = ExchangeArchive::open(&rpc_path).unwrap();
@@ -1006,6 +1024,79 @@ fn review_receipts_reproduce_independently_of_config_path_spelling() {
     let verification: Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(verification, json!({"schema":"ptlc-nom-resolution-receipt-check-v1", "receipt_digest":original["digest"], "verified":true}));
     assert_eq!(retained_files(&root), original_archives);
+}
+
+#[test]
+fn review_receipts_bind_both_the_required_journal_checkpoint_and_the_reviewed_tail() {
+    let root = directory();
+    let input = root.join("review.json");
+    let receipt_path = root.join("review receipt.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal_path = &inputs.directories.journal;
+    let initial = RecoveryJournal::open_for_review(journal_path, &terms).unwrap().checkpoint().unwrap();
+    let before = retained_files(&root);
+    let original = {
+        let _review_only = ReadOnlyStores::protect(&root);
+        let unpinned = make_receipt(&input);
+        assert!(unpinned.status.success());
+        let legacy: Value = serde_json::from_slice(&unpinned.stdout).unwrap();
+        assert!(legacy["payload"]["report"].get("journal_checkpoints").is_none());
+
+        config["required_journal_checkpoint"] = json!(hex(&initial));
+        fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+        let saved = make_receipt(&input);
+        assert!(saved.status.success());
+        fs::write(&receipt_path, &saved.stdout).unwrap();
+        assert!(verify_receipt(&input, &receipt_path).status.success());
+        let receipt: Value = serde_json::from_slice(&saved.stdout).unwrap();
+        assert_eq!(receipt["digest"], receipt_digest(&receipt["payload"]));
+        assert_eq!(receipt["payload"]["report"]["journal_checkpoints"],
+            json!({"required":hex(&initial),"reviewed":hex(&initial)}));
+
+        config.as_object_mut().unwrap().remove("required_journal_checkpoint");
+        fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(make_receipt(&input).stdout, unpinned.stdout);
+        assert_error(verify_receipt(&input, &receipt_path), "receipt_mismatch");
+        assert_eq!(retained_files(&root), before);
+        receipt
+    };
+
+    let mut writer = RecoveryJournal::open_with_checkpoint(journal_path, &terms, Some(initial)).unwrap();
+    assert_eq!(writer.status().unwrap(), ptlc_swap_engine::Status::LongOriginalRetained);
+    writer.prepare_handoff().unwrap();
+    assert_eq!(writer.status().unwrap(), ptlc_swap_engine::Status::HandoffOutcomeUnknown);
+    let advanced = writer.checkpoint().unwrap();
+    assert_ne!(advanced, initial);
+    drop(writer);
+
+    let current_archives = retained_files(&root);
+    let _review_only = ReadOnlyStores::protect(&root);
+    config["required_journal_checkpoint"] = json!(hex(&initial));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert_error(verify_receipt(&input, &receipt_path), "receipt_mismatch");
+    let newer = make_receipt(&input);
+    assert!(newer.status.success());
+    let receipt: Value = serde_json::from_slice(&newer.stdout).unwrap();
+    assert_eq!(receipt["payload"]["report"]["journal_checkpoints"],
+        json!({"required":hex(&initial),"reviewed":hex(&advanced)}));
+    assert_ne!(receipt["digest"], original["digest"]);
+    let without_checkpoints = |receipt: &Value| {
+        let mut report = receipt["payload"]["report"].clone();
+        report.as_object_mut().unwrap().remove("journal_checkpoints");
+        report
+    };
+    assert_eq!(without_checkpoints(&receipt), without_checkpoints(&original));
+    fs::write(&receipt_path, &newer.stdout).unwrap();
+    assert!(verify_receipt(&input, &receipt_path).status.success());
+
+    config["required_journal_checkpoint"] = json!(hex(&advanced));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert!(review(&input).status.success());
+    assert_error(verify_receipt(&input, &receipt_path), "receipt_mismatch");
+    assert_eq!(retained_files(&root), current_archives);
 }
 
 #[test]

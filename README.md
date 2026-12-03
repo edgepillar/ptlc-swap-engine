@@ -406,6 +406,14 @@ input configuration. A receipt uses schema `ptlc-nom-resolution-receipt-v1`.
 Its digest is SHA-256 of the ASCII domain `Zenon/PTLC/NoM/review-receipt/v1`, a
 zero byte and the compact JSON serialization of `payload`.
 
+When `required_journal_checkpoint` is supplied, the report includes
+`journal_checkpoints.required` and `journal_checkpoints.reviewed`. The
+receipt binds both the requested checkpoint and the exact journal tail
+under the shared review lock. An advanced journal can pass the prefix
+check and produce a new receipt. Replaying the saved receipt requires the
+original reviewed tail. Reports without a configured checkpoint retain
+their existing representation.
+
 ```sh
 cargo run --offline --release --bin ptlc-review -- --receipt REVIEW_CONFIG.json > RECEIPT.json
 cargo run --offline --release --bin ptlc-review -- --verify-receipt REVIEW_CONFIG.json RECEIPT.json

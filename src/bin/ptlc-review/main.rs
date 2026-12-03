@@ -52,7 +52,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     } else {
         None
     };
-    Ok(Evaluation { report: report::review(&evaluated), agreement: inputs.terms.agreement_digest,
+    let mut report = report::review(&evaluated);
+    if let Some(required) = inputs.required_journal_checkpoint {
+        let reviewed = journal.checkpoint().map_err(config::journal_error)?;
+        report["journal_checkpoints"] = json!({"required":config::hex(&required),"reviewed":config::hex(&reviewed)});
+    }
+    Ok(Evaluation { report, agreement: inputs.terms.agreement_digest,
         evidence: inputs.capture_manifest.0, chain_id: inputs.terms.chain_id, source: anchor.source_id,
         terms_binding: terms.binding_digest(), comparison_view })
 }
