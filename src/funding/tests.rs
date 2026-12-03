@@ -110,6 +110,72 @@ fn disclosure_timing_refuses_unbound_terms_zero_delays_and_overflow() {
     assert_eq!(test.funding.disclosure_timing(&test.terms, &test.assets, 899, budget), Err(TimingError::Agreement));
 }
 
+fn encoded_address(address: &[u8; 20]) -> String {
+    bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("z").unwrap(), address).unwrap()
+}
+
+fn entry_exchange(test: &Inputs) -> (Value, Value) {
+    let long = &test.terms.long;
+    let request = json!({"jsonrpc":"2.0","id":41,"method":"embedded.ptlc.getById","params":[hex(&long.entry_id)]});
+    let reply = json!({"jsonrpc":"2.0","id":41,"result":{
+        "id":hex(&long.entry_id), "timeLocked":test.data["long"]["address"], "tokenStandard":test.data["long"]["tokenStandard"],
+        "amount":"100", "expirationTime":test.funding.long.expires_at, "pointType":1,
+        "pointLock":STANDARD.encode(long.point_lock), "destination":encoded_address(&long.recipient),
+    }});
+    (request, reply)
+}
+
+fn compare_entry(test: &Inputs, request: &Value, reply: &Value) -> Result<entry::Observation, entry::Error> {
+    let request = wire(request);
+    let reply = wire(reply);
+    entry::match_long(entry::Capture { request: &request, request_sha256: Sha256::digest(&request).into(),
+        reply: &reply, reply_sha256: Sha256::digest(&reply).into() }, &test.terms, &test.funding, &test.assets)
+}
+
+#[test]
+fn frontier_entry_matches_every_long_agreement_field() {
+    let test = inputs();
+    let (request, reply) = entry_exchange(&test);
+    assert_eq!(compare_entry(&test, &request, &reply), Ok(entry::Observation::MatchedTerms));
+    for (field, wrong) in [
+        ("id", json!(hex(&test.terms.short.entry_id))),
+        ("timeLocked", test.data["short"]["address"].clone()),
+        ("tokenStandard", test.data["short"]["tokenStandard"].clone()),
+        ("amount", json!("101")),
+        ("expirationTime", json!(test.funding.long.expires_at - 1)),
+        ("pointType", json!(2)),
+        ("pointLock", json!(STANDARD.encode([0x84; 32]))),
+        ("destination", json!(encoded_address(&test.terms.short.recipient))),
+    ] {
+        let mut changed = reply.clone();
+        changed["result"][field] = wrong;
+        assert_eq!(compare_entry(&test, &request, &changed), Err(entry::Error::TermsMismatch), "{field}");
+    }
+}
+
+#[test]
+fn frontier_entry_requires_the_selected_request_and_a_correlated_bounded_result() {
+    let test = inputs();
+    let (request, reply) = entry_exchange(&test);
+    let mut wrong_request = request.clone();
+    wrong_request["params"] = json!([hex(&test.terms.short.entry_id)]);
+    assert_eq!(compare_entry(&test, &wrong_request, &reply), Err(entry::Error::Request));
+    wrong_request = request.clone();
+    wrong_request["method"] = json!("embedded.ptlc.getReclaimLockById");
+    assert_eq!(compare_entry(&test, &wrong_request, &reply), Err(entry::Error::Request));
+
+    let mut wrong_reply = reply.clone();
+    wrong_reply["id"] = json!(42);
+    assert_eq!(compare_entry(&test, &request, &wrong_reply), Err(entry::Error::Reply));
+    wrong_reply = json!({"jsonrpc":"2.0","id":41,"error":{"code":-32000,"message":"unavailable"}});
+    assert_eq!(compare_entry(&test, &request, &wrong_reply), Err(entry::Error::Reply));
+    let null = json!({"jsonrpc":"2.0","id":41,"result":null});
+    assert_eq!(compare_entry(&test, &request, &null), Ok(entry::Observation::Unobserved));
+    let mut oversized = reply;
+    oversized["result"]["amount"] = json!("1".repeat(entry::MAX_BYTES));
+    assert_eq!(compare_entry(&test, &request, &oversized), Err(entry::Error::Size));
+}
+
 fn receive_for(template: &Value, send: &Value, confirming: MomentumId) -> Value {
     let mut receive = template.clone();
     receive["fromBlockHash"] = send["hash"].clone();

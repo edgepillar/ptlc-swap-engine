@@ -1804,6 +1804,77 @@ fn retained_long_review_requires_the_budget_and_both_original_identifiers() {
 }
 
 #[test]
+fn retained_long_entry_capture_matches_terms_without_certifying_chain_state() {
+    let root = directory();
+    let input = root.join("entry review.json");
+    let receipt = root.join("entry review receipt.json");
+    let request_file = root.join("entry request.json");
+    let reply_file = root.join("entry reply.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = inputs.open_journal(&terms).unwrap();
+    let original = journal.review_long_original().unwrap().unwrap();
+    drop(journal);
+
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let long = &vector["long"];
+    let create = &long["create"];
+    let create_data = STANDARD.decode(create["data"].as_str().unwrap()).unwrap();
+    let destination = bech32::encode::<bech32::Bech32>(
+        bech32::Hrp::parse("z").unwrap(), &bytes::<20>(&long["recipient"]),
+    ).unwrap();
+    let request = serde_json::to_vec(&json!({
+        "jsonrpc":"2.0", "id":62, "method":"embedded.ptlc.getById", "params":[long["entry_id"]],
+    })).unwrap();
+    let mut reply = json!({"jsonrpc":"2.0","id":62,"result":{
+        "id":long["entry_id"], "timeLocked":create["address"], "tokenStandard":create["tokenStandard"],
+        "amount":long["amount"], "expirationTime":long["expires_at"], "pointType":1,
+        "pointLock":STANDARD.encode(&create_data[164..]), "destination":destination,
+    }});
+    let encoded = serde_json::to_vec(&reply).unwrap();
+    fs::write(&request_file, &request).unwrap();
+    fs::write(&reply_file, &encoded).unwrap();
+    let request_sha256 = hex(&Sha256::digest(&request));
+    let reply_sha256 = hex(&Sha256::digest(&encoded));
+    config["policy"]["retained_long_original"] = json!({
+        "journal_checkpoint":hex(&original.checkpoint), "original_sha256":hex(&original.original_digest),
+        "block_hash":hex(&original.block_hash), "include_handoff_checks":true,
+        "frontier_entry_capture":{"request":request_file,"request_sha256":request_sha256,
+            "reply":reply_file,"reply_sha256":reply_sha256},
+    });
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    write(&config);
+    let archives = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let long_report = &document["payload"]["report"]["retained_long_original"];
+    assert_eq!(long_report["frontier_entry_capture"], json!({
+        "status":"matched_terms","scope":"node_account_pool_frontier","chain_binding":"not_established",
+        "request_sha256":request_sha256,"reply_sha256":reply_sha256,"action_permission":"none",
+    }));
+    assert_eq!(long_report["handoff_checks"]["long_funding"],
+        json!({"status":"missing","reason":"long_funding_acceptance_unobserved"}));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    fs::write(&receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &receipt).status.success());
+
+    reply["result"]["amount"] = json!("1");
+    let changed = serde_json::to_vec(&reply).unwrap();
+    fs::write(&reply_file, &changed).unwrap();
+    assert_error(verify_receipt(&input, &receipt), "entry_capture_digest");
+    config["policy"]["retained_long_original"]["frontier_entry_capture"]["reply_sha256"] =
+        json!(hex(&Sha256::digest(&changed)));
+    write(&config);
+    assert_error(review(&input), "entry_capture_terms");
+    assert_eq!(retained_files(&root), archives);
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");

@@ -11,6 +11,8 @@ const BIP340_POINT_TYPE: u8 = 1;
 const CONTRACT_RECEIVE: u64 = 5;
 const SUCCESS: [u8; 8] = 1u64.to_be_bytes();
 
+pub mod entry;
+
 #[derive(Clone, Copy)]
 pub struct Deposit {
     pub funder: [u8; 20],

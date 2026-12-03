@@ -1,6 +1,7 @@
-use std::{env, io::{self, Write}, num::NonZeroU64, path::Path, process::ExitCode};
+use std::{env, io::{self, Write}, num::NonZeroU64, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{LongOriginalReview, PreparedTerms, ReviewJournal, archive::ExchangeArchive, exchange::CaptureArchive, funding,
+use ptlc_swap_engine::{LongOriginalReview, PreparedTerms, ReviewJournal, archive::ExchangeArchive, exchange::CaptureArchive,
+    funding::{self, entry}, payout,
     exchange::resolution::review::Policy, view::{self, View}, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,6 +48,46 @@ struct LongOriginalPins {
     include_account_context: bool,
     #[serde(default)]
     include_handoff_checks: bool,
+    frontier_entry_capture: Option<EntryCaptureFiles>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryCaptureFiles {
+    request: PathBuf,
+    request_sha256: config::Hex<32>,
+    reply: PathBuf,
+    reply_sha256: config::Hex<32>,
+}
+
+impl EntryCaptureFiles {
+    fn review(&self, terms: &PreparedTerms, funding: &funding::Opening, assets: &payout::Opening) -> Result<Value, &'static str> {
+        let read = |path: &Path| config::read_bounded(path, entry::MAX_BYTES).map_err(|error| match error {
+            config::InputError::Read => "entry_capture_read",
+            config::InputError::Size => "entry_capture_size",
+        });
+        let request = read(&self.request)?;
+        let reply = read(&self.reply)?;
+        let capture = entry::Capture { request: &request, request_sha256: self.request_sha256.0,
+            reply: &reply, reply_sha256: self.reply_sha256.0 };
+        let result = entry::match_long(capture, terms, funding, assets).map_err(|error| match error {
+            entry::Error::Size => "entry_capture_size",
+            entry::Error::Digest => "entry_capture_digest",
+            entry::Error::Request => "entry_capture_request",
+            entry::Error::Reply => "entry_capture_reply",
+            entry::Error::Agreement => "entry_capture_agreement",
+            entry::Error::TermsMismatch => "entry_capture_terms",
+        })?;
+        let status = match result {
+            entry::Observation::MatchedTerms => "matched_terms",
+            entry::Observation::Unobserved => "unobserved",
+        };
+        Ok(json!({
+            "status":status, "scope":"node_account_pool_frontier", "chain_binding":"not_established",
+            "request_sha256":config::hex(&self.request_sha256.0), "reply_sha256":config::hex(&self.reply_sha256.0),
+            "action_permission":"none",
+        }))
+    }
 }
 
 impl LongOriginalPins {
@@ -112,7 +153,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if let Some((original, pins)) = long_original {
         let baseline = &evaluated.reconciliation.baseline.digest;
         let head = &evaluated.reconciliation.head.digest;
-        let long_report = if pins.include_account_context || pins.include_handoff_checks {
+        let mut long_report = if pins.include_account_context || pins.include_handoff_checks {
             let context = history.reconcile_long_send_context(baseline, head, &journal).map_err(|_| "long_membership")?;
             let mut result = report::long_original(original, context.send);
             result["account_context"] = report::long_account_context(context);
@@ -127,6 +168,9 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 .map_err(|_| "long_membership")?;
             report::long_original(original, change)
         };
+        if let Some(capture) = &pins.frontier_entry_capture {
+            long_report["frontier_entry_capture"] = capture.review(&terms, &inputs.funding, &inputs.assets)?;
+        }
         report["retained_long_original"] = long_report;
     }
     if let Some(required) = inputs.required_journal_checkpoint {

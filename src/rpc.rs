@@ -83,7 +83,7 @@ pub(crate) fn fixed64<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
     decode64(text)?.try_into().map_err(|_| RpcError::Encoding)
 }
 
-fn as_amount(text: &str) -> Result<[u8; 32], RpcError> {
+pub(crate) fn as_amount(text: &str) -> Result<[u8; 32], RpcError> {
     if text.is_empty() || text.len() > 77 || (text.len() > 1 && text.starts_with('0'))
         || !text.bytes().all(|byte| byte.is_ascii_digit())
     {
