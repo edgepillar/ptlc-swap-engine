@@ -114,6 +114,8 @@ struct ObservedClaimInput {
     inclusion: Option<SpendInclusionInput>,
     #[serde(default)]
     verify_adaptor_completion: bool,
+    #[serde(default)]
+    verify_completion_placement: bool,
 }
 
 #[derive(Deserialize)]
@@ -296,6 +298,9 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let has_both_spends = input.observed_refund.is_some()
         && input.claim_template.as_ref().is_some_and(|claim| claim.observed_claim.is_some());
     let mut claim = input.claim_template.map(|claim| review_claim_template(&matched, claim)).transpose()?;
+    if input.header_window.is_none() && claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()) {
+        return Err("bitcoin_claim_completion_requires_archive");
+    }
     let mut observed_refund = input.observed_refund.map(|refund| review_refund_witness(&matched, refund)).transpose()?;
     let mut resolution = None;
     let mut archive_resolution = None;
@@ -373,11 +378,20 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 document["inclusion_clock"] = inclusion_clock_report(clock);
             }
         }
+        let requested_completion = claim.as_ref().and_then(|claim| claim.archive_completion);
+        if requested_completion.is_some() && checked.archive.is_none() {
+            return Err("bitcoin_claim_completion_requires_archive");
+        }
         if let Some(archive) = &checked.archive {
-            archive_resolution = Some(archive_resolution_report(report.outpoint, selected, archive, claim_spend, refund_spend));
+            let resolved = resolve_archive(selected, archive, claim_spend, refund_spend);
+            archive_resolution = Some(archive_resolution_report(report.outpoint, window, archive, resolved));
             document["funding_spend_scan"] = spend_archive_report(
                 window, archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
             );
+            if let (Some(claim), Some(completion)) = (&mut claim, requested_completion) {
+                claim.report["observed_claim"]["adaptor_completion_placement"] =
+                    archive_completion_report(window, archive, resolved, completion);
+            }
         }
         view = Some(checked);
     }
@@ -466,10 +480,17 @@ fn inclusion_clock_report(clock: refund_context::RefundClock) -> Value {
     json!({"kind":kind, "value":clock.next_block_clock, "locktime":locktime})
 }
 
-fn archive_resolution_report(
-    outpoint: OutPoint, selected: &refund_context::SpendWindow, archive: &funding_spends::Review,
+#[derive(Clone, Copy)]
+enum ArchiveResolution {
+    Observed(funding_spends::Resolution),
+    ConflictingEvidence,
+    FundingOrderConflict,
+}
+
+fn resolve_archive(
+    selected: &refund_context::SpendWindow, archive: &funding_spends::Review,
     claim: Option<ObservedSpend>, refund: Option<ObservedSpend>,
-) -> Value {
+) -> ArchiveResolution {
     use funding_spends::Resolution;
     use refund_context::SpendResolution;
 
@@ -487,22 +508,36 @@ fn archive_resolution_report(
                 && spend.height == placement.height && spend.transaction_index == included.index
         })
     };
-    let (status, clock) = match resolved {
-        Resolution::ConflictingSpends => ("conflicting_spends_in_selected_window", None),
+    match resolved {
+        Resolution::ConflictingSpends => ArchiveResolution::Observed(resolved),
         _ if !agrees_with_archive(claim, selected.claim)
             || !agrees_with_archive(refund, selected.refund.map(|refund| refund.position)) =>
-            ("conflicting_spend_evidence", None),
-        Resolution::SpendBeforeFunding => ("spend_before_funding", None),
-        _ if paired == SpendResolution::FundingOrderConflict => ("funding_order_conflict", None),
-        Resolution::NoSpendObserved => ("no_spend_observed_in_complete_archive", None),
-        Resolution::ClaimObserved => ("claim_observed_in_complete_archive", None),
-        Resolution::RefundObserved(clock) => ("refund_observed_in_complete_archive", Some(clock)),
-        Resolution::RefundLocked(clock) => ("refund_locked_at_inclusion", Some(clock)),
-        Resolution::RefundClockUnestablished => ("refund_clock_not_established", None),
-        Resolution::DifferentWitness => ("different_witness_for_known_transaction", None),
-        Resolution::Unclassified => ("unclassified_spend_observed", None),
+            ArchiveResolution::ConflictingEvidence,
+        Resolution::SpendBeforeFunding => ArchiveResolution::Observed(resolved),
+        _ if paired == SpendResolution::FundingOrderConflict => ArchiveResolution::FundingOrderConflict,
+        _ => ArchiveResolution::Observed(resolved),
+    }
+}
+
+fn archive_resolution_report(
+    outpoint: OutPoint, window: refund_context::Window, archive: &funding_spends::Review, resolved: ArchiveResolution,
+) -> Value {
+    use ArchiveResolution::*;
+    use funding_spends::Resolution::*;
+
+    let (status, clock) = match resolved {
+        Observed(ConflictingSpends) => ("conflicting_spends_in_selected_window", None),
+        ConflictingEvidence => ("conflicting_spend_evidence", None),
+        Observed(SpendBeforeFunding) => ("spend_before_funding", None),
+        FundingOrderConflict => ("funding_order_conflict", None),
+        Observed(NoSpendObserved) => ("no_spend_observed_in_complete_archive", None),
+        Observed(ClaimObserved) => ("claim_observed_in_complete_archive", None),
+        Observed(RefundObserved(clock)) => ("refund_observed_in_complete_archive", Some(clock)),
+        Observed(RefundLocked(clock)) => ("refund_locked_at_inclusion", Some(clock)),
+        Observed(RefundClockUnestablished) => ("refund_clock_not_established", None),
+        Observed(DifferentWitness) => ("different_witness_for_known_transaction", None),
+        Observed(Unclassified) => ("unclassified_spend_observed", None),
     };
-    let window = selected.window;
     let mut report = json!({
         "status":status,"source":"complete_funding_block_archive","archive_sha256":hex(&archive.archive_sha256),
         "outpoint":{"txid":outpoint.txid.to_string(),"vout":outpoint.vout},
@@ -516,6 +551,39 @@ fn archive_resolution_report(
         report["refund_inclusion_clock"] = inclusion_clock_report(clock);
     }
     report
+}
+
+fn archive_completion_report(
+    window: refund_context::Window, archive: &funding_spends::Review, resolved: ArchiveResolution,
+    completion: claim_witness::Completion,
+) -> Value {
+    use ArchiveResolution::*;
+    use funding_spends::Resolution::*;
+
+    let (status, claim) = match (completion, resolved, archive.spends.as_slice()) {
+        (claim_witness::Completion::DifferentNonce, _, _) => ("different_nonce", None),
+        (_, Observed(ClaimObserved), [spend]) => ("verified_in_selected_archive", Some(spend)),
+        (_, Observed(NoSpendObserved), _) => ("claim_not_observed_in_archive", None),
+        (_, Observed(DifferentWitness), _) => ("different_witness_in_archive", None),
+        (_, Observed(ConflictingSpends | SpendBeforeFunding) | ConflictingEvidence | FundingOrderConflict, _) =>
+            ("conflicting_spend_evidence", None),
+        _ => ("claim_not_matched_in_archive", None),
+    };
+    let position = claim.map(|spend| json!({
+        "block_hash":spend.block.to_string(),"height":spend.height,"transaction_index":spend.transaction_index,
+        "input_index":spend.input_index,"txid":spend.txid.to_string(),"wtxid":spend.wtxid.to_string(),
+        "funding_order":if spend.height == window.funding_height { "after_funding_in_same_block" } else { "later_block" },
+        "successors":window.tip.height - spend.height,
+    }));
+    let refund_at_inclusion = claim.map(|_| match archive.sole_spend_refund_clock() {
+        Some(clock) => json!({"status":if clock.passed() { "satisfied" } else { "locked" },"clock":inclusion_clock_report(clock)}),
+        None => json!({"status":"not_established"}),
+    });
+    json!({
+        "status":status,"scope":"complete_funding_block_archive","archive_sha256":hex(&archive.archive_sha256),
+        "headers_sha256":hex(&window.header_bytes_sha256),"position":position,"refund_lock_at_inclusion":refund_at_inclusion,
+        "canonicality":"not_established","finality":"not_established","action_permission":"none",
+    })
 }
 
 fn spend_resolution_report(
@@ -548,6 +616,7 @@ struct ClaimReview {
     report: Value,
     spend: Option<ObservedSpend>,
     nom: Option<NomFundingContext>,
+    archive_completion: Option<claim_witness::Completion>,
 }
 
 struct NomFundingContext {
@@ -603,17 +672,17 @@ fn review_claim_template(
         }
         document["alice_pre_signature"] = pre_report;
     }
-    let observed = if let Some(observed) = input.observed_claim {
+    let (spend, archive_completion) = if let Some(observed) = input.observed_claim {
         let pin = selected_pre_signature.as_ref().map(|(adaptor_point, wire)| claim_witness::CompletionPin {
             adaptor_point: *adaptor_point, wire,
         });
-        let (report, spend) = review_claim_witness(&template, observed, pin)?;
+        let (report, spend, completion) = review_claim_witness(&template, observed, pin)?;
         document["observed_claim"] = report;
-        Some(spend)
+        (Some(spend), completion)
     } else {
-        None
+        (None, None)
     };
-    Ok(ClaimReview { report: document, spend: observed, nom: nom_context })
+    Ok(ClaimReview { report: document, spend, nom: nom_context, archive_completion })
 }
 
 #[derive(Clone, Copy)]
@@ -631,7 +700,10 @@ impl ObservedSpend {
 
 fn review_claim_witness(
     claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<claim_witness::CompletionPin<'_>>,
-) -> Result<(Value, ObservedSpend), &'static str> {
+) -> Result<(Value, ObservedSpend, Option<claim_witness::Completion>), &'static str> {
+    if input.verify_completion_placement && !input.verify_adaptor_completion {
+        return Err("bitcoin_claim_placement_requires_adaptor_completion");
+    }
     let completion_pin = if input.verify_adaptor_completion {
         Some(pre.ok_or("bitcoin_claim_adaptor_completion_requires_pre_signature")?)
     } else {
@@ -670,7 +742,8 @@ fn review_claim_witness(
             claim_witness::Completion::DifferentNonce => "different_nonce",
         });
     }
-    Ok((report, ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion }))
+    let spend = ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion };
+    Ok((report, spend, if input.verify_completion_placement { completion } else { None }))
 }
 
 fn review_refund_witness(

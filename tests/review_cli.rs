@@ -2561,6 +2561,63 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             })),
             _ => assert!(resolution.get("refund_inclusion_clock").is_none()),
         }
+        if name == "known_claim" {
+            assert!(reviewed["claim_template"]["observed_claim"].get("adaptor_completion_placement").is_none());
+            let presignatures: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_presignature_v1.json")).unwrap();
+            let pre = &presignatures["cases"][claim["matching_pre_signature_case"].as_u64().unwrap() as usize];
+            config["claim_template"]["alice_pre_signature"] = json!({
+                "expected_adaptor_point":pre["expected_adaptor_point"],"wire_hex":pre["wire_hex"],
+            });
+            config["claim_template"]["observed_claim"]["verify_completion_placement"] = json!(true);
+            assert_proof_error(run(&config), "bitcoin_claim_placement_requires_adaptor_completion");
+            config["claim_template"]["observed_claim"]["verify_adaptor_completion"] = json!(true);
+            let checked = report(&config);
+            let placement = &checked["claim_template"]["observed_claim"]["adaptor_completion_placement"];
+            assert_eq!(placement["status"], "verified_in_selected_archive");
+            assert_eq!(placement["archive_sha256"], case["archive_sha256"]);
+            assert_eq!(placement["headers_sha256"], case["headers_sha256"]);
+            assert_eq!(placement["position"], json!({
+                "block_hash":case["spends"][0]["block_hash"],"height":2,"transaction_index":1,"input_index":0,
+                "txid":claim["txid"],"wtxid":claim["wtxid"],"funding_order":"later_block","successors":1,
+            }));
+            assert_eq!(placement["refund_lock_at_inclusion"], json!({
+                "status":"locked","clock":{"kind":"including_block_height","value":2,"locktime":locktime},
+            }));
+            assert_eq!(placement["canonicality"], "not_established");
+            assert_eq!(placement["finality"], "not_established");
+            assert_eq!(placement["action_permission"], "none");
+            let receipt = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-receipt").arg(&input).output().unwrap();
+            assert!(receipt.status.success());
+            let receipt: Value = serde_json::from_slice(&receipt.stdout).unwrap();
+            assert_eq!(&receipt["payload"]["report"]["claim_template"]["observed_claim"]["adaptor_completion_placement"], placement);
+
+            let mut missing_archive = config.clone();
+            missing_archive["header_window"]["block_archive"] = Value::Null;
+            assert_proof_error(run(&missing_archive), "bitcoin_claim_completion_requires_archive");
+            missing_archive["header_window"] = Value::Null;
+            assert_proof_error(run(&missing_archive), "bitcoin_claim_completion_requires_archive");
+
+            let earlier_path = root.join("earlier-headers.bin");
+            let header_bytes = Vec::from_hex(case["headers_hex"].as_str().unwrap()).unwrap();
+            fs::write(&earlier_path, &header_bytes[..2 * 80]).unwrap();
+            let mut earlier = config.clone();
+            earlier["header_window"]["headers"] = json!(earlier_path);
+            earlier["header_window"]["tip_hash"] = archive[0]["hash"].clone();
+            earlier["header_window"]["block_archive"].as_array_mut().unwrap().truncate(1);
+            let earlier = report(&earlier);
+            let absent = &earlier["claim_template"]["observed_claim"]["adaptor_completion_placement"];
+            assert_eq!(absent["status"], "claim_not_observed_in_archive");
+            assert_eq!(absent["position"], Value::Null);
+
+            config["claim_template"]["observed_claim"]["raw_transaction"] =
+                json!(write("different-claim-witness.bin", &claim["alternate_transaction_hex"]));
+            config["claim_template"]["observed_claim"]["sha256"] = claim["alternate_transaction_sha256"].clone();
+            let alternate = report(&config);
+            let placement = &alternate["claim_template"]["observed_claim"]["adaptor_completion_placement"];
+            assert_eq!(placement["status"], "different_nonce");
+            assert_eq!(placement["position"], Value::Null);
+            assert_eq!(alternate["spend_resolution"]["status"], "different_witness_for_known_transaction");
+        }
         if name == "known_refund" {
             let outside = &refunds["cases"]["time_passed"];
             config["observed_refund"]["inclusion"] = json!({

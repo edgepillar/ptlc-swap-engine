@@ -94,6 +94,11 @@ pub struct Review {
 }
 
 impl Review {
+    /// Evaluate the agreed refund lock in the block of the sole observed reference.
+    pub fn sole_spend_refund_clock(&self) -> Option<RefundClock> {
+        self.sole_spend_refund_clock
+    }
+
     pub fn resolution(&self, claim: Option<TransactionIdentity>, refund: Option<TransactionIdentity>) -> Resolution {
         let spend = match self.spends.as_slice() {
             [] => return Resolution::NoSpendObserved,

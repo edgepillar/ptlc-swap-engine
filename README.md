@@ -218,6 +218,16 @@ same full compressed adaptor point. The report distinguishes
 It contains only the outcome. The check leaves claim inclusion, the NoM
 receive outcome and action authority to their separate checks.
 
+Set `observed_claim.verify_completion_placement` along with
+`verify_adaptor_completion` to check this completion against the complete
+funding spend archive. The `adaptor_completion_placement` report requires
+the exact transaction and witness identifiers to appear as the sole
+matching outpoint spend after funding. It records the block, transaction
+position, successor count and the agreed refund clock at inclusion when
+available. Missing or conflicting evidence carries a separate status.
+The result describes the selected archive and leaves canonicality, finality
+and action authority to their separate checks.
+
 To bind the witness to an independently selected header, add `inclusion`
 inside `observed_claim`. Supply `block_hash` in display order, `raw_block`
 as the full consensus-serialized block, and its independently selected
