@@ -9,6 +9,7 @@ use ptlc_swap_engine::{
     },
     funding::{self, Deposit, Observation, entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState}},
     payout::Asset,
+    view::PinnedBranch,
     view_history::{AnchorPin, Checkpoint, ViewHistory},
 };
 use serde::Deserialize;
@@ -51,11 +52,20 @@ struct ProofInput {
     observed_refund: Option<ObservedRefundInput>,
 }
 
-#[derive(Deserialize, Eq, PartialEq)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CrossChainFundingInput {
     minimum_bitcoin_successors: u32,
     minimum_nom_successors: u64,
+    #[serde(default)]
+    compare_nom_branch: bool,
+}
+
+impl CrossChainFundingInput {
+    pub fn same_minima(&self, other: &Self) -> bool {
+        self.minimum_bitcoin_successors == other.minimum_bitcoin_successors
+            && self.minimum_nom_successors == other.minimum_nom_successors
+    }
 }
 
 #[derive(Deserialize)]
@@ -214,6 +224,7 @@ pub(super) struct CrossChainFundingReview {
     pub nom_anchor: AnchorPin,
     pub nom_checkpoint: Checkpoint,
     pub nom_producer_selection: [u8; 32],
+    pub nom_branch: Option<PinnedBranch>,
     pub conditions: [(&'static str, bool); 7],
 }
 
@@ -410,9 +421,10 @@ fn review_cross_chain_funding(
         ReclaimLockObservation::Anchor { state, .. } | ReclaimLockObservation::SignedPatch { state, .. } =>
             *state == ReclaimLockState::Absent,
     };
+    let nom_branch = policy.compare_nom_branch.then(|| confirmed.branch.clone());
     let review = CrossChainFundingReview {
         terms: nom.terms, policy, assumptions, nom_anchor: *anchor, nom_checkpoint: confirmed.checkpoint,
-        nom_producer_selection: confirmed.producer_selection,
+        nom_producer_selection: confirmed.producer_selection, nom_branch,
         conditions: [
             ("bitcoin_successor_depth", bitcoin_depth_met),
             ("no_bitcoin_spend_in_selected_view", no_bitcoin_spend),
@@ -423,7 +435,7 @@ fn review_cross_chain_funding(
             ("caller_timing_model_fits", timing_fits),
         ],
     };
-    let report = json!({
+    let mut report = json!({
         "scope":"caller_selected_nom_and_bitcoin_regtest_views",
         "status":if review.conditions_met() { "conditions_met_in_selected_views" } else { "conditions_not_met" },
         "bitcoin":{"headers_sha256":hex(&window.header_bytes_sha256),"archive_sha256":hex(&archive.archive_sha256),
@@ -438,6 +450,9 @@ fn review_cross_chain_funding(
         "caller_timing_model_fits":timing_fits,"cross_chain_clock_binding":"not_established",
         "canonicality":"not_established","finality":"not_established","action_permission":"none",
     });
+    if review.nom_branch.is_some() {
+        report["nom_branch_comparison"] = json!("requested");
+    }
     Ok((report, review))
 }
 

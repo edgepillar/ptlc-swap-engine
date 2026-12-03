@@ -1,6 +1,9 @@
 use std::{cmp::Ordering, path::Path};
 
-use ptlc_swap_engine::bitcoin::{funding_proof, funding_spends::Spend, refund_context::Anchor, view_comparison};
+use ptlc_swap_engine::{
+    bitcoin::{funding_proof, funding_spends::Spend, refund_context::Anchor, view_comparison},
+    view::{self, PinnedBranch},
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -77,7 +80,7 @@ fn compare_cross_chain_funding(left: &CrossChainFundingReview, right: &CrossChai
     if left.terms != right.terms {
         return Err("bitcoin_compare_cross_chain_terms");
     }
-    let minima_match = left.policy == right.policy;
+    let minima_match = left.policy.same_minima(&right.policy);
     let clock_assumptions_match = left.assumptions == right.assumptions;
     let policy_matches = minima_match && clock_assumptions_match;
     let same_nom_selection = left.nom_anchor == right.nom_anchor && left.nom_producer_selection == right.nom_producer_selection;
@@ -99,7 +102,7 @@ fn compare_cross_chain_funding(left: &CrossChainFundingReview, right: &CrossChai
         json!({"met_only_in_left":left_only,"met_only_in_right":right_only})
     });
     let terms = left.terms;
-    Ok(json!({
+    let mut report = json!({
         "status":if policy_matches { "compared_same_policy" } else { "policy_changed" },
         "terms":{"nom_chain_id":terms.nom_chain_id,"nom_entry_id":hex(&terms.nom_entry_id),
             "nom_create_sha256":hex(&terms.nom_capture_sha256),"claim_template_sha256":hex(&terms.claim_template_sha256),
@@ -109,6 +112,32 @@ fn compare_cross_chain_funding(left: &CrossChainFundingReview, right: &CrossChai
         "left":funding_side(left),"right":funding_side(right),
         "cross_chain_clock_binding":"not_established","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
+    });
+    match (&left.nom_branch, &right.nom_branch) {
+        (Some(left), Some(right)) => report["nom_branch"] = nom_branch_report(left, right)?,
+        (None, None) => (),
+        _ => report["nom_branch"] = json!({"status":"both_branch_selections_required"}),
+    }
+    Ok(report)
+}
+
+fn nom_branch_report(left: &PinnedBranch, right: &PinnedBranch) -> Result<Value, &'static str> {
+    let branch = match left.compare(right) {
+        Ok(branch) => branch,
+        Err(view::Error::DifferentAnchor) => return Ok(json!({"status":"different_anchor"})),
+        Err(view::Error::SourceMismatch) => return Ok(json!({"status":"different_source"})),
+        Err(view::Error::ProducerPins) => return Ok(json!({"status":"different_producer_selection"})),
+        Err(_) => return Err("bitcoin_compare_nom_branch"),
+    };
+    let relation = match branch.relation {
+        view::Relation::Same => "same_tip",
+        view::Relation::Extension => "right_tip_is_ancestor",
+        view::Relation::ShorterPrefix => "left_tip_is_ancestor",
+        view::Relation::Fork => "diverged",
+    };
+    Ok(json!({
+        "status":"compared","scope":"producer_pinned_selected_momentum_sequences",
+        "relation":relation,"last_common":momentum(branch.common_tip),
     }))
 }
 

@@ -3599,7 +3599,7 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     let producers = ProducerPins::new(selection, &pins).unwrap();
     let producer_digest = hex(&producers.digest());
     drop(ViewHistory::create_pinned(&view_dir, anchor, producers.clone()).unwrap());
-    let append = |name: &str| {
+    let append_to = |name: &str, directory: &Path, producers: &ProducerPins| {
         let rows: Vec<_> = vector["views"][name].as_array().unwrap().iter()
             .map(|key| vector["records"][key.as_str().unwrap()].clone()).collect();
         let tip = rows.last().unwrap().clone();
@@ -3608,14 +3608,28 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
             momentums: Some(reply(2, json!({"count":tip["height"],"list":rows}))),
             frontier_after: reply(3, tip),
         };
-        let mut history = ViewHistory::open_pinned(&view_dir, anchor, producers.clone(), None).unwrap();
+        let mut history = ViewHistory::open_pinned(directory, anchor, producers.clone(), None).unwrap();
         let checkpoint = history.append(1, &transcript).unwrap();
         hex(&checkpoint.digest)
     };
-    let config_pins: Vec<_> = pins.iter().map(|pin| json!({
-        "momentum":{"height":pin.momentum.height,"hash":hex(&pin.momentum.hash)},
-        "public_key":hex(&pin.public_key),
-    })).collect();
+    let append = |name: &str| append_to(name, &view_dir, &producers);
+    let config_producers = |pins: &[ProducerPin]| -> Vec<Value> {
+        pins.iter().map(|pin| json!({
+            "momentum":{"height":pin.momentum.height,"hash":hex(&pin.momentum.hash)},
+            "public_key":hex(&pin.public_key),
+        })).collect()
+    };
+    let config_pins = config_producers(&pins);
+    let copy_view = |name: &str| {
+        let retained = root.join(name);
+        private_directory(&retained);
+        for file in fs::read_dir(&view_dir).unwrap() {
+            let file = file.unwrap();
+            assert!(file.file_type().unwrap().is_file());
+            fs::copy(file.path(), retained.join(file.file_name())).unwrap();
+        }
+        retained
+    };
     let profile: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_v1b_funding_v1.json")).unwrap();
     let proof: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_funding_proof_v1.json")).unwrap();
     let claims: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_template_v1.json")).unwrap();
@@ -3688,6 +3702,7 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     };
 
     let awaiting = append("awaiting");
+    let awaiting_view = copy_view("retained-awaiting-view");
     let mut confirmation = json!({
         "view_history":view_dir,
         "history":{"source_id":vector["source_id"],"anchor":vector["anchor"],"producers":config_pins},
@@ -3803,15 +3818,49 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
         assert!(!serialized.contains(root.to_str().unwrap()));
         serde_json::from_str::<Value>(&serialized).unwrap()
     };
-    let retained = root.join("retained-accepted-view");
-    private_directory(&retained);
-    for file in fs::read_dir(&view_dir).unwrap() {
-        let file = file.unwrap();
-        assert!(file.file_type().unwrap().is_file());
-        fs::copy(file.path(), retained.join(file.file_name())).unwrap();
-    }
+    let retained = copy_view("retained-accepted-view");
     let mut pinned = joint.clone();
     pinned.pointer_mut(confirmation_path).unwrap()["view_history"] = json!(retained);
+    let legacy_comparison = compare_checked("--bitcoin-compare", &pinned, &pinned);
+    assert!(legacy_comparison["cross_chain_funding"].get("nom_branch").is_none());
+    let mut ancestry = pinned.clone();
+    ancestry["cross_chain_funding"]["compare_nom_branch"] = json!(true);
+    let same = compare_checked("--bitcoin-compare", &ancestry, &ancestry);
+    assert_eq!(same["cross_chain_funding"]["nom_branch"], json!({
+        "status":"compared","scope":"producer_pinned_selected_momentum_sequences","relation":"same_tip",
+        "last_common":{"height":vector["records"]["next"]["height"],"hash":vector["records"]["next"]["hash"]},
+    }));
+    let one_sided = compare_checked("--bitcoin-compare", &pinned, &ancestry);
+    assert_eq!(one_sided["cross_chain_funding"]["status"], "compared_same_policy");
+    assert_eq!(one_sided["cross_chain_funding"]["nom_branch"], json!({"status":"both_branch_selections_required"}));
+
+    let mut earlier = ancestry.clone();
+    let early_confirmation = earlier.pointer_mut(confirmation_path).unwrap();
+    early_confirmation["expected_head"] = json!(awaiting);
+    early_confirmation["view_history"] = json!(awaiting_view);
+    early_confirmation["entry_patch_window"] = patch_window("awaiting");
+    let extension = compare_checked("--bitcoin-compare", &earlier, &ancestry);
+    let branch = &extension["cross_chain_funding"]["nom_branch"];
+    assert_eq!(branch["relation"], "left_tip_is_ancestor");
+    assert_eq!(branch["last_common"]["hash"], vector["records"]["sent"]["hash"]);
+    let reverse = compare_checked("--bitcoin-compare", &ancestry, &earlier);
+    assert_eq!(reverse["cross_chain_funding"]["nom_branch"]["relation"], "right_tip_is_ancestor");
+
+    let alternate = root.join("alternate-producer-selection");
+    private_directory(&alternate);
+    let accepted_momentums: Vec<_> = vector["views"]["accepted"].as_array().unwrap().iter()
+        .map(|name| id(&vector["records"][name.as_str().unwrap()])).collect();
+    let alternate_pins: Vec<_> = pins.iter().filter(|pin| accepted_momentums.contains(&pin.momentum)).copied().collect();
+    let alternate_producers = ProducerPins::new(selection, &alternate_pins).unwrap();
+    drop(ViewHistory::create_pinned(&alternate, anchor, alternate_producers.clone()).unwrap());
+    let mut changed_selection = ancestry.clone();
+    let alternate_confirmation = changed_selection.pointer_mut(confirmation_path).unwrap();
+    alternate_confirmation["view_history"] = json!(alternate);
+    alternate_confirmation["expected_head"] = json!(append_to("accepted", &alternate, &alternate_producers));
+    alternate_confirmation["producer_selection"] = json!(hex(&alternate_producers.digest()));
+    alternate_confirmation["history"]["producers"] = json!(config_producers(&alternate_pins));
+    let compared_selection = compare_checked("--bitcoin-compare", &ancestry, &changed_selection);
+    assert_eq!(compared_selection["cross_chain_funding"]["nom_branch"], json!({"status":"different_producer_selection"}));
 
     let mut shallow = joint.clone();
     shallow["cross_chain_funding"] = json!({"minimum_bitcoin_successors":1,"minimum_nom_successors":2});
@@ -3943,6 +3992,13 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
             assert_eq!(combined["right"]["nom_checkpoint"], confirmation["expected_head"]);
             assert_eq!(combined["condition_differences"]["met_only_in_left"],
                 json!(["nom_receive_write_remains_current","no_nom_companion_reclaim_conflict_at_tip"]));
+            deleted["cross_chain_funding"]["compare_nom_branch"] = json!(true);
+            let diverged = compare_checked("--bitcoin-compare", &ancestry, &deleted);
+            let branch = &diverged["cross_chain_funding"]["nom_branch"];
+            assert_eq!(branch["relation"], "diverged");
+            assert_eq!(branch["last_common"]["hash"], vector["records"]["received"]["hash"]);
+            let receipt = compare_checked("--bitcoin-comparison-receipt", &ancestry, &deleted);
+            assert_eq!(&receipt["payload"]["report"]["cross_chain_funding"]["nom_branch"], branch);
             let deleted = review_joint(&deleted);
             assert_eq!(deleted["status"], "conditions_not_met");
             assert_eq!(deleted["nom"]["receive_momentum_write_matches"], true);

@@ -8,7 +8,7 @@ use crate::{
     funding::{self, CreatePoint, CreateSelection, Deposit, entry::state},
     payout::Asset,
     rpc,
-    view::{AccountHeader, MomentumId, patch},
+    view::{AccountHeader, MomentumId, PinnedBranch, patch},
     view_history::{self, Checkpoint, ReviewHistory},
 };
 
@@ -69,6 +69,7 @@ pub struct ConfirmationReview {
     pub observation: funding::Observation,
     pub receive_capture_sha256: Option<Hash>,
     pub entry_state: Option<state::PointLockReview>,
+    pub branch: PinnedBranch,
 }
 
 impl MatchedCreate {
@@ -123,8 +124,9 @@ impl MatchedCreate {
             state::replay_point_lock(&view, patches, self.report.create.hash, expected.as_flattened(), receive)
                 .map_err(ConfirmationError::EntryPatch)
         }).transpose()?;
+        let branch = view.pinned_branch().map_err(|_| ConfirmationError::Selection)?;
         Ok(ConfirmationReview { checkpoint, tip_timestamp: view.tip_timestamp(), producer_selection,
-            observation, receive_capture_sha256, entry_state })
+            observation, receive_capture_sha256, entry_state, branch })
     }
 }
 

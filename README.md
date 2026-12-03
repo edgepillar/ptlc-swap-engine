@@ -600,8 +600,14 @@ view when the successor minima and caller clock assumptions are identical.
 Changed policy, a missing joint review and different NoM checkpoint
 selections are reported explicitly. To compare distinct NoM heads, point
 each input at the retained view history for its independently selected head.
-The NoM checkpoint relation identifies the selections and confers no
-canonicality or reorganization classification.
+Set `compare_nom_branch` to `true` inside both `cross_chain_funding`
+objects to compare the checked NoM momentum sequences. With the same
+anchor, selected source and producer-key selection, the result identifies
+the last common momentum and whether either selected tip is an ancestor
+of the other or the sequences diverge. The comparison records different
+sources, anchors or producer selections without assigning a branch relation.
+This option leaves previous receipt formats valid when omitted. The result
+describes the selected branches and leaves canonicality unestablished.
 
 The locked native suite passed 198 engine cases and 21 core cases on
 `aarch64-apple-darwin`. It checked the linked header fixture, both strict

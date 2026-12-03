@@ -159,6 +159,31 @@ pub struct BranchComparison {
     pub common_tip: MomentumId,
 }
 
+/// The ordered momentum IDs retained from a producer-pinned checked view.
+#[derive(Clone)]
+pub struct PinnedBranch {
+    selection: Selection,
+    producer_selection: Hash,
+    successors: Vec<MomentumId>,
+}
+
+impl PinnedBranch {
+    /// Describe the left branch relative to the right under one selected source and key set.
+    pub fn compare(&self, other: &Self) -> Result<BranchComparison, Error> {
+        if self.selection.chain_id != other.selection.chain_id || self.selection.anchor != other.selection.anchor {
+            return Err(Error::DifferentAnchor);
+        }
+        if self.selection.source_id != other.selection.source_id {
+            return Err(Error::SourceMismatch);
+        }
+        if self.producer_selection != other.producer_selection {
+            return Err(Error::ProducerPins);
+        }
+        Ok(compare_momentum_sequences(self.selection.anchor,
+            self.successors.iter().copied(), other.successors.iter().copied()))
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct SendChange {
     pub relation: Relation,
@@ -526,6 +551,12 @@ impl View {
         self.producer_selection
     }
 
+    pub fn pinned_branch(&self) -> Result<PinnedBranch, Error> {
+        let producer_selection = self.producer_selection.ok_or(Error::ProducerPins)?;
+        let successors = self.momentums.iter().map(|momentum| momentum.id).collect();
+        Ok(PinnedBranch { selection: self.selection, producer_selection, successors })
+    }
+
     pub(crate) fn chain_id(&self) -> u64 {
         self.selection.chain_id
     }
@@ -607,19 +638,8 @@ impl View {
         if self.selection.anchor != other.selection.anchor || self.selection.chain_id != other.selection.chain_id {
             return Err(Error::DifferentAnchor);
         }
-        let mut common_tip = self.selection.anchor;
-        for (left, right) in self.momentums.iter().zip(&other.momentums) {
-            if left.id != right.id {
-                return Ok(BranchComparison { relation: Relation::Fork, common_tip });
-            }
-            common_tip = left.id;
-        }
-        let relation = match self.momentums.len().cmp(&other.momentums.len()) {
-            std::cmp::Ordering::Equal => Relation::Same,
-            std::cmp::Ordering::Greater => Relation::Extension,
-            std::cmp::Ordering::Less => Relation::ShorterPrefix,
-        };
-        Ok(BranchComparison { relation, common_tip })
+        Ok(compare_momentum_sequences(self.selection.anchor,
+            self.momentums.iter().map(|momentum| momentum.id), other.momentums.iter().map(|momentum| momentum.id)))
     }
 
     /// Compare membership of a retained signed send without changing its disclosure history.
@@ -631,6 +651,25 @@ impl View {
         let header = retained_header(journal, leg)?;
         Ok(SendChange { relation, before: prior.membership(&header)?, after: self.membership(&header)? })
     }
+}
+
+fn compare_momentum_sequences(
+    mut common_tip: MomentumId,
+    left: impl ExactSizeIterator<Item = MomentumId>,
+    right: impl ExactSizeIterator<Item = MomentumId>,
+) -> BranchComparison {
+    let relation = match left.len().cmp(&right.len()) {
+        std::cmp::Ordering::Equal => Relation::Same,
+        std::cmp::Ordering::Greater => Relation::Extension,
+        std::cmp::Ordering::Less => Relation::ShorterPrefix,
+    };
+    for (left, right) in left.zip(right) {
+        if left != right {
+            return BranchComparison { relation: Relation::Fork, common_tip };
+        }
+        common_tip = left;
+    }
+    BranchComparison { relation, common_tip }
 }
 
 pub(crate) fn retained_header(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<AccountHeader, Error> {
