@@ -54,6 +54,15 @@ pub struct Comparison {
     pub right: Review,
 }
 
+pub struct TailInspection {
+    pub log_sha256: Hash,
+    pub required: Checkpoint,
+    pub verified_head: Checkpoint,
+    pub verified_transitions: usize,
+    pub verified_bytes: usize,
+    pub trailing_bytes: usize,
+}
+
 #[derive(Debug)]
 pub enum Error {
     InvalidHistory,
@@ -116,9 +125,27 @@ impl History {
     /// This rechecks receipt bytes and links. Proof replay is a separate operation.
     pub fn inspect(directory: &Path, checkpoint: Hash) -> Result<(Review, Checkpoint), Error> {
         let history = Self::open_using(directory, true)?;
-        let selected = history.checkpoints.iter().find(|entry| entry.digest == checkpoint)
-            .copied().ok_or(Error::MissingCheckpoint)?;
+        let selected = select_checkpoint(&history.checkpoints, checkpoint)?;
         Ok((history.summary()?, selected))
+    }
+
+    /// Diagnose an incomplete final record without changing the log or retained receipts.
+    /// Every complete record and its receipt digests must validate under the shared lock.
+    pub fn inspect_tail(directory: &Path, required: Hash) -> Result<TailInspection, Error> {
+        let directory = PrivateDirectory::open(directory)?;
+        let path = directory.path(LOG_NAME);
+        let log = directory.open_read(&path)?;
+        let log_bytes = directory.read_file(&path, &log, MAX_LOG_BYTES)?;
+        let (checkpoints, trailing_bytes) = read_checkpoints(&directory, &log_bytes, true)?;
+        let required = select_checkpoint(&checkpoints, required)?;
+        check_log_bytes(&directory, &path, &log, &log_bytes)?;
+        Ok(TailInspection {
+            log_sha256: Sha256::digest(&log_bytes).into(), required,
+            verified_head: checkpoints[checkpoints.len() - 1],
+            verified_transitions: checkpoints.len() - 1,
+            verified_bytes: log_bytes.len() - trailing_bytes,
+            trailing_bytes,
+        })
     }
 
     /// Compare two complete histories containing an independently retained common checkpoint.
@@ -146,30 +173,7 @@ impl History {
         let path = directory.path(LOG_NAME);
         let log = if read_only { directory.open_read(&path)? } else { directory.open_file(&path, false)? };
         let log_bytes = directory.read_file(&path, &log, MAX_LOG_BYTES)?;
-        let payload = log_bytes.strip_prefix(MAGIC).ok_or(Error::InvalidHistory)?;
-        let (proof, records) = payload.split_at_checked(32).ok_or(Error::InvalidHistory)?;
-        let proof_sha256: Hash = proof.try_into().map_err(|_| Error::InvalidHistory)?;
-        if records.len() % RECORD_BYTES != 0 {
-            return Err(Error::InvalidHistory);
-        }
-        check_retained(&directory, PROOF, proof_sha256)?;
-        let initial = Checkpoint {
-            digest: Sha256::digest(&log_bytes[..MAGIC.len() + 32]).into(), proof_sha256, comparison_sha256: None,
-        };
-        let mut checkpoints = vec![initial];
-        let mut head = initial;
-        for record in records.chunks_exact(RECORD_BYTES) {
-            let next = record[..32].try_into().map_err(|_| Error::InvalidHistory)?;
-            let comparison = record[32..64].try_into().map_err(|_| Error::InvalidHistory)?;
-            let next_head = advance(head, next, comparison);
-            if record[64..] != next_head.digest {
-                return Err(Error::InvalidHistory);
-            }
-            check_retained(&directory, PROOF, next)?;
-            check_retained(&directory, COMPARISON, comparison)?;
-            checkpoints.push(next_head);
-            head = next_head;
-        }
+        let (checkpoints, _) = read_checkpoints(&directory, &log_bytes, false)?;
         let history = Self { directory, path, log, log_bytes, checkpoints, uncertain: false };
         if !read_only {
             history.log.sync_all()?;
@@ -255,11 +259,50 @@ impl History {
     }
 
     fn check_bytes(&self) -> Result<(), Error> {
-        if self.directory.read_file(&self.path, &self.log, MAX_LOG_BYTES)? != self.log_bytes {
+        check_log_bytes(&self.directory, &self.path, &self.log, &self.log_bytes)
+    }
+}
+
+fn read_checkpoints(directory: &PrivateDirectory, bytes: &[u8], allow_incomplete: bool)
+    -> Result<(Vec<Checkpoint>, usize), Error>
+{
+    let payload = bytes.strip_prefix(MAGIC).ok_or(Error::InvalidHistory)?;
+    let (proof, records) = payload.split_at_checked(32).ok_or(Error::InvalidHistory)?;
+    let proof_sha256 = proof.try_into().map_err(|_| Error::InvalidHistory)?;
+    let records = records.chunks_exact(RECORD_BYTES);
+    let trailing_bytes = records.remainder().len();
+    if trailing_bytes != 0 && !allow_incomplete {
+        return Err(Error::InvalidHistory);
+    }
+
+    check_retained(directory, PROOF, proof_sha256)?;
+    let mut head = Checkpoint {
+        digest: Sha256::digest(&bytes[..MAGIC.len() + 32]).into(), proof_sha256, comparison_sha256: None,
+    };
+    let mut checkpoints = vec![head];
+    for record in records {
+        let next = record[..32].try_into().map_err(|_| Error::InvalidHistory)?;
+        let comparison = record[32..64].try_into().map_err(|_| Error::InvalidHistory)?;
+        head = advance(head, next, comparison);
+        if record[64..] != head.digest {
             return Err(Error::InvalidHistory);
         }
-        Ok(())
+        check_retained(directory, PROOF, next)?;
+        check_retained(directory, COMPARISON, comparison)?;
+        checkpoints.push(head);
     }
+    Ok((checkpoints, trailing_bytes))
+}
+
+fn select_checkpoint(checkpoints: &[Checkpoint], required: Hash) -> Result<Checkpoint, Error> {
+    checkpoints.iter().find(|entry| entry.digest == required).copied().ok_or(Error::MissingCheckpoint)
+}
+
+fn check_log_bytes(directory: &PrivateDirectory, path: &Path, log: &LockedFile, expected: &[u8]) -> Result<(), Error> {
+    if directory.read_file(path, log, MAX_LOG_BYTES)? != expected {
+        return Err(Error::InvalidHistory);
+    }
+    Ok(())
 }
 
 fn advance(previous: Checkpoint, next: Hash, comparison: Hash) -> Checkpoint {

@@ -467,7 +467,7 @@ tail control used synthetic bytes in a test directory.
 A separate process termination test covers three points during append.
 When the retained receipts precede the first log byte, the previous checkpoint
 remains current and an exact retry records the transition. A partial log record
-prevents inspection and reopening while preserving the recorded bytes. When
+prevents complete inspection and reopening while preserving the recorded bytes. When
 the complete record was synced before acknowledgement, reopening finds the new
 checkpoint and an exact retry returns `already_recorded`. This test covers
 process termination with synthetic receipts on the host filesystem. Hardware
@@ -487,6 +487,21 @@ of `same`, `left_is_prefix`, `right_is_prefix` or `diverged`. A copy older than
 the supplied checkpoint, an incomplete record, or a damaged receipt prevents
 comparison. The report grants no action permission and selects no copy for
 recovery. Underlying proof replay remains a separate check.
+
+For a journal with a suspected partial final record, inspect the verified
+prefix under a shared lock.
+
+```sh
+ptlc-review --bitcoin-history-inspect-tail PRIVATE_DIR REQUIRED_CHECKPOINT [EXPECTED_LOG_SHA256]
+```
+
+The report gives the last verified checkpoint, the verified byte count, and
+the trailing byte count. `log_sha256` covers the entire log, including the
+incomplete bytes. Supply an independently retained log digest to require an
+exact file match. The required checkpoint must be in the verified prefix.
+An invalid complete record, a damaged receipt, or an incomplete header
+prevents a report. Diagnosis only reads the files. An incomplete log remains
+ineligible for append and complete history comparison.
 
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a

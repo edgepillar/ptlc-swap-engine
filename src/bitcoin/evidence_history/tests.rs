@@ -121,7 +121,14 @@ fn bitcoin_evidence_history_recovers_after_actual_process_death() {
             "partial-record" => {
                 assert!(matches!(History::inspect(&root, initial.digest), Err(Error::InvalidHistory)));
                 assert!(matches!(History::open(&root), Err(Error::InvalidHistory)));
+                let inspection = History::inspect_tail(&root, initial.digest).unwrap();
+                assert_eq!(inspection.required, initial);
+                assert_eq!(inspection.verified_head, initial);
+                assert_eq!(inspection.verified_transitions, 0);
+                assert_eq!(inspection.verified_bytes, expected_bytes.len());
+                assert_eq!(inspection.trailing_bytes, PREFIX_BYTES);
                 expected_bytes.extend(&record[..PREFIX_BYTES]);
+                assert_eq!(inspection.log_sha256, <Hash>::from(Sha256::digest(&expected_bytes)));
             }
             "record-synced" => {
                 let (review, selected) = History::inspect(&root, initial.digest).unwrap();

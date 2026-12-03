@@ -3028,6 +3028,100 @@ fn bitcoin_evidence_history_compares_restored_copies_at_external_checkpoint() {
 }
 
 #[test]
+fn bitcoin_evidence_history_inspects_only_the_verified_prefix_of_a_torn_copy() {
+    use ptlc_swap_engine::bitcoin::evidence_history::{History, Transition};
+
+    let root = directory();
+    let log = root.join("bitcoin-evidence-history-v1.log");
+    let initial_proof = b"synthetic initial proof receipt\n";
+    let first_proof = b"synthetic first proof receipt\n";
+    let first_comparison = b"synthetic first comparison receipt\n";
+    let mut history = History::create(&root, initial_proof).unwrap();
+    let initial = history.summary().unwrap().head;
+    let first = history.append(initial.digest, Transition {
+        previous_proof: initial_proof, next_proof: first_proof, comparison: first_comparison,
+    }).unwrap().checkpoint;
+    let first_bytes = fs::read(&log).unwrap();
+    let second = history.append(first.digest, Transition {
+        previous_proof: first_proof, next_proof: b"synthetic second proof receipt\n",
+        comparison: b"synthetic second comparison receipt\n",
+    }).unwrap().checkpoint;
+    let complete_bytes = fs::read(&log).unwrap();
+    let first_pin = hex(&first.digest);
+    let second_pin = hex(&second.digest);
+
+    let inspect = |pin: &str, expected: Option<&str>| {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-history-inspect-tail")
+            .arg(&root).arg(pin).args(expected).output().unwrap()
+    };
+    let checked = |output: Output| {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains(root.to_str().unwrap()));
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let refused = |output: Output, code: &str| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-bitcoin-evidence-history-error-v1","code":code}));
+    };
+
+    refused(inspect(&first_pin, None), "bitcoin_history_busy");
+    drop(history);
+    let complete = checked(inspect(&first_pin, None));
+    assert_eq!(complete["schema"], "ptlc-bitcoin-evidence-history-tail-inspection-v1");
+    assert_eq!(complete["status"], "complete");
+    assert_eq!(complete["log_sha256"], hex(&Sha256::digest(&complete_bytes)));
+    assert_eq!(complete["verified_prefix"]["head"]["checkpoint"], second_pin);
+    assert_eq!(complete["verified_prefix"]["bytes"], complete_bytes.len());
+    assert_eq!(complete["verified_prefix"]["transitions"], 2);
+    assert_eq!(complete["trailing_bytes"], 0);
+
+    let mut torn = complete_bytes[..complete_bytes.len() - 1].to_vec();
+    fs::write(&log, &torn).unwrap();
+    let torn_sha = hex(&Sha256::digest(&torn));
+    let incomplete = checked(inspect(&first_pin, Some(&torn_sha)));
+    assert_eq!(incomplete["status"], "incomplete_tail");
+    assert_eq!(incomplete["log_sha256"], torn_sha);
+    assert_eq!(incomplete["required_checkpoint"], incomplete["verified_prefix"]["head"]);
+    assert_eq!(incomplete["required_checkpoint"]["checkpoint"], first_pin);
+    assert_eq!(incomplete["verified_prefix"]["bytes"], first_bytes.len());
+    assert_eq!(incomplete["verified_prefix"]["transitions"], 1);
+    assert_eq!(incomplete["trailing_bytes"], 95);
+    assert_eq!(incomplete["canonicality"], "not_established");
+    assert_eq!(incomplete["finality"], "not_established");
+    assert_eq!(incomplete["action_permission"], "none");
+    assert_eq!(fs::read(&log).unwrap(), torn);
+
+    refused(inspect(&second_pin, None), "bitcoin_history_checkpoint_missing");
+    refused(inspect(&first_pin, Some("invalid")), "bitcoin_history_log_digest_format");
+    *torn.last_mut().unwrap() ^= 1;
+    fs::write(&log, &torn).unwrap();
+    refused(inspect(&first_pin, Some(&torn_sha)), "bitcoin_history_log_digest_mismatch");
+    assert_eq!(fs::read(&log).unwrap(), torn);
+
+    let receipt = root.join(format!("{}.bcmp", hex(&first.comparison_sha256.unwrap())));
+    let mut damaged = first_comparison.to_vec();
+    damaged[0] ^= 1;
+    fs::write(&receipt, &damaged).unwrap();
+    refused(inspect(&first_pin, None), "bitcoin_history_receipt_digest");
+    assert_eq!(fs::read(&receipt).unwrap(), damaged);
+    fs::write(&receipt, first_comparison).unwrap();
+
+    let mut corrupted = complete_bytes;
+    *corrupted.last_mut().unwrap() ^= 1;
+    corrupted.push(0);
+    fs::write(&log, &corrupted).unwrap();
+    refused(inspect(&first_pin, None), "bitcoin_history_invalid");
+    assert_eq!(fs::read(&log).unwrap(), corrupted);
+    fs::write(&log, &first_bytes[..10]).unwrap();
+    refused(inspect(&first_pin, None), "bitcoin_history_invalid");
+    assert_eq!(fs::read(log).unwrap(), first_bytes[..10]);
+}
+
+#[test]
 fn bitcoin_regtest_header_window_requires_genesis_work_and_contextual_median_time() {
     use bitcoin::hex::FromHex;
 

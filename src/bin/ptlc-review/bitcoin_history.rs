@@ -57,6 +57,24 @@ pub(super) fn inspect(directory: &Path, selected: &OsStr) -> Result<Value, &'sta
     Ok(reviewed)
 }
 
+pub(super) fn inspect_tail(directory: &Path, required: &OsStr, expected_digest: Option<&OsStr>) -> Result<Value, &'static str> {
+    let required = parse_checkpoint(required)?;
+    let expected = expected_digest.map(|value| parse_hash(value, "bitcoin_history_log_digest_format")).transpose()?;
+    let inspected = History::inspect_tail(directory, required).map_err(history_error)?;
+    if expected.is_some_and(|digest| digest != inspected.log_sha256) {
+        return Err("bitcoin_history_log_digest_mismatch");
+    }
+    Ok(json!({
+        "schema":"ptlc-bitcoin-evidence-history-tail-inspection-v1",
+        "status":if inspected.trailing_bytes == 0 { "complete" } else { "incomplete_tail" },
+        "log_sha256":hex(&inspected.log_sha256),"required_checkpoint":checkpoint(inspected.required),
+        "verified_prefix":{"head":checkpoint(inspected.verified_head),"bytes":inspected.verified_bytes,
+            "transitions":inspected.verified_transitions},
+        "trailing_bytes":inspected.trailing_bytes,"receipt_integrity":"matched_verified_prefix_bytes",
+        "canonicality":"not_established","finality":"not_established","action_permission":"none",
+    }))
+}
+
 pub(super) fn compare(left: &Path, right: &Path, required: &OsStr) -> Result<Value, &'static str> {
     let compared = History::compare(left, right, parse_checkpoint(required)?).map_err(history_error)?;
     let relation = match compared.relation {
@@ -76,9 +94,12 @@ pub(super) fn compare(left: &Path, right: &Path, required: &OsStr) -> Result<Val
 }
 
 fn parse_checkpoint(value: &OsStr) -> Result<[u8; 32], &'static str> {
-    let raw = value.to_str().ok_or("bitcoin_history_checkpoint_format")?;
-    let parsed: Hex<32> = serde_json::from_value(Value::String(raw.into()))
-        .map_err(|_| "bitcoin_history_checkpoint_format")?;
+    parse_hash(value, "bitcoin_history_checkpoint_format")
+}
+
+fn parse_hash(value: &OsStr, error: &'static str) -> Result<[u8; 32], &'static str> {
+    let raw = value.to_str().ok_or(error)?;
+    let parsed: Hex<32> = serde_json::from_value(Value::String(raw.into())).map_err(|_| error)?;
     Ok(parsed.0)
 }
 
