@@ -68,6 +68,12 @@ chain canonicality, finality and unspent status remain unresolved. The
 command performs offline file reads and grants no action permission.
 [Bitcoin Core gettxoutproof](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/gettxoutproof/).
 
+The locked native suite passed 195 engine cases and 21 core cases on
+`aarch64-apple-darwin`. It checked an independently assembled synthetic
+transaction and partial tree, the SegWit txid boundary, exact output selection,
+and refusal of a missing match or mismatched selected header.
+[Native outpoint and block proof verification](evidence/bitcoin-funding-proof-native.json).
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix
