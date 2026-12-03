@@ -732,6 +732,17 @@ adaptor completion may remain unresolved for the selected swap. Each
 pattern describes the selected evidence without selecting a canonical
 history, declaring finality or granting recovery authority.
 
+Set `compare_outcomes` to `true` in both `cross_chain_outcome` objects to
+include the outcome comparison in `--bitcoin-compare`. The same Create,
+claim template, pre-signature and full point must bind both proofs. The
+comparison distinguishes verified outcomes, exact positions, reinclusions
+and placements present in only one view. It compares each depth result
+when the corresponding minimum matches. A changed NoM anchor, source or
+producer selection prevents NoM placement and depth comparisons. The joint
+depth comparison requires both minima and the NoM selection to match.
+Comparison receipts and evidence history replay bind the explicit opt-in to
+both proof receipts. Chain removal requires separate evidence.
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix

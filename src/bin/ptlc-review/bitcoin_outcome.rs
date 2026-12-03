@@ -7,6 +7,7 @@ use ptlc_swap_engine::{
     view::MomentumId,
     view_history::{AnchorPin, Checkpoint},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
@@ -15,6 +16,17 @@ use super::{
     config::hex,
     observation_report::momentum,
 };
+
+pub(super) use comparison::{Selection, compare};
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Options {
+    pub minimum_bitcoin_successors: u32,
+    pub minimum_nom_successors: u64,
+    #[serde(default)]
+    pub compare_outcomes: bool,
+}
 
 pub(super) struct BitcoinEvidence<'a> {
     pub window: Window,
@@ -34,7 +46,7 @@ pub(super) struct NomEvidence<'a> {
     pub adaptor_point: [u8; 33],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Outcome {
     Claim,
     Refund,
@@ -58,13 +70,23 @@ fn select<T>(claim: Option<T>, refund: Option<T>) -> Result<Option<(Outcome, T)>
     }
 }
 
-fn nom_receive(observation: Observation) -> Option<(MomentumId, Value)> {
-    let Observation::RecipientInView { payout, receipt, included_at } = observation else { return None };
-    Some((included_at, json!({"send_hash":hex(&payout.child.hash),"receive_hash":hex(&receipt.hash),
-        "included_at":momentum(included_at)})))
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct NomReceive {
+    send: [u8; 32],
+    receive: [u8; 32],
+    included_at: MomentumId,
 }
 
-pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence<'_>, nom: NomEvidence<'_>) -> Result<Value, &'static str> {
+fn nom_receive(observation: Observation) -> Option<NomReceive> {
+    let Observation::RecipientInView { payout, receipt, included_at } = observation else { return None };
+    Some(NomReceive { send: payout.child.hash, receive: receipt.hash, included_at })
+}
+
+pub(super) fn review(options: Options, bitcoin: BitcoinEvidence<'_>, nom: NomEvidence<'_>)
+    -> Result<(Value, Option<Selection>), &'static str>
+{
+    let policy = Policy { minimum_bitcoin_successors: options.minimum_bitcoin_successors,
+        minimum_nom_successors: options.minimum_nom_successors };
     let claim = bitcoin.claim.and_then(|placement| placement.spend).map(|spend| (spend, None));
     let bitcoin_outcome = select(claim, bitcoin.refund.map(|(spend, clock)| (spend, Some(clock))))?;
     let bitcoin_depth = bitcoin_outcome.and_then(|(_, (spend, _))| bitcoin.window.tip.height.checked_sub(spend.height));
@@ -84,10 +106,10 @@ pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence<'_>, nom: NomEvide
         _ => None,
     };
     let nom_outcome = select(claim_credit, refund_credit)?;
-    let nom_depth = nom_outcome.as_ref().and_then(|(_, (included_at, _))| nom.checkpoint.tip.height.checked_sub(included_at.height));
+    let nom_depth = nom_outcome.and_then(|(_, receive)| nom.checkpoint.tip.height.checked_sub(receive.included_at.height));
     let nom_met = nom_depth.is_some_and(|depth| depth >= policy.minimum_nom_successors);
     let bitcoin_kind = bitcoin_outcome.map(|(kind, _)| kind);
-    let nom_kind = nom_outcome.as_ref().map(|(kind, _)| *kind);
+    let nom_kind = nom_outcome.map(|(kind, _)| kind);
     let pattern = match (bitcoin_kind, nom_kind) {
         (Some(Outcome::Claim), Some(Outcome::Claim)) => "both_claims",
         (Some(Outcome::Refund), Some(Outcome::Refund)) => "both_refunds",
@@ -97,7 +119,7 @@ pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence<'_>, nom: NomEvide
         (None, Some(_)) => "nom_placement_only",
         (None, None) => "neither_placement_established",
     };
-    Ok(json!({
+    let mut report = json!({
         "scope":"caller_selected_bitcoin_regtest_and_nom_views",
         "observed_pattern":pattern,"paired_depth_met":bitcoin_met && nom_met,
         "binding":nom.terms.binding_report(&nom.adaptor_point),
@@ -106,15 +128,30 @@ pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence<'_>, nom: NomEvide
             "headers_sha256":hex(&bitcoin.window.header_bytes_sha256),
             "claim_completion_status":bitcoin.claim.map(|placement| placement.status),
             "successors":bitcoin_depth,"minimum_successors":policy.minimum_bitcoin_successors,"minimum_met":bitcoin_met},
-        "nom":{"outcome":nom_kind.map(Outcome::name),"placement":nom_outcome.map(|(_, (_, placement))| placement),
+        "nom":{"outcome":nom_kind.map(Outcome::name),"placement":nom_outcome.map(|(_, receive)| json!({
+                "send_hash":hex(&receive.send),"receive_hash":hex(&receive.receive),"included_at":momentum(receive.included_at),
+            })),
             "checkpoint":hex(&nom.checkpoint.digest),"snapshot":hex(&nom.checkpoint.snapshot),"tip":momentum(nom.checkpoint.tip),
             "source_id":hex(&nom.anchor.source_id),"anchor":momentum(nom.anchor.anchor),"producer_selection":hex(&nom.producer_selection),
             "unlock_reviewed":nom.unlock.is_some(),"reclaim_reviewed":nom.reclaim.is_some(),
             "successors":nom_depth,"minimum_successors":policy.minimum_nom_successors,"minimum_met":nom_met},
         "cross_chain_clock_binding":"not_established","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
-    }))
+    });
+    let comparison = options.compare_outcomes.then(|| {
+        report["comparison_requested"] = json!(true);
+        Selection {
+            policy, terms: nom.terms, adaptor_point: nom.adaptor_point, pattern,
+            bitcoin: bitcoin_outcome.map(|(kind, (spend, _))| (kind, spend)),
+            bitcoin_archive: bitcoin.archive_sha256, bitcoin_depth, bitcoin_met,
+            nom: nom_outcome, nom_anchor: nom.anchor, nom_checkpoint: nom.checkpoint,
+            nom_producer_selection: nom.producer_selection, nom_depth, nom_met,
+        }
+    });
+    Ok((report, comparison))
 }
+
+mod comparison;
 
 #[cfg(test)]
 mod tests;

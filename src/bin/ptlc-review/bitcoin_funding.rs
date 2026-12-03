@@ -54,7 +54,7 @@ struct ProofInput {
     cross_chain_funding: Option<CrossChainFundingInput>,
     cross_chain_settlement: Option<bitcoin_settlement::Policy>,
     cross_chain_refund: Option<bitcoin_settlement::Policy>,
-    cross_chain_outcome: Option<bitcoin_settlement::Policy>,
+    cross_chain_outcome: Option<bitcoin_outcome::Options>,
     claim_template: Option<ClaimTemplateInput>,
     observed_refund: Option<ObservedRefundInput>,
 }
@@ -248,6 +248,7 @@ pub(super) struct ProofEvaluation {
     pub view: Option<ProofView>,
     pub cross_chain_funding: Option<CrossChainFundingReview>,
     pub cross_chain_settlement: Option<bitcoin_settlement::Review>,
+    pub cross_chain_outcome: Option<bitcoin_outcome::Selection>,
     pub adaptor_completion: Option<CompletionObservation>,
 }
 
@@ -402,6 +403,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let mut view = None;
     let mut cross_chain_funding = None;
     let mut cross_chain_settlement = None;
+    let mut cross_chain_outcome = None;
     let mut adaptor_completion = None;
     if let Some(pin) = input.header_window {
         let claim_spend = claim.as_ref().and_then(|claim| claim.spend);
@@ -504,16 +506,18 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                         producer_selection: confirmed.producer_selection, reclaim: confirmed.reclaim.as_ref(),
                         terms: nom.terms, adaptor_point: nom.adaptor_point });
             }
-            if let Some(policy) = input.cross_chain_outcome {
+            if let Some(options) = input.cross_chain_outcome {
                 let required = "bitcoin_cross_chain_outcome_nom_required";
                 let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or(required)?;
                 let (anchor, confirmed) = nom.confirmed.as_ref().ok_or(required)?;
-                document["cross_chain_outcome"] = bitcoin_outcome::report(policy,
+                let (outcome, comparison) = bitcoin_outcome::review(options,
                     bitcoin_outcome::BitcoinEvidence { window, archive_sha256: archive.archive_sha256,
                         archive_status: archive_outcome(resolved).0, claim: placement.as_ref(), refund },
                     bitcoin_outcome::NomEvidence { anchor: *anchor, checkpoint: confirmed.checkpoint,
                         producer_selection: confirmed.producer_selection, unlock: confirmed.unlock.as_ref(),
                         reclaim: confirmed.reclaim.as_ref(), terms: nom.terms, adaptor_point: nom.adaptor_point })?;
+                document["cross_chain_outcome"] = outcome;
+                cross_chain_outcome = comparison;
             }
             if let (Some(claim), Some(completion), Some(placement)) = (&mut claim, requested_completion, placement) {
                 claim.report["observed_claim"]["adaptor_completion_placement"] =
@@ -548,7 +552,8 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     } else if has_both_spends {
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
-    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, cross_chain_settlement, adaptor_completion })
+    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, cross_chain_settlement,
+        cross_chain_outcome, adaptor_completion })
 }
 
 fn review_cross_chain_funding(

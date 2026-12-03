@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     bitcoin_funding::{CompletionObservation, CrossChainFundingReview, ProofEvaluation, ProofView, evaluate_proof},
+    bitcoin_outcome,
     bitcoin_settlement,
     config::hex,
     observation_report::momentum,
@@ -84,6 +85,14 @@ pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation)
         (None, None) => (),
         (left, right) => report["cross_chain_settlement"] = json!({
             "status":"both_settlement_reviews_required","left_reviewed":left.is_some(),"right_reviewed":right.is_some(),
+            "action_permission":"none",
+        }),
+    }
+    match (&left.cross_chain_outcome, &right.cross_chain_outcome) {
+        (Some(left), Some(right)) => report["cross_chain_outcome"] = bitcoin_outcome::compare(left, right)?,
+        (None, None) => (),
+        (left, right) => report["cross_chain_outcome"] = json!({
+            "status":"both_outcome_comparisons_required","left_requested":left.is_some(),"right_requested":right.is_some(),
             "action_permission":"none",
         }),
     }

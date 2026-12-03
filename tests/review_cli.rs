@@ -4133,6 +4133,57 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     assert!(receipt.status.success());
     let record: Value = serde_json::from_slice(&receipt.stdout).unwrap();
     assert_eq!(&record["payload"]["report"]["cross_chain_outcome"], selected_outcome);
+    assert!(selected_outcome.get("comparison_requested").is_none());
+    let mut left = outcome.clone();
+    left["header_window"] = joint["header_window"].clone();
+    let prior_comparison = compare_checked("--bitcoin-comparison-receipt", &left, &outcome);
+    assert!(prior_comparison["payload"]["report"].get("cross_chain_outcome").is_none());
+    left["cross_chain_outcome"]["compare_outcomes"] = json!(true);
+    let partial = compare_checked("--bitcoin-compare", &left, &outcome);
+    assert_eq!(partial["cross_chain_outcome"], json!({
+        "status":"both_outcome_comparisons_required","left_requested":true,"right_requested":false,"action_permission":"none",
+    }));
+    let mut right = outcome.clone();
+    right["cross_chain_outcome"]["compare_outcomes"] = json!(true);
+    let compared_outcome = compare_checked("--bitcoin-compare", &left, &right);
+    assert_eq!(compared_outcome["relation"], "left_tip_is_ancestor");
+    let mixed = &compared_outcome["cross_chain_outcome"];
+    assert_eq!(mixed["status"], "compared");
+    assert_eq!(mixed["bitcoin_placement_relation"], "no_verified_position");
+    assert_eq!(mixed["nom_checkpoint_relation"], "same_checkpoint");
+    assert_eq!(mixed["paired_depth_relation"], "met_in_neither");
+    let scoped_receipt = compare_checked("--bitcoin-comparison-receipt", &left, &right);
+    assert_eq!(&scoped_receipt["payload"]["report"]["cross_chain_outcome"], mixed);
+    assert_ne!(scoped_receipt["payload"]["left_proof_receipt_digest"], prior_comparison["payload"]["left_proof_receipt_digest"]);
+    assert_ne!(scoped_receipt["payload"]["right_proof_receipt_digest"], prior_comparison["payload"]["right_proof_receipt_digest"]);
+
+    let source = root.join("outcome-history");
+    private_directory(&source);
+    let left_path = root.join("joint-compare-left.json");
+    let right_path = root.join("joint-compare-right.json");
+    let input_path = root.join("outcome-history-input.json");
+    let history = |command: &str, config: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(command).arg(&source).arg(config).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let initial = history("--bitcoin-history-init", &left_path);
+    fs::write(&input_path, serde_json::to_vec(&json!({
+        "schema":"ptlc-bitcoin-history-append-v1","expected_head":initial["head"]["checkpoint"],
+        "previous_proof":left_path,"next_proof":right_path,
+    })).unwrap()).unwrap();
+    let appended = history("--bitcoin-history-append", &input_path);
+    let digest = appended["head"]["comparison_receipt_sha256"].as_str().unwrap();
+    let stored: Value = serde_json::from_slice(&fs::read(source.join(format!("{digest}.bcmp"))).unwrap()).unwrap();
+    assert_eq!(stored, scoped_receipt);
+    fs::write(&input_path, serde_json::to_vec(&json!({
+        "schema":"ptlc-bitcoin-history-replay-v1","required_head":appended["head"]["checkpoint"],
+        "proofs":[left_path,right_path],
+    })).unwrap()).unwrap();
+    let replayed = history("--bitcoin-history-replay", &input_path);
+    assert_eq!(replayed["replayed_comparisons"], 1);
+    assert_eq!(replayed["receipt_integrity"], "replayed_exact_stored_bytes");
+
     let mut no_history = outcome.clone();
     *no_history.pointer_mut(confirmation_path).unwrap() = Value::Null;
     assert_proof_error(run_proof(&no_history), "bitcoin_cross_chain_outcome_nom_required");
