@@ -100,9 +100,14 @@ impl<'a> AttemptWriter<'a> {
         Ok(())
     }
 
-    fn seal(&mut self, marker: u8) -> Result<Hash, ScanError> {
+    fn seal(mut self, marker: u8) -> Result<Hash, ScanError> {
         self.append(&[marker]).map_err(ScanError::Retention)?;
-        Ok(self.digest.clone().finalize().into())
+        let raw = self.directory.read_file(&self.path, &self.file, MAX_BYTES).map_err(ScanError::Retention)?;
+        let expected: Hash = self.digest.finalize().into();
+        if <Hash>::from(Sha256::digest(&raw)) != expected {
+            return Err(ScanError::Retention(io::Error::new(io::ErrorKind::InvalidData, "scan attempt readback mismatch")));
+        }
+        Ok(expected)
     }
 }
 
@@ -352,6 +357,25 @@ mod tests {
         assert_eq!(verified.queries, 2);
         assert!(matches!(verified.inspection, crate::scan::Inspection::NoWitnessInReplies { queries: 2, .. }));
         assert!(matches!(archive.verify_attempt(&journal, window(), &ATTEMPT, &[9; 32]), Err(ScanError::Transcript)));
+    }
+
+    #[test]
+    fn sealing_refuses_a_mismatch_in_the_synced_bytes() {
+        let root = directory();
+        let archive = ScanArchive::open(&root).unwrap();
+        let path = archive.0.digest_path(&ATTEMPT, "nscan-attempt");
+        let header = header(&[3; 32], &ATTEMPT).unwrap();
+        let mut writer = AttemptWriter::create(&archive.0, path.clone(), &header).unwrap();
+        writer.response(CapturedExchange { request: b"{}".to_vec(), reply: b"null".to_vec() }).unwrap();
+        let mut changed = fs::read(&path).unwrap();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(&path, &changed).unwrap();
+
+        assert!(matches!(writer.seal(COMPLETE), Err(ScanError::Retention(error))
+            if error.kind() == io::ErrorKind::InvalidData));
+        let stored = fs::read(&path).unwrap();
+        assert!(stored.starts_with(&changed));
+        assert!(matches!(decode(&stored, &header), Err(ScanError::Transcript)));
     }
 
     #[test]

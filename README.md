@@ -609,6 +609,8 @@ For durable progress, set `policy.short_scan_attempt` to a new, nonzero
 `.nscan-attempt` file and syncs each bounded response before requesting
 the next. It never resumes or replaces an existing attempt. Keep the
 identifier with the scan configuration.
+The recorder reads back the synced attempt under its exclusive lock and
+returns a transcript digest only when the stored bytes match.
 
 ```sh
 cargo run --offline --release --bin ptlc-observe -- --short-scan-progress SCAN_CONFIG.json
