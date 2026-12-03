@@ -8,10 +8,19 @@ use crate::{Hash, PreparedTerms, funding, payout, rpc::{RpcBlock, RpcError},
 
 const RECLAIM: [u8; 4] = [0x7e, 0x00, 0x3c, 0x8d];
 
+#[derive(Clone, Copy)]
 pub struct Send<'a> {
     pub block_json: &'a [u8],
     pub capture_digest: Hash,
     pub block_hash: Hash,
+}
+
+/// Observations supplied for an independently selected reclaim attempt.
+#[derive(Clone, Copy)]
+pub struct Attempt<'a> {
+    pub send: Option<Send<'a>>,
+    pub contract_receive: Option<&'a [u8]>,
+    pub funder_receive: Option<&'a [u8]>,
 }
 
 pub struct Evidence<'a> {
@@ -130,19 +139,31 @@ pub fn observed_reclaim(
 ) -> Result<Observation, Error> {
     let funding = funding::observed_funding(terms, view, leg, funding_terms, assets,
         evidence.create, evidence.create_receive).map_err(Error::Funding)?;
+    let attempt = Attempt { send: evidence.send, contract_receive: evidence.contract_receive, funder_receive: evidence.funder_receive };
+    let reclaim = observe_attempt(terms, view, leg, funding_terms, assets, funding, attempt)?;
+    Ok(Observation { funding, reclaim })
+}
+
+pub(crate) fn observe_attempt(
+    terms: &PreparedTerms,
+    view: &View,
+    leg: Leg,
+    funding_terms: &funding::Opening,
+    assets: &payout::Opening,
+    funding: funding::Observation,
+    attempt: Attempt<'_>,
+) -> Result<Progress, Error> {
     let funding::Observation::AcceptedInView { receive, receive_included_at, .. } = funding else {
-        return Ok(Observation { funding, reclaim: Progress::AwaitingFundingAcceptance });
+        return Ok(Progress::AwaitingFundingAcceptance);
     };
-    let Some(raw) = evidence.send else { return Ok(Observation { funding, reclaim: Progress::AwaitingReclaimSend }); };
+    let Some(raw) = attempt.send else { return Ok(Progress::AwaitingReclaimSend); };
     let (entry_id, deposit, asset) = match leg {
         Leg::Short => (terms.short.entry_id, funding_terms.short, assets.short),
         Leg::Long => (terms.long.entry_id, funding_terms.long, assets.long),
     };
     let send = verify_send(&raw, terms.chain_id, deposit.funder, entry_id)?;
     let creation = ConfirmedCreation { receive, included_at: receive_included_at };
-    let reclaim = observe_verified_send(view, &send, creation, deposit, asset,
-        evidence.contract_receive, evidence.funder_receive)?;
-    Ok(Observation { funding, reclaim })
+    observe_verified_send(view, &send, creation, deposit, asset, attempt.contract_receive, attempt.funder_receive)
 }
 
 #[cfg(test)]

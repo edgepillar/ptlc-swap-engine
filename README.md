@@ -289,6 +289,22 @@ blocks for refund execution and rejects the unsigned send at the public
 authorization boundary. A combined account-signed reclaim and funder-receive
 fixture remains open.
 
+### Observe claim and reclaim together
+
+`exchange::resolution::observe` evaluates the supplied unlock and reclaim
+attempts against one checked view and the same accepted Create for each leg.
+It reports an unresolved entry, a verified claim payout or a verified refund
+payout. Account credit has a separate signed receive and inclusion check.
+Two successful paths for one entry return a conflict with both confirmations.
+Both source methods remove the consumed entry on success.
+[Pinned entry consumption](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L345-L438).
+
+`exchange::resolution::reconcile` repeats the same evidence at two recorded
+checkpoints. A payout that leaves the view can return the leg to unresolved
+without altering the retained recovery records. The combined tests use signed
+claim originals and a modeled view for the account paths, signed momentum
+captures for checkpoint replay and typed observations for the conflict rule.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -328,6 +344,7 @@ cargo test --offline --release
 [Native account custody verification](evidence/nom-account-custody.json).
 [Native account RPC verification](evidence/nom-account-rpc.json).
 [Native plain reclaim verification](evidence/nom-plain-reclaim.json).
+[Native combined resolution verification](evidence/nom-resolution.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

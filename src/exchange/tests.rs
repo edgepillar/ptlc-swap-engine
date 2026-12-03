@@ -244,6 +244,81 @@ fn reclaim_waits_for_funding_and_refuses_a_signed_create_as_the_reclaim_send() {
     assert!(matches!(verify(create_receive, Some(wrong)), Err(reclaim::Error::SendFields)));
 }
 
+#[test]
+fn combined_resolution_keeps_verified_claims_separate_from_account_credit() {
+    use super::resolution::{self, Evidence, Resolution};
+
+    let test = scenario();
+    let journal = test.journal();
+    let view = test.view();
+    let short_receive = wire(&test.short.unlock_receive);
+    let long_receive = wire(&test.long.unlock_receive);
+    let short = Evidence { unlock: test.short.proof(&short_receive), reclaim: None };
+    let long = Evidence { unlock: test.long.proof(&long_receive), reclaim: None };
+    let state = resolution::observe(&journal, &view, &test.funding, &test.assets, Some(short), Some(long)).unwrap();
+    assert_eq!(state.tip, test.windows[3].0);
+    for (leg, index) in [(state.short.unwrap(), 2), (state.long.unwrap(), 3)] {
+        assert!(matches!(leg.resolution, Resolution::Claimed(transfer)
+            if transfer.payout.included_at == test.windows[index].0 && transfer.credit.is_none()));
+    }
+    let shorter = view::fixture_model_window(test.terms.chain_id, test.anchor, &test.windows[..3]);
+    let result = resolution::observe(&journal, &shorter, &test.funding, &test.assets, Some(short), Some(long)).unwrap();
+    assert_eq!(result.short.unwrap().resolution, state.short.unwrap().resolution);
+    assert_eq!(result.long.unwrap().resolution, Resolution::Unresolved);
+    assert_eq!(journal.retained_completion().unwrap(), Some(test.expected_long));
+}
+
+#[test]
+fn combined_resolution_rejects_an_unsigned_reclaim_even_with_a_verified_claim() {
+    use sha2::{Digest, Sha256};
+
+    let test = scenario();
+    let journal = test.journal();
+    let mut candidate: Value = serde_json::from_slice(&test.short.create).unwrap();
+    let create = rpc_header(&candidate);
+    let mut data = vec![0x7e, 0x00, 0x3c, 0x8d];
+    data.extend(test.terms.short.entry_id);
+    candidate["data"] = Value::from(STANDARD.encode(data));
+    candidate["amount"] = Value::from("0");
+    candidate["publicKey"] = Value::Null;
+    candidate["signature"] = Value::Null;
+    let header = rehash(&mut candidate, test.windows[1].0, create, &[]);
+    let body = wire(&candidate);
+    let refund = crate::reclaim::Attempt {
+        send: Some(crate::reclaim::Send { block_json: &body, capture_digest: Sha256::digest(&body).into(), block_hash: header.hash }),
+        contract_receive: None, funder_receive: None,
+    };
+    let unlock_receive = wire(&test.short.unlock_receive);
+    let proof = resolution::Evidence { unlock: test.short.proof(&unlock_receive), reclaim: Some(refund) };
+    assert!(matches!(resolution::observe(&journal, &test.view(), &test.funding, &test.assets, Some(proof), None),
+        Err(resolution::Error { leg: Leg::Short, cause: resolution::Cause::Reclaim(crate::reclaim::Error::Authorization) })));
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
+fn combined_resolution_rechecks_the_retained_baseline_after_restart() {
+    use crate::view_history::tests::{FIRST_ID, pin, transcript, vectors};
+
+    let test = scenario();
+    let journal = test.journal();
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let directory = directory();
+    let mut history = ViewHistory::create(&directory, pin).unwrap();
+    let longer = history.append(FIRST_ID, &transcript(&data, "signed_extension")).unwrap();
+    let shorter = history.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    drop(history);
+    let history = ViewHistory::open(&directory, pin, Some(shorter.digest)).unwrap();
+    let unlock_receive = wire(&test.short.unlock_receive);
+    let proof = resolution::Evidence { unlock: test.short.proof(&unlock_receive), reclaim: None };
+    let replay = resolution::reconcile(&journal, &history, &longer.digest, &test.funding, &test.assets, Some(proof), None).unwrap();
+    assert_eq!((replay.baseline, replay.head, replay.relation), (longer, shorter, Relation::ShorterPrefix));
+    assert_eq!(replay.previous.short.unwrap().resolution, resolution::Resolution::Unresolved);
+    assert_eq!(replay.current.short.unwrap().resolution, resolution::Resolution::Unresolved);
+    assert!(matches!(resolution::reconcile(&journal, &history, &longer.snapshot, &test.funding, &test.assets, Some(proof), None),
+        Err(resolution::ReplayError::History(crate::view_history::Error::MissingCheckpoint))));
+}
+
 fn compare(test: &Scenario, before: &View, after: &View, journal: &RecoveryJournal<'_>) -> Result<Transition, ReconcileError> {
     observe_transition(journal, before, after, &test.funding, &test.assets,
         Some(test.short.proof(&wire(&test.short.unlock_receive))), Some(test.long.proof(&wire(&test.long.unlock_receive))))

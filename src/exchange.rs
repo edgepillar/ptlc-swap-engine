@@ -4,6 +4,7 @@ use crate::{Hash, RecoveryJournal, funding, payout, view::{self, Leg, MomentumId
     view_history::{self, Checkpoint, ViewHistory}};
 
 mod capture;
+pub mod resolution;
 pub use capture::{CaptureArchive, CaptureError, RetainedCapture, RpcEvidence, RpcLegEvidence};
 
 #[derive(Clone, Copy)]
@@ -178,13 +179,9 @@ pub fn reconcile_exchange(
     short: Option<LegEvidence<'_>>,
     long: Option<LegEvidence<'_>>,
 ) -> Result<Reconciliation, ReconcileError> {
-    let (head, _) = history.latest().map_err(ReconcileError::History)?.ok_or(ReconcileError::EmptyHistory)?;
-    let (previous, before) = history.checked_view(previous_digest).map_err(ReconcileError::History)?;
-    let after = if head.digest == previous.digest { None } else {
-        Some(history.checked_view(&head.digest).map_err(ReconcileError::History)?.1)
-    };
-    let transition = observe_transition(journal, &before, after.as_ref().unwrap_or(&before), funding, assets, short, long)?;
-    Ok(Reconciliation { previous, head, transition })
+    let pair = history.checked_pair(previous_digest).map_err(ReconcileError::History)?.ok_or(ReconcileError::EmptyHistory)?;
+    let transition = observe_transition(journal, &pair.before, pair.after.as_ref().unwrap_or(&pair.before), funding, assets, short, long)?;
+    Ok(Reconciliation { previous: pair.previous, head: pair.head, transition })
 }
 
 fn observe_transition(

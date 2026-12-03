@@ -126,6 +126,13 @@ pub struct ViewHistory {
     uncertain: bool,
 }
 
+pub(crate) struct ViewPair {
+    pub(crate) previous: Checkpoint,
+    pub(crate) head: Checkpoint,
+    pub(crate) before: View,
+    pub(crate) after: Option<View>,
+}
+
 impl ViewHistory {
     pub fn create(directory: &Path, pin: AnchorPin) -> Result<Self, Error> {
         let header = pin.header()?;
@@ -239,6 +246,13 @@ impl ViewHistory {
             return Err(Error::InvalidSnapshot);
         }
         Ok((checkpoint, view))
+    }
+
+    pub(crate) fn checked_pair(&self, baseline: &Hash) -> Result<Option<ViewPair>, Error> {
+        let Some((head, _)) = self.latest()? else { return Ok(None); };
+        let (previous, before) = self.checked_view(baseline)?;
+        let after = if head.digest == previous.digest { None } else { Some(self.checked_view(&head.digest)?.1) };
+        Ok(Some(ViewPair { previous, head, before, after }))
     }
 
     /// Load exact captured replies by snapshot digest for source review.
