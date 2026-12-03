@@ -188,6 +188,35 @@ fn read_only_journal_reviewers_share_access_and_exclude_writers() {
 }
 
 #[test]
+fn open_journal_rejects_a_same_length_content_change() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let log_path = path.join("nom-recovery-v1.log");
+    let mut writer = RecoveryJournal::create(&path, &terms).unwrap();
+    assert_eq!(writer.recover(observation(&fixtures.short)).unwrap(), fixtures.completion);
+    writer.retain_long(selection(&fixtures.long)).unwrap();
+    let intact = fs::read(&log_path).unwrap();
+    let mut changed = intact.clone();
+    *changed.last_mut().unwrap() ^= 1;
+
+    fs::write(&log_path, &changed).unwrap();
+    assert!(matches!(writer.checkpoint(), Err(Error::InvalidJournal)));
+    assert!(matches!(writer.retained_completion(), Err(Error::InvalidJournal)));
+    assert!(matches!(writer.prepare_handoff(), Err(Error::InvalidJournal)));
+    assert_eq!(fs::read(&log_path).unwrap(), changed);
+    drop(writer);
+
+    fs::write(&log_path, &intact).unwrap();
+    let review = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+    assert_eq!(review.status().unwrap(), Status::LongOriginalRetained);
+    fs::write(&log_path, &changed).unwrap();
+    assert!(matches!(review.status(), Err(Error::InvalidJournal)));
+    assert!(matches!(review.journal().checkpoint(), Err(Error::InvalidJournal)));
+    assert_eq!(fs::read(&log_path).unwrap(), changed);
+}
+
+#[test]
 fn storage_opens_normalize_directory_suffixes_and_keep_private_regular_files() {
     let fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();

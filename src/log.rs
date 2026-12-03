@@ -2,7 +2,7 @@ use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     io::{self, Read, Write},
     ops::{Deref, DerefMut},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -84,6 +84,7 @@ pub(crate) struct Log {
     directory: File,
     file: LockedFile,
     length: usize,
+    contents: Sha256,
     tail: Hash,
     write_unknown: bool,
 }
@@ -112,7 +113,7 @@ impl Log {
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         };
-        let log = Self { path, directory, file, length: 0, tail: [0; 32], write_unknown: false };
+        let log = Self { path, directory, file, length: 0, contents: Sha256::new(), tail: [0; 32], write_unknown: false };
         log.checked_metadata()?;
         Ok(log)
     }
@@ -135,7 +136,16 @@ impl Log {
         if self.write_unknown {
             return Err(Error::WriteOutcomeUnknown);
         }
-        if self.checked_metadata()?.len() != self.length as u64 {
+        self.check_contents(self.length, &self.contents)
+    }
+
+    fn check_contents(&self, length: usize, expected: &Sha256) -> Result<(), Error> {
+        if length > MAX_LOG || self.checked_metadata()?.len() != length as u64 {
+            return Err(Error::InvalidJournal);
+        }
+        let mut bytes = vec![0; length];
+        self.file.read_exact_at(&mut bytes, 0)?;
+        if self.checked_metadata()?.len() != length as u64 || Sha256::digest(&bytes) != expected.clone().finalize() {
             return Err(Error::InvalidJournal);
         }
         Ok(())
@@ -159,6 +169,7 @@ impl Log {
         header.extend(binding);
         log.file.write_all(&header)?;
         log.length = HEADER;
+        log.contents.update(&header);
         log.tail = Sha256::digest(header).into();
         log.confirm_durable()?;
         Ok(log)
@@ -173,11 +184,11 @@ impl Log {
         }
         let mut bytes = Vec::new();
         (&*log.file).take((MAX_LOG + 1) as u64).read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_LOG {
+        if bytes.len() > MAX_LOG || log.checked_metadata()?.len() != bytes.len() as u64 {
             return Err(Error::InvalidJournal);
         }
         log.length = bytes.len();
-        log.check()?;
+        log.contents.update(&bytes);
         let (header, mut unread) = bytes.split_at_checked(HEADER).ok_or(Error::InvalidJournal)?;
         if !header.starts_with(MAGIC) {
             return Err(Error::InvalidJournal);
@@ -228,10 +239,11 @@ impl Log {
         self.file.write_all(&frame)?;
         self.file.sync_all()?;
         let total = self.length + frame.len();
-        if self.checked_metadata()?.len() != total as u64 {
-            return Err(Error::InvalidJournal);
-        }
+        let mut contents = self.contents.clone();
+        contents.update(&frame);
+        self.check_contents(total, &contents)?;
         self.length = total;
+        self.contents = contents;
         self.tail = tail;
         self.write_unknown = false;
         Ok(())
