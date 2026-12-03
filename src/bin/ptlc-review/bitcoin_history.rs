@@ -149,6 +149,7 @@ fn history_error(error: evidence_history::Error) -> &'static str {
         Error::NoIncompleteTail => "bitcoin_history_no_incomplete_tail",
         Error::InvalidRecoveryDestination => "bitcoin_history_recovery_destination",
         Error::RecoveryDestinationExists => "bitcoin_history_recovery_destination_exists",
+        Error::RecoveryCopyIncomplete => "bitcoin_history_recovery_copy_incomplete",
         Error::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => "bitcoin_history_busy",
         Error::Storage(_) => "bitcoin_history_storage",
     }

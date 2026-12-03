@@ -515,10 +515,15 @@ The destination must be absent and outside the source directory. The command
 checks every complete record and copies its exact bytes and the receipts it
 references. It syncs the receipts before writing the recovered log, syncs the
 directory and its parent, and checks the resulting copy before reporting its
-head and digest. The source remains intact. If a copy attempt is interrupted,
-keep its output and use a fresh destination for a new attempt. The copy
-qualifies only the retained history. Underlying proof replay, canonicality and
-action authority require separate evidence.
+head and digest. The source remains intact. During recovery a pending file
+holds the staged bytes and the normal log path holds an empty reservation.
+The checked file replaces that reservation with one local rename, so an
+interruption at a record boundary leaves the shorter log in the pending file.
+Keep an interrupted destination with its pending file and use a fresh
+destination for a new attempt. If the process stopped after committing
+the copy, inspect it against the required head to establish the result. The
+copy qualifies only the retained history. Underlying proof replay,
+canonicality and action authority require separate evidence.
 
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a

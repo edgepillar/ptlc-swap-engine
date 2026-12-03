@@ -19,6 +19,7 @@ pub const MAX_RECEIPT_BYTES: usize = 128 * 1024;
 const MAGIC: &[u8] = b"PTLC-BITCOIN-EVIDENCE-HISTORY-v1\0";
 const DOMAIN: &[u8] = b"Zenon/PTLC/Bitcoin/evidence-history/v1\0";
 const LOG_NAME: &str = "bitcoin-evidence-history-v1.log";
+const COPY_PENDING: &str = "bitcoin-evidence-history-v1.copy-pending";
 const PROOF: &str = "bproof";
 const COMPARISON: &str = "bcmp";
 const RECORD_BYTES: usize = 96;
@@ -78,6 +79,12 @@ pub struct RecoveredCopy {
     pub source_trailing_bytes: usize,
 }
 
+enum RecoveryCopyStep<'a> {
+    WriteLog(&'a mut LockedFile, &'a [u8]),
+    Checked,
+    Published,
+}
+
 #[derive(Debug)]
 pub enum Error {
     InvalidHistory,
@@ -92,6 +99,7 @@ pub enum Error {
     NoIncompleteTail,
     InvalidRecoveryDestination,
     RecoveryDestinationExists,
+    RecoveryCopyIncomplete,
     Storage(io::Error),
 }
 
@@ -120,6 +128,7 @@ impl History {
     pub fn create(directory: &Path, initial_proof: &[u8]) -> Result<Self, Error> {
         let proof_sha256 = receipt_digest(initial_proof)?;
         let directory = PrivateDirectory::open(directory)?;
+        require_complete_copy(&directory)?;
         let path = directory.path(LOG_NAME);
         let mut log = directory.open_file(&path, true)?;
         retain(&directory, PROOF, proof_sha256, initial_proof)?;
@@ -154,6 +163,7 @@ impl History {
         let directory = PrivateDirectory::open(directory)?;
         let path = directory.path(LOG_NAME);
         let log = directory.open_read(&path)?;
+        require_complete_copy(&directory)?;
         let log_bytes = directory.read_file(&path, &log, MAX_LOG_BYTES)?;
         let (checkpoints, trailing_bytes) = read_checkpoints(&directory, &log_bytes, true)?;
         let required = select_checkpoint(&checkpoints, required)?;
@@ -172,9 +182,23 @@ impl History {
     pub fn recover_copy(source: &Path, destination: &Path, required_head: Hash, expected_log: Hash)
         -> Result<RecoveredCopy, Error>
     {
+        Self::recover_copy_with(source, destination, required_head, expected_log, |step| match step {
+            RecoveryCopyStep::WriteLog(log, prefix) => log.write_all(prefix),
+            RecoveryCopyStep::Checked | RecoveryCopyStep::Published => Ok(()),
+        })
+    }
+
+    fn recover_copy_with(
+        source: &Path,
+        destination: &Path,
+        required_head: Hash,
+        expected_log: Hash,
+        mut on_step: impl FnMut(RecoveryCopyStep<'_>) -> io::Result<()>,
+    ) -> Result<RecoveredCopy, Error> {
         let source = PrivateDirectory::open(source)?;
         let path = source.path(LOG_NAME);
         let log = source.open_read(&path)?;
+        require_complete_copy(&source)?;
         let bytes = source.read_file(&path, &log, MAX_LOG_BYTES)?;
         let source_log_sha256: Hash = Sha256::digest(&bytes).into();
         if source_log_sha256 != expected_log {
@@ -203,22 +227,34 @@ impl History {
             else { Error::Storage(error) }
         })?;
         let target = PrivateDirectory::open(&destination)?;
+        let target_path = target.path(LOG_NAME);
+        // Reserve the normal log name so initialization cannot claim it while the copy is staged.
+        let reserved = target.open_file(&target_path, true)?;
+        let pending_path = target.path(COPY_PENDING);
+        let mut pending = target.open_file(&pending_path, true)?;
+        pending.sync_all()?;
+        target.sync()?;
         copy_retained_receipts(&source, &target, &checkpoints)?;
 
         let copied_bytes = bytes.len() - source_trailing_bytes;
         let prefix = &bytes[..copied_bytes];
         check_log_bytes(&source, &path, &log, &bytes)?;
-        let target_path = target.path(LOG_NAME);
-        let mut target_log = target.open_file(&target_path, true)?;
-        target_log.write_all(prefix)?;
-        target_log.sync_all()?;
+        on_step(RecoveryCopyStep::WriteLog(&mut pending, prefix))?;
+        pending.sync_all()?;
         target.sync()?;
         if !same_inode(&fs::symlink_metadata(&parent)?, &parent_directory.metadata()?) {
             return Err(Error::InvalidRecoveryDestination);
         }
         parent_directory.sync_all()?;
-        check_log_bytes(&target, &target_path, &target_log, prefix)?;
+        check_log_bytes(&target, &pending_path, &pending, prefix)?;
         read_checkpoints(&target, prefix, false)?;
+        on_step(RecoveryCopyStep::Checked)?;
+        check_log_bytes(&target, &target_path, &reserved, &[])?;
+        target.check_file(&pending_path, &pending)?;
+        fs::rename(&pending_path, &target_path)?;
+        target.sync()?;
+        check_log_bytes(&target, &target_path, &pending, prefix)?;
+        on_step(RecoveryCopyStep::Published)?;
         Ok(RecoveredCopy {
             source_log_sha256, copy_log_sha256: Sha256::digest(prefix).into(), head,
             transitions: checkpoints.len() - 1, copied_bytes, source_trailing_bytes,
@@ -249,6 +285,7 @@ impl History {
         let directory = PrivateDirectory::open(directory)?;
         let path = directory.path(LOG_NAME);
         let log = if read_only { directory.open_read(&path)? } else { directory.open_file(&path, false)? };
+        require_complete_copy(&directory)?;
         let log_bytes = directory.read_file(&path, &log, MAX_LOG_BYTES)?;
         let (checkpoints, _) = read_checkpoints(&directory, &log_bytes, false)?;
         let history = Self { directory, path, log, log_bytes, checkpoints, uncertain: false };
@@ -380,6 +417,14 @@ fn check_log_bytes(directory: &PrivateDirectory, path: &Path, log: &LockedFile, 
         return Err(Error::InvalidHistory);
     }
     Ok(())
+}
+
+fn require_complete_copy(directory: &PrivateDirectory) -> Result<(), Error> {
+    match fs::symlink_metadata(directory.path(COPY_PENDING)) {
+        Ok(_) => Err(Error::RecoveryCopyIncomplete),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::Storage(error)),
+    }
 }
 
 fn advance(previous: Checkpoint, next: Hash, comparison: Hash) -> Checkpoint {
