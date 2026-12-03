@@ -395,6 +395,12 @@ positions. An ambiguous repeated reference stays separate on each side.
 Changes describe the caller's selected views. Canonicality, finality and
 action permission remain independent.
 
+The locked native suite passed 215 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The comparison covered matching tips, extension
+in either direction, divergence, spend removal, re-inclusion, changed
+witness bytes, incomplete archive evidence and a mismatched funding capture.
+[Native Bitcoin view comparison verification](evidence/bitcoin-view-comparison-native.json).
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
