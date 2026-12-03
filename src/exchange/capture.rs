@@ -252,7 +252,7 @@ impl CaptureArchive {
 
     fn read_verified(&self, digest: &Hash, extension: &str, limit: usize) -> Result<Vec<u8>, CaptureError> {
         let path = self.directory.digest_path(digest, extension);
-        let file = self.directory.open_file(&path, false)?;
+        let file = self.directory.open_read(&path)?;
         let raw = self.directory.read_file(&path, &file, limit)?;
         if <Hash>::from(Sha256::digest(&raw)) != *digest {
             return Err(CaptureError::Digest);

@@ -376,9 +376,17 @@ directory.
 The report on stdout names the baseline and head, their relation, the verified
 tip timestamp and each supplied leg's funding, resolution, payout depth and
 credit depth. Failed reviews return a fixed error code on stderr and a nonzero
-exit status. The command uses the existing store locks and the same offline
-verifiers as the library. The executable regression uses retained synthetic
-RPC and signed momentum fixtures.
+exit status. The command opens the retained files through read-only descriptors
+and shared advisory locks. Concurrent reviews can share the locks. An active
+writer with an exclusive lock causes the review to fail. The executable
+regression uses private directories with mode `0500` and retained files with
+mode `0400`.
+
+`RecoveryJournal::open_for_review`, `ViewHistory::open_pinned_for_review` and
+`CaptureArchive::review_read_only` provide the same review path for library
+callers. They verify the stored bytes under the selected terms and checkpoint.
+Write durability and handoff approval remain the responsibility of the
+exclusive owner.
 
 ## Storage
 
@@ -424,6 +432,7 @@ cargo test --offline --release
 [Native producer pin verification](evidence/nom-producer-pins.json).
 [Native head and depth review verification](evidence/nom-head-review.json).
 [Native offline review command verification](evidence/nom-review-cli.json).
+[Native read-only review verification](evidence/nom-read-only-review.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

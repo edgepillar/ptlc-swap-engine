@@ -43,7 +43,7 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    fn acquire(directory_path: &Path, create: bool) -> Result<Self, Error> {
+    fn acquire(directory_path: &Path, create: bool, read_only: bool) -> Result<Self, Error> {
         let info = fs::symlink_metadata(directory_path)?;
         if !info.is_dir() || info.mode() & 0o077 != 0 {
             return Err(Error::InvalidJournal);
@@ -58,11 +58,12 @@ impl Log {
         }
         let file = OpenOptions::new()
             .read(true)
-            .append(true)
+            .append(!read_only)
             .create_new(create)
             .mode(0o600)
             .open(&path)?;
-        match file.try_lock() {
+        let locked = if read_only { file.try_lock_shared() } else { file.try_lock() };
+        match locked {
             Ok(()) => (),
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
@@ -104,7 +105,7 @@ impl Log {
     }
 
     pub(crate) fn create(directory: &Path, binding: &Hash) -> Result<Self, Error> {
-        let mut log = Self::acquire(directory, true)?;
+        let mut log = Self::acquire(directory, true, false)?;
         let mut header = Vec::from(MAGIC);
         header.extend(binding);
         log.file.write_all(&header)?;
@@ -114,8 +115,8 @@ impl Log {
         Ok(log)
     }
 
-    pub(crate) fn open(directory: &Path, binding: &Hash) -> Result<(Self, Vec<Vec<u8>>), Error> {
-        let mut log = Self::acquire(directory, false)?;
+    pub(crate) fn open(directory: &Path, binding: &Hash, read_only: bool) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        let mut log = Self::acquire(directory, false, read_only)?;
         if log.checked_metadata()?.len() > MAX_LOG as u64 {
             return Err(Error::InvalidJournal);
         }

@@ -132,6 +132,15 @@ pub struct ViewHistory {
     uncertain: bool,
 }
 
+/// A shared read-only handle to one checked view history.
+pub struct ReviewHistory(ViewHistory);
+
+impl ReviewHistory {
+    pub(crate) fn history(&self) -> &ViewHistory {
+        &self.0
+    }
+}
+
 pub(crate) struct ViewPair {
     pub(crate) previous: Checkpoint,
     pub(crate) head: Checkpoint,
@@ -166,19 +175,28 @@ impl ViewHistory {
     /// Require a supplied independent checkpoint to appear in the verified history.
     /// Later complete checkpoints can be recovered after an interrupted return.
     pub fn open(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>) -> Result<Self, Error> {
-        Self::open_using(directory, pin, required_checkpoint, None)
+        Self::open_using(directory, pin, required_checkpoint, None, false)
     }
 
     /// Reopen with the exact original producer selection and optional external checkpoint.
     pub fn open_pinned(directory: &Path, pin: AnchorPin, producers: ProducerPins, required_checkpoint: Option<Hash>) -> Result<Self, Error> {
-        Self::open_using(directory, pin, required_checkpoint, Some(producers))
+        Self::open_using(directory, pin, required_checkpoint, Some(producers), false)
     }
 
-    fn open_using(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>, producers: Option<ProducerPins>) -> Result<Self, Error> {
+    /// Replay a pinned history with a shared read-only lock.
+    pub fn open_pinned_for_review(directory: &Path, pin: AnchorPin, producers: ProducerPins,
+        required_checkpoint: Option<Hash>) -> Result<ReviewHistory, Error>
+    {
+        Self::open_using(directory, pin, required_checkpoint, Some(producers), true).map(ReviewHistory)
+    }
+
+    fn open_using(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>,
+        producers: Option<ProducerPins>, read_only: bool) -> Result<Self, Error>
+    {
         let header = pin.header(producers.as_ref())?;
         let directory = PrivateDirectory::open(directory)?;
         let path = directory.path(LOG_NAME);
-        let log = directory.open_file(&path, false)?;
+        let log = if read_only { directory.open_read(&path)? } else { directory.open_file(&path, false)? };
         let bytes = directory.read_file(&path, &log, header.len() + MAX_RECORDS * RECORD)?;
         let records = bytes.strip_prefix(header.as_slice()).ok_or(Error::InvalidHistory)?;
         if records.len() % RECORD != 0 {
@@ -205,8 +223,10 @@ impl ViewHistory {
         if !found {
             return Err(Error::MissingCheckpoint);
         }
-        history.log.sync_all()?;
-        history.directory.sync()?;
+        if !read_only {
+            history.log.sync_all()?;
+            history.directory.sync()?;
+        }
         history.check()?;
         Ok(history)
     }
@@ -224,7 +244,7 @@ impl ViewHistory {
 
     fn load_snapshot(&self, digest: &Hash) -> Result<Vec<u8>, Error> {
         let path = self.directory.digest_path(digest, "nview");
-        let file = self.directory.open_file(&path, false)?;
+        let file = self.directory.open_read(&path)?;
         let raw = self.directory.read_file(&path, &file, MAX_SNAPSHOT)?;
         if <Hash>::from(Sha256::digest(&raw)) != *digest {
             return Err(Error::InvalidSnapshot);

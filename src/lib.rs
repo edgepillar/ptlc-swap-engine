@@ -355,12 +355,21 @@ impl State {
     }
 }
 
-/// Exclusive owner of a bounded local recovery journal.
+/// Bounded local recovery journal with exclusive ownership for mutation.
 pub struct RecoveryJournal<'a> {
     log: log::Log,
     terms: &'a PreparedTerms,
     recovery: FixedRecovery<'a>,
     state: State,
+}
+
+/// A shared read-only handle to the journal's checked bytes.
+pub struct ReviewJournal<'a>(RecoveryJournal<'a>);
+
+impl<'a> ReviewJournal<'a> {
+    pub(crate) fn journal(&self) -> &RecoveryJournal<'a> {
+        &self.0
+    }
 }
 
 impl<'a> RecoveryJournal<'a> {
@@ -373,13 +382,27 @@ impl<'a> RecoveryJournal<'a> {
 
     /// Open and validate the existing journal under the exact selected terms.
     pub fn open(directory: &Path, terms: &'a PreparedTerms) -> Result<Self, Error> {
+        Self::open_using(directory, terms, false)
+    }
+
+    /// Check an existing journal under a shared read-only lock for observation.
+    /// This handle provides evidence review without confirming a recovery write.
+    pub fn open_for_review(directory: &Path, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, Error> {
+        Self::open_using(directory, terms, true).map(ReviewJournal)
+    }
+
+    fn open_using(directory: &Path, terms: &'a PreparedTerms, read_only: bool) -> Result<Self, Error> {
         let recovery = terms.recovery()?;
-        let (log, records) = log::Log::open(directory, &terms.binding)?;
+        let (log, records) = log::Log::open(directory, &terms.binding, read_only)?;
         let mut state = State::default();
         for bytes in records {
             state.apply(Event::decode(&bytes)?, &recovery)?;
         }
-        log.confirm_durable()?;
+        if read_only {
+            log.check()?;
+        } else {
+            log.confirm_durable()?;
+        }
         Ok(Self { log, terms, recovery, state })
     }
 

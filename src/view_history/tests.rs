@@ -231,3 +231,26 @@ fn pinned_history_refuses_to_append_a_view_with_a_valid_unpinned_frontier() {
     assert_eq!(history.latest().unwrap().unwrap().0, first);
     assert_eq!(fs::read_dir(path).unwrap().count(), 2);
 }
+
+#[test]
+fn pinned_history_reviewers_share_access_and_exclude_writers() {
+    let data = vectors();
+    let pin = pin(&data, "signed_anchor");
+    let policy = ProducerPins::new(pin.selection(FIRST_ID), &signed_view_producers()).unwrap();
+    let path = directory();
+    let mut writer = ViewHistory::create_pinned(&path, pin, policy.clone()).unwrap();
+    let head = writer.append(FIRST_ID, &transcript(&data, "signed_first")).unwrap();
+    assert!(matches!(ViewHistory::open_pinned_for_review(&path, pin, policy.clone(), Some(head.digest)),
+        Err(Error::Storage(error)) if error.kind() == io::ErrorKind::WouldBlock));
+    drop(writer);
+
+    let first = ViewHistory::open_pinned_for_review(&path, pin, policy.clone(), Some(head.digest)).unwrap();
+    let second = ViewHistory::open_pinned_for_review(&path, pin, policy.clone(), Some(head.digest)).unwrap();
+    assert_eq!(first.history().checked_view(&head.digest).unwrap().0, head);
+    assert_eq!(second.history().latest().unwrap().unwrap().0, head);
+    assert!(matches!(ViewHistory::open_pinned(&path, pin, policy.clone(), Some(head.digest)),
+        Err(Error::Storage(error)) if error.kind() == io::ErrorKind::WouldBlock));
+    drop(first);
+    drop(second);
+    assert!(ViewHistory::open_pinned(&path, pin, policy, Some(head.digest)).is_ok());
+}

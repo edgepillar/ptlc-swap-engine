@@ -1,4 +1,4 @@
-use std::{env, fs, os::unix::fs::DirBuilderExt, path::{Path, PathBuf}, process::{Command, Output},
+use std::{env, fs, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output},
     sync::atomic::{AtomicUsize, Ordering}};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -138,12 +138,44 @@ fn retained_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
+struct ReadOnlyStores(Vec<(PathBuf, fs::Permissions)>);
+
+impl ReadOnlyStores {
+    fn protect(root: &Path) -> Self {
+        let mut restore = Self(Vec::new());
+        for name in ["journal", "views", "captures", "rpc"] {
+            let directory = root.join(name);
+            for entry in fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                restore.protect_path(path, 0o400);
+            }
+            restore.protect_path(directory, 0o500);
+        }
+        restore
+    }
+
+    fn protect_path(&mut self, path: PathBuf, mode: u32) {
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        self.0.push((path.clone(), permissions));
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+impl Drop for ReadOnlyStores {
+    fn drop(&mut self) {
+        for (path, permissions) in self.0.drain(..).rev() {
+            fs::set_permissions(path, permissions).unwrap();
+        }
+    }
+}
+
 #[test]
 fn local_review_uses_real_archives_without_changing_retained_files() {
     let root = directory();
     let input = root.join("review input.json");
     let config = configure(&root);
     let before = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let output = review(&input);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

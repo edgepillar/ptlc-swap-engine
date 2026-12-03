@@ -167,6 +167,27 @@ fn retains_completion_and_handoff_in_separate_durable_steps() {
 }
 
 #[test]
+fn read_only_journal_reviewers_share_access_and_exclude_writers() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut writer = RecoveryJournal::create(&path, &terms).unwrap();
+    writer.recover(observation(&fixtures.short)).unwrap();
+    assert!(matches!(RecoveryJournal::open_for_review(&path, &terms), Err(Error::Busy)));
+    drop(writer);
+
+    let first = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+    let second = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+    assert_eq!(first.journal().status().unwrap(), Status::LongCompletionRetained);
+    assert_eq!(second.journal().short_receipt_digest().unwrap(), Some([2; 32]));
+    assert!(matches!(RecoveryJournal::open(&path, &terms), Err(Error::Busy)));
+    drop(first);
+    assert!(matches!(RecoveryJournal::open(&path, &terms), Err(Error::Busy)));
+    drop(second);
+    assert_eq!(RecoveryJournal::open(&path, &terms).unwrap().retained_completion().unwrap(), Some(fixtures.completion));
+}
+
+#[test]
 fn refuses_changed_terms_and_a_torn_tail_without_repair() {
     let mut fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();

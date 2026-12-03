@@ -17,11 +17,11 @@ fn run(path: &Path) -> Result<Value, &'static str> {
         return Err("producer_selection");
     }
     let directories = inputs.directories;
-    let journal = RecoveryJournal::open(&directories.journal, &terms).map_err(|_| "recovery_journal")?;
-    let history = ViewHistory::open_pinned(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
+    let journal = RecoveryJournal::open_for_review(&directories.journal, &terms).map_err(|_| "recovery_journal")?;
+    let history = ViewHistory::open_pinned_for_review(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
     let captures = CaptureArchive::open(&directories.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
-    let evaluated = captures.review_resolution(&rpc, &journal, &history, &inputs.capture_manifest, inputs.policy,
+    let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest, inputs.policy,
         &inputs.funding, &inputs.assets).map_err(report::error)?;
     Ok(report::review(&evaluated))
 }

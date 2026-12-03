@@ -132,7 +132,20 @@ impl PrivateDirectory {
             return Err(invalid());
         }
         let file = OpenOptions::new().read(true).write(true).create_new(create).mode(0o600).open(path)?;
-        match file.try_lock() {
+        self.lock_opened(path, file, false)
+    }
+
+    pub(crate) fn open_read(&self, path: &Path) -> io::Result<File> {
+        self.check_directory()?;
+        if !private_regular(&fs::symlink_metadata(path)?) {
+            return Err(invalid());
+        }
+        self.lock_opened(path, File::open(path)?, true)
+    }
+
+    fn lock_opened(&self, path: &Path, file: File, shared: bool) -> io::Result<File> {
+        let locked = if shared { file.try_lock_shared() } else { file.try_lock() };
+        match locked {
             Ok(()) => (),
             Err(TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::WouldBlock, "RPC exchange is being retained")),
             Err(TryLockError::Error(error)) => return Err(error),
@@ -192,7 +205,7 @@ impl ExchangeArchive {
     /// Recover and verify both exact messages referenced by a journal receipt.
     pub fn load(&self, digest: &Hash) -> io::Result<StoredExchange> {
         let path = self.directory.digest_path(digest, "nrpc");
-        let file = self.directory.open_file(&path, false)?;
+        let file = self.directory.open_read(&path)?;
         decode(&self.directory.read_file(&path, &file, MAX_EXCHANGE)?, digest)
     }
 

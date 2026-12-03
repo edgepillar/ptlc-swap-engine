@@ -2,8 +2,8 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, RecoveryJournal, ShortEvidence, account_rpc, archive::ExchangeArchive, exchange::resolution,
-    funding, payout, reclaim, view::Leg, view_history::{Checkpoint, ViewHistory}};
+use crate::{Hash, RecoveryJournal, ReviewJournal, ShortEvidence, account_rpc, archive::ExchangeArchive, exchange::resolution,
+    funding, payout, reclaim, view::Leg, view_history::{Checkpoint, ReviewHistory, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, Format, MAX_MANIFEST_BYTES, Manifest, NO_OBJECT, PER_LEG,
     RESOLUTION_PER_LEG, RESOLUTION_REFERENCES, RpcLegEvidence, StoredLeg, load_leg, read_rpc};
@@ -205,6 +205,20 @@ impl CaptureArchive {
         resolution::review::evaluate(journal, history, &stored.checkpoint, policy, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::ResolutionReview)
+    }
+
+    /// Review the selected evidence while holding shared, read-only journal and history locks.
+    pub fn review_read_only(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ReviewHistory,
+        digest: &Hash,
+        policy: resolution::review::Policy,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<resolution::review::Review, CaptureError> {
+        self.review_resolution(rpc_archive, journal.journal(), history.history(), digest, policy, funding, assets)
     }
 
     fn load_resolution(
