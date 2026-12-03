@@ -3,6 +3,7 @@
 use ptlc_crypto_core::{VerificationKey, taproot::TwoLeafCommitment};
 
 pub mod claim_template;
+pub mod claim_witness;
 pub mod funding_proof;
 pub mod nom_point_lock;
 pub mod refund_context;
@@ -47,6 +48,7 @@ pub struct Contract {
     claim: [u8; 68],
     refund: Vec<u8>,
     alice_xonly: [u8; 32],
+    bob_xonly: [u8; 32],
     amount_sat: u64,
     locktime: RefundLocktime,
     taproot: TwoLeafCommitment,
@@ -77,7 +79,7 @@ impl Contract {
         let claim = claim_script(alice, bob);
         let refund = refund_script(refund_locktime, alice);
         let taproot = TwoLeafCommitment::new(NUMS_INTERNAL_KEY, &claim, &refund).map_err(|_| Error::Commitment)?;
-        Ok(Self { claim, refund, alice_xonly: alice, amount_sat, locktime, taproot })
+        Ok(Self { claim, refund, alice_xonly: alice, bob_xonly: bob, amount_sat, locktime, taproot })
     }
 
     pub fn refund_locktime(&self) -> RefundLocktime {

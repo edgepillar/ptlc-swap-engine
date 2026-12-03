@@ -199,6 +199,29 @@ deletion at a later tip, writes before and after the receive, opposite
 point parity, and incomplete or mismatched patch windows.
 [Native signed entry-state verification](evidence/bitcoin-nom-entry-state-native.json).
 
+### Observed Bitcoin claim witness
+
+Inside `claim_template`, add `observed_claim` with `raw_transaction` and
+the independently selected `sha256` of the captured signed transaction.
+The 4,096-byte limit applies to this capture. The review matches the exact
+unsigned template and its committed claim leaf and control block. It
+verifies both 64-byte Schnorr signatures under the template's default
+script-path sighash, with Bob's signature first in the wire stack and
+Alice's next. The optional verified `alice_pre_signature` supplies the
+nonce for a separate `alice_pre_signature_nonce` comparison.
+[BIP342 signature validation](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0342.mediawiki#signature-validation).
+
+To bind the witness to an independently selected header, add `inclusion`
+inside `observed_claim`. Supply `block_hash` in display order, `raw_block`
+as the full consensus-serialized block, and its independently selected
+`sha256`. The review checks the transaction merkle root, exact signed
+transaction at its index, and the coinbase's BIP141 witness commitment.
+The block capture limit is 4,000,000 bytes. Without the block, the report
+leaves `witness_inclusion` at `not_established`. The report records the
+transaction identifiers and archive digests and leaves canonicality,
+finality and relay policy unestablished. `action_permission` is `none`.
+[BIP141 witness commitment](https://github.com/bitcoin/bips/blob/13283d7a644ba8e98efe41b937e921aa25328352/bip-0141.mediawiki#commitment-structure).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,

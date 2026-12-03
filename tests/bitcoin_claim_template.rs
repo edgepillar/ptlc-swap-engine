@@ -1,10 +1,10 @@
 use bitcoin::{
-    OutPoint, ScriptBuf, Sequence, Transaction, absolute::LockTime,
+    Block, OutPoint, ScriptBuf, Sequence, Transaction, Witness, absolute::LockTime,
     consensus::{deserialize, serialize}, hex::FromHex, transaction::Version,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ptlc_swap_engine::{
-    bitcoin::{Contract, claim_template::{self, Error, Terms}, funding_proof::{self, MatchedOutput}, nom_point_lock},
+    bitcoin::{Contract, claim_template::{self, Error, Terms}, claim_witness, funding_proof::{self, MatchedOutput}, nom_point_lock},
     funding::{self, Deposit},
     payout::Asset,
 };
@@ -35,6 +35,102 @@ fn template(row: &Value) -> (Terms, Vec<u8>) {
         fee_sat: row["fee_sat"].as_u64().unwrap(),
     };
     (terms, Vec::from_hex(row["transaction_hex"].as_str().unwrap()).unwrap())
+}
+
+fn witness_capture(bytes: &[u8]) -> claim_witness::Capture<'_> {
+    claim_witness::Capture { bytes, sha256: Sha256::digest(bytes).into() }
+}
+
+#[test]
+fn bitcoin_claim_witness_requires_the_exact_two_signature_path() {
+    use claim_witness::Error as WitnessError;
+
+    let (funding, claims) = setup();
+    let (terms, bytes) = template(&claims["cases"][0]);
+    let claim = claim_template::match_template(&funding, terms, &bytes).unwrap();
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_witness_v1.json")).unwrap();
+    let raw = Vec::from_hex(vector["transaction_hex"].as_str().unwrap()).unwrap();
+    let tx: Transaction = deserialize(&raw).unwrap();
+    let selected = witness_capture(&raw);
+    let checked = claim_witness::review(&claim, selected, None).unwrap();
+    assert_eq!(checked.txid.to_string(), vector["txid"].as_str().unwrap());
+    assert_eq!(checked.wtxid.to_string(), vector["wtxid"].as_str().unwrap());
+    assert_eq!(checked.inclusion, None);
+    assert_eq!(claim_witness::review(&claim, claim_witness::Capture { sha256: [0; 32], ..selected }, None),
+        Err(WitnessError::Digest));
+
+    let run = |candidate: &Transaction| claim_witness::review(&claim, witness_capture(&serialize(candidate)), None);
+    let mut changed = tx.clone();
+    changed.input[0].witness.clear();
+    assert_eq!(run(&changed), Err(WitnessError::WitnessShape));
+    let mut changed = tx.clone();
+    changed.output[0].value = bitcoin::Amount::from_sat(999_101);
+    assert_eq!(run(&changed), Err(WitnessError::Template));
+
+    let stack = tx.input[0].witness.to_vec();
+    let run_stack = |stack: &[Vec<u8>]| {
+        let mut changed = tx.clone();
+        changed.input[0].witness = Witness::from_slice(stack);
+        run(&changed)
+    };
+    let mut changed = stack.clone();
+    changed.swap(0, 1);
+    assert_eq!(run_stack(&changed), Err(WitnessError::AliceSignature));
+    for (index, error) in [(0, WitnessError::BobSignature), (1, WitnessError::AliceSignature),
+        (2, WitnessError::ScriptPath), (3, WitnessError::ScriptPath)] {
+        let mut changed = stack.clone();
+        changed[index][0] ^= 1;
+        assert_eq!(run_stack(&changed), Err(error));
+    }
+    let mut changed = stack.clone();
+    changed[0].push(1);
+    assert_eq!(run_stack(&changed), Err(WitnessError::WitnessShape));
+    let mut changed = stack;
+    changed.push(vec![0x50]);
+    assert_eq!(run_stack(&changed), Err(WitnessError::WitnessShape));
+}
+
+#[test]
+fn bitcoin_claim_block_membership_requires_the_exact_witness_commitment() {
+    use claim_witness::Error as WitnessError;
+
+    let (funding, claims) = setup();
+    let (terms, bytes) = template(&claims["cases"][0]);
+    let claim = claim_template::match_template(&funding, terms, &bytes).unwrap();
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_witness_v1.json")).unwrap();
+    let raw = Vec::from_hex(vector["transaction_hex"].as_str().unwrap()).unwrap();
+    let alternate = Vec::from_hex(vector["alternate_transaction_hex"].as_str().unwrap()).unwrap();
+    let block = Vec::from_hex(vector["block_hex"].as_str().unwrap()).unwrap();
+    let hash = vector["block_hash"].as_str().unwrap().parse().unwrap();
+    let pin = claim_witness::BlockCapture { hash, capture: witness_capture(&block) };
+    let included = claim_witness::review(&claim, witness_capture(&raw), Some(pin)).unwrap();
+    assert_eq!(included.inclusion, Some(claim_witness::Inclusion {
+        block: hash, index: 1, block_sha256: pin.capture.sha256,
+    }));
+    let alternative = claim_witness::review(&claim, witness_capture(&alternate), None).unwrap();
+    assert_eq!(included.txid, alternative.txid);
+    assert_ne!(included.wtxid, alternative.wtxid);
+    assert_eq!(claim_witness::review(&claim, witness_capture(&alternate), Some(pin)), Err(WitnessError::DifferentWitness));
+
+    let parsed: Block = deserialize(&block).unwrap();
+    let run = |block: &Block| claim_witness::review(
+        &claim, witness_capture(&raw), Some(claim_witness::BlockCapture {
+            hash: block.block_hash(), capture: witness_capture(&serialize(block)),
+        }),
+    );
+    let mut changed = parsed.clone();
+    changed.txdata[0].input[0].witness = Witness::from_slice(&[[1; 32]]);
+    assert_eq!(changed.block_hash(), pin.hash);
+    assert_eq!(run(&changed), Err(WitnessError::BlockWitnessCommitment));
+    let mut changed = parsed.clone();
+    changed.txdata[0].output.swap(0, 1);
+    assert_eq!(run(&changed), Err(WitnessError::TransactionRoot));
+    changed.header.merkle_root = changed.compute_merkle_root().unwrap();
+    assert_eq!(run(&changed), Err(WitnessError::BlockWitnessCommitment));
+    let mut changed = parsed;
+    changed.txdata.push(changed.txdata[1].clone());
+    changed.header.merkle_root = changed.compute_merkle_root().unwrap();
+    assert_eq!(run(&changed), Err(WitnessError::BlockTransactions));
 }
 
 #[test]

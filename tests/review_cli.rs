@@ -2343,6 +2343,54 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     });
     assert_proof_error(run(&config), "bitcoin_claim_presignature");
 
+    let witness: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_witness_v1.json")).unwrap();
+    let signed = root.join("signed-claim.bin");
+    fs::write(&signed, Vec::from_hex(witness["transaction_hex"].as_str().unwrap()).unwrap()).unwrap();
+    let block = root.join("claim-block.bin");
+    fs::write(&block, Vec::from_hex(witness["block_hex"].as_str().unwrap()).unwrap()).unwrap();
+    let verified_pre = &presignatures["cases"][witness["matching_pre_signature_case"].as_u64().unwrap() as usize];
+    config["claim_template"]["alice_pre_signature"] = json!({
+        "expected_adaptor_point":verified_pre["expected_adaptor_point"], "wire_hex":verified_pre["wire_hex"],
+    });
+    config["claim_template"]["observed_claim"] = json!({
+        "raw_transaction":signed, "sha256":witness["transaction_sha256"],
+    });
+    let observed = |config: &Value| {
+        let output = run(config);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let serialized = String::from_utf8(output.stdout).unwrap();
+        assert!(!serialized.contains(root.to_str().unwrap()));
+        assert!(!serialized.contains(witness["transaction_hex"].as_str().unwrap()));
+        let report: Value = serde_json::from_str(&serialized).unwrap();
+        report["claim_template"]["observed_claim"].clone()
+    };
+    let review = observed(&config);
+    assert_eq!(review["status"], "verified_claim_signatures");
+    assert_eq!(review["alice_pre_signature_nonce"], "matched");
+    assert_eq!(review["txid"], witness["txid"]);
+    assert_eq!(review["wtxid"], witness["wtxid"]);
+    assert_eq!(review["witness_inclusion"], "not_established");
+    assert_eq!(review["action_permission"], "none");
+    config["claim_template"]["observed_claim"]["inclusion"] = json!({
+        "block_hash":witness["block_hash"], "raw_block":block, "sha256":witness["block_sha256"],
+    });
+    let review = observed(&config);
+    assert_eq!(review["witness_inclusion"], "matched_selected_header");
+    assert_eq!(review["canonicality"], "not_established");
+    assert_eq!(review["finality"], "not_established");
+    assert_eq!(review["inclusion"], json!({
+        "block_hash":witness["block_hash"], "transaction_index":witness["block_index"],
+        "raw_block_sha256":witness["block_sha256"],
+    }));
+    fs::write(&signed, Vec::from_hex(witness["alternate_transaction_hex"].as_str().unwrap()).unwrap()).unwrap();
+    assert_proof_error(run(&config), "bitcoin_claim_capture_digest");
+    config["claim_template"]["observed_claim"]["sha256"] = witness["alternate_transaction_sha256"].clone();
+    assert_proof_error(run(&config), "bitcoin_claim_block_witness_mismatch");
+    config["claim_template"]["observed_claim"]["inclusion"] = Value::Null;
+    let review = observed(&config);
+    assert_eq!(review["alice_pre_signature_nonce"], "different");
+    assert_eq!(review["wtxid"], witness["alternate_wtxid"]);
+
     config["inclusion"] = Value::Null;
     assert_proof_error(run(&config), "bitcoin_header_window_requires_inclusion");
 }

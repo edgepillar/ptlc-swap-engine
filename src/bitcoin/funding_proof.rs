@@ -53,6 +53,9 @@ pub struct MatchedOutput {
     pub(super) previous_output: TxOut,
     pub(super) claim_leaf: [u8; 32],
     pub(super) alice_xonly: [u8; 32],
+    pub(super) bob_xonly: [u8; 32],
+    pub(super) claim_script: [u8; 68],
+    pub(super) claim_control: [u8; 65],
 }
 
 impl MatchedOutput {
@@ -105,6 +108,9 @@ pub fn match_output(
         previous_output: output.clone(),
         claim_leaf: contract.commitment().leaf_hashes()[0],
         alice_xonly: contract.alice_xonly,
+        bob_xonly: contract.bob_xonly,
+        claim_script: contract.claim,
+        claim_control: contract.commitment().control_blocks()[0],
     })
 }
 

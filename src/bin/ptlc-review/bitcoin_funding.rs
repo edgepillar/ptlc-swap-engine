@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use bitcoin::OutPoint;
 use ptlc_crypto_core::PRESIGNATURE_BYTES;
 use ptlc_swap_engine::{
-    bitcoin::{Contract, Error, RefundLocktime, claim_template, funding_proof, nom_point_lock, refund_context},
+    bitcoin::{Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof, nom_point_lock, refund_context},
     funding::{self, Deposit, Observation, entry::state::EntryChange},
     payout::Asset,
     view_history::{AnchorPin, ViewHistory},
@@ -69,6 +69,23 @@ struct ClaimTemplateInput {
     recipient_output_key: Hex<32>,
     fee_sat: u64,
     alice_pre_signature: Option<AlicePreSignatureInput>,
+    observed_claim: Option<ObservedClaimInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservedClaimInput {
+    raw_transaction: PathBuf,
+    sha256: Hex<32>,
+    inclusion: Option<ClaimInclusionInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimInclusionInput {
+    block_hash: Hex<32>,
+    raw_block: PathBuf,
+    sha256: Hex<32>,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +266,7 @@ fn review_claim_template(
         "signature_validity":"not_established", "relay_policy":"not_established",
         "action_permission":"none",
     });
+    let mut pre_nonce = None;
     if let Some(pre) = input.alice_pre_signature {
         let (verified, nom) = if let Some(nom) = pre.nom_point_lock {
             let (verified, document) = review_nom_point_lock(
@@ -259,6 +277,7 @@ fn review_claim_template(
             (template.verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
                 .map_err(claim_error)?, None)
         };
+        pre_nonce = Some(pre.wire_hex.0);
         let mut pre_report = json!({
             "status":"verified_for_template", "alice_xonly":hex(&verified.alice_xonly),
             "adaptor_point":hex(&verified.adaptor_point), "wire_sha256":hex(&verified.wire_sha256),
@@ -268,7 +287,75 @@ fn review_claim_template(
         }
         document["alice_pre_signature"] = pre_report;
     }
+    if let Some(observed) = input.observed_claim {
+        document["observed_claim"] = review_claim_witness(&template, observed, pre_nonce.as_ref())?;
+    }
     Ok(document)
+}
+
+fn review_claim_witness(
+    claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<&[u8; PRESIGNATURE_BYTES]>,
+) -> Result<Value, &'static str> {
+    let bytes = read_bounded(&input.raw_transaction, claim_witness::MAX_CLAIM_BYTES).map_err(|failure| match failure {
+        InputError::Read => "bitcoin_claim_capture_read",
+        InputError::Size => "bitcoin_claim_capture_size",
+    })?;
+    let capture = claim_witness::Capture { bytes: &bytes, sha256: input.sha256.0 };
+    let block = input.inclusion.map(|input| -> Result<_, &'static str> {
+        let hash = hex(&input.block_hash.0).parse().map_err(|_| "bitcoin_claim_block_hash")?;
+        let raw = read_bounded(&input.raw_block, claim_witness::MAX_BLOCK_BYTES).map_err(|failure| match failure {
+            InputError::Read => "bitcoin_claim_block_read",
+            InputError::Size => "bitcoin_claim_block_size",
+        })?;
+        Ok((hash, raw, input.sha256.0))
+    }).transpose()?;
+    let block = block.as_ref().map(|(hash, bytes, sha256)| claim_witness::BlockCapture {
+        hash: *hash, capture: claim_witness::Capture { bytes, sha256: *sha256 },
+    });
+    let checked = claim_witness::review(claim, capture, block).map_err(witness_error)?;
+    let inclusion = checked.inclusion.map(|included| json!({
+        "block_hash":included.block.to_string(), "transaction_index":included.index,
+        "raw_block_sha256":hex(&included.block_sha256),
+    }));
+    let mut report = json!({
+        "status":"verified_claim_signatures",
+        "txid":checked.txid.to_string(), "wtxid":checked.wtxid.to_string(),
+        "raw_transaction_sha256":hex(&checked.transaction_sha256),
+        "witness_inclusion":if inclusion.is_some() { "matched_selected_header" } else { "not_established" },
+        "inclusion":inclusion, "canonicality":"not_established", "finality":"not_established",
+        "relay_policy":"not_established", "action_permission":"none",
+    });
+    if let Some(pre) = pre {
+        report["alice_pre_signature_nonce"] = json!(if checked.alice_nonce_x == pre[1..33] {
+            "matched"
+        } else {
+            "different"
+        });
+    }
+    Ok(report)
+}
+
+fn witness_error(failure: claim_witness::Error) -> &'static str {
+    use claim_witness::Error as WitnessError;
+    match failure {
+        WitnessError::Size => "bitcoin_claim_capture_size",
+        WitnessError::Digest => "bitcoin_claim_capture_digest",
+        WitnessError::Encoding => "bitcoin_claim_capture_encoding",
+        WitnessError::Template => "bitcoin_claim_capture_template",
+        WitnessError::WitnessShape => "bitcoin_claim_witness_shape",
+        WitnessError::ScriptPath => "bitcoin_claim_witness_path",
+        WitnessError::AliceSignature => "bitcoin_claim_alice_signature",
+        WitnessError::BobSignature => "bitcoin_claim_bob_signature",
+        WitnessError::BlockSize => "bitcoin_claim_block_size",
+        WitnessError::BlockDigest => "bitcoin_claim_block_digest",
+        WitnessError::BlockEncoding => "bitcoin_claim_block_encoding",
+        WitnessError::BlockHeader => "bitcoin_claim_block_hash",
+        WitnessError::TransactionRoot => "bitcoin_claim_block_transaction_root",
+        WitnessError::BlockTransactions => "bitcoin_claim_block_transactions",
+        WitnessError::BlockWitnessCommitment => "bitcoin_claim_block_witness_commitment",
+        WitnessError::TransactionMissing => "bitcoin_claim_block_transaction_missing",
+        WitnessError::DifferentWitness => "bitcoin_claim_block_witness_mismatch",
+    }
 }
 
 fn review_nom_point_lock(

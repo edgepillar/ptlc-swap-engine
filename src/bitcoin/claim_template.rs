@@ -48,9 +48,9 @@ pub struct Review {
 }
 
 /// A template checked against the funding output and the selected recipient and fee.
-pub struct MatchedClaim {
+pub struct MatchedClaim<'a> {
     report: Review,
-    alice_xonly: [u8; 32],
+    pub(super) funding: &'a MatchedOutput,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,7 +60,7 @@ pub struct PreSignatureReview {
     pub wire_sha256: [u8; 32],
 }
 
-impl MatchedClaim {
+impl MatchedClaim<'_> {
     pub fn report(&self) -> Review {
         self.report
     }
@@ -74,10 +74,10 @@ impl MatchedClaim {
     ) -> Result<PreSignatureReview, Error> {
         let point = AdaptorPoint::from_bytes(expected_adaptor_point).map_err(|_| Error::AdaptorPoint)?;
         let pre = PreSignature::from_bytes(wire).map_err(|_| Error::PreSignatureEncoding)?;
-        let key = VerificationKey::from_bytes(self.alice_xonly).map_err(|_| Error::PreSignature)?;
+        let key = VerificationKey::from_bytes(self.funding.alice_xonly).map_err(|_| Error::PreSignature)?;
         pre.verify(&key, &point, &self.report.sighash).map_err(|_| Error::PreSignature)?;
         Ok(PreSignatureReview {
-            alice_xonly: self.alice_xonly,
+            alice_xonly: self.funding.alice_xonly,
             adaptor_point: expected_adaptor_point,
             wire_sha256: Sha256::digest(wire).into(),
         })
@@ -94,11 +94,11 @@ pub fn review(
 }
 
 /// Match a template and retain its verified digest and Alice key for pre-signature review.
-pub fn match_template(
-    funding: &MatchedOutput,
+pub fn match_template<'a>(
+    funding: &'a MatchedOutput,
     terms: Terms,
     bytes: &[u8],
-) -> Result<MatchedClaim, Error> {
+) -> Result<MatchedClaim<'a>, Error> {
     if bytes.len() > MAX_TEMPLATE_BYTES {
         return Err(Error::Size);
     }
@@ -144,6 +144,6 @@ pub fn match_template(
             sighash: sighash.to_byte_array(),
             recipient_amount_sat,
         },
-        alice_xonly: funding.alice_xonly,
+        funding,
     })
 }
