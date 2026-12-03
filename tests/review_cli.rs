@@ -1936,6 +1936,14 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
     fn config_patch(config: &mut Value) -> &mut Value {
         &mut config["policy"]["retained_long_original"]
     }
+    config_patch(&mut config)["include_reclaim_lock"] = json!(true);
+    write(&config);
+    let output = review(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let patch_only: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(patch_only["retained_long_original"]["entry_patch_window"]["reclaim_lock"],
+        json!({"status":"unobserved"}));
+
     config["policy"]["retained_long_original"]["entry_patch_snapshot"] =
         json!({"path":snapshot, "selection_digest":baseline_pin});
     write(&config);
@@ -1950,6 +1958,10 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
         "anchor":{"height":10109301,"hash":view["signed_anchor"]["hash_hex"]},
         "sha256":"1327fe5c64f86eaf0745bbdac1cae4430ad36415c07bbe29e23f5d75d9787a93",
         "selection_digest":baseline_pin, "authority":"not_established", "completeness":"not_established",
+    }));
+    assert_eq!(report["reclaim_lock"], json!({
+        "status":"absent", "source":"anchor_snapshot", "point_type":null,
+        "momentum":{"height":10109301,"hash":view["signed_anchor"]["hash_hex"]},
     }));
     assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
     fs::write(&receipt, output.stdout).unwrap();

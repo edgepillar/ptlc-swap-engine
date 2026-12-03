@@ -22,6 +22,28 @@ pub enum Observation {
     Unobserved,
 }
 
+/// Evidence about storage of the extra authorization for reclaim after expiry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReclaimLockState {
+    Absent,
+    Ed25519,
+    Bip340,
+    NonCanonicalValue,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ReclaimLockObservation {
+    Unobserved,
+    Anchor { momentum: MomentumId, state: ReclaimLockState },
+    SignedPatch { momentum: MomentumId, state: ReclaimLockState },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct EntryObservation {
+    pub entry: Observation,
+    pub reclaim_lock: ReclaimLockObservation,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum AnchorState {
     MatchedTerms,
@@ -35,18 +57,30 @@ pub struct AnchoredObservation {
     pub anchor_state: AnchorState,
     /// With no observed change, the anchor state carries through to the tip.
     pub last_change: Observation,
+    pub reclaim_lock: ReclaimLockObservation,
 }
 
 /// Compare the last update of the selected long `PtlcInfo` key with the
 /// fixed-recipient agreement. An untouched key has unknown state at the tip.
-/// Canonicality, finality, execution and companion reclaim-lock state need
-/// separate evidence.
+/// Canonicality, finality and execution need separate evidence.
 pub fn replay_long(
     view: &View, patches: &[Patch<'_>], terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
 ) -> Result<Observation, Error> {
+    Ok(replay_long_with_reclaim_lock(view, patches, terms, funding, assets)?.entry)
+}
+
+/// Replay the selected long entry and its companion reclaim-lock key.
+pub fn replay_long_with_reclaim_lock(
+    view: &View, patches: &[Patch<'_>], terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
+) -> Result<EntryObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
-    let change = patch::replay_key(view, patches, &entry_key(terms)).map_err(Error::Patch)?;
-    match_long_change(change, terms, funding, assets)
+    let [entry, reclaim_lock] = storage_keys(terms);
+    let [entry_change, reclaim_change] =
+        patch::replay_keys(view, patches, [&entry, &reclaim_lock]).map_err(Error::Patch)?;
+    Ok(EntryObservation {
+        entry: match_long_change(entry_change, terms, funding, assets)?,
+        reclaim_lock: reclaim_observation(reclaim_change, None),
+    })
 }
 
 /// Compare a separately pinned anchor dump and all successor patches with the
@@ -57,23 +91,27 @@ pub fn replay_long_from_snapshot(
     terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
 ) -> Result<AnchoredObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
-    let key = entry_key(terms);
-    let snapshot = snapshot::verify_key(view, snapshot, &key).map_err(Error::Snapshot)?;
-    let anchor_state = match snapshot.value {
+    let [entry, reclaim_lock] = storage_keys(terms);
+    let keys = [entry.as_slice(), reclaim_lock.as_slice()];
+    let snapshot = snapshot::verify_keys(view, snapshot, keys).map_err(Error::Snapshot)?;
+    let [anchor_entry, anchor_lock] = snapshot.values;
+    let anchor_state = match anchor_entry {
         None => AnchorState::Absent,
         Some(value) if value == long_value(terms, funding, assets).as_flattened() => AnchorState::MatchedTerms,
         Some(_) => return Err(Error::SnapshotTermsMismatch),
     };
-    let change = if view.successor_count() == 0 && patches.is_empty() {
-        KeyChange::Unobserved
+    let [entry_change, reclaim_change] = if view.successor_count() == 0 && patches.is_empty() {
+        [KeyChange::Unobserved; 2]
     } else {
-        patch::replay_key(view, patches, &key).map_err(Error::Patch)?
+        patch::replay_keys(view, patches, keys).map_err(Error::Patch)?
     };
+    let anchor_lock = anchor_lock.map_or(ReclaimLockState::Absent, reclaim_lock_value);
     Ok(AnchoredObservation {
         anchor: snapshot.anchor,
         snapshot_sha256: snapshot.snapshot_sha256,
         anchor_state,
-        last_change: match_long_change(change, terms, funding, assets)?,
+        last_change: match_long_change(entry_change, terms, funding, assets)?,
+        reclaim_lock: reclaim_observation(reclaim_change, Some((snapshot.anchor, anchor_lock))),
     })
 }
 
@@ -85,14 +123,51 @@ fn check_agreement(view: &View, terms: &PreparedTerms, funding: &Opening, assets
     }
 }
 
-fn entry_key(terms: &PreparedTerms) -> [u8; 55] {
+fn storage_keys(terms: &PreparedTerms) -> [[u8; 55]; 2] {
     let mut key = [0; 55];
     key[0] = 3; // Momentum account store.
     key[1..21].copy_from_slice(&PTLC_CONTRACT);
     key[21] = 4; // Account contract storage.
     key[22] = 1; // PtlcInfo.
     key[23..].copy_from_slice(&terms.long.entry_id);
-    key
+    let mut reclaim_lock = key;
+    reclaim_lock[22] = 2; // PtlcReclaimLock.
+    [key, reclaim_lock]
+}
+
+fn reclaim_observation(
+    change: KeyChange<'_>, anchor: Option<(MomentumId, ReclaimLockState)>,
+) -> ReclaimLockObservation {
+    match change {
+        KeyChange::Written { momentum, value } =>
+            ReclaimLockObservation::SignedPatch { momentum, state: reclaim_lock_value(value) },
+        KeyChange::Deleted { momentum } =>
+            ReclaimLockObservation::SignedPatch { momentum, state: ReclaimLockState::Absent },
+        KeyChange::Unobserved => match anchor {
+            Some((momentum, state)) => ReclaimLockObservation::Anchor { momentum, state },
+            None => ReclaimLockObservation::Unobserved,
+        },
+    }
+}
+
+fn reclaim_lock_value(value: &[u8]) -> ReclaimLockState {
+    let ([point_type, key_offset, key_length, _], []) = value.as_chunks::<32>() else {
+        return ReclaimLockState::NonCanonicalValue;
+    };
+    let mut expected_offset = [0; 32];
+    expected_offset[31] = 64;
+    let mut expected_length = [0; 32];
+    expected_length[31] = 32;
+    if *key_offset != expected_offset || *key_length != expected_length
+        || point_type[..31].iter().any(|&byte| byte != 0)
+    {
+        return ReclaimLockState::NonCanonicalValue;
+    }
+    match point_type[31] {
+        0 => ReclaimLockState::Ed25519,
+        BIP340_POINT_TYPE => ReclaimLockState::Bip340,
+        _ => ReclaimLockState::NonCanonicalValue,
+    }
 }
 
 fn match_long_change(

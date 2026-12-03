@@ -25,7 +25,7 @@ pub(super) struct SnapshotPin {
 }
 
 pub(super) fn review(
-    pins: &[FilePin], baseline: Option<&SnapshotPin>, view: &View,
+    pins: &[FilePin], baseline: Option<&SnapshotPin>, include_reclaim_lock: bool, view: &View,
     terms: &PreparedTerms, funding: &funding::Opening, assets: &payout::Opening,
 ) -> Result<Value, &'static str> {
     if (pins.is_empty() && baseline.is_none()) || pins.len() != view.successor_count() {
@@ -52,7 +52,7 @@ pub(super) fn review(
         momentum: MomentumId { height: pin.height, hash: pin.hash.0 },
         bytes: raw,
     }).collect();
-    let (observation, anchor_check, unchanged_status) = if let Some(pin) = baseline {
+    let (observation, reclaim_lock, anchor_check, unchanged_status) = if let Some(pin) = baseline {
         let bytes = config::read_bounded(&pin.path, snapshot::MAX_SNAPSHOT_BYTES).map_err(|error| match error {
             config::InputError::Read => "entry_snapshot_read",
             config::InputError::Size => "entry_snapshot_size",
@@ -68,9 +68,10 @@ pub(super) fn review(
             "sha256":config::hex(&checked.snapshot_sha256), "selection_digest":config::hex(&pin.selection_digest.0),
             "authority":"not_established", "completeness":"not_established",
         });
-        (checked.last_change, Some(anchor_check), unchanged)
+        (checked.last_change, checked.reclaim_lock, Some(anchor_check), unchanged)
     } else {
-        (state::replay_long(view, &patches, terms, funding, assets).map_err(state_error)?, None, "unobserved")
+        let checked = state::replay_long_with_reclaim_lock(view, &patches, terms, funding, assets).map_err(state_error)?;
+        (checked.entry, checked.reclaim_lock, None, "unobserved")
     };
     let (status, last_change) = match observation {
         state::Observation::MatchedTerms { written_at } => ("matched_terms", Some(written_at)),
@@ -86,7 +87,25 @@ pub(super) fn review(
     if let Some(anchor_check) = anchor_check {
         report["anchor_snapshot"] = anchor_check;
     }
+    if include_reclaim_lock {
+        report["reclaim_lock"] = reclaim_lock_report(reclaim_lock);
+    }
     Ok(report)
+}
+
+fn reclaim_lock_report(observation: state::ReclaimLockObservation) -> Value {
+    let (source, momentum, state) = match observation {
+        state::ReclaimLockObservation::Unobserved => return json!({"status":"unobserved"}),
+        state::ReclaimLockObservation::Anchor { momentum, state } => ("anchor_snapshot", momentum, state),
+        state::ReclaimLockObservation::SignedPatch { momentum, state } => ("signed_patch", momentum, state),
+    };
+    let (status, point_type) = match state {
+        state::ReclaimLockState::Absent => ("absent", None),
+        state::ReclaimLockState::Ed25519 => ("present", Some("ed25519")),
+        state::ReclaimLockState::Bip340 => ("present", Some("bip340")),
+        state::ReclaimLockState::NonCanonicalValue => ("noncanonical_value", None),
+    };
+    json!({"status":status, "source":source, "momentum":observation_report::momentum(momentum), "point_type":point_type})
 }
 
 fn state_error(error: state::Error) -> &'static str {

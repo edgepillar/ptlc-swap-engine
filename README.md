@@ -527,9 +527,8 @@ The read-only receipt records the checked tip, number of patches, any
 matching change and a `window_sha256` binding. That digest covers the ASCII
 domain `Zenon/PTLC/NoM/entry-patch-window/v1` followed by a zero byte, the
 big-endian uint64 patch count, and each big-endian uint64 height, 32-byte
-momentum hash and 32-byte file SHA-256 in order. Current execution and the
-companion reclaim lock require independent evidence. The receipt records
-`action_permission: "none"`.
+momentum hash and 32-byte file SHA-256 in order. Current execution requires
+independent evidence. The receipt records `action_permission: "none"`.
 [Pinned PTLC storage schema](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L51-L59).
 
 When an independently selected full momentum database dump is available, set
@@ -551,6 +550,18 @@ qualification. A missing key in the supplied dump alone conveys uncertainty
 about the chain state.
 [Pinned database dump format](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/db/patch.go#L214-L234).
 [Pinned frontier bookkeeping](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/db/store.go#L29-L45).
+
+Set `policy.retained_long_original.include_reclaim_lock` to `true` with an
+entry patch window to include the companion `PtlcReclaimLock` record. A
+stored lock adds a signature requirement to reclaim after expiry. The receipt
+reports the last signed write or delete, or the state carried forward from the
+supplied anchor, with the applicable momentum and source. A canonical stored
+record reports `present` and its Ed25519 or BIP-340 point type. A conflicting
+encoding reports `noncanonical_value`. An untouched key with no snapshot
+reports `unobserved`. Reclaim eligibility still depends on the participant,
+entry, deadline, execution context and any required authorization.
+[Pinned reclaim-lock storage](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/definition/ptlc.go#L255-L305).
+[Pinned reclaim expiry and signature checks](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L662-L705).
 
 #### Review the funding sequence
 

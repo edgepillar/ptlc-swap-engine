@@ -152,6 +152,11 @@ fn replays_preserved_anchor_ptlc_entries_to_the_signed_tip() {
     assert_eq!(check.snapshot_sha256, digest("1327fe5c64f86eaf0745bbdac1cae4430ad36415c07bbe29e23f5d75d9787a93"));
     assert_eq!(check.anchor_state, state::AnchorState::MatchedTerms);
     assert_eq!(check.last_change, state::Observation::Unobserved);
+    assert_eq!(check.reclaim_lock, state::ReclaimLockObservation::Anchor {
+        momentum: selected.anchor, state: state::ReclaimLockState::Absent,
+    });
+    let patch_only = state::replay_long_with_reclaim_lock(&view, &patches, &prepared, &funding, &assets).unwrap();
+    assert_eq!(patch_only.reclaim_lock, state::ReclaimLockObservation::Unobserved);
     assert_eq!(state::replay_long_from_snapshot(&view, &patches[..1], baseline(), &prepared, &funding, &assets),
         Err(state::Error::Patch(patch::Error::WindowMismatch)));
 
@@ -190,6 +195,9 @@ fn replays_preserved_anchor_ptlc_entries_to_the_signed_tip() {
     let check = state::replay_long_from_snapshot(&view, &patches, baseline(), &prepared, &funding, &assets).unwrap();
     assert_eq!(check.anchor_state, state::AnchorState::MatchedTerms);
     assert_eq!(check.last_change, state::Observation::Deleted { deleted_at: first.momentum });
+    assert_eq!(check.reclaim_lock, state::ReclaimLockObservation::Anchor {
+        momentum: selected.anchor, state: state::ReclaimLockState::Absent,
+    });
 
     assets.long.amount[31] ^= 1;
     terms.agreement_digest = assets.agreement_digest();

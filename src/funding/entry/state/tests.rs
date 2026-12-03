@@ -45,3 +45,35 @@ fn canonical_storage_write_matches_all_agreement_fields() {
     extended.push(0);
     assert_eq!(assess(&extended), Err(Error::TermsMismatch));
 }
+
+#[test]
+fn distinguishes_reclaim_lock_types_and_preserves_observation_provenance() {
+    let anchor = MomentumId { height: 40, hash: [3; 32] };
+    let momentum = MomentumId { height: 41, hash: [4; 32] };
+    let mut value = [0; 128];
+    value[63] = 64;
+    value[95] = 32;
+    value[96..].fill(7);
+    assert_eq!(reclaim_lock_value(&value), ReclaimLockState::Ed25519);
+    value[31] = 1;
+    assert_eq!(reclaim_lock_value(&value), ReclaimLockState::Bip340);
+
+    let at_anchor = Some((anchor, ReclaimLockState::Ed25519));
+    assert_eq!(reclaim_observation(KeyChange::Unobserved, None), ReclaimLockObservation::Unobserved);
+    assert_eq!(reclaim_observation(KeyChange::Unobserved, at_anchor),
+        ReclaimLockObservation::Anchor { momentum: anchor, state: ReclaimLockState::Ed25519 });
+    assert_eq!(reclaim_observation(KeyChange::Written { momentum, value: &value }, at_anchor),
+        ReclaimLockObservation::SignedPatch { momentum, state: ReclaimLockState::Bip340 });
+    assert_eq!(reclaim_observation(KeyChange::Deleted { momentum }, at_anchor),
+        ReclaimLockObservation::SignedPatch { momentum, state: ReclaimLockState::Absent });
+
+    for offset in [0, 31, 32, 63, 64, 95] {
+        let mut changed = value;
+        changed[offset] ^= 2;
+        assert_eq!(reclaim_lock_value(&changed), ReclaimLockState::NonCanonicalValue, "offset {offset}");
+    }
+    assert_eq!(reclaim_lock_value(&value[..127]), ReclaimLockState::NonCanonicalValue);
+    assert_eq!(reclaim_lock_value(&[0; 160]), ReclaimLockState::NonCanonicalValue);
+    assert_eq!(reclaim_observation(KeyChange::Written { momentum, value: b"" }, at_anchor),
+        ReclaimLockObservation::SignedPatch { momentum, state: ReclaimLockState::NonCanonicalValue });
+}

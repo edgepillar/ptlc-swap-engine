@@ -6,9 +6,9 @@ fn rejects_noncanonical_dumps_even_with_a_matching_selection_pin() {
     let anchor = MomentumId { height: 129, hash: [4; 32] };
     let selection = Selection { source_id: [3; 32], chain_id: 69, anchor, first_request_id: 1 };
     let view = View { selection, tip: anchor, tip_timestamp: Some(1), momentums: Vec::new(), producer_selection: Some([5; 32]) };
-    let snapshot = |bytes: &[u8]| verify_key(&view, Snapshot {
+    let snapshot = |bytes: &[u8]| verify_keys(&view, Snapshot {
         bytes, selection_digest: selection_digest(&view, &Sha256::digest(bytes).into()),
-    }, b"key").map(|checked| checked.value == Some(b"selected".as_slice()));
+    }, [b"key"]).map(|checked| checked.values == [Some(b"selected".as_slice())]);
     let put = |key: &[u8], value: &[u8]| {
         [&[1, key.len() as u8][..], key, &[value.len() as u8], value].concat()
     };

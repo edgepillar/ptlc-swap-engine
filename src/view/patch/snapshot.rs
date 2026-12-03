@@ -1,4 +1,4 @@
-//! Read a key from a separately pinned RC3 momentum database dump.
+//! Read keys from a separately pinned RC3 momentum database dump.
 
 use sha2::{Digest, Sha256};
 
@@ -23,15 +23,15 @@ pub enum Error {
     Frontier,
 }
 
-pub(crate) struct KeyAtAnchor<'a> {
+pub(crate) struct KeysAtAnchor<'a, const N: usize> {
     pub anchor: MomentumId,
     pub snapshot_sha256: Hash,
-    pub value: Option<&'a [u8]>,
+    pub values: [Option<&'a [u8]>; N],
 }
 
-pub(crate) fn verify_key<'a>(
-    view: &View, snapshot: Snapshot<'a>, selected_key: &[u8],
-) -> Result<KeyAtAnchor<'a>, Error> {
+pub(crate) fn verify_keys<'a, const N: usize>(
+    view: &View, snapshot: Snapshot<'a>, selected_keys: [&[u8]; N],
+) -> Result<KeysAtAnchor<'a, N>, Error> {
     if view.producer_selection.is_none() {
         return Err(Error::UnpinnedView);
     }
@@ -45,7 +45,7 @@ pub(crate) fn verify_key<'a>(
     let anchor = view.selection.anchor;
     let mut bytes = snapshot.bytes;
     let mut previous_key = None;
-    let mut value = None;
+    let mut values = [None; N];
     let mut frontier_found = false;
     let mut index_found = false;
     let mut anchor_record_found = false;
@@ -66,14 +66,19 @@ pub(crate) fn verify_key<'a>(
             [0] => frontier_found = data == frontier.as_slice(),
             key if key == height_by_hash.as_slice() => index_found = data == height.as_slice(),
             key if key == entry_by_height.as_slice() => anchor_record_found = !data.is_empty(),
-            key if key == selected_key => value = Some(data),
-            _ => (),
+            _ => {
+                for (selected_key, value) in selected_keys.iter().zip(&mut values) {
+                    if key == *selected_key {
+                        *value = Some(data);
+                    }
+                }
+            }
         }
     }
     if !(frontier_found && index_found && anchor_record_found) {
         return Err(Error::Frontier);
     }
-    Ok(KeyAtAnchor { anchor, snapshot_sha256, value })
+    Ok(KeysAtAnchor { anchor, snapshot_sha256, values })
 }
 
 fn selection_digest(view: &View, snapshot_sha256: &Hash) -> Hash {
