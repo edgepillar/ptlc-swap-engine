@@ -1,15 +1,16 @@
 //! Private content-addressed retention of a matched NoM RPC exchange.
 
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File, TryLockError},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, log::{LockedFile, private_regular, same_inode}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Receipt, contains_capture}};
+use crate::{Hash, log::{LockedFile, open_directory, private_file_options, private_regular, same_inode},
+    scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Receipt, contains_capture}};
 
 const MAGIC: &[u8] = b"PTLC-NOM-RPC-EXCHANGE-v1\0";
 const HEADER: usize = MAGIC.len() + 5 * 32 + 2 * 4;
@@ -87,15 +88,16 @@ pub(crate) struct PrivateDirectory {
 
 impl PrivateDirectory {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let metadata = fs::symlink_metadata(path)?;
+        let path: PathBuf = path.components().collect();
+        let metadata = fs::symlink_metadata(&path)?;
         if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
             return Err(invalid());
         }
-        let directory = File::open(path)?;
+        let directory = open_directory(&path)?;
         if !same_inode(&metadata, &directory.metadata()?) {
             return Err(invalid());
         }
-        Ok(Self { path: path.to_owned(), directory })
+        Ok(Self { path, directory })
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
@@ -131,7 +133,7 @@ impl PrivateDirectory {
         if !create && !private_regular(&fs::symlink_metadata(path)?) {
             return Err(invalid());
         }
-        let file = OpenOptions::new().read(true).write(true).create_new(create).mode(0o600).open(path)?;
+        let file = private_file_options().write(true).create_new(create).open(path)?;
         self.lock_opened(path, file, false)
     }
 
@@ -140,7 +142,7 @@ impl PrivateDirectory {
         if !private_regular(&fs::symlink_metadata(path)?) {
             return Err(invalid());
         }
-        self.lock_opened(path, File::open(path)?, true)
+        self.lock_opened(path, private_file_options().open(path)?, true)
     }
 
     fn lock_opened(&self, path: &Path, file: File, shared: bool) -> io::Result<LockedFile> {

@@ -623,6 +623,12 @@ advisory locks when dropped. A duplicated descriptor can outlive its owner
 without delaying subsequent access. Independently opened readers and writers
 still obey the shared and exclusive lock rules.
 
+The engine opens the selected storage directories and files with
+`O_NOFOLLOW` on the final path component. Directory opens also require
+`O_DIRECTORY`. Regular-file opens use `O_NONBLOCK` and retain the
+mode, inode and advisory lock checks. Directory paths are normalized
+lexically before those checks. The caller controls the ancestor paths.
+
 ## Offline tests
 
 Use a sibling `ptlc-crypto-core` checkout at

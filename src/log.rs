@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
-    io::{Read, Write},
+    io::{self, Read, Write},
     ops::{Deref, DerefMut},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -23,6 +23,16 @@ pub(crate) fn private_regular(metadata: &Metadata) -> bool {
 
 pub(crate) fn same_inode(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
+}
+
+pub(crate) fn private_file_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    options
 }
 
 /// Owns one advisory lock on a separately opened file description.
@@ -80,11 +90,12 @@ pub(crate) struct Log {
 
 impl Log {
     fn acquire(directory_path: &Path, create: bool, read_only: bool) -> Result<Self, Error> {
-        let info = fs::symlink_metadata(directory_path)?;
+        let directory_path: PathBuf = directory_path.components().collect();
+        let info = fs::symlink_metadata(&directory_path)?;
         if !info.is_dir() || info.mode() & 0o077 != 0 {
             return Err(Error::InvalidJournal);
         }
-        let directory = File::open(directory_path)?;
+        let directory = open_directory(&directory_path)?;
         if !same_inode(&info, &directory.metadata()?) {
             return Err(Error::InvalidJournal);
         }
@@ -92,11 +103,9 @@ impl Log {
         if !create && !private_regular(&fs::symlink_metadata(&path)?) {
             return Err(Error::InvalidJournal);
         }
-        let file = OpenOptions::new()
-            .read(true)
+        let file = private_file_options()
             .append(!read_only)
             .create_new(create)
-            .mode(0o600)
             .open(&path)?;
         let file = match LockedFile::try_acquire(file, read_only) {
             Ok(file) => file,

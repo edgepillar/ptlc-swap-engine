@@ -188,6 +188,31 @@ fn read_only_journal_reviewers_share_access_and_exclude_writers() {
 }
 
 #[test]
+fn storage_opens_normalize_directory_suffixes_and_keep_private_regular_files() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let journal_path = directory();
+    let suffixed = journal_path.join("./");
+    let writer = RecoveryJournal::create(&suffixed, &terms).unwrap();
+    assert!(matches!(RecoveryJournal::open_for_review(&journal_path, &terms), Err(Error::Busy)));
+    drop(writer);
+    let review = RecoveryJournal::open_for_review(&suffixed, &terms).unwrap();
+    assert_eq!(review.status().unwrap(), Status::Empty);
+    let log_path = journal_path.join("nom-recovery-v1.log");
+    assert!(log::private_regular(&fs::metadata(log_path).unwrap()));
+
+    let archive_path = directory();
+    let archive = archive::PrivateDirectory::open(&archive_path.join("./")).unwrap();
+    let capture = archive.path("capture");
+    assert_eq!(capture.as_os_str(), archive_path.join("capture").as_os_str());
+    archive.retain(&capture, b"retained evidence", 64).unwrap();
+    let file = archive.open_read(&capture).unwrap();
+    assert!(log::private_regular(&file.metadata().unwrap()));
+    assert_eq!(archive.read_file(&capture, &file, 64).unwrap(), b"retained evidence");
+    assert_eq!(log::open_directory(&capture).unwrap_err().raw_os_error(), Some(libc::ENOTDIR));
+}
+
+#[test]
 fn refuses_changed_terms_and_a_torn_tail_without_repair() {
     let mut fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();
