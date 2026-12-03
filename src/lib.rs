@@ -5,6 +5,7 @@
 
 mod log;
 mod rpc;
+pub mod scan;
 
 pub use rpc::{RpcError, RpcObservation};
 
@@ -365,6 +366,12 @@ impl<'a> RecoveryJournal<'a> {
     pub fn status(&self) -> Result<Status, Error> {
         self.log.check()?;
         Ok(self.state.status())
+    }
+
+    /// Return the public completion if it has already passed durable recovery.
+    pub fn retained_completion(&self) -> Result<Option<Signature>, Error> {
+        self.log.check()?;
+        Ok(self.state.completion)
     }
 
     fn append(&mut self, event: Event) -> Result<(), Error> {

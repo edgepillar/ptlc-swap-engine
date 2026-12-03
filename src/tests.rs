@@ -14,6 +14,8 @@ use serde_json::Value;
 
 use super::*;
 
+mod scan_tests;
+
 fn fixed_hex<const N: usize>(value: &Value) -> [u8; N] {
     hex(value).try_into().unwrap()
 }

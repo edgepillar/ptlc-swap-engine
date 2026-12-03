@@ -56,7 +56,7 @@ struct RpcBlock {
     signature: String,
 }
 
-fn as_hex<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
+pub(crate) fn as_hex<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
     if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(RpcError::Encoding);
     }
@@ -104,7 +104,7 @@ fn as_amount(text: &str) -> Result<[u8; 32], RpcError> {
     Ok(amount)
 }
 
-fn decode_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, RpcError> {
+pub(crate) fn decode_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, RpcError> {
     if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
         return Err(RpcError::Encoding);
     }

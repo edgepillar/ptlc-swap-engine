@@ -1,0 +1,277 @@
+//! Bounded read-only scan for an observed NoM unlock send.
+
+use std::io;
+
+use ptlc_crypto_core::nom_unlock::PTLC_CONTRACT;
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+use sha2::{Digest, Sha256};
+
+use crate::{Error, Hash, RecoveryJournal, RpcObservation, Signature, Status, rpc};
+
+const MAX_KNOWN_HASHES: usize = 8;
+const POOL_PAGE_SIZE: u64 = 16;
+const POOL_PAGES: u64 = 4;
+const HISTORY_SIZE: u64 = 64;
+pub const MAX_REPLY_BYTES: usize = 512 * 1024;
+
+/// An already authenticated, caller-selected observer.
+/// The implementation enforces the read cap while receiving the response.
+pub trait ObservationSource {
+    fn source_id(&self) -> Hash;
+    fn read(&mut self, exact_request: &[u8], reply_limit: usize) -> io::Result<Vec<u8>>;
+
+    /// Durably retain the exact matched exchange before the recovery charge.
+    fn retain_match(&mut self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()>;
+}
+
+/// The known hashes and sender window selected for this bounded scan.
+pub struct Window<'a> {
+    pub source_id: Hash,
+    pub first_request_id: u64,
+    pub known_hashes: &'a [Hash],
+    pub sender: [u8; 20],
+    pub first_account_height: u64,
+}
+
+/// Local reference to a retained request, reply and exact selected object.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Receipt {
+    pub source_id: Hash,
+    pub request_digest: Hash,
+    pub reply_digest: Hash,
+    pub capture_digest: Hash,
+    pub block_hash: Hash,
+}
+
+impl Receipt {
+    pub fn digest(&self) -> Hash {
+        let mut hash = Sha256::new();
+        hash.update(b"Zenon/PTLC/NoM/read-receipt/v1\0");
+        hash.update(self.source_id);
+        hash.update(self.request_digest);
+        hash.update(self.reply_digest);
+        hash.update(self.capture_digest);
+        hash.update(self.block_hash);
+        hash.finalize().into()
+    }
+}
+
+#[derive(Debug)]
+pub enum ScanError {
+    Window,
+    SourceMismatch,
+    Read(io::Error),
+    ReplySize,
+    ReplyShape,
+    ReplyBinding,
+    Retention(io::Error),
+    Journal(Error),
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Recovered { signature: Signature, receipt: Receipt },
+    AlreadyRecorded(Status),
+    NoWitnessInReplies { queries: usize, skipped_objects: usize, pool_limit_reached: bool },
+}
+
+enum Query<'a> {
+    Hash(Hash),
+    Pool { sender: &'a str, page: u64 },
+    Account { sender: &'a str, height: u64 },
+}
+
+impl Query<'_> {
+    fn request(&self, id: u64) -> Vec<u8> {
+        let (method, params) = match self {
+            Self::Hash(hash) => (
+                "ledger.getAccountBlockByHash",
+                json!([hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>()]),
+            ),
+            Self::Pool { sender, page } => ("ledger.getUnconfirmedBlocksByAddress", json!([sender, page, POOL_PAGE_SIZE])),
+            Self::Account { sender, height } => ("ledger.getAccountBlocksByHeight", json!([sender, height, HISTORY_SIZE])),
+        };
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+            .to_string().into_bytes()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    jsonrpc: String,
+    id: u64,
+    result: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+struct BlockList {
+    list: Box<RawValue>,
+    count: u64,
+    more: bool,
+}
+
+impl BlockList {
+    fn captures(&self) -> Result<Vec<Box<RawValue>>, ScanError> {
+        let captures: Option<Vec<Box<RawValue>>> = serde_json::from_str(self.list.get())
+            .map_err(|_| ScanError::ReplyShape)?;
+        Ok(captures.unwrap_or_default())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlockHint {
+    hash: String,
+    address: String,
+    height: u64,
+    to_address: String,
+}
+
+struct Scan<'a, 't, S> {
+    journal: &'a mut RecoveryJournal<'t>,
+    source: &'a mut S,
+    source_id: Hash,
+    contract: String,
+    next_id: u64,
+    queries: usize,
+    skipped: usize,
+}
+
+impl<S: ObservationSource> Scan<'_, '_, S> {
+    fn query(&mut self, query: Query<'_>) -> Result<(Option<Outcome>, u64), ScanError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.queries += 1;
+        let request = query.request(id);
+        let bytes = self.source.read(&request, MAX_REPLY_BYTES).map_err(ScanError::Read)?;
+        if bytes.len() > MAX_REPLY_BYTES {
+            return Err(ScanError::ReplySize);
+        }
+        let reply: Reply = rpc::decode_object(&bytes).map_err(|_| ScanError::ReplyShape)?;
+        if reply.jsonrpc != "2.0" || reply.id != id {
+            return Err(ScanError::ReplyBinding);
+        }
+        let (captures, count) = match query {
+            Query::Hash(_) if reply.result.get() == "null" => return Ok((None, 0)),
+            Query::Hash(_) => (vec![reply.result], 1),
+            Query::Pool { page, .. } => {
+                let list: BlockList = rpc::decode_object(reply.result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
+                let expected = list.count.saturating_sub(page * POOL_PAGE_SIZE).min(POOL_PAGE_SIZE);
+                let captures = list.captures()?;
+                if captures.len() as u64 != expected || list.more {
+                    return Err(ScanError::ReplyBinding);
+                }
+                (captures, list.count)
+            }
+            Query::Account { height, .. } => {
+                let list: BlockList = rpc::decode_object(reply.result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
+                let available = list.count.saturating_sub(height - 1);
+                let captures = list.captures()?;
+                if captures.len() as u64 > HISTORY_SIZE || captures.len() as u64 > available {
+                    return Err(ScanError::ReplyBinding);
+                }
+                (captures, list.count)
+            }
+        };
+
+        let request_digest = Sha256::digest(&request).into();
+        let reply_digest = Sha256::digest(&bytes).into();
+        let mut last_height = 0;
+        for raw in captures {
+            let capture = raw.get().as_bytes();
+            let hint: BlockHint = rpc::decode_object(capture).map_err(|_| ScanError::ReplyShape)?;
+            let block_hash = rpc::as_hex(&hint.hash).map_err(|_| ScanError::ReplyShape)?;
+            let bound = match &query {
+                Query::Hash(expected) => expected == &block_hash,
+                Query::Pool { sender, .. } => *sender == hint.address,
+                Query::Account { sender, height } => *sender == hint.address && hint.height >= *height
+                    && hint.height < *height + HISTORY_SIZE && hint.height <= count && hint.height > last_height,
+            };
+            if !bound {
+                return Err(ScanError::ReplyBinding);
+            }
+            last_height = hint.height;
+            if hint.to_address != self.contract {
+                continue;
+            }
+            let receipt = Receipt {
+                source_id: self.source_id,
+                request_digest,
+                reply_digest,
+                capture_digest: Sha256::digest(capture).into(),
+                block_hash,
+            };
+            let matched = rpc::with_verified(capture, &receipt.capture_digest, &block_hash, |send| {
+                self.journal.recovery.check_short_send(send).map_err(Error::Recovery)
+            });
+            if matched.is_err() {
+                self.skipped += 1;
+                continue;
+            }
+            self.source.retain_match(&receipt, &request, &bytes).map_err(ScanError::Retention)?;
+            let signature = self.journal.recover_from_rpc(RpcObservation {
+                block_json: capture,
+                capture_digest: receipt.capture_digest,
+                block_hash,
+                receipt_digest: receipt.digest(),
+            }).map_err(ScanError::Journal)?;
+            return Ok((Some(Outcome::Recovered { signature, receipt }), count));
+        }
+        Ok((None, count))
+    }
+}
+
+/// Scan known block identifiers, the sender's pool, then one account history window.
+/// Failed or empty reads make no statement about disclosure outside these replies.
+pub fn scan_attempts<S: ObservationSource>(
+    journal: &mut RecoveryJournal<'_>,
+    source: &mut S,
+    window: Window<'_>,
+) -> Result<Outcome, ScanError> {
+    let status = journal.status().map_err(ScanError::Journal)?;
+    if status != Status::Empty {
+        return Ok(Outcome::AlreadyRecorded(status));
+    }
+    if window.first_request_id == 0 || window.first_request_id > u64::MAX - MAX_KNOWN_HASHES as u64 - POOL_PAGES - 1
+        || window.first_account_height == 0 || window.first_account_height > u64::MAX - HISTORY_SIZE
+        || window.known_hashes.len() > MAX_KNOWN_HASHES || window.known_hashes.contains(&[0; 32])
+        || window.sender[0] != 0 || window.sender == [0; 20] || window.source_id == [0; 32]
+    {
+        return Err(ScanError::Window);
+    }
+    if source.source_id() != window.source_id {
+        return Err(ScanError::SourceMismatch);
+    }
+    let hrp = bech32::Hrp::parse("z").map_err(|_| ScanError::Window)?;
+    let sender = bech32::encode::<bech32::Bech32>(hrp, &window.sender).map_err(|_| ScanError::Window)?;
+    let contract = bech32::encode::<bech32::Bech32>(hrp, &PTLC_CONTRACT).map_err(|_| ScanError::Window)?;
+    let mut scan = Scan {
+        journal, source, source_id: window.source_id, contract, next_id: window.first_request_id, queries: 0, skipped: 0,
+    };
+    for hash in window.known_hashes {
+        if let (Some(outcome), _) = scan.query(Query::Hash(*hash))? {
+            return Ok(outcome);
+        }
+    }
+    let mut pool_limit_reached = false;
+    for page in 0..POOL_PAGES {
+        let (outcome, count) = scan.query(Query::Pool { sender: &sender, page })?;
+        if let Some(outcome) = outcome {
+            return Ok(outcome);
+        }
+        pool_limit_reached = count > (page + 1) * POOL_PAGE_SIZE;
+        if !pool_limit_reached {
+            break;
+        }
+    }
+    if let (Some(outcome), _) = scan.query(Query::Account { sender: &sender, height: window.first_account_height })? {
+        return Ok(outcome);
+    }
+    Ok(Outcome::NoWitnessInReplies {
+        queries: scan.queries,
+        skipped_objects: scan.skipped,
+        pool_limit_reached,
+    })
+}

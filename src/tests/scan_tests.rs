@@ -1,0 +1,203 @@
+use std::collections::VecDeque;
+
+use serde_json::json;
+
+use super::*;
+use crate::scan::{MAX_REPLY_BYTES, ObservationSource, Outcome, Receipt, ScanError, Window, scan_attempts};
+
+const SOURCE_ID: Hash = [3; 32];
+const FIRST_ID: u64 = 100;
+
+struct Exchange {
+    method: &'static str,
+    params: Value,
+    body: Vec<u8>,
+}
+
+struct Source {
+    directory: PathBuf,
+    exchanges: VecDeque<Exchange>,
+    calls: u64,
+    retention_fails: bool,
+}
+
+impl Source {
+    fn new(directory: &Path, exchanges: Vec<Exchange>) -> Self {
+        Self { directory: directory.to_owned(), exchanges: exchanges.into(), calls: 0, retention_fails: false }
+    }
+}
+
+impl ObservationSource for Source {
+    fn source_id(&self) -> Hash {
+        SOURCE_ID
+    }
+
+    fn read(&mut self, request: &[u8], reply_limit: usize) -> io::Result<Vec<u8>> {
+        assert_eq!(reply_limit, MAX_REPLY_BYTES);
+        let request: Value = serde_json::from_slice(request).unwrap();
+        let response = self.exchanges.pop_front().expect("unexpected RPC read");
+        assert_eq!(request, json!({ "jsonrpc": "2.0", "id": FIRST_ID + self.calls,
+            "method": response.method, "params": response.params }));
+        self.calls += 1;
+        Ok(response.body)
+    }
+
+    fn retain_match(&mut self, receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()> {
+        if self.retention_fails {
+            return Err(io::Error::other("synthetic retention failure"));
+        }
+        assert_eq!(receipt.source_id, SOURCE_ID);
+        let request_digest: Hash = Sha256::digest(request).into();
+        let reply_digest: Hash = Sha256::digest(reply).into();
+        assert_eq!(receipt.request_digest, request_digest);
+        assert_eq!(receipt.reply_digest, reply_digest);
+        for (name, bytes) in [("matched-request.json", request), ("matched-reply.json", reply)] {
+            let mut file = OpenOptions::new().write(true).create_new(true).open(self.directory.join(name))?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        fs::File::open(&self.directory)?.sync_all()
+    }
+}
+
+fn sender() -> String {
+    serde_json::from_slice::<Value>(SHORT_RPC).unwrap()["address"].as_str().unwrap().to_owned()
+}
+
+fn plan(hashes: &[Hash]) -> Window<'_> {
+    Window {
+        source_id: SOURCE_ID,
+        first_request_id: FIRST_ID,
+        known_hashes: hashes,
+        sender: bech32::decode(&sender()).unwrap().1.try_into().unwrap(),
+        first_account_height: 2,
+    }
+}
+
+fn envelope(id: u64, result: &str) -> Vec<u8> {
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#).into_bytes()
+}
+
+fn hash_query(id: u64, reply: &str) -> Exchange {
+    let hash = serde_json::from_slice::<Value>(SHORT_RPC).unwrap()["hash"].clone();
+    Exchange { method: "ledger.getAccountBlockByHash", params: json!([hash]), body: envelope(id, reply) }
+}
+
+fn pool(id: u64, page: u64, count: u64, blocks: &[&str]) -> Exchange {
+    Exchange {
+        method: "ledger.getUnconfirmedBlocksByAddress",
+        params: json!([sender(), page, 16]),
+        body: envelope(id, &format!(r#"{{"list":[{}],"count":{count},"more":false}}"#, blocks.join(","))),
+    }
+}
+
+fn account(id: u64, count: u64, blocks: &[&str]) -> Exchange {
+    let mut exchange = pool(id, 0, count, blocks);
+    exchange.method = "ledger.getAccountBlocksByHeight";
+    exchange.params = json!([sender(), 2, 64]);
+    exchange
+}
+
+fn short_json() -> &'static str {
+    std::str::from_utf8(SHORT_RPC).unwrap().trim()
+}
+
+fn unrelated() -> String {
+    short_json().replace("z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady", &sender())
+}
+
+#[test]
+fn discovers_and_retains_a_later_pool_page_even_with_more_false() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let irrelevant = unrelated();
+    let mut source = Source::new(&path, vec![
+        hash_query(FIRST_ID, "null"),
+        pool(FIRST_ID + 1, 0, 17, &[irrelevant.as_str(); 16]),
+        pool(FIRST_ID + 2, 1, 17, &[short_json()]),
+    ]);
+    let hashes = [fixtures.short.block_hash];
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let outcome = scan_attempts(&mut journal, &mut source, plan(&hashes)).unwrap();
+    let Outcome::Recovered { signature, receipt } = outcome else { panic!("witness not recovered"); };
+    assert_eq!(signature, fixtures.completion);
+    assert_eq!(receipt.block_hash, hashes[0]);
+    assert_eq!(receipt.capture_digest, <Hash>::from(Sha256::digest(short_json())));
+    assert_eq!(receipt.reply_digest,
+        <Hash>::from(Sha256::digest(fs::read(path.join("matched-reply.json")).unwrap())));
+    drop(journal);
+
+    let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
+    assert!(matches!(scan_attempts(&mut journal, &mut source, plan(&hashes)).unwrap(),
+        Outcome::AlreadyRecorded(Status::LongCompletionRetained)));
+    assert_eq!(journal.retained_completion().unwrap(), Some(fixtures.completion));
+    assert_eq!(source.calls, 3);
+}
+
+#[test]
+fn finds_a_witness_in_account_history_without_pool_visibility() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut source = Source::new(&path, vec![pool(FIRST_ID, 0, 0, &[]), account(FIRST_ID + 1, 2, &[short_json()])]);
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let outcome = scan_attempts(&mut journal, &mut source, plan(&[])).unwrap();
+    assert!(matches!(outcome, Outcome::Recovered { signature, .. } if signature == fixtures.completion));
+    assert_eq!(source.calls, 2);
+}
+
+#[test]
+fn refuses_wrong_request_id_wrong_block_and_malformed_envelope() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let hashes = [fixtures.short.block_hash];
+    let mut wrong_id = Source::new(&path, vec![hash_query(FIRST_ID + 1, short_json())]);
+    assert!(matches!(scan_attempts(&mut journal, &mut wrong_id, plan(&hashes)), Err(ScanError::ReplyBinding)));
+    let long = std::str::from_utf8(LONG_RPC).unwrap().trim();
+    let mut wrong_hash = Source::new(&path, vec![hash_query(FIRST_ID, long)]);
+    assert!(matches!(scan_attempts(&mut journal, &mut wrong_hash, plan(&hashes)), Err(ScanError::ReplyBinding)));
+    let mut envelope_with_error = hash_query(FIRST_ID, short_json());
+    envelope_with_error.body.pop();
+    envelope_with_error.body.extend(br#", "error":{"code":-1,"message":"synthetic fault"}}"#);
+    let mut malformed = Source::new(&path, vec![envelope_with_error]);
+    assert!(matches!(scan_attempts(&mut journal, &mut malformed, plan(&hashes)), Err(ScanError::ReplyShape)));
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+}
+
+#[test]
+fn refuses_over_limit_replies_and_stops_at_the_pool_bound() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let over = Exchange { body: vec![b' '; MAX_REPLY_BYTES + 1], ..pool(FIRST_ID, 0, 0, &[]) };
+    let mut source = Source::new(&path, vec![over]);
+    assert!(matches!(scan_attempts(&mut journal, &mut source, plan(&[])), Err(ScanError::ReplySize)));
+    let irrelevant = unrelated();
+    let mut exchanges: Vec<_> = (0..4).map(|page| pool(FIRST_ID + page, page, 70, &[irrelevant.as_str(); 16])).collect();
+    exchanges.push(account(FIRST_ID + 4, 0, &[]));
+    let mut source = Source::new(&path, exchanges);
+    assert!(matches!(scan_attempts(&mut journal, &mut source, plan(&[])).unwrap(),
+        Outcome::NoWitnessInReplies { queries: 5, skipped_objects: 0, pool_limit_reached: true }));
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+}
+
+#[test]
+fn requires_the_selected_observer_and_retention_before_the_charge() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let hashes = [fixtures.short.block_hash];
+    let mut source = Source::new(&path, vec![hash_query(FIRST_ID, short_json())]);
+    let wrong_source = Window { source_id: [4; 32], ..plan(&hashes) };
+    assert!(matches!(scan_attempts(&mut journal, &mut source, wrong_source), Err(ScanError::SourceMismatch)));
+    assert_eq!(source.calls, 0);
+    source.retention_fails = true;
+    assert!(matches!(scan_attempts(&mut journal, &mut source, plan(&hashes)), Err(ScanError::Retention(_))));
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+    assert_eq!(journal.retained_completion().unwrap(), None);
+}

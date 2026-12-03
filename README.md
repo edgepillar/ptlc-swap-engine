@@ -50,6 +50,31 @@ The long handoff still requires a separately selected signed protobuf
 original. A recovered completion or retained RPC object does not satisfy
 that handoff requirement.
 
+## Read-only attempt scan
+
+`scan::scan_attempts` checks up to eight selected block hashes, up to four
+16-block pages in the selected sender's unconfirmed pool, and up to 64
+blocks from a selected sender account height. It tries these paths in that
+order until it finds a valid short witness. Pool pagination follows the
+reported `count`. The pinned node returns `more` as false on this method.
+[Ledger read methods](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L123-L236).
+
+The `ObservationSource` implementation authenticates the selected source,
+correlates the request at the transport boundary, and caps the incoming
+reply at 512 KiB. The scanner checks the JSON-RPC response ID, query-specific
+hash or sender, account height range, and the matched account signature and
+witness. It requires the source adapter to retain the exact matched request
+and reply before charging the journal. The receipt digest binds the source
+ID, request, reply, selected object and node block hash.
+
+A pool page can shift between reads. An empty result or bounded scan reports
+only the observed replies. A proxy sender beyond the selected sender's
+window can be found when its block hash is supplied. Observations from
+rejected requests and other senders require additional sources. Once the
+journal records a charge, scans return the durable status without issuing
+more requests. `retained_completion` can read a durable public completion
+after reopen.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -76,6 +101,7 @@ cargo test --offline --release
 
 [Native recovery journal verification](evidence/nom-recovery-journal.json).
 [Native RPC witness verification](evidence/nom-rpc-witness.json).
+[Native attempt scan verification](evidence/nom-attempt-scan.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.
