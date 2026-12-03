@@ -449,13 +449,18 @@ earlier checkpoint when available. For a legacy manifest, supply its exact
 snapshot digest in `policy.snapshot`. Both optional fields accept null.
 
 ```sh
+cargo run --offline --release --bin ptlc-recover -- --check RECOVERY_CONFIG.json
 cargo run --offline --release --bin ptlc-recover -- --finish RECOVERY_CONFIG.json
 ```
 
-The command shares the read-only journal lock and takes exclusive ownership
-of the view history. It checks the selected retained evidence and commits at
-most one checkpoint. The result gives the manifest, checkpoint and snapshot
-digests and the observed momentum tip. Errors report fixed codes. After
+`--check` uses shared read-only locks for the journal and view history. It
+validates the retained evidence and reports the current history head and
+either `append_checkpoint` or `already_recorded`. The check applies to the
+history held open during the command. `--finish` shares the read-only journal
+lock, takes exclusive ownership of the history, rechecks the selected evidence
+and commits at most one checkpoint. Both results give the manifest,
+checkpoint and snapshot digests and the observed momentum tip. Errors report
+fixed codes. After
 `checkpoint_write_outcome_unknown`, reopen the history and recheck the same
 manifest to determine whether the checkpoint was committed. An exact repeat
 at the same head returns the same result. The command uses local files.
@@ -519,6 +524,7 @@ cargo test --offline --release
 [Native collection interruption and offline completion verification](evidence/nom-collection-restart.json).
 [Native manifest-only recovery and legacy compatibility verification](evidence/nom-collection-manifest.json).
 [Native offline recovery command verification](evidence/nom-recovery-cli.json).
+[Native read-only recovery check verification](evidence/nom-recovery-preview.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.

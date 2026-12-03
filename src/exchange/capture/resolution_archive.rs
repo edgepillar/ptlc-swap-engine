@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, RecoveryJournal, ReviewJournal, ShortEvidence, account_rpc, archive::ExchangeArchive, exchange::resolution,
-    funding, payout, reclaim, view::{Leg, View}, view_history::{Checkpoint, PendingAppend, ReviewHistory, ViewHistory}};
+    funding, payout, reclaim, view::{Leg, View}, view_history::{AppendCandidate, Checkpoint, ReviewHistory, ViewHistory}};
 
 use super::{COLLECTION_MAGIC, CaptureArchive, CaptureError, Format, MAX_MANIFEST_BYTES, Manifest, NO_OBJECT, PER_LEG,
     RESOLUTION_PER_LEG, RESOLUTION_REFERENCES, RpcLegEvidence, StoredLeg, load_leg, read_rpc};
@@ -269,19 +269,19 @@ impl CaptureArchive {
     pub(in crate::exchange) fn check_pending_resolution(
         rpc_archive: &ExchangeArchive,
         journal: &RecoveryJournal<'_>,
-        pending: &PendingAppend<'_>,
+        candidate: &AppendCandidate,
         source_id: Hash,
         manifest: &ResolutionManifest,
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<RetainedResolution, CaptureError> {
-        let checkpoint = pending.checkpoint();
+        let checkpoint = candidate.checkpoint;
         if manifest.record.checkpoint != checkpoint.digest {
             return Err(CaptureError::History(crate::view_history::Error::MissingCheckpoint));
         }
         manifest.check_snapshot(&checkpoint.snapshot)?;
         let stored = Self::load_resolution(rpc_archive, journal, source_id, manifest)?;
-        let observation = resolution::observe(journal, pending.view(), funding, assets,
+        let observation = resolution::observe(journal, &candidate.view, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::Resolution)?;
         Ok(RetainedResolution { digest: manifest.digest, checkpoint, observation })

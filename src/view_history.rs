@@ -135,22 +135,23 @@ pub struct ViewHistory {
 /// A verified, retained snapshot with an exclusive claim on the current history tail.
 pub(crate) struct PendingAppend<'a> {
     history: &'a mut ViewHistory,
-    checkpoint: Checkpoint,
-    view: View,
-    already_recorded: bool,
+    candidate: AppendCandidate,
+}
+
+pub(crate) struct AppendCandidate {
+    pub(crate) checkpoint: Checkpoint,
+    pub(crate) view: View,
+    pub(crate) already_recorded: bool,
 }
 
 impl PendingAppend<'_> {
     pub(crate) fn checkpoint(&self) -> Checkpoint {
-        self.checkpoint
-    }
-
-    pub(crate) fn view(&self) -> &View {
-        &self.view
+        self.candidate.checkpoint
     }
 
     pub(crate) fn commit(self) -> Result<Checkpoint, Error> {
-        let Self { history, checkpoint, view, already_recorded } = self;
+        let Self { history, candidate } = self;
+        let AppendCandidate { checkpoint, view, already_recorded } = candidate;
         if !already_recorded {
             history.append_record(checkpoint, view)?;
         }
@@ -353,7 +354,7 @@ impl ViewHistory {
         -> Result<Checkpoint, Error>
     {
         let pending = self.prepare_append(first_request_id, transcript)?;
-        if !pending.already_recorded {
+        if !pending.candidate.already_recorded {
             snapshot_synced();
         }
         pending.commit()
@@ -361,6 +362,23 @@ impl ViewHistory {
 
     pub(crate) fn prepare_append(&mut self, first_request_id: u64, transcript: &Transcript)
         -> Result<PendingAppend<'_>, Error>
+    {
+        let (candidate, raw) = self.check_append(first_request_id, transcript)?;
+        if !candidate.already_recorded {
+            let path = self.directory.digest_path(&candidate.checkpoint.snapshot, "nview");
+            self.directory.retain(&path, &raw, MAX_SNAPSHOT)?;
+        }
+        Ok(PendingAppend { history: self, candidate })
+    }
+
+    pub(crate) fn preview_append(&self, first_request_id: u64, transcript: &Transcript)
+        -> Result<AppendCandidate, Error>
+    {
+        self.check_append(first_request_id, transcript).map(|(candidate, _)| candidate)
+    }
+
+    fn check_append(&self, first_request_id: u64, transcript: &Transcript)
+        -> Result<(AppendCandidate, Vec<u8>), Error>
     {
         self.check()?;
         let view = self.verify(first_request_id, transcript)?;
@@ -371,8 +389,7 @@ impl ViewHistory {
                 if self.load_snapshot(&snapshot)? != raw {
                     return Err(Error::InvalidSnapshot);
                 }
-                let checkpoint = *current;
-                return Ok(PendingAppend { history: self, checkpoint, view, already_recorded: true });
+                return Ok((AppendCandidate { checkpoint: *current, view, already_recorded: true }, raw));
             }
         }
         if self.checkpoints.len() == MAX_RECORDS {
@@ -380,9 +397,7 @@ impl ViewHistory {
         }
         let digest = checkpoint_digest(&self.tail, &snapshot);
         let checkpoint = self.checkpoint(snapshot, digest, &view)?;
-        let path = self.directory.digest_path(&snapshot, "nview");
-        self.directory.retain(&path, &raw, MAX_SNAPSHOT)?;
-        Ok(PendingAppend { history: self, checkpoint, view, already_recorded: false })
+        Ok((AppendCandidate { checkpoint, view, already_recorded: false }, raw))
     }
 
     fn append_record(&mut self, checkpoint: Checkpoint, view: View) -> Result<(), Error> {

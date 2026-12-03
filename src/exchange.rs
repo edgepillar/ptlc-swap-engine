@@ -8,7 +8,7 @@ mod collection;
 pub mod resolution;
 pub use capture::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence,
     ResolutionRpcLegEvidence, RetainedCapture, RetainedResolution, RpcEvidence, RpcLegEvidence};
-pub use collection::{Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks};
+pub use collection::{Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks, RecoveryPreview};
 
 #[derive(Clone, Copy)]
 pub struct LegEvidence<'a> {

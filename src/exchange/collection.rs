@@ -1,7 +1,7 @@
 //! Collect account evidence between the two reads of a selected momentum frontier.
 
 use crate::{Hash, RecoveryJournal, ReviewJournal, account_rpc, archive::ExchangeArchive, funding, payout, scan::ObservationSource,
-    view::{self, MomentumId}, view_history::{self, Checkpoint, PendingAppend, ViewHistory}};
+    view::{self, MomentumId, Transcript}, view_history::{self, Checkpoint, PendingAppend, ReviewHistory, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence,
     RetainedResolution, RpcLegEvidence};
@@ -51,6 +51,20 @@ pub struct Collection<'a, 'terms> {
     pub captures: &'a CaptureArchive,
 }
 
+/// A verified local recovery action at the currently opened history head.
+#[derive(Debug)]
+pub struct RecoveryPreview {
+    pub retained: RetainedResolution,
+    pub current_head: Option<Hash>,
+    pub already_recorded: bool,
+}
+
+struct VerifiedRecovery {
+    preview: RecoveryPreview,
+    first_request_id: u64,
+    transcript: Transcript,
+}
+
 fn read_leg(
     blocks: LegBlocks,
     read: &mut impl FnMut(Hash) -> Result<Hash, CollectionError>,
@@ -68,10 +82,52 @@ fn read_leg(
 fn commit_resolution(pending: PendingAppend<'_>, retained: RetainedResolution)
     -> Result<RetainedResolution, CollectionError>
 {
+    if pending.checkpoint() != retained.checkpoint {
+        return Err(CollectionError::History(view_history::Error::InvalidHistory));
+    }
     pending.commit().map_err(|error| CollectionError::HistoryAfterManifest {
         checkpoint: retained.checkpoint, manifest: retained.digest, error,
     })?;
     Ok(retained)
+}
+
+impl CaptureArchive {
+    /// Check the selected recovery against a shared read-only journal and history.
+    pub fn preview_collection(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ReviewHistory,
+        manifest: &Hash,
+        snapshot: Option<&Hash>,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<RecoveryPreview, CollectionError> {
+        self.verify_collection(rpc_archive, journal.journal(), history.history(), manifest, snapshot, funding, assets)
+            .map(|verified| verified.preview)
+    }
+
+    fn verify_collection(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &RecoveryJournal<'_>,
+        history: &ViewHistory,
+        manifest: &Hash,
+        snapshot: Option<&Hash>,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<VerifiedRecovery, CollectionError> {
+        let manifest = self.read_resolution_manifest(journal, manifest).map_err(CollectionError::Evidence)?;
+        let snapshot = manifest.select_snapshot(snapshot).map_err(CollectionError::Evidence)?;
+        let (id, transcript) = history.retained_transcript(&snapshot).map_err(CollectionError::History)?;
+        let (selection, _) = history.pinned_selection(id).ok_or(CollectionError::ProducerSelectionRequired)?;
+        let candidate = history.preview_append(id, &transcript).map_err(CollectionError::History)?;
+        let retained = Self::check_pending_resolution(rpc_archive, journal, &candidate,
+            selection.source_id, &manifest, funding, assets).map_err(CollectionError::Evidence)?;
+        let current_head = history.latest().map_err(CollectionError::History)?.map(|(checkpoint, _)| checkpoint.digest);
+        let preview = RecoveryPreview { retained, current_head, already_recorded: candidate.already_recorded };
+        Ok(VerifiedRecovery { preview, first_request_id: id, transcript })
+    }
 }
 
 impl<'a, 'terms> Collection<'a, 'terms> {
@@ -128,14 +184,11 @@ impl<'a, 'terms> Collection<'a, 'terms> {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<RetainedResolution, CollectionError> {
-        let manifest = self.captures.read_resolution_manifest(self.journal, manifest).map_err(CollectionError::Evidence)?;
-        let snapshot = manifest.select_snapshot(snapshot).map_err(CollectionError::Evidence)?;
-        let (id, transcript) = self.history.retained_transcript(&snapshot).map_err(CollectionError::History)?;
-        let (selection, _) = self.history.pinned_selection(id).ok_or(CollectionError::ProducerSelectionRequired)?;
-        let pending = self.history.prepare_append(id, &transcript).map_err(CollectionError::History)?;
-        let retained = CaptureArchive::check_pending_resolution(self.rpc_archive, self.journal, &pending,
-            selection.source_id, &manifest, funding, assets).map_err(CollectionError::Evidence)?;
-        commit_resolution(pending, retained)
+        let verified = self.captures.verify_collection(self.rpc_archive, self.journal, self.history,
+            manifest, snapshot, funding, assets)?;
+        let pending = self.history.prepare_append(verified.first_request_id, &verified.transcript)
+            .map_err(CollectionError::History)?;
+        commit_resolution(pending, verified.preview.retained)
     }
 
     pub(super) fn stage<S: ObservationSource>(

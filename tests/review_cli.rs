@@ -40,6 +40,10 @@ fn recover(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish").arg(config).output().unwrap()
 }
 
+fn check_recovery(config: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--check").arg(config).output().unwrap()
+}
+
 fn make_receipt(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--receipt").arg(config).output().unwrap()
 }
@@ -268,6 +272,18 @@ fn recovery_command_completes_one_checkpoint_and_then_repeats_without_writing() 
     let config = recovery_config(&review_config, prior_checkpoint);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let before = retained_files(&root);
+    let preview: Value = {
+        let _read_only = ReadOnlyStores::protect(&root);
+        let output = check_recovery(&input);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+        assert_eq!(retained_files(&root), before);
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    assert_eq!(preview["schema"], "ptlc-nom-collection-recovery-check-v1");
+    assert_eq!(preview["action"], "append_checkpoint");
+    assert_eq!(preview["current_head"], hex(&prior_checkpoint));
     let _read_only = ReadOnlyStores::protect_selected(&root, &["journal", "captures", "rpc"]);
 
     let output = recover(&input);
@@ -278,6 +294,9 @@ fn recovery_command_completes_one_checkpoint_and_then_repeats_without_writing() 
     assert_eq!(result["schema"], "ptlc-nom-collection-recovery-result-v1");
     assert_eq!(result["capture_manifest"], config["capture_manifest"]);
     assert_eq!(result["checkpoint"], review_config["policy"]["expected_head"]);
+    for field in ["capture_manifest", "checkpoint", "snapshot", "tip"] {
+        assert_eq!(result[field], preview[field]);
+    }
     let snapshot = result["snapshot"].as_str().unwrap();
     assert_eq!(hex(&Sha256::digest(fs::read(root.join("views").join(format!("{snapshot}.nview"))).unwrap())), snapshot);
 
@@ -296,6 +315,13 @@ fn recovery_command_completes_one_checkpoint_and_then_repeats_without_writing() 
     let again = recover(&input);
     assert!(again.status.success());
     assert_eq!(again.stdout, output.stdout);
+    assert_eq!(retained_files(&root), after);
+    let checked_again = check_recovery(&input);
+    assert!(checked_again.status.success());
+    let current: Value = serde_json::from_slice(&checked_again.stdout).unwrap();
+    assert_eq!(current["action"], "already_recorded");
+    assert_eq!(current["current_head"], result["checkpoint"]);
+    assert_eq!(current["checkpoint"], result["checkpoint"]);
     assert_eq!(retained_files(&root), after);
 
     fs::write(&input, serde_json::to_vec(&review_config).unwrap()).unwrap();
@@ -317,11 +343,38 @@ fn recovery_command_refuses_unmatched_selections_without_changing_archives() {
         let mut altered = config.clone();
         altered["policy"][field] = json!("09".repeat(32));
         fs::write(&input, serde_json::to_vec(&altered).unwrap()).unwrap();
-        let output = recover(&input);
+        for run in [check_recovery as fn(&Path) -> Output, recover] {
+            let output = run(&input);
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+                json!({"schema":"ptlc-nom-collection-recovery-error-v1", "code":code}));
+            assert_eq!(retained_files(&root), before);
+        }
+    }
+}
+
+#[test]
+fn recovery_check_replays_account_receipts_before_reporting_a_checkpoint() {
+    let root = directory();
+    let input = root.join("recovery input.json");
+    let (review_config, prior_checkpoint) = configure_archives(&root, true);
+    let config = recovery_config(&review_config, prior_checkpoint);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let mut exchanges = fs::read_dir(root.join("rpc")).unwrap();
+    let exchange = exchanges.next().unwrap().unwrap().path();
+    assert!(exchanges.next().is_none());
+    let mut damaged = fs::read(&exchange).unwrap();
+    damaged[0] ^= 1;
+    fs::write(exchange, damaged).unwrap();
+    let before = retained_files(&root);
+
+    for run in [check_recovery as fn(&Path) -> Output, recover] {
+        let output = run(&input);
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
-        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
-            json!({"schema":"ptlc-nom-collection-recovery-error-v1", "code":code}));
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error, json!({"schema":"ptlc-nom-collection-recovery-error-v1","code":"rpc_archive"}));
         assert_eq!(retained_files(&root), before);
     }
 }
