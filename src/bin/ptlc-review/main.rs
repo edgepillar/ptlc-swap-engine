@@ -1,4 +1,4 @@
-use std::{env, io::{self, Write}, path::Path, process::ExitCode};
+use std::{env, io::{self, Write}, num::NonZeroU64, path::Path, process::ExitCode};
 
 use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive, exchange::CaptureArchive, funding,
     exchange::resolution::review::Policy, view::{self, View}, view_history::ViewHistory};
@@ -29,6 +29,7 @@ struct Limits {
     maximum_age_seconds: u64,
     minimum_successors: u64,
     disclosure_budget: Option<funding::DisclosureBudget>,
+    long_confirmation_after_short_seconds: Option<NonZeroU64>,
     #[serde(default)]
     include_funding_sequence: bool,
 }
@@ -67,6 +68,10 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     }
     if limits.include_funding_sequence {
         report["funding_sequence"] = report::funding_sequence(&evaluated.reconciliation);
+    }
+    if let Some(budget) = limits.long_confirmation_after_short_seconds {
+        let timing = evaluated.after_short_claim(budget).map_err(|_| "timing_overflow")?;
+        report["long_confirmation_after_short"] = report::after_short_claim(budget, timing);
     }
     if let Some(required) = inputs.required_journal_checkpoint {
         let reviewed = journal.checkpoint().map_err(config::journal_error)?;

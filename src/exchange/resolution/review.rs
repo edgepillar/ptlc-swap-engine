@@ -1,5 +1,7 @@
 //! Review a stored resolution against a caller-selected head and depth policy.
 
+use std::num::NonZeroU64;
+
 use crate::{Hash, RecoveryJournal, funding, payout, view::{MomentumId, View}, view_history::{self, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
@@ -49,6 +51,58 @@ pub struct Review {
     pub reconciliation: Reconciliation,
     pub short: Option<LegDepth>,
     pub long: Option<LegDepth>,
+    short_claim: Option<ShortClaim>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ShortClaim {
+    receive_hash: Hash,
+    included_at: MomentumId,
+    timestamp: u64,
+    reference_time: u64,
+    long_expires_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AfterShortClaim {
+    pub short_receive_hash: Hash,
+    pub short_included_at: MomentumId,
+    pub short_timestamp: u64,
+    pub long_confirmation: funding::ConfirmationWindow,
+}
+
+impl Review {
+    /// Evaluate a prospective long confirmation after a verified short payout.
+    ///
+    /// The clock and long expiry come from this review's checked inputs.
+    pub fn after_short_claim(&self, budget: NonZeroU64) -> Result<Option<AfterShortClaim>, funding::TimingError> {
+        self.short_claim.map(|claim| claim.assess(budget)).transpose()
+    }
+}
+
+impl ShortClaim {
+    fn assess(self, budget: NonZeroU64) -> Result<AfterShortClaim, funding::TimingError> {
+        let bound = self.reference_time.checked_add(budget.get()).ok_or(funding::TimingError::Overflow)?;
+        Ok(AfterShortClaim {
+            short_receive_hash: self.receive_hash,
+            short_included_at: self.included_at,
+            short_timestamp: self.timestamp,
+            long_confirmation: funding::ConfirmationWindow { bound, expires_at: self.long_expires_at },
+        })
+    }
+}
+
+fn short_claim(
+    view: &View, short: Option<LegResolution>, reference_time: u64, long_expires_at: u64,
+) -> Result<Option<ShortClaim>, Error> {
+    let Some(LegResolution { resolution: Resolution::Claimed(transfer), .. }) = short else {
+        return Ok(None);
+    };
+    let payout = transfer.payout;
+    let timestamp = view.momentum_timestamp(payout.included_at)
+        .ok_or(Error::ConfirmationOutsideView(payout.included_at))?;
+    Ok(Some(ShortClaim { receive_hash: payout.parent.hash, included_at: payout.included_at, timestamp,
+        reference_time, long_expires_at }))
 }
 
 fn depth(view: &View, included: Option<MomentumId>, minimum: u64) -> Result<Depth, Error> {
@@ -103,10 +157,11 @@ pub fn evaluate(
         return Err(Error::StaleTip { age_seconds });
     }
     let reconciliation = reconcile_pair(journal, &pair, funding, assets, short, long).map_err(Error::Replay)?;
+    let short_claim = short_claim(view, reconciliation.current.short, policy.reference_time, funding.long.expires_at)?;
     let assess = |leg| leg_depth(view, leg, policy.minimum_successors);
     let short = reconciliation.current.short.map(assess).transpose()?;
     let long = reconciliation.current.long.map(assess).transpose()?;
-    Ok(Review { policy, tip_timestamp, age_seconds, reconciliation, short, long })
+    Ok(Review { policy, tip_timestamp, age_seconds, reconciliation, short, long, short_claim })
 }
 
 #[cfg(test)]

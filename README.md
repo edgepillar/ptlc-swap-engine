@@ -421,6 +421,24 @@ two confirmation bounds and expirations, and `action_permission: "none"`.
 Receipts bind this report to the selected agreement, view, and reference time.
 The policy relies on separately justified delay bounds and clock assumptions.
 
+#### Check the long confirmation window after a short claim
+
+Set `policy.long_confirmation_after_short_seconds` to a positive integer
+bound for long preparation, submission and confirmation. The review checks
+the selected head and reference time before assessing the short claim.
+
+With a verified short claim in the current view, the report binds the exact
+short contract receive hash, its inclusion momentum and that momentum's
+timestamp. It compares the timestamp to the long expiry. It then adds the
+supplied budget to the checked reference time and tests that bound strictly
+against the same expiry. A short receive at the long expiry is too late, even
+when the short send was confirmed earlier.
+
+The `long_confirmation_after_short` receipt field retains the supplied budget
+and uses `observed_short_claim: null` when the selected view provides no
+verified short claim. It carries `action_permission: "none"`. Payout and
+recipient credit depth remain separate parts of the review.
+
 #### Review the funding sequence
 
 Set `policy.include_funding_sequence` to `true` to compare the momentum

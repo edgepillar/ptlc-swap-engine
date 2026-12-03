@@ -1632,6 +1632,41 @@ fn funding_sequence_report_binds_missing_evidence_without_changing_old_receipts(
 }
 
 #[test]
+fn post_short_claim_timing_binds_the_budget_and_keeps_missing_claim_unobserved() {
+    let root = directory();
+    let input = root.join("post claim timing.json");
+    let receipt = root.join("post claim timing receipt.json");
+    let mut config = configure(&root);
+    let original_archives = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let original = review(&input);
+    assert!(original.status.success());
+    let original: Value = serde_json::from_slice(&original.stdout).unwrap();
+    assert!(original.get("long_confirmation_after_short").is_none());
+
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    write(&config);
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["payload"]["report"]["long_confirmation_after_short"], json!({
+        "long_confirmation_seconds":5, "observed_short_claim":null, "action_permission":"none",
+    }));
+    fs::write(&receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &receipt).status.success());
+
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(6);
+    write(&config);
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(0);
+    write(&config);
+    assert_error(review(&input), "config_format");
+    assert_eq!(retained_files(&root), original_archives);
+}
+
+#[test]
 fn local_review_rejects_oversized_and_ambiguous_config_without_opening_stores() {
     let root = directory();
     let input = root.join("review input.json");
