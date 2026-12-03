@@ -2382,6 +2382,7 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
         "block_hash":witness["block_hash"], "transaction_index":witness["block_index"],
         "raw_block_sha256":witness["block_sha256"],
     }));
+    assert_eq!(review["selected_window"]["status"], "claim_outside_selected_window");
     fs::write(&signed, Vec::from_hex(witness["alternate_transaction_hex"].as_str().unwrap()).unwrap()).unwrap();
     assert_proof_error(run(&config), "bitcoin_claim_capture_digest");
     config["claim_template"]["observed_claim"]["sha256"] = witness["alternate_transaction_sha256"].clone();
@@ -2390,6 +2391,46 @@ fn bitcoin_funding_proof_cli_separates_selected_header_membership_from_chain_sta
     let review = observed(&config);
     assert_eq!(review["alice_pre_signature_nonce"], "different");
     assert_eq!(review["wtxid"], witness["alternate_wtxid"]);
+    assert!(review.get("selected_window").is_none());
+
+    let order: Value = serde_json::from_slice(include_bytes!("../fixtures/bitcoin_claim_order_v1.json")).unwrap();
+    let write_hex = |path: &Path, field: &Value| {
+        fs::write(path, Vec::from_hex(field.as_str().unwrap()).unwrap()).unwrap();
+    };
+    write_hex(&signed, &witness["transaction_hex"]);
+    config["claim_template"]["observed_claim"]["sha256"] = witness["transaction_sha256"].clone();
+    for (name, funding_index_in_claim_block) in [
+        ("later", None), ("before", None), ("same", Some(1)), ("reversed", Some(2)), ("conflict", Some(1)),
+    ] {
+        let case = &order["cases"][name];
+        let fund = &order["funding"][case["funding"].as_str().unwrap()];
+        let claim = &order["claim"][case["claim"].as_str().unwrap()];
+        write_hex(&merkle_block, &fund["hex"]);
+        write_hex(&block, &claim["hex"]);
+        write_hex(&headers, &case["headers_hex"]);
+        config["inclusion"]["block_hash"] = fund["block_hash"].clone();
+        config["header_window"]["anchor_hash"] = case["anchor_hash"].clone();
+        config["header_window"]["anchor_height"] = case["anchor_height"].clone();
+        config["header_window"]["tip_hash"] = case["tip_hash"].clone();
+        config["claim_template"]["observed_claim"]["inclusion"] = json!({
+            "block_hash":claim["block_hash"], "raw_block":block, "sha256":claim["sha256"],
+        });
+        let report = observed(&config);
+        let (status, order) = match case["expected_order"].as_str().unwrap() {
+            order @ ("later_block" | "same_block") => ("ordered", Some(order)),
+            "before_funding" => ("claim_before_funding", None),
+            "conflicting_funding_position" => ("conflicting_funding_position", None),
+            other => panic!("unexpected test order {other}"),
+        };
+        assert_eq!(report["selected_window"], json!({
+            "scope":"selected_linked_window", "headers_sha256":case["headers_sha256"],
+            "funding_height":case["funding_height"], "claim_height":case["claim_height"],
+            "claim_successors":case["claim_successors"], "funding_index_in_claim_block":funding_index_in_claim_block,
+            "status":status, "order":order,
+        }), "{name}");
+        assert_eq!(report["finality"], "not_established");
+        assert_eq!(report["action_permission"], "none");
+    }
 
     config["inclusion"] = Value::Null;
     assert_proof_error(run(&config), "bitcoin_header_window_requires_inclusion");

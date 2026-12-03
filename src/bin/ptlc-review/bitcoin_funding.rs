@@ -201,9 +201,10 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
         "canonicality":"not_established", "finality":"not_established", "unspent_status":"not_established",
         "witness_validity":"not_established", "action_permission":"none",
     });
+    let mut claim = input.claim_template.map(|claim| review_claim_template(&matched, claim)).transpose()?;
     if let Some(pin) = input.header_window {
-        let selected_block = report.inclusion.ok_or("bitcoin_header_window_requires_inclusion")?;
-        let window = review_window(pin, selected_block.block_hash)?;
+        let claim_inclusion = claim.as_ref().and_then(|(_, inclusion)| *inclusion);
+        let (window, placement) = review_window(pin, &matched, claim_inclusion)?;
         let refund = window.refund_clock(contract.refund_locktime());
         let (clock, locktime) = match refund.locktime {
             RefundLocktime::BlockHeight(value) => ("next_block_height", value),
@@ -235,9 +236,12 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
                 "cross_chain_clock_binding":"not_established",
             });
         }
+        if let Some((document, Some(included))) = &mut claim {
+            document["observed_claim"]["selected_window"] = claim_placement_report(window, placement, *included);
+        }
     }
-    if let Some(claim) = input.claim_template {
-        document["claim_template"] = review_claim_template(&matched, claim)?;
+    if let Some((claim, _)) = claim {
+        document["claim_template"] = claim;
     }
     Ok(document)
 }
@@ -245,7 +249,7 @@ pub(super) fn review_proof(path: &Path) -> Result<Value, &'static str> {
 fn review_claim_template(
     matched: &funding_proof::MatchedOutput,
     input: ClaimTemplateInput,
-) -> Result<Value, &'static str> {
+) -> Result<(Value, Option<claim_witness::Inclusion>), &'static str> {
     let bytes = read_bounded(&input.raw_transaction, claim_template::MAX_TEMPLATE_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_claim_read",
         InputError::Size => "bitcoin_claim_size",
@@ -287,15 +291,19 @@ fn review_claim_template(
         }
         document["alice_pre_signature"] = pre_report;
     }
-    if let Some(observed) = input.observed_claim {
-        document["observed_claim"] = review_claim_witness(&template, observed, pre_nonce.as_ref())?;
-    }
-    Ok(document)
+    let included = if let Some(observed) = input.observed_claim {
+        let (report, included) = review_claim_witness(&template, observed, pre_nonce.as_ref())?;
+        document["observed_claim"] = report;
+        included
+    } else {
+        None
+    };
+    Ok((document, included))
 }
 
 fn review_claim_witness(
     claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<&[u8; PRESIGNATURE_BYTES]>,
-) -> Result<Value, &'static str> {
+) -> Result<(Value, Option<claim_witness::Inclusion>), &'static str> {
     let bytes = read_bounded(&input.raw_transaction, claim_witness::MAX_CLAIM_BYTES).map_err(|failure| match failure {
         InputError::Read => "bitcoin_claim_capture_read",
         InputError::Size => "bitcoin_claim_capture_size",
@@ -332,7 +340,35 @@ fn review_claim_witness(
             "different"
         });
     }
-    Ok(report)
+    Ok((report, checked.inclusion))
+}
+
+fn claim_placement_report(
+    window: refund_context::Window, placement: Option<refund_context::ClaimPlacement>,
+    inclusion: claim_witness::Inclusion,
+) -> Value {
+    use refund_context::FundingOrder;
+
+    let mut report = json!({
+        "scope":"selected_linked_window",
+        "headers_sha256":hex(&window.header_bytes_sha256),
+        "funding_height":window.funding_height,
+        "status":"claim_outside_selected_window",
+    });
+    if let Some(placement) = placement {
+        let (status, order) = match placement.order {
+            FundingOrder::LaterBlock => ("ordered", Some("later_block")),
+            FundingOrder::SameBlock => ("ordered", Some("same_block")),
+            FundingOrder::BeforeFunding => ("claim_before_funding", None),
+            FundingOrder::ConflictingFundingPosition => ("conflicting_funding_position", None),
+        };
+        report["status"] = json!(status);
+        report["order"] = json!(order);
+        report["claim_height"] = json!(placement.height);
+        report["claim_successors"] = json!(window.tip.height - placement.height);
+        report["funding_index_in_claim_block"] = json!(inclusion.funding_index);
+    }
+    report
 }
 
 fn witness_error(failure: claim_witness::Error) -> &'static str {
@@ -524,7 +560,9 @@ fn claim_error(failure: claim_template::Error) -> &'static str {
     }
 }
 
-fn review_window(pin: HeaderWindowInput, funding: bitcoin::BlockHash) -> Result<refund_context::Window, &'static str> {
+fn review_window(
+    pin: HeaderWindowInput, funding: &funding_proof::MatchedOutput, claim: Option<claim_witness::Inclusion>,
+) -> Result<(refund_context::Window, Option<refund_context::ClaimPlacement>), &'static str> {
     let anchor = refund_context::Anchor {
         height: pin.anchor_height,
         block_hash: hex(&pin.anchor_hash.0).parse().map_err(|_| "bitcoin_header_anchor")?,
@@ -534,7 +572,12 @@ fn review_window(pin: HeaderWindowInput, funding: bitcoin::BlockHash) -> Result<
         InputError::Read => "bitcoin_header_window_read",
         InputError::Size => "bitcoin_header_window_size",
     })?;
-    refund_context::review(&bytes, anchor, tip, funding).map_err(refund_error)
+    if let Some(claim) = claim {
+        refund_context::review_with_claim(&bytes, anchor, tip, funding, claim).map_err(refund_error)
+    } else {
+        let selected = funding.report().inclusion.ok_or("bitcoin_header_window_requires_inclusion")?;
+        Ok((refund_context::review(&bytes, anchor, tip, selected.block_hash).map_err(refund_error)?, None))
+    }
 }
 
 fn refund_error(failure: refund_context::Error) -> &'static str {
@@ -547,6 +590,8 @@ fn refund_error(failure: refund_context::Error) -> &'static str {
         RefundError::Tip => "bitcoin_header_tip",
         RefundError::Height => "bitcoin_header_height",
         RefundError::FundingBlock => "bitcoin_funding_block_outside_window",
+        RefundError::FundingInclusion => "bitcoin_header_window_requires_inclusion",
+        RefundError::ClaimOutpoint => "bitcoin_claim_window_outpoint",
         RefundError::TimingBounds => "bitcoin_timing_bounds",
         RefundError::TimingOverflow => "bitcoin_timing_overflow",
     }

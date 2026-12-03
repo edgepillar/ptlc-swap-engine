@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use bitcoin::{
-    Block, BlockHash, Transaction, Txid, Witness, Wtxid,
+    Block, BlockHash, OutPoint, Transaction, Txid, Witness, Wtxid,
     consensus::{deserialize, serialize},
     secp256k1::{Message, Secp256k1, XOnlyPublicKey, schnorr::Signature},
 };
@@ -52,6 +52,8 @@ pub struct Inclusion {
     pub block: BlockHash,
     pub index: usize,
     pub block_sha256: [u8; 32],
+    pub spent_outpoint: OutPoint,
+    pub funding_index: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,7 +90,8 @@ pub fn review(
     let alice_nonce_x = check_witness(claim, &witness)?;
     transaction.input[0].witness = witness;
     let txid = claim.report().txid;
-    let inclusion = block.map(|block| check_block(&transaction, txid, block)).transpose()?;
+    let spent_outpoint = claim.funding.report().outpoint;
+    let inclusion = block.map(|block| check_block(&transaction, txid, spent_outpoint, block)).transpose()?;
     Ok(Review {
         txid, wtxid: transaction.compute_wtxid(), transaction_sha256: capture.sha256, alice_nonce_x, inclusion,
     })
@@ -122,7 +125,9 @@ fn check_witness(claim: &MatchedClaim<'_>, witness: &Witness) -> Result<[u8; 32]
     Ok(nonce)
 }
 
-fn check_block(transaction: &Transaction, txid: Txid, selected: BlockCapture<'_>) -> Result<Inclusion, Error> {
+fn check_block(
+    transaction: &Transaction, txid: Txid, spent_outpoint: OutPoint, selected: BlockCapture<'_>,
+) -> Result<Inclusion, Error> {
     let capture = selected.capture;
     if capture.bytes.len() > MAX_BLOCK_BYTES {
         return Err(Error::BlockSize);
@@ -142,6 +147,7 @@ fn check_block(transaction: &Transaction, txid: Txid, selected: BlockCapture<'_>
     }
     let mut ids = HashSet::with_capacity(block.txdata.len());
     let mut member = None;
+    let mut funding_index = None;
     for (index, candidate) in block.txdata.iter().enumerate() {
         let id = candidate.compute_txid();
         if candidate.is_coinbase() != (index == 0) || !ids.insert(id) {
@@ -149,6 +155,9 @@ fn check_block(transaction: &Transaction, txid: Txid, selected: BlockCapture<'_>
         }
         if id == txid {
             member = Some((index, candidate));
+        }
+        if id == spent_outpoint.txid {
+            funding_index = Some(index);
         }
     }
     let (index, member) = member.ok_or(Error::TransactionMissing)?;
@@ -158,5 +167,5 @@ fn check_block(transaction: &Transaction, txid: Txid, selected: BlockCapture<'_>
     if !block.check_witness_commitment() {
         return Err(Error::BlockWitnessCommitment);
     }
-    Ok(Inclusion { block: selected.hash, index, block_sha256: capture.sha256 })
+    Ok(Inclusion { block: selected.hash, index, block_sha256: capture.sha256, spent_outpoint, funding_index })
 }

@@ -228,6 +228,17 @@ the leaf and control block, the last coinbase commitment output, and
 distinct valid witnesses sharing a transaction ID.
 [Native Bitcoin claim witness verification](evidence/bitcoin-claim-witness-native.json).
 
+When the funding proof also supplies a `header_window`, the claim's
+`selected_window` report compares both exact block hashes within that
+window. It identifies a claim outside the selection, a claim before
+funding, or a conflict in the recorded funding position. An ordered
+claim follows funding in a later block or follows the funding
+transaction in the same full block. For a same-block claim the
+funding position in the full block must agree with the funding proof.
+The report binds the window digest, heights and claim successor count
+to the selected branch. Canonicality, finality and spendability require
+their own evidence.
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,

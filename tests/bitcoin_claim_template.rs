@@ -106,6 +106,7 @@ fn bitcoin_claim_block_membership_requires_the_exact_witness_commitment() {
     let included = claim_witness::review(&claim, witness_capture(&raw), Some(pin)).unwrap();
     assert_eq!(included.inclusion, Some(claim_witness::Inclusion {
         block: hash, index: 1, block_sha256: pin.capture.sha256,
+        spent_outpoint: funding.report().outpoint, funding_index: None,
     }));
     let alternative = claim_witness::review(&claim, witness_capture(&alternate), None).unwrap();
     assert_eq!(included.txid, alternative.txid);

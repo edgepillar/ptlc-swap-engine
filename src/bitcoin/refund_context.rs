@@ -4,7 +4,7 @@ use bitcoin::{BlockHash, block::Header, consensus::deserialize};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::RefundLocktime;
+use super::{RefundLocktime, claim_witness, funding_proof};
 
 const HEADER_BYTES: usize = 80;
 const MEDIAN_HEADERS: usize = 11;
@@ -25,6 +25,8 @@ pub enum Error {
     Tip,
     Height,
     FundingBlock,
+    FundingInclusion,
+    ClaimOutpoint,
     TimingBounds,
     TimingOverflow,
 }
@@ -39,6 +41,20 @@ pub struct Window {
     pub header_bytes_sha256: [u8; 32],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClaimPlacement {
+    pub height: u32,
+    pub order: FundingOrder,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FundingOrder {
+    LaterBlock,
+    SameBlock,
+    BeforeFunding,
+    ConflictingFundingPosition,
+}
+
 /// Check a contiguous window between selected hashes. The caller supplies the
 /// anchor height and is responsible for authenticating both pins and chain selection.
 pub fn review(
@@ -47,6 +63,44 @@ pub fn review(
     tip_hash: BlockHash,
     funding_hash: BlockHash,
 ) -> Result<Window, Error> {
+    Ok(check_window(bytes, anchor, tip_hash, funding_hash, None)?.0)
+}
+
+/// Locate the exact funding and claim on one selected header branch.
+/// Same-block order uses the positions from the full witness-committed block.
+pub fn review_with_claim(
+    bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding: &funding_proof::MatchedOutput,
+    claim: claim_witness::Inclusion,
+) -> Result<(Window, Option<ClaimPlacement>), Error> {
+    let funding_report = funding.report();
+    let selected = funding_report.inclusion.ok_or(Error::FundingInclusion)?;
+    if claim.spent_outpoint != funding_report.outpoint {
+        return Err(Error::ClaimOutpoint);
+    }
+    let (window, height) = check_window(bytes, anchor, tip_hash, selected.block_hash, Some(claim.block))?;
+    let placement = height.map(|height| {
+        let order = if height == window.funding_height {
+            match claim.funding_index {
+                Some(index) if index != selected.proof_index as usize => FundingOrder::ConflictingFundingPosition,
+                Some(index) if index < claim.index => FundingOrder::SameBlock,
+                Some(_) => FundingOrder::BeforeFunding,
+                None => FundingOrder::ConflictingFundingPosition,
+            }
+        } else if claim.funding_index.is_some() {
+            FundingOrder::ConflictingFundingPosition
+        } else if height < window.funding_height {
+            FundingOrder::BeforeFunding
+        } else {
+            FundingOrder::LaterBlock
+        };
+        ClaimPlacement { height, order }
+    });
+    Ok((window, placement))
+}
+
+fn check_window(
+    bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding_hash: BlockHash, claim_hash: Option<BlockHash>,
+) -> Result<(Window, Option<u32>), Error> {
     if !(MEDIAN_HEADERS * HEADER_BYTES..=MAX_HEADER_WINDOW_BYTES).contains(&bytes.len()) {
         return Err(Error::WindowSize);
     }
@@ -58,6 +112,7 @@ pub fn review(
     let next_block_height = anchor.height.checked_add(count).ok_or(Error::Height)?;
     let mut previous = None;
     let mut funding_height = None;
+    let mut claim_height = None;
     let mut timestamps = [0; MEDIAN_HEADERS];
     for (offset, raw) in headers.enumerate() {
         let header: Header = deserialize(raw).map_err(|_| Error::HeaderEncoding)?;
@@ -70,6 +125,9 @@ pub fn review(
         if hash == funding_hash {
             funding_height = Some(anchor.height + offset as u32);
         }
+        if Some(hash) == claim_hash {
+            claim_height = Some(anchor.height + offset as u32);
+        }
         timestamps[offset % MEDIAN_HEADERS] = header.time;
         previous = Some(hash);
     }
@@ -77,14 +135,15 @@ pub fn review(
         return Err(Error::Tip);
     }
     timestamps.sort_unstable();
-    Ok(Window {
+    let window = Window {
         anchor,
         tip: Anchor { height: next_block_height - 1, block_hash: tip_hash },
         funding_height: funding_height.ok_or(Error::FundingBlock)?,
         next_block_height,
         tip_median_time_past: timestamps[MEDIAN_HEADERS / 2],
         header_bytes_sha256: Sha256::digest(bytes).into(),
-    })
+    };
+    Ok((window, claim_height))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
