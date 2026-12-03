@@ -356,6 +356,15 @@ fn crash_child() {
         "rpc-charge" => {
             journal.recover_from_rpc_with(rpc_observation(SHORT_RPC, fixtures.short.block_hash), pause).unwrap();
         }
+        "limited-rpc-write" => {
+            let observed = || rpc_observation(SHORT_RPC, fixtures.short.block_hash);
+            assert!(matches!(journal.recover_from_rpc(observed()), Err(Error::Storage(error))
+                if error.raw_os_error() == Some(libc::EFBIG)));
+            assert_eq!(journal.state.status(), Status::Empty);
+            assert!(matches!(journal.status(), Err(Error::WriteOutcomeUnknown)));
+            assert!(matches!(journal.retained_completion(), Err(Error::WriteOutcomeUnknown)));
+            assert!(matches!(journal.recover_from_rpc(observed()), Err(Error::WriteOutcomeUnknown)));
+        }
         "rpc-receipt" => {
             let capture = scan_tests::short_json().as_bytes();
             let receipt = Value::String(env::var("PTLC_RECOVERY_TEST_RECEIPT").unwrap());
@@ -407,6 +416,34 @@ fn kill_after_charge_preserves_unknown_without_retry() {
     assert_eq!(journal.status().unwrap(), Status::RecoveryOutcomeUnknown);
     assert!(matches!(journal.recover(observation(&fixtures.short)), Err(Error::RecoveryOutcomeUnknown)));
     assert!(matches!(journal.retain_long(selection(&fixtures.long)), Err(Error::OutOfOrder)));
+}
+
+#[test]
+fn partial_rpc_charge_write_preserves_the_torn_journal_and_refuses_reopen() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let opening = journal.checkpoint().unwrap();
+    drop(journal);
+    let log = path.join("nom-recovery-v1.log");
+    let initial = fs::read(&log).unwrap();
+
+    let output = Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ || exit 2\nulimit -f 1 || exit 2\nexec \"$@\"", "ptlc-journal-limit"])
+        .arg(env::current_exe().unwrap())
+        .args(["--exact", "tests::crash_child", "--nocapture"])
+        .env("PTLC_RECOVERY_TEST_CUT", "limited-rpc-write")
+        .env("PTLC_RECOVERY_TEST_DIR", &path)
+        .output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+    let torn = fs::read(&log).unwrap();
+    assert!(torn.starts_with(&initial));
+    assert!(torn.len() > initial.len() && torn.len() < SHORT_RPC.len());
+    assert!(matches!(RecoveryJournal::open_with_checkpoint(&path, &terms, Some(opening)), Err(Error::InvalidJournal)));
+    assert!(matches!(RecoveryJournal::open_for_review_with_checkpoint(&path, &terms, Some(opening)), Err(Error::InvalidJournal)));
+    assert_eq!(fs::read(log).unwrap(), torn);
 }
 
 #[test]

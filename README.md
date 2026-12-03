@@ -768,6 +768,8 @@ journal tests kill a child holding the journal lock after each durable
 transition from short charge through handoff. They also replay a sealed scan
 receipt after the short charge survives process termination and check that
 recovery remains unknown.
+A file-size limit in a separate test process exercises a partial charge
+write. Reopening rejects the torn journal and preserves its bytes.
 The HTTP tests also require curl and use synthetic replies over an ephemeral
 loopback listener. Set `PTLC_TEST_CURL` to select a trusted executable explicitly.
 
