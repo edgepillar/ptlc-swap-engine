@@ -1,13 +1,13 @@
 use std::{cmp::Ordering, path::Path};
 
 use ptlc_swap_engine::{
-    bitcoin::{funding_proof, funding_spends::Spend, refund_context::Anchor, view_comparison},
+    bitcoin::{claim_witness::Completion, funding_proof, funding_spends::Spend, refund_context::Anchor, view_comparison},
     view::{self, PinnedBranch},
 };
 use serde_json::{Value, json};
 
 use super::{
-    bitcoin_funding::{CrossChainFundingReview, ProofEvaluation, ProofView, evaluate_proof},
+    bitcoin_funding::{CompletionObservation, CrossChainFundingReview, ProofEvaluation, ProofView, evaluate_proof},
     config::hex,
     observation_report::momentum,
 };
@@ -73,7 +73,47 @@ pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation)
             "action_permission":"none",
         }),
     }
+    match (&left.adaptor_completion, &right.adaptor_completion) {
+        (Some(left), Some(right)) => report["adaptor_completion"] = compare_completion(left, right)?,
+        (None, None) => (),
+        _ => report["adaptor_completion"] = json!({"status":"both_completion_observations_required"}),
+    }
     Ok(report)
+}
+
+fn compare_completion(left: &CompletionObservation, right: &CompletionObservation) -> Result<Value, &'static str> {
+    if left.binding != right.binding {
+        return Err("bitcoin_compare_completion_binding");
+    }
+    let left_placement = left.placement.spend;
+    let right_placement = right.placement.spend;
+    let placement_relation = match (left_placement, right_placement) {
+        (Some(a), Some(b)) if a == b => "same_position",
+        (Some(a), Some(b)) if a.txid == b.txid && a.wtxid == b.wtxid => "same_witness_different_position",
+        (Some(_), Some(_)) => "different_witnesses_in_selected_archives",
+        (Some(_), None) => "verified_position_only_in_left",
+        (None, Some(_)) => "verified_position_only_in_right",
+        (None, None) => "no_verified_position",
+    };
+    let binding = left.binding;
+    Ok(json!({
+        "status":"compared","placement_relation":placement_relation,
+        "claim_template_sha256":hex(&binding.template_sha256),
+        "alice_pre_signature_sha256":hex(&binding.pre_signature_sha256),"adaptor_point":hex(&binding.adaptor_point),
+        "linked_completion_verified_in_inputs":left.check == Completion::Matched || right.check == Completion::Matched,
+        "left":completion_side(left),"right":completion_side(right),
+        "public_disclosure_time":"not_established","canonicality":"not_established","finality":"not_established",
+        "action_permission":"none",
+    }))
+}
+
+fn completion_side(observation: &CompletionObservation) -> Value {
+    json!({
+        "capture":{"txid":observation.capture.txid.to_string(),"wtxid":observation.capture.wtxid.to_string()},
+        "linked_completion_verified":observation.check == Completion::Matched,
+        "archive_sha256":hex(&observation.archive_sha256),"placement_status":observation.placement.status,
+        "position":observation.placement.spend.as_ref().map(spend),
+    })
 }
 
 fn compare_cross_chain_funding(left: &CrossChainFundingReview, right: &CrossChainFundingReview) -> Result<Value, &'static str> {

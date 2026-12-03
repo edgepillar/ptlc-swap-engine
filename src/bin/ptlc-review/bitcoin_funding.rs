@@ -116,6 +116,8 @@ struct ObservedClaimInput {
     verify_adaptor_completion: bool,
     #[serde(default)]
     verify_completion_placement: bool,
+    #[serde(default)]
+    compare_completion_placement: bool,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +212,34 @@ pub(super) struct ProofEvaluation {
     pub funding: funding_proof::Review,
     pub view: Option<ProofView>,
     pub cross_chain_funding: Option<CrossChainFundingReview>,
+    pub adaptor_completion: Option<CompletionObservation>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct CompletionBinding {
+    pub template_sha256: [u8; 32],
+    pub pre_signature_sha256: [u8; 32],
+    pub adaptor_point: [u8; 33],
+}
+
+pub(super) struct CompletionObservation {
+    pub binding: CompletionBinding,
+    pub capture: funding_spends::TransactionIdentity,
+    pub check: claim_witness::Completion,
+    pub placement: CompletionPlacement,
+    pub archive_sha256: [u8; 32],
+}
+
+#[derive(Clone, Copy)]
+struct CompletionRequest {
+    check: claim_witness::Completion,
+    comparison: Option<CompletionBinding>,
+    capture: funding_spends::TransactionIdentity,
+}
+
+pub(super) struct CompletionPlacement {
+    pub status: &'static str,
+    pub spend: Option<funding_spends::Spend>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -306,6 +336,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let mut archive_resolution = None;
     let mut view = None;
     let mut cross_chain_funding = None;
+    let mut adaptor_completion = None;
     if let Some(pin) = input.header_window {
         let claim_spend = claim.as_ref().and_then(|claim| claim.spend);
         let refund_spend = observed_refund.as_ref().map(|(_, spend)| *spend);
@@ -389,8 +420,13 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                 window, archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
             );
             if let (Some(claim), Some(completion)) = (&mut claim, requested_completion) {
+                let placement = completion_placement(archive, resolved, completion.check);
                 claim.report["observed_claim"]["adaptor_completion_placement"] =
-                    archive_completion_report(window, archive, resolved, completion);
+                    archive_completion_report(window, archive, &placement);
+                adaptor_completion = completion.comparison.map(|binding| CompletionObservation {
+                    binding, capture: completion.capture, check: completion.check, placement,
+                    archive_sha256: archive.archive_sha256,
+                });
             }
         }
         view = Some(checked);
@@ -406,7 +442,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     } else if has_both_spends {
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
-    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding })
+    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, adaptor_completion })
 }
 
 fn review_cross_chain_funding(
@@ -553,34 +589,40 @@ fn archive_resolution_report(
     report
 }
 
-fn archive_completion_report(
-    window: refund_context::Window, archive: &funding_spends::Review, resolved: ArchiveResolution,
+fn completion_placement(
+    archive: &funding_spends::Review, resolved: ArchiveResolution,
     completion: claim_witness::Completion,
-) -> Value {
+) -> CompletionPlacement {
     use ArchiveResolution::*;
     use funding_spends::Resolution::*;
 
     let (status, claim) = match (completion, resolved, archive.spends.as_slice()) {
         (claim_witness::Completion::DifferentNonce, _, _) => ("different_nonce", None),
-        (_, Observed(ClaimObserved), [spend]) => ("verified_in_selected_archive", Some(spend)),
+        (_, Observed(ClaimObserved), [spend]) => ("verified_in_selected_archive", Some(*spend)),
         (_, Observed(NoSpendObserved), _) => ("claim_not_observed_in_archive", None),
         (_, Observed(DifferentWitness), _) => ("different_witness_in_archive", None),
         (_, Observed(ConflictingSpends | SpendBeforeFunding) | ConflictingEvidence | FundingOrderConflict, _) =>
             ("conflicting_spend_evidence", None),
         _ => ("claim_not_matched_in_archive", None),
     };
-    let position = claim.map(|spend| json!({
+    CompletionPlacement { status, spend: claim }
+}
+
+fn archive_completion_report(
+    window: refund_context::Window, archive: &funding_spends::Review, placement: &CompletionPlacement,
+) -> Value {
+    let position = placement.spend.map(|spend| json!({
         "block_hash":spend.block.to_string(),"height":spend.height,"transaction_index":spend.transaction_index,
         "input_index":spend.input_index,"txid":spend.txid.to_string(),"wtxid":spend.wtxid.to_string(),
         "funding_order":if spend.height == window.funding_height { "after_funding_in_same_block" } else { "later_block" },
         "successors":window.tip.height - spend.height,
     }));
-    let refund_at_inclusion = claim.map(|_| match archive.sole_spend_refund_clock() {
+    let refund_at_inclusion = placement.spend.map(|_| match archive.sole_spend_refund_clock() {
         Some(clock) => json!({"status":if clock.passed() { "satisfied" } else { "locked" },"clock":inclusion_clock_report(clock)}),
         None => json!({"status":"not_established"}),
     });
     json!({
-        "status":status,"scope":"complete_funding_block_archive","archive_sha256":hex(&archive.archive_sha256),
+        "status":placement.status,"scope":"complete_funding_block_archive","archive_sha256":hex(&archive.archive_sha256),
         "headers_sha256":hex(&window.header_bytes_sha256),"position":position,"refund_lock_at_inclusion":refund_at_inclusion,
         "canonicality":"not_established","finality":"not_established","action_permission":"none",
     })
@@ -616,7 +658,7 @@ struct ClaimReview {
     report: Value,
     spend: Option<ObservedSpend>,
     nom: Option<NomFundingContext>,
-    archive_completion: Option<claim_witness::Completion>,
+    archive_completion: Option<CompletionRequest>,
 }
 
 struct NomFundingContext {
@@ -700,7 +742,10 @@ impl ObservedSpend {
 
 fn review_claim_witness(
     claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<claim_witness::CompletionPin<'_>>,
-) -> Result<(Value, ObservedSpend, Option<claim_witness::Completion>), &'static str> {
+) -> Result<(Value, ObservedSpend, Option<CompletionRequest>), &'static str> {
+    if input.compare_completion_placement && !input.verify_completion_placement {
+        return Err("bitcoin_claim_comparison_requires_completion_placement");
+    }
     if input.verify_completion_placement && !input.verify_adaptor_completion {
         return Err("bitcoin_claim_placement_requires_adaptor_completion");
     }
@@ -743,7 +788,18 @@ fn review_claim_witness(
         });
     }
     let spend = ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion };
-    Ok((report, spend, if input.verify_completion_placement { completion } else { None }))
+    let comparison = if input.compare_completion_placement {
+        let pin = completion_pin.ok_or("bitcoin_claim_adaptor_completion_requires_pre_signature")?;
+        report["adaptor_completion_comparison"] = json!("requested");
+        Some(CompletionBinding { template_sha256: claim.report().raw_template_sha256,
+            pre_signature_sha256: Sha256::digest(pin.wire).into(), adaptor_point: pin.adaptor_point })
+    } else {
+        None
+    };
+    let request = completion.filter(|_| input.verify_completion_placement).map(|check| CompletionRequest {
+        check, comparison, capture: spend.identity(),
+    });
+    Ok((report, spend, request))
 }
 
 fn review_refund_witness(

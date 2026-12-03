@@ -2604,10 +2604,88 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             earlier["header_window"]["headers"] = json!(earlier_path);
             earlier["header_window"]["tip_hash"] = archive[0]["hash"].clone();
             earlier["header_window"]["block_archive"].as_array_mut().unwrap().truncate(1);
-            let earlier = report(&earlier);
-            let absent = &earlier["claim_template"]["observed_claim"]["adaptor_completion_placement"];
+            let earlier_review = report(&earlier);
+            let absent = &earlier_review["claim_template"]["observed_claim"]["adaptor_completion_placement"];
             assert_eq!(absent["status"], "claim_not_observed_in_archive");
             assert_eq!(absent["position"], Value::Null);
+
+            let compare_proofs = |flag: &str, left: &Value, right: &Value| {
+                let left_path = root.join("completion-left.json");
+                let right_path = root.join("completion-right.json");
+                fs::write(&left_path, serde_json::to_vec(left).unwrap()).unwrap();
+                fs::write(&right_path, serde_json::to_vec(right).unwrap()).unwrap();
+                Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).arg(left_path).arg(right_path).output().unwrap()
+            };
+            let compared = |flag: &str, left: &Value, right: &Value| {
+                let output = compare_proofs(flag, left, right);
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                let result = String::from_utf8(output.stdout).unwrap();
+                assert!(!result.contains(root.to_str().unwrap()));
+                serde_json::from_str::<Value>(&result).unwrap()
+            };
+            let legacy = compared("--bitcoin-compare", &config, &earlier);
+            assert!(legacy.get("adaptor_completion").is_none());
+            let mut linked = config.clone();
+            linked["claim_template"]["observed_claim"]["compare_completion_placement"] = json!(true);
+            let partial = compared("--bitcoin-compare", &linked, &earlier);
+            assert_eq!(partial["adaptor_completion"], json!({"status":"both_completion_observations_required"}));
+            let same = compared("--bitcoin-compare", &linked, &linked);
+            assert_eq!(same["adaptor_completion"]["placement_relation"], "same_position");
+            earlier["claim_template"]["observed_claim"]["compare_completion_placement"] = json!(true);
+            let earlier_result = compared("--bitcoin-compare", &linked, &earlier);
+            assert_eq!(earlier_result["relation"], "right_tip_is_ancestor");
+            let evidence = &earlier_result["adaptor_completion"];
+            assert_eq!(evidence["placement_relation"], "verified_position_only_in_left");
+            assert_eq!(evidence["linked_completion_verified_in_inputs"], true);
+            assert_eq!(evidence["left"]["position"]["wtxid"], claim["wtxid"]);
+            assert_eq!(evidence["right"]["position"], Value::Null);
+            assert_eq!(evidence["right"]["linked_completion_verified"], true);
+            assert_eq!(evidence["public_disclosure_time"], "not_established");
+            assert_eq!(evidence["action_permission"], "none");
+            let opposite = compared("--bitcoin-compare", &earlier, &linked);
+            assert_eq!(opposite["adaptor_completion"]["placement_relation"], "verified_position_only_in_right");
+            let receipt = compared("--bitcoin-comparison-receipt", &linked, &earlier);
+            assert_eq!(&receipt["payload"]["report"]["adaptor_completion"], evidence);
+
+            let original_block = fs::read(root.join("block-2.bin")).unwrap();
+            let mut reincluded: Block = deserialize(&original_block).unwrap();
+            reincluded.header.time += 1;
+            for nonce in 0..64 {
+                reincluded.header.nonce = nonce;
+                if reincluded.header.target().is_met_by(reincluded.block_hash()) { break; }
+            }
+            assert!(reincluded.header.target().is_met_by(reincluded.block_hash()));
+            let reincluded_hash = reincluded.block_hash().to_string();
+            let mut other_headers = header_bytes[..2 * 80].to_vec();
+            other_headers.extend(serialize(&reincluded.header));
+            let other_headers_path = root.join("reincluded-claim-headers.bin");
+            fs::write(&other_headers_path, other_headers).unwrap();
+            let other_block_path = root.join("reincluded-claim-block.bin");
+            let other_block = serialize(&reincluded);
+            fs::write(&other_block_path, &other_block).unwrap();
+            let mut other = linked.clone();
+            other["header_window"]["headers"] = json!(other_headers_path);
+            other["header_window"]["tip_hash"] = json!(reincluded_hash);
+            let blocks = other["header_window"]["block_archive"].as_array_mut().unwrap();
+            blocks.truncate(2);
+            blocks[1] = json!({"height":2,"block_hash":reincluded_hash,"raw_block":other_block_path,
+                "sha256":hex(&Sha256::digest(&other_block))});
+            let reinclusion = compared("--bitcoin-compare", &linked, &other);
+            assert_eq!(reinclusion["relation"], "diverged");
+            let evidence = &reinclusion["adaptor_completion"];
+            assert_eq!(evidence["placement_relation"], "same_witness_different_position");
+            assert_eq!(evidence["right"]["position"]["block_hash"], reincluded_hash);
+            assert_eq!(evidence["right"]["position"]["wtxid"], claim["wtxid"]);
+
+            let other_pre = &presignatures["cases"][0];
+            earlier["claim_template"]["alice_pre_signature"] = json!({
+                "expected_adaptor_point":other_pre["expected_adaptor_point"],"wire_hex":other_pre["wire_hex"],
+            });
+            let mismatch = compare_proofs("--bitcoin-compare", &linked, &earlier);
+            assert_eq!(mismatch.status.code(), Some(1));
+            assert!(mismatch.stdout.is_empty());
+            assert_eq!(serde_json::from_slice::<Value>(&mismatch.stderr).unwrap(),
+                json!({"schema":"ptlc-bitcoin-view-comparison-error-v1","code":"bitcoin_compare_completion_binding"}));
 
             config["claim_template"]["observed_claim"]["raw_transaction"] =
                 json!(write("different-claim-witness.bin", &claim["alternate_transaction_hex"]));

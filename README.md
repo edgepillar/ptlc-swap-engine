@@ -228,6 +228,15 @@ available. Missing or conflicting evidence carries a separate status.
 The result describes the selected archive and leaves canonicality, finality
 and action authority to their separate checks.
 
+To compare completion placement in two selected archives, set
+`observed_claim.compare_completion_placement` on both inputs to
+`--bitcoin-compare` or `--bitcoin-comparison-receipt`. Both observations must
+use the same claim template, pre-signature and full adaptor point. The
+comparison reports linked completion verification separately from position.
+A shorter or different archive can lose a verified position while the
+matching signature remains verified in the supplied inputs. Public
+disclosure time, canonicality and finality remain unestablished.
+
 To bind the witness to an independently selected header, add `inclusion`
 inside `observed_claim`. Supply `block_hash` in display order, `raw_block`
 as the full consensus-serialized block, and its independently selected
