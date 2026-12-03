@@ -38,6 +38,22 @@ pub struct Review {
     pub transitions: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Relation {
+    Same,
+    LeftIsPrefix,
+    RightIsPrefix,
+    Diverged,
+}
+
+pub struct Comparison {
+    pub relation: Relation,
+    pub required: Checkpoint,
+    pub common: Checkpoint,
+    pub left: Review,
+    pub right: Review,
+}
+
 #[derive(Debug)]
 pub enum Error {
     InvalidHistory,
@@ -103,6 +119,26 @@ impl History {
         let selected = history.checkpoints.iter().find(|entry| entry.digest == checkpoint)
             .copied().ok_or(Error::MissingCheckpoint)?;
         Ok((history.summary()?, selected))
+    }
+
+    /// Compare two complete histories containing an independently retained common checkpoint.
+    /// Both log locks are shared. The relation describes history structure only.
+    pub fn compare(left: &Path, right: &Path, required: Hash) -> Result<Comparison, Error> {
+        let left = Self::open_using(left, true)?;
+        let right = Self::open_using(right, true)?;
+        let mut shared = left.checkpoints.iter().zip(&right.checkpoints).take_while(|(a, b)| a == b);
+        let required = shared.find(|(entry, _)| entry.digest == required)
+            .map(|(entry, _)| *entry).ok_or(Error::MissingCheckpoint)?;
+        let common = shared.last().map_or(required, |(entry, _)| *entry);
+        let left_review = left.summary()?;
+        let right_review = right.summary()?;
+        let relation = match (left_review.head == common, right_review.head == common) {
+            (true, true) => Relation::Same,
+            (true, false) => Relation::LeftIsPrefix,
+            (false, true) => Relation::RightIsPrefix,
+            (false, false) => Relation::Diverged,
+        };
+        Ok(Comparison { relation, required, common, left: left_review, right: right_review })
     }
 
     fn open_using(directory: &Path, read_only: bool) -> Result<Self, Error> {

@@ -2918,6 +2918,116 @@ fn bitcoin_evidence_history_reopens_and_refuses_stale_rollback_or_torn_records()
 }
 
 #[test]
+fn bitcoin_evidence_history_compares_restored_copies_at_external_checkpoint() {
+    use ptlc_swap_engine::bitcoin::evidence_history::{Checkpoint, History, Transition};
+    use std::collections::BTreeMap;
+
+    let primary = directory();
+    let old_backup = directory();
+    let restored = directory();
+    let fork = directory();
+    let log_name = "bitcoin-evidence-history-v1.log";
+    let initial_bytes = b"synthetic initial proof receipt\n";
+    let saved_bytes = b"synthetic proof receipt at the saved checkpoint\n";
+    let initial = History::create(&primary, initial_bytes).unwrap().summary().unwrap().head;
+
+    let snapshot = |path: &Path| -> BTreeMap<_, _> {
+        fs::read_dir(path).unwrap().map(|file| {
+            let file = file.unwrap();
+            (file.file_name(), fs::read(file.path()).unwrap())
+        }).collect()
+    };
+    let copy = |source: &Path, target: &Path| {
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+        }
+        assert_eq!(snapshot(source), snapshot(target));
+    };
+    let append = |path: &Path, parent: Checkpoint, previous_proof: &[u8], next_proof: &[u8], comparison: &[u8]| {
+        History::open(path).unwrap().append(parent.digest, Transition { previous_proof, next_proof, comparison })
+            .unwrap().checkpoint
+    };
+    let compare = |left: &Path, right: &Path, checkpoint: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-history-compare")
+            .arg(left).arg(right).arg(checkpoint).output().unwrap()
+    };
+    let checked = |output: Output| {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stderr.is_empty());
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(!report.contains(env::temp_dir().to_str().unwrap()));
+        serde_json::from_str::<Value>(&report).unwrap()
+    };
+    let refused = |output: Output, code: &str| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-bitcoin-evidence-history-error-v1","code":code}));
+    };
+
+    copy(&primary, &old_backup);
+    let saved = append(&primary, initial, initial_bytes, saved_bytes, b"synthetic saved comparison\n");
+    let initial_pin = hex(&initial.digest);
+    let saved_pin = hex(&saved.digest);
+    copy(&primary, &restored);
+    copy(&primary, &fork);
+
+    let unchanged = [&primary, &old_backup, &restored, &fork].map(|path| snapshot(path));
+    let identical = checked(compare(&primary, &restored, &saved_pin));
+    assert_eq!(identical["schema"], "ptlc-bitcoin-evidence-history-comparison-v1");
+    assert_eq!(identical["relation"], "same");
+    assert_eq!(identical["required_checkpoint"]["checkpoint"], saved_pin);
+    assert_eq!(identical["common_checkpoint"], identical["required_checkpoint"]);
+    assert_eq!(identical["left"], identical["right"]);
+    let prefix = checked(compare(&old_backup, &primary, &initial_pin));
+    assert_eq!(prefix["relation"], "left_is_prefix");
+    assert_eq!(prefix["common_checkpoint"]["checkpoint"], initial_pin);
+    assert_eq!(prefix["left"]["transitions"], 0);
+    assert_eq!(prefix["right"]["transitions"], 1);
+    assert_eq!(checked(compare(&primary, &old_backup, &initial_pin))["relation"], "right_is_prefix");
+    refused(compare(&primary, &old_backup, &saved_pin), "bitcoin_history_checkpoint_missing");
+    refused(compare(&primary, &restored, "invalid"), "bitcoin_history_checkpoint_format");
+    let held = History::open(&restored).unwrap();
+    refused(compare(&primary, &restored, &saved_pin), "bitcoin_history_busy");
+    drop(held);
+    assert_eq!([&primary, &old_backup, &restored, &fork].map(|path| snapshot(path)), unchanged);
+
+    let left = append(&primary, saved, saved_bytes, b"synthetic left proof\n", b"synthetic left comparison\n");
+    let right = append(&fork, saved, saved_bytes, b"synthetic right proof\n", b"synthetic right comparison\n");
+    let left_snapshot = snapshot(&primary);
+    let right_snapshot = snapshot(&fork);
+    let diverged = checked(compare(&primary, &fork, &initial_pin));
+    assert_eq!(diverged["relation"], "diverged");
+    assert_eq!(diverged["required_checkpoint"]["checkpoint"], initial_pin);
+    assert_eq!(diverged["common_checkpoint"]["checkpoint"], saved_pin);
+    assert_eq!(diverged["left"]["head"]["checkpoint"], hex(&left.digest));
+    assert_eq!(diverged["right"]["head"]["checkpoint"], hex(&right.digest));
+    assert_eq!(diverged["receipt_integrity"], "matched_stored_bytes");
+    assert_eq!(diverged["canonicality"], "not_established");
+    assert_eq!(diverged["finality"], "not_established");
+    assert_eq!(diverged["action_permission"], "none");
+    refused(compare(&primary, &fork, &hex(&right.digest)), "bitcoin_history_checkpoint_missing");
+    assert_eq!(snapshot(&primary), left_snapshot);
+    assert_eq!(snapshot(&fork), right_snapshot);
+
+    let receipt = fork.join(format!("{}.bcmp", hex(&right.comparison_sha256.unwrap())));
+    let mut damaged = fs::read(&receipt).unwrap();
+    damaged[0] ^= 1;
+    fs::write(&receipt, &damaged).unwrap();
+    refused(compare(&primary, &fork, &saved_pin), "bitcoin_history_receipt_digest");
+    assert_eq!(fs::read(receipt).unwrap(), damaged);
+    let log = restored.join(log_name);
+    let mut torn = fs::read(&log).unwrap();
+    torn.extend([0x5a; 17]);
+    fs::write(&log, &torn).unwrap();
+    refused(compare(&primary, &restored, &saved_pin), "bitcoin_history_invalid");
+    assert_eq!(fs::read(log).unwrap(), torn);
+    assert_eq!(snapshot(&primary), left_snapshot);
+}
+
+#[test]
 fn bitcoin_regtest_header_window_requires_genesis_work_and_contextual_median_time() {
     use bitcoin::hex::FromHex;
 

@@ -2,7 +2,7 @@
 
 use std::{ffi::OsStr, io, path::{Path, PathBuf}};
 
-use ptlc_swap_engine::bitcoin::evidence_history::{self, Checkpoint, History, Review, Transition};
+use ptlc_swap_engine::bitcoin::evidence_history::{self, Checkpoint, History, Relation, Review, Transition};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -49,15 +49,37 @@ pub(super) fn append(directory: &Path, inputs: &Path) -> Result<Value, &'static 
 }
 
 pub(super) fn inspect(directory: &Path, selected: &OsStr) -> Result<Value, &'static str> {
-    let selected = selected.to_str().ok_or("bitcoin_history_checkpoint_format")?;
-    let selected: Hex<32> = serde_json::from_value(Value::String(selected.into()))
-        .map_err(|_| "bitcoin_history_checkpoint_format")?;
-    let (history, selected) = History::inspect(directory, selected.0).map_err(history_error)?;
+    let (history, selected) = History::inspect(directory, parse_checkpoint(selected)?).map_err(history_error)?;
     let is_head = history.head.digest == selected.digest;
     let mut reviewed = report("checked", history);
     reviewed["selected_checkpoint"] = checkpoint(selected);
     reviewed["selected_checkpoint_is_head"] = json!(is_head);
     Ok(reviewed)
+}
+
+pub(super) fn compare(left: &Path, right: &Path, required: &OsStr) -> Result<Value, &'static str> {
+    let compared = History::compare(left, right, parse_checkpoint(required)?).map_err(history_error)?;
+    let relation = match compared.relation {
+        Relation::Same => "same",
+        Relation::LeftIsPrefix => "left_is_prefix",
+        Relation::RightIsPrefix => "right_is_prefix",
+        Relation::Diverged => "diverged",
+    };
+    Ok(json!({
+        "schema":"ptlc-bitcoin-evidence-history-comparison-v1","relation":relation,
+        "required_checkpoint":checkpoint(compared.required),"common_checkpoint":checkpoint(compared.common),
+        "left":{"head":checkpoint(compared.left.head),"transitions":compared.left.transitions},
+        "right":{"head":checkpoint(compared.right.head),"transitions":compared.right.transitions},
+        "receipt_integrity":"matched_stored_bytes","canonicality":"not_established","finality":"not_established",
+        "action_permission":"none",
+    }))
+}
+
+fn parse_checkpoint(value: &OsStr) -> Result<[u8; 32], &'static str> {
+    let raw = value.to_str().ok_or("bitcoin_history_checkpoint_format")?;
+    let parsed: Hex<32> = serde_json::from_value(Value::String(raw.into()))
+        .map_err(|_| "bitcoin_history_checkpoint_format")?;
+    Ok(parsed.0)
 }
 
 fn report(status: &'static str, history: Review) -> Value {

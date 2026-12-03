@@ -258,7 +258,8 @@ fn main() -> ExitCode {
             "ptlc-bitcoin-funding-proof-receipt-error-v1",
         Some(arg) if arg == "--bitcoin-comparison-receipt" || arg == "--verify-bitcoin-comparison-receipt" =>
             "ptlc-bitcoin-view-comparison-receipt-error-v1",
-        Some(arg) if arg == "--bitcoin-history-init" || arg == "--bitcoin-history-append" || arg == "--bitcoin-history-inspect" =>
+        Some(arg) if arg == "--bitcoin-history-init" || arg == "--bitcoin-history-append"
+            || arg == "--bitcoin-history-inspect" || arg == "--bitcoin-history-compare" =>
             "ptlc-bitcoin-evidence-history-error-v1",
         _ => "ptlc-nom-resolution-error-v1",
     };
@@ -278,7 +279,8 @@ fn main() -> ExitCode {
                 "       ptlc-review --verify-bitcoin-comparison-receipt LEFT_PROOF.json RIGHT_PROOF.json RECEIPT.json\n",
                 "       ptlc-review --bitcoin-history-init PRIVATE_DIR INITIAL_PROOF.json\n",
                 "       ptlc-review --bitcoin-history-append PRIVATE_DIR APPEND_CONFIG.json\n",
-                "       ptlc-review --bitcoin-history-inspect PRIVATE_DIR SELECTED_CHECKPOINT",
+                "       ptlc-review --bitcoin-history-inspect PRIVATE_DIR SELECTED_CHECKPOINT\n",
+                "       ptlc-review --bitcoin-history-compare LEFT_DIR RIGHT_DIR REQUIRED_CHECKPOINT",
             ));
             return ExitCode::SUCCESS;
         }
@@ -319,11 +321,15 @@ fn main() -> ExitCode {
         (Some(flag), Some(directory), Some(checkpoint), None, None) if flag == "--bitcoin-history-inspect" => {
             bitcoin_history::inspect(Path::new(&directory), &checkpoint)
         }
+        (Some(flag), Some(left), Some(right), Some(checkpoint), None) if flag == "--bitcoin-history-compare" => {
+            bitcoin_history::compare(Path::new(&left), Path::new(&right), &checkpoint)
+        }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-compare" && path != "--bitcoin-receipt" && path != "--verify-bitcoin-receipt"
             && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt"
-            && path != "--bitcoin-history-init" && path != "--bitcoin-history-append" && path != "--bitcoin-history-inspect" =>
+            && path != "--bitcoin-history-init" && path != "--bitcoin-history-append" && path != "--bitcoin-history-inspect"
+            && path != "--bitcoin-history-compare" =>
         {
             run(Path::new(&path), false).map(|evaluation| evaluation.report)
         }

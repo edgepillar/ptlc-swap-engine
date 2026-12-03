@@ -473,6 +473,21 @@ checkpoint and an exact retry returns `already_recorded`. This test covers
 process termination with synthetic receipts on the host filesystem. Hardware
 power loss remains untested.
 
+Compare a restored copy with another complete local history using a checkpoint
+retained outside both copies.
+
+```sh
+ptlc-review --bitcoin-history-compare LEFT_DIR RIGHT_DIR REQUIRED_CHECKPOINT
+```
+
+Both copies must contain the required checkpoint in their common prefix. The
+command validates the complete histories and their retained receipt bytes under
+shared log locks. It reports the latest common checkpoint, both heads, and one
+of `same`, `left_is_prefix`, `right_is_prefix` or `diverged`. A copy older than
+the supplied checkpoint, an incomplete record, or a damaged receipt prevents
+comparison. The report grants no action permission and selects no copy for
+recovery. Underlying proof replay remains a separate check.
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
