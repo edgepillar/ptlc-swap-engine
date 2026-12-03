@@ -157,7 +157,18 @@ pub fn evaluate(
         return Err(Error::StaleTip { age_seconds });
     }
     let reconciliation = reconcile_pair(journal, &pair, funding, assets, short, long).map_err(Error::Replay)?;
-    let short_claim = short_claim(view, reconciliation.current.short, policy.reference_time, funding.long.expires_at)?;
+    summarize(view, policy, tip_timestamp, age_seconds, reconciliation, funding.long.expires_at)
+}
+
+fn summarize(
+    view: &View,
+    policy: Policy,
+    tip_timestamp: u64,
+    age_seconds: u64,
+    reconciliation: Reconciliation,
+    long_expires_at: u64,
+) -> Result<Review, Error> {
+    let short_claim = short_claim(view, reconciliation.current.short, policy.reference_time, long_expires_at)?;
     let assess = |leg| leg_depth(view, leg, policy.minimum_successors);
     let short = reconciliation.current.short.map(assess).transpose()?;
     let long = reconciliation.current.long.map(assess).transpose()?;

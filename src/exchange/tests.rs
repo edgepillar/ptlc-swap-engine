@@ -40,11 +40,11 @@ fn rehash(value: &mut Value, execution: MomentumId, previous: AccountHeader, chi
     rpc_header(value)
 }
 
-struct FixtureLeg {
+pub(super) struct FixtureLeg {
     create: Vec<u8>,
     create_receive: Vec<u8>,
     unlock: StoredOriginal,
-    unlock_receive: Value,
+    pub(super) unlock_receive: Value,
 }
 
 impl FixtureLeg {
@@ -54,7 +54,7 @@ impl FixtureLeg {
                 original_digest: fixed_hex(&row["unlock_digest"]), block_hash: fixed_hex(&row["unlock_hash"]) } }
     }
 
-    fn proof<'a>(&'a self, unlock_receive: &'a [u8]) -> LegEvidence<'a> {
+    pub(super) fn proof<'a>(&'a self, unlock_receive: &'a [u8]) -> LegEvidence<'a> {
         LegEvidence { create: &self.create, create_receive: Some(&self.create_receive),
             unlock_receive: Some(unlock_receive), recipient_receive: None }
     }
@@ -65,18 +65,18 @@ impl FixtureLeg {
     }
 }
 
-struct Scenario {
-    anchor: MomentumId,
-    windows: [(MomentumId, u64, Vec<AccountHeader>); 4],
-    funding: funding::Opening,
-    assets: payout::Opening,
-    terms: PreparedTerms,
-    short: FixtureLeg,
-    long: FixtureLeg,
+pub(super) struct Scenario {
+    pub(super) anchor: MomentumId,
+    pub(super) windows: [(MomentumId, u64, Vec<AccountHeader>); 4],
+    pub(super) funding: funding::Opening,
+    pub(super) assets: payout::Opening,
+    pub(super) terms: PreparedTerms,
+    pub(super) short: FixtureLeg,
+    pub(super) long: FixtureLeg,
     expected_long: [u8; 64],
 }
 
-fn scenario() -> Scenario {
+pub(super) fn scenario() -> Scenario {
     let vector = fixture(include_bytes!("../../fixtures/nom_exchange_v1.json"),
         "c251564d2959bd207cf600e66e235a4a6e4554b4f23049d49c7954519432b750");
     let chain = vector["chain_id"].as_u64().unwrap();
@@ -136,7 +136,7 @@ fn scenario() -> Scenario {
 }
 
 impl Scenario {
-    fn journal(&self) -> RecoveryJournal<'_> {
+    pub(super) fn journal(&self) -> RecoveryJournal<'_> {
         self.journal_at(&directory())
     }
 

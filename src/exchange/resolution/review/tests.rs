@@ -89,3 +89,58 @@ fn post_claim_confirmation_requires_a_claim_in_the_exact_selected_view() {
     assert_eq!(at_expiry.short_timestamp, at_expiry.long_confirmation.expires_at);
     assert!(!at_expiry.long_confirmation.fits());
 }
+
+#[test]
+fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
+    use crate::{Status, exchange::{LegEvidence, tests::scenario}, tests::fixed_hex,
+        view::Relation, view_history::{Checkpoint, ViewPair}};
+
+    let test = scenario();
+    let mut journal = test.journal();
+    let original = journal.prepare_handoff().unwrap();
+    let checkpoint = journal.checkpoint().unwrap();
+    let mut rows = test.windows[..3].to_vec();
+    let short_confirmation_time = rows[1].1;
+    let long_expiry = test.funding.long.expires_at;
+    assert!(short_confirmation_time < test.funding.short.expires_at);
+    rows[2].1 = long_expiry;
+    let observed = fixture_model_window(test.terms.chain_id, test.anchor, &rows);
+    let rolled_back = fixture_model_window(test.terms.chain_id, test.anchor, &rows[..2]);
+    let short_receive = serde_json::to_vec(&test.short.unlock_receive).unwrap();
+    let short = Evidence { unlock: test.short.proof(&short_receive), reclaim: None };
+    let long = Evidence { unlock: LegEvidence { unlock_receive: None, ..test.long.proof(&[]) }, reclaim: None };
+    let baseline = Checkpoint { digest: [1; 32], snapshot: [2; 32], tip: observed.tip(), relation_to_previous: None };
+    let reference_time = long_expiry + 1;
+    let policy = Policy { expected_head: baseline.digest, producer_selection: [3; 32], reference_time,
+        maximum_age_seconds: reference_time - short_confirmation_time, minimum_successors: 1 };
+    let assess = |pair: &ViewPair, policy: Policy| {
+        let view = pair.after.as_ref().unwrap_or(&pair.before);
+        let replay = reconcile_pair(&journal, pair, &test.funding, &test.assets, Some(short), Some(long)).unwrap();
+        let tip_timestamp = view.tip_timestamp().unwrap();
+        summarize(view, policy, tip_timestamp, reference_time - tip_timestamp, replay, long_expiry).unwrap()
+    };
+    let budget = NonZeroU64::new(5).unwrap();
+    let before = ViewPair { previous: baseline, head: baseline,
+        before: fixture_model_window(test.terms.chain_id, test.anchor, &rows), after: None };
+    let review = assess(&before, policy);
+    let late = review.after_short_claim(budget).unwrap().unwrap();
+    assert_eq!(late.short_receive_hash, fixed_hex(&test.short.unlock_receive["hash"]));
+    assert_eq!(late.short_included_at, rows[2].0);
+    assert_eq!(late.short_timestamp, long_expiry);
+    assert_eq!(late.long_confirmation.bound, reference_time + budget.get());
+    assert!(!late.long_confirmation.fits());
+    assert_eq!(review.short.unwrap().payout, Depth::Below { included_at: rows[2].0, successors: 0 });
+    assert_eq!(review.short.unwrap().credit, Depth::Unobserved);
+
+    let head = Checkpoint { digest: [4; 32], snapshot: [5; 32], tip: rolled_back.tip(),
+        relation_to_previous: Some(Relation::ShorterPrefix) };
+    let after = ViewPair { previous: baseline, head, before: observed, after: Some(rolled_back) };
+    let review = assess(&after, Policy { expected_head: head.digest, ..policy });
+    assert_eq!(review.reconciliation.relation, Relation::ShorterPrefix);
+    assert!(matches!(review.reconciliation.previous.short.unwrap().resolution, Resolution::Claimed(_)));
+    assert_eq!(review.reconciliation.current.short.unwrap().resolution, Resolution::Unresolved);
+    assert_eq!(review.after_short_claim(budget).unwrap(), None);
+    assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
+    assert_eq!(journal.prepare_handoff().unwrap(), original);
+    assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+}

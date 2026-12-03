@@ -439,6 +439,13 @@ and uses `observed_short_claim: null` when the selected view provides no
 verified short claim. It carries `action_permission: "none"`. Payout and
 recipient credit depth remain separate parts of the review.
 
+The combined regression replays retained signed account blocks with modeled
+momentums. It checks a timely short send whose successful receive appears at
+the long expiry, then disappears in a shorter view. The current timing result
+loses the observed claim while the exact long original and unknown handoff
+phase stay retained. Producer and live-chain acceptance require their own
+evidence.
+
 #### Bind a retained long original to the review
 
 Set `policy.retained_long_original` to an object with the independently
