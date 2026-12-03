@@ -350,6 +350,36 @@ the minimum, including zero when appropriate. This read-only review leaves
 handoff decisions to their own admission policy. The external checkpoint,
 reference clock, canonicality and finality require independent evidence.
 
+### Offline review command
+
+Run the command against an existing journal, pinned view history and resolution
+archive.
+
+```sh
+cargo run --offline --release --bin ptlc-review -- REVIEW_CONFIG.json
+```
+
+The configuration is a JSON object of at most 32 KiB. Hex strings use lowercase
+without a prefix. Relative directory strings resolve from the command's working
+directory.
+
+| Field | Contents |
+| --- | --- |
+| `schema` | `ptlc-nom-resolution-review-v1` |
+| `directories` | Paths `journal`, `view_history`, `captures` and `rpc` |
+| `capture_manifest` | 32-byte retained resolution manifest digest |
+| `history` | 32-byte `source_id`, `anchor` with `height` and `hash`, and `producers` array of `momentum` and `public_key` objects. Each `momentum` has `height` and `hash`. Hashes and keys are 32 bytes. |
+| `agreement` | Integer `chain_id`, 33-byte `adaptor`, 32-byte `context_root`, integer `minimum_gap_seconds` and `short` and `long` leg objects |
+| Each leg | 32-byte `entry_id`, 20-byte `recipient`, 32-byte `entry_key`, native 65-byte `pre_signature`, 20-byte `funder`, integer `expires_at`, 10-byte `token` and 32-byte big-endian `amount` |
+| `policy` | 32-byte `expected_head` and `producer_selection` digests and integer `reference_time`, `maximum_age_seconds` and `minimum_successors` |
+
+The report on stdout names the baseline and head, their relation, the verified
+tip timestamp and each supplied leg's funding, resolution, payout depth and
+credit depth. Failed reviews return a fixed error code on stderr and a nonzero
+exit status. The command uses the existing store locks and the same offline
+verifiers as the library. The executable regression uses retained synthetic
+RPC and signed momentum fixtures.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -393,6 +423,7 @@ cargo test --offline --release
 [Native combined resolution custody verification](evidence/nom-resolution-custody.json).
 [Native producer pin verification](evidence/nom-producer-pins.json).
 [Native head and depth review verification](evidence/nom-head-review.json).
+[Native offline review command verification](evidence/nom-review-cli.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.
