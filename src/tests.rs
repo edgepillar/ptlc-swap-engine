@@ -441,6 +441,11 @@ fn partial_rpc_charge_write_preserves_the_torn_journal_and_refuses_reopen() {
     let torn = fs::read(&log).unwrap();
     assert!(torn.starts_with(&initial));
     assert!(torn.len() > initial.len() && torn.len() < SHORT_RPC.len());
+    let diagnostic = RecoveryJournal::inspect(&path, &terms, Some(opening)).unwrap();
+    assert_eq!(diagnostic.verified_checkpoint, opening);
+    assert_eq!(diagnostic.verified_phase, Status::Empty);
+    assert_eq!(diagnostic.verified_bytes, initial.len());
+    assert_eq!(diagnostic.trailing_bytes, torn.len() - initial.len());
     assert!(matches!(RecoveryJournal::open_with_checkpoint(&path, &terms, Some(opening)), Err(Error::InvalidJournal)));
     assert!(matches!(RecoveryJournal::open_for_review_with_checkpoint(&path, &terms, Some(opening)), Err(Error::InvalidJournal)));
     assert_eq!(fs::read(log).unwrap(), torn);

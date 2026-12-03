@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     io::{self, Read, Write},
-    ops::{Deref, DerefMut},
+    ops::{Deref, DerefMut, Range},
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -187,6 +187,17 @@ impl Log {
     pub(crate) fn open(directory: &Path, binding: &Hash, required: Option<Hash>, read_only: bool)
         -> Result<(Self, Vec<Vec<u8>>), Error>
     {
+        let (log, records, tail) = Self::read_prefix(directory, binding, read_only)?;
+        if !tail.is_empty() {
+            return Err(Error::InvalidJournal);
+        }
+        log.require_checkpoint(required)?;
+        Ok((log, records))
+    }
+
+    pub(crate) fn read_prefix(directory: &Path, binding: &Hash, read_only: bool)
+        -> Result<(Self, Vec<Vec<u8>>, Range<usize>), Error>
+    {
         let mut log = Self::acquire(directory, false, read_only)?;
         if log.checked_metadata()?.len() > MAX_LOG as u64 {
             return Err(Error::InvalidJournal);
@@ -208,14 +219,17 @@ impl Log {
         log.checkpoints.push(Sha256::digest(header).into());
         let mut records = Vec::new();
         while !unread.is_empty() {
-            let (length, rest) = unread.split_at_checked(4).ok_or(Error::InvalidJournal)?;
-            let length = fixed(length)?;
-            let size = u32::from_be_bytes(length) as usize;
-            if size == 0 || size > MAX_RECORD || records.len() == MAX_FRAMES {
+            if records.len() == MAX_FRAMES {
                 return Err(Error::InvalidJournal);
             }
-            let (payload, rest) = rest.split_at_checked(size).ok_or(Error::InvalidJournal)?;
-            let (digest, rest) = rest.split_at_checked(32).ok_or(Error::InvalidJournal)?;
+            let Some((length, rest)) = unread.split_at_checked(4) else { break; };
+            let length = fixed(length)?;
+            let size = u32::from_be_bytes(length) as usize;
+            if size == 0 || size > MAX_RECORD {
+                return Err(Error::InvalidJournal);
+            }
+            let Some((payload, rest)) = rest.split_at_checked(size) else { break; };
+            let Some((digest, rest)) = rest.split_at_checked(32) else { break; };
             let expected = link(&log.tail()?, &length, payload);
             if digest != expected {
                 return Err(Error::InvalidJournal);
@@ -224,10 +238,15 @@ impl Log {
             records.push(payload.to_vec());
             unread = rest;
         }
-        if required.is_some_and(|checkpoint| !log.checkpoints.contains(&checkpoint)) {
+        let tail = bytes.len() - unread.len()..bytes.len();
+        Ok((log, records, tail))
+    }
+
+    pub(crate) fn require_checkpoint(&self, required: Option<Hash>) -> Result<(), Error> {
+        if required.is_some_and(|checkpoint| !self.checkpoints.contains(&checkpoint)) {
             return Err(Error::JournalCheckpointMissing);
         }
-        Ok((log, records))
+        Ok(())
     }
 
     pub(crate) fn append(&mut self, payload: &[u8]) -> Result<(), Error> {

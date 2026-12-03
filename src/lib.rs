@@ -326,6 +326,14 @@ struct State {
 }
 
 impl State {
+    fn replay(records: Vec<Vec<u8>>, recovery: &FixedRecovery<'_>) -> Result<Self, Error> {
+        let mut state = Self::default();
+        for bytes in records {
+            state.apply(Event::decode(&bytes)?, recovery, |_| Ok(()))?;
+        }
+        Ok(state)
+    }
+
     fn status(&self) -> Status {
         match (&self.short, &self.completion, &self.long, self.handoff) {
             (_, _, _, true) => Status::HandoffOutcomeUnknown,
@@ -398,6 +406,15 @@ pub struct JournalComparison {
     pub right_status: Status,
 }
 
+/// Diagnostic evidence about the complete, replayed prefix of a journal file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JournalInspection {
+    pub verified_checkpoint: Hash,
+    pub verified_phase: Status,
+    pub verified_bytes: usize,
+    pub trailing_bytes: usize,
+}
+
 impl<'a> ReviewJournal<'a> {
     pub fn status(&self) -> Result<Status, Error> {
         self.0.status()
@@ -465,13 +482,20 @@ impl<'a> RecoveryJournal<'a> {
         Self::open_using(directory, terms, required, true).map(ReviewJournal)
     }
 
+    /// Inspect a journal under a shared lock, allowing an incomplete final frame.
+    pub fn inspect(directory: &Path, terms: &PreparedTerms, required: Option<Hash>) -> Result<JournalInspection, Error> {
+        let recovery = terms.recovery()?;
+        let (log, records, tail) = log::Log::read_prefix(directory, &terms.binding, true)?;
+        log.require_checkpoint(required)?;
+        let state = State::replay(records, &recovery)?;
+        Ok(JournalInspection { verified_checkpoint: log.checkpoint()?, verified_phase: state.status(),
+            verified_bytes: tail.start, trailing_bytes: tail.len() })
+    }
+
     fn open_using(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>, read_only: bool) -> Result<Self, Error> {
         let recovery = terms.recovery()?;
         let (log, records) = log::Log::open(directory, &terms.binding, required, read_only)?;
-        let mut state = State::default();
-        for bytes in records {
-            state.apply(Event::decode(&bytes)?, &recovery, |_| Ok(()))?;
-        }
+        let state = State::replay(records, &recovery)?;
         if read_only {
             log.check()?;
         } else {

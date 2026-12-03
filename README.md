@@ -730,7 +730,18 @@ common checkpoint, each copy's tail and phase, and one of `same`,
 the retained histories. Use an independently held checkpoint to establish
 which history satisfies the operator's recovery policy.
 
-The three journal review commands also accept a smaller configuration with
+For a file with an incomplete final frame, inspect the verified prefix.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json
+```
+
+The report gives the last verified checkpoint and phase, the verified byte
+count, and the trailing byte count. A required checkpoint must belong to the
+verified prefix. The command leaves the whole file intact. Recovery and
+ordinary journal review require a complete journal.
+
+The journal review commands also accept a smaller configuration with
 `schema` set to `ptlc-nom-journal-review-v1`, `journal` set to the journal
 directory, the original complete `agreement` object, and optional
 `required_journal_checkpoint`. A comparison can mix this format with the

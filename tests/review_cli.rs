@@ -788,6 +788,53 @@ fn journal_review_configuration_preserves_terms_and_checkpoint_validation() {
 }
 
 #[test]
+fn journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy() {
+    let root = directory();
+    let (review, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let input = root.join("journal inspection input.json");
+    let log = root.join("journal").join("nom-recovery-v1.log");
+    let complete = fs::read(&log).unwrap();
+    let mut config = json!({"schema":"ptlc-nom-journal-review-v1",
+        "journal":review["directories"]["journal"],"agreement":review["agreement"]});
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let checked = observe("--inspect-journal", &input);
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    let expected: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(expected["schema"], "ptlc-nom-journal-inspection-v1");
+    assert_eq!(expected["status"], "complete");
+    assert_eq!(expected["verified_prefix"]["phase"], "long_original_retained");
+    assert_eq!(expected["verified_prefix"]["bytes"], complete.len());
+    assert_eq!(expected["trailing_bytes"], 0);
+
+    let mut torn = complete;
+    torn.extend([0, 0]);
+    fs::write(&log, &torn).unwrap();
+    config["required_journal_checkpoint"] = expected["verified_prefix"]["checkpoint"].clone();
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let partial = observe("--inspect-journal", &input);
+    assert!(partial.status.success(), "{}", String::from_utf8_lossy(&partial.stderr));
+    let partial: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(partial["status"], "incomplete_tail");
+    assert_eq!(partial["verified_prefix"], expected["verified_prefix"]);
+    assert_eq!(partial["trailing_bytes"], 2);
+    assert_eq!(partial["required_journal_checkpoint"], expected["verified_prefix"]["checkpoint"]);
+    let refused = observe("--journal-status", &input);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "invalid_journal");
+    assert_eq!(fs::read(&log).unwrap(), torn);
+
+    let complete_tail = torn.len() - 3;
+    torn[complete_tail] ^= 1;
+    fs::write(&log, &torn).unwrap();
+    let corrupt = observe("--inspect-journal", &input);
+    assert_eq!(corrupt.status.code(), Some(1));
+    assert!(corrupt.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&corrupt.stderr).unwrap()["code"], "invalid_journal");
+    assert_eq!(fs::read(log).unwrap(), torn);
+}
+
+#[test]
 fn observation_command_refuses_remote_or_unpinned_sources_before_transport() {
     let root = directory();
     let input = root.join("observation input.json");
