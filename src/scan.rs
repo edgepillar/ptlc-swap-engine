@@ -311,7 +311,7 @@ impl ReplyVerifier<'_, '_> {
                 let list: BlockList = rpc::decode_object(result.get().as_bytes()).map_err(|_| ScanError::ReplyShape)?;
                 let available = list.count.saturating_sub(height - 1);
                 let captures = list.captures()?;
-                if captures.len() as u64 > HISTORY_SIZE || captures.len() as u64 > available {
+                if list.more || captures.len() as u64 > HISTORY_SIZE || captures.len() as u64 > available {
                     return Err(ScanError::ReplyBinding);
                 }
                 (captures, list.count)
@@ -322,6 +322,7 @@ impl ReplyVerifier<'_, '_> {
         let reply_digest = Sha256::digest(reply).into();
         let mut last_height = 0;
         let mut skipped = 0;
+        let mut matched = None;
         for raw in captures {
             let capture = raw.get().as_bytes();
             let hint: BlockHint = rpc::decode_object(capture).map_err(|_| ScanError::ReplyShape)?;
@@ -336,7 +337,7 @@ impl ReplyVerifier<'_, '_> {
                 return Err(ScanError::ReplyBinding);
             }
             last_height = hint.height;
-            if hint.to_address != self.contract {
+            if matched.is_some() || hint.to_address != self.contract {
                 continue;
             }
             let receipt = Receipt {
@@ -355,10 +356,9 @@ impl ReplyVerifier<'_, '_> {
                 skipped += 1;
                 continue;
             };
-            let matched = Match { capture: raw, receipt, block };
-            return Ok(CheckedReply { matched: Some(matched), count, skipped });
+            matched = Some(Match { capture: raw, receipt, block });
         }
-        Ok(CheckedReply { matched: None, count, skipped })
+        Ok(CheckedReply { matched, count, skipped })
     }
 }
 

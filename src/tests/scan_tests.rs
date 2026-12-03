@@ -226,6 +226,85 @@ fn finds_a_witness_in_account_history_without_pool_visibility() {
 }
 
 #[test]
+fn list_receipts_replay_the_first_witness_with_a_complete_response() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let journal_path = directory();
+    drop(RecoveryJournal::create(&journal_path, &terms).unwrap());
+    let journal = RecoveryJournal::open_for_review(&journal_path, &terms).unwrap();
+    let later = json!({"hash":"03".repeat(32),"address":sender(),"height":3,"toAddress":sender()}).to_string();
+    for exchanges in [
+        vec![pool(FIRST_ID, 0, 2, &[short_json(), &later])],
+        vec![pool(FIRST_ID, 0, 0, &[]), account(FIRST_ID + 1, 3, &[short_json(), &later])],
+    ] {
+        let source_path = directory();
+        let expected_queries = exchanges.len() as u64;
+        let mut source = Source::new(&source_path, exchanges);
+        let Inspection::Matched(receipt) = inspect_attempts(&journal, &mut source, plan(&[])).unwrap() else {
+            panic!("the list should contain the selected witness");
+        };
+        assert_eq!(source.calls, expected_queries);
+        assert_eq!(receipt.block_hash, fixtures.short.block_hash);
+        assert_eq!(receipt.capture_digest, <Hash>::from(Sha256::digest(short_json())));
+        let request = fs::read(source_path.join("matched-request.json")).unwrap();
+        let reply = fs::read(source_path.join("matched-reply.json")).unwrap();
+        let archive = crate::archive::ExchangeArchive::open(&directory()).unwrap();
+        archive.retain(&receipt, &request, &reply).unwrap();
+        let checked = verify_short_receipt(&journal, &archive, plan(&[]), &receipt.digest()).unwrap();
+        assert_eq!(checked.receipt, receipt);
+        assert_eq!(checked.block.height, 2);
+        assert_eq!(checked.journal_match, ShortJournalMatch::Unrecorded);
+    }
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+}
+
+#[test]
+fn list_replies_require_every_row_and_the_expected_pagination_flag() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let wrong_sender = json!({"hash":"03".repeat(32),"address":"other","height":3,"toAddress":sender()}).to_string();
+    let wrong_height = json!({"hash":"03".repeat(32),"address":sender(),"height":2,"toAddress":sender()}).to_string();
+    let mut unexpected_more = account(FIRST_ID + 1, 2, &[short_json()]);
+    let mut body: Value = serde_json::from_slice(&unexpected_more.body).unwrap();
+    body["result"]["more"] = json!(true);
+    unexpected_more.body = serde_json::to_vec(&body).unwrap();
+    let retained_reply = unexpected_more.body.clone();
+    for (exchanges, malformed) in [
+        (vec![pool(FIRST_ID, 0, 2, &[short_json(), "{}"])], true),
+        (vec![pool(FIRST_ID, 0, 2, &[short_json(), &wrong_sender])], false),
+        (vec![pool(FIRST_ID, 0, 0, &[]), account(FIRST_ID + 1, 3, &[short_json(), &wrong_height])], false),
+        (vec![pool(FIRST_ID, 0, 0, &[]), unexpected_more], false),
+    ] {
+        let mut source = Source::new(&path, exchanges);
+        let result = scan_attempts(&mut journal, &mut source, plan(&[]));
+        if malformed {
+            assert!(matches!(result, Err(ScanError::ReplyShape)));
+        } else {
+            assert!(matches!(result, Err(ScanError::ReplyBinding)));
+        }
+        assert_eq!(journal.status().unwrap(), Status::Empty);
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+    }
+    drop(journal);
+
+    let archive = crate::archive::ExchangeArchive::open(&directory()).unwrap();
+    let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":FIRST_ID + 1,
+        "method":"ledger.getAccountBlocksByHeight","params":[sender(), 2, 64]})).unwrap();
+    let selected = serde_json::to_vec(&body["result"]["list"][0]).unwrap();
+    let receipt = Receipt { source_id: SOURCE_ID, block_hash: fixtures.short.block_hash,
+        request_digest: Sha256::digest(&request).into(), reply_digest: Sha256::digest(&retained_reply).into(),
+        capture_digest: Sha256::digest(&selected).into() };
+    archive.retain(&receipt, &request, &retained_reply).unwrap();
+    let journal = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+    assert!(matches!(verify_short_receipt(&journal, &archive, plan(&[]), &receipt.digest()),
+        Err(ScanError::ReplyBinding)));
+    assert_eq!(archive.load(&receipt.digest()).unwrap().reply, retained_reply);
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+}
+
+#[test]
 fn refuses_wrong_request_id_wrong_block_and_malformed_envelope() {
     let fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();

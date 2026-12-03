@@ -56,16 +56,19 @@ that handoff requirement.
 16-block pages in the selected sender's unconfirmed pool, and up to 64
 blocks from a selected sender account height. It tries these paths in that
 order until it finds a valid short witness. Pool pagination follows the
-reported `count`. The pinned node returns `more` as false on this method.
+reported `count`. The pinned node returns `more` as false for both of
+these list methods.
 [Ledger read methods](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L123-L236).
 
 The `ObservationSource` implementation authenticates the selected source,
 correlates the request at the transport boundary, and caps the incoming
 reply at 512 KiB. The scanner checks the JSON-RPC response ID, query-specific
-hash or sender, account height range, and the matched account signature and
-witness. It requires the source adapter to retain the exact matched request
-and reply before charging the journal. The receipt digest binds the source
-ID, request, reply, selected object and node block hash.
+hash or sender, and account height range. It validates those bindings for
+every row in a returned list and verifies the first matching account
+signature and witness. It requires the source adapter to retain the exact
+matched request and reply before charging the journal. The receipt digest
+binds the source ID, request, reply, selected object and node block hash.
+Offline receipt replay applies the same checks to the retained list.
 
 A pool page can shift between reads. An empty result or bounded scan reports
 only the observed replies. A proxy sender beyond the selected sender's
