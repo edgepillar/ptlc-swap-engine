@@ -40,12 +40,13 @@ pub enum KeyChange<'a> {
 /// canonicality, finality and interpretation of the key and value require
 /// independent evidence.
 pub fn replay_key<'a>(view: &View, patches: &[Patch<'a>], key: &[u8]) -> Result<KeyChange<'a>, Error> {
-    let [change] = replay_keys(view, patches, [key])?;
+    let [change] = replay_keys(view, patches, [key], |_, _| ())?;
     Ok(change)
 }
 
 pub(crate) fn replay_keys<'a, const N: usize>(
     view: &View, patches: &[Patch<'a>], keys: [&[u8]; N],
+    mut observe: impl FnMut(MomentumId, [KeyChange<'a>; N]),
 ) -> Result<[KeyChange<'a>; N], Error> {
     if view.producer_selection.is_none() {
         return Err(Error::UnpinnedView);
@@ -69,6 +70,7 @@ pub(crate) fn replay_keys<'a, const N: usize>(
             return Err(Error::Commitment(id));
         }
         apply_operations(id, patch.bytes, &keys, &mut changes)?;
+        observe(id, changes);
     }
     Ok(changes)
 }

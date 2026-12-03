@@ -513,6 +513,10 @@ impl View {
         self.momentums.len()
     }
 
+    pub(crate) fn anchor(&self) -> MomentumId {
+        self.selection.anchor
+    }
+
     pub fn tip_timestamp(&self) -> Option<u64> {
         self.tip_timestamp
     }

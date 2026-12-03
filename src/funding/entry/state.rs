@@ -6,6 +6,8 @@ use crate::{Hash, PreparedTerms, view::{MomentumId, View, patch::{self, KeyChang
 
 use super::{AssetOpening, BIP340_POINT_TYPE, Opening};
 
+pub mod trace;
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum Error {
     Agreement,
@@ -42,6 +44,7 @@ pub enum ReclaimLockObservation {
 pub struct EntryObservation {
     pub entry: Observation,
     pub reclaim_lock: ReclaimLockObservation,
+    pub storage: trace::Trace,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -58,6 +61,7 @@ pub struct AnchoredObservation {
     /// With no observed change, the anchor state carries through to the tip.
     pub last_change: Observation,
     pub reclaim_lock: ReclaimLockObservation,
+    pub storage: trace::Trace,
 }
 
 /// Compare the last update of the selected long `PtlcInfo` key with the
@@ -75,11 +79,14 @@ pub fn replay_long_with_reclaim_lock(
 ) -> Result<EntryObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
     let [entry, reclaim_lock] = storage_keys(terms);
-    let [entry_change, reclaim_change] =
-        patch::replay_keys(view, patches, [&entry, &reclaim_lock]).map_err(Error::Patch)?;
+    let mut storage = trace::Trace::new(view.anchor(), None);
+    let [entry_change, reclaim_change] = patch::replay_keys(
+        view, patches, [&entry, &reclaim_lock], |id, changes| storage.observe(id, changes),
+    ).map_err(Error::Patch)?;
     Ok(EntryObservation {
         entry: match_long_change(entry_change, terms, funding, assets)?,
         reclaim_lock: reclaim_observation(reclaim_change, None),
+        storage,
     })
 }
 
@@ -100,10 +107,11 @@ pub fn replay_long_from_snapshot(
         Some(value) if value == long_value(terms, funding, assets).as_flattened() => AnchorState::MatchedTerms,
         Some(_) => return Err(Error::SnapshotTermsMismatch),
     };
+    let mut storage = trace::Trace::new(snapshot.anchor, Some(snapshot.values));
     let [entry_change, reclaim_change] = if view.successor_count() == 0 && patches.is_empty() {
         [KeyChange::Unobserved; 2]
     } else {
-        patch::replay_keys(view, patches, keys).map_err(Error::Patch)?
+        patch::replay_keys(view, patches, keys, |id, changes| storage.observe(id, changes)).map_err(Error::Patch)?
     };
     let anchor_lock = anchor_lock.map_or(ReclaimLockState::Absent, reclaim_lock_value);
     Ok(AnchoredObservation {
@@ -112,6 +120,7 @@ pub fn replay_long_from_snapshot(
         anchor_state,
         last_change: match_long_change(entry_change, terms, funding, assets)?,
         reclaim_lock: reclaim_observation(reclaim_change, Some((snapshot.anchor, anchor_lock))),
+        storage,
     })
 }
 

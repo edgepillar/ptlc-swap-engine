@@ -22,6 +22,7 @@ struct Evaluation {
     source: [u8; 32],
     terms_binding: [u8; 32],
     comparison_view: Option<View>,
+    entry_storage: Option<entry_patch::StorageReview>,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +160,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if let Some((budget, timing)) = post_claim {
         report["long_confirmation_after_short"] = report::after_short_claim(budget, timing);
     }
+    let mut entry_storage = None;
     if let Some((original, pins)) = long_original {
         let baseline = &evaluated.reconciliation.baseline.digest;
         let head = &evaluated.reconciliation.head.digest;
@@ -182,10 +184,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         }
         if let Some(patches) = &pins.entry_patch_window {
             let view = selected_view.as_ref().ok_or("view_history")?;
-            long_report["entry_patch_window"] = entry_patch::review(
+            let reviewed = entry_patch::review(
                 patches, pins.entry_patch_snapshot.as_ref(), pins.include_reclaim_lock, view,
                 &terms, &inputs.funding, &inputs.assets,
             )?;
+            long_report["entry_patch_window"] = reviewed.report;
+            entry_storage = Some(reviewed.storage);
         }
         report["retained_long_original"] = long_report;
     }
@@ -195,7 +199,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     }
     Ok(Evaluation { report, agreement: inputs.terms.agreement_digest,
         evidence: inputs.capture_manifest.0, chain_id: inputs.terms.chain_id, source: anchor.source_id,
-        terms_binding: terms.binding_digest(), comparison_view: selected_view })
+        terms_binding: terms.binding_digest(), comparison_view: selected_view, entry_storage })
 }
 
 fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
@@ -212,7 +216,8 @@ fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
         view::Error::ProducerPins => "producer_selection",
         _ => "view_history",
     })?;
-    Ok(json!({
+    let entry_storage = entry_patch::compare_at(left.entry_storage.as_ref(), right.entry_storage.as_ref(), branch.common_tip)?;
+    let mut comparison = json!({
         "schema":"ptlc-nom-source-comparison-v1",
         "chain_id":left.chain_id,
         "agreement_digest":config::hex(&left.agreement),
@@ -221,7 +226,11 @@ fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> {
         "common_tip":observation_report::momentum(branch.common_tip),
         "left":{"source_id":config::hex(&left.source), "capture_manifest":config::hex(&left.evidence), "review":left.report},
         "right":{"source_id":config::hex(&right.source), "capture_manifest":config::hex(&right.evidence), "review":right.report},
-    }))
+    });
+    if let Some(entry_storage) = entry_storage {
+        comparison["entry_storage"] = entry_storage;
+    }
+    Ok(comparison)
 }
 
 fn main() -> ExitCode {

@@ -626,6 +626,16 @@ shared height range yields `fork`. Each review retains its own time and depth
 policy. Comparing retained sequences leaves source independence, canonicality
 and finality to external evidence.
 
+When either review includes an entry patch window, `entry_storage` compares
+the long entry at the last common momentum. When both reviews request
+`include_reclaim_lock`, it also compares the companion reclaim-lock record.
+Each key reports a `match` for equal stored bytes or equal known absence,
+a `mismatch` for different known states, and `unobserved` when either side
+lacks state evidence. Each known state identifies its last signed change or
+the snapshot that supplied it. The comparison uses the common momentum,
+including when a later suffix changes either key. Snapshot authority,
+canonicality and finality require independent evidence.
+
 ### Collect evidence in one observed window
 
 `exchange::Collection::observe` takes a caller-selected momentum tip and

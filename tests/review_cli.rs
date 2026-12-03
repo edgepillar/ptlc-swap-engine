@@ -95,6 +95,7 @@ enum ArchiveSetup {
     Observe([u8; 32]),
     Uninitialized([u8; 32]),
     Compare { source: [u8; 32], prefix: bool, context: u8 },
+    CompareRetainedOriginal { source: [u8; 32], prefix: bool },
 }
 
 fn unlock_selection<'a>(leg: &Value, original: &'a [u8]) -> ptlc_swap_engine::Selection<'a> {
@@ -162,7 +163,7 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
     let anchor = &signed["signed_anchor"];
     let source_id = match setup {
         ArchiveSetup::Observe(source_id) | ArchiveSetup::Uninitialized(source_id) => source_id,
-        ArchiveSetup::Compare { source, .. } => source,
+        ArchiveSetup::Compare { source, .. } | ArchiveSetup::CompareRetainedOriginal { source, .. } => source,
         _ => [1; 32],
     };
     let anchor = AnchorPin { chain_id, source_id, anchor: MomentumId {
@@ -228,7 +229,7 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
     }
     let prepared = PreparedTerms::new(&terms).unwrap();
     let mut journal = RecoveryJournal::create(&journal_path, &prepared).unwrap();
-    if matches!(setup, ArchiveSetup::RetainedLongOriginal) {
+    if matches!(setup, ArchiveSetup::RetainedLongOriginal | ArchiveSetup::CompareRetainedOriginal { .. }) {
         let short_wire = STANDARD.decode(short["unlock_original"].as_str().unwrap()).unwrap();
         let completion = journal.recover(ShortObservation {
             selection: unlock_selection(short, &short_wire), receipt_digest: [8; 32],
@@ -268,7 +269,9 @@ fn configure_archives(root: &Path, setup: ArchiveSetup) -> (Value, [u8; 32]) {
         let retained = captures.retain_resolution_at(&rpc, &journal, &history, &baseline.digest, &funding, &assets,
             ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence { unlock: RpcLegEvidence { create: receipt.digest(),
                 create_receive: None, unlock_receive: None, recipient_receive: None }, reclaim: None }), long: None }).unwrap();
-        let head = if matches!(setup, ArchiveSetup::Compare { prefix: true, .. }) {
+        let head = if matches!(setup, ArchiveSetup::Compare { prefix: true, .. }
+            | ArchiveSetup::CompareRetainedOriginal { prefix: true, .. })
+        {
             config["policy"]["maximum_age_seconds"] = json!(8);
             baseline
         } else {
@@ -1992,6 +1995,120 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
     write(&config);
     assert_error(review(&input), "entry_patch_window");
     assert_eq!(retained_files(&root), archives);
+}
+
+#[test]
+fn compare_checks_exact_entry_storage_at_the_shared_checkpoint() {
+    let view: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let patches: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_patch_v1.json")).unwrap();
+    let dumps: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_snapshot_v1.json")).unwrap();
+    let entries = signed_entries(&view);
+    let decode = |value: &Value| {
+        let text = value.as_str().unwrap();
+        (0..text.len()).step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect::<Vec<_>>()
+    };
+    let original_dump = decode(&dumps[view["signed_anchor"]["hash_hex"].as_str().unwrap()]);
+    let contract = ptlc_crypto_core::nom_unlock::PTLC_CONTRACT;
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let entry_id: [u8; 32] = bytes(&vector["long"]["entry_id"]);
+    let entry_value: [u8; 288] = bytes(&Value::from(concat!(
+        "0000000000000000000000000019e9425dcb7b0d14099922e4909cb12afb0500",
+        "0000000000000000000000000000000000000000000001010101010101010101",
+        "0000000000000000000000000000000000000000000000000000000000000064",
+        "00000000000000000000000000000000000000000000000000000000000007d0",
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "00000000000000000000000000000000000000000000000000000000000000e0",
+        "00000000000000000000000000a307fb31c7585b6ccb5dc3ddc844e22b14b7aa",
+        "0000000000000000000000000000000000000000000000000000000000000020",
+        "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    )));
+    let snapshot = |key: &str| {
+        let mut lock = [0; 128];
+        lock[31] = 1;
+        lock[63] = 64;
+        lock[95] = 32;
+        lock[96..].copy_from_slice(&bytes::<32>(&Value::from(key)));
+        // Insert two synthetic storage records at their sorted positions in the frozen dump.
+        [
+            &original_dump[..3967], &[1, 55, 3], &contract, &[4, 1], &entry_id, &[0xa0, 2], &entry_value,
+            &original_dump[3967..4661], &[1, 55, 3], &contract, &[4, 2], &entry_id, &[0x80, 1], &lock,
+            &original_dump[4661..],
+        ].concat()
+    };
+    let first_key = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    let other_key = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    let configure_proof = |root: &Path, source: u8, prefix: bool, pin: &str, dump: &[u8]| {
+        let (mut config, _) = configure_archives(root, ArchiveSetup::CompareRetainedOriginal { source: [source; 32], prefix });
+        let input = root.join("compare entry.json");
+        fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+        let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+        let terms = PreparedTerms::new(&inputs.terms).unwrap();
+        let journal = inputs.open_journal(&terms).unwrap();
+        let original = journal.review_long_original().unwrap().unwrap();
+        let snapshot = root.join("anchor dump.bin");
+        fs::write(&snapshot, dump).unwrap();
+        let count = if prefix { 1 } else { entries.len() };
+        let pins: Vec<_> = entries[..count].iter().enumerate().map(|(index, row)| {
+            let path = root.join(format!("patch {index}.bin"));
+            let raw = decode(&patches[row["hash"].as_str().unwrap()]);
+            fs::write(&path, &raw).unwrap();
+            json!({"path":path, "height":row["height"], "hash":row["hash"], "sha256":hex(&Sha256::digest(&raw))})
+        }).collect();
+        config["policy"]["retained_long_original"] = json!({
+            "journal_checkpoint":hex(&original.checkpoint), "original_sha256":hex(&original.original_digest),
+            "block_hash":hex(&original.block_hash), "entry_patch_window":pins, "include_reclaim_lock":true,
+            "entry_patch_snapshot":{"path":snapshot,"selection_digest":pin},
+        });
+        config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+        fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+        (input, config)
+    };
+
+    let left = directory();
+    let right = directory();
+    let (left_input, _) = configure_proof(&left, 1, false,
+        "f9574f16ab74449f8e63190d7c62a19bc801d1893c07783cedf02e57974cd570", &snapshot(first_key));
+    let (right_input, mut right_config) = configure_proof(&right, 2, true,
+        "449cfe3bd50f64f5edd1d7cf7797eba974441723a41918a555b29dc20de05361", &snapshot(other_key));
+    let left_archives = retained_files(&left);
+    let right_archives = retained_files(&right);
+    let _left_read_only = ReadOnlyStores::protect(&left);
+    let _right_read_only = ReadOnlyStores::protect(&right);
+
+    let run = || {
+        let output = compare(&left_input, &right_input);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["left_relation_to_right"], "extension");
+        assert_eq!(report["entry_storage"]["checkpoint"],
+            json!({"height":entries[0]["height"],"hash":entries[0]["hash"]}));
+        assert_eq!(report["entry_storage"]["action_permission"], "none");
+        assert_eq!(report["entry_storage"]["snapshot_authority"], "not_established");
+        report
+    };
+    let mismatch = run();
+    assert_eq!(mismatch["entry_storage"]["entry"]["status"], "match");
+    let lock = &mismatch["entry_storage"]["reclaim_lock"];
+    assert_eq!(lock["status"], "mismatch");
+    assert_eq!((lock["left"]["status"].as_str(), lock["right"]["status"].as_str()), (Some("present"), Some("present")));
+    assert!(!mismatch.to_string().contains(other_key));
+    assert_eq!(mismatch["left"]["review"]["retained_long_original"]["entry_patch_window"]["reclaim_lock"]["point_type"], "bip340");
+    assert_eq!(mismatch["right"]["review"]["retained_long_original"]["entry_patch_window"]["reclaim_lock"]["point_type"], "bip340");
+
+    fs::write(right.join("anchor dump.bin"), snapshot(first_key)).unwrap();
+    right_config["policy"]["retained_long_original"]["entry_patch_snapshot"]["selection_digest"] =
+        json!("8111ca26c9e7145023bd55e3c6ccdc340b1a40e0a9991549318552ddf9e71863");
+    fs::write(&right_input, serde_json::to_vec(&right_config).unwrap()).unwrap();
+    assert_eq!(run()["entry_storage"]["reclaim_lock"]["status"], "match");
+
+    right_config["policy"]["retained_long_original"]["entry_patch_snapshot"] = Value::Null;
+    fs::write(&right_input, serde_json::to_vec(&right_config).unwrap()).unwrap();
+    let unobserved = run();
+    assert_eq!(unobserved["entry_storage"]["entry"]["status"], "unobserved");
+    assert_eq!(unobserved["entry_storage"]["reclaim_lock"]["status"], "unobserved");
+    assert_eq!(retained_files(&left), left_archives);
+    assert_eq!(retained_files(&right), right_archives);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use ptlc_swap_engine::{PreparedTerms, funding::{self, entry::state}, payout, view::{MomentumId, View, patch}};
-use ptlc_swap_engine::view::patch::snapshot;
+use ptlc_swap_engine::{funding::entry::state::trace::{Basis, Fact, Trace}, view::patch::snapshot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,10 +24,20 @@ pub(super) struct SnapshotPin {
     selection_digest: config::Hex<32>,
 }
 
+pub(super) struct Review {
+    pub report: Value,
+    pub storage: StorageReview,
+}
+
+pub(super) struct StorageReview {
+    trace: Trace,
+    include_reclaim_lock: bool,
+}
+
 pub(super) fn review(
     pins: &[FilePin], baseline: Option<&SnapshotPin>, include_reclaim_lock: bool, view: &View,
     terms: &PreparedTerms, funding: &funding::Opening, assets: &payout::Opening,
-) -> Result<Value, &'static str> {
+) -> Result<Review, &'static str> {
     if (pins.is_empty() && baseline.is_none()) || pins.len() != view.successor_count() {
         return Err("entry_patch_window");
     }
@@ -52,7 +62,7 @@ pub(super) fn review(
         momentum: MomentumId { height: pin.height, hash: pin.hash.0 },
         bytes: raw,
     }).collect();
-    let (observation, reclaim_lock, anchor_check, unchanged_status) = if let Some(pin) = baseline {
+    let (observation, reclaim_lock, anchor_check, unchanged_status, trace) = if let Some(pin) = baseline {
         let bytes = config::read_bounded(&pin.path, snapshot::MAX_SNAPSHOT_BYTES).map_err(|error| match error {
             config::InputError::Read => "entry_snapshot_read",
             config::InputError::Size => "entry_snapshot_size",
@@ -68,10 +78,10 @@ pub(super) fn review(
             "sha256":config::hex(&checked.snapshot_sha256), "selection_digest":config::hex(&pin.selection_digest.0),
             "authority":"not_established", "completeness":"not_established",
         });
-        (checked.last_change, checked.reclaim_lock, Some(anchor_check), unchanged)
+        (checked.last_change, checked.reclaim_lock, Some(anchor_check), unchanged, checked.storage)
     } else {
         let checked = state::replay_long_with_reclaim_lock(view, &patches, terms, funding, assets).map_err(state_error)?;
-        (checked.entry, checked.reclaim_lock, None, "unobserved")
+        (checked.entry, checked.reclaim_lock, None, "unobserved", checked.storage)
     };
     let (status, last_change) = match observation {
         state::Observation::MatchedTerms { written_at } => ("matched_terms", Some(written_at)),
@@ -90,7 +100,57 @@ pub(super) fn review(
     if include_reclaim_lock {
         report["reclaim_lock"] = reclaim_lock_report(reclaim_lock);
     }
-    Ok(report)
+    Ok(Review { report, storage: StorageReview { trace, include_reclaim_lock } })
+}
+
+pub(super) fn compare_at(
+    left: Option<&StorageReview>, right: Option<&StorageReview>, checkpoint: MomentumId,
+) -> Result<Option<Value>, &'static str> {
+    if left.is_none() && right.is_none() {
+        return Ok(None);
+    }
+    let at = |review: Option<&StorageReview>| {
+        review.map(|review| review.trace.at(checkpoint).ok_or("comparison_entry_checkpoint"))
+            .transpose().map(Option::unwrap_or_default)
+    };
+    let left_facts = at(left)?;
+    let right_facts = at(right)?;
+    let mut report = json!({
+        "checkpoint":observation_report::momentum(checkpoint),
+        "entry":compare_facts(left_facts.entry, right_facts.entry),
+        "canonicality":"not_established", "finality":"not_established", "snapshot_authority":"not_established",
+        "action_permission":"none",
+    });
+    if left.is_some_and(|review| review.include_reclaim_lock)
+        && right.is_some_and(|review| review.include_reclaim_lock)
+    {
+        report["reclaim_lock"] = compare_facts(left_facts.reclaim_lock, right_facts.reclaim_lock);
+    }
+    Ok(Some(report))
+}
+
+fn compare_facts(left: Fact, right: Fact) -> Value {
+    let status = match (left, right) {
+        (Fact::Known { value_sha256: l, .. }, Fact::Known { value_sha256: r, .. }) => {
+            if l == r { "match" } else { "mismatch" }
+        }
+        _ => "unobserved",
+    };
+    json!({"status":status, "left":storage_fact(left), "right":storage_fact(right)})
+}
+
+fn storage_fact(fact: Fact) -> Value {
+    match fact {
+        Fact::Unobserved => json!({"status":"unobserved"}),
+        Fact::Known { basis, momentum, value_sha256 } => {
+            let source = match basis {
+                Basis::AnchorSnapshot => "anchor_snapshot",
+                Basis::SignedPatch => "signed_patch",
+            };
+            let status = if value_sha256.is_some() { "present" } else { "absent" };
+            json!({"status":status, "source":source, "momentum":observation_report::momentum(momentum)})
+        }
+    }
 }
 
 fn reclaim_lock_report(observation: state::ReclaimLockObservation) -> Value {
