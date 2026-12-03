@@ -231,6 +231,7 @@ pub(super) struct ProofEvaluation {
     pub funding: funding_proof::Review,
     pub view: Option<ProofView>,
     pub cross_chain_funding: Option<CrossChainFundingReview>,
+    pub cross_chain_settlement: Option<bitcoin_settlement::Review>,
     pub adaptor_completion: Option<CompletionObservation>,
 }
 
@@ -360,6 +361,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let mut archive_resolution = None;
     let mut view = None;
     let mut cross_chain_funding = None;
+    let mut cross_chain_settlement = None;
     let mut adaptor_completion = None;
     if let Some(pin) = input.header_window {
         let claim_spend = claim.as_ref().and_then(|claim| claim.spend);
@@ -452,12 +454,14 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                     archive_completion_report(window, archive, &placement);
                 if let Some(policy) = input.cross_chain_settlement {
                     let nom = claim.nom.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
-                    let (_, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
+                    let (anchor, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
                     let unlock = confirmed.unlock.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
-                    document["cross_chain_settlement"] = bitcoin_settlement::report(policy,
+                    let review = bitcoin_settlement::review(policy,
                         bitcoin_settlement::BitcoinEvidence { window, archive_sha256: archive.archive_sha256, placement: &placement },
-                        bitcoin_settlement::NomEvidence { checkpoint: confirmed.checkpoint, unlock, terms: nom.terms,
-                            adaptor_point: nom.adaptor_point });
+                        bitcoin_settlement::NomEvidence { anchor: *anchor, producer_selection: confirmed.producer_selection,
+                            checkpoint: confirmed.checkpoint, unlock, terms: nom.terms, adaptor_point: nom.adaptor_point });
+                    document["cross_chain_settlement"] = review.report();
+                    cross_chain_settlement = Some(review);
                 }
                 adaptor_completion = completion.comparison.map(|binding| CompletionObservation {
                     binding, capture: completion.capture, check: completion.check, placement,
@@ -478,7 +482,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     } else if has_both_spends {
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
-    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, adaptor_completion })
+    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, cross_chain_settlement, adaptor_completion })
 }
 
 fn review_cross_chain_funding(

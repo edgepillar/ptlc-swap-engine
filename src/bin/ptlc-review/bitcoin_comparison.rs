@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     bitcoin_funding::{CompletionObservation, CrossChainFundingReview, ProofEvaluation, ProofView, evaluate_proof},
+    bitcoin_settlement,
     config::hex,
     observation_report::momentum,
 };
@@ -78,6 +79,14 @@ pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation)
         (None, None) => (),
         _ => report["adaptor_completion"] = json!({"status":"both_completion_observations_required"}),
     }
+    match (&left.cross_chain_settlement, &right.cross_chain_settlement) {
+        (Some(left), Some(right)) => report["cross_chain_settlement"] = bitcoin_settlement::compare(left, right)?,
+        (None, None) => (),
+        (left, right) => report["cross_chain_settlement"] = json!({
+            "status":"both_settlement_reviews_required","left_reviewed":left.is_some(),"right_reviewed":right.is_some(),
+            "action_permission":"none",
+        }),
+    }
     Ok(report)
 }
 
@@ -85,16 +94,7 @@ fn compare_completion(left: &CompletionObservation, right: &CompletionObservatio
     if left.binding != right.binding {
         return Err("bitcoin_compare_completion_binding");
     }
-    let left_placement = left.placement.spend;
-    let right_placement = right.placement.spend;
-    let placement_relation = match (left_placement, right_placement) {
-        (Some(a), Some(b)) if a == b => "same_position",
-        (Some(a), Some(b)) if a.txid == b.txid && a.wtxid == b.wtxid => "same_witness_different_position",
-        (Some(_), Some(_)) => "different_witnesses_in_selected_archives",
-        (Some(_), None) => "verified_position_only_in_left",
-        (None, Some(_)) => "verified_position_only_in_right",
-        (None, None) => "no_verified_position",
-    };
+    let placement_relation = completion_placement_relation(left.placement.spend, right.placement.spend);
     let binding = left.binding;
     Ok(json!({
         "status":"compared","placement_relation":placement_relation,
@@ -105,6 +105,17 @@ fn compare_completion(left: &CompletionObservation, right: &CompletionObservatio
         "public_disclosure_time":"not_established","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
     }))
+}
+
+pub(super) fn completion_placement_relation(left: Option<Spend>, right: Option<Spend>) -> &'static str {
+    match (left, right) {
+        (Some(a), Some(b)) if a == b => "same_position",
+        (Some(a), Some(b)) if a.txid == b.txid && a.wtxid == b.wtxid => "same_witness_different_position",
+        (Some(_), Some(_)) => "different_witnesses_in_selected_archives",
+        (Some(_), None) => "verified_position_only_in_left",
+        (None, Some(_)) => "verified_position_only_in_right",
+        (None, None) => "no_verified_position",
+    }
 }
 
 fn completion_side(observation: &CompletionObservation) -> Value {

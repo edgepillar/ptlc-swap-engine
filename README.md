@@ -676,6 +676,15 @@ minimum is zero. The report remains scoped to the selected inputs.
 Cross-chain clock binding, canonicality, finality and action authority
 require separate evidence.
 
+When both proofs request settlement review, `--bitcoin-compare` compares
+the selected Bitcoin claim and NoM recipient receive. It requires the same
+Create capture, claim template, pre-signature and full point. It distinguishes
+the same transaction or receive in a different position from a placement
+verified only in one input. It compares the combined conditions only when the
+successor minima, NoM anchor, source and producer selection match. Comparison
+receipts and history replay retain that result with the proof bindings. The
+comparison establishes no canonical branch, event chronology or known reorg.
+
 ## Recovery and handoff
 
 1. Create a journal in an existing private directory on a local Unix

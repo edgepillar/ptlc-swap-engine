@@ -2648,6 +2648,7 @@ fn bitcoin_full_block_archive_requires_complete_coverage_and_reports_exact_spend
             };
             let legacy = compared("--bitcoin-compare", &config, &earlier);
             assert!(legacy.get("adaptor_completion").is_none());
+            assert!(legacy.get("cross_chain_settlement").is_none());
             let mut linked = config.clone();
             linked["claim_template"]["observed_claim"]["compare_completion_placement"] = json!(true);
             let partial = compared("--bitcoin-compare", &linked, &earlier);
