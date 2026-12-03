@@ -167,6 +167,12 @@ the view. It records the source, checkpoint, and matched momentum IDs.
 Canonicality and current entry state require separate evidence.
 [Pinned NoM Create receive rules](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L311-L344).
 
+The locked native suite passed 206 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The CLI exercised a successful receive, a later
+view without the receive, stale checkpoint and producer-pin refusals, and
+failures for a changed capture, execution status, confirming context, and
+expiry equality. [Native selected-view confirmation](evidence/bitcoin-nom-confirmation-native.json).
+
 ### Refund clock and conditional NoM claim window
 
 With `inclusion` present, `header_window` accepts `anchor_height`,
