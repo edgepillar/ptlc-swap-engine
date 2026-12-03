@@ -324,6 +324,12 @@ block-body consensus, canonicality, and finality unestablished.
 [Bitcoin Core regtest settings](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/kernel/chainparams.cpp#L530-L537).
 [Bitcoin Core timestamp rule](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/validation.cpp#L4191-L4193).
 
+The locked native suite passed 213 engine cases and 21 core cases on
+`aarch64-apple-darwin`. The CLI accepted 3- and 13-header synthetic
+windows from the exact regtest genesis and checked independent refusal
+vectors for target, work and median-time errors.
+[Native regtest header verification](evidence/bitcoin-regtest-headers-native.json).
+
 For a refund with `nLockTime` equal to the agreed threshold and a nonfinal
 input sequence, the next candidate block must have height strictly above a
 height locktime. A time locktime must be strictly below the median timestamp
