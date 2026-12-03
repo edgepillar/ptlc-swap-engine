@@ -717,6 +717,17 @@ On failure, `journal_busy` indicates a held exclusive lock.
 `journal_unavailable` identify mismatched terms, rejected storage or journal
 bytes, and a missing journal path, respectively.
 
+Review the recorded identity of the long original before or after an explicit
+handoff attempt.
+
+```sh
+cargo run --offline --release --bin ptlc-observe -- --journal-long-original JOURNAL_OR_OBSERVATION_CONFIG.json
+```
+
+The report binds the original's SHA-256 and NoM block hash to the verified
+journal checkpoint and phase. It returns only identifiers under a read lock.
+An absent long original yields `long_original_unavailable`.
+
 Compare two local journal copies using their observation configurations.
 
 ```sh

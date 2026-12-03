@@ -416,6 +416,15 @@ pub struct JournalInspection {
     pub trailing_bytes: usize,
 }
 
+/// Identity and journal phase of the retained long original.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LongOriginalReview {
+    pub checkpoint: Hash,
+    pub status: Status,
+    pub original_digest: Hash,
+    pub block_hash: Hash,
+}
+
 impl<'a> ReviewJournal<'a> {
     pub fn status(&self) -> Result<Status, Error> {
         self.0.status()
@@ -424,6 +433,15 @@ impl<'a> ReviewJournal<'a> {
     /// Return the checked journal tail without syncing or advancing it.
     pub fn checkpoint(&self) -> Result<Hash, Error> {
         self.0.checkpoint()
+    }
+
+    /// Read the identity of the selected long original under the journal lock.
+    pub fn review_long_original(&self) -> Result<Option<LongOriginalReview>, Error> {
+        let checkpoint = self.checkpoint()?;
+        Ok(self.0.state.long.as_ref().map(|original| LongOriginalReview {
+            checkpoint, status: self.0.state.status(), original_digest: original.original_digest,
+            block_hash: original.block_hash,
+        }))
     }
 
     /// Compare retained histories under the same terms and their held read locks.

@@ -616,6 +616,67 @@ fn journal_status_reports_the_exact_phase_without_opening_other_stores() {
 }
 
 #[test]
+fn long_original_review_binds_identity_and_preserves_handoff_state() {
+    let root = directory();
+    let input = root.join("long original review input.json");
+    let (review, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let views: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let mut config = json!({"schema":"ptlc-nom-journal-review-v1",
+        "journal":review["directories"]["journal"],"agreement":review["agreement"]});
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let retained = retained_files(&root);
+    let before: Value = {
+        let _read_only = ReadOnlyStores::protect(&root);
+        let report = observe("--journal-long-original", &input);
+        assert!(report.status.success(), "{}", String::from_utf8_lossy(&report.stderr));
+        serde_json::from_slice(&report.stdout).unwrap()
+    };
+    assert_eq!(before, json!({"schema":"ptlc-nom-journal-long-original-v1",
+        "status":"long_original_retained","journal_checkpoint":before["journal_checkpoint"],
+        "original_sha256":vector["long"]["unlock_digest"],"block_hash":vector["long"]["unlock_hash"],
+        "required_journal_checkpoint":null}));
+    assert_eq!(retained_files(&root), retained);
+
+    let legacy = observation_config(&review, [0; 32], endpoint, &signed_entries(&views)[1]);
+    fs::write(&input, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, Option<Value>>(&input, "ptlc-nom-collection-observation-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let pin = bytes(&before["journal_checkpoint"]);
+    let mut writer = RecoveryJournal::open_with_checkpoint(&inputs.directories.journal, &terms, Some(pin)).unwrap();
+    let selected = writer.prepare_handoff().unwrap();
+    assert_eq!(hex(&Sha256::digest(&selected.original)), before["original_sha256"]);
+    let handoff = writer.checkpoint().unwrap();
+    drop(writer);
+
+    let handed_off = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    config["required_journal_checkpoint"] = json!(hex(&pin));
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let report = observe("--journal-long-original", &input);
+    assert!(report.status.success(), "{}", String::from_utf8_lossy(&report.stderr));
+    let after: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let mut expected = before;
+    expected["status"] = json!("handoff_outcome_unknown");
+    expected["required_journal_checkpoint"] = json!(hex(&pin));
+    expected["journal_checkpoint"] = json!(hex(&handoff));
+    assert_eq!(after, expected);
+    assert_ne!(handoff, pin);
+    assert_eq!(retained_files(&root), handed_off);
+
+    let empty = directory();
+    let (empty_review, _) = configure_archives(&empty, ArchiveSetup::Review);
+    config["journal"] = empty_review["directories"]["journal"].clone();
+    config.as_object_mut().unwrap().remove("required_journal_checkpoint");
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let refused = observe("--journal-long-original", &input);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "long_original_unavailable");
+}
+
+#[test]
 fn journal_status_distinguishes_lock_contention_from_invalid_inputs() {
     let root = directory();
     let input = root.join("journal status errors.json");

@@ -216,6 +216,22 @@ fn journal_report(path: &Path, report_status: bool) -> Result<Value, Failure> {
     Ok(json!({"schema":"ptlc-nom-journal-checkpoint-v1", "journal_checkpoint":config::hex(&checkpoint)}))
 }
 
+fn review_long_original(path: &Path) -> Result<Value, Failure> {
+    let inputs = JournalInputs::read(path)?;
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    let journal = inputs.open(&terms).map_err(journal_status_error)?;
+    let original = journal.review_long_original().map_err(journal_status_error)?
+        .ok_or("long_original_unavailable")?;
+    Ok(json!({
+        "schema":"ptlc-nom-journal-long-original-v1",
+        "status":journal_phase(original.status),
+        "journal_checkpoint":config::hex(&original.checkpoint),
+        "original_sha256":config::hex(&original.original_digest),
+        "block_hash":config::hex(&original.block_hash),
+        "required_journal_checkpoint":inputs.required_journal_checkpoint.map(|pin| config::hex(&pin)),
+    }))
+}
+
 fn inspect_journal(path: &Path, expected_digest: Option<Digest>) -> Result<Value, Failure> {
     let inputs = JournalInputs::read(path)?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
@@ -288,13 +304,14 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json [JOURNAL_SHA256]\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status|--journal-long-original] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json [JOURNAL_SHA256]\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--pins" => run(Action::Pins, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--journal-checkpoint" => journal_report(Path::new(&path), false),
         (Some(flag), Some(path), None, None) if flag == "--journal-status" => journal_report(Path::new(&path), true),
+        (Some(flag), Some(path), None, None) if flag == "--journal-long-original" => review_long_original(Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--inspect-journal" => inspect_journal(Path::new(&path), None),
         (Some(flag), Some(path), Some(digest), None) if flag == "--inspect-journal" => {
             digest.to_str().and_then(Digest::parse).ok_or_else(|| Failure::from("journal_digest"))
