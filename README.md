@@ -241,6 +241,22 @@ The signed view replay tests use retained source replies without matching
 exchange blocks. The exchange fork and shortening tests use retained signed
 account blocks with modeled momentum positions.
 
+### Retain the exact account captures
+
+`exchange::CaptureArchive::retain_at` selects an existing checked checkpoint
+and verifies the supplied evidence against that view. It retains the exact RPC
+account objects, including their JSON encoding. The archive keeps one private
+file per SHA-256 body digest. A small manifest binds at most eight body digests
+to the selected agreement and recorded baseline. Each bounded object is
+synced before the manifest is synced and its digest is returned.
+
+Keep the returned manifest digest with the agreement and the independent view
+checkpoint. After a restart, `CaptureArchive::reconcile` checks the manifest,
+loads the exact objects and recomputes the linked observations using the
+reopened journal and view history. An exact retry reuses the same files.
+Missing, changed or partial files refuse replay and stay in place for review.
+Captured account objects carry no independent transport or source attestation.
+
 ## Storage
 
 Setup uses a separate `create` operation. Reopen requires a private regular
@@ -277,6 +293,7 @@ cargo test --offline --release
 [Native funding observation verification](evidence/nom-funding.json).
 [Native exchange observation verification](evidence/nom-exchange.json).
 [Native exchange reconciliation verification](evidence/nom-reconciliation.json).
+[Native account custody verification](evidence/nom-account-custody.json).
 
 Application and core use remain **NO-GO**. Observation authentication, chain
 inclusion, reorg reconciliation and settlement require separate evidence.
