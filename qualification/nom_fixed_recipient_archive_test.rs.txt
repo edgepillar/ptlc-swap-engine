@@ -1,0 +1,195 @@
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipientArchiveRequest {
+    jsonrpc: String,
+    id: u64,
+    method: String,
+    params: [u64; 2],
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipientArchiveSelection {
+    schema: String,
+    source_id: String,
+    anchor: EvidenceMomentum,
+    request_id: u64,
+    producer_pins: Vec<EvidenceProducer>,
+}
+
+fn checked_recipient_archive(
+    selected: view::Selection,
+    end: MomentumId,
+    request: &[u8],
+    reply: &[u8],
+    pins: &[view::ProducerPin],
+) -> Result<(view::PinnedArchive, MomentumId), view::Error> {
+    if request.len() > crate::scan::MAX_REQUEST_BYTES {
+        return Err(view::Error::Encoding);
+    }
+    let decoded: RecipientArchiveRequest = rpc::decode_object(request).map_err(|_| view::Error::Encoding)?;
+    let start = selected.anchor.height.checked_add(1).ok_or(view::Error::Selection)?;
+    let count = end.height.checked_sub(selected.anchor.height).ok_or(view::Error::Selection)?;
+    if decoded.jsonrpc != "2.0" || decoded.id != selected.first_request_id
+        || decoded.method != "ledger.getMomentumsByHeight" || decoded.params != [start, count]
+    {
+        return Err(view::Error::Selection);
+    }
+    let producers = view::ProducerPins::new(selected, pins)?;
+    let archive = view::verify_pinned_archive(selected, end, reply, &producers)?;
+    let raw = crate::scan::checked_result(reply, selected.first_request_id).map_err(view::Error::Rpc)?;
+    let page: Value = serde_json::from_str(raw.get()).map_err(|_| view::Error::Encoding)?;
+    let last = page["list"].as_array().and_then(|list| list.last()).ok_or(view::Error::Encoding)?;
+    let previous = last["previousHash"].as_str().ok_or(view::Error::Encoding)?;
+    let previous = rpc::as_hex(previous).map_err(|_| view::Error::Encoding)?;
+    Ok((archive, MomentumId { height: end.height - 1, hash: previous }))
+}
+
+#[test]
+fn recipient_archive_binds_the_original_request_and_identifies_the_verified_predecessor() {
+    let data = fixture(include_bytes!("../../fixtures/nom_momentum_view_v1.json"),
+        "5402cb361ce54cdfb9d24096386c733cb657f9c33bdddaf15f24e49d84c74717");
+    let producers = crate::tests::signed_view_producers();
+    let anchor = MomentumId { height: producers[0].momentum.height - 1,
+        hash: fixed_hex(&data["signed_anchor"]["hash_hex"]) };
+    let selected = view::Selection { source_id: [7; 32], chain_id: CHAIN, anchor, first_request_id: 9 };
+    let end = producers[1].momentum;
+    let rows: Vec<_> = data["views"]["signed_extension"].as_array().unwrap().iter()
+        .map(|digest| &data["records"][text(digest)]).collect();
+    let response = wire(&json!({"jsonrpc":"2.0", "id":9, "result":{"count":end.height + 4, "list":rows}}));
+    let request = |id, method, params| wire(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}));
+    let correct = request(9, "ledger.getMomentumsByHeight", [anchor.height + 1, 2]);
+    let (_, predecessor) = checked_recipient_archive(selected, end, &correct, &response, &producers).unwrap();
+    assert_eq!(predecessor, producers[0].momentum);
+    for wrong in [
+        request(8, "ledger.getMomentumsByHeight", [anchor.height + 1, 2]),
+        request(9, "ledger.getMomentumsByHeight", [anchor.height, 2]),
+        request(9, "ledger.getMomentumsByHeight", [anchor.height + 1, 1]),
+        request(9, "ledger.getFrontierMomentum", [anchor.height + 1, 2]),
+    ] {
+        assert!(matches!(checked_recipient_archive(selected, end, &wrong, &response, &producers),
+            Err(view::Error::Selection)));
+    }
+    assert!(matches!(checked_recipient_archive(selected, end, &correct, &response, &producers[..1]),
+        Err(view::Error::MissingProducerPin(id)) if id == end));
+    println!("PTLC_ARCHIVE_REQUEST_CONTROLS=6");
+}
+
+struct ArchivedRecipientCase {
+    anchor: MomentumId,
+    unlock: AccountHeader,
+    unlock_at: MomentumId,
+    parent: AccountHeader,
+    child: AccountHeader,
+    paid_at: MomentumId,
+    receipt: AccountHeader,
+    credit_at: MomentumId,
+}
+
+fn checked_archived_recipient_case(capture: &[u8]) -> ArchivedRecipientCase {
+    use crate::funding::{CreatePoint, CreateSelection, Deposit, verify_create_send};
+
+    let data = fixture(capture, "34ecd936d81475acf7c19508ff24f77c944b3984983bfbc3fd73b2474d88aad9");
+    let rows = data["result"]["list"].as_array().unwrap();
+    let create = &rows[3]["pairedAccountBlock"];
+    let create_wire = wire(create);
+    let block = RpcBlock::parse(&create_wire).unwrap();
+    let args = block.data().unwrap();
+    assert_eq!(args.len(), 228);
+    let fields = block.fields(&args, &[]).unwrap();
+    let recipient = args[112..132].try_into().unwrap();
+    assert!(recipient != [0; 20]);
+    let asset = Asset { token: fields.token, amount: fields.amount };
+    let entry = head(create);
+    let (_, creation_ack) = verify_create_send(&create_wire, CreateSelection {
+        chain_id: CHAIN, entry_id: entry.hash, recipient,
+        asset, point: CreatePoint::Secp256k1(args[164..197].try_into().unwrap()),
+        deposit: Deposit { funder: entry.address, expires_at: u64::from_be_bytes(args[28..36].try_into().unwrap()) },
+    }).expect("verify signed Create and fixed recipient");
+
+    let parent = &rows[5];
+    let unlock = &parent["pairedAccountBlock"];
+    let unlock_wire = wire(unlock);
+    let block = RpcBlock::parse(&unlock_wire).unwrap();
+    let args = block.data().unwrap();
+    assert_eq!(args.len(), 132);
+    assert_eq!(&args[..4], &[0xd3, 0x37, 0x91, 0xd3]);
+    assert_eq!(&args[4..36], entry.hash.as_slice());
+    let abi_word = |n| { let mut bytes = [0; 32]; bytes[31] = n; bytes };
+    assert_eq!(&args[36..68], &abi_word(64));
+    assert_eq!(&args[68..100], &abi_word(32));
+    let fields = block.fields(&args, &[]).unwrap();
+    assert!(block.descendant_blocks.is_empty());
+    assert_eq!((fields.chain_id, fields.sender, fields.destination, fields.amount),
+        (CHAIN, recipient, PTLC_CONTRACT, [0; 32]));
+    let (key, signature) = block.authorization().unwrap();
+    let unlock_header = head(unlock);
+    fields.verify(&unlock_header.hash, &block.advertised_hash().unwrap(),
+        &key.try_into().unwrap(), &signature.try_into().unwrap()).expect("verify signed Unlock account block");
+
+    let confirmation = |row: &Value| {
+        let details = &row["confirmationDetail"];
+        MomentumId { height: details["momentumHeight"].as_u64().unwrap(), hash: fixed_hex(&details["momentumHash"]) }
+    };
+    let unlock_at = confirmation(unlock);
+    let paid_at = confirmation(parent);
+    let pinned = verify_parent(&wire(parent), CHAIN, unlock_header.hash, recipient, asset)
+        .expect("verify contract receive and committed payout");
+    assert_eq!(pinned.execution_context, unlock_at);
+    let payout = pinned.child.expect("successful payout").header;
+    let child = rows.iter().find(|row| head(row) == payout).expect("matching listed payout");
+    assert_eq!(confirmation(child), paid_at);
+    let receipt = &child["pairedAccountBlock"];
+    let (receipt_header, receipt_ack) = verify_recipient(&wire(receipt), CHAIN, recipient, payout)
+        .expect("verify signed receive of the fixed recipient");
+    assert_eq!(receipt_ack, paid_at);
+    let anchor = acknowledged(unlock);
+    assert_eq!(anchor, confirmation(create));
+    let credit_at = confirmation(receipt);
+    assert_eq!((creation_ack.height, anchor.height, unlock_at.height, paid_at.height, credit_at.height),
+        (26, 30, 32, 33, 35));
+    ArchivedRecipientCase { anchor, unlock: unlock_header, unlock_at, parent: pinned.header,
+        child: payout, paid_at, receipt: receipt_header, credit_at }
+}
+
+#[test]
+#[ignore = "requires custody of the pinned devnet account fixture"]
+fn archived_recipient_case_authenticates_the_existing_account_fixture() {
+    let path = std::path::PathBuf::from(std::env::var_os("PTLC_PUBLIC_ACCOUNT_FIXTURE").expect("pinned account capture"));
+    let case = checked_archived_recipient_case(&read_receive_evidence(&path, 115564));
+    assert_eq!(case.unlock.address, case.receipt.address);
+    println!("PTLC_ARCHIVE_ACCOUNT_CASE=5");
+}
+
+#[test]
+#[ignore = "requires the original devnet page and independent producer selection"]
+fn original_devnet_fixed_recipient_receive_in_signed_archive() {
+    use view::AccountMembership::{Included, Unobserved};
+
+    let root = std::path::PathBuf::from(std::env::var_os("PTLC_ORIGINAL_RECIPIENT_ARCHIVE").expect("original archive directory"));
+    let case = checked_archived_recipient_case(&read_receive_evidence(&root.join("contract-chain.json"), 115564));
+    let config: RecipientArchiveSelection = rpc::decode_object(
+        &read_receive_evidence(&root.join("archive-selection.json"), 32 * 1024),
+    ).expect("independent archive selection");
+    assert_eq!(config.schema, "ptlc-recipient-archive-selection-v1");
+    assert_eq!(config.anchor.id(), case.anchor);
+    let selected = view::Selection { source_id: rpc::as_hex(&config.source_id).unwrap(), chain_id: CHAIN,
+        anchor: case.anchor, first_request_id: config.request_id };
+    let pins: Vec<_> = config.producer_pins.iter().map(|pin| view::ProducerPin {
+        momentum: pin.momentum.id(), public_key: rpc::as_hex(&pin.public_key_hex).unwrap(),
+    }).collect();
+    let request = read_receive_evidence(&root.join("archive-request.json"), crate::scan::MAX_REQUEST_BYTES);
+    let reply = read_receive_evidence(&root.join("archive-reply.json"), crate::scan::MAX_REPLY_BYTES);
+    let (archive, before) = checked_recipient_archive(selected, case.credit_at, &request, &reply, &pins).unwrap();
+    assert_eq!(before.height, 34);
+    for end in [before, case.credit_at] {
+        assert_eq!(archive.membership_through(end, &case.unlock).unwrap(), Included { momentum: case.unlock_at });
+        assert_eq!(archive.membership_through(end, &case.parent).unwrap(), Included { momentum: case.paid_at });
+        let child = archive.membership_through(end, &case.child).unwrap();
+        assert!(child == Unobserved || child == (Included { momentum: case.paid_at }));
+    }
+    assert_eq!(archive.membership_through(before, &case.receipt).unwrap(), Unobserved);
+    assert_eq!(archive.membership_through(case.credit_at, &case.receipt).unwrap(), Included { momentum: case.credit_at });
+    println!("PTLC_FIXED_RECIPIENT_ORIGINAL_ARCHIVE=5");
+}

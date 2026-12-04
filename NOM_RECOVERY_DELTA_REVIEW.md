@@ -196,10 +196,11 @@ expected end at 35. The reader checks every signature, link, height, and the
 end hash. Use `membership_through` with the predecessor of the verified
 momentum 35 to check placement through 34. Through both ends, the fixture's
 unlock and contract receive should be included at 32 and 33 respectively.
-Check the payout header at 33 and the exact recipient receive, which the
-fixture reports for the first time at 35. Describe the result as membership
-in the verified archive interval. The separate original-transcript check
-establishes what the selected source returned in its two captured windows.
+The contract receive commits the payout as a descendant. If the signed
+momentum page lists the child separately, it must match at the same height.
+The exact recipient receive should first be included at 35. Report membership
+within that verified archive interval. The original-transcript check
+assesses what the selected source returned in each captured window.
 Producer authority, canonicality, finality, and permission to redistribute
 still require separate evidence. The original signed page is outstanding.
 
@@ -209,3 +210,54 @@ tests used the existing signed synthetic momentum fixture. They include a
 later query-time frontier, an incorrect prefix hash, incomplete or reordered
 records, a missing producer pin, and an altered signature.
 [Native archive qualification](evidence/nom-pinned-momentum-archive-native.json)
+
+#### Offline replay for contract receive row 5
+
+Use a fresh private copy of the locked workspace with engine revision
+`c42d80b16ec4fbd486b2e52ce86231713469bbd0`. Append the
+[signed-window helpers](qualification/nom_fixed_recipient_signed_window_test.rs.txt)
+and the [archive overlay](qualification/nom_fixed_recipient_archive_test.rs.txt)
+in that order. Set `PTLC_SIGNED_WINDOW_TEST_OVERLAY` and
+`PTLC_SIGNED_ARCHIVE_TEST_OVERLAY` to their paths. Place the following inputs
+in the private directory named by `PTLC_ORIGINAL_RECIPIENT_ARCHIVE`.
+
+- `contract-chain.json` is the exact pinned upstream account fixture.
+- `archive-request.json` and `archive-reply.json` contain the retained JSON-RPC
+  request and reply bodies. The request uses JSON-RPC 2.0, a positive numeric
+  ID, method `ledger.getMomentumsByHeight`, and parameters `[31, 5]`.
+- `archive-selection.json` contains schema
+  `ptlc-recipient-archive-selection-v1`, a 32-byte opaque hex `source_id`,
+  the independently selected `anchor` with `height` and `hash`, the
+  `request_id`, and `producer_pins`. Each producer pin contains a
+  `momentum` with `height` and `hash`, and the expected `public_key_hex`.
+
+```sh
+(
+  set -eu
+  test "$(git hash-object ptlc-swap-engine/src/payout/tests.rs)" = \
+    725f2785f61b93a0ae3a2f5b3078670d01b7631c
+  test "$(git hash-object ptlc-swap-engine/src/view.rs)" = \
+    f99a32623e5b6f9b4b67cf2a872921451c777d1c
+  cat "$PTLC_SIGNED_WINDOW_TEST_OVERLAY" "$PTLC_SIGNED_ARCHIVE_TEST_OVERLAY" \
+    >> ptlc-swap-engine/src/payout/tests.rs
+  CARGO_INCREMENTAL=0 PTLC_ORIGINAL_RECIPIENT_ARCHIVE="$PTLC_ORIGINAL_RECIPIENT_ARCHIVE" \
+    cargo test --offline --locked --release --package ptlc-swap-engine --lib \
+      --jobs 2 payout::tests::original_devnet_fixed_recipient_receive_in_signed_archive \
+      -- --ignored --exact --nocapture
+)
+```
+
+The account check authenticates the signed Create, the direct Unlock account
+block and the recipient receive. It checks the committed payout against the
+recipient and asset in the verified Create. The archive check binds the
+request to its intended interval and the reply's signed records to the
+selected producer keys. It tests exact inclusion through 34 and 35. The
+scope leaves the PTLC witness, placement inside the anchor, and current-chain
+authority to separate evidence.
+
+The offline run verified the three account signatures and the payout's
+recipient and asset against the exact account fixture. A separate synthetic
+page exercised six request and producer controls. Invoking the original-archive
+test without the evidence directory returned the expected missing-input
+error. Original signed momentum placement remains outstanding.
+[Archive replay qualification](evidence/nom-fixed-recipient-archive-case-native.json)

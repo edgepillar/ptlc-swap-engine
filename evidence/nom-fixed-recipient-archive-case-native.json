@@ -1,0 +1,103 @@
+{
+  "account_fixture": {
+    "byte_count": 115564,
+    "path": "web/tests/fixtures/contract-chain.json",
+    "redistribution_terms": "UNVERIFIED",
+    "repository": "sol-znn/ptlc-console",
+    "revision": "3b6e5601da164c2c8a8274eac1a1a507924e9697"
+  },
+  "account_fixture_sha256": "34ecd936d81475acf7c19508ff24f77c944b3984983bfbc3fd73b2474d88aad9",
+  "account_scope": "AUTHENTICATED_ROW_5",
+  "application": "NO-GO",
+  "archive_status": "NOT_EXECUTED; ORIGINAL_MOMENTUM_PAGE_ABSENT",
+  "case": {
+    "account_signatures_verified": [
+      "Create",
+      "Unlock",
+      "Receive"
+    ],
+    "anchor_height": 30,
+    "contract_receive_row": 5,
+    "create_row": 3,
+    "fixed_recipient_and_asset_link": "VERIFIED",
+    "payout_height": 33,
+    "prefix_end_height": 34,
+    "receive_height": 35,
+    "reported_account_placement": "CAPTURE_SUMMARY",
+    "signed_momentum_membership": "NOT_EXECUTED",
+    "unlock_height": 32
+  },
+  "commands": {
+    "cleanup": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 39,
+        "sha256": "245f25c58baa0f45b467731e7aad5824774512c3aedf48154112ffb0a3fafab3"
+      },
+      "stdout": {
+        "bytes": 75,
+        "sha256": "3b9b2f01b2178f6bb12405f2286380d3c37a0a65731c0ed6a460f5a0faf87924"
+      }
+    },
+    "metadata": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 390144,
+        "sha256": "48b37703889a762bfc6fd75c6994f8e142d80e8bb5b81a85890ca63cd3ed7020"
+      }
+    },
+    "native": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 105682,
+        "sha256": "40fbb93877702b22642a2f1e3ca7293aea6d14343d8a1d1f1125f3e6da286bcf"
+      },
+      "stdout": {
+        "bytes": 877,
+        "sha256": "2cc26793f9fe7a3d395a282edf6f2e1ae80498c6ad0966d3fae8a937f04e1e90"
+      }
+    }
+  },
+  "core": "cc64ecf2efd0d92d82f921b52ffad8390be28052",
+  "core_integration": "NO-GO",
+  "dependency_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "engine": "c42d80b16ec4fbd486b2e52ce86231713469bbd0",
+  "engine_source_hashes": {
+    "src/payout/tests.rs": "bb32c3169556e3d2348cba378ff98e6e80338b55b4f0231a5b9bd33c22ae0670",
+    "src/tests/view_tests.rs": "42fcb54c5a180aca2dd0736397fec2a4e7718e886f0b4021472de0cb2f41f938",
+    "src/view.rs": "cc849d6535691bab82a8cdb04c41ee43253da3d7fec1c3b5cc4056bb8b1c1d2b"
+  },
+  "expected_missing_archive_exit": 101,
+  "independent_assessment": "UNFILLED",
+  "overlays": {
+    "nom_fixed_recipient_archive_test.rs.txt": "33251bfa429549c497731ca64f55dcf27bacfc7a2609c37520241e8bbba04d6d",
+    "nom_fixed_recipient_signed_window_test.rs.txt": "d50b341002e6ff4f5c1c53bb777f3d7d06e72d1d99a3f9e5d59b274cb5e65373"
+  },
+  "schema": "ptlc-nom-fixed-recipient-archive-case-native-v1",
+  "synthetic_request_controls": 6,
+  "target": "aarch64-apple-darwin",
+  "toolchain": {
+    "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+    "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+    "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+  },
+  "unexamined": [
+    "PTLC witness semantics",
+    "membership inside the anchor",
+    "chain authority",
+    "canonicality",
+    "finality"
+  ],
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}
