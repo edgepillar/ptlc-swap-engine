@@ -356,6 +356,76 @@ fn interrupted_collection_finishes_locally_only_with_the_matching_checkpoint() {
 }
 
 #[test]
+fn recorded_attempt_replays_its_original_checkpoint_and_journal_after_both_advance() {
+    let test = scenario();
+    let journal_path = directory();
+    let mut journal = RecoveryJournal::create(&journal_path, &test.terms).unwrap();
+    let captured_journal = journal.checkpoint().unwrap();
+    let data = vectors();
+    let Lane { rpc_path, capture_path, history_path, rpc, captures, mut history, anchor, producers } = lane(&data);
+    let short: Value = serde_json::from_slice(&test.short.create).unwrap();
+    let plan = |index: usize| CollectionPlan { expected_tip: producers[index].momentum, first_request_id: FIRST_ID,
+        short: Some(selected_create(&short)), long: None };
+    let first = transcript(&data, "signed_first");
+    let extension = transcript(&data, "signed_extension");
+    let script = |window: &Transcript, count| {
+        let mut script = opening(anchor.anchor, window, count);
+        script.extend([account(FIRST_ID + 3, selected_create(&short).create, &short), close(window)]);
+        Source { source: anchor.source_id, pending: script, archive: &rpc }
+    };
+    let original_id = [40; 32];
+    let pending_id = [41; 32];
+    let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
+    let (pending, uncommitted) = collection.stage_attempt(&mut script(&extension, 2), pending_id,
+        plan(1), &test.funding, &test.assets).unwrap();
+    drop(pending);
+    let recorded = collection.observe_attempt(&mut script(&first, 1), original_id,
+        plan(0), &test.funding, &test.assets).unwrap();
+    assert_eq!(recorded.capture_journal_checkpoint, Some(captured_journal));
+    journal.recover(ShortObservation { selection: test.short.selection(), receipt_digest: [8; 32] }).unwrap();
+    let current_journal = journal.checkpoint().unwrap();
+    assert_ne!(current_journal, captured_journal);
+    assert_eq!(journal.status().unwrap(), Status::LongCompletionRetained);
+    let head = history.append(FIRST_ID, &extension).unwrap();
+    assert_eq!(head.snapshot, uncommitted.checkpoint.snapshot);
+    assert_ne!(head.digest, uncommitted.checkpoint.digest);
+    drop((history, journal, rpc, captures));
+
+    let log = history_path.join("views-v1.log");
+    let raw = fs::read(&log).unwrap();
+    let journal = RecoveryJournal::open_for_review(&journal_path, &test.terms).unwrap();
+    let captures = CaptureArchive::open(&capture_path).unwrap();
+    let rpc = ExchangeArchive::open(&rpc_path).unwrap();
+    let reviewed = ViewHistory::open_pinned_for_review(&history_path, anchor,
+        producer_policy(anchor, &producers), Some(head.digest)).unwrap();
+    let preview = captures.preview_attempt(&rpc, &journal, &reviewed, original_id, &plan(0),
+        &test.funding, &test.assets).unwrap().unwrap();
+    assert!(preview.already_recorded);
+    assert_eq!(preview.current_head, Some(head.digest));
+    assert_eq!(preview.retained.digest, recorded.digest);
+    assert_eq!(preview.retained.checkpoint, recorded.checkpoint);
+    assert_eq!(preview.retained.capture_journal_checkpoint, Some(captured_journal));
+    assert_eq!(preview.retained.observation, recorded.observation);
+    assert!(matches!(captures.preview_attempt(&rpc, &journal, &reviewed, pending_id, &plan(1), &test.funding, &test.assets),
+        Err(CollectionError::Evidence(CaptureError::History(view_history::Error::MissingCheckpoint)))));
+    assert_eq!(fs::read(&log).unwrap(), raw);
+    drop(reviewed);
+
+    let mut history = ViewHistory::open_pinned(&history_path, anchor,
+        producer_policy(anchor, &producers), Some(head.digest)).unwrap();
+    let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
+    let (result, already_recorded) = collection.finish_attempt(original_id, &plan(0), &test.funding, &test.assets).unwrap();
+    assert!(already_recorded);
+    assert_eq!(result.checkpoint, recorded.checkpoint);
+    assert_eq!(result.observation, recorded.observation);
+    assert!(matches!(collection.finish_attempt(pending_id, &plan(1), &test.funding, &test.assets),
+        Err(CollectionError::Evidence(CaptureError::History(view_history::Error::MissingCheckpoint)))));
+    assert_eq!(collection.history.latest().unwrap().unwrap().0, head);
+    assert_eq!(fs::read(&log).unwrap(), raw);
+    assert_eq!(journal.checkpoint().unwrap(), current_journal);
+}
+
+#[test]
 fn failed_manifest_retention_preserves_the_reads_before_checkpoint_commit() {
     let test = scenario();
     let journal = test.journal();

@@ -65,6 +65,10 @@ pub(in crate::exchange) struct ResolutionManifest {
 }
 
 impl ResolutionManifest {
+    pub(in crate::exchange) fn checkpoint(&self) -> Hash {
+        self.record.checkpoint
+    }
+
     pub(in crate::exchange) fn select_snapshot(&self, supplied: Option<&Hash>) -> Result<Hash, CaptureError> {
         match supplied {
             Some(snapshot) => {
@@ -345,11 +349,25 @@ impl CaptureArchive {
         }
         manifest.check_snapshot(&checkpoint.snapshot)?;
         let capture_journal_checkpoint = manifest.record.journal_checkpoint;
-        if !candidate.already_recorded && capture_journal_checkpoint.is_some() {
-            manifest.check_journal_checkpoint(&journal.checkpoint().map_err(CaptureError::Journal)?)?;
+        let mut evidence = journal.evidence();
+        let recorded_state = if let Some(recorded) = capture_journal_checkpoint {
+            let current = journal.checkpoint().map_err(CaptureError::Journal)?;
+            if !candidate.already_recorded {
+                manifest.check_journal_checkpoint(&current)?;
+            }
+            if candidate.already_recorded && plan.is_some() && recorded != current {
+                Some(journal.replay_at(&recorded).map_err(CaptureError::Journal)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(state) = &recorded_state {
+            evidence.state = state;
         }
-        let stored = Self::load_resolution(rpc_archive, &journal.state, source_id, manifest, plan)?;
-        let observation = resolution::observe(journal, &candidate.view, funding, assets,
+        let stored = Self::load_resolution(rpc_archive, evidence.state, source_id, manifest, plan)?;
+        let observation = resolution::observe_in(evidence, &candidate.view, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::Resolution)?;
         Ok(RetainedResolution { digest: manifest.digest, checkpoint, capture_journal_checkpoint, observation })

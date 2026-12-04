@@ -899,6 +899,38 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert!(report.status.success(), "{}", String::from_utf8_lossy(&report.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&report.stdout).unwrap()["head"]["digest"], result["checkpoint"]);
     assert_eq!(retained_files(&root), archived);
+
+    let mut next = config.clone();
+    next["policy"]["required_checkpoint"] = result["checkpoint"].clone();
+    next["policy"]["expected_tip"] = json!({"height":entries[0]["height"],"hash":entries[0]["hash"]});
+    next["policy"]["collection_attempt"] = json!(hex(&[30; 32]));
+    fs::write(&input, serde_json::to_vec(&next).unwrap()).unwrap();
+    let replies = observation_replies(&entries[..1], anchor_height, &vector["short"]["create"]);
+    let server = thread::spawn(move || serve_observation(listener, replies));
+    let later = observe("--collect", &input);
+    assert!(later.status.success(), "{}", String::from_utf8_lossy(&later.stderr));
+    server.join().unwrap();
+    let later: Value = serde_json::from_slice(&later.stdout).unwrap();
+    assert_ne!(later["checkpoint"], result["checkpoint"]);
+    let advanced = retained_files(&root);
+
+    config["policy"]["required_checkpoint"] = later["checkpoint"].clone();
+    config["policy"]["transport"]["curl"] = json!("unused-curl");
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let found = observe("--collection-progress", &input);
+    assert!(found.status.success(), "{}", String::from_utf8_lossy(&found.stderr));
+    let found: Value = serde_json::from_slice(&found.stdout).unwrap();
+    assert_eq!(found["status"], "already_recorded");
+    assert_eq!(found["current_head"], later["checkpoint"]);
+    assert_eq!(found["checkpoint"], result["checkpoint"]);
+    assert_eq!(found["capture_manifest"], result["capture_manifest"]);
+    let recovered = finish_attempt();
+    assert!(recovered.status.success(), "{}", String::from_utf8_lossy(&recovered.stderr));
+    let recovered: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(recovered["action"], "already_recorded");
+    assert_eq!(recovered["checkpoint"], result["checkpoint"]);
+    assert_eq!(recovered["capture_manifest"], result["capture_manifest"]);
+    assert_eq!(retained_files(&root), advanced);
 }
 
 #[test]

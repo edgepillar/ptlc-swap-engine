@@ -483,13 +483,17 @@ impl<'a> ReviewJournal<'a> {
     }
 
     fn replay_at(&self, checkpoint: &Hash) -> Result<State, Error> {
-        State::replay(self.0.log.records_at(checkpoint)?, &self.0.recovery)
+        self.0.replay_at(checkpoint)
     }
 }
 
 impl<'a> RecoveryJournal<'a> {
     fn evidence(&self) -> JournalEvidence<'_> {
         JournalEvidence { log: &self.log, terms: self.terms, state: &self.state }
+    }
+
+    fn replay_at(&self, checkpoint: &Hash) -> Result<State, Error> {
+        State::replay(self.log.records_at(checkpoint)?, &self.recovery)
     }
 
     /// Create a new journal in the caller's existing private directory.

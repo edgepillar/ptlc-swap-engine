@@ -1754,6 +1754,13 @@ commands read local files. An incomplete attempt gives no recovery
 reference. Each identifier is single-use within its archive, including
 after an interrupted write or a failed RPC read.
 
+An already recorded attempt can also be checked after the history advances.
+Recovery reads the attempt's exact checkpoint and uses the journal state
+recorded in the manifest. The progress report identifies the attempt's
+checkpoint separately from the current head. Recovery makes no new entry
+for an already recorded attempt. An uncommitted attempt still needs the
+history and journal tails that match its original checkpoint and manifest.
+
 If a history record was only partially written, inspect the original
 read-only and copy its verified prefix to a new private directory.
 

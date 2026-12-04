@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Hash, RecoveryJournal, ReviewJournal, account_rpc, archive::ExchangeArchive, funding, payout, scan::ObservationSource,
     view::{self, MomentumId, Transcript},
-    view_history::{self, Checkpoint, HistoryRecovery, PendingAppend, RecoveredHistory, RecoveryTarget, ReviewHistory, ViewHistory}};
+    view_history::{self, AppendCandidate, Checkpoint, HistoryRecovery, PendingAppend, RecoveredHistory, RecoveryTarget, ReviewHistory, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence,
     RetainedResolution, RpcLegEvidence, capture::{PendingResolutionManifest, ResolutionManifest, collection_attempt::AttemptError}};
@@ -265,10 +265,22 @@ impl CaptureArchive {
         let snapshot = manifest.select_snapshot(snapshot).map_err(CollectionError::Evidence)?;
         let (id, transcript) = history.retained_transcript(&snapshot).map_err(CollectionError::History)?;
         let (selection, _) = history.pinned_selection(id).ok_or(CollectionError::ProducerSelectionRequired)?;
-        let candidate = history.preview_append(id, &transcript).map_err(CollectionError::History)?;
+        let current_head = history.latest().map_err(CollectionError::History)?.map(|(checkpoint, _)| checkpoint.digest);
+        let recorded = if plan.is_some() && Some(manifest.checkpoint()) != current_head {
+            match history.checked_view(&manifest.checkpoint()) {
+                Ok((checkpoint, view)) => Some(AppendCandidate { checkpoint, view, already_recorded: true }),
+                Err(view_history::Error::MissingCheckpoint) => None,
+                Err(error) => return Err(CollectionError::History(error)),
+            }
+        } else {
+            None
+        };
+        let candidate = match recorded {
+            Some(candidate) => candidate,
+            None => history.preview_append(id, &transcript).map_err(CollectionError::History)?,
+        };
         let retained = Self::check_pending_resolution(rpc_archive, journal, &candidate,
             selection.source_id, manifest, funding, assets, plan).map_err(CollectionError::Evidence)?;
-        let current_head = history.latest().map_err(CollectionError::History)?.map(|(checkpoint, _)| checkpoint.digest);
         let preview = RecoveryPreview { retained, current_head, already_recorded: candidate.already_recorded };
         Ok(VerifiedRecovery { preview, first_request_id: id, transcript })
     }
@@ -380,6 +392,9 @@ impl<'a, 'terms> Collection<'a, 'terms> {
     }
 
     fn finish_verified(&mut self, verified: VerifiedRecovery) -> Result<RetainedResolution, CollectionError> {
+        if verified.preview.already_recorded {
+            return Ok(verified.preview.retained);
+        }
         let pending = self.history.prepare_append(verified.first_request_id, &verified.transcript)
             .map_err(CollectionError::History)?;
         commit_resolution(pending, verified.preview.retained)
