@@ -217,6 +217,13 @@ pub struct LongSendContext {
     pub acknowledgment_after: bool,
 }
 
+/// What the selected window shows about the retained sender's account position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SenderProgress {
+    pub membership: AccountMembership,
+    pub highest_observed: Option<(MomentumId, AccountHeader)>,
+}
+
 #[derive(Deserialize)]
 struct WireHeader {
     address: String,
@@ -655,6 +662,17 @@ impl View {
         })
     }
 
+    pub(crate) fn sender_progress(&self, retained: &AccountHeader) -> Result<SenderProgress, Error> {
+        let highest = self.momentums.iter().flat_map(|momentum| &momentum.content)
+            .filter(|header| header.address == retained.address)
+            .max_by_key(|header| header.height);
+        let highest_observed = match highest {
+            Some(header) => self.account_position(header)?.map(|(momentum, header)| (momentum, *header)),
+            None => None,
+        };
+        Ok(SenderProgress { membership: self.membership_at(retained)?, highest_observed })
+    }
+
     pub(crate) fn account_position(&self, header: &AccountHeader) -> Result<Option<(MomentumId, &AccountHeader)>, Error> {
         account_position(&self.momentums, header)
     }
@@ -860,5 +878,40 @@ mod tests {
         assert_eq!(full.reconcile_header(&prefix, &wanted).unwrap(), MembershipChange {
             relation: Relation::Extension, before: AccountMembership::Unobserved, after: before,
         });
+    }
+
+    #[test]
+    fn sender_progress_keeps_higher_observed_height_separate_from_exact_membership() {
+        let anchor = MomentumId { height: 100, hash: [1; 32] };
+        let first = MomentumId { height: 101, hash: [2; 32] };
+        let second = MomentumId { height: 102, hash: [3; 32] };
+        let retained = AccountHeader { address: [4; 20], height: 6, hash: [5; 32] };
+        let predecessor = AccountHeader { height: 5, hash: [6; 32], ..retained };
+        let successor = AccountHeader { height: 7, hash: [7; 32], ..retained };
+        let unrelated = AccountHeader { address: [8; 20], height: 100, hash: [8; 32] };
+        let prefix = fixture_model_window(69, anchor, &[(first, 1, vec![predecessor, unrelated])]);
+        let advanced = fixture_model_window(69, anchor, &[
+            (first, 1, vec![predecessor, unrelated]), (second, 2, vec![successor]),
+        ]);
+        assert_eq!(prefix.sender_progress(&retained).unwrap(), SenderProgress {
+            membership: AccountMembership::Unobserved, highest_observed: Some((first, predecessor)),
+        });
+        assert_eq!(advanced.sender_progress(&retained).unwrap(), SenderProgress {
+            membership: AccountMembership::Unobserved, highest_observed: Some((second, successor)),
+        });
+
+        let other = AccountHeader { hash: [9; 32], ..retained };
+        let replaced = fixture_model_window(69, anchor, &[
+            (first, 1, vec![other]), (second, 2, vec![successor]),
+        ]);
+        assert_eq!(replaced.sender_progress(&retained).unwrap(), SenderProgress {
+            membership: AccountMembership::DifferentBlock { momentum: first, block_hash: other.hash },
+            highest_observed: Some((second, successor)),
+        });
+
+        let ambiguous = fixture_model_window(69, anchor, &[
+            (first, 1, vec![successor]), (second, 2, vec![successor]),
+        ]);
+        assert!(matches!(ambiguous.sender_progress(&retained), Err(Error::AmbiguousMembership)));
     }
 }

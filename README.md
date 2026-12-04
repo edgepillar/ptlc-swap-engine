@@ -1362,6 +1362,16 @@ window both stay unknown.
 These checks describe the supplied evidence with `action_permission: "none"`.
 Current entry state and authority remain separate requirements.
 
+Set `include_account_progress` in the same object to include the exact
+retained short send's membership and the highest observed account height
+for the long sender at both checkpoints. The long report distinguishes
+an exact match, a different block at that position, and a sender observed
+above the retained height while the retained position is outside the window.
+The last result records the higher block and its including momentum.
+It leaves the retained send's inclusion and the account-pool frontier
+unresolved. The report carries `action_permission: "none"`.
+[Native account progress verification](evidence/nom-handoff-account-progress-native.json).
+
 Set `include_entry_handoff_checks` in the same object with an
 `entry_patch_window` to add the entry evidence to the handoff review. This
 option includes the standard handoff checks. At the exact reviewed head it

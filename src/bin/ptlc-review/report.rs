@@ -3,7 +3,8 @@ use std::num::NonZeroU64;
 use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
     Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, EarlyLongWindow, LegDepth, Review}}},
     funding::{self, entry::state::trace::{Basis, Fact}}, payout::CreditEvidence,
-    view::{AccountMembership, LongSendContext, MembershipChange, MomentumId}, view_history::Checkpoint};
+    view::{AccountMembership, LongSendContext, MembershipChange, MomentumId, SenderProgress},
+    view_history::{Checkpoint, HandoffAccountProgress}};
 use serde_json::{Value, json};
 
 use super::{config::hex, entry_patch::{StorageReview, storage_fact},
@@ -97,6 +98,36 @@ pub(super) fn long_account_context(context: LongSendContext) -> Value {
         "predecessor":predecessor,
         "acknowledgment":{"momentum":momentum(context.acknowledgment),
             "before":context.acknowledgment_before,"after":context.acknowledgment_after},
+    })
+}
+
+fn long_sender_progress(progress: SenderProgress, retained_height: u64) -> Value {
+    let status = match progress.membership {
+        AccountMembership::Included { .. } => "retained_send_in_view",
+        AccountMembership::DifferentBlock { .. } => "different_send_at_retained_position",
+        AccountMembership::Unobserved => match progress.highest_observed {
+            Some((_, header)) if header.height > retained_height => "sender_observed_beyond_retained_position",
+            Some(_) => "sender_observed_below_retained_position",
+            None => "sender_unobserved_in_window",
+        },
+    };
+    let highest = progress.highest_observed.map(|(id, header)| json!({
+        "height":header.height, "block_hash":hex(&header.hash), "included_at":momentum(id),
+    }));
+    json!({"status":status, "membership":membership_status(progress.membership),
+        "highest_observed":highest})
+}
+
+pub(super) fn handoff_account_progress(progress: HandoffAccountProgress) -> Value {
+    json!({
+        "scope":"selected_momentum_windows",
+        "short":{"block_hash":hex(&progress.short.hash), "height":progress.short.height,
+            "before":membership_status(progress.short_membership.before),
+            "after":membership_status(progress.short_membership.after)},
+        "long":{"block_hash":hex(&progress.long.hash), "height":progress.long.height,
+            "before":long_sender_progress(progress.long_before, progress.long.height),
+            "after":long_sender_progress(progress.long_after, progress.long.height)},
+        "account_pool_frontier":"not_established", "action_permission":"none",
     })
 }
 
@@ -438,6 +469,29 @@ mod tests {
         assert_eq!(short_claim_check(Some(claim), Some(below)), check("missing", "short_payout_below_required_depth"));
         let funded = LegResolution { resolution: Resolution::Unresolved, ..leg };
         assert_eq!(long_funding_check(Some(funded)), check("observed", "long_funding_accepted_in_view"));
+    }
+
+    #[test]
+    fn account_progress_reports_a_higher_height_without_claiming_send_inclusion() {
+        let included_at = MomentumId { height: 4, hash: [4; 32] };
+        let header = AccountHeader { address: [5; 20], height: 7, hash: [6; 32] };
+        let progress = SenderProgress {
+            membership: AccountMembership::Unobserved,
+            highest_observed: Some((included_at, header)),
+        };
+        let result = long_sender_progress(progress, 6);
+        assert_eq!(result["status"], "sender_observed_beyond_retained_position");
+        assert_eq!(result["membership"], membership_status(AccountMembership::Unobserved));
+        assert_eq!(result["highest_observed"], json!({
+            "height":7,"block_hash":hex(&header.hash),"included_at":momentum(included_at),
+        }));
+
+        let matched = SenderProgress { membership: AccountMembership::Included { momentum: included_at }, ..progress };
+        assert_eq!(long_sender_progress(matched, 6)["status"], "retained_send_in_view");
+        let other = SenderProgress { membership: AccountMembership::DifferentBlock {
+            momentum: included_at, block_hash: [8; 32],
+        }, ..progress };
+        assert_eq!(long_sender_progress(other, 6)["status"], "different_send_at_retained_position");
     }
 
     #[test]

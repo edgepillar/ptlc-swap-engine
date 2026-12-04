@@ -61,6 +61,8 @@ struct LongOriginalPins {
     #[serde(default)]
     include_account_context: bool,
     #[serde(default)]
+    include_account_progress: bool,
+    #[serde(default)]
     include_handoff_checks: bool,
     #[serde(default)]
     include_entry_handoff_checks: bool,
@@ -207,6 +209,11 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 .map_err(|_| "long_membership")?;
             report::long_original(original, change)
         };
+        if pins.include_account_progress {
+            let progress = history.reconcile_handoff_account_progress(baseline, head, &journal)
+                .map_err(|_| "handoff_account_progress")?;
+            long_report["account_progress"] = report::handoff_account_progress(progress);
+        }
         if let Some(capture) = &pins.frontier_entry_capture {
             long_report["frontier_entry_capture"] = capture.review(&terms, &inputs.funding, &inputs.assets)?;
         }

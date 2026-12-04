@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, io::{self, Seek, SeekFrom, Write}, os::unix::fs
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, archive::{FileFingerprint, PrivateDirectory}, log::LockedFile, scan::MAX_REPLY_BYTES,
-    view::{AccountHeader, LongSendContext, MembershipChange, MomentumId, ProducerPins, Relation, Selection, Transcript, View,
+    view::{self, AccountHeader, LongSendContext, MembershipChange, MomentumId, ProducerPins, Relation, Selection, Transcript, View,
         verify_pinned_transcript, verify_transcript}};
 
 const MAGIC: &[u8] = b"PTLC-NOM-VIEW-HISTORY-v1\0";
@@ -253,9 +253,39 @@ impl ReviewHistory {
         after.as_ref().unwrap_or(&before).reconcile_long_context(&before, send).map_err(Error::View)
     }
 
+    /// Review the retained short send and the long sender's observed account progress.
+    pub fn reconcile_handoff_account_progress(&self, baseline: &Hash, selected: &Hash,
+        journal: &crate::ReviewJournal<'_>,
+    ) -> Result<HandoffAccountProgress, Error> {
+        let journal = journal.journal();
+        if journal.recovery.chain_id() != self.0.pin.chain_id {
+            return Err(Error::View(crate::view::Error::Selection));
+        }
+        let short = view::retained_header(journal, view::Leg::Short).map_err(Error::View)?;
+        let long = view::retained_header(journal, view::Leg::Long).map_err(Error::View)?;
+        let (before, after) = self.ordered_views(baseline, selected)?;
+        let after = after.as_ref().unwrap_or(&before);
+        Ok(HandoffAccountProgress {
+            short, long,
+            short_membership: after.reconcile_header(&before, &short).map_err(Error::View)?,
+            long_before: before.sender_progress(&long).map_err(Error::View)?,
+            long_after: after.sender_progress(&long).map_err(Error::View)?,
+        })
+    }
+
     pub(crate) fn history(&self) -> &ViewHistory {
         &self.0
     }
+}
+
+/// An account-window comparison under the same journal and history read locks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HandoffAccountProgress {
+    pub short: AccountHeader,
+    pub short_membership: MembershipChange,
+    pub long: AccountHeader,
+    pub long_before: view::SenderProgress,
+    pub long_after: view::SenderProgress,
 }
 
 pub(crate) struct ViewPair {

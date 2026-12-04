@@ -2777,8 +2777,33 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
             "action_permission":"none",
         }));
         assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+
+        let progress_receipt = root.join("account progress receipt.json");
+        let mut progress_config = config.clone();
+        progress_config["policy"]["retained_long_original"]["include_account_progress"] = json!(true);
+        write(&progress_config);
+        let output = make_receipt(&input);
+        assert!(output.status.success());
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = &document["payload"]["report"];
+        let unobserved = json!({"status":"outside_selected_view"});
+        let sender = json!({"status":"sender_unobserved_in_window","membership":unobserved,
+            "highest_observed":null});
+        let short = &fixture["short"];
+        assert_eq!(report["retained_long_original"]["account_progress"], json!({
+            "scope":"selected_momentum_windows",
+            "short":{"block_hash":short["unlock_hash"],"height":short["unlock_position"]["height"],
+                "before":unobserved,"after":unobserved},
+            "long":{"block_hash":long["unlock_hash"],"height":long["unlock_position"]["height"],
+                "before":sender,"after":sender},
+            "account_pool_frontier":"not_established","action_permission":"none",
+        }));
+        fs::write(&progress_receipt, output.stdout).unwrap();
+        assert!(verify_receipt(&input, &progress_receipt).status.success());
+        assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
         write(&config);
         assert!(verify_receipt(&input, &receipt).status.success());
+        assert_error(verify_receipt(&input, &progress_receipt), "receipt_mismatch");
     }
     assert_eq!(retained_files(&root), archived);
 

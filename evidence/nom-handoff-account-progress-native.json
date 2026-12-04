@@ -1,0 +1,109 @@
+{
+  "account_pool_frontier": "NOT_ESTABLISHED",
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "base_revisions": {
+    "ptlc-crypto-core": "8ba744e58b14179f23afad08fa34e7dc5bbd4025",
+    "ptlc-swap-engine": "ba5ded8018f7335222d4a752ffa57ae1cb977e5f"
+  },
+  "candidate_files": {
+    "src/bin/ptlc-review/main.rs": "94ecfddd68654f8090faf3898f0fb4e9356ce2fb8d6cb75a91081e14d284f45e",
+    "src/bin/ptlc-review/report.rs": "040cdeeac49ae35894dc8472a8af70930c2bfec15ef3c04d8375687c66593225",
+    "src/view.rs": "2d59fb2a22c5b2266308048b65c723bad2ac9c886ea8434cf0714cc2d57ec101",
+    "src/view_history.rs": "f35dc85a7d92ab59cfaf6e516989a15b1586a4dd01597c0657cc64eb536a6475",
+    "tests/review_cli.rs": "0e36efa9b7558652232ba2fc27cbd8a0d5e1820e7c18cdc9690c5b5097fefbee"
+  },
+  "candidate_files_sha256": {
+    "src/bin/ptlc-review/main.rs": "94ecfddd68654f8090faf3898f0fb4e9356ce2fb8d6cb75a91081e14d284f45e",
+    "src/bin/ptlc-review/report.rs": "040cdeeac49ae35894dc8472a8af70930c2bfec15ef3c04d8375687c66593225",
+    "src/view.rs": "2d59fb2a22c5b2266308048b65c723bad2ac9c886ea8434cf0714cc2d57ec101",
+    "src/view_history.rs": "f35dc85a7d92ab59cfaf6e516989a15b1586a4dd01597c0657cc64eb536a6475",
+    "tests/review_cli.rs": "0e36efa9b7558652232ba2fc27cbd8a0d5e1820e7c18cdc9690c5b5097fefbee"
+  },
+  "commands": {
+    "build": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 44071,
+        "sha256": "167be9b70259aeb5d6701dc0898be78b2b366d7cf90774be8e42319ba8a4c954"
+      },
+      "stdout": {
+        "bytes": 120267,
+        "sha256": "6c12847bde132d7c71983d09caaa0e8c1716a39da943fb2b1bbc4a88651ee7ba"
+      }
+    },
+    "metadata": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 392969,
+        "sha256": "238c6630d12ae02e0d4056934b1009b0698970fb56e46fad69f7116308cec2e8"
+      }
+    },
+    "ptlc-review": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 397,
+        "sha256": "911a542048eb2215cce0b77936d5d0736326ad5dbd57cf4e37979c824309ce41"
+      }
+    },
+    "ptlc_swap_engine": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 542,
+        "sha256": "0d444b7859144087ff1f1f8a889d270a9ac0d310418dbfe4d8b843b5ad8fbe42"
+      }
+    },
+    "review_cli": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 434,
+        "sha256": "69bbfa4d517601a95d78f97656a56a5c33c279cd84bc55dde4e866f1f0d4f66e"
+      }
+    }
+  },
+  "lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+  "platform": "aarch64-apple-darwin",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "schema": "ptlc-handoff-account-progress-native-v1",
+  "scope": "Modeled higher account positions and producer-pinned read-only receipt replay on retained synthetic views",
+  "tests": {
+    "ptlc-review": [
+      "report::tests::account_progress_reports_a_higher_height_without_claiming_send_inclusion",
+      "report::tests::handoff_checks_distinguish_short_refund_from_claim_and_long_funding",
+      "report::tests::report_keeps_a_late_short_receive_and_the_long_bound_distinct"
+    ],
+    "ptlc_swap_engine": [
+      "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original",
+      "exchange::resolution::review::tests::explicit_short_receive_rejection_is_distinct_from_a_pending_receive",
+      "view::tests::reconciles_an_account_header_through_loss_and_a_different_block",
+      "view::tests::sender_progress_keeps_higher_observed_height_separate_from_exact_membership"
+    ],
+    "review_cli": [
+      "compares_distinct_signed_source_histories_and_preserves_archive_bytes",
+      "retained_long_review_binds_the_exact_tail_and_same_view_membership",
+      "retained_long_review_requires_the_budget_and_both_original_identifiers",
+      "review_binds_the_exact_signed_entry_patch_window_to_its_receipt"
+    ]
+  }
+}
