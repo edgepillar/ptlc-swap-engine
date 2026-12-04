@@ -418,6 +418,31 @@ outcome with no action permission.
 [macOS historical replay evidence](evidence/nom-handoff-receipt-replay-native.json).
 [Linux historical replay evidence](evidence/nom-handoff-receipt-replay-native-linux-arm64.json).
 
+### Outcome of the recorded long handoff
+
+Engine `eef478fac7330324d8f8e9117def10af54c13d06` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 26 selected cases on
+macOS ARM64 and 51 on the offline Linux ARM64 guest. The report-level
+case checks modeled placements with a payout that stays in view while
+recipient credit leaves it. It also refuses a different block hash or
+confirming momentum. The CLI case binds the report to a selected handoff
+and refuses the option before that record exists. The original macOS
+build failure and its streams remain preserved beside the corrected run.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-outcome \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker verifies both platforms' original command streams, including
+the earlier macOS build failure. The `--source-only` mode verifies the
+source inventory and reports the declared test counts from the evidence
+commit. Account-pool frontier, finality and action permission remain
+outside this report's evidence.
+[macOS outcome evidence](evidence/nom-handoff-outcome-native.json).
+[Linux outcome evidence](evidence/nom-handoff-outcome-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference
