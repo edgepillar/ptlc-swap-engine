@@ -2,7 +2,8 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, JournalEvidence, RecoveryJournal, ReviewJournal, ShortEvidence, State, account_rpc, archive::ExchangeArchive,
+use crate::{Hash, JournalEvidence, RecoveryJournal, ReviewJournal, ShortEvidence, State, account_rpc,
+    archive::{ExchangeArchive, FileFingerprint},
     exchange::{CollectionPlan, collection::PlannedReads, resolution}, funding, payout, reclaim, scan,
     view::{Leg, View}, view_history::{AppendCandidate, Checkpoint, ReviewHistory, ViewHistory}};
 
@@ -43,6 +44,7 @@ pub(in crate::exchange) struct PreparedResolution {
 
 pub(in crate::exchange) struct ResolutionManifest {
     digest: Hash,
+    bytes: usize,
     record: Manifest<RESOLUTION_REFERENCES>,
 }
 
@@ -84,7 +86,7 @@ mod tests {
             checkpoint: [2; 32], snapshot: Some([4; 32]), journal_checkpoint: None, objects };
         let raw = record.encode().unwrap();
         let parsed = Manifest::decode(&raw, Format::CollectedResolution).unwrap();
-        let manifest = ResolutionManifest { digest: Sha256::digest(&raw).into(), record: parsed };
+        let manifest = ResolutionManifest { digest: Sha256::digest(&raw).into(), bytes: raw.len(), record: parsed };
         assert_eq!(manifest.select_snapshot(None).unwrap(), [4; 32]);
         assert!(matches!(manifest.check_snapshot(&[5; 32]), Err(CaptureError::SnapshotSelection)));
         assert!(Manifest::<RESOLUTION_REFERENCES>::decode(&raw, Format::ResolutionRpcReceipts).is_err());
@@ -97,9 +99,9 @@ mod tests {
         record.snapshot = None;
         assert!(record.encode().is_err());
         record.format = Format::ResolutionRpcReceipts;
-        let legacy = record.encode().unwrap();
-        let legacy = Manifest::decode(&legacy, Format::ResolutionRpcReceipts).unwrap();
-        let legacy = ResolutionManifest { digest: [6; 32], record: legacy };
+        let legacy_raw = record.encode().unwrap();
+        let legacy = Manifest::decode(&legacy_raw, Format::ResolutionRpcReceipts).unwrap();
+        let legacy = ResolutionManifest { digest: [6; 32], bytes: legacy_raw.len(), record: legacy };
         assert!(matches!(legacy.select_snapshot(None), Err(CaptureError::SnapshotSelection)));
         assert_eq!(legacy.select_snapshot(Some(&[4; 32])).unwrap(), [4; 32]);
         assert!(legacy.record.journal_checkpoint.is_none());
@@ -391,6 +393,17 @@ impl CaptureArchive {
         self.review_resolution(rpc_archive, journal.journal(), history.history(), digest, policy, funding, assets)
     }
 
+    /// Identify a checked resolution manifest and the RPC receipts it references.
+    pub fn resolution_files(&self, journal: &ReviewJournal<'_>, digest: &Hash)
+        -> Result<(FileFingerprint, Vec<Hash>), CaptureError>
+    {
+        let manifest = self.read_resolution_manifest(journal.journal(), digest)?;
+        let receipts = manifest.record.objects.chunks_exact(RESOLUTION_PER_LEG)
+            .flat_map(|leg| &leg[..RESOLUTION_PER_LEG - 1])
+            .copied().filter(|digest| *digest != NO_OBJECT).collect();
+        Ok((FileFingerprint { sha256: manifest.digest, bytes: manifest.bytes }, receipts))
+    }
+
     /// Compare two captures at their own checkpoints in one producer-pinned history.
     /// Use the earlier capture's recorded journal checkpoint when available.
     pub fn compare_resolution_captures(
@@ -497,7 +510,7 @@ impl CaptureArchive {
             return Err(CaptureError::Agreement);
         }
         journal.log.require_checkpoint(record.journal_checkpoint).map_err(|_| CaptureError::JournalSelection)?;
-        Ok(ResolutionManifest { digest: *digest, record })
+        Ok(ResolutionManifest { digest: *digest, bytes: raw.len(), record })
     }
 
     fn load_resolution(

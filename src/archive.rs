@@ -22,6 +22,19 @@ pub struct StoredExchange {
     pub reply: Vec<u8>,
 }
 
+/// SHA-256 and size of an exact retained file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileFingerprint {
+    pub sha256: Hash,
+    pub bytes: usize,
+}
+
+impl FileFingerprint {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        Self { sha256: Sha256::digest(bytes).into(), bytes: bytes.len() }
+    }
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid retained RPC exchange")
 }
@@ -206,9 +219,20 @@ impl ExchangeArchive {
 
     /// Recover and verify both exact messages referenced by a journal receipt.
     pub fn load(&self, digest: &Hash) -> io::Result<StoredExchange> {
+        decode(&self.read(digest)?, digest)
+    }
+
+    /// Identify the exact archive container after validating the selected exchange.
+    pub fn fingerprint(&self, digest: &Hash) -> io::Result<FileFingerprint> {
+        let bytes = self.read(digest)?;
+        decode(&bytes, digest)?;
+        Ok(FileFingerprint::of(&bytes))
+    }
+
+    fn read(&self, digest: &Hash) -> io::Result<Vec<u8>> {
         let path = self.directory.digest_path(digest, "nrpc");
         let file = self.directory.open_read(&path)?;
-        decode(&self.directory.read_file(&path, &file, MAX_EXCHANGE)?, digest)
+        self.directory.read_file(&path, &file, MAX_EXCHANGE)
     }
 
     /// Sync a new exchange or confirm an existing exact match without replacement.

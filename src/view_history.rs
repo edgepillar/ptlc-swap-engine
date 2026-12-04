@@ -1,10 +1,10 @@
 //! Durable history of checked NoM RPC views for one source and anchor.
 
-use std::{io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::{Path, PathBuf}};
+use std::{collections::BTreeSet, io::{self, Seek, SeekFrom, Write}, os::unix::fs::FileExt, path::{Path, PathBuf}};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, archive::PrivateDirectory, log::LockedFile, scan::MAX_REPLY_BYTES,
+use crate::{Hash, archive::{FileFingerprint, PrivateDirectory}, log::LockedFile, scan::MAX_REPLY_BYTES,
     view::{AccountHeader, LongSendContext, MembershipChange, MomentumId, ProducerPins, Relation, Selection, Transcript, View,
         verify_pinned_transcript, verify_transcript}};
 
@@ -186,10 +186,27 @@ impl PendingAppend<'_> {
 /// A shared read-only handle to one checked view history.
 pub struct ReviewHistory(ViewHistory);
 
+/// Exact inputs needed to reopen the selected view history.
+#[derive(Debug)]
+pub struct ViewHistoryFiles {
+    pub log: FileFingerprint,
+    pub snapshots: Vec<FileFingerprint>,
+}
+
 impl ReviewHistory {
     /// Reverify the exact checkpoint under this shared read-only handle.
     pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
         self.0.checked_view(digest)
+    }
+
+    /// Identify the checked log and every distinct snapshot it references.
+    pub fn fingerprints(&self) -> Result<ViewHistoryFiles, Error> {
+        let log = FileFingerprint::of(&self.0.checked_log_bytes()?);
+        let selected: BTreeSet<_> = self.0.checkpoints.iter().map(|checkpoint| checkpoint.snapshot).collect();
+        let snapshots = selected.into_iter().map(|sha256| {
+            Ok(FileFingerprint { sha256, bytes: self.0.load_snapshot(&sha256)?.len() })
+        }).collect::<Result<_, Error>>()?;
+        Ok(ViewHistoryFiles { log, snapshots })
     }
 
     /// Compare an account position at two checkpoints in record order.
@@ -391,6 +408,17 @@ impl ViewHistory {
     pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
         self.check()?;
         let checkpoint = *self.checkpoints.iter().find(|entry| &entry.digest == digest).ok_or(Error::MissingCheckpoint)?;
+        self.checked_log_bytes()?;
+        let (id, transcript) = decode(&self.load_snapshot(&checkpoint.snapshot)?)?;
+        let view = self.verify(id, &transcript)?;
+        if view.tip() != checkpoint.tip {
+            return Err(Error::InvalidSnapshot);
+        }
+        Ok((checkpoint, view))
+    }
+
+    fn checked_log_bytes(&self) -> Result<Vec<u8>, Error> {
+        self.check()?;
         let header = self.pin.header(self.producers.as_ref())?;
         let mut bytes = vec![0; self.log_size];
         self.log.read_exact_at(&mut bytes, 0)?;
@@ -403,12 +431,7 @@ impl ViewHistory {
         {
             return Err(Error::InvalidHistory);
         }
-        let (id, transcript) = decode(&self.load_snapshot(&checkpoint.snapshot)?)?;
-        let view = self.verify(id, &transcript)?;
-        if view.tip() != checkpoint.tip {
-            return Err(Error::InvalidSnapshot);
-        }
-        Ok((checkpoint, view))
+        Ok(bytes)
     }
 
     pub(crate) fn checked_pair(&self, baseline: &Hash) -> Result<Option<ViewPair>, Error> {

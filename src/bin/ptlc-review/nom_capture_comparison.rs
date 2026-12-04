@@ -1,6 +1,7 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
-use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::ExchangeArchive, exchange::{CaptureArchive, CaptureError, RetainedResolution,
+use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeArchive, FileFingerprint},
+    exchange::{CaptureArchive, CaptureError, RetainedResolution,
     resolution::{LegResolution, Resolution, review::{CaptureSelection, PriorTransferPlacement}}},
     view_history::ViewHistory};
 use serde::Deserialize;
@@ -38,6 +39,14 @@ fn build_receipt(path: &Path) -> Result<Receipt, &'static str> {
 }
 
 pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
+    evaluate(path, false)
+}
+
+pub(super) fn inventory(path: &Path) -> Result<Value, &'static str> {
+    evaluate(path, true)
+}
+
+fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str> {
     let inputs = config::read::<Policy, Manifests>(path, "ptlc-nom-capture-comparison-v1")?;
     let required_journal = inputs.required_journal_checkpoint.ok_or("required_journal_checkpoint")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
@@ -94,7 +103,37 @@ pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
             "selection":if recorded.is_some() { "manifest_checkpoint" } else { "caller_selected_prefix" },
         });
     }
-    Ok(result)
+    if !include_inventory {
+        return Ok(result);
+    }
+
+    let reference = NOM_CAPTURE_COMPARISON.issue_bounded(json!({"report":result}))?;
+    let journal_file = journal.fingerprint().map_err(config::journal_error)?;
+    let files = history.fingerprints().map_err(|_| "view_history")?;
+    let (previous, previous_receipts) = captures.resolution_files(&journal, &selection.previous_manifest).map_err(report::error)?;
+    let (current, current_receipts) = captures.resolution_files(&journal, &selection.current_manifest).map_err(report::error)?;
+    let selected: BTreeSet<_> = previous_receipts.into_iter().chain(current_receipts).collect();
+    let exchanges = selected.into_iter().map(|receipt| {
+        let file = rpc.fingerprint(&receipt).map_err(|_| "rpc_archive")?;
+        Ok::<_, &'static str>(json!({"receipt_digest":hex(&receipt),"file":fingerprint(file)}))
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({
+        "schema":"ptlc-nom-capture-comparison-inventory-v1",
+        "comparison_receipt_digest":hex(&reference.digest),
+        "journal":{"checkpoint":hex(&required_journal),"file":fingerprint(journal_file)},
+        "view_history":{
+            "head":hex(&selection.expected_head),
+            "log":fingerprint(files.log),
+            "snapshots":files.snapshots.into_iter().map(fingerprint).collect::<Vec<_>>(),
+        },
+        "capture_manifests":{"previous":fingerprint(previous),"current":fingerprint(current)},
+        "rpc_exchanges":exchanges,
+        "action_permission":"none",
+    }))
+}
+
+fn fingerprint(value: FileFingerprint) -> Value {
+    json!({"sha256":hex(&value.sha256),"bytes":value.bytes})
 }
 
 fn capture(retained: &RetainedResolution) -> Value {

@@ -187,6 +187,11 @@ impl Log {
         Ok((checkpoint, self.contents.clone().finalize().into()))
     }
 
+    pub(crate) fn fingerprint(&self) -> Result<crate::archive::FileFingerprint, Error> {
+        let (_, sha256) = self.checkpoint_with_digest()?;
+        Ok(crate::archive::FileFingerprint { sha256, bytes: self.length })
+    }
+
     pub(crate) fn checkpoints(&self) -> Result<&[Hash], Error> {
         self.check()?;
         Ok(&self.checkpoints)

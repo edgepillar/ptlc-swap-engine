@@ -1545,6 +1545,23 @@ requires exact receipt bytes, including the final newline. A verified receipt
 records reproduction of the comparison under the supplied source and authority
 selections.
 
+List the exact retained files needed to reproduce a comparison:
+
+```sh
+ptlc-review --capture-comparison-inventory CAPTURE_COMPARISON_CONFIG.json > INVENTORY.json
+```
+
+The inventory is generated after replay under the shared read locks and
+identifies the matching comparison receipt digest. Each file entry includes
+its SHA-256 and byte count. The journal and view log entries correspond to
+`nom-recovery-v1.log` and `views-v1.log`. Use the snapshot SHA-256 for each
+`.nview` name, the manifest SHA-256 for each `.nswap` name, and the receipt
+digest for each `.nrpc` name. The view list covers every distinct snapshot
+referenced by the view log. The RPC list covers only the two selected manifests'
+references and lists shared exchanges once. Keep the configuration separately
+with the independently selected pins. The inventory contains no paths or file
+contents.
+
 ### Collect evidence in one observed window
 
 `exchange::Collection::observe` takes a caller-selected momentum tip and

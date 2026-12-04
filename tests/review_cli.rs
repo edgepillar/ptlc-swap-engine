@@ -2009,9 +2009,15 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
         ResolutionRpcLegEvidence { unlock: RpcLegEvidence { create: receipt.digest(),
             create_receive: None, unlock_receive: None, recipient_receive: None }, reclaim: None }
     };
-    let previous_head = history.latest().unwrap().unwrap().0;
+    let mut intermediate = transcript(&entries);
+    intermediate.frontier_before.push(b'\n');
+    let intermediate = history.append(91, &intermediate).unwrap();
+    let previous_head = history.append(91, &transcript(&entries)).unwrap();
+    let short_evidence = leg_evidence("short", 97);
+    let long_evidence = leg_evidence("long", 98);
+    let expected_rpc = [short_evidence.unlock.create, long_evidence.unlock.create];
     let before_long_capture = captures.retain_resolution_at(&rpc, &journal, &history, &previous_head.digest, &inputs.funding, &inputs.assets,
-        ResolutionRpcEvidence { short: Some(leg_evidence("short", 97)), long: Some(leg_evidence("long", 98)) }).unwrap();
+        ResolutionRpcEvidence { short: Some(short_evidence), long: Some(long_evidence) }).unwrap();
     journal.retain_long(unlock_selection(&vector["long"], &long_wire)).unwrap();
     let current_head = history.append(91, &transcript(&entries[..1])).unwrap();
     let current_before_handoff = captures.retain_resolution_at(&rpc, &journal, &history, &current_head.digest, &inputs.funding, &inputs.assets,
@@ -2109,7 +2115,8 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
     assert_eq!(report["current"]["capture_manifest"], hex(&current.digest));
     assert_eq!(report["action_permission"], "none");
-    check_capture_comparison_receipt(&root, &changed, &report, &config);
+    check_capture_comparison_receipt(&root, &changed, &report, &config,
+        [previous_head.snapshot, current_head.snapshot, intermediate.snapshot], expected_rpc);
 
     changed = config.clone();
     changed["required_journal_checkpoint"] = json!(hex(&old_journal));
@@ -2119,7 +2126,10 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(retained_files(&root), retained);
 }
 
-fn check_capture_comparison_receipt(root: &Path, config: &Value, expected_report: &Value, alternate: &Value) {
+fn check_capture_comparison_receipt(
+    root: &Path, config: &Value, expected_report: &Value, alternate: &Value,
+    snapshots: [[u8; 32]; 3], rpc: [[u8; 32]; 2],
+) {
     let input = root.join("receipt comparison input.json");
     let other_input = root.join("alternate receipt comparison input.json");
     let receipt_path = root.join("capture comparison receipt.json");
@@ -2153,6 +2163,7 @@ fn check_capture_comparison_receipt(root: &Path, config: &Value, expected_report
     assert_eq!(serde_json::from_slice::<Value>(&verified.stdout).unwrap(), json!({
         "schema":"ptlc-nom-capture-comparison-receipt-check-v1","receipt_digest":receipt["digest"],"verified":true,
     }));
+    check_capture_comparison_inventory(root, &other_input, &receipt, snapshots, rpc);
     let refuse = |input: &Path, code| {
         let output = check(input);
         assert_eq!(output.status.code(), Some(1));
@@ -2168,6 +2179,11 @@ fn check_capture_comparison_receipt(root: &Path, config: &Value, expected_report
     missing_rpc["directories"]["rpc"] = json!(empty_rpc);
     fs::write(&other_input, serde_json::to_vec(&missing_rpc).unwrap()).unwrap();
     refuse(&other_input, "rpc_archive");
+    let incomplete = Command::new(tool).arg("--capture-comparison-inventory").arg(&other_input).output().unwrap();
+    assert_eq!(incomplete.status.code(), Some(1));
+    assert!(incomplete.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&incomplete.stderr).unwrap(),
+        json!({"schema":"ptlc-nom-capture-comparison-inventory-error-v1","code":"rpc_archive"}));
     let mut changed = receipt;
     changed["payload"]["report"]["journal_phase"] = json!("empty");
     changed["digest"] = json!(digest(&changed["payload"]));
@@ -2175,6 +2191,81 @@ fn check_capture_comparison_receipt(root: &Path, config: &Value, expected_report
     refuse(&input, "receipt_mismatch");
     fs::write(&receipt_path, vec![b'x'; 16 * 1024 + 1]).unwrap();
     refuse(&other_input, "receipt_size");
+}
+
+fn check_capture_comparison_inventory(
+    root: &Path, input: &Path, receipt: &Value, mut snapshots: [[u8; 32]; 3], mut rpc: [[u8; 32]; 2],
+) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--capture-comparison-inventory").arg(input).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let fingerprint = |path: PathBuf| {
+        let raw = fs::read(path).unwrap();
+        json!({"sha256":hex(&Sha256::digest(&raw)),"bytes":raw.len()})
+    };
+    let report = &receipt["payload"]["report"];
+    let selected_manifest = |side: &str| {
+        let digest = report[side]["capture_manifest"].as_str().unwrap();
+        fingerprint(root.join("captures").join(format!("{digest}.nswap")))
+    };
+    snapshots.sort_unstable();
+    rpc.sort_unstable();
+    let expected_snapshots: Vec<_> = snapshots.iter().map(|digest|
+        fingerprint(root.join("views").join(format!("{}.nview", hex(digest))))).collect();
+    let expected_rpc: Vec<_> = rpc.iter().map(|digest| json!({
+        "receipt_digest":hex(digest),
+        "file":fingerprint(root.join("rpc").join(format!("{}.nrpc", hex(digest)))),
+    })).collect();
+    assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), rpc.len() + 1);
+    let inventory: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(inventory, json!({
+        "schema":"ptlc-nom-capture-comparison-inventory-v1",
+        "comparison_receipt_digest":receipt["digest"],
+        "journal":{"checkpoint":report["journal_checkpoint"],"file":fingerprint(root.join("journal/nom-recovery-v1.log"))},
+        "view_history":{
+            "head":report["current"]["checkpoint"],
+            "log":fingerprint(root.join("views/views-v1.log")),
+            "snapshots":expected_snapshots,
+        },
+        "capture_manifests":{"previous":selected_manifest("previous"),"current":selected_manifest("current")},
+        "rpc_exchanges":expected_rpc,
+        "action_permission":"none",
+    }));
+
+    let replay = root.join("portable inventory replay");
+    private_directory(&replay);
+    let mut config: Value = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
+    for (key, store) in [("journal", "journal"), ("view_history", "views"), ("captures", "captures"), ("rpc", "rpc")] {
+        private_directory(&replay.join(store));
+        config["directories"][key] = json!(replay.join(store));
+    }
+    // Copy only the listed synthetic files into a fresh, bounded replay fixture.
+    let mut copied = 0;
+    let mut copy = |store: &str, name: &str, expected: &Value| {
+        let size = expected["bytes"].as_u64().unwrap();
+        copied += size;
+        assert!(copied <= 1024 * 1024);
+        let relative = Path::new(store).join(name);
+        assert_eq!(fs::copy(root.join(&relative), replay.join(&relative)).unwrap(), size);
+    };
+    copy("journal", "nom-recovery-v1.log", &inventory["journal"]["file"]);
+    copy("views", "views-v1.log", &inventory["view_history"]["log"]);
+    for snapshot in inventory["view_history"]["snapshots"].as_array().unwrap() {
+        copy("views", &format!("{}.nview", snapshot["sha256"].as_str().unwrap()), snapshot);
+    }
+    for manifest in inventory["capture_manifests"].as_object().unwrap().values() {
+        copy("captures", &format!("{}.nswap", manifest["sha256"].as_str().unwrap()), manifest);
+    }
+    for exchange in inventory["rpc_exchanges"].as_array().unwrap() {
+        copy("rpc", &format!("{}.nrpc", exchange["receipt_digest"].as_str().unwrap()), &exchange["file"]);
+    }
+    let replay_input = replay.join("comparison.json");
+    fs::write(&replay_input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--verify-capture-comparison-receipt")
+        .arg(replay_input).arg(root.join("capture comparison receipt.json")).output().unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&check.stdout).unwrap()["receipt_digest"], receipt["digest"]);
 }
 
 #[test]

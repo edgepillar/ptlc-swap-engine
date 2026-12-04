@@ -443,6 +443,11 @@ impl<'a> ReviewJournal<'a> {
         self.0.checkpoint()
     }
 
+    /// Identify the exact journal file while holding its read lock.
+    pub fn fingerprint(&self) -> Result<archive::FileFingerprint, Error> {
+        self.0.log.fingerprint()
+    }
+
     /// Read the identity of the selected long original under the journal lock.
     pub fn review_long_original(&self) -> Result<Option<LongOriginalReview>, Error> {
         let checkpoint = self.checkpoint()?;
