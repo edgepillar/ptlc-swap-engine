@@ -2109,6 +2109,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
     assert_eq!(report["current"]["capture_manifest"], hex(&current.digest));
     assert_eq!(report["action_permission"], "none");
+    check_capture_comparison_receipt(&root, &changed, &report, &config);
 
     changed = config.clone();
     changed["required_journal_checkpoint"] = json!(hex(&old_journal));
@@ -2116,6 +2117,64 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     changed.as_object_mut().unwrap().remove("required_journal_checkpoint");
     refuse(&changed, "required_journal_checkpoint");
     assert_eq!(retained_files(&root), retained);
+}
+
+fn check_capture_comparison_receipt(root: &Path, config: &Value, expected_report: &Value, alternate: &Value) {
+    let input = root.join("receipt comparison input.json");
+    let other_input = root.join("alternate receipt comparison input.json");
+    let receipt_path = root.join("capture comparison receipt.json");
+    let tool = env!("CARGO_BIN_EXE_ptlc-review");
+    fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    let issue = Command::new(tool).arg("--capture-comparison-receipt").arg(&input).output().unwrap();
+    assert!(issue.status.success(), "{}", String::from_utf8_lossy(&issue.stderr));
+    let receipt: Value = serde_json::from_slice(&issue.stdout).unwrap();
+    assert_eq!(receipt["schema"], "ptlc-nom-capture-comparison-receipt-v1");
+    assert_eq!(&receipt["payload"]["report"], expected_report);
+    assert!(!String::from_utf8_lossy(&issue.stdout).contains(root.to_str().unwrap()));
+    let digest = |payload: &Value| {
+        let mut hash = Sha256::new();
+        hash.update(b"Zenon/PTLC/NoM/capture-comparison-receipt/v1\0");
+        hash.update(serde_json::to_vec(payload).unwrap());
+        hex(&hash.finalize())
+    };
+    assert_eq!(receipt["digest"], digest(&receipt["payload"]));
+    fs::write(&receipt_path, &issue.stdout).unwrap();
+    let check = |input: &Path| {
+        Command::new(tool).arg("--verify-capture-comparison-receipt").arg(input).arg(&receipt_path).output().unwrap()
+    };
+    let mut respelled = config.clone();
+    for value in respelled["directories"].as_object_mut().unwrap().values_mut() {
+        let name = Path::new(value.as_str().unwrap()).file_name().unwrap();
+        *value = json!(root.join(".").join(name));
+    }
+    fs::write(&other_input, serde_json::to_vec_pretty(&respelled).unwrap()).unwrap();
+    let verified = check(&other_input);
+    assert!(verified.status.success(), "{}", String::from_utf8_lossy(&verified.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&verified.stdout).unwrap(), json!({
+        "schema":"ptlc-nom-capture-comparison-receipt-check-v1","receipt_digest":receipt["digest"],"verified":true,
+    }));
+    let refuse = |input: &Path, code| {
+        let output = check(input);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-capture-comparison-receipt-error-v1","code":code}));
+    };
+    fs::write(&other_input, serde_json::to_vec(alternate).unwrap()).unwrap();
+    refuse(&other_input, "receipt_mismatch");
+    let mut missing_rpc = config.clone();
+    let empty_rpc = root.join("empty receipt RPC archive");
+    private_directory(&empty_rpc);
+    missing_rpc["directories"]["rpc"] = json!(empty_rpc);
+    fs::write(&other_input, serde_json::to_vec(&missing_rpc).unwrap()).unwrap();
+    refuse(&other_input, "rpc_archive");
+    let mut changed = receipt;
+    changed["payload"]["report"]["journal_phase"] = json!("empty");
+    changed["digest"] = json!(digest(&changed["payload"]));
+    fs::write(&receipt_path, format!("{changed}\n")).unwrap();
+    refuse(&input, "receipt_mismatch");
+    fs::write(&receipt_path, vec![b'x'; 16 * 1024 + 1]).unwrap();
+    refuse(&other_input, "receipt_size");
 }
 
 #[test]

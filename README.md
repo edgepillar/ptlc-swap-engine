@@ -1527,6 +1527,24 @@ binds the recorded bytes. Capture time and source authority require separate
 evidence, as do freshness, canonicality and finality. Action permission is
 always `none`.
 
+To retain the comparison for independent replay, preserve the receipt bytes
+and both selected manifests, view snapshots, RPC exchanges and journal.
+
+```sh
+ptlc-review --capture-comparison-receipt CAPTURE_COMPARISON_CONFIG.json > RECEIPT.json
+ptlc-review --verify-capture-comparison-receipt CAPTURE_COMPARISON_CONFIG.json RECEIPT.json
+```
+
+The receipt binds the full comparison report, including both capture digests,
+the checked view checkpoints and the selected journal state for each capture.
+The digest is SHA-256 over the ASCII domain
+`Zenon/PTLC/NoM/capture-comparison-receipt/v1`, a zero byte and the compact JSON
+of `payload`. Configuration paths stay local. Verification reads up to 16 KiB,
+replays the comparison from the independently supplied configuration and
+requires exact receipt bytes, including the final newline. A verified receipt
+records reproduction of the comparison under the supplied source and authority
+selections.
+
 ### Collect evidence in one observed window
 
 `exchange::Collection::observe` takes a caller-selected momentum tip and

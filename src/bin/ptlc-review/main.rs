@@ -258,6 +258,8 @@ fn main() -> ExitCode {
     let first = args.next();
     let schema = match first.as_deref() {
         Some(arg) if arg == "--compare-captures" => "ptlc-nom-capture-comparison-error-v1",
+        Some(arg) if arg == "--capture-comparison-receipt" || arg == "--verify-capture-comparison-receipt" =>
+            "ptlc-nom-capture-comparison-receipt-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -283,6 +285,8 @@ fn main() -> ExitCode {
                 "       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
+                "       ptlc-review --capture-comparison-receipt CAPTURE_COMPARISON_CONFIG.json\n",
+                "       ptlc-review --verify-capture-comparison-receipt CAPTURE_COMPARISON_CONFIG.json RECEIPT.json\n",
                 "       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n",
                 "       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json\n",
                 "       ptlc-review --bitcoin-regtest-observe OBSERVATION_CONFIG.json\n",
@@ -314,6 +318,10 @@ fn main() -> ExitCode {
             compare(Path::new(&left), Path::new(&right))
         }
         (Some(flag), Some(path), None, None, None) if flag == "--compare-captures" => nom_capture_comparison::compare(Path::new(&path)),
+        (Some(flag), Some(path), None, None, None) if flag == "--capture-comparison-receipt" =>
+            nom_capture_comparison::issue_receipt(Path::new(&path)),
+        (Some(flag), Some(path), Some(receipt_path), None, None) if flag == "--verify-capture-comparison-receipt" =>
+            nom_capture_comparison::verify_receipt(Path::new(&path), Path::new(&receipt_path)),
         (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-funding" => bitcoin_funding::review(Path::new(&path)),
         (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-funding-proof" => {
             bitcoin_funding::review_proof(Path::new(&path))
@@ -369,7 +377,8 @@ fn main() -> ExitCode {
             bitcoin_history::recover_copy(Path::new(&source), Path::new(&destination), &checkpoint, &digest)
         }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
-            && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
+            && path != "--compare" && path != "--compare-captures" && path != "--capture-comparison-receipt"
+            && path != "--verify-capture-comparison-receipt" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"
             && path != "--bitcoin-compare" && path != "--bitcoin-receipt" && path != "--verify-bitcoin-receipt"
             && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt"

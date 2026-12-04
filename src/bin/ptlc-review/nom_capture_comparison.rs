@@ -6,7 +6,8 @@ use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::ExchangeAr
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{config::{self, Hex, hex}, observation_report::{journal_phase, membership_status, momentum, relation}, report};
+use super::{config::{self, Hex, hex}, observation_report::{journal_phase, membership_status, momentum, relation},
+    receipt::{self, NOM_CAPTURE_COMPARISON, Receipt}, report};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +22,19 @@ struct Policy {
 struct Manifests {
     previous: Hex<32>,
     current: Hex<32>,
+}
+
+pub(super) fn issue_receipt(path: &Path) -> Result<Value, &'static str> {
+    Ok(build_receipt(path)?.document)
+}
+
+pub(super) fn verify_receipt(path: &Path, receipt_path: &Path) -> Result<Value, &'static str> {
+    let recorded = NOM_CAPTURE_COMPARISON.read(receipt_path)?;
+    receipt::verify(&recorded, &build_receipt(path)?)
+}
+
+fn build_receipt(path: &Path) -> Result<Receipt, &'static str> {
+    NOM_CAPTURE_COMPARISON.issue_bounded(json!({"report":compare(path)?}))
 }
 
 pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {

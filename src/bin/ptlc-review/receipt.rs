@@ -23,6 +23,13 @@ const NOM: Format = Format {
     max_bytes: 16 * 1024,
 };
 
+pub(super) const NOM_CAPTURE_COMPARISON: Format = Format {
+    schema: "ptlc-nom-capture-comparison-receipt-v1",
+    verification_schema: "ptlc-nom-capture-comparison-receipt-check-v1",
+    domain: b"Zenon/PTLC/NoM/capture-comparison-receipt/v1\0",
+    max_bytes: 16 * 1024,
+};
+
 pub(super) const BITCOIN_PROOF: Format = Format {
     schema: "ptlc-bitcoin-funding-proof-receipt-v1",
     verification_schema: "ptlc-bitcoin-funding-proof-receipt-check-v1",
