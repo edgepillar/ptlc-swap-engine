@@ -103,11 +103,38 @@ Cargo's recorded path. The successful run installed the same verified
 executable at that path and checked its help entry point before running the
 selection. The record binds both guest outcomes and the earlier toolchain
 failures to their original streams. It covers Linux execution of the
-cross-built selection. Native Linux compilation, an independent rerun,
-and live-chain behavior remain separate evidence requirements.
+cross-built selection.
 [Linux verification record](evidence/nom-early-handoff-linux-arm64.json).
 [Rust ARM64 musl target](https://doc.rust-lang.org/rustc/platform-support/aarch64-unknown-linux-musl.html).
 [Zig release checksums](https://ziglang.org/download/index.json).
+
+### Native compilation in the Linux guest
+
+An offline QEMU TCG run used Linux-hosted ARM64 musl Rust and Cargo 1.100.0
+to build the same locked release selection inside the guest. The Rust and
+proc-macro smoke checks passed before Cargo built the three harnesses. All
+ten cases passed. The compiled sources and 81-package resolved graph match
+the cross-built selection. The guest had only loopback networking.
+
+The guest used Zig 0.15.2 and the GCC runtime from a signed Alpine package.
+The launcher selects Cortex-A72 and filters the Cortex-A53 erratum flag
+that the pinned Zig driver refuses. This qualification covers that guest
+configuration. The run used an 8192 MiB guest with four Cargo jobs and
+reused a verified read-only boot image. The result retains the original
+streams for earlier failures, including the interrupted two-job build.
+[Native Linux verification record](evidence/nom-early-handoff-native-linux-arm64.json).
+[Guest init](qualification/nom-arm64-linux-guest-init.sh).
+
+With the original private stream objects, verify this run separately from
+the v2 macOS evidence.
+
+```sh
+python3 -B qualification/verify_nom_native_linux.py --object-root "$LINUX_ORIGINAL_OBJECTS"
+```
+
+The checker validates the original streams, source and lock pins, guest
+stages, Cargo graph, harness membership, and prior failure outcomes. An
+independent rerun and live-chain behavior remain separate evidence requirements.
 
 ## Questions for independent review
 
