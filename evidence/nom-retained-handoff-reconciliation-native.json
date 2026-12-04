@@ -1,0 +1,158 @@
+{
+  "application_core": "NO_GO",
+  "candidate_files_sha256": {
+    "src/bin/ptlc-review/nom_capture_comparison.rs": "5aed7f0338d02c7a7abc1161f2f35d5fcb0354996d633f5928fb08475a951249",
+    "src/exchange/resolution/review.rs": "d6de73e834fec9f1faf049e1c429f0a74c4b416e07d81165e73ec0f44fb7deaa",
+    "src/exchange/resolution/review/tests.rs": "cbb2a94fdd1bda1c667b4ff287724aff97422aa064dec6cb726813c54ed8a6bc",
+    "tests/review_cli.rs": "879e22575d300c925e93f2bf181c1aea5fff09e523f7297da7d5b93711314a64"
+  },
+  "commands": {
+    "build": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 44519,
+        "sha256": "12065af0678ba36652e8f5f2c4df2d29dc1d71e5cd51cf8222abdb386d3f5605"
+      },
+      "stdout": {
+        "bytes": 123081,
+        "sha256": "d49b6f35572b5190ae5707bb5d787de8594b7b1da3d6a297994f5f49885436ec"
+      }
+    },
+    "metadata": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 396924,
+        "sha256": "310ce72c06a68970656ca90a3aa8aaf6a4f4dca42743690541da115fe8da7af7"
+      }
+    },
+    "ptlc-review": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 1284,
+        "sha256": "f58a4a9678fddde02722d8714292a5ee46bd14bf14d20d7b697b0d08470f1282"
+      }
+    },
+    "ptlc_swap_engine": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 1218,
+        "sha256": "57af65dd46d0e3be8e4bd0f5e78626371fe75b7c4c40a605baa408a51d4338ec"
+      }
+    },
+    "restore-pinned-inputs": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 84,
+        "sha256": "bf90625bc75fd0b88e7ab8e48661c8787fd28da55a45ecd830492f8646b8533f"
+      }
+    },
+    "review_cli": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 1217,
+        "sha256": "3b3dfec1478b2d20c49107528d7493632354419676bdc5209542c74464ce0733"
+      }
+    }
+  },
+  "dependency_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "executables": {
+    "ptlc-review": {
+      "bytes": 1504896,
+      "sha256": "b3477adf6270c8cc1c950e9f9d63edc7826a8778b27f75f6c4accbc32c399fbc"
+    },
+    "ptlc_swap_engine": {
+      "bytes": 4070736,
+      "sha256": "9a13da882e24550033fb5c5897012ac7ebaa9411c4244dff1944909c90697ab9"
+    },
+    "review_cli": {
+      "bytes": 4091448,
+      "sha256": "548ec922aecac28c30dc9b70c3f6ca63c310b2440a3d7477606b6fa0d2501261"
+    }
+  },
+  "schema": "ptlc-nom-retained-handoff-reconciliation-native-v1",
+  "source_revisions": {
+    "ptlc-crypto-core": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "ptlc-swap-engine": "78c8de0855c0201a28c3d28fe3604fc4caa012a0"
+  },
+  "staged_manifest_sha256": {
+    "Cargo.toml": "b93b209e6a329084ed3a9393f9e12a9f8533237264543083e0cdb3d2f5907d32",
+    "ptlc-crypto-core/Cargo.toml": "66eecbd2701ba4ad4150b812416dd6ab19e5c3922ad7ec55308db6d60f4a9f9b"
+  },
+  "target": "aarch64-apple-darwin",
+  "tests": {
+    "ptlc-review": [
+      "report::tests::selected_view_candidate_uses_send_timing_and_preserves_conflicts",
+      "report::tests::handoff_outcome_keeps_payout_and_lost_credit_bound_to_the_selected_send",
+      "handoff_preflight::tests::preflight_only_emits_selection_for_observed_signed_entry_checks",
+      "nom_capture_comparison::tests::short_depth_uses_each_capture_tip_and_preserves_expired_confirmation",
+      "nom_capture_comparison::tests::retained_handoff_outcome_receipt_binds_the_source_and_both_placements",
+      "report::tests::expired_short_send_confirmation_keeps_the_selected_cutoff_evidence",
+      "report::tests::handoff_sender_position_uses_only_selected_view_evidence",
+      "report::tests::report_keeps_a_late_short_receive_and_the_long_bound_distinct",
+      "report::tests::head_receipt_binds_retained_short_rejection_provenance",
+      "report::tests::handoff_checks_distinguish_short_refund_from_claim_and_long_funding",
+      "report::tests::entry_handoff_deadline_requires_the_full_budget_strictly_before_expiry",
+      "report::tests::entry_handoff_links_the_exact_funding_receive_and_distinguishes_storage_authority"
+    ],
+    "ptlc_swap_engine": [
+      "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original",
+      "tests::killed_selected_handoff_reopens_with_only_the_recorded_selection",
+      "tests::read_only_journal_reviewers_share_access_and_exclude_writers",
+      "tests::independent_journal_checkpoint_accepts_a_valid_extension_and_refuses_an_older_restore",
+      "exchange::resolution::review::tests::depth_refuses_an_equal_height_momentum_from_another_branch",
+      "exchange::resolution::review::tests::previous_unlock_receive_placement_handles_payout_and_method_error",
+      "exchange::resolution::review::tests::retained_long_outcome_is_projected_across_repeated_receive_omissions",
+      "exchange::resolution::review::tests::retained_handoff_reconciliation_checks_execution_context_and_conflicting_reclaim",
+      "exchange::resolution::review::tests::explicit_short_receive_rejection_is_distinct_from_a_pending_receive",
+      "exchange::resolution::review::tests::omitted_short_rejection_stays_in_effect_only_in_the_same_execution_context"
+    ],
+    "review_cli": [
+      "retained_long_review_binds_the_exact_tail_and_same_view_membership",
+      "handoff_receipt_link_checks_the_original_even_if_its_digest_was_recorded",
+      "replays_selected_handoff_after_journal_and_view_advance",
+      "handoff_preflight_rechecks_the_receipt_and_independent_pins",
+      "handoff_selection_record_rechecks_both_heads_under_lock",
+      "handoff_selection_inspection_distinguishes_a_lost_reply_from_a_torn_frame",
+      "journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy",
+      "same_source_comparison_binds_the_exact_recorded_handoff_across_a_rollback",
+      "retained_long_review_requires_the_budget_and_both_original_identifiers",
+      "same_source_capture_comparison_replays_each_checkpoint_without_advancing_custody",
+      "offline_disclosure_timing_is_bound_into_the_review_receipt",
+      "post_short_claim_timing_binds_the_budget_and_keeps_missing_claim_unobserved",
+      "disclosure_timing_refuses_invalid_bounds_and_a_stale_view",
+      "review_binds_the_exact_signed_entry_patch_window_to_its_receipt"
+    ]
+  },
+  "toolchain": "Rust and Cargo 1.100.0",
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}

@@ -1910,6 +1910,19 @@ inventory includes the source manifest and its RPC receipts.
 [macOS retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native.json).
 [Linux retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native-linux-arm64.json).
 
+Set `policy.reconcile_retained_handoff_outcome` to `true` with the retained
+manifest to compare its execution context with the outcome captured in
+each view. The retained context is supported when the exact send remains
+in its original confirming momentum, the exact contract receive is
+included later, and the view carries no conflicting payout child. A
+captured recipient receive can add credit evidence to the same Unlock
+outcome. A different captured Unlock result, or a captured reclaim while
+the retained payout context still holds, reports `conflicting_outcomes`.
+If only one side supplies evidence, the relation is `retained_context_only`
+or `captured_outcome_only`. It is `not_established` when neither qualifies.
+The receipt binds both classifications and retains their observations.
+[macOS retained handoff reconciliation evidence](evidence/nom-retained-handoff-reconciliation-native.json).
+
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest
 binds the recorded bytes. The optional timing policy measures age from each

@@ -112,6 +112,12 @@ fn retained_long_outcome_is_projected_across_repeated_receive_omissions() {
     assert_eq!(payout.previous.contract_receive, AccountMembership::Included { momentum: test.windows[3].0 });
     assert_eq!(payout.current.contract_receive, AccountMembership::Unobserved);
     assert_eq!(payout.current.payout_child, Some(AccountMembership::Unobserved));
+    assert_eq!(payout.reconcile(payout.previous, observe(&full, None).long).unwrap().relation,
+        HandoffOutcomeRelation::RetainedContextOnly);
+    assert_eq!(payout.reconcile(payout.current, observe(&shortened, None).long).unwrap().relation,
+        HandoffOutcomeRelation::NotEstablished);
+    assert_eq!(payout.reconcile(payout.previous, observe(&full, Some(&payout_bytes)).long).unwrap().relation,
+        HandoffOutcomeRelation::SameUnlockOutcome);
 
     let (failure, failure_bytes) = test.long_method_error();
     let mut rows = test.windows.clone();
@@ -126,12 +132,83 @@ fn retained_long_outcome_is_projected_across_repeated_receive_omissions() {
     assert_eq!(outcome.current.contract_receive,
         AccountMembership::DifferentBlock { momentum: fork[3].0, block_hash: [97; 32] });
     assert_eq!(outcome.previous.payout_child, None);
+    let old_payout = retained_handoff_outcome(retained(&full, Some(&payout_bytes)), send, &full, &failed).unwrap();
+    let fresh_failure = observe(&failed, Some(&failure_bytes)).long;
+    assert_eq!(old_payout.reconcile(old_payout.current, fresh_failure).unwrap().relation,
+        HandoffOutcomeRelation::CapturedOutcomeOnly);
+    assert_eq!(outcome.reconcile(outcome.previous, fresh_failure).unwrap().relation,
+        HandoffOutcomeRelation::SameUnlockOutcome);
     assert!(matches!(retained_handoff_outcome(retained(&full, None), send, &full, &shortened),
         Err(Error::RetainedHandoffOutcome)));
     let different = AccountHeader { hash: [98; 32], ..send };
     assert!(matches!(retained_handoff_outcome(retained(&full, Some(&payout_bytes)), different, &full, &shortened),
         Err(Error::RetainedHandoffOutcome)));
     assert_eq!(journal.checkpoint().unwrap(), tail);
+}
+
+#[test]
+fn retained_handoff_reconciliation_checks_execution_context_and_conflicting_reclaim() {
+    let send_at = momentum(21);
+    let receive_at = momentum(22);
+    let receive = header(5);
+    let child = header(4);
+    let block = AccountHeader { address: [4; 20], ..header(6) };
+    let paid = payout::ConfirmedPayout { parent: receive, child, included_at: receive_at };
+    let transfer = Transfer { payout: paid, credit: None };
+    let leg = |outcome, resolution| LegResolution {
+        unlock: LegObservation { funding: funding::Observation::AwaitingReceive { send_included_at: send_at },
+            unlock: Progress::Payout { unlock_hash: block.hash, unlock_included_at: Some(send_at), observation: outcome } },
+        reclaim: None, resolution,
+    };
+    let prior = leg(payout::Observation::PayoutInView(paid), Resolution::Claimed(transfer));
+    let view = fixture_model_window(69, momentum(20), &[(send_at, 101, vec![block]), (receive_at, 102, vec![receive])]);
+    let retained = RetainedResolution {
+        digest: [9; 32], capture_journal_checkpoint: Some([10; 32]),
+        checkpoint: Checkpoint { digest: [11; 32], snapshot: [12; 32], tip: receive_at, relation_to_previous: None },
+        observation: super::super::Observation { tip: receive_at, short: None, long: Some(prior), funding_sequence: None },
+    };
+    let outcome = retained_handoff_outcome(retained, block, &view, &view).unwrap();
+    let placed = outcome.current;
+    assert_eq!(placed.payout_child, Some(AccountMembership::Unobserved));
+    let reappeared_at = momentum(23);
+    let reappeared = payout::ConfirmedPayout { included_at: reappeared_at, ..paid };
+    let credited = leg(payout::Observation::RecipientInView { payout: reappeared, receipt: header(12), included_at: momentum(24) },
+        Resolution::Claimed(Transfer { payout: reappeared, credit: Some((header(12), momentum(24))) }));
+    let reappeared_placement = HandoffOutcomePlacement {
+        contract_receive: AccountMembership::Included { momentum: reappeared_at }, ..placed
+    };
+    assert_eq!(outcome.reconcile(reappeared_placement, Some(credited)).unwrap().relation,
+        HandoffOutcomeRelation::SameUnlockOutcome);
+    assert!(matches!(outcome.reconcile(placed, Some(credited)), Err(Error::RetainedHandoffOutcome)));
+    let alternative = leg(payout::Observation::MethodErrorInView { parent: header(7), included_at: receive_at },
+        Resolution::Unresolved);
+    assert_eq!(outcome.reconcile(placed, Some(alternative)).unwrap().relation, HandoffOutcomeRelation::ConflictingOutcomes);
+    let refund = payout::ConfirmedPayout { parent: header(9), child: header(8), included_at: momentum(25) };
+    let reclaim = LegResolution {
+        reclaim: Some(crate::reclaim::Progress::InView { send_included_at: momentum(24),
+            refund: payout::Observation::PayoutInView(refund) }),
+        ..leg(payout::Observation::AwaitingContractReceive, Resolution::Reclaimed(Transfer { payout: refund, credit: None }))
+    };
+    let conflict = outcome.reconcile(placed, Some(reclaim)).unwrap();
+    assert_eq!(conflict.relation, HandoffOutcomeRelation::ConflictingOutcomes);
+    assert!(conflict.retained_context_supported && conflict.captured_reclaim && !conflict.captured_unlock_outcome);
+
+    let wrong_child = HandoffOutcomePlacement {
+        payout_child: Some(AccountMembership::DifferentBlock { momentum: receive_at, block_hash: [88; 32] }), ..placed
+    };
+    let misplaced_child = HandoffOutcomePlacement {
+        payout_child: Some(AccountMembership::Included { momentum: momentum(23) }), ..placed
+    };
+    let same_height_fork = HandoffOutcomePlacement {
+        send: AccountMembership::Included { momentum: MomentumId { hash: [89; 32], ..send_at } }, ..placed
+    };
+    let premature = HandoffOutcomePlacement {
+        contract_receive: AccountMembership::Included { momentum: send_at }, ..placed
+    };
+    for placement in [wrong_child, misplaced_child, same_height_fork, premature] {
+        assert_eq!(outcome.reconcile(placement, None).unwrap().relation, HandoffOutcomeRelation::NotEstablished);
+    }
+    assert!(matches!(outcome.reconcile(same_height_fork, Some(prior)), Err(Error::RetainedHandoffOutcome)));
 }
 
 #[test]

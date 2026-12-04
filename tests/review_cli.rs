@@ -2544,6 +2544,10 @@ fn same_source_comparison_binds_the_exact_recorded_handoff_across_a_rollback() {
     let verify = || Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--verify-capture-comparison-receipt")
         .arg(&input).arg(&saved).output().unwrap();
     assert!(verify().status.success());
+    let mut disabled = config.clone();
+    disabled["policy"]["reconcile_retained_handoff_outcome"] = json!(false);
+    assert_eq!(command("--capture-comparison-receipt", &disabled).stdout, issued.stdout);
+    assert!(verify().status.success());
     let expect_error = |output: Output, schema, code| {
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
@@ -2563,6 +2567,9 @@ fn same_source_comparison_binds_the_exact_recorded_handoff_across_a_rollback() {
         expect_error(command("--compare-captures", &changed), "ptlc-nom-capture-comparison-error-v1", "handoff_selection_mismatch");
     }
     let mut retained = config.clone();
+    retained["policy"]["reconcile_retained_handoff_outcome"] = json!(true);
+    expect_error(command("--compare-captures", &retained), "ptlc-nom-capture-comparison-error-v1",
+        "retained_handoff_outcome_required");
     retained["policy"]["retained_handoff_outcome"] = json!(hex(&source.digest));
     expect_error(command("--compare-captures", &retained), "ptlc-nom-capture-comparison-error-v1", "retained_handoff_outcome");
     expect_error(command("--capture-comparison-receipt", &retained), "ptlc-nom-capture-comparison-receipt-error-v1",

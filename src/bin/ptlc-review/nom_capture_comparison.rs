@@ -4,8 +4,8 @@ use ptlc_swap_engine::{Error as JournalError, HandoffSelection, PreparedTerms, R
     exchange::{CaptureArchive, CaptureError, Progress, RetainedResolution,
     resolution::{LegResolution, Resolution, SignedReceivePlacement,
         review::{CaptureComparison, CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy, CaptureTimingReview,
-            Depth, EarlyLongWindow, HandoffOutcomePlacement, PriorTransferPlacement, RetainedHandoffOutcome,
-            RetainedShortAdmission, ShortAdmissionKind}}},
+            Depth, EarlyLongWindow, HandoffOutcomePlacement, HandoffOutcomeReconciliation, HandoffOutcomeRelation,
+            PriorTransferPlacement, RetainedHandoffOutcome, RetainedShortAdmission, ShortAdmissionKind}}},
     view::{AccountMembership, Leg}, view_history::{Error as HistoryError, ReviewHistory, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +31,8 @@ struct Policy {
     retained_short_rejection: Option<Hex<32>>,
     recorded_handoff: Option<RecordedHandoffPins>,
     retained_handoff_outcome: Option<Hex<32>>,
+    #[serde(default)]
+    reconcile_retained_handoff_outcome: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +100,9 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     let retained_handoff = inputs.policy.retained_handoff_outcome.map(|digest| digest.0);
     if retained_handoff.is_some() && handoff.is_none() {
         return Err("recorded_handoff_required");
+    }
+    if inputs.policy.reconcile_retained_handoff_outcome && retained_handoff.is_none() {
+        return Err("retained_handoff_outcome_required");
     }
     let directories = &inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, inputs.anchor, producers, None)
@@ -222,6 +227,15 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
                     other => report::error(other),
                 })?;
             result["recorded_handoff"]["retained_outcome"] = retained_outcome(handoff, &retained)?;
+            if inputs.policy.reconcile_retained_handoff_outcome {
+                let reconcile = |placement, captured| retained.reconcile(placement, captured)
+                    .map(outcome_reconciliation).map_err(|error| report::error(CaptureError::ResolutionReview(error)));
+                result["recorded_handoff"]["outcome_reconciliation"] = json!({
+                    "previous":reconcile(retained.previous, compared.previous.observation.long)?,
+                    "current":reconcile(retained.current, compared.current.observation.long)?,
+                    "action_permission":"none",
+                });
+            }
         }
     }
     if !include_inventory {
@@ -315,6 +329,20 @@ fn retained_outcome(selection: HandoffSelection, retained: &RetainedHandoffOutco
         "previous_placement":placement(retained.previous), "current_placement":placement(retained.current),
         "action_permission":"none",
     }))
+}
+
+fn outcome_reconciliation(value: HandoffOutcomeReconciliation) -> Value {
+    let relation = match value.relation {
+        HandoffOutcomeRelation::NotEstablished => "not_established",
+        HandoffOutcomeRelation::RetainedContextOnly => "retained_context_only",
+        HandoffOutcomeRelation::CapturedOutcomeOnly => "captured_outcome_only",
+        HandoffOutcomeRelation::SameUnlockOutcome => "same_unlock_outcome",
+        HandoffOutcomeRelation::ConflictingOutcomes => "conflicting_outcomes",
+    };
+    json!({
+        "relation":relation, "retained_context_supported":value.retained_context_supported,
+        "captured_unlock_outcome":value.captured_unlock_outcome, "captured_reclaim":value.captured_reclaim,
+    })
 }
 
 fn fingerprint(value: FileFingerprint) -> Value {
@@ -473,6 +501,16 @@ mod tests {
         let changed = retained_outcome(selected, &outcome).unwrap();
         let replay = NOM_CAPTURE_COMPARISON.issue_bounded(json!({"retained_outcome":changed})).unwrap();
         assert_ne!(issued.digest, replay.digest);
+        let before = outcome_reconciliation(outcome.reconcile(outcome.previous, Some(old)).unwrap());
+        let after = outcome_reconciliation(outcome.reconcile(outcome.current, None).unwrap());
+        assert_eq!(before, json!({"retained_context_supported":true, "captured_unlock_outcome":true,
+            "captured_reclaim":false, "relation":"same_unlock_outcome"}));
+        assert_eq!(after, json!({"retained_context_supported":false, "captured_unlock_outcome":false,
+            "captured_reclaim":false, "relation":"not_established"}));
+        let with_reconciliation = NOM_CAPTURE_COMPARISON.issue_bounded(json!({
+            "retained_outcome":changed, "outcome_reconciliation":{"previous":before,"current":after},
+        })).unwrap();
+        assert_ne!(with_reconciliation.digest, replay.digest);
     }
 
     #[test]

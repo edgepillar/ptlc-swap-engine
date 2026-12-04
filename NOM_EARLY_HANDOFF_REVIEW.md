@@ -601,6 +601,27 @@ The checker matches the original native streams and verifies the source
 projection. With Git objects alone, `--source-only "$EVIDENCE_REVISION"`
 verifies the source inventory and reports the recorded counts.
 
+### Reconcile the retained outcome with a later verified capture
+
+The optional reconciliation evaluates the retained execution in both
+selected views. It requires the exact earlier send-confirming momentum
+and the exact receive placed after that send. A verified payout parent
+commits its child. If the selected view includes a child at that account
+position, it must match the committed child and the parent's momentum.
+A fresh capture can verify the same Unlock execution, including credit
+evidence added later. A different verified Unlock outcome or a reclaim
+that conflicts with the retained payout context is reported explicitly.
+The receipt carries the observations and the classification with no
+action permission.
+
+The macOS ARM64 run passed 36 selected cases. The modeled cases cover the
+same payout after reinclusion, a method error on a replacement view, and a
+payout versus reclaim conflict. They also cover a changed send confirmation,
+a receive at the send's height, and a displaced or separately included
+payout child. The CLI verifies that a disabled option keeps the existing
+receipt bytes and refuses reconciliation without a retained source.
+[macOS retained handoff reconciliation evidence](evidence/nom-retained-handoff-reconciliation-native.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference

@@ -182,6 +182,97 @@ pub struct RetainedHandoffOutcome {
     pub current: HandoffOutcomePlacement,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HandoffOutcomeRelation {
+    NotEstablished,
+    RetainedContextOnly,
+    CapturedOutcomeOnly,
+    SameUnlockOutcome,
+    ConflictingOutcomes,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HandoffOutcomeReconciliation {
+    pub retained_context_supported: bool,
+    pub captured_unlock_outcome: bool,
+    pub captured_reclaim: bool,
+    pub relation: HandoffOutcomeRelation,
+}
+
+#[derive(Clone, Copy)]
+struct HandoffExecution {
+    send: Hash,
+    send_included_at: MomentumId,
+    receive: AccountHeader,
+    receive_included_at: MomentumId,
+    payout_child: Option<AccountHeader>,
+}
+
+fn handoff_execution(leg: LegResolution) -> Option<HandoffExecution> {
+    let Progress::Payout { unlock_hash: send, unlock_included_at: Some(send_included_at), observation } = leg.unlock.unlock
+        else { return None; };
+    let (receive, receive_included_at, payout_child) = match observation {
+        payout::Observation::MethodErrorInView { parent, included_at } => (parent, included_at, None),
+        other => {
+            let payout = other.payout()?;
+            (payout.parent, payout.included_at, Some(payout.child))
+        }
+    };
+    Some(HandoffExecution { send, send_included_at, receive, receive_included_at, payout_child })
+}
+
+impl HandoffExecution {
+    fn context_supported(self, placement: HandoffOutcomePlacement) -> bool {
+        let AccountMembership::Included { momentum: receive_at } = placement.contract_receive else { return false; };
+        if placement.send != (AccountMembership::Included { momentum: self.send_included_at })
+            || receive_at.height <= self.send_included_at.height
+        {
+            return false;
+        }
+        match (self.payout_child, placement.payout_child) {
+            (None, None) | (Some(_), Some(AccountMembership::Unobserved)) => true,
+            (Some(_), Some(AccountMembership::Included { momentum })) => momentum == receive_at,
+            _ => false,
+        }
+    }
+}
+
+impl RetainedHandoffOutcome {
+    /// Compare a later capture with the retained execution context in that same view.
+    pub fn reconcile(&self, placement: HandoffOutcomePlacement, captured: Option<LegResolution>)
+        -> Result<HandoffOutcomeReconciliation, Error>
+    {
+        let source = self.source.observation.long.and_then(handoff_execution).ok_or(Error::RetainedHandoffOutcome)?;
+        if source.send_included_at != self.send_included_at {
+            return Err(Error::RetainedHandoffOutcome);
+        }
+        let captured_reclaim = captured.is_some_and(|leg| matches!(leg.resolution, Resolution::Reclaimed(_)));
+        let captured = captured.and_then(handoff_execution);
+        if let Some(execution) = captured {
+            if execution.send != source.send
+                || placement.send != (AccountMembership::Included { momentum: execution.send_included_at })
+                || execution.receive_included_at.height <= execution.send_included_at.height
+                || (execution.receive == source.receive
+                    && placement.contract_receive != (AccountMembership::Included { momentum: execution.receive_included_at }))
+            {
+                return Err(Error::RetainedHandoffOutcome);
+            }
+        }
+        let retained_context_supported = source.context_supported(placement);
+        let relation = match (retained_context_supported, captured, captured_reclaim) {
+            (false, None, false) => HandoffOutcomeRelation::NotEstablished,
+            (false, _, _) => HandoffOutcomeRelation::CapturedOutcomeOnly,
+            (true, _, true) if source.payout_child.is_some() => HandoffOutcomeRelation::ConflictingOutcomes,
+            (true, Some(execution), _) if execution.receive == source.receive && execution.payout_child == source.payout_child =>
+                HandoffOutcomeRelation::SameUnlockOutcome,
+            (true, Some(_), _) => HandoffOutcomeRelation::ConflictingOutcomes,
+            (true, None, _) => HandoffOutcomeRelation::RetainedContextOnly,
+        };
+        Ok(HandoffOutcomeReconciliation { retained_context_supported, captured_unlock_outcome: captured.is_some(),
+            captured_reclaim, relation })
+    }
+}
+
 #[derive(Debug)]
 pub struct CaptureComparison {
     pub branch: BranchComparison,
@@ -236,23 +327,23 @@ pub(crate) fn retained_handoff_outcome(
     source: RetainedResolution, retained_send: AccountHeader, previous: &View, current: &View,
 ) -> Result<RetainedHandoffOutcome, Error> {
     let leg = source.observation.long.ok_or(Error::RetainedHandoffOutcome)?;
-    let Progress::Payout { unlock_hash, unlock_included_at: Some(send_included_at), observation } = leg.unlock.unlock
-        else { return Err(Error::RetainedHandoffOutcome); };
-    if unlock_hash != retained_send.hash {
+    let execution = handoff_execution(leg).ok_or(Error::RetainedHandoffOutcome)?;
+    if execution.send != retained_send.hash {
         return Err(Error::RetainedHandoffOutcome);
     }
     let placement = |view: &View| -> Result<HandoffOutcomePlacement, Error> {
         let view_error = |error| Error::History(view_history::Error::View(error));
         let (_, contract_receive) = leg.unlock_receive_placement(view).map_err(view_error)?
             .ok_or(Error::RetainedHandoffOutcome)?;
-        let payout_child = observation.payout().map(|payout| view.membership_at(&payout.child))
+        let payout_child = execution.payout_child.map(|child| view.membership_at(&child))
             .transpose().map_err(view_error)?;
         let signed_recipient_receive = leg.signed_receive_placement(view).map_err(view_error)?
             .map(|receive| receive.membership);
         Ok(HandoffOutcomePlacement { send: view.membership_at(&retained_send).map_err(view_error)?,
             contract_receive, payout_child, signed_recipient_receive })
     };
-    Ok(RetainedHandoffOutcome { source, send_included_at, previous: placement(previous)?, current: placement(current)? })
+    Ok(RetainedHandoffOutcome { source, send_included_at: execution.send_included_at,
+        previous: placement(previous)?, current: placement(current)? })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
