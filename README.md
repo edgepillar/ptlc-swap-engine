@@ -1420,6 +1420,23 @@ account position check stays unknown. Current account-pool frontier and
 execution eligibility require separate evidence.
 [Native sender-position verification](evidence/nom-handoff-sender-check-native.json).
 
+Set `include_handoff_candidate` in the same object to include the sender
+check and bind `handoff_checks.selected_view_candidate` to the review
+receipt. The report also includes the exact short send confirmation when
+available. The candidate requires a retained long original, timely verified
+short send, accepted long Create, and the long acknowledgment and any required
+predecessor in the selected view. An observed conflict at or above the retained
+account position blocks the candidate. Missing short payout evidence remains a
+settlement detail, so a pending short receive leaves this path available.
+
+`checks_passed_in_selected_view` covers the supplied momentum view. The
+current account-pool frontier, entry state and authority require their own
+evidence. The candidate report carries `action_permission: "none"`. A
+known receive rejection reports `short_receive_rejection_requires_separate_policy`.
+A recorded handoff with an unknown outcome stays in reconciliation even when
+the selected view has changed.
+[Native candidate verification](evidence/nom-handoff-candidate-native.json).
+
 Set `include_account_progress` in the same object to include the exact
 retained short send's membership and the highest observed account height
 for the long sender at both checkpoints. The long report distinguishes

@@ -2881,6 +2881,27 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
         assert!(verify_receipt(&input, &sender_receipt).status.success());
         assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
 
+        let candidate_receipt = root.join("handoff candidate receipt.json");
+        let mut candidate_config = config.clone();
+        candidate_config["policy"]["retained_long_original"]["include_handoff_candidate"] = json!(true);
+        write(&candidate_config);
+        let output = make_receipt(&input);
+        assert!(output.status.success());
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = &document["payload"]["report"];
+        let checks = &report["retained_long_original"]["handoff_checks"];
+        assert_eq!(checks["selected_view_candidate"], json!({
+            "status":"incomplete", "scope":"selected_momentum_view",
+            "blockers":[checks["long_timing"], checks["long_funding"], checks["predecessor"], checks["acknowledgment"]],
+            "account_pool_frontier":"not_established", "action_permission":"none",
+        }));
+        assert_eq!(checks["short_payout"]["reason"], "short_payout_unobserved");
+        assert_eq!(checks["sender_position"]["status"], "unknown");
+        assert_eq!(report["long_confirmation_after_verified_send"]["short_confirmation"], Value::Null);
+        fs::write(&candidate_receipt, output.stdout).unwrap();
+        assert!(verify_receipt(&input, &candidate_receipt).status.success());
+        assert_error(verify_receipt(&input, &sender_receipt), "receipt_mismatch");
+
         let progress_receipt = root.join("account progress receipt.json");
         let mut progress_config = config.clone();
         progress_config["policy"]["retained_long_original"]["include_account_progress"] = json!(true);
@@ -2907,6 +2928,7 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
         write(&config);
         assert!(verify_receipt(&input, &receipt).status.success());
         assert_error(verify_receipt(&input, &sender_receipt), "receipt_mismatch");
+        assert_error(verify_receipt(&input, &candidate_receipt), "receipt_mismatch");
         assert_error(verify_receipt(&input, &progress_receipt), "receipt_mismatch");
     }
     assert_eq!(retained_files(&root), archived);
@@ -2927,7 +2949,7 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     assert_error(review(&input), "long_journal_checkpoint_mismatch");
 
     config["policy"]["retained_long_original"]["journal_checkpoint"] = json!(hex(&after));
-    config["policy"]["retained_long_original"]["include_handoff_checks"] = json!(true);
+    config["policy"]["retained_long_original"]["include_handoff_candidate"] = json!(true);
     write(&config);
     let output = review(&input);
     assert!(output.status.success());
@@ -2935,6 +2957,8 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     assert_eq!(report["retained_long_original"]["journal_phase"], "handoff_outcome_unknown");
     assert_eq!(report["retained_long_original"]["handoff_checks"]["journal"],
         json!({"status":"unknown","reason":"handoff_outcome_unknown"}));
+    assert_eq!(report["retained_long_original"]["handoff_checks"]["selected_view_candidate"]["status"],
+        "handoff_outcome_unknown");
     assert_eq!(report["retained_long_original"]["original_sha256"], hex(&original.original_digest));
     assert_eq!(report["retained_long_original"]["selected_handoff"], json!({
         "reviewed_checkpoint":pin,

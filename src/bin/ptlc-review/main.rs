@@ -70,6 +70,8 @@ struct LongOriginalPins {
     #[serde(default)]
     include_handoff_sender_check: bool,
     #[serde(default)]
+    include_handoff_candidate: bool,
+    #[serde(default)]
     include_entry_handoff_checks: bool,
     frontier_entry_capture: Option<EntryCaptureFiles>,
     entry_patch_window: Option<Vec<entry_patch::FilePin>>,
@@ -199,7 +201,9 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         .transpose().map_err(|_| "timing_overflow")?;
     if let Some((budget, timing)) = early {
         report["long_confirmation_after_verified_send"] = report::after_short_send(budget, timing);
-        if limits.include_short_send_confirmation {
+        if limits.include_short_send_confirmation
+            || long_original.as_ref().is_some_and(|(_, pins)| pins.include_handoff_candidate)
+        {
             report["long_confirmation_after_verified_send"]["short_confirmation"] =
                 report::short_send_confirmation(evaluated.short_send_confirmation());
         }
@@ -208,16 +212,21 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if let Some((original, pins)) = long_original {
         let baseline = &evaluated.reconciliation.baseline.digest;
         let head = &evaluated.reconciliation.head.digest;
-        let include_handoff = pins.include_handoff_checks || pins.include_entry_handoff_checks
-            || pins.include_handoff_sender_check;
-        let mut long_report = if pins.include_account_context || include_handoff {
-            let context = history.reconcile_long_send_context(baseline, head, &journal).map_err(|_| "long_membership")?;
+        let include_sender = pins.include_handoff_sender_check || pins.include_handoff_candidate;
+        let include_handoff = pins.include_handoff_checks || pins.include_entry_handoff_checks || include_sender;
+        let context = (pins.include_account_context || include_handoff).then(||
+            history.reconcile_long_send_context(baseline, head, &journal).map_err(|_| "long_membership")).transpose()?;
+        let progress = (pins.include_account_progress || include_sender).then(||
+            history.reconcile_handoff_account_progress(baseline, head, &journal)
+                .map_err(|_| "handoff_account_progress")).transpose()?;
+        let mut long_report = if let Some(context) = context {
             let mut result = report::long_original(original, context.send);
             result["account_context"] = report::long_account_context(context);
             if include_handoff {
                 result["handoff_checks"] = report::long_handoff_checks(
                     &evaluated, original.status, context,
                     early.ok_or("long_confirmation_budget_required")?.1,
+                    progress.filter(|_| pins.include_handoff_candidate),
                 );
             }
             result
@@ -232,13 +241,11 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 "review_receipt_digest":config::hex(&selection.review_receipt_digest),
             });
         }
-        if pins.include_account_progress || pins.include_handoff_sender_check {
-            let progress = history.reconcile_handoff_account_progress(baseline, head, &journal)
-                .map_err(|_| "handoff_account_progress")?;
+        if let Some(progress) = progress {
             if pins.include_account_progress {
                 long_report["account_progress"] = report::handoff_account_progress(progress);
             }
-            if pins.include_handoff_sender_check {
+            if include_sender {
                 long_report["handoff_checks"]["sender_position"] = report::handoff_sender_position(progress);
             }
         }
