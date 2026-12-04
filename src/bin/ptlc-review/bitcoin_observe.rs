@@ -42,6 +42,14 @@ impl BlockPin {
 }
 
 pub(super) fn capture(path: &Path) -> Result<Value, &'static str> {
+    run(path, false)
+}
+
+pub(super) fn replay(path: &Path) -> Result<Value, &'static str> {
+    run(path, true)
+}
+
+fn run(path: &Path, replay: bool) -> Result<Value, &'static str> {
     let config: Config = serde_json::from_slice(&read_config_bytes(path)?).map_err(|_| "bitcoin_observation_config")?;
     if config.schema != "ptlc-bitcoin-regtest-observation-v1" {
         return Err("bitcoin_observation_schema");
@@ -56,11 +64,14 @@ pub(super) fn capture(path: &Path) -> Result<Value, &'static str> {
     })?;
     let selection = Selection { endpoint: config.endpoint, operator_source: config.operator_source.0,
         tip: config.tip.anchor()?, funding: config.funding_block.anchor()? };
-    let captured = match &config.rpc_cookie {
-        Some(cookie) => observe::capture_with_cookie(
+    let captured = match (replay, &config.rpc_cookie) {
+        (true, cookie) => observe::replay(
+            &config.capture_directory, selection, &contract, outpoint, &raw, cookie.is_some(),
+        ),
+        (false, Some(cookie)) => observe::capture_with_cookie(
             &config.curl, &config.capture_directory, selection, &contract, outpoint, &raw, cookie,
         ),
-        None => observe::capture(&config.curl, &config.capture_directory, selection, &contract, outpoint, &raw),
+        (false, None) => observe::capture(&config.curl, &config.capture_directory, selection, &contract, outpoint, &raw),
     }.map_err(capture_error)?;
     let file = |digest: &[u8; 32]| format!("{}.bitcoin",hex(digest));
     let archive: Vec<_> = captured.blocks.iter().map(|block| json!({
@@ -68,7 +79,9 @@ pub(super) fn capture(path: &Path) -> Result<Value, &'static str> {
     })).collect();
     let window = captured.window;
     let mut report = json!({
-        "schema":"ptlc-bitcoin-regtest-observation-report-v1","status":"verified_selected_archive",
+        "schema":"ptlc-bitcoin-regtest-observation-report-v1",
+        "status":if replay { "replayed_selected_archive" } else { "verified_selected_archive" },
+        "selection_id":hex(&captured.selection_id),"manifest_sha256":hex(&captured.manifest_sha256),
         "source_id":hex(&captured.source_id),"tip":{"height":window.tip.height,"hash":window.tip.block_hash.to_string()},
         "funding_height":window.funding_height,"archive_sha256":hex(&captured.archive.archive_sha256),
         "archive_blocks":captured.archive.block_count,"spend_references":captured.archive.spends.len(),
@@ -85,7 +98,7 @@ pub(super) fn capture(path: &Path) -> Result<Value, &'static str> {
         "source_authentication":"not_established","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
     });
-    if config.rpc_cookie.is_some() {
+    if !replay && config.rpc_cookie.is_some() {
         report["rpc_client_authentication"] = json!("bitcoin_core_cookie_sent");
     }
     Ok(report)
@@ -107,5 +120,8 @@ fn capture_error(error: Error) -> &'static str {
         Error::Window => "bitcoin_observation_window",
         Error::Archive => "bitcoin_observation_archive",
         Error::Retention => "bitcoin_observation_retention",
+        Error::MissingManifest => "bitcoin_observation_manifest_missing",
+        Error::InvalidManifest => "bitcoin_observation_manifest_invalid",
+        Error::RetainedObject => "bitcoin_observation_retained_object",
     }
 }

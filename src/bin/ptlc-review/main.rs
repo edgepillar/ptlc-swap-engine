@@ -258,7 +258,8 @@ fn main() -> ExitCode {
     let schema = match first.as_deref() {
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
-        Some(arg) if arg == "--bitcoin-regtest-observe" => "ptlc-bitcoin-regtest-observation-error-v1",
+        Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
+            "ptlc-bitcoin-regtest-observation-error-v1",
         Some(arg) if arg == "--bitcoin-compare" => "ptlc-bitcoin-view-comparison-error-v1",
         Some(arg) if arg == "--bitcoin-receipt" || arg == "--verify-bitcoin-receipt" =>
             "ptlc-bitcoin-funding-proof-receipt-error-v1",
@@ -282,6 +283,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n",
                 "       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json\n",
                 "       ptlc-review --bitcoin-regtest-observe OBSERVATION_CONFIG.json\n",
+                "       ptlc-review --bitcoin-regtest-replay OBSERVATION_CONFIG.json\n",
                 "       ptlc-review --bitcoin-compare LEFT_PROOF.json RIGHT_PROOF.json\n",
                 "       ptlc-review --bitcoin-receipt PROOF_CONFIG.json\n",
                 "       ptlc-review --verify-bitcoin-receipt PROOF_CONFIG.json RECEIPT.json\n",
@@ -314,6 +316,9 @@ fn main() -> ExitCode {
         }
         (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-regtest-observe" => {
             bitcoin_observe::capture(Path::new(&path))
+        }
+        (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-regtest-replay" => {
+            bitcoin_observe::replay(Path::new(&path))
         }
         (Some(flag), Some(left), Some(right), None, None) if flag == "--bitcoin-compare" => {
             bitcoin_comparison::compare(Path::new(&left), Path::new(&right))
@@ -361,7 +366,7 @@ fn main() -> ExitCode {
         }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--compare" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
-            && path != "--bitcoin-regtest-observe"
+            && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"
             && path != "--bitcoin-compare" && path != "--bitcoin-receipt" && path != "--verify-bitcoin-receipt"
             && path != "--bitcoin-comparison-receipt" && path != "--verify-bitcoin-comparison-receipt"
             && path != "--bitcoin-history-init" && path != "--bitcoin-history-append" && path != "--bitcoin-history-inspect"

@@ -390,6 +390,7 @@ vectors for target, work and median-time errors.
 
 ```sh
 ptlc-review --bitcoin-regtest-observe OBSERVATION_CONFIG.json
+ptlc-review --bitcoin-regtest-replay OBSERVATION_CONFIG.json
 ```
 
 Use `ptlc-bitcoin-regtest-observation-v1` with the exact funding terms
@@ -416,10 +417,23 @@ data included in the identifier.
 The observer reads the selected tip before and after the collection.
 It walks the exact parent hashes to regtest genesis, verifies the selected
 funding proof and checks every raw block from funding to the tip. It
-retains the decoded Bitcoin bytes by SHA-256 after these checks. Use the
-report's `proof_config` with `--bitcoin-funding-proof` from inside the
-capture directory to replay the archive offline. Source authentication,
-canonicality and finality require separate evidence.
+retains the decoded Bitcoin bytes by SHA-256 after these checks. It syncs
+the selection's `<selection_id>.bobs` manifest after syncing every
+referenced object. The selection binds the source domain, funding and tip
+positions, outpoint, and exact funding transaction and output. The
+manifest binds the ordered content digests and archive digest. Its
+`manifest_sha256` can be kept independently with the original selection.
+
+If the observation command loses its output, reuse the original
+configuration and funding file with `--bitcoin-regtest-replay`. This
+checks the manifest and its objects with the same header, funding and
+spend checks. Replay opens neither the RPC listener nor the cookie.
+A missing manifest leaves capture completion unknown. An invalid or torn
+manifest, a conflicting rewrite or a missing or changed object refuses
+without repairing the evidence. The `proof_config` is ready for
+`--bitcoin-funding-proof` or Bitcoin evidence history when run from
+inside the capture directory. Source authentication, canonicality and
+finality require separate evidence.
 [Bitcoin Core chain view](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblockchaininfo/).
 [Raw header bytes](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblockheader/), [raw block bytes](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblock/).
 [Funding proof](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/gettxoutproof/).

@@ -1,5 +1,5 @@
 use std::{collections::VecDeque, env, fs, io::{self, BufRead, BufReader, Read, Write}, net::{Ipv4Addr, SocketAddr, TcpListener},
-    os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output},
+    os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -466,11 +466,20 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
         "alice_xonly":terms["alice_xonly"],"bob_xonly":terms["bob_xonly"],"refund_locktime":funding["refund_locktime"],
         "amount_sat":terms["amount_sat"],"txid":funding["txid"],"vout":funding["vout"],"raw_transaction":raw_funding,
     });
-    let run_config = |config: &Value| {
+    let run_config = |config: &Value, disconnect_stdout: bool| {
         fs::write(&config_path, serde_json::to_vec(config).unwrap()).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-regtest-observe").arg(&config_path).output().unwrap()
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ptlc-review"));
+        command.arg("--bitcoin-regtest-observe").arg(&config_path);
+        if disconnect_stdout {
+            let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            drop(child.stdout.take().unwrap());
+            child.wait_with_output().unwrap()
+        } else {
+            command.output().unwrap()
+        }
     };
-    let run = |directory: &Path, plan: Vec<(&str, Value, Value)>, wrong_id: bool, auth: Option<(&Path, &str)>, status: &str| {
+    let run = |directory: &Path, plan: Vec<(&str, Value, Value)>, wrong_id: bool, auth: Option<(&Path, &str)>,
+               status: &str, disconnect_stdout: bool| {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut config = config.clone();
@@ -490,12 +499,12 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
             serve_observation_with_auth(&listener, exchanges, expected_auth.as_deref(), &status);
             listener
         });
-        let output = run_config(&config);
+        let output = run_config(&config, disconnect_stdout);
         let listener = server.join().unwrap();
         assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
         output
     };
-    let output = run(&retained, calls.clone(), false, None, "200 OK");
+    let output = run(&retained, calls.clone(), false, None, "200 OK", false);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let result = String::from_utf8(output.stdout).unwrap();
     assert!(!result.contains(root.to_str().unwrap()));
@@ -506,7 +515,7 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     assert_eq!(report["action_permission"], "none");
     assert_eq!(report["source_authentication"], "not_established");
     assert!(report.get("rpc_client_authentication").is_none());
-    assert_eq!(fs::read_dir(&retained).unwrap().count(), 3 + blocks.len());
+    assert_eq!(fs::read_dir(&retained).unwrap().count(), 4 + blocks.len());
     let proof = root.join("replay.json");
     fs::write(&proof, serde_json::to_vec(&report["proof_config"]).unwrap()).unwrap();
     let offline = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-funding-proof").arg(&proof)
@@ -532,7 +541,7 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     let authenticated = root.join("authenticated-captures");
     private_directory(&authenticated);
     let auth = Some((cookie_path.as_path(), authorization.as_str()));
-    let output = run(&authenticated, calls.clone(), false, auth, "200 OK");
+    let output = run(&authenticated, calls.clone(), false, auth, "200 OK", false);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stderr.is_empty());
     let result = String::from_utf8(output.stdout).unwrap();
@@ -543,12 +552,77 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     assert_eq!(authenticated_report["rpc_client_authentication"], "bitcoin_core_cookie_sent");
     assert_eq!(authenticated_report["source_authentication"], "not_established");
     assert_eq!(authenticated_report["proof_config"], report["proof_config"]);
-    assert_eq!(fs::read_dir(&authenticated).unwrap().count(), 3 + blocks.len());
+    assert_eq!(fs::read_dir(&authenticated).unwrap().count(), 4 + blocks.len());
     for entry in fs::read_dir(&authenticated).unwrap() {
         let entry = entry.unwrap();
-        assert_eq!(fs::read(entry.path()).unwrap(), fs::read(retained.join(entry.file_name())).unwrap());
+        if entry.path().extension().unwrap() == "bitcoin" {
+            assert_eq!(fs::read(entry.path()).unwrap(), fs::read(retained.join(entry.file_name())).unwrap());
+        }
     }
     assert_eq!(fs::read_to_string(&cookie_path).unwrap(), cookie);
+
+    let interrupted = root.join("interrupted-captures");
+    private_directory(&interrupted);
+    let lost = run(&interrupted, calls.clone(), false, auth, "200 OK", true);
+    assert_eq!(lost.status.code(), Some(1));
+    assert!(lost.stdout.is_empty() && lost.stderr.is_empty());
+    assert_eq!(fs::read_dir(&interrupted).unwrap().count(), 4 + blocks.len());
+    let written = fs::read(&config_path).unwrap();
+    let mut recovery: Value = serde_json::from_slice(&written).unwrap();
+    recovery["curl"] = json!("unused-curl");
+    recovery["rpc_cookie"] = json!("unused-cookie");
+    let replay = |inputs: &Value| {
+        fs::write(&config_path, serde_json::to_vec(inputs).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-regtest-replay").arg(&config_path).output().unwrap()
+    };
+    let reopened = replay(&recovery);
+    assert!(reopened.status.success(), "{}", String::from_utf8_lossy(&reopened.stderr));
+    let recovered: Value = serde_json::from_slice(&reopened.stdout).unwrap();
+    assert_eq!(recovered["status"], "replayed_selected_archive");
+    assert_eq!(recovered["proof_config"], report["proof_config"]);
+    assert_eq!(recovered["archive_sha256"], report["archive_sha256"]);
+    assert_eq!(recovered["source_authentication"], "not_established");
+    assert_eq!(recovered["action_permission"], "none");
+    assert!(recovered.get("rpc_client_authentication").is_none());
+    let manifest = interrupted.join(format!("{}.bobs", recovered["selection_id"].as_str().unwrap()));
+    let original = fs::read(&manifest).unwrap();
+    assert_eq!(recovered["manifest_sha256"], hex(&Sha256::digest(&original)));
+    assert_eq!(replay(&recovery).stdout, reopened.stdout);
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+
+    fs::write(&proof, serde_json::to_vec(&recovered["proof_config"]).unwrap()).unwrap();
+    let history = root.join("bitcoin-history");
+    private_directory(&history);
+    let initialized = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-history-init").arg(&history)
+        .arg(&proof).current_dir(&interrupted).output().unwrap();
+    assert!(initialized.status.success(), "{}", String::from_utf8_lossy(&initialized.stderr));
+    let initialized: Value = serde_json::from_slice(&initialized.stdout).unwrap();
+    fs::write(&config_path, serde_json::to_vec(&json!({
+        "schema":"ptlc-bitcoin-history-replay-v1","required_head":initialized["head"]["checkpoint"],"proofs":[proof],
+    })).unwrap()).unwrap();
+    let history_replay = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-history-replay").arg(&history)
+        .arg(&config_path).current_dir(&interrupted).output().unwrap();
+    assert!(history_replay.status.success(), "{}", String::from_utf8_lossy(&history_replay.stderr));
+    let history_replay: Value = serde_json::from_slice(&history_replay.stdout).unwrap();
+    assert_eq!(history_replay["replayed_proofs"], 1);
+    assert_eq!(history_replay["receipt_integrity"], "replayed_exact_stored_bytes");
+
+    let mut different_source = recovery.clone();
+    different_source["operator_source"] = json!(hex(&[23; 32]));
+    refuse(replay(&different_source), "bitcoin_observation_manifest_missing");
+    let mut different_mode = recovery.clone();
+    different_mode.as_object_mut().unwrap().remove("rpc_cookie");
+    refuse(replay(&different_mode), "bitcoin_observation_manifest_missing");
+    fs::write(&manifest, &original[..original.len() - 1]).unwrap();
+    refuse(replay(&recovery), "bitcoin_observation_manifest_invalid");
+    assert_eq!(fs::read(&manifest).unwrap(), original[..original.len() - 1]);
+    fs::write(&manifest, &original).unwrap();
+    let retained_funding = interrupted.join(recovered["proof_config"]["raw_transaction"].as_str().unwrap());
+    let mut damaged = fs::read(&retained_funding).unwrap();
+    damaged[0] ^= 1;
+    fs::write(&retained_funding, &damaged).unwrap();
+    refuse(replay(&recovery), "bitcoin_observation_retained_object");
+    assert_eq!(fs::read(&retained_funding).unwrap(), damaged);
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -557,25 +631,25 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     rejected["endpoint"] = json!(listener.local_addr().unwrap().to_string());
     rejected["rpc_cookie"] = json!(&cookie_path);
     fs::set_permissions(&cookie_path, fs::Permissions::from_mode(0o644)).unwrap();
-    refuse(run_config(&rejected), "bitcoin_observation_credentials");
+    refuse(run_config(&rejected, false), "bitcoin_observation_credentials");
     fs::set_permissions(&cookie_path, fs::Permissions::from_mode(0o600)).unwrap();
     for invalid_cookie in [format!("{cookie}\nextra"), format!("{cookie}\n\n"), format!("__cookie__:{}", "g".repeat(64))] {
         fs::write(&cookie_path, invalid_cookie).unwrap();
-        refuse(run_config(&rejected), "bitcoin_observation_credentials");
+        refuse(run_config(&rejected, false), "bitcoin_observation_credentials");
     }
     assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     rejected["endpoint"] = json!("192.0.2.1:1");
-    refuse(run_config(&rejected), "bitcoin_observation_source");
+    refuse(run_config(&rejected, false), "bitcoin_observation_source");
     fs::write(&cookie_path, format!("{cookie}\r\n")).unwrap();
-    refuse(run(&refused_captures, vec![calls[0].clone()], false, auth, "401 Unauthorized"), "bitcoin_observation_transfer");
+    refuse(run(&refused_captures, vec![calls[0].clone()], false, auth, "401 Unauthorized", false), "bitcoin_observation_transfer");
 
     let mut other = calls.clone();
     other.last_mut().unwrap().2["bestblockhash"] = json!("22".repeat(32));
-    refuse(run(&refused_captures, other, false, None, "200 OK"), "bitcoin_observation_changed_tip");
+    refuse(run(&refused_captures, other, false, None, "200 OK", false), "bitcoin_observation_changed_tip");
     let mut wrong_network = vec![calls[0].clone()];
     wrong_network[0].2["chain"] = json!("main");
-    refuse(run(&refused_captures, wrong_network, false, None, "200 OK"), "bitcoin_observation_network");
-    refuse(run(&refused_captures, vec![calls[0].clone()], true, None, "200 OK"), "bitcoin_observation_reply");
+    refuse(run(&refused_captures, wrong_network, false, None, "200 OK", false), "bitcoin_observation_network");
+    refuse(run(&refused_captures, vec![calls[0].clone()], true, None, "200 OK", false), "bitcoin_observation_reply");
     let mut wrong_block = calls;
     wrong_block.pop();
     let invalid = wrong_block.last_mut().unwrap();
@@ -583,7 +657,7 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     let mut bytes = Vec::from_hex(invalid.2.as_str().unwrap()).unwrap();
     bytes[0] ^= 1;
     invalid.2 = json!(hex(&bytes));
-    refuse(run(&refused_captures, wrong_block, false, None, "200 OK"), "bitcoin_observation_archive");
+    refuse(run(&refused_captures, wrong_block, false, None, "200 OK", false), "bitcoin_observation_archive");
 }
 
 #[test]
