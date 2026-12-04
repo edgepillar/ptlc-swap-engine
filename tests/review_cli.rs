@@ -2776,6 +2776,26 @@ fn post_short_claim_timing_binds_the_budget_and_keeps_missing_claim_unobserved()
     assert!(verify_receipt(&input, &receipt).status.success());
     assert_error(verify_receipt(&input, &confirmation_receipt), "receipt_mismatch");
 
+    let depth_receipt = root.join("short send depth receipt.json");
+    config["policy"]["minimum_short_send_successors"] = json!(0);
+    config["policy"].as_object_mut().unwrap().remove("long_confirmation_after_short_seconds");
+    write(&config);
+    assert_error(review(&input), "long_confirmation_budget_required");
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    write(&config);
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let timing = &document["payload"]["report"]["long_confirmation_after_verified_send"];
+    assert_eq!(timing["short_confirmation_depth"], json!({
+        "minimum_successors":0,"observation":{"status":"unobserved"},"action_permission":"none",
+    }));
+    assert_eq!(timing.get("short_confirmation"), Some(&Value::Null));
+    fs::write(&depth_receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &depth_receipt).status.success());
+    config["policy"]["minimum_short_send_successors"] = json!(1);
+    write(&config);
+    assert_error(verify_receipt(&input, &depth_receipt), "receipt_mismatch");
     config["policy"]["long_confirmation_after_short_seconds"] = json!(6);
     write(&config);
     assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
@@ -2901,6 +2921,18 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
         fs::write(&candidate_receipt, output.stdout).unwrap();
         assert!(verify_receipt(&input, &candidate_receipt).status.success());
         assert_error(verify_receipt(&input, &sender_receipt), "receipt_mismatch");
+
+        candidate_config["policy"]["minimum_short_send_successors"] = json!(0);
+        write(&candidate_config);
+        assert_error(verify_receipt(&input, &candidate_receipt), "receipt_mismatch");
+        let output = review(&input);
+        assert!(output.status.success());
+        let with_depth: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let selected = &with_depth["retained_long_original"]["handoff_checks"]["selected_view_candidate"];
+        assert_eq!(selected["status"], "incomplete");
+        assert!(selected["blockers"].as_array().unwrap().contains(&json!({
+            "status":"missing", "reason":"short_send_depth_unobserved",
+        })));
 
         let progress_receipt = root.join("account progress receipt.json");
         let mut progress_config = config.clone();

@@ -237,7 +237,7 @@ enum ShortSend {
     Reclaimed,
     ReceiveRejected,
     FundingAfterSend,
-    Confirmed(ShortSendConfirmation),
+    Confirmed { confirmation: ShortSendConfirmation, successors: u64 },
 }
 
 /// The exact short Unlock confirmation used to check the short expiry.
@@ -282,8 +282,17 @@ impl Review {
     /// Return the confirmation considered by the send timing rule, including at expiry.
     pub fn short_send_confirmation(&self) -> Option<ShortSendConfirmation> {
         match self.short_send {
-            ShortSend::Confirmed(confirmation) => Some(confirmation),
+            ShortSend::Confirmed { confirmation, .. } => Some(confirmation),
             _ => None,
+        }
+    }
+
+    /// Classify successors of the exact confirming momentum in the selected view.
+    pub fn short_send_depth(&self, minimum_successors: u64) -> Depth {
+        match self.short_send {
+            ShortSend::Confirmed { confirmation, successors } =>
+                observed_depth(confirmation.included_at, successors, minimum_successors),
+            _ => Depth::Unobserved,
         }
     }
 
@@ -300,7 +309,7 @@ impl Review {
 
 impl ShortSend {
     fn with_rejection(self, prior: Option<PriorShortRejection>) -> Self {
-        if matches!(self, Self::Confirmed(_))
+        if matches!(self, Self::Confirmed { .. })
             && prior.is_some_and(PriorShortRejection::applies_to_current_send)
         {
             Self::ReceiveRejected
@@ -317,9 +326,9 @@ impl ShortSend {
             ShortSend::Reclaimed => EarlyLongWindow::ShortReclaimed,
             ShortSend::ReceiveRejected => EarlyLongWindow::ShortReceiveRejected,
             ShortSend::FundingAfterSend => EarlyLongWindow::ShortFundingAfterSend,
-            ShortSend::Confirmed(confirmation) if confirmation.timestamp >= confirmation.expires_at =>
+            ShortSend::Confirmed { confirmation, .. } if confirmation.timestamp >= confirmation.expires_at =>
                 EarlyLongWindow::ShortSendExpired,
-            ShortSend::Confirmed(confirmation) => {
+            ShortSend::Confirmed { confirmation, .. } => {
                 let bound = reference_time.checked_add(budget.get())
                     .ok_or(funding::TimingError::Overflow)?;
                 EarlyLongWindow::Confirmed {
@@ -427,7 +436,19 @@ fn short_send(view: &View, short: Option<LegResolution>, expires_at: u64) -> Res
     }
     let timestamp = view.momentum_timestamp(included_at)
         .ok_or(Error::ConfirmationOutsideView(included_at))?;
-    Ok(ShortSend::Confirmed(ShortSendConfirmation { block_hash: unlock_hash, included_at, timestamp, expires_at }))
+    let successors = view.tip().height.checked_sub(included_at.height).ok_or(Error::ConfirmationOutsideView(included_at))?;
+    Ok(ShortSend::Confirmed {
+        confirmation: ShortSendConfirmation { block_hash: unlock_hash, included_at, timestamp, expires_at },
+        successors,
+    })
+}
+
+fn observed_depth(included_at: MomentumId, successors: u64, minimum: u64) -> Depth {
+    if successors >= minimum {
+        Depth::Reached { included_at, successors }
+    } else {
+        Depth::Below { included_at, successors }
+    }
 }
 
 fn depth(view: &View, included: Option<MomentumId>, minimum: u64) -> Result<Depth, Error> {
@@ -436,11 +457,7 @@ fn depth(view: &View, included: Option<MomentumId>, minimum: u64) -> Result<Dept
         return Err(Error::ConfirmationOutsideView(included_at));
     }
     let successors = view.tip().height.checked_sub(included_at.height).ok_or(Error::ConfirmationOutsideView(included_at))?;
-    if successors >= minimum {
-        Ok(Depth::Reached { included_at, successors })
-    } else {
-        Ok(Depth::Below { included_at, successors })
-    }
+    Ok(observed_depth(included_at, successors, minimum))
 }
 
 fn leg_depth(view: &View, leg: LegResolution, minimum: u64) -> Result<LegDepth, Error> {

@@ -1333,6 +1333,17 @@ cannot use a short confirmation for this timing check. An explicit receive
 rejection remains a separate outcome.
 [Native confirmation and branch replacement verification](evidence/nom-short-confirmation-reinclusion-native.json).
 
+Set `policy.minimum_short_send_successors` to a nonnegative integer to bind
+the confirming momentum's successor count in the selected view. The
+`short_confirmation_depth` report records the selected threshold and
+whether the exact confirmation reaches it. An unobserved confirmation
+stays unobserved at threshold zero. With `include_handoff_candidate`, an
+unobserved confirmation or insufficient depth leaves the candidate
+incomplete. Omitting the field leaves the original candidate checks in
+effect. This setting is independent of the payout depth policy and the
+strict time budget before `E_long`.
+[Native short send depth verification](evidence/nom-short-send-depth-native.json).
+
 Set `policy.retained_short_rejection` to the independently retained manifest
 digest of an earlier capture that verified a rejection. This option requires
 `policy.long_confirmation_after_short_seconds`. The review checks the source

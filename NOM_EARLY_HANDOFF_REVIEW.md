@@ -304,10 +304,12 @@ timing limitation.
 [External assessment](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7417159714).
 
 The reviewer proposed measuring confidence in the short send from its exact
-confirming momentum. A successor-depth policy would measure the selected
-chain after that momentum. The long confirmation budget still uses a time
-bound strictly before the long expiry. Independent assessment of the swap
-engine and the signed rejected-Unlock fixture remain open.
+confirming momentum. `minimum_short_send_successors` now binds that optional
+threshold and the exact confirmation's selected-view depth to the review
+receipt. The long confirmation budget still uses a time bound strictly
+before the long expiry. Independent assessment of the swap engine and the
+signed rejected-Unlock fixture remain open.
+[Native short send depth verification](evidence/nom-short-send-depth-native.json).
 
 ## Questions for independent review
 

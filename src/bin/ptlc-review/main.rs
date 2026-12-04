@@ -45,6 +45,7 @@ struct Limits {
     minimum_successors: u64,
     disclosure_budget: Option<funding::DisclosureBudget>,
     long_confirmation_after_short_seconds: Option<NonZeroU64>,
+    minimum_short_send_successors: Option<u64>,
     #[serde(default)]
     include_short_send_confirmation: bool,
     retained_short_rejection: Option<config::Hex<32>>,
@@ -146,7 +147,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let limits = inputs.policy;
     if (limits.retained_long_original.is_some() || limits.retained_short_rejection.is_some()
-        || limits.include_short_send_confirmation)
+        || limits.include_short_send_confirmation || limits.minimum_short_send_successors.is_some())
         && limits.long_confirmation_after_short_seconds.is_none()
     {
         return Err("long_confirmation_budget_required");
@@ -199,13 +200,18 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let early = limits.long_confirmation_after_short_seconds.map(|budget|
         evaluated.early_long_window(budget).map(|timing| (budget, timing)))
         .transpose().map_err(|_| "timing_overflow")?;
+    let short_depth = limits.minimum_short_send_successors.map(|minimum| (minimum, evaluated.short_send_depth(minimum)));
     if let Some((budget, timing)) = early {
         report["long_confirmation_after_verified_send"] = report::after_short_send(budget, timing);
-        if limits.include_short_send_confirmation
+        if limits.include_short_send_confirmation || short_depth.is_some()
             || long_original.as_ref().is_some_and(|(_, pins)| pins.include_handoff_candidate)
         {
             report["long_confirmation_after_verified_send"]["short_confirmation"] =
                 report::short_send_confirmation(evaluated.short_send_confirmation());
+        }
+        if let Some((minimum, depth)) = short_depth {
+            report["long_confirmation_after_verified_send"]["short_confirmation_depth"] =
+                report::short_send_depth(minimum, depth);
         }
     }
     let mut entry_storage = None;
@@ -256,9 +262,11 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
             entry_storage = Some(reviewed.storage);
         }
         if let Some(context) = context.filter(|_| include_handoff) {
+            let candidate = progress.filter(|_| pins.include_handoff_candidate).map(|progress|
+                report::HandoffCandidateEvidence { progress, short_depth: short_depth.map(|(_, depth)| depth) });
             let mut checks = report::long_handoff_checks(
                 &evaluated, original.status, context, early.ok_or("long_confirmation_budget_required")?.1,
-                progress.filter(|_| pins.include_handoff_candidate), entry_checks,
+                candidate, entry_checks,
             );
             if let Some(progress) = progress.filter(|_| include_sender) {
                 checks["sender_position"] = report::handoff_sender_position(progress);

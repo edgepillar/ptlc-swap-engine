@@ -160,6 +160,8 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
         block_hash: short_block.hash, included_at: rows[1].0,
         timestamp: short_confirmation_time, expires_at: test.funding.short.expires_at,
     }));
+    assert_eq!(pending_review.short_send_depth(0), Depth::Reached { included_at: rows[1].0, successors: 0 });
+    assert_eq!(pending_review.short_send_depth(1), Depth::Below { included_at: rows[1].0, successors: 0 });
     assert_eq!(pending_review.early_long_window(NonZeroU64::new(6).unwrap()).unwrap(),
         EarlyLongWindow::Confirmed {
             short_block_hash: short_block.hash,
@@ -167,6 +169,19 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
             short_send_timestamp: short_confirmation_time,
             long_confirmation: funding::ConfirmationWindow { bound: long_expiry, expires_at: long_expiry },
         });
+
+    let successor = MomentumId { hash: [15; 32], ..rows[2].0 };
+    let extended = fixture_model_window(test.terms.chain_id, test.anchor, &[
+        rows[0].clone(), rows[1].clone(), (successor, short_confirmation_time + 1, vec![]),
+    ]);
+    let extended_head = Checkpoint { digest: [16; 32], tip: successor,
+        relation_to_previous: Some(Relation::Extension), ..pending_head };
+    let extended_pair = ViewPair { previous: pending_head, head: extended_head,
+        before: fixture_model_window(test.terms.chain_id, test.anchor, &rows[..2]), after: Some(extended) };
+    let extended_review = assess(&extended_pair, Policy { expected_head: extended_head.digest, ..early_policy });
+    assert_eq!(extended_review.after_short_claim(budget).unwrap(), None);
+    assert_eq!(extended_review.short_send_depth(1), Depth::Reached { included_at: rows[1].0, successors: 1 });
+    assert_eq!(extended_review.early_long_window(budget).unwrap(), pending_review.early_long_window(budget).unwrap());
 
     let expiry_view = fixture_model_window(test.terms.chain_id, test.anchor,
         &[rows[0].clone(), (rows[1].0, test.funding.short.expires_at, rows[1].2.clone())]);
@@ -184,6 +199,7 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     assert_eq!(late.short_timestamp, long_expiry);
     assert_eq!(late.long_confirmation.bound, reference_time + budget.get());
     assert!(!late.long_confirmation.fits());
+    assert_eq!(review.short_send_depth(1), Depth::Reached { included_at: rows[1].0, successors: 1 });
     assert_eq!(review.short.unwrap().payout, Depth::Below { included_at: rows[2].0, successors: 0 });
     assert_eq!(review.short.unwrap().credit, Depth::Unobserved);
     let initial = journal.log.checkpoints().unwrap()[0];
@@ -219,6 +235,7 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     assert_eq!(fork_review.reconciliation.relation, Relation::Fork);
     assert_eq!(fork_review.early_long_window(budget).unwrap(), EarlyLongWindow::AwaitingShortSend);
     assert_eq!(fork_review.short_send_confirmation(), None);
+    assert_eq!(fork_review.short_send_depth(0), Depth::Unobserved);
 
     let short_expiry = test.funding.short.expires_at;
     let later_momentum = MomentumId { hash: [12; 32], ..rows[1].0 };
@@ -235,6 +252,7 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
         block_hash: short_block.hash, included_at: later_momentum, timestamp: short_expiry, expires_at: short_expiry,
     }));
     assert_eq!(later_review.early_long_window(budget).unwrap(), EarlyLongWindow::ShortSendExpired);
+    assert_eq!(later_review.short_send_depth(0), Depth::Reached { included_at: later_momentum, successors: 0 });
     let comparison_policy = CaptureTimingPolicy {
         reference_time: NonZeroU64::new(early_time).unwrap(),
         maximum_age_seconds: early_time - short_confirmation_time,
@@ -370,6 +388,7 @@ fn selected_earlier_rejection_survives_repeated_receive_omissions() {
         EarlyLongWindow::Confirmed { .. }));
     review.apply_retained_rejection(&rejection, &selected).unwrap();
     assert_eq!(review.early_long_window(policy.long_confirmation_seconds).unwrap(), EarlyLongWindow::ShortReceiveRejected);
+    assert_eq!(review.short_send_depth(0), Depth::Unobserved);
     assert_eq!(review.retained_short_rejection.unwrap().placement, projected.current);
 
     let current = retain(12, &rolled_back, None);
@@ -400,9 +419,12 @@ fn explicit_short_receive_rejection_is_distinct_from_a_pending_receive() {
         observation: payout::Observation::AwaitingContractReceive,
     };
     assert_eq!(short_send(&view, Some(leg), 102).unwrap(),
-        ShortSend::Confirmed(ShortSendConfirmation {
-            block_hash: [11; 32], included_at: momentum(21), timestamp: 101, expires_at: 102,
-        }));
+        ShortSend::Confirmed {
+            confirmation: ShortSendConfirmation {
+                block_hash: [11; 32], included_at: momentum(21), timestamp: 101, expires_at: 102,
+            },
+            successors: 0,
+        });
     leg.unlock.unlock = Progress::Payout {
         unlock_hash: [11; 32],
         unlock_included_at: Some(momentum(21)),

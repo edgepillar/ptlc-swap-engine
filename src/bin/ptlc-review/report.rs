@@ -200,9 +200,14 @@ fn long_timing_check(timing: EarlyLongWindow) -> Check {
     }
 }
 
+pub(super) struct HandoffCandidateEvidence {
+    pub(super) progress: HandoffAccountProgress,
+    pub(super) short_depth: Option<Depth>,
+}
+
 pub(super) fn long_handoff_checks(
     review: &Review, status: Status, context: LongSendContext, timing: EarlyLongWindow,
-    candidate_progress: Option<HandoffAccountProgress>, entry: Option<EntryHandoffChecks>,
+    candidate: Option<HandoffCandidateEvidence>, entry: Option<EntryHandoffChecks>,
 ) -> Value {
     let journal = match status {
         Status::LongOriginalRetained => check(Observed, "long_original_retained"),
@@ -234,10 +239,10 @@ pub(super) fn long_handoff_checks(
         "predecessor":predecessor, "acknowledgment":acknowledgment, "long_send":send,
         "action_permission":"none",
     });
-    if let Some(progress) = candidate_progress {
+    if let Some(candidate) = candidate {
         result["selected_view_candidate"] = selected_view_candidate(status,
-            [journal, timing, funding, predecessor, acknowledgment], handoff_sender_check(progress),
-            entry.as_ref().map(|entry| entry.required));
+            [journal, timing, funding, predecessor, acknowledgment], handoff_sender_check(candidate.progress),
+            entry.as_ref().map(|entry| entry.required), candidate.short_depth);
     }
     if let Some(entry) = entry {
         result["entry"] = entry.report;
@@ -245,10 +250,17 @@ pub(super) fn long_handoff_checks(
     result
 }
 
-fn selected_view_candidate(status: Status, required: [Check; 5], sender: Check, entry: Option<[Check; 4]>) -> Value {
-    // The payout depth is settlement evidence. Only the verified short send
-    // and its timing enter the initial candidate check.
-    let blockers: Vec<_> = required.into_iter().chain(entry.into_iter().flatten())
+fn selected_view_candidate(
+    status: Status, required: [Check; 5], sender: Check, entry: Option<[Check; 4]>, short_depth: Option<Depth>,
+) -> Value {
+    // The payout depth describes settlement. A selected successor threshold
+    // applies to the short send in its own confirming momentum.
+    let short_depth = short_depth.map(|depth| match depth {
+        Depth::Unobserved => check(Missing, "short_send_depth_unobserved"),
+        Depth::Below { .. } => check(Missing, "short_send_below_required_successors"),
+        Depth::Reached { .. } => check(Observed, "short_send_successor_threshold_reached"),
+    });
+    let blockers: Vec<_> = required.into_iter().chain(short_depth).chain(entry.into_iter().flatten())
         .filter(|check| check.status != Observed)
         .chain((sender.status == Conflict).then_some(sender)).collect();
     let outcome = if status == Status::HandoffOutcomeUnknown {
@@ -403,6 +415,10 @@ pub(super) fn short_send_confirmation(confirmation: Option<ShortSendConfirmation
         "short_send_timestamp":confirmed.timestamp,
         "short_expires_at":confirmed.expires_at,
     }))
+}
+
+pub(super) fn short_send_depth(minimum: u64, observed: Depth) -> Value {
+    json!({"minimum_successors":minimum, "observation":depth(observed), "action_permission":"none"})
 }
 
 fn retained_short_rejection(value: RetainedShortRejectionAtHead) -> Value {
@@ -664,7 +680,7 @@ mod tests {
         let sender = check(Unknown, "account_pool_frontier_unestablished");
         let status = Status::LongOriginalRetained;
         assert_eq!(short_claim_check(None, None), check(Missing, "short_payout_unobserved"));
-        assert_eq!(selected_view_candidate(status, clear, sender, None), json!({
+        assert_eq!(selected_view_candidate(status, clear, sender, None, None), json!({
             "status":"checks_passed_in_selected_view", "blockers":[], "scope":"selected_momentum_view",
             "account_pool_frontier":"not_established", "action_permission":"none",
         }));
@@ -679,17 +695,17 @@ mod tests {
         ] {
             let mut required = clear;
             required[1] = long_timing_check(timing);
-            let result = selected_view_candidate(status, required, sender, None);
+            let result = selected_view_candidate(status, required, sender, None, None);
             assert_eq!(result["status"], outcome);
             assert_eq!(result["blockers"][0]["reason"], reason);
         }
         let conflict = check(Conflict, "long_sender_observed_beyond_retained_position");
-        let result = selected_view_candidate(status, clear, conflict, None);
+        let result = selected_view_candidate(status, clear, conflict, None, None);
         assert_eq!(result["status"], "conflict");
         assert_eq!(result["blockers"], json!([conflict]));
         let mut prior = clear;
         prior[0] = check(Unknown, "handoff_outcome_unknown");
-        let result = selected_view_candidate(Status::HandoffOutcomeUnknown, prior, conflict, None);
+        let result = selected_view_candidate(Status::HandoffOutcomeUnknown, prior, conflict, None, None);
         assert_eq!(result["status"], "handoff_outcome_unknown");
         assert_eq!(result["blockers"], json!([prior[0], conflict]));
 
@@ -699,20 +715,50 @@ mod tests {
         let entry = [current_entry_check(written, false).check,
             funding_write_check(written, Some(included_at), [9; 32]).check,
             reclaim_policy_check(deleted).check, entry_deadline(110, 104, 104, NonZeroU64::MIN).check];
-        assert_eq!(selected_view_candidate(status, clear, sender, Some(entry))["status"],
+        assert_eq!(selected_view_candidate(status, clear, sender, Some(entry), None)["status"],
             "checks_passed_in_selected_view");
         for (fact, expected) in [(deleted, "conflict"), (anchor, "incomplete")] {
             let mut checked = entry;
             checked[0] = current_entry_check(fact, false).check;
-            let result = selected_view_candidate(status, clear, sender, Some(checked));
+            let result = selected_view_candidate(status, clear, sender, Some(checked), None);
             assert_eq!(result["status"], expected);
             assert_eq!(result["blockers"], json!([checked[0]]));
         }
         let mut wrong_write = entry;
         wrong_write[1] = funding_write_check(written, Some(included_at), [8; 32]).check;
-        let result = selected_view_candidate(status, clear, sender, Some(wrong_write));
+        let result = selected_view_candidate(status, clear, sender, Some(wrong_write), None);
         assert_eq!(result["status"], "conflict");
         assert_eq!(result["blockers"], json!([wrong_write[1]]));
+
+        let reached = Depth::Reached { included_at, successors: 1 };
+        assert_eq!(short_send_depth(1, reached), json!({
+            "minimum_successors":1,
+            "observation":{"status":"threshold_reached", "included_at":momentum(included_at), "successors":1},
+            "action_permission":"none",
+        }));
+        assert_eq!(selected_view_candidate(status, clear, sender, Some(entry), Some(reached))["status"],
+            "checks_passed_in_selected_view");
+        for (depth, reason) in [
+            (Depth::Unobserved, "short_send_depth_unobserved"),
+            (Depth::Below { included_at, successors: 0 }, "short_send_below_required_successors"),
+        ] {
+            let result = selected_view_candidate(status, clear, sender, Some(entry), Some(depth));
+            assert_eq!(result["status"], "incomplete");
+            assert_eq!(result["blockers"], json!([check(Missing, reason)]));
+        }
+        for timing in [
+            EarlyLongWindow::ShortSendExpired,
+            EarlyLongWindow::Confirmed {
+                short_block_hash: [5; 32], short_included_at: included_at, short_send_timestamp: 100,
+                long_confirmation: funding::ConfirmationWindow { bound: 110, expires_at: 110 },
+            },
+        ] {
+            let mut expired = clear;
+            expired[1] = long_timing_check(timing);
+            let result = selected_view_candidate(status, expired, sender, Some(entry), Some(reached));
+            assert_eq!(result["status"], "conflict");
+            assert_eq!(result["blockers"], json!([expired[1]]));
+        }
     }
 
     #[test]
