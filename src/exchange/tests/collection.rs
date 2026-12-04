@@ -307,6 +307,8 @@ fn interrupted_collection_finishes_locally_only_with_the_matching_checkpoint() {
     let manifest = only_digest(&capture_path, "nswap");
     assert_eq!(manifest, retained.digest);
     let checkpoint = retained.checkpoint;
+    let capture_journal_checkpoint = journal.checkpoint().unwrap();
+    assert_eq!(retained.capture_journal_checkpoint, Some(capture_journal_checkpoint));
     assert!(matches!(history.checked_view(&checkpoint.digest), Err(view_history::Error::MissingCheckpoint)));
     assert!(matches!(captures.reconcile_resolution(&rpc, &journal, &history, &manifest, &test.funding, &test.assets),
         Err(CaptureError::ResolutionReplay(resolution::ReplayError::EmptyHistory))));
@@ -321,24 +323,36 @@ fn interrupted_collection_finishes_locally_only_with_the_matching_checkpoint() {
         assert_eq!((finished.digest, finished.checkpoint, finished.observation),
             (retained.digest, checkpoint, retained.observation));
     }
-    let legacy = captures.retain_resolution_at(&rpc, &journal, &history, &checkpoint.digest, &test.funding, &test.assets,
+    let direct = captures.retain_resolution_at(&rpc, &journal, &history, &checkpoint.digest, &test.funding, &test.assets,
         ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence {
             unlock: RpcLegEvidence { create: only_digest(&rpc_path, "nrpc"), create_receive: None,
                 unlock_receive: None, recipient_receive: None },
             reclaim: None,
         }), long: None }).unwrap();
-    assert_ne!(legacy.digest, manifest);
+    assert_ne!(direct.digest, manifest);
     let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
-    assert!(matches!(collection.finish_manifest(&legacy.digest, &test.funding, &test.assets),
+    assert!(matches!(collection.finish_manifest(&direct.digest, &test.funding, &test.assets),
         Err(CollectionError::Evidence(CaptureError::SnapshotSelection))));
-    let legacy_replayed = collection.finish_retained(&checkpoint.snapshot, &legacy.digest, &test.funding, &test.assets).unwrap();
-    assert_eq!((legacy_replayed.checkpoint, legacy_replayed.observation), (retained.checkpoint, retained.observation));
+    let direct_replayed = collection.finish_retained(&checkpoint.snapshot, &direct.digest, &test.funding, &test.assets).unwrap();
+    assert_eq!((direct_replayed.checkpoint, direct_replayed.observation), (retained.checkpoint, retained.observation));
     let advanced = history.append(FIRST_ID, &extension).unwrap();
     let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
     assert!(matches!(collection.finish_manifest(&manifest, &test.funding, &test.assets),
         Err(CollectionError::Evidence(CaptureError::History(view_history::Error::MissingCheckpoint)))));
     assert_eq!(history.latest().unwrap().unwrap().0, advanced);
     assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+
+    // Recreate the uncommitted view in an independent synthetic history.
+    let mut deferred = ViewHistory::create_pinned(&directory(), anchor, producer_policy(anchor, &producers)).unwrap();
+    assert_eq!(deferred.prepare_append(FIRST_ID, &first).unwrap().checkpoint(), checkpoint);
+    let mut journal = journal;
+    journal.prepare_handoff().unwrap();
+    assert_ne!(journal.checkpoint().unwrap(), capture_journal_checkpoint);
+    let mut collection = Collection { journal: &journal, history: &mut deferred, rpc_archive: &rpc, captures: &captures };
+    assert!(matches!(collection.finish_manifest(&manifest, &test.funding, &test.assets),
+        Err(CollectionError::Evidence(CaptureError::JournalSelection))));
+    assert!(collection.history.latest().unwrap().is_none());
+    assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
 }
 
 #[test]

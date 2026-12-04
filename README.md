@@ -1502,14 +1502,14 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
   manifest digests. Each must select its own checkpoint in the same history.
 - `policy.expected_head` and `policy.producer_selection` as the independently
   retained history tail and producer selection.
-- `required_journal_checkpoint` as the exact journal tail. By default both
-  manifests must match the retained candidates at this checkpoint.
+- `required_journal_checkpoint` as the exact journal tail. The current
+  manifest's recorded journal checkpoint must match it.
 - Optional `policy.previous_journal_checkpoint` as an independently retained
-  checkpoint of the same journal. This replays the checked prefix for the
-  previous capture while the current capture still uses the exact tail.
-  Both captures must match their selected candidates. The prefix reports an
-  explicitly selected replay context. It does not establish the journal state at
-  the time of capture.
+  checkpoint of the same journal. For a v2 manifest, this must agree with the
+  checkpoint recorded in the manifest. The reader uses that recorded checkpoint
+  when the caller omits this field. For a v1 manifest, this field selects the
+  replay context, with the current tail as the default. Both captures must match
+  the candidates in their selected journal states.
 
 The command holds both shared read locks, requires the current capture at the
 selected tail and replays the previous capture at its earlier checkpoint.
@@ -1521,8 +1521,11 @@ the exact parent, child and any observed credit in the current view, including
 when the current manifest omitted the leg. This distinguishes a different block
 at a known position from a position outside the selected window.
 
-The result describes the retained windows. Freshness, canonicality and finality
-require separate evidence. Action permission is always `none`.
+The result describes the retained windows. It identifies whether the earlier
+journal checkpoint came from the manifest or the caller. The manifest digest
+binds the recorded bytes. Capture time and source authority require separate
+evidence, as do freshness, canonicality and finality. Action permission is
+always `none`.
 
 ### Collect evidence in one observed window
 
@@ -1538,8 +1541,9 @@ A changed frontier, missing account block or mismatched funding proof stops
 collection before a new checkpoint or resolution manifest. Successfully
 matched RPC receipts remain available. After validation, collection syncs
 the snapshot and its resolution manifest before committing the checkpoint.
-The manifest refers to the exact checkpoint computed for the held history
-tail. It cannot be reviewed until that checkpoint exists. If checkpoint
+The v2 manifest binds the selected journal checkpoint and the checkpoint
+computed for the held view history tail. Ordinary resolution review verifies
+that the recorded journal checkpoint belongs to the held journal. If checkpoint
 commit reports an error, preserve the snapshot and manifest references in
 `CollectionError::HistoryAfterManifest` and reopen the history to check the
 outcome. A torn history still refuses reopen.
@@ -1551,13 +1555,13 @@ Both paths resume from the retained manifest, and repeating recovery
 preserves the history bytes.
 
 `Collection::finish_manifest` can complete a collection offline after a clean
-reopen. Supply the digest of the selected `.nswap` file. New collection
-manifests carry the exact snapshot digest alongside the expected checkpoint.
-Earlier manifests can be completed with `Collection::finish_retained` by
-supplying both digests. Both calls verify the producer-pinned snapshot,
-candidate and account evidence, and the checkpoint computed from the history
-tail. Repeating the call at the same committed checkpoint reuses it.
-A different predecessor or mismatched snapshot refuses completion.
+reopen. Supply the digest of the selected `.nswap` file. Collected manifests
+carry the exact snapshot digest. For a manifest assembled from retained RPC
+reads, `Collection::finish_retained` takes the snapshot and manifest digests.
+Both calls verify the producer-pinned snapshot, candidate and account evidence,
+and the checkpoint computed from the history tail. Appending a pending v2
+checkpoint also requires the recorded journal tail. Repeating the call at the
+same committed checkpoint reuses it when the evidence still matches.
 These calls supply no fresh RPC observation. Atomic node snapshots and live
 finality require independent evidence.
 

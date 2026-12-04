@@ -53,6 +53,7 @@ fn observation_failure(error: CollectionError) -> Failure {
         CollectionError::MissingBlock(_) => "missing_block",
         CollectionError::Account { .. } => "rpc_account",
         CollectionError::Evidence(CaptureError::CollectionSelection) => "collection_attempt_account_selection",
+        CollectionError::Evidence(CaptureError::JournalSelection) => "capture_journal_checkpoint",
         CollectionError::Evidence(_) => "archive_evidence",
         CollectionError::Attempt(error) => collection_config::attempt_error(error),
         CollectionError::AttemptAfterManifest { checkpoint, manifest, .. } => {
@@ -269,6 +270,9 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
             report["snapshot"] = json!(config::hex(&checkpoint.snapshot));
             report["checkpoint"] = json!(config::hex(&checkpoint.digest));
             report["current_head"] = json!(preview.current_head.map(|digest| config::hex(&digest)));
+            if let Some(checkpoint) = preview.retained.capture_journal_checkpoint {
+                report["capture_journal_checkpoint"] = json!(config::hex(&checkpoint));
+            }
         }
         return Ok(report);
     }
@@ -286,6 +290,7 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
         "schema":"ptlc-nom-observation-result-v1",
         "source_id":config::hex(&source_id),
         "capture_manifest":config::hex(&retained.digest),
+        "capture_journal_checkpoint":retained.capture_journal_checkpoint.map(|digest| config::hex(&digest)),
         "checkpoint":config::hex(&checkpoint.digest),
         "snapshot":config::hex(&checkpoint.snapshot),
         "tip":{"height":checkpoint.tip.height,"hash":config::hex(&checkpoint.tip.hash)},

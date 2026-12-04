@@ -717,6 +717,10 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert!(!String::from_utf8_lossy(&observed.stdout).contains(&endpoint.to_string()));
     let result: Value = serde_json::from_slice(&observed.stdout).unwrap();
     assert_eq!(result["schema"], "ptlc-nom-observation-result-v1");
+    let journal = observe("--journal-checkpoint", &input);
+    assert!(journal.status.success());
+    let journal: Value = serde_json::from_slice(&journal.stdout).unwrap();
+    assert_eq!(result["capture_journal_checkpoint"], journal["journal_checkpoint"]);
     assert_eq!(result["source_id"], hex(&source_id));
     assert_eq!(result["tip"], config["policy"]["expected_tip"]);
     assert_ne!(result["checkpoint"], hex(&prior));
@@ -729,6 +733,7 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert_eq!(progress, json!({
         "schema":"ptlc-nom-collection-progress-v1","collection_attempt":attempt,"status":"already_recorded",
         "capture_manifest":result["capture_manifest"],"snapshot":result["snapshot"],"checkpoint":result["checkpoint"],
+        "capture_journal_checkpoint":result["capture_journal_checkpoint"],
         "current_head":result["checkpoint"],"action_permission":"none",
     }));
     let finish_attempt = || {
@@ -1966,7 +1971,16 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     let root = directory();
     let input = root.join("capture comparison.json");
     let (mut config, _) = configure_archives(&root, ArchiveSetup::Review);
-    let old_candidate_manifest = config["capture_manifest"].clone();
+    let original_manifest = config["capture_manifest"].as_str().unwrap();
+    let raw = fs::read(root.join("captures").join(format!("{original_manifest}.nswap"))).unwrap();
+    let fields = raw.strip_prefix(b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v2\0").unwrap();
+    let mut legacy = Vec::from(&b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v1\0"[..]);
+    legacy.extend_from_slice(&fields[..64]);
+    legacy.extend_from_slice(&fields[96..]);
+    let old_candidate_manifest = hex(&Sha256::digest(&legacy));
+    let old_manifest_path = root.join("captures").join(format!("{old_candidate_manifest}.nswap"));
+    fs::write(&old_manifest_path, &legacy).unwrap();
+    fs::set_permissions(&old_manifest_path, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let inputs = cli_config::read::<Value, Value>(&input, "ptlc-nom-resolution-review-v1").unwrap();
     let terms = PreparedTerms::new(&inputs.terms).unwrap();
@@ -1999,11 +2013,13 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     let before_long_capture = captures.retain_resolution_at(&rpc, &journal, &history, &previous_head.digest, &inputs.funding, &inputs.assets,
         ResolutionRpcEvidence { short: Some(leg_evidence("short", 97)), long: Some(leg_evidence("long", 98)) }).unwrap();
     journal.retain_long(unlock_selection(&vector["long"], &long_wire)).unwrap();
+    let current_head = history.append(91, &transcript(&entries[..1])).unwrap();
+    let current_before_handoff = captures.retain_resolution_at(&rpc, &journal, &history, &current_head.digest, &inputs.funding, &inputs.assets,
+        ResolutionRpcEvidence { short: None, long: Some(leg_evidence("long", 98)) }).unwrap();
     journal.prepare_handoff().unwrap();
     let journal_checkpoint = journal.checkpoint().unwrap();
     let previous = captures.retain_resolution_at(&rpc, &journal, &history, &previous_head.digest, &inputs.funding, &inputs.assets,
         ResolutionRpcEvidence { short: Some(leg_evidence("short", 97)), long: None }).unwrap();
-    let current_head = history.append(91, &transcript(&entries[..1])).unwrap();
     let current = captures.retain_resolution_at(&rpc, &journal, &history, &current_head.digest, &inputs.funding, &inputs.assets,
         ResolutionRpcEvidence { short: None, long: Some(leg_evidence("long", 98)) }).unwrap();
     drop(history);
@@ -2036,7 +2052,9 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["current"]["long"]["resolution"], "unresolved");
     assert_eq!(report["journal_checkpoint"], hex(&journal_checkpoint));
     assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
-    assert!(report.get("previous_journal").is_none());
+    assert_eq!(report["previous_journal"], json!({"checkpoint":hex(&journal_checkpoint),
+        "phase":"handoff_outcome_unknown","selection":"manifest_checkpoint"}));
+    assert_eq!(report["current"]["capture_journal_checkpoint"], hex(&journal_checkpoint));
     assert_eq!(report["canonicality"], "not_established");
     assert_eq!(report["finality"], "not_established");
     assert_eq!(report["action_permission"], "none");
@@ -2054,32 +2072,39 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     changed = config.clone();
     changed["capture_manifest"]["current"] = json!(hex(&previous.digest));
     refuse(&changed, "capture_checkpoint");
+    changed["capture_manifest"]["current"] = json!(hex(&current_before_handoff.digest));
+    refuse(&changed, "capture_journal_checkpoint");
     changed = config.clone();
-    changed["capture_manifest"]["previous"] = old_candidate_manifest.clone();
+    changed["capture_manifest"]["previous"] = json!(old_candidate_manifest);
     refuse(&changed, "candidate_selection");
+    changed["policy"]["previous_journal_checkpoint"] = json!(hex(&[9; 32]));
+    refuse(&changed, "previous_journal_checkpoint");
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&old_journal));
     let historical = compare(&changed);
     assert!(historical.status.success(), "{}", String::from_utf8_lossy(&historical.stderr));
     let report: Value = serde_json::from_slice(&historical.stdout).unwrap();
     assert_eq!(report["previous"]["capture_manifest"], old_candidate_manifest);
+    assert!(report["previous"].get("capture_journal_checkpoint").is_none());
     assert_eq!(report["previous_journal"], json!({"checkpoint":hex(&old_journal),"phase":"empty","selection":"caller_selected_prefix"}));
     assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
 
     changed = config.clone();
     changed["capture_manifest"]["previous"] = json!(hex(&before_long_capture.digest));
-    refuse(&changed, "candidate_selection");
+    let automatic = compare(&changed);
+    assert!(automatic.status.success(), "{}", String::from_utf8_lossy(&automatic.stderr));
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&old_journal));
-    refuse(&changed, "candidate_selection");
+    refuse(&changed, "capture_journal_checkpoint");
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&[9; 32]));
-    refuse(&changed, "previous_journal_checkpoint");
+    refuse(&changed, "capture_journal_checkpoint");
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&before_long_original));
     let historical = compare(&changed);
     assert!(historical.status.success(), "{}", String::from_utf8_lossy(&historical.stderr));
+    assert_eq!(historical.stdout, automatic.stdout);
     let report: Value = serde_json::from_slice(&historical.stdout).unwrap();
     assert_eq!(report["previous"]["capture_manifest"], hex(&before_long_capture.digest));
     assert_eq!(report["previous"]["checkpoint"], hex(&previous_head.digest));
     assert_eq!(report["previous_journal"], json!({"checkpoint":hex(&before_long_original),
-        "phase":"long_completion_retained","selection":"caller_selected_prefix"}));
+        "phase":"long_completion_retained","selection":"manifest_checkpoint"}));
     assert_eq!(report["journal_checkpoint"], hex(&journal_checkpoint));
     assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
     assert_eq!(report["current"]["capture_manifest"], hex(&current.digest));

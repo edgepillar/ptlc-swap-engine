@@ -215,14 +215,18 @@ fn resolution_manifest_refuses_candidate_substitution_without_pinning_unselected
         Err(CaptureError::CandidateSelection)));
     let after_short = archive(&journal);
     assert_ne!(before.digest, after_short.digest);
+    assert_eq!(after_short.capture_journal_checkpoint, Some(journal.checkpoint().unwrap()));
     journal.retain_long(test.long.selection()).unwrap();
-    assert_eq!(archive(&journal).digest, after_short.digest);
+    let after_long = archive(&journal);
+    assert_ne!(after_long.digest, after_short.digest);
+    assert_eq!(after_long.capture_journal_checkpoint, Some(journal.checkpoint().unwrap()));
+    assert_eq!(after_short.observation, after_long.observation);
     assert!(capture.reconcile_resolution(&rpc, &journal, &history, &after_short.digest, &test.funding, &test.assets).is_ok());
 
     let mut other = RecoveryJournal::create(&directory(), &test.terms).unwrap();
     other.recover(ShortObservation { selection: test.short.selection(), receipt_digest: [9; 32] }).unwrap();
     assert!(matches!(capture.reconcile_resolution(&rpc, &other, &history, &after_short.digest, &test.funding, &test.assets),
-        Err(CaptureError::CandidateSelection)));
+        Err(CaptureError::JournalSelection)));
 }
 
 #[test]

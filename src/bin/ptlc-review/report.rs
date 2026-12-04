@@ -46,12 +46,16 @@ fn leg(old: Option<LegResolution>, current: Option<LegResolution>, depths: Optio
 
 pub fn review(value: &Review) -> Value {
     let replay = &value.reconciliation;
-    json!({"schema":"ptlc-nom-resolution-report-v1", "baseline":checkpoint(replay.baseline), "head":checkpoint(replay.head),
+    let mut result = json!({"schema":"ptlc-nom-resolution-report-v1", "baseline":checkpoint(replay.baseline), "head":checkpoint(replay.head),
         "relation":relation(replay.relation), "tip_timestamp":value.tip_timestamp, "reference_time":value.policy.reference_time,
         "age_seconds":value.age_seconds, "maximum_age_seconds":value.policy.maximum_age_seconds,
         "minimum_successors":value.policy.minimum_successors, "producer_selection":hex(&value.policy.producer_selection),
         "short":leg(replay.previous.short, replay.current.short, value.short),
-        "long":leg(replay.previous.long, replay.current.long, value.long)})
+        "long":leg(replay.previous.long, replay.current.long, value.long)});
+    if let Some(checkpoint) = value.capture_journal_checkpoint {
+        result["capture_journal_checkpoint"] = json!(hex(&checkpoint));
+    }
+    result
 }
 
 pub(super) fn long_original(original: LongOriginalReview, membership: MembershipChange) -> Value {
@@ -277,6 +281,7 @@ pub fn error(error: CaptureError) -> &'static str {
     match error {
         CaptureError::Manifest | CaptureError::Digest | CaptureError::SnapshotSelection => "capture_manifest",
         CaptureError::CheckpointSelection => "capture_checkpoint",
+        CaptureError::JournalSelection => "capture_journal_checkpoint",
         CaptureError::Agreement => "agreement",
         CaptureError::CandidateSelection => "candidate_selection",
         CaptureError::AccountRead(_) => "rpc_archive",

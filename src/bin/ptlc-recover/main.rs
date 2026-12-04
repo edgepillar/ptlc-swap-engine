@@ -33,6 +33,7 @@ fn recovery_error(error: CollectionError) -> &'static str {
         CollectionError::Evidence(CaptureError::History(view_history::Error::MissingCheckpoint)) => "checkpoint_mismatch",
         CollectionError::Evidence(CaptureError::AccountRead(_)) => "rpc_archive",
         CollectionError::Evidence(CaptureError::CandidateSelection) => "candidate_selection",
+        CollectionError::Evidence(CaptureError::JournalSelection) => "capture_journal_checkpoint",
         CollectionError::Evidence(CaptureError::CollectionSelection) => "collection_attempt_account_selection",
         CollectionError::Evidence(CaptureError::Resolution(_)) => "resolution_evidence",
         CollectionError::Attempt(error) => collection_config::attempt_error(error),
@@ -57,13 +58,17 @@ fn history_error(error: view_history::Error) -> &'static str {
 
 fn result(schema: &str, retained: &RetainedResolution) -> Value {
     let checkpoint = retained.checkpoint;
-    json!({
+    let mut report = json!({
         "schema": schema,
         "capture_manifest": config::hex(&retained.digest),
         "checkpoint": config::hex(&checkpoint.digest),
         "snapshot": config::hex(&checkpoint.snapshot),
         "tip": {"height": checkpoint.tip.height, "hash": config::hex(&checkpoint.tip.hash)},
-    })
+    });
+    if let Some(checkpoint) = retained.capture_journal_checkpoint {
+        report["capture_journal_checkpoint"] = json!(config::hex(&checkpoint));
+    }
+    report
 }
 
 fn run(action: Action, path: &Path) -> Result<Value, &'static str> {

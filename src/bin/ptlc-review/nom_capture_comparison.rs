@@ -43,8 +43,11 @@ pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
         expected_head: inputs.policy.expected_head.0,
     };
     let previous_journal = inputs.policy.previous_journal_checkpoint.map(|value| value.0);
-    let compared = captures.compare_resolution_captures_at(&rpc, &journal, &history, selection,
-        &previous_journal.unwrap_or(required_journal), &inputs.funding, &inputs.assets).map_err(|error| match error {
+    let compared = match previous_journal {
+        Some(checkpoint) => captures.compare_resolution_captures_at(&rpc, &journal, &history, selection,
+            &checkpoint, &inputs.funding, &inputs.assets),
+        None => captures.compare_resolution_captures(&rpc, &journal, &history, selection, &inputs.funding, &inputs.assets),
+    }.map_err(|error| match error {
             CaptureError::Journal(JournalError::JournalCheckpointMissing) => "previous_journal_checkpoint",
             _ => report::error(error),
         })?;
@@ -69,11 +72,12 @@ pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
         "finality":"not_established",
         "action_permission":"none",
     });
-    if let Some(checkpoint) = previous_journal {
+    let recorded = compared.previous.capture_journal_checkpoint;
+    if let Some(checkpoint) = recorded.or(previous_journal) {
         result["previous_journal"] = json!({
             "checkpoint":hex(&checkpoint),
             "phase":journal_phase(compared.previous_journal_phase),
-            "selection":"caller_selected_prefix",
+            "selection":if recorded.is_some() { "manifest_checkpoint" } else { "caller_selected_prefix" },
         });
     }
     Ok(result)
@@ -81,14 +85,18 @@ pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
 
 fn capture(retained: &RetainedResolution) -> Value {
     let checkpoint = retained.checkpoint;
-    json!({
+    let mut result = json!({
         "capture_manifest":hex(&retained.digest),
         "checkpoint":hex(&checkpoint.digest),
         "snapshot":hex(&checkpoint.snapshot),
         "tip":momentum(checkpoint.tip),
         "short":retained.observation.short.map(leg),
         "long":retained.observation.long.map(leg),
-    })
+    });
+    if let Some(checkpoint) = retained.capture_journal_checkpoint {
+        result["capture_journal_checkpoint"] = json!(hex(&checkpoint));
+    }
+    result
 }
 
 fn leg(leg: LegResolution) -> Value {

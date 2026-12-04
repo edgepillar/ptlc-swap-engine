@@ -49,6 +49,7 @@ pub struct Review {
     pub policy: Policy,
     pub tip_timestamp: u64,
     pub age_seconds: u64,
+    pub capture_journal_checkpoint: Option<Hash>,
     pub reconciliation: Reconciliation,
     pub short: Option<LegDepth>,
     pub long: Option<LegDepth>,
@@ -213,7 +214,7 @@ fn summarize(
     let assess = |leg| leg_depth(view, leg, policy.minimum_successors);
     let short = reconciliation.current.short.map(assess).transpose()?;
     let long = reconciliation.current.long.map(assess).transpose()?;
-    Ok(Review { policy, tip_timestamp, age_seconds, reconciliation, short, long, short_claim })
+    Ok(Review { policy, tip_timestamp, age_seconds, capture_journal_checkpoint: None, reconciliation, short, long, short_claim })
 }
 
 #[cfg(test)]

@@ -17,11 +17,13 @@ const MAGIC: &[u8] = b"PTLC-NOM-ACCOUNT-CAPTURES-v1\0";
 const RPC_MAGIC: &[u8] = b"PTLC-NOM-ACCOUNT-RPC-CAPTURES-v1\0";
 const RESOLUTION_MAGIC: &[u8] = b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v1\0";
 const COLLECTION_MAGIC: &[u8] = b"PTLC-NOM-COLLECTED-RESOLUTION-v1\0";
+const RESOLUTION_V2_MAGIC: &[u8] = b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v2\0";
+const COLLECTION_V2_MAGIC: &[u8] = b"PTLC-NOM-COLLECTED-RESOLUTION-v2\0";
 const PER_LEG: usize = 4;
 const REFERENCES: usize = 2 * PER_LEG;
 const RESOLUTION_PER_LEG: usize = 8;
 const RESOLUTION_REFERENCES: usize = 2 * RESOLUTION_PER_LEG;
-const MAX_MANIFEST_BYTES: usize = COLLECTION_MAGIC.len() + (3 + RESOLUTION_REFERENCES) * 32;
+const MAX_MANIFEST_BYTES: usize = RESOLUTION_V2_MAGIC.len() + (4 + RESOLUTION_REFERENCES) * 32;
 const NO_OBJECT: Hash = [0; 32];
 
 #[derive(Debug)]
@@ -30,6 +32,7 @@ pub enum CaptureError {
     Digest,
     SnapshotSelection,
     CheckpointSelection,
+    JournalSelection,
     Agreement,
     CandidateSelection,
     CollectionSelection,
@@ -83,6 +86,8 @@ enum Format {
     RpcReceipts,
     ResolutionRpcReceipts,
     CollectedResolution,
+    ResolutionRpcReceiptsV2,
+    CollectedResolutionV2,
 }
 
 impl Format {
@@ -92,18 +97,28 @@ impl Format {
             Self::RpcReceipts => RPC_MAGIC,
             Self::ResolutionRpcReceipts => RESOLUTION_MAGIC,
             Self::CollectedResolution => COLLECTION_MAGIC,
+            Self::ResolutionRpcReceiptsV2 => RESOLUTION_V2_MAGIC,
+            Self::CollectedResolutionV2 => COLLECTION_V2_MAGIC,
         }
     }
 
     fn width(self) -> usize {
         match self {
             Self::Bodies | Self::RpcReceipts => PER_LEG,
-            Self::ResolutionRpcReceipts | Self::CollectedResolution => RESOLUTION_PER_LEG,
+            _ => RESOLUTION_PER_LEG,
         }
     }
 
+    fn has_snapshot(self) -> bool {
+        matches!(self, Self::CollectedResolution | Self::CollectedResolutionV2)
+    }
+
+    fn has_journal_checkpoint(self) -> bool {
+        matches!(self, Self::ResolutionRpcReceiptsV2 | Self::CollectedResolutionV2)
+    }
+
     fn header_bytes(self) -> usize {
-        if self == Self::CollectedResolution { 96 } else { 64 }
+        32 * (2 + usize::from(self.has_snapshot()) + usize::from(self.has_journal_checkpoint()))
     }
 }
 
@@ -112,12 +127,16 @@ struct Manifest<const N: usize> {
     binding: Hash,
     checkpoint: Hash,
     snapshot: Option<Hash>,
+    journal_checkpoint: Option<Hash>,
     objects: [Hash; N],
 }
 
 impl<const N: usize> Manifest<N> {
     fn encode(&self) -> Result<Vec<u8>, CaptureError> {
-        if (self.format == Format::CollectedResolution) != self.snapshot.is_some() || self.snapshot == Some(NO_OBJECT) {
+        if self.format.has_snapshot() != self.snapshot.is_some() || self.snapshot == Some(NO_OBJECT)
+            || self.format.has_journal_checkpoint() != self.journal_checkpoint.is_some()
+            || self.journal_checkpoint == Some(NO_OBJECT)
+        {
             return Err(CaptureError::Manifest);
         }
         let mut raw = Vec::with_capacity(self.format.magic().len() + self.format.header_bytes() + N * 32);
@@ -126,6 +145,9 @@ impl<const N: usize> Manifest<N> {
         raw.extend(self.checkpoint);
         if let Some(snapshot) = self.snapshot {
             raw.extend(snapshot);
+        }
+        if let Some(checkpoint) = self.journal_checkpoint {
+            raw.extend(checkpoint);
         }
         for digest in self.objects {
             raw.extend(digest);
@@ -142,15 +164,13 @@ impl<const N: usize> Manifest<N> {
         }
         let binding = payload[..32].try_into().map_err(|_| CaptureError::Manifest)?;
         let checkpoint = payload[32..64].try_into().map_err(|_| CaptureError::Manifest)?;
-        let snapshot = if format == Format::CollectedResolution {
-            let snapshot = payload[64..header].try_into().map_err(|_| CaptureError::Manifest)?;
-            if snapshot == NO_OBJECT {
-                return Err(CaptureError::Manifest);
-            }
-            Some(snapshot)
-        } else {
-            None
+        let field = |start| {
+            let digest = payload[start..start + 32].try_into().map_err(|_| CaptureError::Manifest)?;
+            if digest == NO_OBJECT { return Err(CaptureError::Manifest); }
+            Ok(digest)
         };
+        let snapshot = format.has_snapshot().then(|| field(64)).transpose()?;
+        let journal_checkpoint = format.has_journal_checkpoint().then(|| field(header - 32)).transpose()?;
         let mut objects = [NO_OBJECT; N];
         for (digest, chunk) in objects.iter_mut().zip(payload[header..].chunks_exact(32)) {
             digest.copy_from_slice(chunk);
@@ -160,7 +180,7 @@ impl<const N: usize> Manifest<N> {
         {
             return Err(CaptureError::Manifest);
         }
-        Ok(Self { format, binding, checkpoint, snapshot, objects })
+        Ok(Self { format, binding, checkpoint, snapshot, journal_checkpoint, objects })
     }
 }
 
@@ -237,7 +257,7 @@ impl CaptureArchive {
             }
         }
         let digest = self.retain_manifest(Manifest { format: Format::Bodies, binding: journal.terms.binding,
-            checkpoint: checkpoint.digest, snapshot: None, objects })?;
+            checkpoint: checkpoint.digest, snapshot: None, journal_checkpoint: None, objects })?;
         Ok(RetainedCapture { digest, checkpoint, observation })
     }
 
@@ -275,7 +295,7 @@ impl CaptureArchive {
         let observation = observed_exchange(journal, &view, funding, assets,
             short.as_ref().map(StoredLeg::borrow), long.as_ref().map(StoredLeg::borrow)).map_err(CaptureError::Observation)?;
         let digest = self.retain_manifest(Manifest { format: Format::RpcReceipts, binding: journal.terms.binding,
-            checkpoint: checkpoint.digest, snapshot: None, objects })?;
+            checkpoint: checkpoint.digest, snapshot: None, journal_checkpoint: None, objects })?;
         Ok(RetainedCapture { digest, checkpoint, observation })
     }
 
