@@ -2770,7 +2770,7 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
             "journal":{"status":"observed","reason":"long_original_retained"},
             "short_payout":{"status":"missing","reason":"short_payout_unobserved"},
             "long_funding":{"status":"missing","reason":"long_funding_acceptance_unobserved"},
-            "long_timing":{"status":"missing","reason":"short_claim_timing_unobserved"},
+            "long_timing":{"status":"missing","reason":"verified_short_send_unobserved"},
             "predecessor":{"status":"missing","reason":"predecessor_outside_view"},
             "acknowledgment":{"status":"missing","reason":"acknowledgment_outside_view"},
             "long_send":{"status":"unknown","reason":"long_send_outside_view"},

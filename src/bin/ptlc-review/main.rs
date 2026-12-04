@@ -180,6 +180,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if let Some((budget, timing)) = post_claim {
         report["long_confirmation_after_short"] = report::after_short_claim(budget, timing);
     }
+    let early = limits.long_confirmation_after_short_seconds.map(|budget|
+        evaluated.early_long_window(budget).map(|timing| (budget, timing)))
+        .transpose().map_err(|_| "timing_overflow")?;
+    if let Some((budget, timing)) = early {
+        report["long_confirmation_after_verified_send"] = report::after_short_send(budget, timing);
+    }
     let mut entry_storage = None;
     if let Some((original, pins)) = long_original {
         let baseline = &evaluated.reconciliation.baseline.digest;
@@ -191,7 +197,8 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
             result["account_context"] = report::long_account_context(context);
             if include_handoff {
                 result["handoff_checks"] = report::long_handoff_checks(
-                    &evaluated, original.status, context, post_claim.and_then(|(_, timing)| timing),
+                    &evaluated, original.status, context,
+                    early.ok_or("long_confirmation_budget_required")?.1,
                 );
             }
             result

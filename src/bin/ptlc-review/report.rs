@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
-    Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, LegDepth, Review}}},
+    Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, EarlyLongWindow, LegDepth, Review}}},
     funding::{self, entry::state::trace::{Basis, Fact}}, payout::CreditEvidence,
     view::{AccountMembership, LongSendContext, MembershipChange, MomentumId}, view_history::Checkpoint};
 use serde_json::{Value, json};
@@ -123,19 +123,21 @@ fn long_funding_check(leg: Option<LegResolution>) -> Value {
     }
 }
 
-fn long_timing_check(timing: Option<AfterShortClaim>) -> Value {
+fn long_timing_check(timing: EarlyLongWindow) -> Value {
     match timing {
-        None => check("missing", "short_claim_timing_unobserved"),
-        Some(timing) if timing.short_timestamp >= timing.long_confirmation.expires_at =>
-            check("conflict", "short_receive_at_or_after_long_expiry"),
-        Some(timing) if !timing.long_confirmation.fits() =>
+        EarlyLongWindow::AwaitingShortSend => check("missing", "verified_short_send_unobserved"),
+        EarlyLongWindow::ShortReclaimed => check("conflict", "short_refund_observed"),
+        EarlyLongWindow::ShortReceiveRejected => check("conflict", "short_receive_rejection_requires_separate_policy"),
+        EarlyLongWindow::ShortFundingAfterSend => check("conflict", "short_funding_confirmed_after_send"),
+        EarlyLongWindow::ShortSendExpired => check("conflict", "short_send_confirmed_at_or_after_expiry"),
+        EarlyLongWindow::Confirmed { long_confirmation, .. } if !long_confirmation.fits() =>
             check("conflict", "long_confirmation_bound_at_or_after_expiry"),
-        Some(_) => check("observed", "long_confirmation_bound_before_expiry"),
+        EarlyLongWindow::Confirmed { .. } => check("observed", "long_confirmation_bound_before_expiry"),
     }
 }
 
 pub(super) fn long_handoff_checks(
-    review: &Review, status: Status, context: LongSendContext, timing: Option<AfterShortClaim>,
+    review: &Review, status: Status, context: LongSendContext, timing: EarlyLongWindow,
 ) -> Value {
     let journal = match status {
         Status::LongOriginalRetained => check("observed", "long_original_retained"),
@@ -281,6 +283,23 @@ pub(super) fn after_short_claim(budget: NonZeroU64, timing: Option<AfterShortCla
     })
 }
 
+pub(super) fn after_short_send(budget: NonZeroU64, timing: EarlyLongWindow) -> Value {
+    let observation = match timing {
+        EarlyLongWindow::Confirmed { short_included_at, short_send_timestamp, long_confirmation } => json!({
+            "short_included_at": momentum(short_included_at),
+            "short_send_timestamp": short_send_timestamp,
+            "long": window(long_confirmation),
+        }),
+        _ => Value::Null,
+    };
+    json!({
+        "long_confirmation_seconds": budget.get(),
+        "timing_check": long_timing_check(timing),
+        "observed_short_send": observation,
+        "action_permission": "none",
+    })
+}
+
 pub(super) fn funding_sequence(replay: &Reconciliation) -> Value {
     let describe = |sequence: Option<FundingSequence>| {
         let Some(sequence) = sequence else {
@@ -375,9 +394,18 @@ mod tests {
         assert_eq!(claim["short_received_before_long_expiry"], false);
         assert_eq!(claim["long"], json!({"confirmation_bound":112,"expires_at":110,"fits":false}));
         assert_eq!(result["action_permission"], "none");
-        assert_eq!(long_timing_check(Some(observed)), check("conflict", "short_receive_at_or_after_long_expiry"));
-        let short_before_expiry = AfterShortClaim { short_timestamp: 109, ..observed };
-        assert_eq!(long_timing_check(Some(short_before_expiry)), check("conflict", "long_confirmation_bound_at_or_after_expiry"));
+        let early = EarlyLongWindow::Confirmed {
+            short_included_at: observed.short_included_at,
+            short_send_timestamp: 100,
+            long_confirmation: funding::ConfirmationWindow { bound: 109, expires_at: 110 },
+        };
+        assert_eq!(long_timing_check(early), check("observed", "long_confirmation_bound_before_expiry"));
+        let expired = EarlyLongWindow::Confirmed {
+            short_included_at: observed.short_included_at,
+            short_send_timestamp: 100,
+            long_confirmation: observed.long_confirmation,
+        };
+        assert_eq!(long_timing_check(expired), check("conflict", "long_confirmation_bound_at_or_after_expiry"));
     }
 
     #[test]

@@ -7,6 +7,28 @@ the agreement, selects the observed original and supplies a digest of its
 admission receipt. Admission can precede contract receive execution. The
 journal gives no authority to the receipt digest by itself.
 
+## Fixed-recipient long handoff timing
+
+Bob must have a path to release the retained long original before
+`E_long` once a current authenticated view confirms the exact valid short
+Unlock send at `send_timestamp < E_short` and its witness verifies.
+`send_timestamp` is the timestamp of the confirming momentum. The long
+entry, exact original and current authority must satisfy their own
+handoff checks. The configured long-confirmation bound must be strictly
+earlier than `E_long`.
+
+The short contract receive may remain pending until after `E_long`.
+The timing gate uses the verified send. A received rejection enters a
+separate policy and a short send displaced from the selected view must
+be evaluated again. Any future broadcaster must record an unknown
+outcome durably before disclosing the original. Keep the exact original
+and the disclosure record on rollback. The existing journal handoff
+is a low-level custody primitive. The offline review exposes the
+send-confirmed timing under `long_confirmation_after_verified_send`
+and retains the post-claim report for settlement evidence.
+[Offline regression evidence](evidence/nom-send-confirmed-early-handoff-native.json).
+[Pinned delayed-receive regression](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/zenon/mock/ptlc_delayed_receive_test.go#L54-L123).
+
 The [NoM recovery delta review](NOM_RECOVERY_DELTA_REVIEW.md) gives the selected
 source, native evidence and reproduction procedure for the later observation
 and recovery changes.

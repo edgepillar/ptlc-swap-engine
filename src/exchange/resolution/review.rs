@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU64;
 
-use crate::{Hash, JournalEvidence, RecoveryJournal, ShortEvidence, Status, exchange::RetainedResolution, funding, payout,
+use crate::{Hash, JournalEvidence, RecoveryJournal, ShortEvidence, Status, exchange::{Progress, RetainedResolution}, funding, payout,
     view::{self, AccountMembership, BranchComparison, Leg, MomentumId, View}, view_history::{self, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
@@ -54,6 +54,8 @@ pub struct Review {
     pub short: Option<LegDepth>,
     pub long: Option<LegDepth>,
     short_claim: Option<ShortClaim>,
+    short_send: ShortSend,
+    long_expires_at: u64,
 }
 
 /// Independently selected captures and the required checked history tail.
@@ -162,12 +164,58 @@ pub struct AfterShortClaim {
     pub long_confirmation: funding::ConfirmationWindow,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ShortSend {
+    Unobserved,
+    Reclaimed,
+    ReceiveRejected,
+    FundingAfterSend,
+    Expired,
+    Confirmed { included_at: MomentumId, timestamp: u64 },
+}
+
+/// Witness timing for a long handoff, scoped to the selected checked view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EarlyLongWindow {
+    AwaitingShortSend,
+    ShortReclaimed,
+    ShortReceiveRejected,
+    ShortFundingAfterSend,
+    ShortSendExpired,
+    Confirmed {
+        short_included_at: MomentumId,
+        short_send_timestamp: u64,
+        long_confirmation: funding::ConfirmationWindow,
+    },
+}
+
 impl Review {
     /// Evaluate a prospective long confirmation after a verified short payout.
     ///
     /// The clock and long expiry come from this review's checked inputs.
     pub fn after_short_claim(&self, budget: NonZeroU64) -> Result<Option<AfterShortClaim>, funding::TimingError> {
         self.short_claim.map(|claim| claim.assess(budget)).transpose()
+    }
+
+    /// Use the verified short send and the selected current clock. A pending
+    /// contract receive leaves the send-confirmed window available.
+    pub fn early_long_window(&self, budget: NonZeroU64) -> Result<EarlyLongWindow, funding::TimingError> {
+        Ok(match self.short_send {
+            ShortSend::Unobserved => EarlyLongWindow::AwaitingShortSend,
+            ShortSend::Reclaimed => EarlyLongWindow::ShortReclaimed,
+            ShortSend::ReceiveRejected => EarlyLongWindow::ShortReceiveRejected,
+            ShortSend::FundingAfterSend => EarlyLongWindow::ShortFundingAfterSend,
+            ShortSend::Expired => EarlyLongWindow::ShortSendExpired,
+            ShortSend::Confirmed { included_at, timestamp } => {
+                let bound = self.policy.reference_time.checked_add(budget.get())
+                    .ok_or(funding::TimingError::Overflow)?;
+                EarlyLongWindow::Confirmed {
+                    short_included_at: included_at,
+                    short_send_timestamp: timestamp,
+                    long_confirmation: funding::ConfirmationWindow { bound, expires_at: self.long_expires_at },
+                }
+            }
+        })
     }
 }
 
@@ -194,6 +242,29 @@ fn short_claim(
         .ok_or(Error::ConfirmationOutsideView(payout.included_at))?;
     Ok(Some(ShortClaim { receive_hash: payout.parent.hash, included_at: payout.included_at, timestamp,
         reference_time, long_expires_at }))
+}
+
+fn short_send(view: &View, short: Option<LegResolution>, expires_at: u64) -> Result<ShortSend, Error> {
+    let Some(short) = short else { return Ok(ShortSend::Unobserved); };
+    if matches!(short.resolution, Resolution::Reclaimed(_)) {
+        return Ok(ShortSend::Reclaimed);
+    }
+    let Progress::Payout { unlock_included_at: Some(included_at), observation } = short.unlock.unlock
+        else { return Ok(ShortSend::Unobserved); };
+    if matches!(observation, payout::Observation::MethodErrorInView { .. }) {
+        return Ok(ShortSend::ReceiveRejected);
+    }
+    let funding::Observation::AcceptedInView { receive_included_at, .. } = short.unlock.funding
+        else { return Ok(ShortSend::Unobserved); };
+    if receive_included_at.height > included_at.height {
+        return Ok(ShortSend::FundingAfterSend);
+    }
+    let timestamp = view.momentum_timestamp(included_at)
+        .ok_or(Error::ConfirmationOutsideView(included_at))?;
+    if timestamp >= expires_at {
+        return Ok(ShortSend::Expired);
+    }
+    Ok(ShortSend::Confirmed { included_at, timestamp })
 }
 
 fn depth(view: &View, included: Option<MomentumId>, minimum: u64) -> Result<Depth, Error> {
@@ -248,7 +319,7 @@ pub fn evaluate(
         return Err(Error::StaleTip { age_seconds });
     }
     let reconciliation = reconcile_pair(journal, &pair, funding, assets, short, long).map_err(Error::Replay)?;
-    summarize(view, policy, tip_timestamp, age_seconds, reconciliation, funding.long.expires_at)
+    summarize(view, policy, tip_timestamp, age_seconds, reconciliation, funding)
 }
 
 fn summarize(
@@ -257,13 +328,16 @@ fn summarize(
     tip_timestamp: u64,
     age_seconds: u64,
     reconciliation: Reconciliation,
-    long_expires_at: u64,
+    funding: &funding::Opening,
 ) -> Result<Review, Error> {
+    let long_expires_at = funding.long.expires_at;
     let short_claim = short_claim(view, reconciliation.current.short, policy.reference_time, long_expires_at)?;
+    let short_send = short_send(view, reconciliation.current.short, funding.short.expires_at)?;
     let assess = |leg| leg_depth(view, leg, policy.minimum_successors);
     let short = reconciliation.current.short.map(assess).transpose()?;
     let long = reconciliation.current.long.map(assess).transpose()?;
-    Ok(Review { policy, tip_timestamp, age_seconds, capture_journal_checkpoint: None, reconciliation, short, long, short_claim })
+    Ok(Review { policy, tip_timestamp, age_seconds, capture_journal_checkpoint: None,
+        reconciliation, short, long, short_claim, short_send, long_expires_at })
 }
 
 #[cfg(test)]

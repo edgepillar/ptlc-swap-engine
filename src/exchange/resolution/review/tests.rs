@@ -133,9 +133,41 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
         let view = pair.after.as_ref().unwrap_or(&pair.before);
         let replay = reconcile_pair(&journal, pair, &test.funding, &test.assets, Some(short), Some(long)).unwrap();
         let tip_timestamp = view.tip_timestamp().unwrap();
-        summarize(view, policy, tip_timestamp, reference_time - tip_timestamp, replay, long_expiry).unwrap()
+        summarize(view, policy, tip_timestamp, policy.reference_time - tip_timestamp, replay, &test.funding).unwrap()
     };
     let budget = NonZeroU64::new(5).unwrap();
+    let pending_view = fixture_model_window(test.terms.chain_id, test.anchor, &rows[..2]);
+    let pending_head = Checkpoint { tip: pending_view.tip(), ..baseline };
+    let pending = ViewPair { previous: pending_head, head: pending_head, before: pending_view, after: None };
+    let early_time = long_expiry - 6;
+    let early_policy = Policy { reference_time: early_time, ..policy };
+    let pending_payout = observe_in(journal.evidence(), &pending.before, &test.funding, &test.assets,
+        Some(short), Some(long)).unwrap();
+    assert!(matches!(pending_payout.short.unwrap().resolution, Resolution::Unresolved));
+    let pending_replay = reconcile_pair(&journal, &pending, &test.funding, &test.assets,
+        Some(short), Some(long)).unwrap();
+    let pending_review = summarize(&pending.before, early_policy, short_confirmation_time,
+        early_time - short_confirmation_time, pending_replay, &test.funding).unwrap();
+    assert_eq!(pending_review.after_short_claim(budget).unwrap(), None);
+    assert_eq!(pending_review.early_long_window(budget).unwrap(), EarlyLongWindow::Confirmed {
+        short_included_at: rows[1].0,
+        short_send_timestamp: short_confirmation_time,
+        long_confirmation: funding::ConfirmationWindow { bound: long_expiry - 1, expires_at: long_expiry },
+    });
+    assert_eq!(pending_review.early_long_window(NonZeroU64::new(6).unwrap()).unwrap(),
+        EarlyLongWindow::Confirmed {
+            short_included_at: rows[1].0,
+            short_send_timestamp: short_confirmation_time,
+            long_confirmation: funding::ConfirmationWindow { bound: long_expiry, expires_at: long_expiry },
+        });
+
+    let expiry_view = fixture_model_window(test.terms.chain_id, test.anchor,
+        &[rows[0].clone(), (rows[1].0, test.funding.short.expires_at, rows[1].2.clone())]);
+    let expiry_observation = observe_in(journal.evidence(), &expiry_view, &test.funding, &test.assets,
+        Some(short), Some(long)).unwrap();
+    assert_eq!(short_send(&expiry_view, expiry_observation.short, test.funding.short.expires_at).unwrap(),
+        ShortSend::Expired);
+
     let before = ViewPair { previous: baseline, head: baseline,
         before: fixture_model_window(test.terms.chain_id, test.anchor, &rows), after: None };
     let review = assess(&before, policy);
@@ -166,4 +198,25 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
     assert_eq!(journal.prepare_handoff().unwrap(), original);
     assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+}
+
+#[test]
+fn explicit_short_receive_rejection_is_distinct_from_a_pending_receive() {
+    let view = fixture_model_window(69, momentum(20), &[(momentum(21), 101, vec![])]);
+    let mut leg = short_resolution(Resolution::Unresolved);
+    leg.unlock.funding = funding::Observation::AcceptedInView {
+        send_included_at: momentum(21), receive: header(4), receive_included_at: momentum(21),
+    };
+    leg.unlock.unlock = Progress::Payout {
+        unlock_included_at: Some(momentum(21)),
+        observation: payout::Observation::AwaitingContractReceive,
+    };
+    assert_eq!(short_send(&view, Some(leg), 102).unwrap(),
+        ShortSend::Confirmed { included_at: momentum(21), timestamp: 101 });
+    leg.unlock.unlock = Progress::Payout {
+        unlock_included_at: Some(momentum(21)),
+        observation: payout::Observation::MethodErrorInView { parent: header(5), included_at: momentum(21) },
+    };
+    assert_eq!(short_send(&view, Some(leg), 101).unwrap(), ShortSend::ReceiveRejected);
+    assert_eq!(short_send(&view, None, 102).unwrap(), ShortSend::Unobserved);
 }

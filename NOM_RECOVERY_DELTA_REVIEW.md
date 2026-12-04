@@ -261,3 +261,26 @@ page exercised six request and producer controls. Invoking the original-archive
 test without the evidence directory returned the expected missing-input
 error. Original signed momentum placement remains outstanding.
 [Archive replay qualification](evidence/nom-fixed-recipient-archive-case-native.json)
+
+#### Separate point-lock check on the account fixture
+
+The signed account records also supply the public type-2 witness in the
+direct Unlock. With the exact same account fixture, a separate offline
+check compared the point recovered from the disclosed scalar to the full
+compressed point in the signed Create. The comparison matched and rejected
+the opposite parity. The report contains no witness or point bytes.
+[Point-lock qualification](evidence/nom-fixed-recipient-type-two-witness.json)
+
+Use a source checkout at
+[`ee386f47a766ccc11d8ea9c765adea3b34656635`](https://github.com/edgepillar/ptlc-research/commit/ee386f47a766ccc11d8ea9c765adea3b34656635)
+for the public ABI codec and a Python environment with PyCA cryptography.
+Use a privately held copy of the exact pinned account fixture.
+
+```sh
+PYTHONPATH="$PTLC_PUBLIC_RESEARCH" python3 -B \
+  qualification/nom_fixed_recipient_type_two_witness.py "$PTLC_PUBLIC_ACCOUNT_FIXTURE"
+```
+
+The point check covers the supplied witness and Create pair only. The
+original signed momentum page, contract execution, and independent
+assessment remain open.
