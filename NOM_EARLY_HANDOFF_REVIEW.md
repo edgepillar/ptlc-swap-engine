@@ -87,6 +87,28 @@ cases with zero failures or ignored cases. An independent reproduction
 should retain its own source and dependency pins, target, test identities,
 exit status and complete streams.
 
+## Linux ARM64 execution
+
+The terminal selection also passed all ten cases in an isolated
+ARM64 Linux guest. The engine, core and workspace lock match the v2
+manifest. Rust 1.100.0 cross-compiled the selection on macOS ARM64 for
+`aarch64-unknown-linux-musl`. Zig compiled the C dependency and the Rust
+toolchain's LLD linked the static executables with the Cortex-A53 erratum
+flag. The guest booted the pinned Alpine kernel under QEMU TCG with
+loopback as its only network interface.
+
+The original guest run passed the seven in-process tests and failed the
+three CLI tests because the guest could not open the review executable at
+Cargo's recorded path. The successful run installed the same verified
+executable at that path and checked its help entry point before running the
+selection. The record binds both guest outcomes and the earlier toolchain
+failures to their original streams. It covers Linux execution of the
+cross-built selection. Native Linux compilation, an independent rerun,
+and live-chain behavior remain separate evidence requirements.
+[Linux verification record](evidence/nom-early-handoff-linux-arm64.json).
+[Rust ARM64 musl target](https://doc.rust-lang.org/rustc/platform-support/aarch64-unknown-linux-musl.html).
+[Zig release checksums](https://ziglang.org/download/index.json).
+
 ## Questions for independent review
 
 - Can the caller establish the current approved view, producer selection

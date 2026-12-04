@@ -1,0 +1,257 @@
+{
+  "application_core": "NO_GO",
+  "binaries": {
+    "ptlc-review": {
+      "bytes": 9381448,
+      "sha256": "73f862b50c84b6975cbc62a98acc943f9a53816edcd60fa08da6718d4cd73135"
+    },
+    "ptlc_swap_engine": {
+      "bytes": 12240312,
+      "sha256": "20fd438fd12b5f192e163f6b4abb18b4b4262f17e8477088ad47b92a9bd2d267"
+    },
+    "review_binary": {
+      "bytes": 9907720,
+      "sha256": "567f55f16522527540c5ee4b1f04eab7daccbaba19829020cf00f33c4916ea8c"
+    },
+    "review_cli": {
+      "bytes": 12205576,
+      "sha256": "9aa7c6d2c8d45d0aba304edd527f7f1fb9c90441f166d9155c266c125bb3d844"
+    }
+  },
+  "commands": {
+    "guest": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 2375,
+        "sha256": "0f6dacd1c05483035f2ff9ae81061072ad517d2fc259cb0323f047ec1fa098fc"
+      }
+    }
+  },
+  "compiler_host": "aarch64-apple-darwin",
+  "core_revision": "749caa918bae8dbb08163565c111beccb05da745",
+  "engine_revision": "24eb9757f71c71a360f02731fb652f554be845da",
+  "guest": "Linux 6.18.60-0-virt aarch64",
+  "independent_review": "NOT_ESTABLISHED",
+  "initramfs_base_sha256": "b571d07f3aec7c9b75ba184da3e7bccc15dfb36ef2c5e8aee4bed92d5becf0ae",
+  "iso_sha256": "a7a629b626a7bb9e72590b5ff37261aea99cf3fa5ddd395ca4681f15465a6f94",
+  "kernel_sha256": "4ac63d06e6cf5820905ffa7741292cfbe90fb0cf1edba4c42e871f6daf699437",
+  "link_smoke": {
+    "static_arm64_sha256": "2f35df9391ca92f4f611e2966ed9b447251e519a6652439d211be21a0addc232"
+  },
+  "linker": {
+    "cortex_a53_erratum_flag_retained": true,
+    "sha256": "46bde9e42657f742f3d7fae9f261057ad0bfd2b3055ba37ae02089a80c2200fc",
+    "version": "LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070) (compatible with GNU linkers)"
+  },
+  "prior_cross_build": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "reason": "The C driver received a Rust target triple that Zig handles under a different spelling",
+    "stderr": {
+      "bytes": 13285,
+      "sha256": "1cd75492b41040077852e0071b1ac099fd644b780dc05353ecdd474a343b39de"
+    },
+    "stdout": {
+      "bytes": 59157,
+      "sha256": "cad5f338f8d64b8cece2d9722d28fb199cfca9b4e3f9a2f7ec46b70496c9ad1d"
+    }
+  },
+  "prior_guest_attempt": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "reason": "The review command path was unavailable inside the guest",
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 3743,
+      "sha256": "de1d83dd6e122e2783235e667df823e1b1277eddb630d47d24806ad0c39be930"
+    },
+    "test_status": "FAILURE"
+  },
+  "prior_link_failure": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "reason": "The Zig linker refused the Cortex-A53 erratum flag",
+    "stderr": {
+      "bytes": 65516,
+      "sha256": "8800a1c18eca397804c0643075ccdfdd46a6cb2cc07d5f71f10236453dc7bd2f"
+    },
+    "stdout": {
+      "bytes": 116706,
+      "sha256": "ba227238993e63ac03533a92afa9c146f202ce5f63c1daf9acb2152440f70a50"
+    }
+  },
+  "prior_linker_flag_refusal": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "reason": "Stable Rust refused the modern linker flavor name; the stable LLD alias was selected",
+    "stderr": {
+      "bytes": 2108,
+      "sha256": "c54705314560ecd25d5872c42ad9d6440133565cac7e3a1421444ca4a395c87d"
+    },
+    "stdout": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "prior_preparation": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "reason": "Initial archive member cap refused the verified Zig executable",
+    "stderr": {
+      "bytes": 514,
+      "sha256": "f176a93d2e824a1f4861dd44b2e7692ece1c55e6df7abaa9328adc803562b0f4"
+    },
+    "stdout": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "retained_build_commands": {
+    "build": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 34354,
+        "sha256": "f2fe7bccdefb2a8d779a2a91a16679b94742a1e3bab9298ac22e715f55417b56"
+      },
+      "stdout": {
+        "bytes": 124360,
+        "sha256": "0164deb26edb34f27f395bd566815e6edc46adc9a5a18cd76a240b064e25f741"
+      }
+    },
+    "link-smoke": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 92,
+        "sha256": "277712a2c8c8ac67f4931aabb108f4e61c49b8d72e90cd2a5fe1142fa934ea63"
+      }
+    },
+    "prepare": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 79,
+        "sha256": "ce2545a14e1593629e395ae038f094a37771db7623f3bf5f37ec81ab03ee759a"
+      }
+    }
+  },
+  "reused_target_metadata": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 393534,
+      "sha256": "de97ea0575cbf1e84a2f081dc74896dfcda5a0b5d443fed952fdbcd46e49dab4"
+    }
+  },
+  "runtime": "QEMU TCG network disabled",
+  "schema": "ptlc-nom-early-handoff-linux-arm64-v1",
+  "target": "aarch64-unknown-linux-musl",
+  "target_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "tests": {
+    "ptlc-review": [
+      "report::tests::handoff_checks_distinguish_short_refund_from_claim_and_long_funding",
+      "report::tests::report_keeps_a_late_short_receive_and_the_long_bound_distinct"
+    ],
+    "ptlc_swap_engine": [
+      "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original",
+      "exchange::resolution::review::tests::explicit_short_receive_rejection_is_distinct_from_a_pending_receive",
+      "exchange::resolution::review::tests::omitted_short_rejection_stays_in_effect_only_in_the_same_execution_context",
+      "exchange::resolution::review::tests::post_claim_confirmation_uses_checked_reference_time_and_a_strict_expiry",
+      "exchange::tests::refuses_success_at_expiry_but_reports_an_observed_method_error"
+    ],
+    "review_cli": [
+      "offline_disclosure_timing_is_bound_into_the_review_receipt",
+      "retained_long_review_binds_the_exact_tail_and_same_view_membership",
+      "same_source_capture_comparison_replays_each_checkpoint_without_advancing_custody"
+    ]
+  },
+  "toolchain": {
+    "rust_release_manifest_sha256": "3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258",
+    "rust_standard_library": {
+      "bytes": 30957336,
+      "sha256": "30eceb11cecdb0f4374c6c6e9b193a195949e7ae2687840ffdd3daa637c06db2",
+      "source": "https://static.rust-lang.org/dist/2026-11-12/rust-std-1.100.0-aarch64-unknown-linux-musl.tar.xz"
+    },
+    "zig": {
+      "bytes": 50635984,
+      "sha256": "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b",
+      "source": "https://ziglang.org/download/0.15.2/zig-aarch64-macos-0.15.2.tar.xz"
+    }
+  },
+  "toolchain_input_commands": {
+    "rust-manifest-checksum": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 92,
+        "sha256": "7759a37e28d41a09b4d67d0febfbed352a079c244e5ba694d517d361c7e7475e"
+      }
+    },
+    "rust-musl-standard-library": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 30957336,
+        "sha256": "30eceb11cecdb0f4374c6c6e9b193a195949e7ae2687840ffdd3daa637c06db2"
+      }
+    },
+    "rust-release-manifest": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 893976,
+        "sha256": "3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258"
+      }
+    },
+    "zig-cross-toolchain": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 50635984,
+        "sha256": "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b"
+      }
+    }
+  },
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}
