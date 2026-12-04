@@ -7,7 +7,7 @@ use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_ht
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Digest, Failure, Retained, Transport, config, journal_phase};
+use super::{Digest, Failure, Retained, collection_config::Transport, config, journal_phase};
 use super::observation_report::{membership_status, momentum, relation};
 
 #[derive(Deserialize)]
@@ -42,8 +42,7 @@ pub(super) fn run(path: &Path, action: Action) -> Result<Value, Failure> {
     }
     let limits = &inputs.policy;
     let transport = &limits.transport;
-    let source_id = LoopbackHttpSource::source_identifier(transport.endpoint, transport.operator_source.0)
-        .map_err(|_| "rpc_transport")?;
+    let source_id = transport.source_id()?;
     if source_id != inputs.anchor.source_id {
         return Err("source_selection".into());
     }

@@ -1,13 +1,15 @@
-use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
+use std::{env, io::{self, Write}, path::{Path, PathBuf}, process::ExitCode};
 
 use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, archive::ExchangeArchive,
-    exchange::{CaptureArchive, Collection, CollectionAttemptError, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
+    exchange::{CaptureArchive, CaptureError, Collection, CollectionError},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[path = "../common/config.rs"]
 mod config;
+#[path = "../common/collection_config.rs"]
+mod collection_config;
 #[path = "../common/observation_report.rs"]
 mod observation_report;
 use observation_report::journal_phase;
@@ -15,57 +17,7 @@ mod find;
 mod setup;
 
 type Digest = config::Hex<32>;
-const OBSERVATION_SCHEMA: &str = "ptlc-nom-collection-observation-v1";
 const JOURNAL_REVIEW_SCHEMA: &str = "ptlc-nom-journal-review-v1";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Transport {
-    curl: PathBuf,
-    endpoint: SocketAddr,
-    operator_source: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reclaim {
-    send: Digest,
-    contract_receive: Option<Digest>,
-    funder_receive: Option<Digest>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Leg {
-    create: Digest,
-    create_receive: Option<Digest>,
-    unlock_receive: Option<Digest>,
-    recipient_receive: Option<Digest>,
-    reclaim: Option<Reclaim>,
-}
-
-impl From<Leg> for LegBlocks {
-    fn from(leg: Leg) -> Self {
-        Self { create: leg.create.0, create_receive: leg.create_receive.map(|hash| hash.0),
-            unlock_receive: leg.unlock_receive.map(|hash| hash.0), recipient_receive: leg.recipient_receive.map(|hash| hash.0),
-            reclaim: leg.reclaim.map(|reclaim| ReclaimBlocks { send: reclaim.send.0,
-                contract_receive: reclaim.contract_receive.map(|hash| hash.0),
-                funder_receive: reclaim.funder_receive.map(|hash| hash.0) }) }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Limits {
-    producer_selection: Digest,
-    required_checkpoint: Option<Digest>,
-    expected_tip: config::Momentum,
-    first_request_id: u64,
-    short: Option<Leg>,
-    long: Option<Leg>,
-    transport: Transport,
-    collection_attempt: Option<Digest>,
-}
 
 enum Action {
     SourceId,
@@ -100,16 +52,9 @@ fn observation_failure(error: CollectionError) -> Failure {
         CollectionError::View(_) => "rpc_view",
         CollectionError::MissingBlock(_) => "missing_block",
         CollectionError::Account { .. } => "rpc_account",
+        CollectionError::Evidence(CaptureError::CollectionSelection) => "collection_attempt_account_selection",
         CollectionError::Evidence(_) => "archive_evidence",
-        CollectionError::Attempt(error) => match error {
-            CollectionAttemptError::InvalidId => "collection_attempt_id",
-            CollectionAttemptError::Exists => "collection_attempt_exists",
-            CollectionAttemptError::Missing => "collection_attempt_missing",
-            CollectionAttemptError::InvalidRecord => "collection_attempt_invalid",
-            CollectionAttemptError::Selection => "collection_attempt_selection",
-            CollectionAttemptError::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => "collection_attempt_busy",
-            CollectionAttemptError::Storage(_) => "collection_attempt_storage",
-        },
+        CollectionError::Attempt(error) => collection_config::attempt_error(error),
         CollectionError::AttemptAfterManifest { checkpoint, manifest, .. } => {
             return Failure { code: "collection_attempt_write_outcome_unknown",
                 retained: Some(Retained::Collection { checkpoint, manifest }) };
@@ -130,14 +75,6 @@ fn journal_status_error(error: Error) -> &'static str {
         Error::Storage(error) if error.kind() == io::ErrorKind::NotFound => "journal_unavailable",
         error => config::journal_error(error),
     }
-}
-
-fn observation_inputs(payload: &[u8]) -> Result<config::Inputs<Limits, Option<Digest>>, Failure> {
-    let inputs = config::parse::<Limits, Option<Digest>>(payload, OBSERVATION_SCHEMA)?;
-    if inputs.capture_manifest.is_some() {
-        return Err("config_format".into());
-    }
-    Ok(inputs)
 }
 
 #[derive(Deserialize)]
@@ -171,7 +108,7 @@ impl JournalInputs {
             return Ok(Self { path: config.journal, terms,
                 required_journal_checkpoint: config.required_journal_checkpoint.map(|pin| pin.0) });
         }
-        let inputs = observation_inputs(&payload)?;
+        let inputs = collection_config::parse(&payload)?;
         Ok(Self { path: inputs.directories.journal, terms: inputs.terms,
             required_journal_checkpoint: inputs.required_journal_checkpoint })
     }
@@ -245,7 +182,7 @@ fn long_original_report(journal: &ReviewJournal<'_>, required: Option<[u8; 32]>)
 }
 
 fn verify_long_view(path: &Path, baseline: Digest) -> Result<Value, Failure> {
-    let inputs = observation_inputs(&config::read_config_bytes(path)?)?;
+    let inputs = collection_config::parse(&config::read_config_bytes(path)?)?;
     let selected = inputs.policy.required_checkpoint.ok_or("required_checkpoint")?.0;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let journal = inputs.open_journal(&terms).map_err(journal_status_error)?;
@@ -283,10 +220,9 @@ fn inspect_journal(path: &Path, expected_digest: Option<Digest>) -> Result<Value
 }
 
 fn run(action: Action, path: &Path) -> Result<Value, Failure> {
-    let mut inputs = observation_inputs(&config::read_config_bytes(path)?)?;
+    let mut inputs = collection_config::parse(&config::read_config_bytes(path)?)?;
     let transport = &inputs.policy.transport;
-    let source_id = LoopbackHttpSource::source_identifier(transport.endpoint, transport.operator_source.0)
-        .map_err(|_| "rpc_transport")?;
+    let source_id = transport.source_id()?;
     if matches!(action, Action::SourceId) {
         return Ok(json!({"schema":"ptlc-nom-observation-source-v1", "source_id":config::hex(&source_id)}));
     }
@@ -314,8 +250,7 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     };
     let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
-    let plan = CollectionPlan { expected_tip: inputs.policy.expected_tip.into(), first_request_id: inputs.policy.first_request_id,
-        short: inputs.policy.short.map(LegBlocks::from), long: inputs.policy.long.map(LegBlocks::from) };
+    let plan = inputs.policy.plan();
     let attempt = inputs.policy.collection_attempt.map(|selected| selected.0);
     if matches!(action, Action::CollectionProgress) {
         let id = attempt.ok_or("collection_attempt_required")?;

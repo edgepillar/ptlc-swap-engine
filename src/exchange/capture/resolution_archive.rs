@@ -2,11 +2,12 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, RecoveryJournal, ReviewJournal, ShortEvidence, account_rpc, archive::ExchangeArchive, exchange::resolution,
-    funding, payout, reclaim, view::{Leg, View}, view_history::{AppendCandidate, Checkpoint, ReviewHistory, ViewHistory}};
+use crate::{Hash, RecoveryJournal, ReviewJournal, ShortEvidence, account_rpc, archive::ExchangeArchive,
+    exchange::{CollectionPlan, collection::PlannedReads, resolution}, funding, payout, reclaim, scan,
+    view::{Leg, View}, view_history::{AppendCandidate, Checkpoint, ReviewHistory, ViewHistory}};
 
 use super::{COLLECTION_MAGIC, CaptureArchive, CaptureError, Format, MAX_MANIFEST_BYTES, Manifest, NO_OBJECT, PER_LEG,
-    RESOLUTION_PER_LEG, RESOLUTION_REFERENCES, RpcLegEvidence, StoredLeg, load_leg, read_rpc};
+    RESOLUTION_PER_LEG, RESOLUTION_REFERENCES, RpcLegEvidence, StoredLeg, load_leg};
 
 /// References for one reclaim attempt as retained by-hash RPC receipts.
 pub struct ReclaimReceipts {
@@ -180,27 +181,42 @@ fn load_resolution_leg(
     journal: &RecoveryJournal<'_>,
     leg: Leg,
     references: &[Hash],
+    planned: Option<&PlannedReads>,
 ) -> Result<Option<StoredResolutionLeg>, CaptureError> {
     let (unlock, reclaim) = references.split_at(PER_LEG);
     let [reclaim_send, contract_receive, funder_receive, selected_candidate] = reclaim else { return Err(CaptureError::Manifest); };
+    if planned.is_some_and(|reads| reads.iter().zip(references).any(|(read, digest)| read.is_some() != (*digest != NO_OBJECT))) {
+        return Err(CaptureError::CollectionSelection);
+    }
     if unlock[0] == NO_OBJECT {
         return Ok(None);
     }
     if *selected_candidate != candidate_pin(journal, leg) {
         return Err(CaptureError::CandidateSelection);
     }
-    let read = |digest: &Hash| read_rpc(archive, source_id, digest);
+    let read = |index: usize, digest: &Hash| {
+        let capture = account_rpc::load(archive, source_id, digest).map_err(CaptureError::AccountRead)?;
+        if let Some((hash, request_id)) = planned.and_then(|reads| reads[index]) {
+            let request = scan::account_by_hash_request(request_id, hash);
+            if capture.receipt.block_hash != hash || capture.receipt.request_digest != <Hash>::from(Sha256::digest(request)) {
+                return Err(CaptureError::CollectionSelection);
+            }
+        }
+        Ok(capture)
+    };
     let reclaim = if *reclaim_send == NO_OBJECT {
         if *contract_receive != NO_OBJECT || *funder_receive != NO_OBJECT {
             return Err(CaptureError::Manifest);
         }
         None
     } else {
-        let optional = |digest: &Hash| (*digest != NO_OBJECT).then(|| read(digest)).transpose();
-        let send = account_rpc::load(archive, source_id, reclaim_send).map_err(CaptureError::AccountRead)?;
-        Some(StoredReclaim { send, contract_receive: optional(contract_receive)?, funder_receive: optional(funder_receive)? })
+        let optional = |index, digest: &Hash| (*digest != NO_OBJECT).then(|| read(index, digest).map(|capture| capture.body)).transpose();
+        let send = read(PER_LEG, reclaim_send)?;
+        Some(StoredReclaim { send, contract_receive: optional(PER_LEG + 1, contract_receive)?,
+            funder_receive: optional(PER_LEG + 2, funder_receive)? })
     };
-    let unlock = load_leg(unlock, &read)?.ok_or(CaptureError::Manifest)?;
+    let unlock = load_leg(unlock, &|index, digest| read(index, digest).map(|capture| capture.body))?
+        .ok_or(CaptureError::Manifest)?;
     Ok(Some(StoredResolutionLeg { unlock, reclaim }))
 }
 
@@ -239,8 +255,8 @@ impl CaptureArchive {
         let mut objects = [NO_OBJECT; RESOLUTION_REFERENCES];
         objects[..RESOLUTION_PER_LEG].copy_from_slice(&short);
         objects[RESOLUTION_PER_LEG..].copy_from_slice(&long);
-        let short = load_resolution_leg(rpc_archive, source_id, journal, Leg::Short, &short)?;
-        let long = load_resolution_leg(rpc_archive, source_id, journal, Leg::Long, &long)?;
+        let short = load_resolution_leg(rpc_archive, source_id, journal, Leg::Short, &short, None)?;
+        let long = load_resolution_leg(rpc_archive, source_id, journal, Leg::Long, &long, None)?;
         let observation = resolution::observe(journal, view, funding, assets,
             short.as_ref().map(StoredResolutionLeg::borrow), long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::Resolution)?;
@@ -274,13 +290,17 @@ impl CaptureArchive {
         manifest: &ResolutionManifest,
         funding: &funding::Opening,
         assets: &payout::Opening,
+        plan: Option<&CollectionPlan>,
     ) -> Result<RetainedResolution, CaptureError> {
+        if plan.is_some() && manifest.record.format != Format::CollectedResolution {
+            return Err(CaptureError::CollectionSelection);
+        }
         let checkpoint = candidate.checkpoint;
         if manifest.record.checkpoint != checkpoint.digest {
             return Err(CaptureError::History(crate::view_history::Error::MissingCheckpoint));
         }
         manifest.check_snapshot(&checkpoint.snapshot)?;
-        let stored = Self::load_resolution(rpc_archive, journal, source_id, manifest)?;
+        let stored = Self::load_resolution(rpc_archive, journal, source_id, manifest, plan)?;
         let observation = resolution::observe(journal, &candidate.view, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::Resolution)?;
@@ -298,7 +318,7 @@ impl CaptureArchive {
         assets: &payout::Opening,
     ) -> Result<resolution::Reconciliation, CaptureError> {
         let manifest = self.read_resolution_manifest(journal, digest)?;
-        let stored = Self::load_resolution(rpc_archive, journal, history.source_id(), &manifest)?;
+        let stored = Self::load_resolution(rpc_archive, journal, history.source_id(), &manifest, None)?;
         let result = resolution::reconcile(journal, history, &manifest.record.checkpoint, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::ResolutionReplay)?;
@@ -318,7 +338,7 @@ impl CaptureArchive {
         assets: &payout::Opening,
     ) -> Result<resolution::review::Review, CaptureError> {
         let manifest = self.read_resolution_manifest(journal, digest)?;
-        let stored = Self::load_resolution(rpc_archive, journal, history.source_id(), &manifest)?;
+        let stored = Self::load_resolution(rpc_archive, journal, history.source_id(), &manifest, None)?;
         let result = resolution::review::evaluate(journal, history, &manifest.record.checkpoint, policy, funding, assets,
             stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
             .map_err(CaptureError::ResolutionReview)?;
@@ -358,10 +378,12 @@ impl CaptureArchive {
         journal: &RecoveryJournal<'_>,
         source_id: Hash,
         manifest: &ResolutionManifest,
+        plan: Option<&CollectionPlan>,
     ) -> Result<StoredResolution, CaptureError> {
         let (short, long) = manifest.record.objects.split_at(RESOLUTION_PER_LEG);
-        let short = load_resolution_leg(rpc_archive, source_id, journal, Leg::Short, short)?;
-        let long = load_resolution_leg(rpc_archive, source_id, journal, Leg::Long, long)?;
+        let reads = plan.map(CollectionPlan::planned_reads);
+        let short = load_resolution_leg(rpc_archive, source_id, journal, Leg::Short, short, reads.as_ref().map(|reads| &reads[0]))?;
+        let long = load_resolution_leg(rpc_archive, source_id, journal, Leg::Long, long, reads.as_ref().map(|reads| &reads[1]))?;
         Ok(StoredResolution { short, long })
     }
 }

@@ -31,6 +31,7 @@ pub enum CaptureError {
     SnapshotSelection,
     Agreement,
     CandidateSelection,
+    CollectionSelection,
     Storage(io::Error),
     Rpc(RpcError),
     AccountRead(account_rpc::Error),
@@ -181,14 +182,16 @@ impl StoredLeg {
     }
 }
 
-fn load_leg(digests: &[Hash], read: &impl Fn(&Hash) -> Result<Vec<u8>, CaptureError>) -> Result<Option<StoredLeg>, CaptureError> {
+fn load_leg(digests: &[Hash], read: &impl Fn(usize, &Hash) -> Result<Vec<u8>, CaptureError>)
+    -> Result<Option<StoredLeg>, CaptureError>
+{
     let [create, create_receive, unlock_receive, recipient_receive] = digests else { return Err(CaptureError::Manifest); };
     if *create == NO_OBJECT {
         return Ok(None);
     }
-    let optional = |digest: &Hash| (*digest != NO_OBJECT).then(|| read(digest)).transpose();
-    Ok(Some(StoredLeg { create: read(create)?, create_receive: optional(create_receive)?,
-        unlock_receive: optional(unlock_receive)?, recipient_receive: optional(recipient_receive)? }))
+    let optional = |index, digest: &Hash| (*digest != NO_OBJECT).then(|| read(index, digest)).transpose();
+    Ok(Some(StoredLeg { create: read(0, create)?, create_receive: optional(1, create_receive)?,
+        unlock_receive: optional(2, unlock_receive)?, recipient_receive: optional(3, recipient_receive)? }))
 }
 
 impl CaptureArchive {
@@ -265,7 +268,7 @@ impl CaptureArchive {
             }
         }
         let (checkpoint, view) = history.checked_view(selected).map_err(CaptureError::History)?;
-        let read = |digest: &Hash| read_rpc(rpc_archive, history.source_id(), digest);
+        let read = |_, digest: &Hash| read_rpc(rpc_archive, history.source_id(), digest);
         let short = load_leg(&objects[..PER_LEG], &read)?;
         let long = load_leg(&objects[PER_LEG..], &read)?;
         let observation = observed_exchange(journal, &view, funding, assets,
@@ -334,6 +337,7 @@ impl CaptureArchive {
             return Err(CaptureError::Agreement);
         }
         let (short, long) = manifest.objects.split_at(PER_LEG);
+        let read = |_, digest: &Hash| read(digest);
         let short = load_leg(short, &read)?;
         let long = load_leg(long, &read)?;
         reconcile_exchange(journal, history, &manifest.checkpoint, funding, assets,

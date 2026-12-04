@@ -38,7 +38,7 @@ pub struct Directories {
     pub rpc: PathBuf,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Momentum {
     height: u64,

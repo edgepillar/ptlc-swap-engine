@@ -731,12 +731,57 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
         "capture_manifest":result["capture_manifest"],"snapshot":result["snapshot"],"checkpoint":result["checkpoint"],
         "current_head":result["checkpoint"],"action_permission":"none",
     }));
+    let finish_attempt = || {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish-attempt").arg(&input).output().unwrap()
+    };
+    let completed = finish_attempt();
+    assert!(completed.status.success(), "{}", String::from_utf8_lossy(&completed.stderr));
+    let completed: Value = serde_json::from_slice(&completed.stdout).unwrap();
+    assert_eq!(completed["action"], "already_recorded");
+    assert_eq!(completed["checkpoint"], result["checkpoint"]);
+    assert_eq!(retained_files(&root), archived);
+
+    let history = root.join("views");
+    let restored = root.join("restored-views");
+    private_directory(&restored);
+    let log = history.join("views-v1.log");
+    let baseline = &before.iter().find(|(path, _)| *path == log).unwrap().1;
+    let committed_log = fs::read(&log).unwrap();
+    let snapshot = format!("{}.nview", result["snapshot"].as_str().unwrap());
+    for (name, bytes) in [("views-v1.log", baseline.clone()), (&snapshot, fs::read(history.join(&snapshot)).unwrap())] {
+        let path = restored.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut restored_config = config.clone();
+    restored_config["directories"]["view_history"] = json!(restored);
+    restored_config["policy"]["transport"]["curl"] = json!("unused-curl");
+    fs::write(&input, serde_json::to_vec(&restored_config).unwrap()).unwrap();
+    let resumed = finish_attempt();
+    assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
+    assert!(!String::from_utf8_lossy(&resumed.stdout).contains(root.to_str().unwrap()));
+    let resumed: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(resumed["action"], "appended_checkpoint");
+    assert_eq!(resumed["capture_manifest"], result["capture_manifest"]);
+    assert_eq!(resumed["checkpoint"], result["checkpoint"]);
+    assert_eq!(resumed["action_permission"], "none");
+    assert_eq!(fs::read(restored.join("views-v1.log")).unwrap(), committed_log);
+    let again = finish_attempt();
+    assert!(again.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&again.stdout).unwrap()["action"], "already_recorded");
+    assert_eq!(fs::read(restored.join("views-v1.log")).unwrap(), committed_log);
+    assert_eq!(retained_files(&root), archived);
+
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let duplicate = observe("--collect", &input);
     assert_eq!(serde_json::from_slice::<Value>(&duplicate.stderr).unwrap()["code"], "collection_attempt_exists");
     let mut changed = config.clone();
     changed["policy"]["short"]["create"] = json!(hex(&[33; 32]));
     fs::write(&input, serde_json::to_vec(&changed).unwrap()).unwrap();
     let wrong = observe("--collection-progress", &input);
+    assert_eq!(serde_json::from_slice::<Value>(&wrong.stderr).unwrap()["code"], "collection_attempt_selection");
+    let wrong = finish_attempt();
+    assert_eq!(wrong.status.code(), Some(1));
     assert_eq!(serde_json::from_slice::<Value>(&wrong.stderr).unwrap()["code"], "collection_attempt_selection");
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     let record_path = root.join("captures").join(format!("{attempt}.ncollect"));
@@ -748,6 +793,10 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     let incomplete: Value = serde_json::from_slice(&incomplete.stdout).unwrap();
     assert_eq!(incomplete["status"], "incomplete");
     assert!(incomplete.get("capture_manifest").is_none());
+    assert_eq!(fs::read(&record_path).unwrap(), torn);
+    let incomplete = finish_attempt();
+    assert_eq!(incomplete.status.code(), Some(1));
+    assert_eq!(serde_json::from_slice::<Value>(&incomplete.stderr).unwrap()["code"], "collection_attempt_incomplete");
     assert_eq!(fs::read(&record_path).unwrap(), torn);
     let mut invalid = record.clone();
     *invalid.last_mut().unwrap() ^= 1;

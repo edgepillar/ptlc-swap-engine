@@ -10,6 +10,9 @@ use super::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence
 
 const VIEW_REQUEST_IDS: u64 = 3;
 const MAX_ACCOUNT_READS: u64 = 14;
+const LEG_READS: usize = 7;
+
+pub(super) type PlannedReads = [Option<(Hash, u64)>; LEG_READS];
 
 pub struct ReclaimBlocks {
     pub send: Hash,
@@ -81,6 +84,26 @@ impl CollectionPlan {
         }
         Ok(digest.finalize().into())
     }
+
+    pub(super) fn planned_reads(&self) -> [PlannedReads; 2] {
+        let mut seen = Vec::new();
+        let mut next_id = self.first_request_id + VIEW_REQUEST_IDS;
+        [&self.short, &self.long].map(|leg| {
+            let Some(leg) = leg else { return [None; LEG_READS]; };
+            let reclaim = leg.reclaim.as_ref();
+            [Some(leg.create), leg.create_receive, leg.unlock_receive, leg.recipient_receive,
+                reclaim.map(|reclaim| reclaim.send), reclaim.and_then(|reclaim| reclaim.contract_receive),
+                reclaim.and_then(|reclaim| reclaim.funder_receive)].map(|hash| hash.map(|hash| {
+                if let Some(&read) = seen.iter().find(|(selected, _)| *selected == hash) {
+                    return read;
+                }
+                let read = (hash, next_id);
+                next_id += 1;
+                seen.push(read);
+                read
+            }))
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -120,17 +143,19 @@ struct VerifiedRecovery {
 }
 
 fn read_leg(
-    blocks: LegBlocks,
-    read: &mut impl FnMut(Hash) -> Result<Hash, CollectionError>,
-) -> Result<ResolutionRpcLegEvidence, CollectionError> {
-    let unlock = RpcLegEvidence { create: read(blocks.create)?, create_receive: blocks.create_receive.map(&mut *read).transpose()?,
-        unlock_receive: blocks.unlock_receive.map(&mut *read).transpose()?,
-        recipient_receive: blocks.recipient_receive.map(&mut *read).transpose()? };
-    let reclaim = blocks.reclaim.map(|blocks| -> Result<ReclaimReceipts, CollectionError> {
-        Ok(ReclaimReceipts { send: read(blocks.send)?, contract_receive: blocks.contract_receive.map(&mut *read).transpose()?,
-            funder_receive: blocks.funder_receive.map(&mut *read).transpose()? })
+    planned: PlannedReads,
+    read: &mut impl FnMut((Hash, u64)) -> Result<Hash, CollectionError>,
+) -> Result<Option<ResolutionRpcLegEvidence>, CollectionError> {
+    let [create, create_receive, unlock_receive, recipient_receive, reclaim_send, contract_receive, funder_receive] = planned;
+    let Some(create) = create else { return Ok(None); };
+    let unlock = RpcLegEvidence { create: read(create)?, create_receive: create_receive.map(&mut *read).transpose()?,
+        unlock_receive: unlock_receive.map(&mut *read).transpose()?,
+        recipient_receive: recipient_receive.map(&mut *read).transpose()? };
+    let reclaim = reclaim_send.map(|send| -> Result<ReclaimReceipts, CollectionError> {
+        Ok(ReclaimReceipts { send: read(send)?, contract_receive: contract_receive.map(&mut *read).transpose()?,
+            funder_receive: funder_receive.map(&mut *read).transpose()? })
     }).transpose()?;
-    Ok(ResolutionRpcLegEvidence { unlock, reclaim })
+    Ok(Some(ResolutionRpcLegEvidence { unlock, reclaim }))
 }
 
 fn commit_resolution(pending: PendingAppend<'_>, retained: RetainedResolution)
@@ -152,19 +177,27 @@ impl CaptureArchive {
         &self, rpc_archive: &ExchangeArchive, journal: &ReviewJournal<'_>, history: &ReviewHistory,
         id: Hash, plan: &CollectionPlan, funding: &funding::Opening, assets: &payout::Opening,
     ) -> Result<Option<RecoveryPreview>, CollectionError> {
-        let binding = plan.attempt_binding(id, journal.journal(), history.history())?;
+        self.verify_attempt(rpc_archive, journal.journal(), history.history(), id, plan, funding, assets)
+            .map(|verified| verified.map(|verified| verified.preview))
+    }
+
+    fn verify_attempt(
+        &self, rpc_archive: &ExchangeArchive, journal: &RecoveryJournal<'_>, history: &ViewHistory,
+        id: Hash, plan: &CollectionPlan, funding: &funding::Opening, assets: &payout::Opening,
+    ) -> Result<Option<VerifiedRecovery>, CollectionError> {
+        let binding = plan.attempt_binding(id, journal, history)?;
         let Some(reference) = self.read_collection_attempt(id, binding).map_err(CollectionError::Attempt)? else {
             return Ok(None);
         };
-        let verified = self.verify_collection(rpc_archive, journal.journal(), history.history(),
-            &reference.manifest, Some(&reference.snapshot), funding, assets)?;
+        let verified = self.verify_collection(rpc_archive, journal, history,
+            &reference.manifest, Some(&reference.snapshot), funding, assets, Some(plan))?;
         if verified.preview.retained.checkpoint.digest != reference.checkpoint
             || verified.preview.retained.checkpoint.tip != plan.expected_tip
             || verified.first_request_id != plan.first_request_id
         {
             return Err(CollectionError::Attempt(AttemptError::InvalidRecord));
         }
-        Ok(Some(verified.preview))
+        Ok(Some(verified))
     }
 
     /// Check the selected recovery against a shared read-only journal and history.
@@ -178,7 +211,7 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<RecoveryPreview, CollectionError> {
-        self.verify_collection(rpc_archive, journal.journal(), history.history(), manifest, snapshot, funding, assets)
+        self.verify_collection(rpc_archive, journal.journal(), history.history(), manifest, snapshot, funding, assets, None)
             .map(|verified| verified.preview)
     }
 
@@ -191,6 +224,7 @@ impl CaptureArchive {
         snapshot: Option<&Hash>,
         funding: &funding::Opening,
         assets: &payout::Opening,
+        plan: Option<&CollectionPlan>,
     ) -> Result<VerifiedRecovery, CollectionError> {
         let manifest = self.read_resolution_manifest(journal, manifest).map_err(CollectionError::Evidence)?;
         let snapshot = manifest.select_snapshot(snapshot).map_err(CollectionError::Evidence)?;
@@ -198,7 +232,7 @@ impl CaptureArchive {
         let (selection, _) = history.pinned_selection(id).ok_or(CollectionError::ProducerSelectionRequired)?;
         let candidate = history.preview_append(id, &transcript).map_err(CollectionError::History)?;
         let retained = Self::check_pending_resolution(rpc_archive, journal, &candidate,
-            selection.source_id, &manifest, funding, assets).map_err(CollectionError::Evidence)?;
+            selection.source_id, &manifest, funding, assets, plan).map_err(CollectionError::Evidence)?;
         let current_head = history.latest().map_err(CollectionError::History)?.map(|(checkpoint, _)| checkpoint.digest);
         let preview = RecoveryPreview { retained, current_head, already_recorded: candidate.already_recorded };
         Ok(VerifiedRecovery { preview, first_request_id: id, transcript })
@@ -275,6 +309,17 @@ impl<'a, 'terms> Collection<'a, 'terms> {
         self.finish(Some(snapshot), manifest, funding, assets)
     }
 
+    /// Complete a sealed attempt with the original selected plan and exclusive history ownership.
+    /// Returns the retained resolution and whether its checkpoint was already recorded.
+    pub fn finish_attempt(
+        &mut self, id: Hash, plan: &CollectionPlan, funding: &funding::Opening, assets: &payout::Opening,
+    ) -> Result<(RetainedResolution, bool), CollectionError> {
+        let verified = self.captures.verify_attempt(self.rpc_archive, self.journal, self.history, id, plan, funding, assets)?
+            .ok_or(CollectionError::Attempt(AttemptError::Incomplete))?;
+        let already_recorded = verified.preview.already_recorded;
+        Ok((self.finish_verified(verified)?, already_recorded))
+    }
+
     fn finish(
         &mut self,
         snapshot: Option<&Hash>,
@@ -283,7 +328,11 @@ impl<'a, 'terms> Collection<'a, 'terms> {
         assets: &payout::Opening,
     ) -> Result<RetainedResolution, CollectionError> {
         let verified = self.captures.verify_collection(self.rpc_archive, self.journal, self.history,
-            manifest, snapshot, funding, assets)?;
+            manifest, snapshot, funding, assets, None)?;
+        self.finish_verified(verified)
+    }
+
+    fn finish_verified(&mut self, verified: VerifiedRecovery) -> Result<RetainedResolution, CollectionError> {
         let pending = self.history.prepare_append(verified.first_request_id, &verified.transcript)
             .map_err(CollectionError::History)?;
         commit_resolution(pending, verified.preview.retained)
@@ -304,23 +353,21 @@ impl<'a, 'terms> Collection<'a, 'terms> {
             return Err(CollectionError::UnexpectedTip(pending.tip));
         }
 
-        // The view keeps its established three request IDs even when the final read is deferred.
-        let mut next_id = plan.first_request_id + VIEW_REQUEST_IDS;
+        let [short, long] = plan.planned_reads();
         let mut matched = Vec::new();
-        let mut read = |hash: Hash| -> Result<Hash, CollectionError> {
+        let mut read = |(hash, request_id)| -> Result<Hash, CollectionError> {
             if let Some(&(_, digest)) = matched.iter().find(|(block, _)| *block == hash) {
                 return Ok(digest);
             }
-            let request = account_rpc::Selection { source_id: selection.source_id, request_id: next_id, block_hash: hash };
-            next_id += 1;
+            let request = account_rpc::Selection { source_id: selection.source_id, request_id, block_hash: hash };
             let capture = account_rpc::fetch(source, request).map_err(|error| CollectionError::Account { hash, error })?
                 .ok_or(CollectionError::MissingBlock(hash))?;
             let digest = capture.receipt.digest();
             matched.push((hash, digest));
             Ok(digest)
         };
-        let short = plan.short.map(|blocks| read_leg(blocks, &mut read)).transpose()?;
-        let long = plan.long.map(|blocks| read_leg(blocks, &mut read)).transpose()?;
+        let short = read_leg(short, &mut read)?;
+        let long = read_leg(long, &mut read)?;
         let (view, transcript) = view::finish_pinned_read(source, pending, producers).map_err(CollectionError::View)?;
 
         let evidence = ResolutionRpcEvidence { short, long };

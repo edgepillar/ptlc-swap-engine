@@ -18,6 +18,7 @@ pub enum AttemptError {
     InvalidId,
     Exists,
     Missing,
+    Incomplete,
     InvalidRecord,
     Selection,
     Storage(io::Error),

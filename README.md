@@ -1616,15 +1616,20 @@ snapshot and checkpoint references before advancing the history.
 
 ```sh
 ptlc-observe --collection-progress OBSERVATION_CONFIG.json
+ptlc-recover --finish-attempt OBSERVATION_CONFIG.json
 ```
 
 This command opens the journal and history read-only and verifies the
 recorded references with the original plan, producer pins and agreement.
 It reports `append_checkpoint` or `already_recorded` when the retained
-evidence supports that disposition at the current history head. Use the
-returned manifest with `ptlc-recover` to finish a pending local checkpoint.
-An incomplete attempt gives no recovery reference. Each identifier is
-single-use, including after an interrupted write or a failed RPC read.
+evidence supports that disposition at the current history head.
+`--finish-attempt` uses the same observation config, with exclusive
+history ownership and a read-only journal. It rechecks the ordered
+account block selections and exact request identities before appending
+one pending local checkpoint or reporting `already_recorded`. Both
+commands read local files. An incomplete attempt gives no recovery
+reference. Each identifier is single-use within its archive, including
+after an interrupted write or a failed RPC read.
 
 ### Inspect a short witness
 

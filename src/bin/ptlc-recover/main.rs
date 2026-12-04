@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 #[path = "../common/config.rs"]
 mod config;
+#[path = "../common/collection_config.rs"]
+mod collection_config;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +32,9 @@ fn recovery_error(error: CollectionError) -> &'static str {
         CollectionError::Evidence(CaptureError::History(view_history::Error::MissingCheckpoint)) => "checkpoint_mismatch",
         CollectionError::Evidence(CaptureError::AccountRead(_)) => "rpc_archive",
         CollectionError::Evidence(CaptureError::CandidateSelection) => "candidate_selection",
+        CollectionError::Evidence(CaptureError::CollectionSelection) => "collection_attempt_account_selection",
         CollectionError::Evidence(CaptureError::Resolution(_)) => "resolution_evidence",
+        CollectionError::Attempt(error) => collection_config::attempt_error(error),
         _ => "capture_manifest",
     }
 }
@@ -85,15 +89,40 @@ fn run(action: Action, path: &Path) -> Result<Value, &'static str> {
     }
 }
 
+fn finish_attempt(path: &Path) -> Result<Value, &'static str> {
+    let inputs = collection_config::parse(&config::read_config_bytes(path)?)?;
+    let attempt = inputs.policy.collection_attempt.ok_or("collection_attempt_required")?.0;
+    if inputs.policy.transport.source_id()? != inputs.anchor.source_id {
+        return Err("source_selection");
+    }
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
+    let required = inputs.policy.required_checkpoint.map(|value| value.0);
+    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
+    let paths = inputs.directories;
+    let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
+    let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
+    let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required).map_err(history_error)?;
+    let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
+    let (retained, already_recorded) = collection.finish_attempt(attempt, &inputs.policy.plan(), &inputs.funding, &inputs.assets)
+        .map_err(recovery_error)?;
+    let mut reported = result("ptlc-nom-collection-attempt-recovery-result-v1", &retained);
+    reported["collection_attempt"] = json!(config::hex(&attempt));
+    reported["action"] = json!(if already_recorded { "already_recorded" } else { "appended_checkpoint" });
+    reported["action_permission"] = json!("none");
+    Ok(reported)
+}
+
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next()) {
         (Some(flag), None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-recover --check RECOVERY_CONFIG.json\n       ptlc-recover --finish RECOVERY_CONFIG.json");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-recover --check RECOVERY_CONFIG.json\n       ptlc-recover --finish RECOVERY_CONFIG.json\n       ptlc-recover --finish-attempt OBSERVATION_CONFIG.json");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None) if flag == "--check" => run(Action::Check, Path::new(&path)),
         (Some(flag), Some(path), None) if flag == "--finish" => run(Action::Finish, Path::new(&path)),
+        (Some(flag), Some(path), None) if flag == "--finish-attempt" => finish_attempt(Path::new(&path)),
         _ => Err("usage"),
     };
     match outcome {

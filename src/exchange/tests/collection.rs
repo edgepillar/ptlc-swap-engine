@@ -477,14 +477,16 @@ fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
         let mut history = ViewHistory::open_pinned(&history_path, anchor,
             producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
         let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
-        let finished = collection.finish_manifest(&manifest, &test.funding, &test.assets).unwrap();
+        let (finished, already_recorded) = collection.finish_attempt(CRASH_ATTEMPT, &plan, &test.funding, &test.assets).unwrap();
+        assert_eq!(already_recorded, committed);
         assert_eq!(finished.digest, manifest);
         assert_eq!(finished.checkpoint, preview.retained.checkpoint);
         assert_eq!(finished.observation, preview.retained.observation);
         let raw_at_finish = fs::read(&log).unwrap();
         assert_eq!(raw_at_finish.len(), baseline.len() + 64);
         assert!(raw_at_finish.starts_with(&raw_at_reopen));
-        let repeated = collection.finish_manifest(&manifest, &test.funding, &test.assets).unwrap();
+        let (repeated, already_recorded) = collection.finish_attempt(CRASH_ATTEMPT, &plan, &test.funding, &test.assets).unwrap();
+        assert!(already_recorded);
         assert_eq!(repeated.digest, manifest);
         assert_eq!(fs::read(&log).unwrap(), raw_at_finish);
         assert_eq!(fs::read_dir(&capture_path).unwrap().count(), 2);
