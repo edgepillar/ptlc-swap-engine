@@ -116,6 +116,13 @@ fn observation(original: &StoredOriginal) -> ShortObservation<'_> {
     ShortObservation { selection: selection(original), receipt_digest: [2; 32] }
 }
 
+fn handoff_selection(reviewed_checkpoint: Hash, original: &StoredOriginal, review_receipt_digest: Hash) -> HandoffSelection {
+    HandoffSelection {
+        reviewed_checkpoint, original_digest: original.original_digest,
+        block_hash: original.block_hash, review_receipt_digest,
+    }
+}
+
 pub(super) const SHORT_RPC: &[u8] = include_bytes!("../fixtures/nom_short_rpc_v1.json");
 const LONG_RPC: &[u8] = include_bytes!("../fixtures/nom_long_rpc_v1.json");
 
@@ -163,6 +170,8 @@ fn retains_completion_and_handoff_in_separate_durable_steps() {
 
     let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
+    let selection = handoff_selection(journal.checkpoint().unwrap(), &fixtures.long, [3; 32]);
+    assert!(matches!(journal.prepare_selected_handoff(selection), Err(Error::OutOfOrder)));
     assert_eq!(journal.prepare_handoff().unwrap(), fixtures.long);
 }
 
@@ -381,6 +390,11 @@ fn crash_child() {
             pause();
         }
         "handoff" => { journal.prepare_handoff_with(pause).unwrap(); }
+        "selected-handoff" => {
+            let receipt = Value::String(env::var("PTLC_RECOVERY_TEST_RECEIPT").unwrap());
+            let selection = handoff_selection(journal.checkpoint().unwrap(), &fixtures.long, fixed_hex(&receipt));
+            journal.prepare_selected_handoff_with(selection, pause).unwrap();
+        }
         _ => panic!("unknown crash cut"),
     }
 }
@@ -512,6 +526,61 @@ fn kill_after_handoff_preserves_unknown_and_the_exact_bytes() {
     let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
     assert_eq!(journal.prepare_handoff().unwrap(), fixtures.long);
+}
+
+#[test]
+fn selected_handoff_requires_the_exact_checkpoint_and_long_original() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    journal.recover(observation(&fixtures.short)).unwrap();
+    let earlier = journal.checkpoint().unwrap();
+    journal.retain_long(selection(&fixtures.long)).unwrap();
+    let reviewed = journal.checkpoint().unwrap();
+    let original = handoff_selection(reviewed, &fixtures.long, [3; 32]);
+
+    let stale = HandoffSelection { reviewed_checkpoint: earlier, ..original };
+    assert!(matches!(journal.prepare_selected_handoff(stale), Err(Error::Observation)));
+    let empty_receipt = HandoffSelection { review_receipt_digest: [0; 32], ..original };
+    assert!(matches!(journal.prepare_selected_handoff(empty_receipt), Err(Error::Observation)));
+    assert_eq!(fixtures.long.block_hash, fixtures.long_alias.block_hash);
+    let alias = handoff_selection(reviewed, &fixtures.long_alias, original.review_receipt_digest);
+    assert!(matches!(journal.prepare_selected_handoff(alias), Err(Error::DifferentOriginal)));
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+    assert_eq!(journal.checkpoint().unwrap(), reviewed);
+
+    assert_eq!(journal.prepare_selected_handoff(original).unwrap(), fixtures.long);
+    assert_ne!(journal.checkpoint().unwrap(), reviewed);
+    assert_eq!(journal.selected_handoff().unwrap(), Some(original));
+}
+
+#[test]
+fn killed_selected_handoff_reopens_with_only_the_recorded_selection() {
+    let fixtures = fixtures();
+    let terms = PreparedTerms::new(&fixtures.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    journal.recover(observation(&fixtures.short)).unwrap();
+    journal.retain_long(selection(&fixtures.long)).unwrap();
+    let original = handoff_selection(journal.checkpoint().unwrap(), &fixtures.long, [3; 32]);
+    drop(journal);
+    kill_after_sync(&path, "selected-handoff", &terms, Some(original.review_receipt_digest));
+
+    let review = RecoveryJournal::open_for_review(&path, &terms).unwrap();
+    assert_eq!(review.status().unwrap(), Status::HandoffOutcomeUnknown);
+    assert_eq!(review.selected_handoff().unwrap(), Some(original));
+    let after = review.checkpoint().unwrap();
+    drop(review);
+    let mut journal = RecoveryJournal::open_with_checkpoint(&path, &terms, Some(after)).unwrap();
+    let other_receipt = HandoffSelection { review_receipt_digest: [4; 32], ..original };
+    let current_tail = HandoffSelection { reviewed_checkpoint: after, ..original };
+    assert!(matches!(journal.prepare_selected_handoff(other_receipt), Err(Error::Observation)));
+    assert!(matches!(journal.prepare_selected_handoff(current_tail), Err(Error::Observation)));
+    assert!(matches!(journal.prepare_handoff(), Err(Error::OutOfOrder)));
+    assert_eq!(journal.prepare_selected_handoff(original).unwrap(), fixtures.long);
+    assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
+    assert_eq!(journal.checkpoint().unwrap(), after);
 }
 
 #[test]

@@ -226,6 +226,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 .map_err(|_| "long_membership")?;
             report::long_original(original, change)
         };
+        if let Some(selection) = journal.selected_handoff().map_err(config::journal_error)? {
+            long_report["selected_handoff"] = json!({
+                "reviewed_checkpoint":config::hex(&selection.reviewed_checkpoint),
+                "review_receipt_digest":config::hex(&selection.review_receipt_digest),
+            });
+        }
         if pins.include_account_progress || pins.include_handoff_sender_check {
             let progress = history.reconcile_handoff_account_progress(baseline, head, &journal)
                 .map_err(|_| "handoff_account_progress")?;

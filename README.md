@@ -890,6 +890,25 @@ for independent assessment.
    bytes and both identifiers. A repeated explicit request returns the same
    original and leaves the outcome unknown.
 
+`prepare_selected_handoff` also requires the exact reviewed journal tail,
+the retained long original's SHA-256 and NoM block hash, and a nonzero review
+receipt digest. The first request syncs a handoff frame containing the
+receipt digest. Its predecessor is the reviewed checkpoint. The retained
+long original is fixed by the preceding journal frames.
+
+After reopening, repeating the entire selection returns the same bytes
+at the same journal tail. The journal continues to report
+`HandoffOutcomeUnknown`. The caller verifies the receipt and applies
+the handoff policy. `ReviewJournal::selected_handoff` exposes the recorded
+selection for read-only reconciliation. When a retained long original is
+reviewed through the CLI, `selected_handoff` carries the reviewed
+checkpoint and receipt digest in the report and its receipt.
+
+Existing handoff frames retain their unbound format. The selected handoff
+uses event tag `6` followed by the 32-byte receipt digest. Readers that
+predate this format refuse journals containing the new event.
+[Native selected handoff verification](evidence/nom-selected-handoff-native.json).
+
 ## Observed RPC sends
 
 `recover_from_rpc` accepts one exact block JSON object from an admitted

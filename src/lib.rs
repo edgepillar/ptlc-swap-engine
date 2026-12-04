@@ -270,7 +270,13 @@ enum Event {
     Charge(Hash, ShortEvidence),
     Completion(Signature),
     LongOriginal(StoredOriginal),
-    Handoff,
+    Handoff(HandoffRecord),
+}
+
+#[derive(Clone, Copy)]
+enum HandoffRecord {
+    Legacy,
+    Selected(Hash),
 }
 
 impl Event {
@@ -294,7 +300,8 @@ impl Event {
                 original.encode_into(&mut bytes);
                 bytes
             }
-            Self::Handoff => vec![4],
+            Self::Handoff(HandoffRecord::Legacy) => vec![4],
+            Self::Handoff(HandoffRecord::Selected(receipt)) => std::iter::once(6).chain(*receipt).collect(),
         }
     }
 
@@ -312,7 +319,8 @@ impl Event {
             }
             Some((2, body)) => Ok(Self::Completion(fixed(body)?)),
             Some((3, body)) => Ok(Self::LongOriginal(StoredOriginal::decode(body)?)),
-            Some((4, [])) => Ok(Self::Handoff),
+            Some((4, [])) => Ok(Self::Handoff(HandoffRecord::Legacy)),
+            Some((6, body)) => Ok(Self::Handoff(HandoffRecord::Selected(fixed(body)?))),
             _ => Err(Error::InvalidJournal),
         }
     }
@@ -323,7 +331,7 @@ struct State {
     short: Option<(Hash, ShortEvidence)>,
     completion: Option<Signature>,
     long: Option<StoredOriginal>,
-    handoff: bool,
+    handoff: Option<HandoffRecord>,
 }
 
 impl State {
@@ -337,7 +345,7 @@ impl State {
 
     fn status(&self) -> Status {
         match (&self.short, &self.completion, &self.long, self.handoff) {
-            (_, _, _, true) => Status::HandoffOutcomeUnknown,
+            (_, _, _, Some(_)) => Status::HandoffOutcomeUnknown,
             (_, _, Some(_), _) => Status::LongOriginalRetained,
             (_, Some(_), _, _) => Status::LongCompletionRetained,
             (Some(_), _, _, _) => Status::RecoveryOutcomeUnknown,
@@ -362,7 +370,9 @@ impl State {
                 let completion = self.completion.as_ref().ok_or(Error::OutOfOrder)?;
                 recovery.check_long_original(completion, &long.verify()?).map_err(Error::Recovery)?;
             }
-            (Status::LongOriginalRetained, Event::Handoff) => (),
+            (Status::LongOriginalRetained, Event::Handoff(HandoffRecord::Selected(receipt)))
+                if *receipt == [0; 32] => return Err(Error::Observation),
+            (Status::LongOriginalRetained, Event::Handoff(_)) => (),
             _ => return Err(Error::OutOfOrder),
         }
         persist(&event)?;
@@ -370,7 +380,7 @@ impl State {
             Event::Charge(receipt, short) => self.short = Some((receipt, short)),
             Event::Completion(completion) => self.completion = Some(completion),
             Event::LongOriginal(long) => self.long = Some(long),
-            Event::Handoff => self.handoff = true,
+            Event::Handoff(record) => self.handoff = Some(record),
         }
         Ok(())
     }
@@ -433,6 +443,15 @@ pub struct LongOriginalReview {
     pub block_hash: Hash,
 }
 
+/// Exact long original and review selected before a possible handoff.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HandoffSelection {
+    pub reviewed_checkpoint: Hash,
+    pub original_digest: Hash,
+    pub block_hash: Hash,
+    pub review_receipt_digest: Hash,
+}
+
 impl<'a> ReviewJournal<'a> {
     pub fn status(&self) -> Result<Status, Error> {
         self.0.status()
@@ -455,6 +474,11 @@ impl<'a> ReviewJournal<'a> {
             checkpoint, status: self.0.state.status(), original_digest: original.original_digest,
             block_hash: original.block_hash,
         }))
+    }
+
+    /// Read a recorded handoff selection without returning original bytes.
+    pub fn selected_handoff(&self) -> Result<Option<HandoffSelection>, Error> {
+        self.0.selected_handoff()
     }
 
     /// Compare retained histories under the same terms and their held read locks.
@@ -652,11 +676,57 @@ impl<'a> RecoveryJournal<'a> {
 
     fn prepare_handoff_with(&mut self, after_handoff: impl FnOnce()) -> Result<StoredOriginal, Error> {
         self.log.check()?;
-        if !self.state.handoff {
-            self.append(Event::Handoff)?;
+        match self.state.handoff {
+            None => self.append(Event::Handoff(HandoffRecord::Legacy))?,
+            Some(HandoffRecord::Legacy) => (),
+            Some(HandoffRecord::Selected(_)) => return Err(Error::OutOfOrder),
         }
         after_handoff();
         self.state.long.clone().ok_or(Error::OutOfOrder)
+    }
+
+    /// Sync a handoff selection before returning the retained long original.
+    /// The caller verifies the review receipt and decides whether to disclose the bytes.
+    pub fn prepare_selected_handoff(&mut self, selection: HandoffSelection) -> Result<StoredOriginal, Error> {
+        self.prepare_selected_handoff_with(selection, || {})
+    }
+
+    fn prepare_selected_handoff_with(
+        &mut self, selection: HandoffSelection, after_handoff: impl FnOnce(),
+    ) -> Result<StoredOriginal, Error> {
+        let checkpoint = self.checkpoint()?;
+        let original = self.state.long.as_ref().ok_or(Error::OutOfOrder)?;
+        if selection.original_digest != original.original_digest || selection.block_hash != original.block_hash {
+            return Err(Error::DifferentOriginal);
+        }
+        match self.state.handoff {
+            None if selection.reviewed_checkpoint == checkpoint => {
+                self.append(Event::Handoff(HandoffRecord::Selected(selection.review_receipt_digest)))?;
+            }
+            Some(HandoffRecord::Selected(_)) if self.selected_handoff()? == Some(selection) => (),
+            Some(HandoffRecord::Legacy) => return Err(Error::OutOfOrder),
+            _ => return Err(Error::Observation),
+        }
+        after_handoff();
+        self.state.long.clone().ok_or(Error::OutOfOrder)
+    }
+
+    fn selected_handoff(&self) -> Result<Option<HandoffSelection>, Error> {
+        let checkpoints = self.log.checkpoints()?;
+        let Some(HandoffRecord::Selected(review_receipt_digest)) = self.state.handoff else {
+            return Ok(None);
+        };
+        // The terminal handoff frame links to the checkpoint that was reviewed.
+        let [.., reviewed_checkpoint, _] = checkpoints else {
+            return Err(Error::InvalidJournal);
+        };
+        let original = self.state.long.as_ref().ok_or(Error::InvalidJournal)?;
+        Ok(Some(HandoffSelection {
+            reviewed_checkpoint: *reviewed_checkpoint,
+            original_digest: original.original_digest,
+            block_hash: original.block_hash,
+            review_receipt_digest,
+        }))
     }
 }
 

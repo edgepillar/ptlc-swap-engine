@@ -2911,8 +2911,15 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     }
     assert_eq!(retained_files(&root), archived);
 
+    let document: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    let review_receipt_digest: [u8; 32] = bytes(&document["digest"]);
     let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
-    journal.prepare_handoff().unwrap();
+    journal.prepare_selected_handoff(ptlc_swap_engine::HandoffSelection {
+        reviewed_checkpoint: original.checkpoint,
+        original_digest: original.original_digest,
+        block_hash: original.block_hash,
+        review_receipt_digest,
+    }).unwrap();
     let after = journal.checkpoint().unwrap();
     drop(journal);
     let archived = retained_files(&root);
@@ -2929,7 +2936,18 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     assert_eq!(report["retained_long_original"]["handoff_checks"]["journal"],
         json!({"status":"unknown","reason":"handoff_outcome_unknown"}));
     assert_eq!(report["retained_long_original"]["original_sha256"], hex(&original.original_digest));
+    assert_eq!(report["retained_long_original"]["selected_handoff"], json!({
+        "reviewed_checkpoint":pin,
+        "review_receipt_digest":hex(&review_receipt_digest),
+    }));
     assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    let after_receipt = root.join("bound handoff receipt.json");
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["payload"]["report"]["retained_long_original"], report["retained_long_original"]);
+    fs::write(&after_receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &after_receipt).status.success());
     assert_eq!(retained_files(&root), archived);
 }
 
