@@ -614,13 +614,26 @@ that conflicts with the retained payout context is reported explicitly.
 The receipt carries the observations and the classification with no
 action permission.
 
-The macOS ARM64 run passed 36 selected cases. The modeled cases cover the
+Engine `906633fdc684522d064a519b95ae6dfa5a737c87` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 36 selected cases on
+macOS ARM64 and 61 on the offline Linux ARM64 guest. The modeled cases cover the
 same payout after reinclusion, a method error on a replacement view, and a
 payout versus reclaim conflict. They also cover a changed send confirmation,
 a receive at the send's height, and a displaced or separately included
 payout child. The CLI verifies that a disabled option keeps the existing
 receipt bytes and refuses reconciliation without a retained source.
 [macOS retained handoff reconciliation evidence](evidence/nom-retained-handoff-reconciliation-native.json).
+[Linux retained handoff reconciliation evidence](evidence/nom-retained-handoff-reconciliation-native-linux-arm64.json).
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --retained-handoff-reconciliation \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker matches the original native streams and verifies the source
+projection. With Git objects alone, `--source-only "$EVIDENCE_REVISION"`
+verifies the source inventory and reports the recorded counts.
 
 ## External review of the frozen reference
 

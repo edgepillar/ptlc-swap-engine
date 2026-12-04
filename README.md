@@ -1918,10 +1918,13 @@ included later, and the view carries no conflicting payout child. A
 captured recipient receive can add credit evidence to the same Unlock
 outcome. A different captured Unlock result, or a captured reclaim while
 the retained payout context still holds, reports `conflicting_outcomes`.
-If only one side supplies evidence, the relation is `retained_context_only`
-or `captured_outcome_only`. It is `not_established` when neither qualifies.
+An earlier context with no newly observed Unlock or conflict is
+`retained_context_only`. A captured Unlock or reclaim with no supported
+earlier context is `captured_outcome_only`. If neither supplies evidence,
+the relation is `not_established`.
 The receipt binds both classifications and retains their observations.
 [macOS retained handoff reconciliation evidence](evidence/nom-retained-handoff-reconciliation-native.json).
+[Linux retained handoff reconciliation evidence](evidence/nom-retained-handoff-reconciliation-native-linux-arm64.json).
 
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest
