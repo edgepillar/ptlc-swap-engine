@@ -2,7 +2,7 @@
 
 use std::{num::NonZeroU64, path::Path};
 
-use ptlc_swap_engine::PreparedTerms;
+use ptlc_swap_engine::{Error, HandoffSelection, PreparedTerms, RecoveryJournal, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -61,7 +61,9 @@ impl Pins {
     }
 }
 
-pub(super) fn check(config_path: &Path, receipt_path: &Path, pins_path: &Path) -> Result<Value, &'static str> {
+pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, record: bool)
+    -> Result<Value, &'static str>
+{
     let pins = Pins::read(pins_path)?;
     let inputs = config::read::<Limits, Hex<32>>(config_path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
@@ -70,13 +72,45 @@ pub(super) fn check(config_path: &Path, receipt_path: &Path, pins_path: &Path) -
     if saved.digest != pins.receipt_digest.0 {
         return Err("preflight_receipt_digest_mismatch");
     }
-    let replayed = receipt::build(evaluate(inputs, &terms, None, false)?);
+    let replayed = receipt::build(evaluate(&inputs, &terms, None, false)?);
     receipt::verify(&saved.bytes(), &replayed)?;
     let report = &replayed.document["payload"]["report"];
-    result(&report["retained_long_original"], &pins)
+    let (preflight, selection) = result(&report["retained_long_original"], &pins)?;
+    if !record {
+        return Ok(preflight);
+    }
+    record_selection(&inputs, &terms, &pins, selection.ok_or("handoff_preflight_not_ready")?)
 }
 
-fn result(original: &Value, pins: &Pins) -> Result<Value, &'static str> {
+fn record_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pins: &Pins, selection: HandoffSelection)
+    -> Result<Value, &'static str>
+{
+    let producers = inputs.producer_pins(pins.producer_selection.0)?;
+    let mut journal = RecoveryJournal::open_with_checkpoint(&inputs.directories.journal, terms,
+        Some(selection.reviewed_checkpoint)).map_err(config::journal_error)?;
+    let history = ViewHistory::open_pinned_for_review(&inputs.directories.view_history, inputs.anchor,
+        producers, Some(pins.view_head.0)).map_err(|_| "view_history")?;
+    let checkpoint = journal.record_selected_handoff(selection, &history, pins.view_head.0, pins.producer_selection.0)
+        .map_err(|error| match error {
+            Error::Observation | Error::OutOfOrder | Error::DifferentOriginal => "handoff_selection_changed",
+            _ => "handoff_record_state_unconfirmed",
+        })?;
+    Ok(json!({
+        "schema":"ptlc-nom-handoff-selection-record-v1", "status":"handoff_outcome_unknown",
+        "scope":"selected_momentum_view", "view_head":hex(&pins.view_head.0),
+        "journal_checkpoint":hex(&checkpoint), "selection":selection_report(&selection),
+        "account_pool_frontier":"not_established", "action_permission":"none",
+    }))
+}
+
+fn selection_report(selection: &HandoffSelection) -> Value {
+    json!({
+        "reviewed_checkpoint":hex(&selection.reviewed_checkpoint), "original_digest":hex(&selection.original_digest),
+        "block_hash":hex(&selection.block_hash), "review_receipt_digest":hex(&selection.review_receipt_digest),
+    })
+}
+
+fn result(original: &Value, pins: &Pins) -> Result<(Value, Option<HandoffSelection>), &'static str> {
     let checks = &original["handoff_checks"];
     let candidate = &checks["selected_view_candidate"];
     let status = candidate["status"].as_str().ok_or("handoff_candidate_required")?;
@@ -84,29 +118,32 @@ fn result(original: &Value, pins: &Pins) -> Result<Value, &'static str> {
     let signed_entry = ["current_entry", "funding_write", "reclaim_policy", "deadline"].iter()
         .all(|name| checks["entry"][*name]["status"] == "observed");
     let selection = match status {
-        "checks_passed_in_selected_view" if signed_entry => json!({
-            "reviewed_checkpoint":hex(&pins.journal_checkpoint.0),
-            "original_digest":original["original_sha256"],
-            "block_hash":original["block_hash"],
-            "review_receipt_digest":hex(&pins.receipt_digest.0),
+        "checks_passed_in_selected_view" if signed_entry => Some(HandoffSelection {
+            reviewed_checkpoint: pins.journal_checkpoint.0,
+            original_digest: original["original_sha256"].as_str().and_then(Hex::<32>::parse)
+                .ok_or("handoff_candidate_required")?.0,
+            block_hash: original["block_hash"].as_str().and_then(Hex::<32>::parse)
+                .ok_or("handoff_candidate_required")?.0,
+            review_receipt_digest: pins.receipt_digest.0,
         }),
         "checks_passed_in_selected_view" => {
             blockers.push(json!({"status":"missing", "reason":"signed_entry_evidence_required"}));
-            Value::Null
+            None
         }
-        "incomplete" | "conflict" | "handoff_outcome_unknown" => Value::Null,
+        "incomplete" | "conflict" | "handoff_outcome_unknown" => None,
         _ => return Err("handoff_candidate_required"),
     };
-    let status = if status == "checks_passed_in_selected_view" && selection.is_null() { "incomplete" } else { status };
-    Ok(json!({
+    let status = if status == "checks_passed_in_selected_view" && selection.is_none() { "incomplete" } else { status };
+    let report = json!({
         "schema":"ptlc-nom-handoff-preflight-v1", "status":status, "blockers":blockers,
         "scope":"selected_momentum_view",
         "receipt_digest":hex(&pins.receipt_digest.0), "view_head":hex(&pins.view_head.0),
         "journal_checkpoint":hex(&pins.journal_checkpoint.0), "reference_time":pins.reference_time.get(),
         "terms_binding":hex(&pins.terms_binding.0), "capture_manifest":hex(&pins.capture_manifest.0),
         "producer_selection":hex(&pins.producer_selection.0),
-        "selection":selection, "account_pool_frontier":"not_established", "action_permission":"none",
-    }))
+        "selection":selection.as_ref().map(selection_report), "account_pool_frontier":"not_established", "action_permission":"none",
+    });
+    Ok((report, selection))
 }
 
 #[cfg(test)]
@@ -126,23 +163,25 @@ mod tests {
             "original_sha256":hex(&[7; 32]), "block_hash":hex(&[8; 32]),
             "handoff_checks":{"selected_view_candidate":{"status":"checks_passed_in_selected_view", "blockers":[]}},
         });
-        let missing = result(&review, &pins).unwrap();
+        let (missing, selection) = result(&review, &pins).unwrap();
         assert_eq!(missing["status"], "incomplete");
         assert_eq!(missing["blockers"][0]["reason"], "signed_entry_evidence_required");
         assert!(missing["selection"].is_null());
+        assert!(selection.is_none());
 
         review["handoff_checks"]["entry"] = json!({
             "current_entry":{"status":"observed"}, "funding_write":{"status":"observed"},
             "reclaim_policy":{"status":"observed"}, "deadline":{"status":"observed"},
         });
-        let ready = result(&review, &pins).unwrap();
+        let (ready, selection) = result(&review, &pins).unwrap();
         assert_eq!(ready["status"], "checks_passed_in_selected_view");
         assert_eq!(ready["selection"], json!({
             "reviewed_checkpoint":hex(&[2; 32]), "review_receipt_digest":hex(&[1; 32]),
             "original_digest":hex(&[7; 32]), "block_hash":hex(&[8; 32]),
         }));
         assert_eq!(ready["action_permission"], "none");
+        assert_eq!(selection.unwrap().original_digest, [7; 32]);
         review["handoff_checks"]["selected_view_candidate"]["status"] = json!("handoff_outcome_unknown");
-        assert!(result(&review, &pins).unwrap()["selection"].is_null());
+        assert!(result(&review, &pins).unwrap().1.is_none());
     }
 }

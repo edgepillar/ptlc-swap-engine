@@ -210,6 +210,13 @@ impl ReviewHistory {
         self.0.checked_view(digest)
     }
 
+    pub(crate) fn checked_current_view(&self, digest: &Hash) -> Result<View, Error> {
+        if self.0.checkpoints.last().map(|entry| &entry.digest) != Some(digest) {
+            return Err(Error::CheckpointOrder);
+        }
+        self.checked_view(digest).map(|(_, view)| view)
+    }
+
     /// Identify the checked log and every distinct snapshot it references.
     pub fn fingerprints(&self) -> Result<ViewHistoryFiles, Error> {
         let log = FileFingerprint::of(&self.0.checked_log_bytes()?);

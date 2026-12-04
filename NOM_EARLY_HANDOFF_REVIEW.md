@@ -469,6 +469,26 @@ account-pool frontier is unestablished and its action permission is
 [macOS preflight evidence](evidence/nom-handoff-preflight-native.json).
 [Linux preflight evidence](evidence/nom-handoff-preflight-native-linux-arm64.json).
 
+### Record a fresh, verified selection
+
+The offline recorder replays the receipt against separate pins. It holds
+an exclusive journal lock and a shared, producer-pinned history lock when
+checking the two exact tails and syncing the receipt digest. The returned
+checkpoint identifies an unknown outcome and carries no permission to
+disclose the retained original. An interruption may leave the frame
+durable, so inspect the journal before any retry.
+
+The macOS ARM64 run passed 29 selected cases. The storage test uses the
+retained synthetic original and producer-pinned history together with
+a modeled selection. It refuses an earlier view, an earlier view
+selected through a historical reader, different producer or original
+identities, and a duplicate record. The alternative history writer is
+excluded by the shared guard. Reopening recovers the receipt link and
+unknown outcome. The CLI tests use retained captures and show refusal
+when preflight is incomplete or the journal has already advanced. A
+complete signed positive fixture for the CLI remains an evidence need.
+[macOS recording evidence](evidence/nom-handoff-selection-record-native.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference

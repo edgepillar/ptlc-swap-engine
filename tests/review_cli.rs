@@ -3178,6 +3178,15 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
     write(&pins, &selected);
     let preflight = || Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
         .arg("--preflight-handoff").arg(&input).arg(&saved).arg(&pins).output().unwrap();
+    let record = || Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
+        .arg("--record-handoff-selection").arg(&input).arg(&saved).arg(&pins).output().unwrap();
+    let expect_record_error = |code| {
+        let output = record();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-handoff-selection-record-error-v1", "code":code}));
+    };
     let expect_error = |code| {
         let output = preflight();
         assert_eq!(output.status.code(), Some(1));
@@ -3217,6 +3226,8 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
         assert_eq!(retained_files(&root), archived);
     }
 
+    expect_record_error("handoff_preflight_not_ready");
+    assert_eq!(retained_files(&root), archived);
     let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
     journal.prepare_selected_handoff(ptlc_swap_engine::HandoffSelection {
         reviewed_checkpoint: original.checkpoint, original_digest: original.original_digest,
@@ -3226,7 +3237,56 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
     let archived = retained_files(&root);
     let _read_only = ReadOnlyStores::protect(&root);
     expect_error("long_journal_checkpoint_mismatch");
+    expect_record_error("long_journal_checkpoint_mismatch");
     assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
+fn handoff_selection_record_rechecks_both_heads_under_lock() {
+    let root = directory();
+    let input = root.join("record selection.json");
+    let (config, baseline) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let original = inputs.open_journal(&terms).unwrap().review_long_original().unwrap().unwrap();
+    let head = bytes(&inputs.policy["expected_head"]);
+    let producer_selection = bytes(&inputs.policy["producer_selection"]);
+    let producers = inputs.producer_pins(producer_selection).unwrap();
+    let selection = ptlc_swap_engine::HandoffSelection {
+        reviewed_checkpoint: original.checkpoint, original_digest: original.original_digest,
+        block_hash: original.block_hash, review_receipt_digest: [8; 32],
+    };
+    assert_ne!(baseline, head);
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    let open_history = || ViewHistory::open_pinned_for_review(&inputs.directories.view_history,
+        inputs.anchor, producers.clone(), Some(baseline)).unwrap();
+    {
+        let history = open_history().at_checkpoint(&baseline).unwrap();
+        assert!(matches!(journal.record_selected_handoff(selection, &history, baseline, producer_selection),
+            Err(ptlc_swap_engine::Error::Observation)));
+    }
+    let history = open_history();
+    assert!(matches!(journal.record_selected_handoff(selection, &history, baseline, producer_selection),
+        Err(ptlc_swap_engine::Error::Observation)));
+    assert!(matches!(journal.record_selected_handoff(selection, &history, head, [4; 32]),
+        Err(ptlc_swap_engine::Error::Observation)));
+    let wrong_original = ptlc_swap_engine::HandoffSelection { original_digest: [4; 32], ..selection };
+    assert!(matches!(journal.record_selected_handoff(wrong_original, &history, head, producer_selection),
+        Err(ptlc_swap_engine::Error::DifferentOriginal)));
+    assert_eq!(journal.checkpoint().unwrap(), selection.reviewed_checkpoint);
+    assert!(ViewHistory::open_pinned(&inputs.directories.view_history, inputs.anchor, producers, Some(head)).is_err());
+
+    let checkpoint = journal.record_selected_handoff(selection, &history, head, producer_selection).unwrap();
+    assert_ne!(checkpoint, selection.reviewed_checkpoint);
+    assert!(matches!(journal.record_selected_handoff(selection, &history, head, producer_selection),
+        Err(ptlc_swap_engine::Error::Observation)));
+    assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+    drop((history, journal));
+
+    let review = RecoveryJournal::open_for_review_with_checkpoint(&inputs.directories.journal, &terms, Some(checkpoint)).unwrap();
+    assert_eq!(review.status().unwrap(), ptlc_swap_engine::Status::HandoffOutcomeUnknown);
+    assert_eq!(review.selected_handoff().unwrap(), Some(selection));
 }
 
 #[test]

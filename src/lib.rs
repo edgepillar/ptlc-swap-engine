@@ -704,6 +704,28 @@ impl<'a> RecoveryJournal<'a> {
     fn prepare_selected_handoff_with(
         &mut self, selection: HandoffSelection, after_handoff: impl FnOnce(),
     ) -> Result<StoredOriginal, Error> {
+        self.sync_selected_handoff(selection)?;
+        after_handoff();
+        self.state.long.clone().ok_or(Error::OutOfOrder)
+    }
+
+    /// Record a fresh, caller-verified selection without returning the original.
+    /// The journal's exclusive lock and the history's shared lock span the sync.
+    pub fn record_selected_handoff(&mut self, selection: HandoffSelection, history: &view_history::ReviewHistory,
+        expected_view: Hash, producer_selection: Hash) -> Result<Hash, Error>
+    {
+        if self.checkpoint()? != selection.reviewed_checkpoint || self.state.handoff.is_some() {
+            return Err(Error::Observation);
+        }
+        let view = history.checked_current_view(&expected_view).map_err(|_| Error::Observation)?;
+        if view.chain_id() != self.terms.chain_id || view.producer_selection_digest() != Some(producer_selection) {
+            return Err(Error::Observation);
+        }
+        self.sync_selected_handoff(selection)?;
+        self.checkpoint()
+    }
+
+    fn sync_selected_handoff(&mut self, selection: HandoffSelection) -> Result<(), Error> {
         let checkpoint = self.checkpoint()?;
         let original = self.state.long.as_ref().ok_or(Error::OutOfOrder)?;
         if selection.original_digest != original.original_digest || selection.block_hash != original.block_hash {
@@ -717,8 +739,7 @@ impl<'a> RecoveryJournal<'a> {
             Some(HandoffRecord::Legacy) => return Err(Error::OutOfOrder),
             _ => return Err(Error::Observation),
         }
-        after_handoff();
-        self.state.long.clone().ok_or(Error::OutOfOrder)
+        Ok(())
     }
 
     fn selected_handoff(&self) -> Result<Option<HandoffSelection>, Error> {

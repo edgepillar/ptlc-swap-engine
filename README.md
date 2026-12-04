@@ -1658,9 +1658,33 @@ when the candidate and signed entry checks pass in that view. An incomplete
 or conflicting review, or a recorded unknown handoff, returns no selection.
 The command opens both logs read-only and reports `action_permission: "none"`.
 The account-pool frontier and authorization require separate evidence.
-A later handoff writer must check the exact journal checkpoint and the
-current view again before releasing the original.
 [Native handoff preflight evidence](evidence/nom-handoff-preflight-native.json).
+
+### Record a selected handoff in the offline journal
+
+Use the same configuration, receipt and independently retained pins:
+
+```sh
+ptlc-review --record-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json
+```
+
+This command replays the preflight. If it produces a selection, the command
+acquires the exclusive journal lock and the shared view history lock. It
+rechecks that the receipt's journal checkpoint and its producer-pinned view
+are both still the current tails before syncing the selection. A historical
+view or journal advancement requires a fresh review. The command returns
+the new journal checkpoint and the selected identifiers. The journal records
+`handoff_outcome_unknown` and the command reports `action_permission: "none"`.
+The command does not return the original or contact a node.
+
+Repeating a preflight after that write cannot record another handoff using
+the old receipt. If the command is interrupted or reports
+`handoff_record_state_unconfirmed`, inspect the retained journal before any
+new attempt. Use `--check-handoff-receipt` or `--replay-handoff-receipt` for a
+complete recorded handoff. The input reference time belongs to the selected
+offline review. Account-pool frontier, current chain selection, finality and
+transport authority require separate evidence.
+[macOS recording evidence](evidence/nom-handoff-selection-record-native.json).
 
 ### Check a receipt selected for a recorded handoff
 

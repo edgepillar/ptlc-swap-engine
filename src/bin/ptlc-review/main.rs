@@ -145,11 +145,11 @@ impl LongOriginalPins {
 fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let inputs = config::read::<Limits, config::Hex<32>>(path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
-    evaluate(inputs, &terms, None, include_view)
+    evaluate(&inputs, &terms, None, include_view)
 }
 
 fn evaluate<'terms>(
-    inputs: config::Inputs<Limits, config::Hex<32>>,
+    inputs: &config::Inputs<Limits, config::Hex<32>>,
     terms: &'terms PreparedTerms,
     historical_journal: Option<ReviewJournal<'terms>>,
     include_view: bool,
@@ -161,7 +161,7 @@ fn evaluate<'terms>(
         Some(journal) => journal,
         None => inputs.open_journal(terms).map_err(config::journal_error)?,
     };
-    let limits = inputs.policy;
+    let limits = &inputs.policy;
     if (limits.retained_long_original.is_some() || limits.retained_short_rejection.is_some()
         || limits.include_short_send_confirmation || limits.minimum_short_send_successors.is_some())
         && limits.long_confirmation_after_short_seconds.is_none()
@@ -173,7 +173,7 @@ fn evaluate<'terms>(
     let policy = Policy { expected_head: limits.expected_head.0, producer_selection: limits.producer_selection.0,
         reference_time: limits.reference_time, maximum_age_seconds: limits.maximum_age_seconds,
         minimum_successors: limits.minimum_successors };
-    let directories = inputs.directories;
+    let directories = &inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
     let history = match historical_head {
         Some(head) => history.at_checkpoint(&head).map_err(|_| "view_history")?,
@@ -351,6 +351,7 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--check-handoff-receipt" => "ptlc-nom-handoff-receipt-link-error-v1",
         Some(arg) if arg == "--replay-handoff-receipt" => "ptlc-nom-handoff-receipt-replay-error-v1",
         Some(arg) if arg == "--preflight-handoff" => "ptlc-nom-handoff-preflight-error-v1",
+        Some(arg) if arg == "--record-handoff-selection" => "ptlc-nom-handoff-selection-record-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -377,6 +378,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --check-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
                 "       ptlc-review --replay-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
                 "       ptlc-review --preflight-handoff REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
+                "       ptlc-review --record-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --capture-comparison-inventory CAPTURE_COMPARISON_CONFIG.json\n",
@@ -415,8 +417,10 @@ fn main() -> ExitCode {
                 .and_then(|checkpoint| check_handoff_receipt(Path::new(&path), Path::new(&receipt), checkpoint.0,
                     flag == "--replay-handoff-receipt"))
         }
-        (Some(flag), Some(path), Some(receipt), Some(pins), None) if flag == "--preflight-handoff" => {
-            handoff_preflight::check(Path::new(&path), Path::new(&receipt), Path::new(&pins))
+        (Some(flag), Some(path), Some(receipt), Some(pins), None)
+            if flag == "--preflight-handoff" || flag == "--record-handoff-selection" => {
+            handoff_preflight::run(Path::new(&path), Path::new(&receipt), Path::new(&pins),
+                flag == "--record-handoff-selection")
         }
         (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
@@ -484,6 +488,7 @@ fn main() -> ExitCode {
         }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--check-handoff-receipt" && path != "--replay-handoff-receipt" && path != "--preflight-handoff"
+            && path != "--record-handoff-selection"
             && path != "--compare" && path != "--compare-captures" && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"
             && path != "--verify-capture-comparison-receipt" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"
@@ -556,7 +561,7 @@ fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail:
     }
     let (schema, status) = if replay {
         let historical = journal.before_selected_handoff(inputs.required_journal_checkpoint).map_err(config::journal_error)?;
-        let recomputed = receipt::build(evaluate(inputs, &terms, Some(historical), false)?);
+        let recomputed = receipt::build(evaluate(&inputs, &terms, Some(historical), false)?);
         receipt::verify(&receipt.bytes(), &recomputed)?;
         ("ptlc-nom-handoff-receipt-replay-v1", "replayed_match")
     } else {
