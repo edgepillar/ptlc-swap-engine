@@ -1,0 +1,117 @@
+{
+  "core_revision": "cc64ecf2efd0d92d82f921b52ffad8390be28052",
+  "core_tree": "029f37213d733b7f6334de82aef4bb10a6816d28",
+  "dependency_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "dependency_input_manifest": {
+    "path": "qualification/cross-chain-review-v1.json",
+    "sha256": "37dbcf53318a1fcaf684b83d6a0360ddae9d3431de3a5bb20c3fec3aedc702f7"
+  },
+  "engine_revision": "5082bd630a3014f4e706ca0bdb656c3899c5a633",
+  "engine_tree": "d2ae13e54632b113aee52c6e32d91818a661644e",
+  "evidence_revision": "4766351895c4c6449f4d3ebb22301cf7831b22ae",
+  "native_case_count": 262,
+  "native_receipts": [
+    {
+      "path": "evidence/bitcoin-regtest-pinned-proof-native.json",
+      "revision": "a1ea5d6a9bb8a2ee406675c77b1a2aaa69cf3189",
+      "sha256": "b7f62de99e3d924aadaf96cf49d4b9c01643a2eeda2e3bac043e5df8e75e9596"
+    },
+    {
+      "path": "evidence/nom-collection-attempt-recovery-native.json",
+      "revision": "620fc7ba82ff3e82a4b5fc33e62c26d7ad802772",
+      "sha256": "dae89c6a45043db73eca16eecad82155e4d95be59566369e272799aa36b31df9"
+    },
+    {
+      "path": "evidence/nom-collection-attempt-finish-native.json",
+      "revision": "b38fb0e51d0f430d8379f82f3bed3f36753e69f0",
+      "sha256": "558b4106daaab0e855b842f956d2569d1d589e2ab0ad7f9f071961d7de558fc3"
+    },
+    {
+      "path": "evidence/nom-torn-history-recovery-native.json",
+      "revision": "95c4f0673695a62c7ac3c12d520d766a2fc26ce3",
+      "sha256": "40cccfb8c0e63befabb40ca5b1a847ae3ec9d6e833756cde6356b040da3d8b50"
+    },
+    {
+      "path": "evidence/nom-short-checkpoint-write-native.json",
+      "revision": "d87f4cf8090a87b4b56500305757da6886711a0f",
+      "sha256": "1e64a7bf434cdd946fd53d2862d008e77c6bf5ff1292f2f5eb5bf7aec6b1243a"
+    },
+    {
+      "path": "evidence/nom-capture-comparison-native.json",
+      "revision": "d8fed618088f8899b4d92ec84a22b7bc2786f9c2",
+      "sha256": "b76be86af7fe56ccaa04addac85c2791ded9d35e686d1608a8a353eeff2ed52e"
+    },
+    {
+      "path": "evidence/nom-capture-journal-prefix-native.json",
+      "revision": "ff94a12dfbd2b4eb561bde1f5ce61463a3efd71b",
+      "sha256": "ca6aea1eada39b9913dd6aa63ae3b6d6979109c481d21d0e5c4d67b88bb91fdf"
+    },
+    {
+      "path": "evidence/nom-capture-journal-binding-native.json",
+      "revision": "d6a3d4eede4904922496e025af5a74571505e1bd",
+      "sha256": "e44f9c6f1626d35a923f3b4be3f7295cec9fd19b6bda0a13317ce32565154d4a"
+    },
+    {
+      "path": "evidence/nom-capture-comparison-receipt-native.json",
+      "revision": "5c6f8c91c4df15346a698a3d15fc4660296b06d4",
+      "sha256": "097570cb6688b7f277bd9cf04f3f59a7f1a88b287a31e2b73020bfc97d6b04c3"
+    },
+    {
+      "path": "evidence/nom-capture-comparison-inventory-native.json",
+      "revision": "3c3d3e0303b5c4b5abad41cccdba2481b336155b",
+      "sha256": "e801293e9bc1a0cf9904a5e75d78e72931058df5b241134a80b0aaf8c7a90949"
+    },
+    {
+      "path": "evidence/nom-short-admission-comparison-native.json",
+      "revision": "a638010abb14c8227d3e36d2d8a6a0fdec0a449b",
+      "sha256": "6219ee8db2fc5a2630bc0dbece3cde164183ffc9cdb637f95c0b6121e0a5579a"
+    },
+    {
+      "path": "evidence/nom-collection-attempt-reference-order-native.json",
+      "revision": "9915ae6049f5d59384b37651ac5dacdd2082515b",
+      "sha256": "fe077c7e082eee4c35570f3f2692b501305d2bfa7e8e03967ee386938a414edd"
+    },
+    {
+      "path": "evidence/nom-collection-http-interruption-native.json",
+      "revision": "67b9334f69b2b22be28a90a0e63e9e1a87cfa98f",
+      "sha256": "9d7d76673f6ce299e22d95ac048816b8393d1de381bd7fc4cbd637c57001fbcd"
+    },
+    {
+      "path": "evidence/nom-delayed-recipient-evidence-native.json",
+      "revision": "51f124718fe0966b43ee583a131702ecdd77d336",
+      "sha256": "421b47d98de86bf26f1fd689ac0e66cfc98eb9d5493e15a5bcb1918601b36756"
+    },
+    {
+      "path": "evidence/nom-prior-receive-placement-native.json",
+      "revision": "0f95a134f9f878227d37380f599a5af12423af44",
+      "sha256": "5bd882ce5d00e2a7ea6f1a0868a9582afb6fd8e456b2fc5a01d51a608362454f"
+    },
+    {
+      "path": "evidence/nom-historical-attempt-recovery-native.json",
+      "revision": "8fbb497f9654e3ab3714f623ff651ee8e7307308",
+      "sha256": "c3610737912720655aa12f680428462b2077c14c9f97ffe814f6101dc1d5663e"
+    },
+    {
+      "path": "evidence/nom-attempt-account-progress-native.json",
+      "revision": "4766351895c4c6449f4d3ebb22301cf7831b22ae",
+      "sha256": "95c70e7f3aabae15ca7f288e7f8a4ca68d016c44fc3bef6f2ad47e549869a258"
+    }
+  ],
+  "native_test_membership": {
+    "case_count": 262,
+    "harness_count": 18,
+    "harness_membership_sha256": "d4efdb6301c83d665e4522f9dcb5bd0b0665b8c19a672ac7799ea978f8a05613"
+  },
+  "schema": "ptlc-nom-recovery-delta-subject-v1",
+  "target": "aarch64-apple-darwin",
+  "workspace_files_sha256": {
+    "qualification/Cargo.workspace.lock": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+    "qualification/Cargo.workspace.toml": "b93b209e6a329084ed3a9393f9e12a9f8533237264543083e0cdb3d2f5907d32",
+    "qualification/cargo_graph.py": "b1dc077738c38dfe07bd1eaab765a10fb6be6fed847729aca164dd86e4645acc",
+    "qualification/ptlc-crypto-core.Cargo.toml": "66eecbd2701ba4ad4150b812416dd6ab19e5c3922ad7ec55308db6d60f4a9f9b"
+  }
+}

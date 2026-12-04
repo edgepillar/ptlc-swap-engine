@@ -7,6 +7,10 @@ the agreement, selects the observed original and supplies a digest of its
 admission receipt. Admission can precede contract receive execution. The
 journal gives no authority to the receipt digest by itself.
 
+The [NoM recovery delta review](NOM_RECOVERY_DELTA_REVIEW.md) gives the selected
+source, native evidence and reproduction procedure for the later observation
+and recovery changes.
+
 ## NoM to Bitcoin funding output
 
 The two-leaf Bitcoin profile commits to Alice and Bob's claim keys and

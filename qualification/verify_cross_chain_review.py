@@ -14,6 +14,14 @@ from cargo_graph import canonical_json, fingerprint, normalized_graph
 
 
 PACKAGE = Path(__file__).resolve().with_name("cross-chain-review-v1.json")
+SUBJECTS = {
+    "cross-chain": (PACKAGE, "ptlc-cross-chain-review-subject-v1", "ptlc-cross-chain-review-subject-check-v1"),
+    "nom-recovery-delta": (
+        PACKAGE.with_name("nom-recovery-delta-v1.json"),
+        "ptlc-nom-recovery-delta-subject-v1",
+        "ptlc-nom-recovery-delta-subject-check-v1",
+    ),
+}
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 BEGIN = re.compile(r"running (\d+) tests?")
 PASS = re.compile(r"test (\S+) \.\.\. ok")
@@ -41,7 +49,7 @@ def safe_relative(name):
 
 def git(checkout, *args):
     result = subprocess.run(
-        ["git", "--no-replace-objects", "-C", str(checkout), *args],
+        ["git", "--no-lazy-fetch", "--no-replace-objects", "-C", str(checkout), *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         timeout=30,
@@ -81,6 +89,46 @@ def verify_receipts(engine, subject):
         previous = row["sha256"]
     require(last is not None, "Native receipt chain is empty")
     return last
+
+
+def verify_delta_bindings(engine, subject):
+    """Bind each report to the Git tree executed before its own evidence commit."""
+    evidence_revision = subject["evidence_revision"]
+    receipts = subject["native_receipts"]
+    require(receipts[-1]["revision"] == evidence_revision, "Terminal receipt revision differs")
+    revisions = git(engine, "rev-list", "--first-parent", evidence_revision, "--not", receipts[0]["revision"] + "^")
+    ancestry = {revision: index for index, revision in enumerate(revisions.decode("ascii").splitlines())}
+    previous = len(ancestry)
+    for row in receipts:
+        revision = row["revision"]
+        position = ancestry.get(revision)
+        require(position is not None and position < previous, "Receipt revisions are not ordered on the selected history")
+        raw = read_blob(engine, revision, row["path"])
+        require(sha256(raw) == row["sha256"], "Receipt differs at its original evidence revision")
+        report = json.loads(raw)
+        parent = git(engine, "rev-parse", revision + "^").decode("ascii").strip()
+        require(parent == report["engine_revision"], "Receipt does not follow the executed source")
+        tree = git(engine, "rev-parse", parent + "^{tree}").decode("ascii").strip()
+        changed = git(engine, "diff-tree", "--no-commit-id", "--name-only", "-r", revision).decode("utf-8").splitlines()
+        require(changed == [row["path"]] and tree == report["engine_tree"], "Executed source tree binding differs")
+        require(
+            report["core_source_revision"] == subject["core_revision"] and report["core_tree"] == subject["core_tree"]
+            and report["target"] == subject["target"] and report["dependency_graph"] == subject["dependency_graph"]
+            and report["portable_lock_sha256"] == subject["workspace_files_sha256"]["qualification/Cargo.workspace.lock"],
+            "Receipt changes the selected verification environment",
+        )
+        previous = position
+
+
+def delta_dependency_inputs(engine, subject):
+    pin = subject["dependency_input_manifest"]
+    raw = read_blob(engine, subject["evidence_revision"], pin["path"])
+    require(sha256(raw) == pin["sha256"], "Shared dependency inventory digest differs")
+    dependency = json.loads(raw)
+    require(dependency["schema"] == "ptlc-cross-chain-review-subject-v1", "Shared dependency inventory schema differs")
+    for key in ("dependency_graph", "target", "workspace_files_sha256"):
+        require(dependency[key] == subject[key], "Shared dependency inventory target or lock differs")
+    return dependency
 
 
 def verify_source(engine, core, subject, report):
@@ -176,6 +224,7 @@ def verify_dependency_inputs(subject, read_registry, read_vendor):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--subject", choices=tuple(SUBJECTS), default="cross-chain")
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--core", type=Path, required=True)
     parser.add_argument("--stdout", type=Path)
@@ -193,10 +242,15 @@ def main():
     if any_reproduction and any(item is None for item in reproduction):
         parser.error("Supply reproduction metadata, lockfile, stdout and exit together")
     try:
-        subject = json.loads(read_file(PACKAGE))
-        require(subject["schema"] == "ptlc-cross-chain-review-subject-v1", "Review subject schema differs")
+        package, schema, check_schema = SUBJECTS[args.subject]
+        subject = json.loads(read_file(package))
+        require(subject["schema"] == schema, "Review subject schema differs")
         report = verify_receipts(args.engine, subject)
         verify_source(args.engine, args.core, subject, report)
+        dependency = subject
+        if args.subject == "nom-recovery-delta":
+            verify_delta_bindings(args.engine, subject)
+            dependency = delta_dependency_inputs(args.engine, subject)
         require(report["case_count"] == report["engine_case_count"] + report["core_case_count"]
                 and report["case_count"] == subject["native_case_count"]
                 and report["case_count"] == subject["native_test_membership"]["case_count"],
@@ -208,7 +262,7 @@ def main():
         ) if any_reproduction else None
         if args.dependency_inputs:
             verify_dependency_inputs(
-                subject,
+                dependency,
                 lambda name: read_file(args.dependency_inputs / "registry" / name, 16 * 1024 * 1024),
                 lambda name: read_file(args.dependency_inputs / "vendor" / name, 16 * 1024 * 1024),
             )
@@ -216,7 +270,7 @@ def main():
         diagnostic = str(error) if type(error) is ValueError else "Verification input unavailable or invalid"
         parser.exit(1, diagnostic + "\n")
     print(json.dumps({
-        "schema": "ptlc-cross-chain-review-subject-check-v1",
+        "schema": check_schema,
         "source_and_native_receipt_chain": "MATCHED",
         "native_receipts": len(subject["native_receipts"]),
         "engine_source_files": len(report["engine_source_sha256"]),
