@@ -3028,6 +3028,19 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
         "original_sha256":hex(&original.original_digest), "block_hash":hex(&original.block_hash),
         "reviewed_head":config["policy"]["expected_head"], "action_permission":"none",
     }));
+    for (name, replacement) in [
+        ("maximum_age_seconds", json!(offline_config["policy"]["maximum_age_seconds"].as_u64().unwrap() + 1)),
+        ("minimum_successors", json!(offline_config["policy"]["minimum_successors"].as_u64().unwrap() + 1)),
+        ("long_confirmation_after_short_seconds", json!(6)),
+        ("long_confirmation_after_short_seconds", Value::Null),
+        ("minimum_short_send_successors", json!(1)),
+    ] {
+        let mut changed = offline_config.clone();
+        changed["policy"][name] = replacement;
+        fs::write(&offline_input, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_handoff_link_error(check_handoff_receipt(&offline_input, &receipt, &tail), "handoff_receipt_context");
+    }
+    fs::write(&offline_input, serde_json::to_vec(&offline_config).unwrap()).unwrap();
     let noncanonical = root.join("noncanonical review receipt.json");
     let mut noncanonical_bytes = fs::read(&receipt).unwrap();
     noncanonical_bytes.push(b'\n');

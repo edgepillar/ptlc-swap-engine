@@ -498,6 +498,8 @@ fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail:
     let payload = &receipt.document["payload"];
     let report = &payload["report"];
     let original = &report["retained_long_original"];
+    let timing = &report["long_confirmation_after_verified_send"];
+    let budget = inputs.policy.long_confirmation_after_short_seconds.ok_or("handoff_receipt_context")?.get();
     if payload["agreement_digest"] != config::hex(&inputs.terms.agreement_digest)
         || payload["chain_id"] != inputs.terms.chain_id
         || payload["capture_manifest"] != config::hex(&inputs.capture_manifest.0)
@@ -505,6 +507,11 @@ fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail:
         || report["head"]["digest"] != config::hex(&inputs.policy.expected_head.0)
         || report["producer_selection"] != config::hex(&inputs.policy.producer_selection.0)
         || report["reference_time"] != inputs.policy.reference_time
+        || report["maximum_age_seconds"] != inputs.policy.maximum_age_seconds
+        || report["minimum_successors"] != inputs.policy.minimum_successors
+        || report["long_confirmation_after_short"]["long_confirmation_seconds"] != budget
+        || (!timing.is_null() && timing["long_confirmation_seconds"] != budget)
+        || timing["short_confirmation_depth"]["minimum_successors"] != json!(inputs.policy.minimum_short_send_successors)
         || original["journal_checkpoint"] != config::hex(&selected.reviewed_checkpoint)
         || original["journal_phase"] != "long_original_retained"
         || original["original_sha256"] != config::hex(&selected.original_digest)

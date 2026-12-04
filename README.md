@@ -1633,12 +1633,14 @@ ptlc-review --check-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOUR
 
 The command opens the journal read-only and checks that the canonical
 receipt digest matches its selected handoff record. It also checks the
-agreement, capture, view and exact retained long original in the receipt.
+agreement, capture, view, exact retained long original and the recorded
+timing and confirmation thresholds against the supplied configuration.
 It can perform this check with only the journal and its saved inputs
 available. The response reports `handoff_outcome_unknown` and carries
 `action_permission: "none"`. Use `--verify-receipt` for an independent replay
 of the original offline review against its selected archives and journal tail.
 [Native handoff receipt link verification](evidence/nom-handoff-receipt-link-native.json).
+[Native handoff policy evidence](evidence/nom-handoff-receipt-policy-native.json).
 
 ### Compare two retained sources
 
