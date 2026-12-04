@@ -136,6 +136,14 @@ pub(super) fn scenario() -> Scenario {
 }
 
 impl Scenario {
+    pub(super) fn short_method_error(&self) -> (AccountHeader, Vec<u8>) {
+        let mut failure = self.short.unlock_receive.clone();
+        failure["data"] = Value::from(STANDARD.encode(2u64.to_be_bytes()));
+        failure["descendantBlocks"] = json!([]);
+        let header = rehash(&mut failure, self.windows[1].0, self.windows[1].2[1], &[]);
+        (header, wire(&failure))
+    }
+
     pub(super) fn journal(&self) -> RecoveryJournal<'_> {
         self.journal_at(&directory())
     }
@@ -292,13 +300,11 @@ fn refuses_success_at_expiry_but_reports_an_observed_method_error() {
         frame.1 = 1000 + index as u64;
     }
     assert!(matches!(test.observe(&test.journal()), Err(Error { leg: Leg::Short, cause: LegError::UnlockExpired })));
-    let mut failure = test.short.unlock_receive.clone();
-    failure["data"] = Value::from(STANDARD.encode(2u64.to_be_bytes()));
-    failure["descendantBlocks"] = json!([]);
-    test.windows[2].2[0] = rehash(&mut failure, test.windows[1].0, test.windows[1].2[1], &[]);
+    let (rejection, failure) = test.short_method_error();
+    test.windows[2].2[0] = rejection;
     let journal = test.journal();
     let observed = observed_exchange(&journal, &test.view(), &test.funding, &test.assets,
-        Some(test.short.proof(&wire(&failure))), None).unwrap();
+        Some(test.short.proof(&failure)), None).unwrap();
     assert!(matches!(observed.short.unwrap().unlock,
         Progress::Payout { observation: payout::Observation::MethodErrorInView { .. }, .. }));
 }

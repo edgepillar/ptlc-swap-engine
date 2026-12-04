@@ -127,6 +127,17 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             "current":handoff_timing(current),
             "action_permission":"none",
         });
+        if let Some(prior) = compared.previous_short_rejection {
+            result["handoff_timing"]["previous_short_rejection"] = json!({
+                "short_block_hash":hex(&prior.short_block_hash),
+                "short_included_at":momentum(prior.short_included_at),
+                "receive_block_hash":hex(&prior.receive.hash),
+                "previous_included_at":momentum(prior.previous_included_at),
+                "current_placement":membership_status(prior.current_placement),
+                "same_send_context":prior.same_send_context,
+                "applies_to_current_send":prior.applies_to_current_send(),
+            });
+        }
     }
     if inputs.policy.include_credit_evidence {
         result["credit_evidence"] = report::credit_evidence(&compared.previous.observation, &compared.current.observation);

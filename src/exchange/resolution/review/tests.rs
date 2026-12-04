@@ -219,18 +219,77 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
         maximum_age_seconds: early_time - short_confirmation_time,
         long_confirmation_seconds: budget,
     };
-    let pending_timing = capture_handoff_timing(&pending.before, &pending_payout, &test.funding, comparison_policy).unwrap();
+    let pending_timing = capture_handoff_timing(&pending.before, &pending_payout, &test.funding, comparison_policy, None).unwrap();
     assert_eq!(pending_timing.age_seconds, comparison_policy.maximum_age_seconds);
     assert_eq!(pending_timing.window, Some(pending_review.early_long_window(budget).unwrap()));
     let fork_timing = capture_handoff_timing(fork_pair.after.as_ref().unwrap(),
-        &fork_review.reconciliation.current, &test.funding, comparison_policy).unwrap();
+        &fork_review.reconciliation.current, &test.funding, comparison_policy, None).unwrap();
     assert_eq!(fork_timing.tip_timestamp, pending_timing.tip_timestamp);
     assert_eq!(fork_timing.window, Some(EarlyLongWindow::AwaitingShortSend));
     let stale_policy = CaptureTimingPolicy { maximum_age_seconds: pending_timing.age_seconds - 1, ..comparison_policy };
-    let stale = capture_handoff_timing(&pending.before, &pending_payout, &test.funding, stale_policy).unwrap();
+    let stale = capture_handoff_timing(&pending.before, &pending_payout, &test.funding, stale_policy, None).unwrap();
     assert_eq!(stale, CaptureHandoffTiming { window: None, ..pending_timing });
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
     assert_eq!(journal.prepare_handoff().unwrap(), original);
+    assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+}
+
+#[test]
+fn omitted_short_rejection_stays_in_effect_only_in_the_same_execution_context() {
+    use crate::exchange::tests::scenario;
+
+    let test = scenario();
+    let journal = test.journal();
+    let checkpoint = journal.checkpoint().unwrap();
+    let (receive, failure) = test.short_method_error();
+    let mut rows = test.windows[..3].to_vec();
+    rows[2].2[0] = receive;
+    let selected = |rows: &[_]| fixture_model_window(test.terms.chain_id, test.anchor, rows);
+    let observe = |view: &View, failure: Option<&[u8]>| super::super::observe(&journal, view, &test.funding, &test.assets,
+        Some(Evidence {
+            unlock: crate::exchange::LegEvidence { unlock_receive: failure, ..test.short.proof(&[]) },
+            reclaim: None,
+        }), None).unwrap();
+    let before = selected(&rows);
+    let previous = observe(&before, Some(&failure));
+    assert!(matches!(previous.short.unwrap().unlock.unlock,
+        Progress::Payout { observation: payout::Observation::MethodErrorInView { parent, included_at }, .. }
+            if parent == receive && included_at == rows[2].0));
+    let policy = CaptureTimingPolicy {
+        reference_time: NonZeroU64::new(rows[2].1).unwrap(), maximum_age_seconds: 10,
+        long_confirmation_seconds: NonZeroU64::MIN,
+    };
+    let compare = |current_view: &View| {
+        let current = observe(current_view, None);
+        let prior = prior_short_rejection(&previous, &current, current_view).unwrap().unwrap();
+        let timing = capture_handoff_timing(current_view, &current, &test.funding, policy, Some(prior)).unwrap();
+        (prior, timing.window)
+    };
+
+    let (retained, timing) = compare(&before);
+    assert!(retained.applies_to_current_send());
+    assert_eq!(retained.current_placement, AccountMembership::Included { momentum: rows[2].0 });
+    assert_eq!(timing, Some(EarlyLongWindow::ShortReceiveRejected));
+
+    let (rolled_back, timing) = compare(&selected(&rows[..2]));
+    assert!(rolled_back.same_send_context && !rolled_back.applies_to_current_send());
+    assert_eq!(rolled_back.current_placement, AccountMembership::Unobserved);
+    assert!(matches!(timing, Some(EarlyLongWindow::Confirmed { long_confirmation, .. }) if long_confirmation.fits()));
+
+    let mut fork = rows.clone();
+    fork[2].0.hash = [95; 32];
+    fork[2].2[0].hash = [96; 32];
+    let (replaced, timing) = compare(&selected(&fork));
+    assert_eq!(replaced.current_placement, AccountMembership::DifferentBlock { momentum: fork[2].0, block_hash: [96; 32] });
+    assert!(!replaced.applies_to_current_send());
+    assert!(matches!(timing, Some(EarlyLongWindow::Confirmed { .. })));
+
+    rows[1].0.hash = [97; 32];
+    rows[2].0.hash = [98; 32];
+    let (different_context, timing) = compare(&selected(&rows));
+    assert_eq!(different_context.current_placement, AccountMembership::Included { momentum: rows[2].0 });
+    assert!(!different_context.same_send_context && !different_context.applies_to_current_send());
+    assert!(matches!(timing, Some(EarlyLongWindow::Confirmed { short_included_at, .. }) if short_included_at == rows[1].0));
     assert_eq!(journal.checkpoint().unwrap(), checkpoint);
 }
 

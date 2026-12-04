@@ -499,7 +499,7 @@ impl CaptureArchive {
         assets: &payout::Opening,
     ) -> Result<resolution::review::CaptureComparison, CaptureError> {
         use resolution::review::{CaptureComparison, Error, capture_handoff_timing, compare_short_admission,
-            prior_transfer_placement};
+            prior_short_rejection, prior_transfer_placement};
 
         let history = history.history();
         let live_journal = journal.journal();
@@ -547,10 +547,15 @@ impl CaptureArchive {
         } else {
             None
         };
+        let previous_short_rejection = if timing.is_some() {
+            prior_short_rejection(&previous.observation, &current.observation, after).map_err(view_error)?
+        } else {
+            None
+        };
         let handoff_timing = timing.map(|policy| {
             Ok((
-                capture_handoff_timing(&pair.before, &previous.observation, funding, policy)?,
-                capture_handoff_timing(after, &current.observation, funding, policy)?,
+                capture_handoff_timing(&pair.before, &previous.observation, funding, policy, None)?,
+                capture_handoff_timing(after, &current.observation, funding, policy, previous_short_rejection)?,
             ))
         }).transpose().map_err(CaptureError::ResolutionReview)?;
         journal.checkpoint().map_err(CaptureError::Journal)?;
@@ -559,7 +564,7 @@ impl CaptureArchive {
             previous_journal_phase: previous_journal.state.status(),
             previous_short_in_current: prior_transfer_placement(previous.observation.short, after).map_err(view_error)?,
             previous_long_in_current: prior_transfer_placement(previous.observation.long, after).map_err(view_error)?,
-            short_admission, handoff_timing,
+            short_admission, handoff_timing, previous_short_rejection,
             previous,
             current,
         })

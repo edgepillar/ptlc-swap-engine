@@ -1594,6 +1594,17 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
   A stale view reports its tip time and age with `assessment: null`. A
   reference time earlier than either tip refuses the comparison.
 
+When the previous capture verified a short receive rejection, the timing
+report includes `previous_short_rejection`. It identifies the exact Unlock,
+its confirming momentum, the rejecting receive, and the receive's placement
+in the current view. Omitting the receive from the current capture still
+leaves the rejection in effect if the exact receive remains included after the
+same confirming momentum for the same Unlock. A rollback or replacement of
+the receive, or a different send-confirming momentum, leaves the current
+timing assessment to the current view. A rejection still requires its separate
+policy. The comparison receipt binds the placement and the timing result.
+[Native short rejection verification](evidence/nom-prior-short-rejection-native.json).
+
 The short admission stays retained when its block is unobserved or a different
 block occupies its account position. The recorded receipt digest identifies
 the journal entry. External receipt availability and public disclosure require

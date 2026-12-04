@@ -3,7 +3,7 @@
 use std::num::NonZeroU64;
 
 use crate::{Hash, JournalEvidence, RecoveryJournal, ShortEvidence, Status, exchange::{Progress, RetainedResolution}, funding, payout,
-    view::{self, AccountMembership, BranchComparison, Leg, MomentumId, View}, view_history::{self, ViewHistory}};
+    view::{self, AccountHeader, AccountMembership, BranchComparison, Leg, MomentumId, View}, view_history::{self, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
 
@@ -90,6 +90,24 @@ pub struct CaptureHandoffTiming {
     pub window: Option<EarlyLongWindow>,
 }
 
+/// Placement of the prior short method error and its execution context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PriorShortRejection {
+    pub short_block_hash: Hash,
+    pub short_included_at: MomentumId,
+    pub receive: AccountHeader,
+    pub previous_included_at: MomentumId,
+    pub current_placement: AccountMembership,
+    pub same_send_context: bool,
+}
+
+impl PriorShortRejection {
+    pub fn applies_to_current_send(self) -> bool {
+        self.same_send_context && matches!(self.current_placement, AccountMembership::Included { momentum }
+            if momentum.height > self.short_included_at.height)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShortAdmissionKind {
     Original,
@@ -128,6 +146,7 @@ pub struct CaptureComparison {
     pub previous_long_in_current: Option<PriorTransferPlacement>,
     pub short_admission: Option<RetainedShortAdmission>,
     pub handoff_timing: Option<(CaptureHandoffTiming, CaptureHandoffTiming)>,
+    pub previous_short_rejection: Option<PriorShortRejection>,
 }
 
 pub(crate) fn compare_short_admission(
@@ -250,18 +269,41 @@ impl ShortSend {
 
 pub(crate) fn capture_handoff_timing(
     view: &View, observed: &super::Observation, funding: &funding::Opening, policy: CaptureTimingPolicy,
+    previous_rejection: Option<PriorShortRejection>,
 ) -> Result<CaptureHandoffTiming, Error> {
     let tip_timestamp = view.tip_timestamp().ok_or(Error::MissingTipTime)?;
     let reference_time = policy.reference_time.get();
     let age_seconds = reference_time.checked_sub(tip_timestamp).ok_or(Error::FutureTip { timestamp: tip_timestamp })?;
     let window = if age_seconds <= policy.maximum_age_seconds {
-        Some(short_send(view, observed.short, funding.short.expires_at)?
-            .assess(reference_time, policy.long_confirmation_seconds, funding.long.expires_at)
+        let short = short_send(view, observed.short, funding.short.expires_at)?;
+        let short = if matches!(short, ShortSend::Confirmed { .. } | ShortSend::Expired)
+            && previous_rejection.is_some_and(PriorShortRejection::applies_to_current_send)
+        {
+            ShortSend::ReceiveRejected
+        } else {
+            short
+        };
+        Some(short.assess(reference_time, policy.long_confirmation_seconds, funding.long.expires_at)
             .map_err(Error::Timing)?)
     } else {
         None
     };
     Ok(CaptureHandoffTiming { tip_timestamp, age_seconds, window })
+}
+
+pub(crate) fn prior_short_rejection(
+    previous: &super::Observation, current: &super::Observation, view: &View,
+) -> Result<Option<PriorShortRejection>, view::Error> {
+    let Some(Progress::Payout {
+        unlock_hash, unlock_included_at: Some(short_included_at),
+        observation: payout::Observation::MethodErrorInView { parent, included_at },
+    }) = previous.short.map(|leg| leg.unlock.unlock) else { return Ok(None); };
+    let same_send_context = matches!(current.short.map(|leg| leg.unlock.unlock),
+        Some(Progress::Payout { unlock_hash: current_hash, unlock_included_at: Some(current_momentum), .. })
+            if current_hash == unlock_hash && current_momentum == short_included_at);
+    Ok(Some(PriorShortRejection { short_block_hash: unlock_hash, short_included_at,
+        receive: parent, previous_included_at: included_at, current_placement: view.membership_at(&parent)?,
+        same_send_context }))
 }
 
 impl ShortClaim {
