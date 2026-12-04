@@ -308,6 +308,26 @@ The depth run retains its own source layer and command streams. The earlier
 read-only boot capsule and kernel remain available by their original digests.
 [Short send depth Linux evidence](evidence/nom-short-send-depth-native-linux-arm64.json).
 
+### Per-view short send depth on Linux ARM64
+
+Engine `ab4fb90` and core `f2df2a5` passed all 46 selected offline cases.
+The comparison measures the exact short Unlock's confirming momentum
+against each capture's verified tip. It covers reconfirmation on a
+replacement branch and reports depth as unobserved when the capture
+exceeds its age bound.
+The receipt binds the depth threshold and reports both captures' results.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --capture-short-send-depth \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker matches the original guest streams, the source overlay and boot
+assembly records, and the exact union of the prior Linux selection and
+the per-view macOS selection.
+[Per-view short send depth Linux evidence](evidence/nom-capture-short-send-depth-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference
