@@ -34,7 +34,9 @@ ENGINE_AND_CORE_STAGES = {
     "nom_send": "TESTS_NOM_SEND",
     "nom_unlock": "TESTS_NOM_UNLOCK",
 }
-RECEIPT_SCOPES = ("handoff-receipt-link", "handoff-receipt-policy", "handoff-receipt-replay", "handoff-outcome")
+RECEIPT_SCOPES = (
+    "handoff-receipt-link", "handoff-receipt-policy", "handoff-receipt-replay", "handoff-outcome", "handoff-preflight",
+)
 
 
 def workspace_files(engine, core, revisions):
@@ -318,6 +320,7 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
         "handoff-receipt-policy": "handoff-receipt-link",
         "handoff-receipt-replay": "handoff-receipt-policy",
         "handoff-outcome": "handoff-receipt-replay",
+        "handoff-preflight": "handoff-outcome",
     }[scope]
     selected = json.loads(read_evidence(f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
@@ -432,6 +435,8 @@ if __name__ == "__main__":
                            const="handoff-receipt-replay", help="Verify the historical receipt replay native test streams")
     selection.add_argument("--handoff-outcome", dest="handoff_scope", action="store_const",
                            const="handoff-outcome", help="Verify the recorded outcome review native test streams")
+    selection.add_argument("--handoff-preflight", dest="handoff_scope", action="store_const",
+                           const="handoff-preflight", help="Verify the pre-handoff review native test streams")
     args = parser.parse_args()
     if args.source_only is not None and args.handoff_scope not in RECEIPT_SCOPES:
         parser.error("--source-only requires a handoff receipt selection")

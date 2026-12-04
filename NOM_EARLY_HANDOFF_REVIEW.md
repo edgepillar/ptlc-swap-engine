@@ -443,6 +443,32 @@ outside this report's evidence.
 [macOS outcome evidence](evidence/nom-handoff-outcome-native.json).
 [Linux outcome evidence](evidence/nom-handoff-outcome-native-linux-arm64.json).
 
+### Preflight against separately selected pins
+
+Engine `3f13ca8a8ba1e5d1c4b6d21d8e1b1f6a22fc8cc8` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 28 selected cases on
+macOS ARM64 and 53 on the offline Linux ARM64 guest. The CLI case
+replays a saved receipt at independently selected pins and withholds the
+handoff selection when its evidence is incomplete. It refuses changed
+time, view, timing policy, receipt digest, report inputs and a journal
+that advanced beyond the selected checkpoint. The selection rule also
+has a unit case with modeled signed-entry statuses.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-preflight \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker matches both original platforms' command streams. With Git
+objects alone, use `--source-only "$EVIDENCE_REVISION"` to check the
+source inventory and reported counts at the commit containing the Linux
+receipt. The preflight result is scoped to the selected view. Its
+account-pool frontier is unestablished and its action permission is
+`none`.
+[macOS preflight evidence](evidence/nom-handoff-preflight-native.json).
+[Linux preflight evidence](evidence/nom-handoff-preflight-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference

@@ -1657,7 +1657,9 @@ tail and view head. It returns the four handoff selection identifiers only
 when the candidate and signed entry checks pass in that view. An incomplete
 or conflicting review, or a recorded unknown handoff, returns no selection.
 The command opens both logs read-only and reports `action_permission: "none"`.
-The account-pool frontier and authorization remain separate evidence.
+The account-pool frontier and authorization require separate evidence.
+A later handoff writer must check the exact journal checkpoint and the
+current view again before releasing the original.
 [Native handoff preflight evidence](evidence/nom-handoff-preflight-native.json).
 
 ### Check a receipt selected for a recorded handoff
