@@ -108,7 +108,7 @@ fn post_claim_confirmation_requires_a_claim_in_the_exact_selected_view() {
 
 #[test]
 fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
-    use crate::{Status, exchange::{LegEvidence, tests::scenario}, tests::fixed_hex,
+    use crate::{JournalEvidence, State, Status, exchange::{LegEvidence, resolution::observe_in, tests::scenario}, tests::fixed_hex,
         view::Relation, view_history::{Checkpoint, ViewPair}};
 
     let test = scenario();
@@ -147,6 +147,13 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     assert!(!late.long_confirmation.fits());
     assert_eq!(review.short.unwrap().payout, Depth::Below { included_at: rows[2].0, successors: 0 });
     assert_eq!(review.short.unwrap().credit, Depth::Unobserved);
+    let initial = journal.log.checkpoints().unwrap()[0];
+    let empty_state = State::replay(journal.log.records_at(&initial).unwrap(), &journal.recovery).unwrap();
+    let earlier = JournalEvidence { state: &empty_state, ..journal.evidence() };
+    let earlier_observation = observe_in(earlier, &before.before, &test.funding, &test.assets, Some(short), Some(long)).unwrap();
+    let earlier_short = earlier_observation.short.unwrap();
+    assert!(matches!(earlier_short.unlock.unlock, Progress::AwaitingRetainedUnlock));
+    assert_eq!(earlier_short.resolution, Resolution::Unresolved);
 
     let head = Checkpoint { digest: [4; 32], snapshot: [5; 32], tip: rolled_back.tip(),
         relation_to_previous: Some(Relation::ShorterPrefix) };

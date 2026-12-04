@@ -1502,9 +1502,14 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
   manifest digests. Each must select its own checkpoint in the same history.
 - `policy.expected_head` and `policy.producer_selection` as the independently
   retained history tail and producer selection.
-- `required_journal_checkpoint` as the exact journal tail. Both manifests must
-  match the retained candidates in this journal. A historical capture that
-  selected a different candidate requires its original journal context.
+- `required_journal_checkpoint` as the exact journal tail. By default both
+  manifests must match the retained candidates at this checkpoint.
+- Optional `policy.previous_journal_checkpoint` as an independently retained
+  checkpoint of the same journal. This replays the checked prefix for the
+  previous capture while the current capture still uses the exact tail.
+  Both captures must match their selected candidates. The prefix reports an
+  explicitly selected replay context. It does not establish the journal state at
+  the time of capture.
 
 The command holds both shared read locks, requires the current capture at the
 selected tail and replays the previous capture at its earlier checkpoint.

@@ -8,7 +8,8 @@ use serde_json::{Value, json, value::RawValue};
 use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 
-use crate::{Error as JournalError, Hash, RecoveryJournal, ShortEvidence, rpc, scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, checked_result}};
+use crate::{Error as JournalError, Hash, JournalEvidence, RecoveryJournal, ShortEvidence, rpc,
+    scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, checked_result}};
 
 /// Maximum number of successors beyond the selected anchor.
 pub const MAX_WINDOW: u64 = 64;
@@ -697,6 +698,10 @@ impl RetainedSend {
 }
 
 pub(crate) fn retained_send(journal: &RecoveryJournal<'_>, leg: Leg) -> Result<RetainedSend, Error> {
+    retained_send_in(journal.evidence(), leg)
+}
+
+pub(crate) fn retained_send_in(journal: JournalEvidence<'_>, leg: Leg) -> Result<RetainedSend, Error> {
     journal.log.check().map_err(Error::Journal)?;
     let original = match leg {
         Leg::Long => journal.state.long.as_ref().ok_or(Error::MissingSend)?,

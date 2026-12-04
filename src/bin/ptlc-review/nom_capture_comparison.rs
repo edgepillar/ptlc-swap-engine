@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive, exchange::{CaptureArchive, RetainedResolution,
+use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::ExchangeArchive, exchange::{CaptureArchive, CaptureError, RetainedResolution,
     resolution::{LegResolution, Resolution, review::{CaptureSelection, PriorTransferPlacement}}},
     view_history::ViewHistory};
 use serde::Deserialize;
@@ -13,6 +13,7 @@ use super::{config::{self, Hex, hex}, observation_report::{journal_phase, member
 struct Policy {
     producer_selection: Hex<32>,
     expected_head: Hex<32>,
+    previous_journal_checkpoint: Option<Hex<32>>,
 }
 
 #[derive(Deserialize)]
@@ -41,10 +42,14 @@ pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
         current_manifest: inputs.capture_manifest.current.0,
         expected_head: inputs.policy.expected_head.0,
     };
-    let compared = captures.compare_resolution_captures(&rpc, &journal, &history, selection, &inputs.funding, &inputs.assets)
-        .map_err(report::error)?;
+    let previous_journal = inputs.policy.previous_journal_checkpoint.map(|value| value.0);
+    let compared = captures.compare_resolution_captures_at(&rpc, &journal, &history, selection,
+        &previous_journal.unwrap_or(required_journal), &inputs.funding, &inputs.assets).map_err(|error| match error {
+            CaptureError::Journal(JournalError::JournalCheckpointMissing) => "previous_journal_checkpoint",
+            _ => report::error(error),
+        })?;
     let phase = journal.status().map_err(config::journal_error)?;
-    Ok(json!({
+    let mut result = json!({
         "schema":"ptlc-nom-capture-comparison-report-v1",
         "chain_id":inputs.anchor.chain_id,
         "source_id":hex(&inputs.anchor.source_id),
@@ -63,7 +68,15 @@ pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
         "canonicality":"not_established",
         "finality":"not_established",
         "action_permission":"none",
-    }))
+    });
+    if let Some(checkpoint) = previous_journal {
+        result["previous_journal"] = json!({
+            "checkpoint":hex(&checkpoint),
+            "phase":journal_phase(compared.previous_journal_phase),
+            "selection":"caller_selected_prefix",
+        });
+    }
+    Ok(result)
 }
 
 fn capture(retained: &RetainedResolution) -> Value {

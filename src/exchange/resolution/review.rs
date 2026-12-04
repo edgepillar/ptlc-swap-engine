@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU64;
 
-use crate::{Hash, RecoveryJournal, exchange::RetainedResolution, funding, payout,
+use crate::{Hash, RecoveryJournal, Status, exchange::RetainedResolution, funding, payout,
     view::{self, AccountMembership, BranchComparison, MomentumId, View}, view_history::{self, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
@@ -74,6 +74,7 @@ pub struct PriorTransferPlacement {
 #[derive(Debug)]
 pub struct CaptureComparison {
     pub branch: BranchComparison,
+    pub previous_journal_phase: Status,
     pub previous: RetainedResolution,
     pub current: RetainedResolution,
     pub previous_short_in_current: Option<PriorTransferPlacement>,

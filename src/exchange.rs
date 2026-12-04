@@ -1,6 +1,6 @@
 //! Relate both funding and payout paths without advancing the recovery journal.
 
-use crate::{Hash, RecoveryJournal, funding, payout, view::{self, Leg, MomentumId, Relation, View},
+use crate::{Hash, JournalEvidence, RecoveryJournal, funding, payout, view::{self, Leg, MomentumId, Relation, View},
     view_history::{self, Checkpoint, ViewHistory}};
 
 mod capture;
@@ -166,7 +166,7 @@ pub fn observed_exchange(
     long: Option<LegEvidence<'_>>,
 ) -> Result<Observation, Error> {
     let check = |leg, evidence: Option<LegEvidence<'_>>| {
-        evidence.map(|proof| observe_leg(journal, view, leg, funding, assets, proof)
+        evidence.map(|proof| observe_leg(journal.evidence(), view, leg, funding, assets, proof)
                 .map(|(observation, _)| observation))
             .transpose().map_err(|cause| Error { leg, cause })
     };
@@ -207,7 +207,7 @@ fn observe_transition(
 }
 
 fn observe_leg(
-    journal: &RecoveryJournal<'_>,
+    journal: JournalEvidence<'_>,
     view: &View,
     leg: Leg,
     funding_terms: &funding::Opening,

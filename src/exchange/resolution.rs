@@ -1,6 +1,6 @@
 //! Evaluate mutually exclusive consumption paths for each funded entry.
 
-use crate::{Hash, RecoveryJournal, funding, payout, reclaim, view::{self, Leg, MomentumId, Relation, View},
+use crate::{Hash, JournalEvidence, RecoveryJournal, funding, payout, reclaim, view::{self, Leg, MomentumId, Relation, View},
     view_history::{self, Checkpoint, ViewHistory, ViewPair}};
 
 use super::{LegEvidence, LegObservation, Progress, observe_leg};
@@ -141,6 +141,17 @@ fn funding_sequence(
 /// Observe claim and reclaim against the same checked view and Create evidence.
 pub fn observe(
     journal: &RecoveryJournal<'_>,
+    view: &View,
+    funding: &funding::Opening,
+    assets: &payout::Opening,
+    short: Option<Evidence<'_>>,
+    long: Option<Evidence<'_>>,
+) -> Result<Observation, Error> {
+    observe_in(journal.evidence(), view, funding, assets, short, long)
+}
+
+pub(super) fn observe_in(
+    journal: JournalEvidence<'_>,
     view: &View,
     funding: &funding::Opening,
     assets: &payout::Opening,

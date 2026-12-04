@@ -3,7 +3,7 @@
 use ptlc_crypto_core::{nom_send::AccountBlock, nom_unlock::PTLC_CONTRACT};
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, RecoveryJournal, rpc::{RpcBlock, RpcError}, view::{self, AccountHeader, Leg, MomentumId, View}};
+use crate::{Hash, JournalEvidence, RecoveryJournal, rpc::{RpcBlock, RpcError}, view::{self, AccountHeader, Leg, MomentumId, View}};
 
 const USER_RECEIVE: u64 = 3;
 const CONTRACT_SEND: u64 = 4;
@@ -251,18 +251,18 @@ pub fn observed_payout(
     contract_receive: Option<&[u8]>,
     recipient_receive: Option<&[u8]>,
 ) -> Result<Observation, Error> {
-    Ok(checked_payout(journal, view, leg, opening, contract_receive, recipient_receive)?.outcome)
+    Ok(checked_payout(journal.evidence(), view, leg, opening, contract_receive, recipient_receive)?.outcome)
 }
 
 pub(crate) fn checked_payout(
-    journal: &RecoveryJournal<'_>,
+    journal: JournalEvidence<'_>,
     view: &View,
     leg: Leg,
     opening: &Opening,
     contract_receive: Option<&[u8]>,
     recipient_receive: Option<&[u8]>,
 ) -> Result<CheckedPayout, Error> {
-    if !opening.matches(journal.terms.agreement_digest) || view.chain_id() != journal.recovery.chain_id()
+    if !opening.matches(journal.terms.agreement_digest) || view.chain_id() != journal.terms.chain_id
     {
         return Err(Error::Terms);
     }
@@ -270,7 +270,7 @@ pub(crate) fn checked_payout(
         Leg::Short => (journal.terms.short.recipient, opening.short),
         Leg::Long => (journal.terms.long.recipient, opening.long),
     };
-    let unlock = view::retained_send(journal, leg).map_err(Error::View)?;
+    let unlock = view::retained_send_in(journal, leg).map_err(Error::View)?;
     if unlock.amount != [0; 32] {
         return Err(Error::Terms);
     }

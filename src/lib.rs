@@ -384,6 +384,13 @@ pub struct RecoveryJournal<'a> {
     state: State,
 }
 
+#[derive(Clone, Copy)]
+struct JournalEvidence<'a> {
+    log: &'a log::Log,
+    terms: &'a PreparedTerms,
+    state: &'a State,
+}
+
 /// A shared read-only handle to the journal's checked bytes.
 pub struct ReviewJournal<'a>(RecoveryJournal<'a>);
 
@@ -469,9 +476,17 @@ impl<'a> ReviewJournal<'a> {
     pub(crate) fn journal(&self) -> &RecoveryJournal<'a> {
         &self.0
     }
+
+    fn replay_at(&self, checkpoint: &Hash) -> Result<State, Error> {
+        State::replay(self.0.log.records_at(checkpoint)?, &self.0.recovery)
+    }
 }
 
 impl<'a> RecoveryJournal<'a> {
+    fn evidence(&self) -> JournalEvidence<'_> {
+        JournalEvidence { log: &self.log, terms: self.terms, state: &self.state }
+    }
+
     /// Create a new journal in the caller's existing private directory.
     pub fn create(directory: &Path, terms: &'a PreparedTerms) -> Result<Self, Error> {
         let recovery = terms.recovery()?;
