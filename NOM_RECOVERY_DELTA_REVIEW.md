@@ -135,3 +135,46 @@ exact account headers for the unlock, contract receive and recipient receive
 in the applicable view. The two views should share the prefix through the
 first tip. A claim about removal requires a separate original view that
 supports it. Keep raw exchanges and source evidence in private custody.
+
+The [signed-window test overlay](qualification/nom_fixed_recipient_signed_window_test.rs.txt)
+uses the existing producer-pinned verifier for the two views of row 5. Its
+fixture check expects the same authorized `contract-chain.json` as the modeled
+test. Put that file and the following inputs in a private directory:
+
+- `selection.json` has schema `ptlc-receive-window-selection-v1`, the opaque
+  32-byte hex `source_id`, an `anchor` with `height` and `hash`, the original
+  `before_first_request_id` and `after_first_request_id`, and `producer_pins`.
+  Each pin supplies `momentum` with `height` and `hash`, and `public_key_hex`.
+  Select and retain the anchor and producer keys independently of the replies.
+- `before-frontier-before.json`, `before-momentums.json` and
+  `before-frontier-after.json` hold the original RPC reply bodies through
+  height 34. The three corresponding `after-` files end at height 35.
+
+Append only the signed-window overlay in a separate fresh copy of the pinned
+offline workspace. Use the environment variable `PTLC_SIGNED_WINDOW_TEST_OVERLAY`
+for its path and `PTLC_ORIGINAL_RECEIVE_EVIDENCE` for the private directory.
+
+```sh
+(
+  set -eu
+  test "$(git hash-object ptlc-swap-engine/src/payout/tests.rs)" = \
+    725f2785f61b93a0ae3a2f5b3078670d01b7631c
+  cat "$PTLC_SIGNED_WINDOW_TEST_OVERLAY" >> ptlc-swap-engine/src/payout/tests.rs
+  CARGO_INCREMENTAL=0 PTLC_ORIGINAL_RECEIVE_EVIDENCE="$PTLC_ORIGINAL_RECEIVE_EVIDENCE" \
+    cargo test --offline --locked --release --package ptlc-swap-engine --lib \
+      --jobs 2 payout::tests::original_devnet_fixed_recipient_receive_in_pinned_windows \
+      -- --ignored --exact --nocapture
+)
+```
+
+The test requires the later signed view to extend the earlier one, the exact
+unlock in both, and the authenticated recipient receive at the expected
+momentum in the later view.
+
+An offline ARM64 run passed the signed synthetic window test. The test checked
+that both views used the same independent producer selection, then confirmed
+that the later view was rejected without its producer pin. Invoking the
+historical test with no original evidence directory returned the expected
+missing-input error. The original devnet replay and independent assessment
+remain outstanding.
+[Native qualification receipt](evidence/nom-fixed-recipient-signed-window-loader-native.json)

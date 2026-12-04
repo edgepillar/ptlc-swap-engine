@@ -1,0 +1,62 @@
+{
+  "application": "NO-GO",
+  "core": "NO-GO",
+  "dependency_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "historical_case": {
+    "absence_check_exit": 101,
+    "absence_check_result": "EXPECTED_MISSING_EVIDENCE",
+    "anchor_height": 30,
+    "hypothesized_receive_inclusion_height": 35,
+    "prior_tip_height": 34,
+    "replay": "NOT_EXECUTED",
+    "source_momentum_windows": "ABSENT",
+    "zero_based_contract_receive_row": 5
+  },
+  "independent_assessment": "UNFILLED",
+  "native_result": "PASS_SIGNED_SYNTHETIC_WINDOW_LOADER",
+  "observed_wrapper_exit": 0,
+  "original_stderr": {
+    "bytes": 72351,
+    "sha256": "b066331e65a1746aaf749dc6a459ca8e996e943c37a0cb42db3e2c27c00c636d"
+  },
+  "original_stdout": {
+    "bytes": 585,
+    "sha256": "c827685a4735d900fed90089c829c8782be35669754a83addf7d83e2e8bba704"
+  },
+  "output_complete": true,
+  "overlay": {
+    "base_test_git_blob": "725f2785f61b93a0ae3a2f5b3078670d01b7631c",
+    "path": "qualification/nom_fixed_recipient_signed_window_test.rs.txt",
+    "sha256": "d50b341002e6ff4f5c1c53bb777f3d7d06e72d1d99a3f9e5d59b274cb5e65373",
+    "target": "src/payout/tests.rs"
+  },
+  "owned_projection_cleanup": "PASS",
+  "schema": "ptlc-nom-fixed-recipient-signed-window-loader-native-v1",
+  "sources": {
+    "ptlc-crypto-core": {
+      "revision": "cc64ecf2efd0d92d82f921b52ffad8390be28052",
+      "tree": "029f37213d733b7f6334de82aef4bb10a6816d28"
+    },
+    "ptlc-swap-engine": {
+      "revision": "5082bd630a3014f4e706ca0bdb656c3899c5a633",
+      "tree": "d2ae13e54632b113aee52c6e32d91818a661644e"
+    }
+  },
+  "synthetic_controls": {
+    "missing_producer_pin": "REJECTED",
+    "rust_tests_passed": 1,
+    "selected_producer_extension": "VERIFIED",
+    "test_name": "payout::tests::recipient_window_loader_uses_independent_pins_for_both_views"
+  },
+  "target": "aarch64-apple-darwin",
+  "toolchain": {
+    "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+    "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+    "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+  },
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}
