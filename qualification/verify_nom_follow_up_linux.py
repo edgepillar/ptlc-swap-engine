@@ -250,6 +250,7 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
         "selected-handoff": "zero-amount",
         "handoff-candidate": "selected-handoff",
         "handoff-entry": "handoff-candidate",
+        "short-send-depth": "handoff-entry",
     }[scope]
     selected = json.loads(read_file(evidence / f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
@@ -303,6 +304,7 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
     if scope == "handoff-entry":
         require(selected["earlier_admission"] == {"outcome": "FAILURE", "reason": "SHARED_SCRATCH_QUOTA",
                                                    "guest_started": False}, "Earlier Linux admission differs")
+    if scope in ("handoff-entry", "short-send-depth"):
         assembly = selected["boot_assembly_command"]
         check_command(assembly)
         require(read_stream(object_roots, assembly["stdout"]) == (media["initramfs_sha256"] + "\n").encode("ascii"),
@@ -325,6 +327,8 @@ if __name__ == "__main__":
                            help="Verify the early handoff candidate tests")
     selection.add_argument("--handoff-entry", dest="handoff_scope", action="store_const", const="handoff-entry",
                            help="Verify the signed entry checks for early handoff candidates")
+    selection.add_argument("--short-send-depth", dest="handoff_scope", action="store_const", const="short-send-depth",
+                           help="Verify the selected short send successor depth tests")
     args = parser.parse_args()
     if args.zero_amount:
         result = check_zero_amount(args.object_root, ENGINE, args.core)

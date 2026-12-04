@@ -290,6 +290,24 @@ checker matches the assembly receipt and the original guest streams to the
 same verified inputs.
 [Signed entry Linux evidence](evidence/nom-handoff-entry-native-linux-arm64.json).
 
+### Short send successor depth on Linux ARM64
+
+Engine `615816a` and core `f2df2a5` passed all 45 selected cases in the
+offline guest. The short-send depth checks exercise an exact confirming
+momentum, an unchanged pending receive across a successor, and a replaced
+momentum at the same height. The candidate still has a strict deadline
+when the optional successor threshold is met.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --short-send-depth \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The depth run retains its own source layer and command streams. The earlier
+read-only boot capsule and kernel remain available by their original digests.
+[Short send depth Linux evidence](evidence/nom-short-send-depth-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference
