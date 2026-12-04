@@ -20,6 +20,7 @@ mod bitcoin_refund_pair;
 mod bitcoin_settlement;
 mod bitcoin_witness_history;
 mod entry_patch;
+mod nom_capture_comparison;
 mod receipt;
 mod report;
 
@@ -256,6 +257,7 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
     let schema = match first.as_deref() {
+        Some(arg) if arg == "--compare-captures" => "ptlc-nom-capture-comparison-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -280,6 +282,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --receipt REVIEW_CONFIG.json\n",
                 "       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
+                "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --bitcoin-funding BITCOIN_CONFIG.json\n",
                 "       ptlc-review --bitcoin-funding-proof PROOF_CONFIG.json\n",
                 "       ptlc-review --bitcoin-regtest-observe OBSERVATION_CONFIG.json\n",
@@ -310,6 +313,7 @@ fn main() -> ExitCode {
         (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
         }
+        (Some(flag), Some(path), None, None, None) if flag == "--compare-captures" => nom_capture_comparison::compare(Path::new(&path)),
         (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-funding" => bitcoin_funding::review(Path::new(&path)),
         (Some(flag), Some(path), None, None, None) if flag == "--bitcoin-funding-proof" => {
             bitcoin_funding::review_proof(Path::new(&path))

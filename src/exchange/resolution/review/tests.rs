@@ -25,6 +25,22 @@ fn the_payout_and_credit_have_independent_successor_depths() {
     assert_eq!(depths.credit, Depth::Below { included_at: momentum(22), successors: 1 });
     let head = depth(&view, Some(momentum(23)), 0).unwrap();
     assert_eq!(head, Depth::Reached { included_at: momentum(23), successors: 0 });
+
+    let fork = MomentumId { hash: [99; 32], ..momentum(22) };
+    let replacement = AccountHeader { hash: [98; 32], ..header(9) };
+    let later = fixture_model_window(69, momentum(20), &[
+        (momentum(21), 101, vec![payout.parent, payout.child]),
+        (fork, 103, vec![replacement]),
+    ]);
+    let placement = prior_transfer_placement(Some(sampled), &later).unwrap().unwrap();
+    assert_eq!(placement.payout_parent, AccountMembership::Included { momentum: momentum(21) });
+    assert_eq!(placement.payout_child, AccountMembership::Included { momentum: momentum(21) });
+    assert_eq!(placement.credit, Some(AccountMembership::DifferentBlock { momentum: fork, block_hash: replacement.hash }));
+    let shortened = fixture_model_window(69, momentum(20), &[
+        (momentum(21), 101, vec![payout.parent, payout.child]),
+    ]);
+    let placement = prior_transfer_placement(Some(sampled), &shortened).unwrap().unwrap();
+    assert_eq!(placement.credit, Some(AccountMembership::Unobserved));
 }
 
 #[test]

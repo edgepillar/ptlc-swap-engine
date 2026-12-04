@@ -1,0 +1,105 @@
+use std::path::Path;
+
+use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive, exchange::{CaptureArchive, RetainedResolution,
+    resolution::{LegResolution, Resolution, review::{CaptureSelection, PriorTransferPlacement}}},
+    view_history::ViewHistory};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{config::{self, Hex, hex}, observation_report::{journal_phase, membership_status, momentum, relation}, report};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    producer_selection: Hex<32>,
+    expected_head: Hex<32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifests {
+    previous: Hex<32>,
+    current: Hex<32>,
+}
+
+pub(super) fn compare(path: &Path) -> Result<Value, &'static str> {
+    let inputs = config::read::<Policy, Manifests>(path, "ptlc-nom-capture-comparison-v1")?;
+    let required_journal = inputs.required_journal_checkpoint.ok_or("required_journal_checkpoint")?;
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
+    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
+    if journal.checkpoint().map_err(config::journal_error)? != required_journal {
+        return Err("journal_tail_mismatch");
+    }
+    let directories = &inputs.directories;
+    let history = ViewHistory::open_pinned_for_review(&directories.view_history, inputs.anchor, producers, None)
+        .map_err(|_| "view_history")?;
+    let captures = CaptureArchive::open(&directories.captures).map_err(|_| "capture_archive")?;
+    let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
+    let selection = CaptureSelection {
+        previous_manifest: inputs.capture_manifest.previous.0,
+        current_manifest: inputs.capture_manifest.current.0,
+        expected_head: inputs.policy.expected_head.0,
+    };
+    let compared = captures.compare_resolution_captures(&rpc, &journal, &history, selection, &inputs.funding, &inputs.assets)
+        .map_err(report::error)?;
+    let phase = journal.status().map_err(config::journal_error)?;
+    Ok(json!({
+        "schema":"ptlc-nom-capture-comparison-report-v1",
+        "chain_id":inputs.anchor.chain_id,
+        "source_id":hex(&inputs.anchor.source_id),
+        "producer_selection":hex(&inputs.policy.producer_selection.0),
+        "terms_binding":hex(&terms.binding_digest()),
+        "journal_checkpoint":hex(&required_journal),
+        "journal_phase":journal_phase(phase),
+        "current_relation_to_previous":relation(compared.branch.relation),
+        "common_tip":momentum(compared.branch.common_tip),
+        "previous":capture(&compared.previous),
+        "current":capture(&compared.current),
+        "previous_transfers_in_current":{
+            "short":compared.previous_short_in_current.map(placement),
+            "long":compared.previous_long_in_current.map(placement),
+        },
+        "canonicality":"not_established",
+        "finality":"not_established",
+        "action_permission":"none",
+    }))
+}
+
+fn capture(retained: &RetainedResolution) -> Value {
+    let checkpoint = retained.checkpoint;
+    json!({
+        "capture_manifest":hex(&retained.digest),
+        "checkpoint":hex(&checkpoint.digest),
+        "snapshot":hex(&checkpoint.snapshot),
+        "tip":momentum(checkpoint.tip),
+        "short":retained.observation.short.map(leg),
+        "long":retained.observation.long.map(leg),
+    })
+}
+
+fn leg(leg: LegResolution) -> Value {
+    let transfer = match leg.resolution {
+        Resolution::Claimed(transfer) | Resolution::Reclaimed(transfer) => Some(json!({
+            "payout":{
+                "parent_hash":hex(&transfer.payout.parent.hash),
+                "child_hash":hex(&transfer.payout.child.hash),
+                "included_at":momentum(transfer.payout.included_at),
+            },
+            "credit":transfer.credit.map(|(header, included_at)| json!({
+                "block_hash":hex(&header.hash),
+                "included_at":momentum(included_at),
+            })),
+        })),
+        Resolution::Unresolved => None,
+    };
+    json!({"funding":report::funding_status(leg.unlock.funding), "resolution":report::resolution(leg), "transfer":transfer})
+}
+
+fn placement(value: PriorTransferPlacement) -> Value {
+    json!({
+        "payout_parent":membership_status(value.payout_parent),
+        "payout_child":membership_status(value.payout_child),
+        "credit":value.credit.map(membership_status),
+    })
+}

@@ -29,6 +29,7 @@ pub enum CaptureError {
     Manifest,
     Digest,
     SnapshotSelection,
+    CheckpointSelection,
     Agreement,
     CandidateSelection,
     CollectionSelection,

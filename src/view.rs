@@ -577,7 +577,7 @@ impl View {
         })
     }
 
-    fn membership_at(&self, header: &AccountHeader) -> Result<AccountMembership, Error> {
+    pub(crate) fn membership_at(&self, header: &AccountHeader) -> Result<AccountMembership, Error> {
         Ok(match self.account_position(header)? {
             None => AccountMembership::Unobserved,
             Some((momentum, candidate)) if candidate == header => AccountMembership::Included { momentum },

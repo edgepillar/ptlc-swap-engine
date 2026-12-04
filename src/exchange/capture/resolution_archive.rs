@@ -360,6 +360,54 @@ impl CaptureArchive {
         self.review_resolution(rpc_archive, journal.journal(), history.history(), digest, policy, funding, assets)
     }
 
+    /// Compare two captures at their own checkpoints in one producer-pinned history.
+    /// Both captures must agree with the candidates in the held journal.
+    pub fn compare_resolution_captures(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ReviewHistory,
+        selection: resolution::review::CaptureSelection,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<resolution::review::CaptureComparison, CaptureError> {
+        use resolution::review::{CaptureComparison, Error, prior_transfer_placement};
+
+        let history = history.history();
+        let journal = journal.journal();
+        let previous = self.read_resolution_manifest(journal, &selection.previous_manifest)?;
+        let current = self.read_resolution_manifest(journal, &selection.current_manifest)?;
+        let pair = history.checked_pair(&previous.record.checkpoint).map_err(CaptureError::History)?
+            .ok_or(CaptureError::ResolutionReview(Error::EmptyHistory))?;
+        if pair.head.digest != selection.expected_head {
+            return Err(CaptureError::ResolutionReview(Error::HeadMismatch { recorded: pair.head.digest }));
+        }
+        let after = pair.after.as_ref().ok_or(CaptureError::CheckpointSelection)?;
+        if current.record.checkpoint != pair.head.digest {
+            return Err(CaptureError::CheckpointSelection);
+        }
+        let view_error = |error| CaptureError::History(crate::view_history::Error::View(error));
+        let branch = after.pinned_branch().map_err(view_error)?
+            .compare(&pair.before.pinned_branch().map_err(view_error)?).map_err(view_error)?;
+        let replay = |manifest: ResolutionManifest, checkpoint: Checkpoint, view: &View| {
+            manifest.check_snapshot(&checkpoint.snapshot)?;
+            let stored = Self::load_resolution(rpc_archive, journal, history.source_id(), &manifest, None)?;
+            let observation = resolution::observe(journal, view, funding, assets,
+                stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
+                .map_err(CaptureError::Resolution)?;
+            Ok::<_, CaptureError>(RetainedResolution { digest: manifest.digest, checkpoint, observation })
+        };
+        let previous = replay(previous, pair.previous, &pair.before)?;
+        let current = replay(current, pair.head, after)?;
+        Ok(CaptureComparison {
+            branch,
+            previous_short_in_current: prior_transfer_placement(previous.observation.short, after).map_err(view_error)?,
+            previous_long_in_current: prior_transfer_placement(previous.observation.long, after).map_err(view_error)?,
+            previous,
+            current,
+        })
+    }
+
     pub(in crate::exchange) fn read_resolution_manifest(&self, journal: &RecoveryJournal<'_>, digest: &Hash)
         -> Result<ResolutionManifest, CaptureError>
     {

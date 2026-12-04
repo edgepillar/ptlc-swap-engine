@@ -21,7 +21,7 @@ fn depth(value: Depth) -> Value {
     }
 }
 
-fn resolution(leg: LegResolution) -> &'static str {
+pub(super) fn resolution(leg: LegResolution) -> &'static str {
     match leg.resolution {
         Resolution::Unresolved => "unresolved",
         Resolution::Claimed(_) => "claimed",
@@ -29,15 +29,18 @@ fn resolution(leg: LegResolution) -> &'static str {
     }
 }
 
-fn leg(old: Option<LegResolution>, current: Option<LegResolution>, depths: Option<LegDepth>) -> Value {
-    let (Some(current), Some(depths)) = (current, depths) else { return Value::Null; };
-    let funding = match current.unlock.funding {
+pub(super) fn funding_status(observation: funding::Observation) -> &'static str {
+    match observation {
         funding::Observation::SendOutsideView(_) => "send_outside_view",
         funding::Observation::AwaitingReceive { .. } => "awaiting_receive",
         funding::Observation::ReceiveOutsideView { .. } => "receive_outside_view",
         funding::Observation::AcceptedInView { .. } => "accepted_in_view",
-    };
-    json!({"funding":funding, "previous_resolution":old.map(resolution), "resolution":resolution(current),
+    }
+}
+
+fn leg(old: Option<LegResolution>, current: Option<LegResolution>, depths: Option<LegDepth>) -> Value {
+    let (Some(current), Some(depths)) = (current, depths) else { return Value::Null; };
+    json!({"funding":funding_status(current.unlock.funding), "previous_resolution":old.map(resolution), "resolution":resolution(current),
         "payout_depth":depth(depths.payout), "credit_depth":depth(depths.credit)})
 }
 
@@ -273,6 +276,7 @@ pub(super) fn funding_sequence(replay: &Reconciliation) -> Value {
 pub fn error(error: CaptureError) -> &'static str {
     match error {
         CaptureError::Manifest | CaptureError::Digest | CaptureError::SnapshotSelection => "capture_manifest",
+        CaptureError::CheckpointSelection => "capture_checkpoint",
         CaptureError::Agreement => "agreement",
         CaptureError::CandidateSelection => "candidate_selection",
         CaptureError::AccountRead(_) => "rpc_archive",

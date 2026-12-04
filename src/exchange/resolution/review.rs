@@ -2,7 +2,8 @@
 
 use std::num::NonZeroU64;
 
-use crate::{Hash, RecoveryJournal, funding, payout, view::{MomentumId, View}, view_history::{self, ViewHistory}};
+use crate::{Hash, RecoveryJournal, exchange::RetainedResolution, funding, payout,
+    view::{self, AccountMembership, BranchComparison, MomentumId, View}, view_history::{self, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
 
@@ -52,6 +53,45 @@ pub struct Review {
     pub short: Option<LegDepth>,
     pub long: Option<LegDepth>,
     short_claim: Option<ShortClaim>,
+}
+
+/// Independently selected captures and the required checked history tail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureSelection {
+    pub previous_manifest: Hash,
+    pub current_manifest: Hash,
+    pub expected_head: Hash,
+}
+
+/// Placement of the exact previously verified payout and account credit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PriorTransferPlacement {
+    pub payout_parent: AccountMembership,
+    pub payout_child: AccountMembership,
+    pub credit: Option<AccountMembership>,
+}
+
+#[derive(Debug)]
+pub struct CaptureComparison {
+    pub branch: BranchComparison,
+    pub previous: RetainedResolution,
+    pub current: RetainedResolution,
+    pub previous_short_in_current: Option<PriorTransferPlacement>,
+    pub previous_long_in_current: Option<PriorTransferPlacement>,
+}
+
+pub(crate) fn prior_transfer_placement(
+    leg: Option<LegResolution>, current: &View,
+) -> Result<Option<PriorTransferPlacement>, view::Error> {
+    let transfer = match leg.map(|leg| leg.resolution) {
+        Some(Resolution::Claimed(transfer) | Resolution::Reclaimed(transfer)) => transfer,
+        _ => return Ok(None),
+    };
+    Ok(Some(PriorTransferPlacement {
+        payout_parent: current.membership_at(&transfer.payout.parent)?,
+        payout_child: current.membership_at(&transfer.payout.child)?,
+        credit: transfer.credit.map(|(header, _)| current.membership_at(&header)).transpose()?,
+    }))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

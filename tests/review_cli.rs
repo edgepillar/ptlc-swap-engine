@@ -1962,6 +1962,106 @@ fn local_review_uses_real_archives_without_changing_retained_files() {
 }
 
 #[test]
+fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_custody() {
+    let root = directory();
+    let input = root.join("capture comparison.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::Review);
+    let old_candidate_manifest = config["capture_manifest"].clone();
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, Value>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let entries = signed_entries(&signed);
+    let short_wire = STANDARD.decode(vector["short"]["unlock_original"].as_str().unwrap()).unwrap();
+    let long_wire = STANDARD.decode(vector["long"]["unlock_original"].as_str().unwrap()).unwrap();
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    let old_journal = journal.checkpoint().unwrap();
+    journal.recover(ShortObservation { selection: unlock_selection(&vector["short"], &short_wire), receipt_digest: [8; 32] }).unwrap();
+    journal.retain_long(unlock_selection(&vector["long"], &long_wire)).unwrap();
+    journal.prepare_handoff().unwrap();
+    let journal_checkpoint = journal.checkpoint().unwrap();
+    let producers = inputs.computed_producer_pins().unwrap();
+    let mut history = ViewHistory::open_pinned(&inputs.directories.view_history, inputs.anchor, producers, None).unwrap();
+    let rpc = ExchangeArchive::open(&inputs.directories.rpc).unwrap();
+    let captures = CaptureArchive::open(&inputs.directories.captures).unwrap();
+    let leg_evidence = |leg: &str, id| {
+        let body = &vector[leg]["create"];
+        let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":"ledger.getAccountBlockByHash",
+            "params":[body["hash"]]})).unwrap();
+        let reply = reply(id, body.clone());
+        let receipt = Receipt { source_id: inputs.anchor.source_id, block_hash: bytes(&body["hash"]),
+            request_digest: Sha256::digest(&request).into(), reply_digest: Sha256::digest(&reply).into(),
+            capture_digest: Sha256::digest(serde_json::to_vec(body).unwrap()).into() };
+        rpc.retain(&receipt, &request, &reply).unwrap();
+        ResolutionRpcLegEvidence { unlock: RpcLegEvidence { create: receipt.digest(),
+            create_receive: None, unlock_receive: None, recipient_receive: None }, reclaim: None }
+    };
+    let previous_head = history.latest().unwrap().unwrap().0;
+    let previous = captures.retain_resolution_at(&rpc, &journal, &history, &previous_head.digest, &inputs.funding, &inputs.assets,
+        ResolutionRpcEvidence { short: Some(leg_evidence("short", 97)), long: None }).unwrap();
+    let current_head = history.append(91, &transcript(&entries[..1])).unwrap();
+    let current = captures.retain_resolution_at(&rpc, &journal, &history, &current_head.digest, &inputs.funding, &inputs.assets,
+        ResolutionRpcEvidence { short: None, long: Some(leg_evidence("long", 98)) }).unwrap();
+    drop(history);
+    drop(journal);
+
+    config["schema"] = json!("ptlc-nom-capture-comparison-v1");
+    config["policy"] = json!({"producer_selection":config["policy"]["producer_selection"],"expected_head":hex(&current_head.digest)});
+    config["capture_manifest"] = json!({"previous":hex(&previous.digest),"current":hex(&current.digest)});
+    config["required_journal_checkpoint"] = json!(hex(&journal_checkpoint));
+    let retained = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let compare = |settings: &Value| {
+        fs::write(&input, serde_json::to_vec(settings).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--compare-captures").arg(&input).output().unwrap()
+    };
+    let output = compare(&config);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema"], "ptlc-nom-capture-comparison-report-v1");
+    assert_eq!(report["current_relation_to_previous"], "shorter_prefix");
+    assert_eq!(report["common_tip"], report["current"]["tip"]);
+    assert_eq!(report["previous"]["checkpoint"], hex(&previous_head.digest));
+    assert_eq!(report["current"]["checkpoint"], hex(&current_head.digest));
+    assert_eq!(report["previous"]["snapshot"], hex(&previous_head.snapshot));
+    assert_eq!(report["current"]["snapshot"], hex(&current_head.snapshot));
+    assert_eq!(report["previous"]["short"]["resolution"], "unresolved");
+    assert!(report["previous"]["long"].is_null());
+    assert!(report["current"]["short"].is_null());
+    assert_eq!(report["current"]["long"]["resolution"], "unresolved");
+    assert_eq!(report["journal_checkpoint"], hex(&journal_checkpoint));
+    assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
+    assert_eq!(report["canonicality"], "not_established");
+    assert_eq!(report["finality"], "not_established");
+    assert_eq!(report["action_permission"], "none");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(root.to_str().unwrap()));
+    let refuse = |settings: &Value, code| {
+        let output = compare(settings);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-capture-comparison-error-v1","code":code}));
+    };
+    let mut changed = config.clone();
+    changed["policy"]["expected_head"] = json!(hex(&previous_head.digest));
+    refuse(&changed, "head_mismatch");
+    changed = config.clone();
+    changed["capture_manifest"]["current"] = json!(hex(&previous.digest));
+    refuse(&changed, "capture_checkpoint");
+    changed = config.clone();
+    changed["capture_manifest"]["previous"] = old_candidate_manifest;
+    refuse(&changed, "candidate_selection");
+    changed = config.clone();
+    changed["required_journal_checkpoint"] = json!(hex(&old_journal));
+    refuse(&changed, "journal_tail_mismatch");
+    changed.as_object_mut().unwrap().remove("required_journal_checkpoint");
+    refuse(&changed, "required_journal_checkpoint");
+    assert_eq!(retained_files(&root), retained);
+}
+
+#[test]
 fn compares_distinct_signed_source_histories_and_preserves_archive_bytes() {
     let left = directory();
     let peer = directory();

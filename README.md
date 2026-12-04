@@ -1489,6 +1489,36 @@ the snapshot that supplied it. The comparison uses the common momentum,
 including when a later suffix changes either key. Snapshot authority,
 canonicality and finality require independent evidence.
 
+### Compare two captures from one retained source
+
+```sh
+cargo run --offline --release --bin ptlc-review -- --compare-captures CAPTURE_COMPARISON_CONFIG.json
+```
+
+Start with the ordinary review configuration's `directories`, `agreement`
+and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
+
+- `capture_manifest.previous` and `capture_manifest.current` as the retained
+  manifest digests. Each must select its own checkpoint in the same history.
+- `policy.expected_head` and `policy.producer_selection` as the independently
+  retained history tail and producer selection.
+- `required_journal_checkpoint` as the exact journal tail. Both manifests must
+  match the retained candidates in this journal. A historical capture that
+  selected a different candidate requires its original journal context.
+
+The command holds both shared read locks, requires the current capture at the
+selected tail and replays the previous capture at its earlier checkpoint.
+The report includes both exact snapshots, the relation of the current branch
+to the previous branch and their last common momentum. Each capture reports its
+own funding observations, payout and account credit. A null leg indicates that
+the manifest omitted that leg. For a prior verified payout, the report checks
+the exact parent, child and any observed credit in the current view, including
+when the current manifest omitted the leg. This distinguishes a different block
+at a known position from a position outside the selected window.
+
+The result describes the retained windows. Freshness, canonicality and finality
+require separate evidence. Action permission is always `none`.
+
 ### Collect evidence in one observed window
 
 `exchange::Collection::observe` takes a caller-selected momentum tip and
