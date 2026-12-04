@@ -56,10 +56,7 @@ fn observation_failure(error: CollectionError) -> Failure {
         CollectionError::Evidence(CaptureError::JournalSelection) => "capture_journal_checkpoint",
         CollectionError::Evidence(_) => "archive_evidence",
         CollectionError::Attempt(error) => collection_config::attempt_error(error),
-        CollectionError::AttemptAfterManifest { checkpoint, manifest, .. } => {
-            return Failure { code: "collection_attempt_write_outcome_unknown",
-                retained: Some(Retained::Collection { checkpoint, manifest }) };
-        }
+        CollectionError::AttemptReference(_) => "collection_attempt_write_outcome_unknown",
         CollectionError::History(_) => "view_history",
         CollectionError::HistoryAfterManifest { checkpoint, manifest, .. } => {
             return Failure { code: "checkpoint_write_outcome_unknown", retained: Some(Retained::Collection { checkpoint, manifest }) };

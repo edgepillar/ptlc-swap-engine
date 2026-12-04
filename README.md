@@ -1595,11 +1595,12 @@ commit reports an error, preserve the snapshot and manifest references in
 `CollectionError::HistoryAfterManifest` and reopen the history to check the
 outcome. A torn history still refuses reopen.
 
-The collection regression sends SIGKILL to a test process at two sync
-boundaries. A stop after manifest sync leaves the previous checkpoint
-selected. A stop after checkpoint sync leaves the new checkpoint available.
-Both paths resume from the retained manifest, and repeating recovery
-preserves the history bytes.
+For a named collection attempt, the writer syncs and reads back the exact
+manifest reference before retaining the manifest. The collection regression
+sends SIGKILL to a test process after reference sync, after manifest sync and
+after checkpoint sync. The first outcome is incomplete until the matching
+manifest exists. The second resumes from the retained manifest. The third
+reuses the recorded checkpoint. Repeating recovery preserves the history bytes.
 
 `Collection::finish_manifest` can complete a collection offline after a clean
 reopen. Supply the digest of the selected `.nswap` file. Collected manifests

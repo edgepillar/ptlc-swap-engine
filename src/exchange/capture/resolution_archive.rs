@@ -42,6 +42,22 @@ pub(in crate::exchange) struct PreparedResolution {
     observation: resolution::Observation,
 }
 
+pub(in crate::exchange) struct PendingResolutionManifest {
+    pub(in crate::exchange) digest: Hash,
+    pub(in crate::exchange) checkpoint: Checkpoint,
+    journal_checkpoint: Hash,
+    observation: resolution::Observation,
+    raw: Vec<u8>,
+}
+
+impl PendingResolutionManifest {
+    pub(in crate::exchange) fn retain(self, archive: &CaptureArchive) -> Result<RetainedResolution, CaptureError> {
+        archive.retain_manifest_bytes(&self.digest, &self.raw)?;
+        Ok(RetainedResolution { digest: self.digest, checkpoint: self.checkpoint,
+            capture_journal_checkpoint: Some(self.journal_checkpoint), observation: self.observation })
+    }
+}
+
 pub(in crate::exchange) struct ResolutionManifest {
     digest: Hash,
     bytes: usize,
@@ -260,7 +276,7 @@ impl CaptureArchive {
     ) -> Result<RetainedResolution, CaptureError> {
         let (checkpoint, view) = history.checked_view(selected).map_err(CaptureError::History)?;
         let prepared = Self::prepare_resolution(rpc_archive, journal, &view, history.source_id(), funding, assets, evidence)?;
-        self.retain_prepared_resolution(checkpoint, prepared, None)
+        Self::prepare_resolution_manifest(checkpoint, prepared, None)?.retain(self)
     }
 
     pub(in crate::exchange) fn prepare_resolution(
@@ -290,24 +306,24 @@ impl CaptureArchive {
         Ok(PreparedResolution { binding: journal.terms.binding, journal_checkpoint, objects, observation })
     }
 
-    pub(in crate::exchange) fn retain_collected_resolution(
-        &self, checkpoint: Checkpoint, prepared: PreparedResolution,
-    ) -> Result<RetainedResolution, CaptureError> {
-        self.retain_prepared_resolution(checkpoint, prepared, Some(checkpoint.snapshot))
+    pub(in crate::exchange) fn prepare_collected_manifest(
+        checkpoint: Checkpoint, prepared: PreparedResolution,
+    ) -> Result<PendingResolutionManifest, CaptureError> {
+        Self::prepare_resolution_manifest(checkpoint, prepared, Some(checkpoint.snapshot))
     }
 
-    fn retain_prepared_resolution(
-        &self, checkpoint: Checkpoint, prepared: PreparedResolution, snapshot: Option<Hash>,
-    ) -> Result<RetainedResolution, CaptureError> {
+    fn prepare_resolution_manifest(
+        checkpoint: Checkpoint, prepared: PreparedResolution, snapshot: Option<Hash>,
+    ) -> Result<PendingResolutionManifest, CaptureError> {
         if checkpoint.tip != prepared.observation.tip {
             return Err(CaptureError::Manifest);
         }
         let PreparedResolution { binding, journal_checkpoint, objects, observation } = prepared;
         let format = if snapshot.is_some() { Format::CollectedResolutionV2 } else { Format::ResolutionRpcReceiptsV2 };
-        let capture_journal_checkpoint = Some(journal_checkpoint);
-        let digest = self.retain_manifest(Manifest { format, binding,
-            checkpoint: checkpoint.digest, snapshot, journal_checkpoint: capture_journal_checkpoint, objects })?;
-        Ok(RetainedResolution { digest, checkpoint, capture_journal_checkpoint, observation })
+        let raw = Manifest { format, binding, checkpoint: checkpoint.digest, snapshot,
+            journal_checkpoint: Some(journal_checkpoint), objects }.encode()?;
+        let digest = Sha256::digest(&raw).into();
+        Ok(PendingResolutionManifest { digest, checkpoint, journal_checkpoint, observation, raw })
     }
 
     pub(in crate::exchange) fn check_pending_resolution(

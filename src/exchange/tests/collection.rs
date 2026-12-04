@@ -416,6 +416,11 @@ fn collection_crash_child() {
     let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
 
     match cut.as_str() {
+        "reference" => {
+            let (_pending, _) = collection.prepare_attempt(&mut source, CRASH_ATTEMPT, plan, &test.funding, &test.assets).unwrap();
+            assert!(source.pending.is_empty());
+            stop_at_collection_cut();
+        }
         "manifest" => {
             let (_pending, _) = collection.stage_attempt(&mut source, CRASH_ATTEMPT, plan, &test.funding, &test.assets).unwrap();
             assert!(source.pending.is_empty());
@@ -432,7 +437,7 @@ fn collection_crash_child() {
 
 #[test]
 fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
-    for (cut, committed) in [("manifest", false), ("checkpoint", true)] {
+    for (cut, has_manifest, committed) in [("reference", false, false), ("manifest", true, false), ("checkpoint", true, true)] {
         let test = scenario();
         let journal_path = directory();
         drop(test.journal_at(&journal_path));
@@ -474,12 +479,43 @@ fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
         assert!(raw_at_reopen.starts_with(&baseline));
         assert_eq!(raw_at_reopen.len(), baseline.len() + if committed { 64 } else { 0 });
         let journal = RecoveryJournal::open_for_review(&journal_path, &test.terms).unwrap();
-        let reviewed = ViewHistory::open_pinned_for_review(&history_path, anchor,
+        let mut reviewed = ViewHistory::open_pinned_for_review(&history_path, anchor,
             producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
         let short: Value = serde_json::from_slice(&test.short.create).unwrap();
-        let plan = CollectionPlan { expected_tip: producers[1].momentum, first_request_id: FIRST_ID,
+        let plan = || CollectionPlan { expected_tip: producers[1].momentum, first_request_id: FIRST_ID,
             short: Some(selected_create(&short)), long: None };
-        let preview = captures.preview_attempt(&rpc, &journal, &reviewed, CRASH_ATTEMPT, &plan, &test.funding, &test.assets)
+        let attempt_path = capture_path.join(format!("{}.ncollect", hex(&CRASH_ATTEMPT)));
+        let original_attempt = fs::read(&attempt_path).unwrap();
+        if !has_manifest {
+            let preview = captures.preview_attempt(&rpc, &journal, &reviewed, CRASH_ATTEMPT, &plan(), &test.funding, &test.assets)
+                .unwrap();
+            assert!(preview.is_none());
+            assert_eq!(fs::read_dir(&capture_path).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(&rpc_path).unwrap().count(), 1);
+            drop(reviewed);
+
+            let mut history = ViewHistory::open_pinned(&history_path, anchor,
+                producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
+            let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
+            assert!(matches!(collection.finish_attempt(CRASH_ATTEMPT, &plan(), &test.funding, &test.assets),
+                Err(CollectionError::Attempt(crate::exchange::CollectionAttemptError::Incomplete))));
+            assert_eq!(fs::read(&log).unwrap(), baseline);
+
+            let window = transcript(&data, "signed_extension");
+            let mut script = opening(anchor.anchor, &window, 2);
+            script.extend([account(FIRST_ID + 3, selected_create(&short).create, &short), close(&window)]);
+            let mut source = Source { source: anchor.source_id, pending: script, archive: &rpc };
+            let (pending, identical) = collection.stage_attempt(&mut source, [39; 32], plan(), &test.funding, &test.assets).unwrap();
+            drop(pending);
+            assert!(source.pending.is_empty());
+            assert!(capture_path.join(format!("{}.nswap", hex(&identical.digest))).is_file());
+            assert_eq!(fs::read(&attempt_path).unwrap(), original_attempt);
+            assert_eq!(fs::read(&log).unwrap(), baseline);
+            drop(history);
+            reviewed = ViewHistory::open_pinned_for_review(&history_path, anchor,
+                producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
+        }
+        let preview = captures.preview_attempt(&rpc, &journal, &reviewed, CRASH_ATTEMPT, &plan(), &test.funding, &test.assets)
             .unwrap().unwrap();
         let manifest = preview.retained.digest;
         assert_eq!(preview.already_recorded, committed);
@@ -491,7 +527,7 @@ fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
         let mut history = ViewHistory::open_pinned(&history_path, anchor,
             producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
         let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
-        let (finished, already_recorded) = collection.finish_attempt(CRASH_ATTEMPT, &plan, &test.funding, &test.assets).unwrap();
+        let (finished, already_recorded) = collection.finish_attempt(CRASH_ATTEMPT, &plan(), &test.funding, &test.assets).unwrap();
         assert_eq!(already_recorded, committed);
         assert_eq!(finished.digest, manifest);
         assert_eq!(finished.checkpoint, preview.retained.checkpoint);
@@ -499,11 +535,12 @@ fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
         let raw_at_finish = fs::read(&log).unwrap();
         assert_eq!(raw_at_finish.len(), baseline.len() + 64);
         assert!(raw_at_finish.starts_with(&raw_at_reopen));
-        let (repeated, already_recorded) = collection.finish_attempt(CRASH_ATTEMPT, &plan, &test.funding, &test.assets).unwrap();
+        let (repeated, already_recorded) = collection.finish_attempt(CRASH_ATTEMPT, &plan(), &test.funding, &test.assets).unwrap();
         assert!(already_recorded);
         assert_eq!(repeated.digest, manifest);
         assert_eq!(fs::read(&log).unwrap(), raw_at_finish);
-        assert_eq!(fs::read_dir(&capture_path).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&capture_path).unwrap().count(), if has_manifest { 2 } else { 3 });
+        assert_eq!(fs::read(&attempt_path).unwrap(), original_attempt);
         assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
     }
 }

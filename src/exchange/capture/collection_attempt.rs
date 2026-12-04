@@ -4,9 +4,9 @@ use std::{io::{self, Write}, path::PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, archive::PrivateDirectory, log::LockedFile};
+use crate::{Hash, archive::PrivateDirectory, log::LockedFile, view_history::Checkpoint};
 
-use super::{CaptureArchive, RetainedResolution};
+use super::CaptureArchive;
 
 const MAGIC: &[u8] = b"PTLC-NOM-COLLECTION-ATTEMPT-v1\0";
 const HEADER_BYTES: usize = MAGIC.len() + 32;
@@ -105,14 +105,14 @@ impl CaptureArchive {
 }
 
 impl Writer<'_> {
-    pub(in crate::exchange) fn record(mut self, retained: &RetainedResolution) -> Result<(), AttemptError> {
+    pub(in crate::exchange) fn record(mut self, manifest: Hash, checkpoint: Checkpoint) -> Result<(), AttemptError> {
         if self.directory.read_file(&self.path, &self.file, HEADER_BYTES)? != self.header {
             return Err(AttemptError::InvalidRecord);
         }
         let mut content = self.header;
-        content.extend_from_slice(&retained.digest);
-        content.extend_from_slice(&retained.checkpoint.snapshot);
-        content.extend_from_slice(&retained.checkpoint.digest);
+        content.extend_from_slice(&manifest);
+        content.extend_from_slice(&checkpoint.snapshot);
+        content.extend_from_slice(&checkpoint.digest);
         let checksum = Sha256::digest(&content);
         content.extend_from_slice(&checksum);
         self.file.write_all(&content[HEADER_BYTES..])?;

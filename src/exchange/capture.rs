@@ -12,6 +12,7 @@ use super::{Error as ObservationError, LegEvidence, Observation, ReconcileError,
 pub(super) mod collection_attempt;
 mod resolution_archive;
 pub use resolution_archive::{ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RetainedResolution};
+pub(super) use resolution_archive::{PendingResolutionManifest, ResolutionManifest};
 
 const MAGIC: &[u8] = b"PTLC-NOM-ACCOUNT-CAPTURES-v1\0";
 const RPC_MAGIC: &[u8] = b"PTLC-NOM-ACCOUNT-RPC-CAPTURES-v1\0";
@@ -302,9 +303,14 @@ impl CaptureArchive {
     fn retain_manifest<const N: usize>(&self, manifest: Manifest<N>) -> Result<Hash, CaptureError> {
         let raw = manifest.encode()?;
         let digest = Sha256::digest(&raw).into();
-        let path = self.directory.digest_path(&digest, "nswap");
-        self.directory.retain(&path, &raw, MAX_MANIFEST_BYTES)?;
+        self.retain_manifest_bytes(&digest, &raw)?;
         Ok(digest)
+    }
+
+    fn retain_manifest_bytes(&self, digest: &Hash, raw: &[u8]) -> Result<(), CaptureError> {
+        let path = self.directory.digest_path(digest, "nswap");
+        self.directory.retain(&path, raw, MAX_MANIFEST_BYTES)?;
+        Ok(())
     }
 
     fn read_verified(&self, digest: &Hash, extension: &str, limit: usize) -> Result<Vec<u8>, CaptureError> {
