@@ -552,6 +552,42 @@ fn recovers_from_the_exact_rpc_capture_before_receive() {
 }
 
 #[test]
+fn rejects_a_verified_funding_send_before_recovery_charge() {
+    use ptlc_crypto_core::nom_unlock::UnlockError;
+
+    let deposit = fixture(include_bytes!("../fixtures/nom_exchange_v1.json"),
+        "c251564d2959bd207cf600e66e235a4a6e4554b4f23049d49c7954519432b750");
+    let create = &deposit["short"]["create"];
+    let capture = serde_json::to_vec(create).unwrap();
+    let observed = rpc_observation(&capture, fixed_hex(&create["hash"]));
+    let fixture = fixtures();
+    let terms = PreparedTerms::new(&fixture.terms).unwrap();
+    let path = directory();
+    let mut journal = RecoveryJournal::create(&path, &terms).unwrap();
+    let checkpoint = journal.checkpoint().unwrap();
+
+    rpc::with_verified(observed.block_json, &observed.capture_digest, &observed.block_hash, |send| {
+        assert_ne!(send.amount(), &[0; 32]);
+        let short = &terms.short;
+        assert_eq!(short.unlock.extract_from_send(&short.entry_key, &terms.adaptor, &short.pre_signature, send).err(),
+            Some(UnlockError::Amount));
+        let expected = RecoveryError::Short(UnlockError::Amount);
+        assert_eq!(journal.recovery.check_short_send(send), Err(expected));
+        assert_eq!(journal.recovery.recover_from_short_send(send), Err(expected));
+        Ok(())
+    }).unwrap();
+    assert!(matches!(journal.recover_from_rpc(observed),
+        Err(Error::Recovery(RecoveryError::Short(UnlockError::Amount)))));
+    assert_eq!(journal.status().unwrap(), Status::Empty);
+    assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+    drop(journal);
+
+    let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
+    assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+    assert_eq!(journal.recover_from_rpc(rpc_observation(SHORT_RPC, fixture.short.block_hash)).unwrap(), fixture.completion);
+}
+
+#[test]
 fn refuses_invalid_rpc_captures_before_charging() {
     let fixtures = fixtures();
     let terms = PreparedTerms::new(&fixtures.terms).unwrap();

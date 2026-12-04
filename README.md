@@ -895,11 +895,14 @@ for independent assessment.
 `recover_from_rpc` accepts one exact block JSON object from an admitted
 observation, a separately selected SHA-256 capture digest and the expected
 NoM block hash. It verifies the signed account fields and the short entry's
-BIP340 witness before recording the charge. RPC confirmation and paired block
+BIP340 witness before recording the charge. Both RPC and protobuf recovery
+require zero attached amount. The same check applies when retaining a long
+original and replaying journal records. RPC confirmation and paired block
 fields carry no authority in this path. The charge retains the exact JSON
 object, its two identifiers and the observer's receipt digest. Replay
 rechecks the capture before accepting the retained state. Original protobuf
 charges use their existing event format.
+[Native verification of zero-amount recovery admission](evidence/nom-verified-unlock-amount-native.json).
 
 The pinned node's address pool query is keyed by the sender account.
 `getAccountBlockByHash` reads committed blocks. The unreceived mailbox lists

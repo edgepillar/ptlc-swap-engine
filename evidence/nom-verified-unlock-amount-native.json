@@ -1,0 +1,115 @@
+{
+  "application_core": "NO_GO",
+  "candidate_files_sha256": {
+    "ptlc-crypto-core": {
+      "src/nom_unlock.rs": "f251f02b50f600f55920a6ba1dd9e5138c78f40fa903d3ae5b2a8f824b58f90b",
+      "src/nom_unlock/recovery.rs": "ade9fa3379956eacf09b725260c8507528e2b8ed2dc4e43475495842df870452"
+    },
+    "ptlc-swap-engine": {
+      "src/tests.rs": "a2a96b60294fbba57d57e0621f92ea3946caf83e198db9a121894295b0e2de91"
+    }
+  },
+  "commands": {
+    "core-tests": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 27742,
+        "sha256": "a61722d24dec0ba95ffda8b4557737dc2ba5024c19862b103c0432d243586b00"
+      },
+      "stdout": {
+        "bytes": 1214,
+        "sha256": "162d728b20aeb53ab7cecaca5bd94f8f999c9dd27d65b892c9f1b3fff468197b"
+      }
+    },
+    "engine-tests": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 35065,
+        "sha256": "d43d5097d914f6639c4fbe9e7f4301b410b48bfafd675ed634656478968ac5a8"
+      },
+      "stdout": {
+        "bytes": 861,
+        "sha256": "8a0653785ebd3b775675553c3184b3f570c1183749a04c30cabf6c5ddfc6e5f3"
+      }
+    },
+    "metadata": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 398054,
+        "sha256": "e105b4ef9945c7774e1f5a52ae5e4f4456765fb217397da2b5a7bbc1f4f687d8"
+      }
+    },
+    "restore-pinned-inputs": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 84,
+        "sha256": "bf90625bc75fd0b88e7ab8e48661c8787fd28da55a45ecd830492f8646b8533f"
+      }
+    },
+    "unlock-only": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 3110,
+        "sha256": "ba6b37186944ce5c620a55b8a4acc6f5586315f05f0e239f90a508806ee0f636"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  },
+  "dependency_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "schema": "ptlc-verified-unlock-amount-native-v1",
+  "source_revisions": {
+    "ptlc-crypto-core": "71edd1ccffe0c7ade576985787e5f45a57d8e498",
+    "ptlc-swap-engine": "1b807768d83f7cf7b2fb798f5fab598193100bea"
+  },
+  "target": "aarch64-apple-darwin",
+  "tests": {
+    "ptlc-crypto-core": [
+      "refuses_alias_substitution_and_a_different_selected_block",
+      "refuses_invalid_selected_originals_and_bounds_the_wire",
+      "selected_original_recovers_the_matching_fixed_recipient_witness",
+      "verifies_each_selected_original_and_keeps_its_exact_bytes",
+      "binds_all_send_fields_and_refuses_another_block_profile",
+      "rejects_changed_calldata_even_after_rehashing_and_refuses_wrong_sender",
+      "verified_user_send_recovers_only_the_matching_unlock_witness",
+      "verifies_public_signatures_of_both_frozen_user_sends",
+      "fixed_unlock_matches_all_pinned_bip340_messages",
+      "witnesses::either_nom_leg_recovers_the_other_from_direct_and_proxy_evidence",
+      "witnesses::refuses_noncanonical_abi_and_invalid_or_cross_leg_witnesses",
+      "witnesses::refuses_wrong_chain_contract_entry_and_recipient"
+    ],
+    "ptlc-swap-engine": [
+      "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original",
+      "tests::kill_after_long_original_requires_an_explicit_handoff",
+      "tests::kill_after_rpc_charge_preserves_capture_and_refuses_retry",
+      "tests::recovers_from_the_exact_rpc_capture_before_receive",
+      "tests::refuses_invalid_rpc_captures_before_charging",
+      "tests::rejects_a_verified_funding_send_before_recovery_charge",
+      "tests::retains_completion_and_handoff_in_separate_durable_steps",
+      "tests::scan_tests::finds_a_witness_in_account_history_without_pool_visibility",
+      "tests::scan_tests::short_receipt_review_binds_the_exact_charge_without_advancing_recovery"
+    ]
+  },
+  "toolchain": "Rust and Cargo 1.100.0",
+  "verified_core_revision": "6a207bed000cbfcd748e59143b4b09e515a78d93",
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}
