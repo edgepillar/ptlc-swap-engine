@@ -135,6 +135,22 @@ pub(super) fn handoff_account_progress(progress: HandoffAccountProgress) -> Valu
     })
 }
 
+pub(super) fn handoff_sender_position(progress: HandoffAccountProgress) -> Value {
+    let selected = progress.long_after;
+    let (status, reason) = match selected.membership {
+        AccountMembership::Included { .. } => ("conflict", "long_send_already_in_view"),
+        AccountMembership::DifferentBlock { .. } => ("conflict", "different_long_send_at_position"),
+        AccountMembership::Unobserved if selected.highest_observed.is_some_and(|(_, header)|
+            header.height > progress.long.height) =>
+                ("conflict", "long_sender_observed_beyond_retained_position"),
+        AccountMembership::Unobserved => ("unknown", "account_pool_frontier_unestablished"),
+    };
+    json!({
+        "status":status, "reason":reason, "retained_height":progress.long.height,
+        "selected_view":long_sender_progress(selected, progress.long.height),
+    })
+}
+
 fn check(status: &'static str, reason: &'static str) -> Value {
     json!({"status":status, "reason":reason})
 }
@@ -561,6 +577,50 @@ mod tests {
             momentum: included_at, block_hash: [8; 32],
         }, ..progress };
         assert_eq!(long_sender_progress(other, 6)["status"], "different_send_at_retained_position");
+    }
+
+    #[test]
+    fn handoff_sender_position_uses_only_selected_view_evidence() {
+        let momentum = MomentumId { height: 4, hash: [4; 32] };
+        let long = AccountHeader { address: [5; 20], height: 6, hash: [6; 32] };
+        let short = AccountHeader { address: [7; 20], ..long };
+        let outside = SenderProgress { membership: AccountMembership::Unobserved, highest_observed: None };
+        let progress = HandoffAccountProgress {
+            short,
+            short_membership: MembershipChange {
+                relation: ptlc_swap_engine::view::Relation::Fork,
+                before: AccountMembership::Unobserved, after: AccountMembership::Unobserved,
+            },
+            long,
+            long_before: SenderProgress {
+                membership: AccountMembership::Included { momentum }, highest_observed: Some((momentum, long)),
+            },
+            long_after: outside,
+        };
+        let checked = |long_after| handoff_sender_position(HandoffAccountProgress { long_after, ..progress });
+        let higher = AccountHeader { height: 7, hash: [9; 32], ..long };
+        let evaluated = checked(SenderProgress { highest_observed: Some((momentum, higher)), ..outside });
+        assert_eq!(evaluated["status"], "conflict");
+        assert_eq!(evaluated["reason"], "long_sender_observed_beyond_retained_position");
+        assert_eq!(evaluated["retained_height"], 6);
+        assert_eq!(evaluated["selected_view"]["membership"], membership_status(AccountMembership::Unobserved));
+        assert_eq!(evaluated["selected_view"]["highest_observed"], json!({
+            "height":7,"block_hash":hex(&higher.hash),"included_at":super::momentum(momentum),
+        }));
+        let lower = AccountHeader { height: 5, ..long };
+        for selected in [outside, SenderProgress { highest_observed: Some((momentum, lower)), ..outside }] {
+            let evaluated = checked(selected);
+            assert_eq!(evaluated["status"], "unknown");
+            assert_eq!(evaluated["reason"], "account_pool_frontier_unestablished");
+        }
+        for (membership, reason) in [
+            (AccountMembership::Included { momentum }, "long_send_already_in_view"),
+            (AccountMembership::DifferentBlock { momentum, block_hash: [8; 32] }, "different_long_send_at_position"),
+        ] {
+            let evaluated = checked(SenderProgress { membership, ..outside });
+            assert_eq!(evaluated["status"], "conflict");
+            assert_eq!(evaluated["reason"], reason);
+        }
     }
 
     #[test]

@@ -1377,6 +1377,17 @@ window both stay unknown.
 These checks describe the supplied evidence with `action_permission: "none"`.
 Current entry state and authority remain separate requirements.
 
+Set `include_handoff_sender_check` to also bind the long sender's position to
+the handoff checks. It includes the standard checks and adds
+`handoff_checks.sender_position` to the receipt. An exact retained send, a
+different block at that position or a higher observed block for the sender
+reports a conflict. The higher block establishes progress in the selected
+window and leaves the retained send's placement unknown. If the sender is
+only observed below the retained height or is absent from the window, the
+account position check stays unknown. Current account-pool frontier and
+execution eligibility require separate evidence.
+[Native sender-position verification](evidence/nom-handoff-sender-check-native.json).
+
 Set `include_account_progress` in the same object to include the exact
 retained short send's membership and the highest observed account height
 for the long sender at both checkpoints. The long report distinguishes

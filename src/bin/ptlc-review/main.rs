@@ -66,6 +66,8 @@ struct LongOriginalPins {
     #[serde(default)]
     include_handoff_checks: bool,
     #[serde(default)]
+    include_handoff_sender_check: bool,
+    #[serde(default)]
     include_entry_handoff_checks: bool,
     frontier_entry_capture: Option<EntryCaptureFiles>,
     entry_patch_window: Option<Vec<entry_patch::FilePin>>,
@@ -199,7 +201,8 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     if let Some((original, pins)) = long_original {
         let baseline = &evaluated.reconciliation.baseline.digest;
         let head = &evaluated.reconciliation.head.digest;
-        let include_handoff = pins.include_handoff_checks || pins.include_entry_handoff_checks;
+        let include_handoff = pins.include_handoff_checks || pins.include_entry_handoff_checks
+            || pins.include_handoff_sender_check;
         let mut long_report = if pins.include_account_context || include_handoff {
             let context = history.reconcile_long_send_context(baseline, head, &journal).map_err(|_| "long_membership")?;
             let mut result = report::long_original(original, context.send);
@@ -216,10 +219,15 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 .map_err(|_| "long_membership")?;
             report::long_original(original, change)
         };
-        if pins.include_account_progress {
+        if pins.include_account_progress || pins.include_handoff_sender_check {
             let progress = history.reconcile_handoff_account_progress(baseline, head, &journal)
                 .map_err(|_| "handoff_account_progress")?;
-            long_report["account_progress"] = report::handoff_account_progress(progress);
+            if pins.include_account_progress {
+                long_report["account_progress"] = report::handoff_account_progress(progress);
+            }
+            if pins.include_handoff_sender_check {
+                long_report["handoff_checks"]["sender_position"] = report::handoff_sender_position(progress);
+            }
         }
         if let Some(capture) = &pins.frontier_entry_capture {
             long_report["frontier_entry_capture"] = capture.review(&terms, &inputs.funding, &inputs.assets)?;

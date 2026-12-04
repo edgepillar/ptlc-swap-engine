@@ -2839,6 +2839,27 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
         }));
         assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
 
+        let sender_receipt = root.join("sender position receipt.json");
+        let mut sender_config = config.clone();
+        sender_config["policy"]["retained_long_original"]["include_handoff_sender_check"] = json!(true);
+        write(&sender_config);
+        let output = make_receipt(&input);
+        assert!(output.status.success());
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let selected = &document["payload"]["report"]["retained_long_original"];
+        assert_eq!(selected["account_context"], *context);
+        assert!(selected.get("account_progress").is_none());
+        assert_eq!(selected["handoff_checks"]["sender_position"], json!({
+            "status":"unknown", "reason":"account_pool_frontier_unestablished",
+            "retained_height":long["unlock_position"]["height"],
+            "selected_view":{"status":"sender_unobserved_in_window",
+                "membership":{"status":"outside_selected_view"},"highest_observed":null},
+        }));
+        assert_eq!(selected["handoff_checks"]["action_permission"], "none");
+        fs::write(&sender_receipt, output.stdout).unwrap();
+        assert!(verify_receipt(&input, &sender_receipt).status.success());
+        assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+
         let progress_receipt = root.join("account progress receipt.json");
         let mut progress_config = config.clone();
         progress_config["policy"]["retained_long_original"]["include_account_progress"] = json!(true);
@@ -2864,6 +2885,7 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
         assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
         write(&config);
         assert!(verify_receipt(&input, &receipt).status.success());
+        assert_error(verify_receipt(&input, &sender_receipt), "receipt_mismatch");
         assert_error(verify_receipt(&input, &progress_receipt), "receipt_mismatch");
     }
     assert_eq!(retained_files(&root), archived);
