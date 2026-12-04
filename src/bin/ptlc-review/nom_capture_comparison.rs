@@ -1,10 +1,10 @@
 use std::{collections::BTreeSet, path::Path};
 
 use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeArchive, FileFingerprint},
-    exchange::{CaptureArchive, CaptureError, RetainedResolution,
+    exchange::{CaptureArchive, CaptureError, Progress, RetainedResolution,
     resolution::{LegResolution, Resolution, SignedReceivePlacement,
         review::{CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy, CaptureTimingReview,
-            PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
+            Depth, EarlyLongWindow, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
     view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ struct Policy {
     #[serde(default)]
     include_prior_receive_placement: bool,
     handoff_timing: Option<CaptureTimingPolicy>,
+    minimum_short_send_successors: Option<u64>,
     retained_short_rejection: Option<Hex<32>>,
 }
 
@@ -85,6 +86,10 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     if rejection_manifest.is_some() && timing.is_none() {
         return Err("retained_short_rejection");
     }
+    let minimum_short_send_successors = inputs.policy.minimum_short_send_successors;
+    if minimum_short_send_successors.is_some() && timing.is_none() {
+        return Err("handoff_timing_required");
+    }
     let timing_review = timing.map(|policy| CaptureTimingReview { policy, retained_short_rejection: rejection_manifest });
     let compared = captures.compare_resolution_captures_with_timing_review(&rpc, &journal, &history, selection,
         options, timing_review, &inputs.funding, &inputs.assets).map_err(|error| match error {
@@ -133,6 +138,12 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             "current":handoff_timing(current),
             "action_permission":"none",
         });
+        if let Some(minimum) = minimum_short_send_successors {
+            result["handoff_timing"]["previous"]["short_confirmation_depth"] =
+                short_confirmation_depth(previous, &compared.previous, minimum)?;
+            result["handoff_timing"]["current"]["short_confirmation_depth"] =
+                short_confirmation_depth(current, &compared.current, minimum)?;
+        }
         if let Some(prior) = compared.previous_short_rejection {
             result["handoff_timing"]["previous_short_rejection"] = report::short_rejection(prior);
         }
@@ -213,6 +224,39 @@ fn handoff_timing(value: CaptureHandoffTiming) -> Value {
     })
 }
 
+fn short_confirmation_depth(value: CaptureHandoffTiming, capture: &RetainedResolution, minimum: u64)
+    -> Result<Value, &'static str>
+{
+    let confirmed = match value.window {
+        Some(EarlyLongWindow::Confirmed { short_block_hash, short_included_at, .. }) =>
+            Some((short_block_hash, short_included_at)),
+        Some(EarlyLongWindow::ShortSendExpired) => {
+            // The timing result already verified this send and momentum against this view.
+            let Some(Progress::Payout { unlock_hash, unlock_included_at: Some(included_at), .. }) =
+                capture.observation.short.map(|leg| leg.unlock.unlock)
+            else { return Err("short_send_depth_view"); };
+            Some((unlock_hash, included_at))
+        }
+        _ => None,
+    };
+    let Some((block_hash, included_at)) = confirmed else {
+        return Ok(report::short_send_depth(minimum, Depth::Unobserved));
+    };
+    let tip = capture.checkpoint.tip;
+    let successors = tip.height.checked_sub(included_at.height).ok_or("short_send_depth_view")?;
+    if successors == 0 && tip != included_at {
+        return Err("short_send_depth_view");
+    }
+    let depth = if successors >= minimum {
+        Depth::Reached { included_at, successors }
+    } else {
+        Depth::Below { included_at, successors }
+    };
+    let mut result = report::short_send_depth(minimum, depth);
+    result["short_block_hash"] = json!(hex(&block_hash));
+    Ok(result)
+}
+
 fn short_admission(value: RetainedShortAdmission) -> Value {
     let kind = match value.kind {
         ShortAdmissionKind::Original => "original",
@@ -279,4 +323,62 @@ fn placement(value: PriorTransferPlacement) -> Value {
 
 fn signed_receive_placement(value: SignedReceivePlacement) -> Value {
     json!({"block_hash":hex(&value.receipt.hash), "placement":membership_status(value.membership)})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ptlc_swap_engine::{exchange::{LegObservation, resolution::Observation}, funding,
+        payout, view::{AccountHeader, MomentumId}, view_history::Checkpoint};
+
+    #[test]
+    fn short_depth_uses_each_capture_tip_and_preserves_expired_confirmation() {
+        let old_momentum = MomentumId { height: 10, hash: [1; 32] };
+        let new_momentum = MomentumId { height: 11, hash: [2; 32] };
+        let old_tip = MomentumId { height: 12, hash: [3; 32] };
+        let new_tip = MomentumId { height: 12, hash: [4; 32] };
+        let block = [5; 32];
+        let capture = |tip, short| RetainedResolution {
+            digest: [6; 32],
+            checkpoint: Checkpoint { digest: [7; 32], snapshot: [8; 32], tip, relation_to_previous: None },
+            capture_journal_checkpoint: None,
+            observation: Observation { tip, short, long: None, funding_sequence: None },
+        };
+        let timing = |window| CaptureHandoffTiming { tip_timestamp: 110, age_seconds: 0, window };
+        let confirmed = |short_included_at| timing(Some(EarlyLongWindow::Confirmed {
+            short_block_hash: block, short_included_at, short_send_timestamp: 109,
+            long_confirmation: funding::ConfirmationWindow { bound: 115, expires_at: 120 },
+        }));
+        let previous = short_confirmation_depth(confirmed(old_momentum), &capture(old_tip, None), 2).unwrap();
+        assert_eq!(previous["observation"], json!({
+            "status":"threshold_reached", "included_at":momentum(old_momentum), "successors":2,
+        }));
+        let current = short_confirmation_depth(confirmed(new_momentum), &capture(new_tip, None), 2).unwrap();
+        assert_eq!(current["observation"], json!({
+            "status":"below_threshold", "included_at":momentum(new_momentum), "successors":1,
+        }));
+        assert_eq!(current["short_block_hash"], hex(&block));
+
+        let short = LegResolution {
+            unlock: LegObservation {
+                funding: funding::Observation::AcceptedInView {
+                    send_included_at: old_momentum, receive_included_at: old_momentum,
+                    receive: AccountHeader { height: 2, address: [9; 20], hash: [10; 32] },
+                },
+                unlock: Progress::Payout { unlock_hash: block, unlock_included_at: Some(new_momentum),
+                    observation: payout::Observation::AwaitingContractReceive },
+            },
+            reclaim: None, resolution: Resolution::Unresolved,
+        };
+        let observed = capture(new_tip, Some(short));
+        let expired = timing(Some(EarlyLongWindow::ShortSendExpired));
+        assert_eq!(short_confirmation_depth(expired, &observed, 2).unwrap(), current);
+        for window in [None, Some(EarlyLongWindow::AwaitingShortSend), Some(EarlyLongWindow::ShortReceiveRejected)] {
+            assert_eq!(short_confirmation_depth(timing(window), &observed, 0).unwrap(),
+                report::short_send_depth(0, Depth::Unobserved));
+        }
+        assert_eq!(short_confirmation_depth(confirmed(old_tip), &observed, 0), Err("short_send_depth_view"));
+        assert_eq!(short_confirmation_depth(confirmed(new_tip), &capture(new_momentum, None), 0),
+            Err("short_send_depth_view"));
+    }
 }

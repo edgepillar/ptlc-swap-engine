@@ -1684,6 +1684,13 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
   the age bound receives the send-confirmed assessment for its own capture.
   A stale view reports its tip time and age with `assessment: null`. A
   reference time earlier than either tip refuses the comparison.
+- Optional `policy.minimum_short_send_successors` alongside `handoff_timing`.
+  Each capture reports the depth of its exact short confirming momentum at
+  its own tip. Stale or unobserved evidence has no counted successors. A
+  confirmation at or after the short expiry can still have an observed
+  depth, with the timing conflict in the same report. The receipt binds
+  the threshold and both sides of the comparison.
+  [Native capture depth verification](evidence/nom-capture-short-send-depth-native.json).
 
 When the previous capture verified a short receive rejection, the timing
 report includes `previous_short_rejection`. It identifies the exact Unlock,

@@ -2369,10 +2369,27 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     let mut untimed = timed.clone();
     untimed.as_object_mut().unwrap().remove("handoff_timing");
     assert_eq!(untimed, with_placement);
-    let mut different_budget = changed.clone();
+    let mut with_depth = changed.clone();
+    with_depth["policy"]["minimum_short_send_successors"] = json!(0);
+    let output = compare(&with_depth);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let depth_report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut without_depth = depth_report.clone();
+    for side in ["previous", "current"] {
+        assert_eq!(depth_report["handoff_timing"][side]["short_confirmation_depth"], json!({
+            "minimum_successors":0, "observation":{"status":"unobserved"}, "action_permission":"none",
+        }));
+        without_depth["handoff_timing"][side].as_object_mut().unwrap().remove("short_confirmation_depth");
+    }
+    assert_eq!(without_depth, timed);
+    let mut different_budget = with_depth.clone();
     different_budget["policy"]["handoff_timing"]["long_confirmation_seconds"] = json!(6);
-    check_capture_comparison_receipt(&root, &changed, &timed, &different_budget,
+    let mut different_depth = with_depth.clone();
+    different_depth["policy"]["minimum_short_send_successors"] = json!(1);
+    check_capture_comparison_receipt(&root, &with_depth, &depth_report, &[different_budget, different_depth, changed.clone()],
         [previous_head.snapshot, current_head.snapshot, intermediate.snapshot], expected_rpc);
+    with_depth["policy"].as_object_mut().unwrap().remove("handoff_timing");
+    refuse(&with_depth, "handoff_timing_required");
     let mut retained_rejection = changed.clone();
     retained_rejection["policy"]["retained_short_rejection"] = json!(hex(&older_without_rejection.digest));
     refuse(&retained_rejection, "retained_short_rejection");
@@ -2420,7 +2437,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
 }
 
 fn check_capture_comparison_receipt(
-    root: &Path, config: &Value, expected_report: &Value, alternate: &Value,
+    root: &Path, config: &Value, expected_report: &Value, alternates: &[Value],
     snapshots: [[u8; 32]; 3], rpc: [[u8; 32]; 2],
 ) {
     let input = root.join("receipt comparison input.json");
@@ -2464,8 +2481,10 @@ fn check_capture_comparison_receipt(
         assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
             json!({"schema":"ptlc-nom-capture-comparison-receipt-error-v1","code":code}));
     };
-    fs::write(&other_input, serde_json::to_vec(alternate).unwrap()).unwrap();
-    refuse(&other_input, "receipt_mismatch");
+    for alternate in alternates {
+        fs::write(&other_input, serde_json::to_vec(alternate).unwrap()).unwrap();
+        refuse(&other_input, "receipt_mismatch");
+    }
     let mut missing_rpc = config.clone();
     let empty_rpc = root.join("empty receipt RPC archive");
     private_directory(&empty_rpc);
