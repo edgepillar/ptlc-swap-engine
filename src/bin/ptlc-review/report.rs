@@ -315,6 +315,13 @@ pub(super) fn after_short_claim(budget: NonZeroU64, timing: Option<AfterShortCla
 }
 
 pub(super) fn after_short_send(budget: NonZeroU64, timing: EarlyLongWindow) -> Value {
+    let mut result = short_send_evidence(timing);
+    result["long_confirmation_seconds"] = json!(budget.get());
+    result["action_permission"] = json!("none");
+    result
+}
+
+pub(super) fn short_send_evidence(timing: EarlyLongWindow) -> Value {
     let observation = match timing {
         EarlyLongWindow::Confirmed { short_block_hash, short_included_at, short_send_timestamp, long_confirmation } => json!({
             "short_block_hash": hex(&short_block_hash),
@@ -325,10 +332,8 @@ pub(super) fn after_short_send(budget: NonZeroU64, timing: EarlyLongWindow) -> V
         _ => Value::Null,
     };
     json!({
-        "long_confirmation_seconds": budget.get(),
         "timing_check": long_timing_check(timing),
         "observed_short_send": observation,
-        "action_permission": "none",
     })
 }
 
@@ -362,6 +367,7 @@ pub fn error(error: CaptureError) -> &'static str {
         CaptureError::ResolutionReview(review::Error::ProducerSelection) => "producer_selection",
         CaptureError::ResolutionReview(review::Error::FutureTip { .. }) => "future_tip",
         CaptureError::ResolutionReview(review::Error::StaleTip { .. }) => "stale_tip",
+        CaptureError::ResolutionReview(review::Error::Timing(funding::TimingError::Overflow)) => "timing_overflow",
         _ => "archive_review",
     }
 }

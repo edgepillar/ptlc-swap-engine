@@ -214,6 +214,21 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     let fork_review = assess(&fork_pair, Policy { expected_head: fork_head.digest, ..policy });
     assert_eq!(fork_review.reconciliation.relation, Relation::Fork);
     assert_eq!(fork_review.early_long_window(budget).unwrap(), EarlyLongWindow::AwaitingShortSend);
+    let comparison_policy = CaptureTimingPolicy {
+        reference_time: NonZeroU64::new(early_time).unwrap(),
+        maximum_age_seconds: early_time - short_confirmation_time,
+        long_confirmation_seconds: budget,
+    };
+    let pending_timing = capture_handoff_timing(&pending.before, &pending_payout, &test.funding, comparison_policy).unwrap();
+    assert_eq!(pending_timing.age_seconds, comparison_policy.maximum_age_seconds);
+    assert_eq!(pending_timing.window, Some(pending_review.early_long_window(budget).unwrap()));
+    let fork_timing = capture_handoff_timing(fork_pair.after.as_ref().unwrap(),
+        &fork_review.reconciliation.current, &test.funding, comparison_policy).unwrap();
+    assert_eq!(fork_timing.tip_timestamp, pending_timing.tip_timestamp);
+    assert_eq!(fork_timing.window, Some(EarlyLongWindow::AwaitingShortSend));
+    let stale_policy = CaptureTimingPolicy { maximum_age_seconds: pending_timing.age_seconds - 1, ..comparison_policy };
+    let stale = capture_handoff_timing(&pending.before, &pending_payout, &test.funding, stale_policy).unwrap();
+    assert_eq!(stale, CaptureHandoffTiming { window: None, ..pending_timing });
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
     assert_eq!(journal.prepare_handoff().unwrap(), original);
     assert_eq!(journal.checkpoint().unwrap(), checkpoint);

@@ -1586,6 +1586,12 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
 - Optional `policy.include_prior_receive_placement` to look for a previously
   verified signed recipient receive in the current view, including when the
   current manifest omits that receive.
+- Optional `policy.handoff_timing` with a positive `reference_time`, a
+  `maximum_age_seconds` bound and a positive `long_confirmation_seconds`
+  budget. Each replay uses the same supplied clock and budget. A view within
+  the age bound receives the send-confirmed assessment for its own capture.
+  A stale view reports its tip time and age with `assessment: null`. A
+  reference time earlier than either tip refuses the comparison.
 
 The short admission stays retained when its block is unobserved or a different
 block occupies its account position. The recorded receipt digest identifies
@@ -1611,12 +1617,13 @@ comparison receipt and input inventory.
 
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest
-binds the recorded bytes. Capture time and source authority require separate
-evidence, as do freshness, canonicality and finality. Action permission is
-always `none`.
+binds the recorded bytes. The optional timing policy measures age from each
+verified tip. Actual capture time, source authority, canonicality and
+finality require separate evidence. Action permission is always `none`.
 
-When the short admission review is requested, the same comparison receipt and
-input inventory cover it.
+When requested, the comparison receipt and input inventory also bind the
+short admission review and the full handoff timing policy.
+[Native capture timing verification](evidence/nom-capture-handoff-timing-native.json).
 
 To retain the comparison for independent replay, preserve the receipt bytes
 and both selected manifests, view snapshots, RPC exchanges and journal.

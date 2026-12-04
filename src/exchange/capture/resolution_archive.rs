@@ -482,7 +482,24 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::review::CaptureComparison, CaptureError> {
-        use resolution::review::{CaptureComparison, Error, compare_short_admission, prior_transfer_placement};
+        self.compare_resolution_captures_with_timing(rpc_archive, journal, history, selection, options,
+            None, funding, assets)
+    }
+
+    /// Compare both capture windows using a shared timing policy when supplied.
+    pub fn compare_resolution_captures_with_timing(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ReviewHistory,
+        selection: resolution::review::CaptureSelection,
+        options: resolution::review::CaptureReviewOptions,
+        timing: Option<resolution::review::CaptureTimingPolicy>,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<resolution::review::CaptureComparison, CaptureError> {
+        use resolution::review::{CaptureComparison, Error, capture_handoff_timing, compare_short_admission,
+            prior_transfer_placement};
 
         let history = history.history();
         let live_journal = journal.journal();
@@ -530,13 +547,19 @@ impl CaptureArchive {
         } else {
             None
         };
+        let handoff_timing = timing.map(|policy| {
+            Ok((
+                capture_handoff_timing(&pair.before, &previous.observation, funding, policy)?,
+                capture_handoff_timing(after, &current.observation, funding, policy)?,
+            ))
+        }).transpose().map_err(CaptureError::ResolutionReview)?;
         journal.checkpoint().map_err(CaptureError::Journal)?;
         Ok(CaptureComparison {
             branch,
             previous_journal_phase: previous_journal.state.status(),
             previous_short_in_current: prior_transfer_placement(previous.observation.short, after).map_err(view_error)?,
             previous_long_in_current: prior_transfer_placement(previous.observation.long, after).map_err(view_error)?,
-            short_admission,
+            short_admission, handoff_timing,
             previous,
             current,
         })

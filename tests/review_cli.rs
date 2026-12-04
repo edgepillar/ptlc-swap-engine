@@ -2267,6 +2267,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert!(report.get("short_admission").is_none());
     assert!(report.get("credit_evidence").is_none());
     assert!(report.get("previous_receive_placement_in_current").is_none());
+    assert!(report.get("handoff_timing").is_none());
     assert_eq!(report["canonicality"], "not_established");
     assert_eq!(report["finality"], "not_established");
     assert_eq!(report["action_permission"], "none");
@@ -2337,7 +2338,6 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
         "previous":{"short":null,"long":null},"current":{"short":null,"long":null},"action_permission":"none",
     }));
     assert!(report.get("previous_receive_placement_in_current").is_none());
-    let without_placement = changed.clone();
     changed["policy"]["include_prior_receive_placement"] = json!(true);
     let with_placement = compare(&changed);
     assert!(with_placement.status.success(), "{}", String::from_utf8_lossy(&with_placement.stderr));
@@ -2347,8 +2347,33 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     let mut old_report = with_placement.clone();
     old_report.as_object_mut().unwrap().remove("previous_receive_placement_in_current");
     assert_eq!(old_report, report);
-    check_capture_comparison_receipt(&root, &changed, &with_placement, &without_placement,
+
+    changed["policy"]["handoff_timing"] = json!({
+        "reference_time":704,"maximum_age_seconds":2,"long_confirmation_seconds":5,
+    });
+    let output = compare(&changed);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let timed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(timed["handoff_timing"], json!({
+        "reference_time":704,"maximum_age_seconds":2,"long_confirmation_seconds":5,
+        "previous":{"tip_timestamp":702,"age_seconds":2,"freshness":"within_age_bound",
+            "assessment":{"timing_check":{"status":"missing","reason":"verified_short_send_unobserved"},
+                "observed_short_send":null}},
+        "current":{"tip_timestamp":701,"age_seconds":3,"freshness":"stale_tip","assessment":null},
+        "action_permission":"none",
+    }));
+    let mut untimed = timed.clone();
+    untimed.as_object_mut().unwrap().remove("handoff_timing");
+    assert_eq!(untimed, with_placement);
+    let mut different_budget = changed.clone();
+    different_budget["policy"]["handoff_timing"]["long_confirmation_seconds"] = json!(6);
+    check_capture_comparison_receipt(&root, &changed, &timed, &different_budget,
         [previous_head.snapshot, current_head.snapshot, intermediate.snapshot], expected_rpc);
+    changed["policy"]["handoff_timing"]["reference_time"] = json!(701);
+    refuse(&changed, "future_tip");
+    changed["policy"]["handoff_timing"]["reference_time"] = json!(704);
+    changed["policy"]["handoff_timing"]["long_confirmation_seconds"] = json!(0);
+    refuse(&changed, "config_format");
 
     changed = config.clone();
     changed["required_journal_checkpoint"] = json!(hex(&old_journal));

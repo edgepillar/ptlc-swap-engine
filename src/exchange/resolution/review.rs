@@ -27,6 +27,7 @@ pub enum Error {
     MissingTipTime,
     FutureTip { timestamp: u64 },
     StaleTip { age_seconds: u64 },
+    Timing(funding::TimingError),
     Replay(ReplayError),
     ConfirmationOutsideView(MomentumId),
 }
@@ -72,6 +73,23 @@ pub struct CaptureReviewOptions {
     pub include_short_admission: bool,
 }
 
+/// Evaluate both captured views at one independently selected reference time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureTimingPolicy {
+    pub reference_time: NonZeroU64,
+    pub maximum_age_seconds: u64,
+    pub long_confirmation_seconds: NonZeroU64,
+}
+
+/// A stale view retains its age and tip time without a timing assessment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureHandoffTiming {
+    pub tip_timestamp: u64,
+    pub age_seconds: u64,
+    pub window: Option<EarlyLongWindow>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShortAdmissionKind {
     Original,
@@ -109,6 +127,7 @@ pub struct CaptureComparison {
     pub previous_short_in_current: Option<PriorTransferPlacement>,
     pub previous_long_in_current: Option<PriorTransferPlacement>,
     pub short_admission: Option<RetainedShortAdmission>,
+    pub handoff_timing: Option<(CaptureHandoffTiming, CaptureHandoffTiming)>,
 }
 
 pub(crate) fn compare_short_admission(
@@ -201,24 +220,48 @@ impl Review {
     /// Use the verified short send and the selected current clock. A pending
     /// contract receive leaves the send-confirmed window available.
     pub fn early_long_window(&self, budget: NonZeroU64) -> Result<EarlyLongWindow, funding::TimingError> {
-        Ok(match self.short_send {
+        self.short_send.assess(self.policy.reference_time, budget, self.long_expires_at)
+    }
+}
+
+impl ShortSend {
+    fn assess(self, reference_time: u64, budget: NonZeroU64, long_expires_at: u64)
+        -> Result<EarlyLongWindow, funding::TimingError>
+    {
+        Ok(match self {
             ShortSend::Unobserved => EarlyLongWindow::AwaitingShortSend,
             ShortSend::Reclaimed => EarlyLongWindow::ShortReclaimed,
             ShortSend::ReceiveRejected => EarlyLongWindow::ShortReceiveRejected,
             ShortSend::FundingAfterSend => EarlyLongWindow::ShortFundingAfterSend,
             ShortSend::Expired => EarlyLongWindow::ShortSendExpired,
             ShortSend::Confirmed { block_hash, included_at, timestamp } => {
-                let bound = self.policy.reference_time.checked_add(budget.get())
+                let bound = reference_time.checked_add(budget.get())
                     .ok_or(funding::TimingError::Overflow)?;
                 EarlyLongWindow::Confirmed {
                     short_block_hash: block_hash,
                     short_included_at: included_at,
                     short_send_timestamp: timestamp,
-                    long_confirmation: funding::ConfirmationWindow { bound, expires_at: self.long_expires_at },
+                    long_confirmation: funding::ConfirmationWindow { bound, expires_at: long_expires_at },
                 }
             }
         })
     }
+}
+
+pub(crate) fn capture_handoff_timing(
+    view: &View, observed: &super::Observation, funding: &funding::Opening, policy: CaptureTimingPolicy,
+) -> Result<CaptureHandoffTiming, Error> {
+    let tip_timestamp = view.tip_timestamp().ok_or(Error::MissingTipTime)?;
+    let reference_time = policy.reference_time.get();
+    let age_seconds = reference_time.checked_sub(tip_timestamp).ok_or(Error::FutureTip { timestamp: tip_timestamp })?;
+    let window = if age_seconds <= policy.maximum_age_seconds {
+        Some(short_send(view, observed.short, funding.short.expires_at)?
+            .assess(reference_time, policy.long_confirmation_seconds, funding.long.expires_at)
+            .map_err(Error::Timing)?)
+    } else {
+        None
+    };
+    Ok(CaptureHandoffTiming { tip_timestamp, age_seconds, window })
 }
 
 impl ShortClaim {

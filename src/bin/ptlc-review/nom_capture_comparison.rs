@@ -3,7 +3,8 @@ use std::{collections::BTreeSet, path::Path};
 use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeArchive, FileFingerprint},
     exchange::{CaptureArchive, CaptureError, RetainedResolution,
     resolution::{LegResolution, Resolution, SignedReceivePlacement,
-        review::{CaptureReviewOptions, CaptureSelection, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
+        review::{CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy,
+            PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
     view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +24,7 @@ struct Policy {
     include_credit_evidence: bool,
     #[serde(default)]
     include_prior_receive_placement: bool,
+    handoff_timing: Option<CaptureTimingPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -77,8 +79,9 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
         previous_journal_checkpoint: previous_journal,
         include_short_admission: inputs.policy.include_short_admission,
     };
-    let compared = captures.compare_resolution_captures_with_options(&rpc, &journal, &history, selection,
-        options, &inputs.funding, &inputs.assets).map_err(|error| match error {
+    let timing = inputs.policy.handoff_timing;
+    let compared = captures.compare_resolution_captures_with_timing(&rpc, &journal, &history, selection,
+        options, timing, &inputs.funding, &inputs.assets).map_err(|error| match error {
             CaptureError::Journal(JournalError::JournalCheckpointMissing) => "previous_journal_checkpoint",
             _ => report::error(error),
         })?;
@@ -114,6 +117,16 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     if options.include_short_admission {
         result["short_admission"] = compared.short_admission.map_or_else(
             || json!({"status":"not_admitted","action_permission":"none"}), short_admission);
+    }
+    if let (Some(policy), Some((previous, current))) = (timing, compared.handoff_timing) {
+        result["handoff_timing"] = json!({
+            "reference_time":policy.reference_time.get(),
+            "maximum_age_seconds":policy.maximum_age_seconds,
+            "long_confirmation_seconds":policy.long_confirmation_seconds.get(),
+            "previous":handoff_timing(previous),
+            "current":handoff_timing(current),
+            "action_permission":"none",
+        });
     }
     if inputs.policy.include_credit_evidence {
         result["credit_evidence"] = report::credit_evidence(&compared.previous.observation, &compared.current.observation);
@@ -164,6 +177,15 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
 
 fn fingerprint(value: FileFingerprint) -> Value {
     json!({"sha256":hex(&value.sha256),"bytes":value.bytes})
+}
+
+fn handoff_timing(value: CaptureHandoffTiming) -> Value {
+    json!({
+        "tip_timestamp":value.tip_timestamp,
+        "age_seconds":value.age_seconds,
+        "freshness":if value.window.is_some() { "within_age_bound" } else { "stale_tip" },
+        "assessment":value.window.map(report::short_send_evidence),
+    })
 }
 
 fn short_admission(value: RetainedShortAdmission) -> Value {
