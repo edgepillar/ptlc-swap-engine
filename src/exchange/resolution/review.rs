@@ -237,8 +237,16 @@ enum ShortSend {
     Reclaimed,
     ReceiveRejected,
     FundingAfterSend,
-    Expired,
-    Confirmed { block_hash: Hash, included_at: MomentumId, timestamp: u64 },
+    Confirmed(ShortSendConfirmation),
+}
+
+/// The exact short Unlock confirmation used to check the short expiry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShortSendConfirmation {
+    pub block_hash: Hash,
+    pub included_at: MomentumId,
+    pub timestamp: u64,
+    pub expires_at: u64,
 }
 
 /// Witness timing for a long handoff, scoped to the selected checked view.
@@ -271,6 +279,14 @@ impl Review {
         self.short_send.assess(self.policy.reference_time, budget, self.long_expires_at)
     }
 
+    /// Return the confirmation considered by the send timing rule, including at expiry.
+    pub fn short_send_confirmation(&self) -> Option<ShortSendConfirmation> {
+        match self.short_send {
+            ShortSend::Confirmed(confirmation) => Some(confirmation),
+            _ => None,
+        }
+    }
+
     pub(crate) fn apply_retained_rejection(&mut self, retained: &RetainedResolution, view: &View) -> Result<(), Error> {
         let journal_checkpoint = retained.capture_journal_checkpoint.ok_or(Error::RetainedShortRejection)?;
         let placement = rejection_placement(retained, &self.reconciliation.current, view)?;
@@ -284,7 +300,7 @@ impl Review {
 
 impl ShortSend {
     fn with_rejection(self, prior: Option<PriorShortRejection>) -> Self {
-        if matches!(self, Self::Confirmed { .. } | Self::Expired)
+        if matches!(self, Self::Confirmed(_))
             && prior.is_some_and(PriorShortRejection::applies_to_current_send)
         {
             Self::ReceiveRejected
@@ -301,14 +317,15 @@ impl ShortSend {
             ShortSend::Reclaimed => EarlyLongWindow::ShortReclaimed,
             ShortSend::ReceiveRejected => EarlyLongWindow::ShortReceiveRejected,
             ShortSend::FundingAfterSend => EarlyLongWindow::ShortFundingAfterSend,
-            ShortSend::Expired => EarlyLongWindow::ShortSendExpired,
-            ShortSend::Confirmed { block_hash, included_at, timestamp } => {
+            ShortSend::Confirmed(confirmation) if confirmation.timestamp >= confirmation.expires_at =>
+                EarlyLongWindow::ShortSendExpired,
+            ShortSend::Confirmed(confirmation) => {
                 let bound = reference_time.checked_add(budget.get())
                     .ok_or(funding::TimingError::Overflow)?;
                 EarlyLongWindow::Confirmed {
-                    short_block_hash: block_hash,
-                    short_included_at: included_at,
-                    short_send_timestamp: timestamp,
+                    short_block_hash: confirmation.block_hash,
+                    short_included_at: confirmation.included_at,
+                    short_send_timestamp: confirmation.timestamp,
                     long_confirmation: funding::ConfirmationWindow { bound, expires_at: long_expires_at },
                 }
             }
@@ -410,10 +427,7 @@ fn short_send(view: &View, short: Option<LegResolution>, expires_at: u64) -> Res
     }
     let timestamp = view.momentum_timestamp(included_at)
         .ok_or(Error::ConfirmationOutsideView(included_at))?;
-    if timestamp >= expires_at {
-        return Ok(ShortSend::Expired);
-    }
-    Ok(ShortSend::Confirmed { block_hash: unlock_hash, included_at, timestamp })
+    Ok(ShortSend::Confirmed(ShortSendConfirmation { block_hash: unlock_hash, included_at, timestamp, expires_at }))
 }
 
 fn depth(view: &View, included: Option<MomentumId>, minimum: u64) -> Result<Depth, Error> {

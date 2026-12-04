@@ -1301,6 +1301,15 @@ available. If the selected view displaces the short send, the timing report
 sets `observed_short_send` to null. The strict long expiry and receive
 rejection remain distinct checks.
 
+Set `policy.include_short_send_confirmation` alongside
+`policy.long_confirmation_after_short_seconds` to bind the short Unlock's
+block hash, confirming momentum, timestamp and expiry to the receipt even
+when the send is confirmed at or after expiry. A re-included send uses the
+selected branch's confirming momentum. The field is null when the review
+cannot use a short confirmation for this timing check. An explicit receive
+rejection remains a separate outcome.
+[Native confirmation and branch replacement verification](evidence/nom-short-confirmation-reinclusion-native.json).
+
 Set `policy.retained_short_rejection` to the independently retained manifest
 digest of an earlier capture that verified a rejection. This option requires
 `policy.long_confirmation_after_short_seconds`. The review checks the source

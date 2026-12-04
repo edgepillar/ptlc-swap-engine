@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
     Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, EarlyLongWindow, LegDepth,
-        PriorShortRejection, RetainedShortRejectionAtHead, Review}}},
+        PriorShortRejection, RetainedShortRejectionAtHead, Review, ShortSendConfirmation}}},
     funding::{self, entry::state::trace::{Basis, Fact}}, payout::CreditEvidence,
     view::{AccountMembership, LongSendContext, MembershipChange, MomentumId, SenderProgress},
     view_history::{Checkpoint, HandoffAccountProgress}};
@@ -341,6 +341,15 @@ pub(super) fn after_short_send(budget: NonZeroU64, timing: EarlyLongWindow) -> V
     result
 }
 
+pub(super) fn short_send_confirmation(confirmation: Option<ShortSendConfirmation>) -> Value {
+    confirmation.map_or(Value::Null, |confirmed| json!({
+        "short_block_hash":hex(&confirmed.block_hash),
+        "short_included_at":momentum(confirmed.included_at),
+        "short_send_timestamp":confirmed.timestamp,
+        "short_expires_at":confirmed.expires_at,
+    }))
+}
+
 fn retained_short_rejection(value: RetainedShortRejectionAtHead) -> Value {
     json!({
         "capture_manifest":hex(&value.capture_manifest),
@@ -531,6 +540,24 @@ mod tests {
         assert_eq!(long_timing_check(expired), check("conflict", "long_confirmation_bound_at_or_after_expiry"));
         let displaced = after_short_send(NonZeroU64::new(2).unwrap(), EarlyLongWindow::AwaitingShortSend);
         assert_eq!(displaced["observed_short_send"], Value::Null);
+    }
+
+    #[test]
+    fn expired_short_send_confirmation_keeps_the_selected_cutoff_evidence() {
+        let included_at = MomentumId { height: 4, hash: [5; 32] };
+        let confirmation = ShortSendConfirmation {
+            block_hash: [8; 32], included_at, timestamp: 100, expires_at: 100,
+        };
+        let timing = EarlyLongWindow::ShortSendExpired;
+        let mut report = after_short_send(NonZeroU64::MIN, timing);
+        assert_eq!(report["observed_short_send"], Value::Null);
+        report["short_confirmation"] = short_send_confirmation(Some(confirmation));
+        assert_eq!(report["short_confirmation"], json!({
+            "short_block_hash":hex(&[8; 32]), "short_included_at":momentum(included_at),
+            "short_send_timestamp":100, "short_expires_at":100,
+        }));
+        assert_eq!(long_timing_check(timing), check("conflict", "short_send_confirmed_at_or_after_expiry"));
+        assert_eq!(report["action_permission"], "none");
     }
 
     #[test]

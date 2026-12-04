@@ -45,6 +45,8 @@ struct Limits {
     minimum_successors: u64,
     disclosure_budget: Option<funding::DisclosureBudget>,
     long_confirmation_after_short_seconds: Option<NonZeroU64>,
+    #[serde(default)]
+    include_short_send_confirmation: bool,
     retained_short_rejection: Option<config::Hex<32>>,
     retained_long_original: Option<LongOriginalPins>,
     #[serde(default)]
@@ -141,7 +143,8 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
     let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let limits = inputs.policy;
-    if (limits.retained_long_original.is_some() || limits.retained_short_rejection.is_some())
+    if (limits.retained_long_original.is_some() || limits.retained_short_rejection.is_some()
+        || limits.include_short_send_confirmation)
         && limits.long_confirmation_after_short_seconds.is_none()
     {
         return Err("long_confirmation_budget_required");
@@ -196,6 +199,10 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         .transpose().map_err(|_| "timing_overflow")?;
     if let Some((budget, timing)) = early {
         report["long_confirmation_after_verified_send"] = report::after_short_send(budget, timing);
+        if limits.include_short_send_confirmation {
+            report["long_confirmation_after_verified_send"]["short_confirmation"] =
+                report::short_send_confirmation(evaluated.short_send_confirmation());
+        }
     }
     let mut entry_storage = None;
     if let Some((original, pins)) = long_original {

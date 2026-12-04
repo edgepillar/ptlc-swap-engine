@@ -2752,8 +2752,29 @@ fn post_short_claim_timing_binds_the_budget_and_keeps_missing_claim_unobserved()
     assert_eq!(document["payload"]["report"]["long_confirmation_after_short"], json!({
         "long_confirmation_seconds":5, "observed_short_claim":null, "action_permission":"none",
     }));
+    assert!(document["payload"]["report"]["long_confirmation_after_verified_send"].get("short_confirmation").is_none());
     fs::write(&receipt, output.stdout).unwrap();
     assert!(verify_receipt(&input, &receipt).status.success());
+
+    let confirmation_receipt = root.join("short send confirmation receipt.json");
+    config["policy"]["include_short_send_confirmation"] = json!(true);
+    write(&config);
+    let extended = make_receipt(&input);
+    assert!(extended.status.success());
+    let extended_report: Value = serde_json::from_slice(&extended.stdout).unwrap();
+    assert_eq!(extended_report["payload"]["report"]["long_confirmation_after_verified_send"]
+        .get("short_confirmation"), Some(&Value::Null));
+    fs::write(&confirmation_receipt, extended.stdout).unwrap();
+    assert!(verify_receipt(&input, &confirmation_receipt).status.success());
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    config["policy"].as_object_mut().unwrap().remove("long_confirmation_after_short_seconds");
+    write(&config);
+    assert_error(review(&input), "long_confirmation_budget_required");
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    config["policy"]["include_short_send_confirmation"] = json!(false);
+    write(&config);
+    assert!(verify_receipt(&input, &receipt).status.success());
+    assert_error(verify_receipt(&input, &confirmation_receipt), "receipt_mismatch");
 
     config["policy"]["long_confirmation_after_short_seconds"] = json!(6);
     write(&config);
