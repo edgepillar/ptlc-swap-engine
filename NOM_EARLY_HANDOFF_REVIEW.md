@@ -321,6 +321,13 @@ the delayed receive. This resolves the evidence request on the frozen
 timing limitation.
 [External assessment](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7417159714).
 
+The upstream mock case uses an Ed25519 point with an unrestricted entry
+destination. Its negative case rejects an auto-generated receive with an
+incorrect momentum acknowledgment and preserves the entry. The separate
+fixture request still needs a signed fixed-recipient window with a
+confirmed contract receive that rejects the Unlock.
+[Delayed-receive test inputs and assertions](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/zenon/mock/ptlc_delayed_receive_test.go#L54-L123).
+
 The reviewer proposed measuring confidence in the short send from its exact
 confirming momentum. `minimum_short_send_successors` now binds that optional
 threshold and the exact confirmation's selected-view depth to the review
