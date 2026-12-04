@@ -1,7 +1,8 @@
 use std::{net::SocketAddr, path::{Path, PathBuf}};
 
 use bitcoin::OutPoint;
-use ptlc_swap_engine::bitcoin::{Contract, funding_proof, observe::{self, Error, Selection}, refund_context::Anchor};
+use ptlc_swap_engine::bitcoin::{Contract, funding_proof, observe::{self, CapturePin, Error, ReplayedCapture, Selection},
+    refund_context::Anchor};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -27,6 +28,38 @@ struct Config {
     raw_transaction: PathBuf,
 }
 
+impl Config {
+    fn read(path: &Path) -> Result<Self, &'static str> {
+        let config: Self = serde_json::from_slice(&read_config_bytes(path)?).map_err(|_| "bitcoin_observation_config")?;
+        if config.schema != "ptlc-bitcoin-regtest-observation-v1" {
+            return Err("bitcoin_observation_schema");
+        }
+        Ok(config)
+    }
+
+    fn contract(&self) -> Result<Contract, &'static str> {
+        Contract::new(self.alice_xonly.0, self.bob_xonly.0, self.refund_locktime, self.amount_sat)
+            .map_err(|_| "bitcoin_observation_contract")
+    }
+
+    fn outpoint(&self) -> Result<OutPoint, &'static str> {
+        let txid = hex(&self.txid.0).parse().map_err(|_| "bitcoin_observation_txid")?;
+        Ok(OutPoint::new(txid, self.vout))
+    }
+
+    fn raw_funding(&self) -> Result<Vec<u8>, &'static str> {
+        read_bounded(&self.raw_transaction, funding_proof::MAX_TRANSACTION_BYTES).map_err(|error| match error {
+            InputError::Read => "bitcoin_observation_transaction_read",
+            InputError::Size => "bitcoin_observation_transaction_size",
+        })
+    }
+
+    fn selection(&self) -> Result<Selection, &'static str> {
+        Ok(Selection { endpoint: self.endpoint, operator_source: self.operator_source.0,
+            tip: self.tip.anchor()?, funding: self.funding_block.anchor()? })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlockPin {
@@ -49,21 +82,23 @@ pub(super) fn replay(path: &Path) -> Result<Value, &'static str> {
     run(path, true)
 }
 
-fn run(path: &Path, replay: bool) -> Result<Value, &'static str> {
-    let config: Config = serde_json::from_slice(&read_config_bytes(path)?).map_err(|_| "bitcoin_observation_config")?;
-    if config.schema != "ptlc-bitcoin-regtest-observation-v1" {
-        return Err("bitcoin_observation_schema");
+pub(super) fn pinned_capture(
+    path: &Path, contract: &Contract, outpoint: OutPoint, pin: CapturePin,
+) -> Result<ReplayedCapture, &'static str> {
+    let config = Config::read(path)?;
+    if &config.contract()? != contract || config.outpoint()? != outpoint {
+        return Err("bitcoin_observation_contract_binding");
     }
-    let contract = Contract::new(config.alice_xonly.0, config.bob_xonly.0, config.refund_locktime, config.amount_sat)
-        .map_err(|_| "bitcoin_observation_contract")?;
-    let txid = hex(&config.txid.0).parse().map_err(|_| "bitcoin_observation_txid")?;
-    let outpoint = OutPoint::new(txid, config.vout);
-    let raw = read_bounded(&config.raw_transaction, funding_proof::MAX_TRANSACTION_BYTES).map_err(|error| match error {
-        InputError::Read => "bitcoin_observation_transaction_read",
-        InputError::Size => "bitcoin_observation_transaction_size",
-    })?;
-    let selection = Selection { endpoint: config.endpoint, operator_source: config.operator_source.0,
-        tip: config.tip.anchor()?, funding: config.funding_block.anchor()? };
+    observe::replay_capture(&config.capture_directory, config.selection()?, contract, outpoint,
+        &config.raw_funding()?, config.rpc_cookie.is_some(), Some(pin)).map_err(capture_error)
+}
+
+fn run(path: &Path, replay: bool) -> Result<Value, &'static str> {
+    let config = Config::read(path)?;
+    let contract = config.contract()?;
+    let outpoint = config.outpoint()?;
+    let raw = config.raw_funding()?;
+    let selection = config.selection()?;
     let captured = match (replay, &config.rpc_cookie) {
         (true, cookie) => observe::replay(
             &config.capture_directory, selection, &contract, outpoint, &raw, cookie.is_some(),
@@ -89,7 +124,8 @@ fn run(path: &Path, replay: bool) -> Result<Value, &'static str> {
         "proof_config":{
             "schema":"ptlc-bitcoin-funding-proof-v1",
             "alice_xonly":hex(&config.alice_xonly.0),"bob_xonly":hex(&config.bob_xonly.0),
-            "refund_locktime":config.refund_locktime,"amount_sat":config.amount_sat,"txid":txid.to_string(),"vout":config.vout,
+            "refund_locktime":config.refund_locktime,"amount_sat":config.amount_sat,
+            "txid":outpoint.txid.to_string(),"vout":outpoint.vout,
             "raw_transaction":file(&captured.funding.transaction_sha256),
             "inclusion":{"block_hash":hex(&config.funding_block.hash.0),"merkle_block":file(&captured.proof_sha256)},
             "header_window":{"anchor_height":0,"anchor_hash":window.anchor.block_hash.to_string(),"tip_hash":window.tip.block_hash.to_string(),
@@ -122,6 +158,7 @@ fn capture_error(error: Error) -> &'static str {
         Error::Retention => "bitcoin_observation_retention",
         Error::MissingManifest => "bitcoin_observation_manifest_missing",
         Error::InvalidManifest => "bitcoin_observation_manifest_invalid",
+        Error::ManifestPin => "bitcoin_observation_manifest_pin",
         Error::RetainedObject => "bitcoin_observation_retained_object",
     }
 }

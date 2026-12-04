@@ -216,13 +216,17 @@ fn side(proof: &ProofEvaluation, view: &ProofView) -> Value {
     let funding = proof.funding.inclusion.map(|proof: funding_proof::Inclusion| json!({
         "hash":proof.block_hash.to_string(),"height":window.funding_height,"proof_index":proof.proof_index,
     }));
-    json!({
+    let mut side = json!({
         "anchor":header(window.anchor), "tip":header(window.tip),
         "headers_sha256":hex(&window.header_bytes_sha256), "funding":funding,
         "archive_sha256":view.archive.as_ref().map(|archive| hex(&archive.archive_sha256)),
         "chainwork_hex":window.regtest_work.map(|work| hex(&work.to_be_bytes())),
         "spend_resolution":proof.report.get("spend_resolution").and_then(|report| report.get("status")),
-    })
+    });
+    if let Some(observation) = proof.report.get("retained_regtest") {
+        side["retained_regtest"] = observation.clone();
+    }
+    side
 }
 
 fn spend(spend: &Spend) -> Value {

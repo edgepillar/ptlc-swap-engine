@@ -438,6 +438,20 @@ finality require separate evidence.
 [Raw header bytes](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblockheader/), [raw block bytes](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/getblock/).
 [Funding proof](https://bitcoincore.org/en/doc/30.0.0/rpc/blockchain/gettxoutproof/).
 
+For a direct handoff to funding, cross-chain or history review, supply
+`retained_regtest` in the ordinary `ptlc-bitcoin-funding-proof-v1` input.
+Use the original observation config as `observation_config` and supply
+the independently retained `selection_id` and `manifest_sha256` from the
+observation or a separate replay. The outer proof's terms and outpoint
+must match the selected observation. Omit the outer `raw_transaction`,
+`inclusion` and `header_window` fields with this option. Keep the original
+observation config, its funding file and the private archive available.
+The proof command reopens the selected archive offline, verifies the exact
+manifest and every retained object, and uses the resulting funding and
+header evidence with the caller's selected NoM and spend inputs.
+Proof and comparison receipts bind the observation identifiers without
+including local paths or claiming source authentication.
+
 Add `header_window.block_archive` to enumerate references to the funding
 outpoint in every full block from its funding height through the selected
 tip, inclusive. Each ordered entry supplies `height`, `block_hash`,

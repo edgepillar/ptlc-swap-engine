@@ -4,7 +4,7 @@ use bitcoin::{OutPoint, Txid, Wtxid};
 use ptlc_crypto_core::PRESIGNATURE_BYTES;
 use ptlc_swap_engine::{
     bitcoin::{
-        Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof, funding_spends, nom_point_lock,
+        Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof, funding_spends, nom_point_lock, observe,
         refund_context, refund_witness, spend_capture,
     },
     funding::{self, Deposit, Observation, entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState}},
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
+    bitcoin_observe,
     bitcoin_outcome,
     bitcoin_refund_pair,
     bitcoin_settlement,
@@ -48,9 +49,10 @@ struct ProofInput {
     amount_sat: u64,
     txid: Hex<32>,
     vout: u32,
-    raw_transaction: PathBuf,
+    raw_transaction: Option<PathBuf>,
     inclusion: Option<InclusionInput>,
     header_window: Option<HeaderWindowInput>,
+    retained_regtest: Option<RetainedRegtestInput>,
     timing: Option<refund_context::TimingAssumptions>,
     cross_chain_funding: Option<CrossChainFundingInput>,
     cross_chain_settlement: Option<bitcoin_settlement::Policy>,
@@ -58,6 +60,14 @@ struct ProofInput {
     cross_chain_outcome: Option<bitcoin_outcome::Options>,
     claim_template: Option<ClaimTemplateInput>,
     observed_refund: Option<ObservedRefundInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedRegtestInput {
+    observation_config: PathBuf,
+    selection_id: Hex<32>,
+    manifest_sha256: Hex<32>,
 }
 
 #[derive(Deserialize)]
@@ -321,13 +331,43 @@ pub(super) struct ProofView {
     pub archive: Option<funding_spends::Review>,
 }
 
+enum WindowSource {
+    Files(HeaderWindowInput),
+    Retained { window: refund_context::Window, headers: Vec<u8>, archive: funding_spends::Review },
+}
+
+impl WindowSource {
+    fn review(
+        self, funding: &funding_proof::MatchedOutput, claim: Option<spend_capture::Inclusion>,
+        refund: Option<spend_capture::Inclusion>,
+    ) -> Result<ProofView, &'static str> {
+        match self {
+            Self::Files(pin) => review_window(pin, funding, claim, refund),
+            Self::Retained { window, headers, archive } => {
+                let selected = refund_context::review_spends_with_policy(
+                    &headers, window.anchor, window.tip.block_hash, funding, claim, refund,
+                    refund_context::HeaderPolicy::BitcoinCoreRegtest,
+                ).map_err(refund_error)?;
+                Ok(ProofView { selected, headers, archive: Some(archive) })
+            }
+        }
+    }
+}
+
 pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static str> {
     let config = read_config_bytes(path)?;
     let input: ProofInput = serde_json::from_slice(&config).map_err(|_| "bitcoin_config_format")?;
     if input.schema != "ptlc-bitcoin-funding-proof-v1" {
         return Err("bitcoin_config_schema");
     }
-    if input.timing.is_some() && input.header_window.is_none() {
+    let retained = input.retained_regtest.is_some();
+    if retained && (input.raw_transaction.is_some() || input.inclusion.is_some() || input.header_window.is_some()) {
+        return Err("bitcoin_retained_regtest_conflicting_inputs");
+    }
+    if !retained && input.raw_transaction.is_none() {
+        return Err("bitcoin_config_format");
+    }
+    if input.timing.is_some() && input.header_window.is_none() && !retained {
         return Err("bitcoin_timing_requires_header_window");
     }
     if input.cross_chain_funding.is_some() && (input.timing.is_none() || input.claim_template.is_none()) {
@@ -340,7 +380,7 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     } else {
         None
     };
-    if let Some((archive_required, regtest_required)) = checked_archive_required {
+    if let Some((archive_required, regtest_required)) = checked_archive_required.filter(|_| !retained) {
         let header = input.header_window.as_ref().ok_or(archive_required)?;
         if header.validation != refund_context::HeaderPolicy::BitcoinCoreRegtest {
             return Err(regtest_required);
@@ -356,23 +396,21 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         .map_err(error)?;
     let txid = hex(&input.txid.0).parse().map_err(|_| "bitcoin_transaction_id")?;
     let outpoint = OutPoint::new(txid, input.vout);
-    let transaction = read_bounded(&input.raw_transaction, funding_proof::MAX_TRANSACTION_BYTES)
-        .map_err(|failure| match failure {
-            InputError::Read => "bitcoin_transaction_read",
-            InputError::Size => "bitcoin_transaction_size",
-        })?;
-    let proof = input.inclusion.map(|pin| -> Result<_, &'static str> {
-        let block_hash = hex(&pin.block_hash.0).parse().map_err(|_| "bitcoin_block_hash")?;
-        let bytes = read_bounded(&pin.merkle_block, funding_proof::MAX_PROOF_BYTES)
-            .map_err(|failure| match failure {
-                InputError::Read => "bitcoin_proof_read",
-                InputError::Size => "bitcoin_proof_size",
-            })?;
-        Ok((block_hash, bytes))
-    }).transpose()?;
-    let matched = funding_proof::match_output(&contract, outpoint, &transaction, proof.as_ref().map(|(block_hash, bytes)| {
-        funding_proof::Proof { block_hash: *block_hash, bytes }
-    })).map_err(proof_error)?;
+    let (matched, window_source, observation_binding) = if let Some(pin) = input.retained_regtest {
+        let capture = bitcoin_observe::pinned_capture(&pin.observation_config, &contract, outpoint,
+            observe::CapturePin { selection_id: pin.selection_id.0, manifest_sha256: pin.manifest_sha256.0 })?;
+        let observed = capture.observation;
+        let binding = json!({
+            "source_id":hex(&observed.source_id),"selection_id":hex(&observed.selection_id),
+            "manifest_sha256":hex(&observed.manifest_sha256),"source_authentication":"not_established",
+        });
+        let window = WindowSource::Retained { window: observed.window, headers: capture.headers, archive: observed.archive };
+        (capture.matched, Some(window), Some(binding))
+    } else {
+        let raw_path = input.raw_transaction.as_deref().ok_or("bitcoin_config_format")?;
+        let matched = read_funding(&contract, outpoint, raw_path, input.inclusion)?;
+        (matched, input.header_window.map(WindowSource::Files), None)
+    };
     let report = matched.report();
     let inclusion = report.inclusion.map(|checked| json!({
         "block_hash":checked.block_hash.to_string(), "proof_index":checked.proof_index,
@@ -388,15 +426,18 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         "canonicality":"not_established", "finality":"not_established", "unspent_status":"not_established",
         "witness_validity":"not_established", "action_permission":"none",
     });
+    if let Some(binding) = observation_binding {
+        document["retained_regtest"] = binding;
+    }
     let has_both_spends = input.observed_refund.is_some()
         && input.claim_template.as_ref().is_some_and(|claim| claim.observed_claim.is_some());
     let mut claim = input.claim_template.map(|claim| review_claim_template(&matched, claim)).transpose()?;
-    if input.cross_chain_settlement.is_some() && (input.header_window.is_none()
+    if input.cross_chain_settlement.is_some() && (window_source.is_none()
         || !claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()))
     {
         return Err("bitcoin_cross_chain_settlement_claim_archive_required");
     }
-    if input.header_window.is_none() && claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()) {
+    if window_source.is_none() && claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()) {
         return Err("bitcoin_claim_completion_requires_archive");
     }
     let mut observed_refund = input.observed_refund.map(|refund| review_refund_witness(&matched, refund)).transpose()?;
@@ -407,12 +448,12 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     let mut cross_chain_settlement = None;
     let mut cross_chain_outcome = None;
     let mut adaptor_completion = None;
-    if let Some(pin) = input.header_window {
+    if let Some(source) = window_source {
         let claim_spend = claim.as_ref().and_then(|claim| claim.spend);
         let refund_spend = observed_refund.as_ref().map(|(_, spend)| *spend);
         let claim_inclusion = claim_spend.and_then(|spend| spend.inclusion);
         let refund_inclusion = refund_spend.and_then(|spend| spend.inclusion);
-        let checked = review_window(pin, &matched, claim_inclusion, refund_inclusion)?;
+        let checked = source.review(&matched, claim_inclusion, refund_inclusion)?;
         let selected = &checked.selected;
         let window = selected.window;
         resolution = Some((selected.resolution(), window));
@@ -561,6 +602,26 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     }
     Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, cross_chain_settlement,
         cross_chain_outcome, adaptor_completion, witnesses })
+}
+
+fn read_funding(
+    contract: &Contract, outpoint: OutPoint, path: &Path, inclusion: Option<InclusionInput>,
+) -> Result<funding_proof::MatchedOutput, &'static str> {
+    let transaction = read_bounded(path, funding_proof::MAX_TRANSACTION_BYTES).map_err(|failure| match failure {
+        InputError::Read => "bitcoin_transaction_read",
+        InputError::Size => "bitcoin_transaction_size",
+    })?;
+    let proof = inclusion.map(|pin| -> Result<_, &'static str> {
+        let block_hash = hex(&pin.block_hash.0).parse().map_err(|_| "bitcoin_block_hash")?;
+        let bytes = read_bounded(&pin.merkle_block, funding_proof::MAX_PROOF_BYTES).map_err(|failure| match failure {
+            InputError::Read => "bitcoin_proof_read",
+            InputError::Size => "bitcoin_proof_size",
+        })?;
+        Ok((block_hash, bytes))
+    }).transpose()?;
+    funding_proof::match_output(contract, outpoint, &transaction, proof.as_ref().map(|(block_hash, bytes)| {
+        funding_proof::Proof { block_hash: *block_hash, bytes }
+    })).map_err(proof_error)
 }
 
 fn review_cross_chain_funding(

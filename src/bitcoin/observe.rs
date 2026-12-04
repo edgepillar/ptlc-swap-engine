@@ -35,6 +35,7 @@ pub enum Error {
     Retention,
     MissingManifest,
     InvalidManifest,
+    ManifestPin,
     RetainedObject,
 }
 
@@ -61,6 +62,18 @@ pub struct Observation {
     pub archive: funding_spends::Review,
     pub blocks: Vec<StoredBlock>,
     pub proof_sha256: Hash,
+}
+
+/// The caller's independently retained identifiers for one capture.
+pub struct CapturePin {
+    pub selection_id: Hash,
+    pub manifest_sha256: Hash,
+}
+
+pub struct ReplayedCapture {
+    pub observation: Observation,
+    pub matched: funding_proof::MatchedOutput,
+    pub headers: Vec<u8>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -192,12 +205,26 @@ fn capture_archive(
 pub fn replay(
     directory: &Path, selection: Selection, contract: &Contract, outpoint: OutPoint, raw_funding: &[u8], uses_cookie: bool,
 ) -> Result<Observation, Error> {
+    Ok(replay_capture(directory, selection, contract, outpoint, raw_funding, uses_cookie, None)?.observation)
+}
+
+/// Return the checked captures needed for a proof and its optional spend placements.
+pub fn replay_capture(
+    directory: &Path, selection: Selection, contract: &Contract, outpoint: OutPoint, raw_funding: &[u8],
+    uses_cookie: bool, pin: Option<CapturePin>,
+) -> Result<ReplayedCapture, Error> {
     let source_id = source_identifier(&selection, uses_cookie)?;
     let coverage = coverage(&selection)?;
     let original = funding_proof::match_output(contract, outpoint, raw_funding, None).map_err(|_| Error::Funding)?;
     let selection_id = selection_identifier(&selection, source_id, &original.report());
+    if pin.as_ref().is_some_and(|pin| pin.selection_id != selection_id) {
+        return Err(Error::ManifestPin);
+    }
     let directory = PrivateDirectory::open(directory).map_err(|_| Error::Retention)?;
     let (manifest, manifest_sha256) = Manifest::read(&directory, selection_id, coverage)?;
+    if pin.is_some_and(|pin| pin.manifest_sha256 != manifest_sha256) {
+        return Err(Error::ManifestPin);
+    }
     let transaction = load(&directory, original.report().transaction_sha256, funding_proof::MAX_TRANSACTION_BYTES)?;
     let headers = load(&directory, manifest.headers, refund_context::MAX_HEADER_WINDOW_BYTES)?;
     let proof = load(&directory, manifest.proof, funding_proof::MAX_PROOF_BYTES)?;
@@ -213,8 +240,8 @@ pub fn replay(
     if manifest.archive != archive.archive_sha256 {
         return Err(Error::InvalidManifest);
     }
-    Ok(Observation { source_id, selection_id, manifest_sha256, window, funding: matched.report(), archive,
-        blocks: stored, proof_sha256: manifest.proof })
+    Ok(ReplayedCapture { observation: Observation { source_id, selection_id, manifest_sha256, window,
+        funding: matched.report(), archive, blocks: stored, proof_sha256: manifest.proof }, matched, headers })
 }
 
 fn coverage(selection: &Selection) -> Result<usize, Error> {

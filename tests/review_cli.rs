@@ -4355,6 +4355,119 @@ fn bitcoin_nom_create_confirmation_follows_the_pinned_history_head() {
     assert_eq!(receipt["payload"]["report"]["cross_chain_funding"], matched);
     assert!(receipt["payload"]["report"].get("cross_chain_refund").is_none());
 
+    let capture_dir = root.join("checked-bitcoin-regtest-capture");
+    private_directory(&capture_dir);
+    let observer_input = root.join("bitcoin-observation.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut observation_config = json!({
+        "schema":"ptlc-bitcoin-regtest-observation-v1","curl":test_curl(),
+        "endpoint":listener.local_addr().unwrap().to_string(),"operator_source":hex(&[27; 32]),
+        "capture_directory":capture_dir,
+        "tip":{"height":1,"hash":blocks[0]["hash"]},"funding_block":{"height":1,"hash":blocks[0]["hash"]},
+        "alice_xonly":joint["alice_xonly"],"bob_xonly":joint["bob_xonly"],
+        "amount_sat":joint["amount_sat"],"refund_locktime":joint["refund_locktime"],
+        "txid":joint["txid"],"vout":joint["vout"],"raw_transaction":joint["raw_transaction"],
+    });
+    let frontier = json!({"chain":"regtest","blocks":1,"bestblockhash":blocks[0]["hash"]});
+    let exchanges = [
+        ("getblockchaininfo", json!([]), frontier.clone()),
+        ("getblockheader", json!([blocks[0]["hash"],false]), json!(&headers[160..320])),
+        ("getblockheader", json!([archives["genesis_hash"],false]), json!(&headers[..160])),
+        ("gettxoutproof", json!([[joint["txid"]],blocks[0]["hash"]]), bitcoin["funding_merkle_hex"].clone()),
+        ("getblock", json!([blocks[0]["hash"],0]), blocks[0]["hex"].clone()),
+        ("getblockchaininfo", json!([]), frontier),
+    ].into_iter().enumerate().map(|(index, (method, params, result))| {
+        let id = index + 1;
+        (json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"result":result})).unwrap())
+    });
+    fs::write(&observer_input, serde_json::to_vec(&observation_config).unwrap()).unwrap();
+    let server = thread::spawn(move || serve_observation(listener, exchanges));
+    let output = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-regtest-observe").arg(&observer_input)
+        .output().unwrap();
+    server.join().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let capture: Value = serde_json::from_slice(&output.stdout).unwrap();
+    observation_config["curl"] = json!("unused-curl");
+    let original = serde_json::to_vec(&observation_config).unwrap();
+    fs::write(&observer_input, &original).unwrap();
+    let mut pinned = joint.clone();
+    for key in ["raw_transaction", "inclusion", "header_window"] {
+        pinned.as_object_mut().unwrap().remove(key);
+    }
+    pinned["retained_regtest"] = json!({
+        "observation_config":observer_input,"selection_id":capture["selection_id"],"manifest_sha256":capture["manifest_sha256"],
+    });
+    assert_eq!(review_joint(&pinned), matched);
+    let issued = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-receipt").arg(&input).output().unwrap();
+    assert!(issued.status.success());
+    let receipt_file = root.join("retained-regtest-receipt.json");
+    fs::write(&receipt_file, &issued.stdout).unwrap();
+    assert!(!String::from_utf8_lossy(&issued.stdout).contains(root.to_str().unwrap()));
+    let issued: Value = serde_json::from_slice(&issued.stdout).unwrap();
+    let binding = json!({"source_id":capture["source_id"],"selection_id":capture["selection_id"],
+        "manifest_sha256":capture["manifest_sha256"],"source_authentication":"not_established"});
+    assert_eq!(issued["payload"]["report"]["retained_regtest"], binding);
+    assert_eq!(issued["payload"]["report"]["cross_chain_funding"], matched);
+    let checked = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--verify-bitcoin-receipt").arg(&input)
+        .arg(&receipt_file).output().unwrap();
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    let manual = root.join("manual-joint-proof.json");
+    fs::write(&manual, serde_json::to_vec(&joint).unwrap()).unwrap();
+    let paired = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-comparison-receipt").arg(&manual)
+        .arg(&input).output().unwrap();
+    assert!(paired.status.success(), "{}", String::from_utf8_lossy(&paired.stderr));
+    let paired: Value = serde_json::from_slice(&paired.stdout).unwrap();
+    let compared = &paired["payload"]["report"];
+    assert_eq!(compared["relation"], "same_tip");
+    assert!(compared["left"].get("retained_regtest").is_none());
+    assert_eq!(compared["right"]["retained_regtest"], binding);
+    assert_eq!(paired["payload"]["right_proof_receipt_digest"], issued["digest"]);
+
+    let history_dir = root.join("retained-regtest-history");
+    private_directory(&history_dir);
+    let history_config = root.join("retained-regtest-history.json");
+    let run_history = |flag: &str, config: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).arg(&history_dir).arg(config)
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let initialized = run_history("--bitcoin-history-init", &manual);
+    fs::write(&history_config, serde_json::to_vec(&json!({
+        "schema":"ptlc-bitcoin-history-append-v1","expected_head":initialized["head"]["checkpoint"],
+        "previous_proof":manual,"next_proof":input,
+    })).unwrap()).unwrap();
+    let appended = run_history("--bitcoin-history-append", &history_config);
+    assert_eq!(appended["status"], "appended");
+    fs::write(&history_config, serde_json::to_vec(&json!({
+        "schema":"ptlc-bitcoin-history-replay-v1","required_head":appended["head"]["checkpoint"],
+        "proofs":[manual,input],
+    })).unwrap()).unwrap();
+    let replayed = run_history("--bitcoin-history-replay", &history_config);
+    assert_eq!(replayed["head"], appended["head"]);
+    assert_eq!(replayed["replayed_comparisons"], 1);
+
+    let mut rejected = pinned.clone();
+    rejected["header_window"] = joint["header_window"].clone();
+    assert_proof_error(run_proof(&rejected), "bitcoin_retained_regtest_conflicting_inputs");
+    let mut rejected = pinned.clone();
+    rejected["vout"] = json!(joint["vout"].as_u64().unwrap() + 1);
+    assert_proof_error(run_proof(&rejected), "bitcoin_observation_contract_binding");
+    let mut rejected = pinned.clone();
+    rejected["retained_regtest"]["manifest_sha256"] = json!(hex(&[0; 32]));
+    assert_proof_error(run_proof(&rejected), "bitcoin_observation_manifest_pin");
+    observation_config["operator_source"] = json!(hex(&[28; 32]));
+    fs::write(&observer_input, serde_json::to_vec(&observation_config).unwrap()).unwrap();
+    assert_proof_error(run_proof(&pinned), "bitcoin_observation_manifest_pin");
+    fs::write(&observer_input, original).unwrap();
+    let retained_block = capture_dir.join(capture["proof_config"]["header_window"]["block_archive"][0]["raw_block"].as_str().unwrap());
+    let bytes = fs::read(&retained_block).unwrap();
+    fs::write(&retained_block, &bytes[..bytes.len() - 1]).unwrap();
+    assert_proof_error(run_proof(&pinned), "bitcoin_observation_retained_object");
+    assert_eq!(fs::read(&retained_block).unwrap(), bytes[..bytes.len() - 1]);
+
     let mut paired_refund = joint.clone();
     paired_refund["cross_chain_funding"] = Value::Null;
     paired_refund["cross_chain_refund"] = json!({"minimum_bitcoin_successors":0,"minimum_nom_successors":0});
