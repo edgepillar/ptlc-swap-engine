@@ -113,3 +113,25 @@ workspace root, append the overlay once and run the named test.
 The expected native exit is zero with one passing test and the marker
 `PTLC_FIXED_RECIPIENT_MODELED=4`. This test extends the review material with
 modeled placement and leaves original-view qualification open.
+
+## Original momentum windows
+
+Run the [window request tool](qualification/nom_fixed_recipient_window_request.py)
+against the authorized original account capture. The heights come from the
+fixture's RPC confirmation and acknowledgment fields. The shortest request
+is contract receive row 5, using a common anchor at height 30 and full views
+through heights 34 and 35 on that devnet.
+
+```sh
+python3 -B qualification/nom_fixed_recipient_window_request.py "$PTLC_PUBLIC_ACCOUNT_FIXTURE"
+```
+
+For each view, retain the original RPC exchange for the frontier before the
+bounded momentum read, the ordered momentums after the common anchor, and
+the matching frontier after the read. Retain the full signed content of each
+momentum. Select the source, anchor and expected producer keys from separate
+evidence before replay with `view::verify_pinned_transcript`. Verify the
+exact account headers for the unlock, contract receive and recipient receive
+in the applicable view. The two views should share the prefix through the
+first tip. A claim about removal requires a separate original view that
+supports it. Keep raw exchanges and source evidence in private custody.
