@@ -17,6 +17,13 @@ result covers 241 engine and 21 core cases on `aarch64-apple-darwin`.
 The locked workspace uses the same 81-package, 153-edge dependency graph as
 the pinned [dependency inventory](qualification/cross-chain-review-v1.json).
 
+A fresh local build reconstructed the workspace from the selected Git
+objects on the same host. It matched the locked graph, workspace lockfile
+and the exact membership of all 262 tests across 18 harnesses. The
+[reproduction receipt](evidence/nom-recovery-delta-frozen-reproduction-native.json)
+pins the new Cargo metadata, test streams and checker result separately
+from the original native run.
+
 ## Inspect and reproduce
 
 Provide local Git repositories containing the selected revisions. The
