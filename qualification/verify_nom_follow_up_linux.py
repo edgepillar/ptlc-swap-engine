@@ -244,9 +244,13 @@ def check_zero_amount(object_roots, engine, core):
                                ENGINE_AND_CORE_STAGES, compiled)
 
 
-def check_selected_handoff(object_roots, engine, core, *, candidate=False):
+def check_selected_handoff(object_roots, engine, core, *, scope="selected-handoff"):
     evidence = engine / "evidence"
-    scope, baseline = ("handoff-candidate", "selected-handoff") if candidate else ("selected-handoff", "zero-amount")
+    baseline = {
+        "selected-handoff": "zero-amount",
+        "handoff-candidate": "selected-handoff",
+        "handoff-entry": "handoff-candidate",
+    }[scope]
     selected = json.loads(read_file(evidence / f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
             and selected["application_core"] == "NO_GO"
@@ -257,7 +261,8 @@ def check_selected_handoff(object_roots, engine, core, *, candidate=False):
             and sha256(previous_raw) == selected["previous_linux_record_sha256"],
             "Selected handoff comparison receipts differ")
     mac, previous = map(json.loads, (mac_raw, previous_raw))
-    previous_core = previous["subject_revisions"]["ptlc-crypto-core"] if candidate else previous["inspected_core_head"]
+    previous_core = (previous["inspected_core_head"] if baseline == "zero-amount"
+                     else previous["subject_revisions"]["ptlc-crypto-core"])
     revisions = selected["subject_revisions"]
     require(set(revisions) == {"ptlc-swap-engine", "ptlc-crypto-core"}
             and all(GIT_ID.fullmatch(rev) for rev in revisions.values())
@@ -295,6 +300,14 @@ def check_selected_handoff(object_roots, engine, core, *, candidate=False):
     require(HEX_SHA256.fullmatch(media["kernel_sha256"]) and type(kernel_size) is int
             and 0 < kernel_size < 16 * 1024 * 1024, "Invalid Linux kernel pin")
     read_stream(object_roots, {"sha256": media["kernel_sha256"], "bytes": kernel_size})
+    if scope == "handoff-entry":
+        require(selected["earlier_admission"] == {"outcome": "FAILURE", "reason": "SHARED_SCRATCH_QUOTA",
+                                                   "guest_started": False}, "Earlier Linux admission differs")
+        assembly = selected["boot_assembly_command"]
+        check_command(assembly)
+        require(read_stream(object_roots, assembly["stdout"]) == (media["initramfs_sha256"] + "\n").encode("ascii"),
+                "Linux boot assembly output differs")
+        read_stream(object_roots, assembly["stderr"])
     older = json.loads(read_file(evidence / "nom-early-handoff-native-linux-arm64.json"))
     return verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"],
                                ENGINE_AND_CORE_STAGES, compiled)
@@ -306,13 +319,17 @@ if __name__ == "__main__":
     parser.add_argument("--core", type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--zero-amount", action="store_true", help="Verify the zero-amount recovery selection")
-    selection.add_argument("--selected-handoff", action="store_true", help="Verify the selected handoff recovery tests")
-    selection.add_argument("--handoff-candidate", action="store_true", help="Verify the early handoff candidate tests")
+    selection.add_argument("--selected-handoff", dest="handoff_scope", action="store_const", const="selected-handoff",
+                           help="Verify the selected handoff recovery tests")
+    selection.add_argument("--handoff-candidate", dest="handoff_scope", action="store_const", const="handoff-candidate",
+                           help="Verify the early handoff candidate tests")
+    selection.add_argument("--handoff-entry", dest="handoff_scope", action="store_const", const="handoff-entry",
+                           help="Verify the signed entry checks for early handoff candidates")
     args = parser.parse_args()
     if args.zero_amount:
         result = check_zero_amount(args.object_root, ENGINE, args.core)
-    elif args.selected_handoff or args.handoff_candidate:
-        result = check_selected_handoff(args.object_root, ENGINE, args.core, candidate=args.handoff_candidate)
+    elif args.handoff_scope:
+        result = check_selected_handoff(args.object_root, ENGINE, args.core, scope=args.handoff_scope)
     else:
         result = check(args.object_root, ENGINE, args.core)
     print(json.dumps(result, sort_keys=True))

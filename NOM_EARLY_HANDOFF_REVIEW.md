@@ -271,6 +271,25 @@ pins, and the exact union of the prior Linux selection and the candidate's
 macOS selection.
 [Early handoff candidate Linux evidence](evidence/nom-handoff-candidate-native-linux-arm64.json).
 
+### Signed entry checks on Linux ARM64
+
+Engine `353b401` and core `f2df2a5` passed all 44 selected cases in the
+offline guest. The additional CLI case binds a producer-pinned entry patch
+window to the candidate receipt. The selection also covers modeled entry
+conflicts, conditional anchor snapshot evidence, and the strict deadline.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-entry \
+  --core "$CORE_REPO" --object-root "$ORIGINAL_OBJECTS"
+```
+
+The first reservation was refused before the guest started. The completed
+run streamed the preserved base capsule and source layer into one bounded,
+registered temporary boot image and verified both layer digests. The
+checker matches the assembly receipt and the original guest streams to the
+same verified inputs.
+[Signed entry Linux evidence](evidence/nom-handoff-entry-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference
