@@ -370,6 +370,13 @@ fn observation_config(review_config: &Value, prior: [u8; 32], endpoint: SocketAd
 }
 
 fn serve_observation(listener: TcpListener, exchanges: impl IntoIterator<Item = (Value, Vec<u8>)>) {
+    serve_observation_with_auth(&listener, exchanges, None, "200 OK");
+}
+
+fn serve_observation_with_auth(
+    listener: &TcpListener, exchanges: impl IntoIterator<Item = (Value, Vec<u8>)>,
+    expected_auth: Option<&str>, status: &str,
+) {
     for (expected, reply) in exchanges {
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut stream = loop {
@@ -393,6 +400,7 @@ fn serve_observation(listener: TcpListener, exchanges: impl IntoIterator<Item = 
         input.read_line(&mut line).unwrap();
         assert_eq!(line, "POST / HTTP/1.1\r\n");
         let mut length = None;
+        let mut authorization = None;
         loop {
             line.clear();
             assert!(input.read_line(&mut line).unwrap() > 0);
@@ -403,15 +411,19 @@ fn serve_observation(listener: TcpListener, exchanges: impl IntoIterator<Item = 
                 if name.eq_ignore_ascii_case("content-length") {
                     length = Some(value.trim().parse::<usize>().unwrap());
                 }
+                if name.eq_ignore_ascii_case("authorization") {
+                    assert!(authorization.replace(value.trim().to_owned()).is_none());
+                }
             }
         }
+        assert!(authorization.as_deref() == expected_auth, "unexpected RPC authentication header");
         let length = length.unwrap();
         assert!(length > 0 && length <= 1024);
         let mut body = vec![0; length];
         input.read_exact(&mut body).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
         drop(input);
-        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             reply.len()).unwrap();
         stream.write_all(&reply).unwrap();
     }
@@ -454,24 +466,36 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
         "alice_xonly":terms["alice_xonly"],"bob_xonly":terms["bob_xonly"],"refund_locktime":funding["refund_locktime"],
         "amount_sat":terms["amount_sat"],"txid":funding["txid"],"vout":funding["vout"],"raw_transaction":raw_funding,
     });
-    let run = |directory: &Path, plan: Vec<(&str, Value, Value)>, wrong_id: bool| {
+    let run_config = |config: &Value| {
+        fs::write(&config_path, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-regtest-observe").arg(&config_path).output().unwrap()
+    };
+    let run = |directory: &Path, plan: Vec<(&str, Value, Value)>, wrong_id: bool, auth: Option<(&Path, &str)>, status: &str| {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut config = config.clone();
         config["endpoint"] = json!(listener.local_addr().unwrap().to_string());
         config["capture_directory"] = json!(directory);
-        fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let expected_auth = auth.map(|(path, authorization)| {
+            config["rpc_cookie"] = json!(path);
+            authorization.to_owned()
+        });
         let exchanges = plan.into_iter().enumerate().map(|(index, (method, params, result))| {
             let id = index + 1;
             (json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
                 serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id + usize::from(wrong_id),"result":result})).unwrap())
         }).collect::<Vec<_>>();
-        let server = thread::spawn(move || serve_observation(listener, exchanges));
-        let output = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--bitcoin-regtest-observe").arg(&config_path).output().unwrap();
-        server.join().unwrap();
+        let status = status.to_owned();
+        let server = thread::spawn(move || {
+            serve_observation_with_auth(&listener, exchanges, expected_auth.as_deref(), &status);
+            listener
+        });
+        let output = run_config(&config);
+        let listener = server.join().unwrap();
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
         output
     };
-    let output = run(&retained, calls.clone(), false);
+    let output = run(&retained, calls.clone(), false, None, "200 OK");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let result = String::from_utf8(output.stdout).unwrap();
     assert!(!result.contains(root.to_str().unwrap()));
@@ -481,6 +505,7 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     assert_eq!(report["spend_references"], 1);
     assert_eq!(report["action_permission"], "none");
     assert_eq!(report["source_authentication"], "not_established");
+    assert!(report.get("rpc_client_authentication").is_none());
     assert_eq!(fs::read_dir(&retained).unwrap().count(), 3 + blocks.len());
     let proof = root.join("replay.json");
     fs::write(&proof, serde_json::to_vec(&report["proof_config"]).unwrap()).unwrap();
@@ -498,13 +523,59 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
             json!({"schema":"ptlc-bitcoin-regtest-observation-error-v1","code":code}));
         assert_eq!(fs::read_dir(&refused_captures).unwrap().count(), 0);
     };
+    let cookie_path = root.join("synthetic-rpc-cookie");
+    let password = "3a".repeat(32);
+    let cookie = format!("__cookie__:{password}");
+    let authorization = format!("Basic {}", STANDARD.encode(&cookie));
+    fs::write(&cookie_path, &cookie).unwrap();
+    fs::set_permissions(&cookie_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let authenticated = root.join("authenticated-captures");
+    private_directory(&authenticated);
+    let auth = Some((cookie_path.as_path(), authorization.as_str()));
+    let output = run(&authenticated, calls.clone(), false, auth, "200 OK");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    let result = String::from_utf8(output.stdout).unwrap();
+    assert!(!result.contains(root.to_str().unwrap()));
+    assert!(!result.contains(&password));
+    assert!(!result.contains(&authorization));
+    let authenticated_report: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(authenticated_report["rpc_client_authentication"], "bitcoin_core_cookie_sent");
+    assert_eq!(authenticated_report["source_authentication"], "not_established");
+    assert_eq!(authenticated_report["proof_config"], report["proof_config"]);
+    assert_eq!(fs::read_dir(&authenticated).unwrap().count(), 3 + blocks.len());
+    for entry in fs::read_dir(&authenticated).unwrap() {
+        let entry = entry.unwrap();
+        assert_eq!(fs::read(entry.path()).unwrap(), fs::read(retained.join(entry.file_name())).unwrap());
+    }
+    assert_eq!(fs::read_to_string(&cookie_path).unwrap(), cookie);
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut rejected = config.clone();
+    rejected["capture_directory"] = json!(&refused_captures);
+    rejected["endpoint"] = json!(listener.local_addr().unwrap().to_string());
+    rejected["rpc_cookie"] = json!(&cookie_path);
+    fs::set_permissions(&cookie_path, fs::Permissions::from_mode(0o644)).unwrap();
+    refuse(run_config(&rejected), "bitcoin_observation_credentials");
+    fs::set_permissions(&cookie_path, fs::Permissions::from_mode(0o600)).unwrap();
+    for invalid_cookie in [format!("{cookie}\nextra"), format!("{cookie}\n\n"), format!("__cookie__:{}", "g".repeat(64))] {
+        fs::write(&cookie_path, invalid_cookie).unwrap();
+        refuse(run_config(&rejected), "bitcoin_observation_credentials");
+    }
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    rejected["endpoint"] = json!("192.0.2.1:1");
+    refuse(run_config(&rejected), "bitcoin_observation_source");
+    fs::write(&cookie_path, format!("{cookie}\r\n")).unwrap();
+    refuse(run(&refused_captures, vec![calls[0].clone()], false, auth, "401 Unauthorized"), "bitcoin_observation_transfer");
+
     let mut other = calls.clone();
     other.last_mut().unwrap().2["bestblockhash"] = json!("22".repeat(32));
-    refuse(run(&refused_captures, other, false), "bitcoin_observation_changed_tip");
+    refuse(run(&refused_captures, other, false, None, "200 OK"), "bitcoin_observation_changed_tip");
     let mut wrong_network = vec![calls[0].clone()];
     wrong_network[0].2["chain"] = json!("main");
-    refuse(run(&refused_captures, wrong_network, false), "bitcoin_observation_network");
-    refuse(run(&refused_captures, vec![calls[0].clone()], true), "bitcoin_observation_reply");
+    refuse(run(&refused_captures, wrong_network, false, None, "200 OK"), "bitcoin_observation_network");
+    refuse(run(&refused_captures, vec![calls[0].clone()], true, None, "200 OK"), "bitcoin_observation_reply");
     let mut wrong_block = calls;
     wrong_block.pop();
     let invalid = wrong_block.last_mut().unwrap();
@@ -512,7 +583,7 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     let mut bytes = Vec::from_hex(invalid.2.as_str().unwrap()).unwrap();
     bytes[0] ^= 1;
     invalid.2 = json!(hex(&bytes));
-    refuse(run(&refused_captures, wrong_block, false), "bitcoin_observation_archive");
+    refuse(run(&refused_captures, wrong_block, false, None, "200 OK"), "bitcoin_observation_archive");
 }
 
 #[test]

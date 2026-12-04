@@ -15,6 +15,7 @@ struct Config {
     curl: PathBuf,
     operator_source: Hex<32>,
     capture_directory: PathBuf,
+    rpc_cookie: Option<PathBuf>,
     tip: BlockPin,
     funding_block: BlockPin,
     alice_xonly: Hex<32>,
@@ -55,14 +56,18 @@ pub(super) fn capture(path: &Path) -> Result<Value, &'static str> {
     })?;
     let selection = Selection { endpoint: config.endpoint, operator_source: config.operator_source.0,
         tip: config.tip.anchor()?, funding: config.funding_block.anchor()? };
-    let captured = observe::capture(&config.curl, &config.capture_directory, selection, &contract, outpoint, &raw)
-        .map_err(capture_error)?;
+    let captured = match &config.rpc_cookie {
+        Some(cookie) => observe::capture_with_cookie(
+            &config.curl, &config.capture_directory, selection, &contract, outpoint, &raw, cookie,
+        ),
+        None => observe::capture(&config.curl, &config.capture_directory, selection, &contract, outpoint, &raw),
+    }.map_err(capture_error)?;
     let file = |digest: &[u8; 32]| format!("{}.bitcoin",hex(digest));
     let archive: Vec<_> = captured.blocks.iter().map(|block| json!({
         "height":block.height,"block_hash":block.hash.to_string(),"sha256":hex(&block.sha256),"raw_block":file(&block.sha256),
     })).collect();
     let window = captured.window;
-    Ok(json!({
+    let mut report = json!({
         "schema":"ptlc-bitcoin-regtest-observation-report-v1","status":"verified_selected_archive",
         "source_id":hex(&captured.source_id),"tip":{"height":window.tip.height,"hash":window.tip.block_hash.to_string()},
         "funding_height":window.funding_height,"archive_sha256":hex(&captured.archive.archive_sha256),
@@ -79,13 +84,18 @@ pub(super) fn capture(path: &Path) -> Result<Value, &'static str> {
         },
         "source_authentication":"not_established","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
-    }))
+    });
+    if config.rpc_cookie.is_some() {
+        report["rpc_client_authentication"] = json!("bitcoin_core_cookie_sent");
+    }
+    Ok(report)
 }
 
 fn capture_error(error: Error) -> &'static str {
     match error {
         Error::Source => "bitcoin_observation_source",
         Error::Selection => "bitcoin_observation_selection",
+        Error::Credentials => "bitcoin_observation_credentials",
         Error::Timeout => "bitcoin_observation_timeout",
         Error::Transfer => "bitcoin_observation_transfer",
         Error::Reply => "bitcoin_observation_reply",

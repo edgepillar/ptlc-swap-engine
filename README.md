@@ -397,9 +397,21 @@ and `raw_transaction` from the offline proof config. Supply independently
 selected `tip` and `funding_block` objects with `height` and `hash`.
 Select a numeric loopback `endpoint` with a port, a nonzero 32-byte
 `operator_source` and an absolute path to a trusted `curl` executable.
-Use a provisioned private `capture_directory`. This entry point accepts
-an operator-controlled loopback RPC gateway. Gateway authentication is
-external to the observer.
+Use a provisioned private `capture_directory`. The default mode accepts
+an operator-controlled loopback RPC gateway.
+
+For a locally controlled Bitcoin Core RPC listener, set the optional
+`rpc_cookie` field to the absolute path of its private RPC cookie file.
+The file must be a regular file with a single link and owner-only mode,
+in an owner-only directory. Select the trusted listener before supplying
+the cookie. The observer sends client authentication through curl's
+stdin configuration and sends the same four read-only RPC methods.
+Its report identifies the authentication mode and excludes the cookie
+path and contents. Invalid cookies or failed requests stop the capture.
+Cookie mode uses a distinct source identifier domain, with no credential
+data included in the identifier.
+[Bitcoin Core cookie format](https://github.com/bitcoin/bitcoin/blob/d0f6d9953a15d7c7111d46dcb76ab2bb18e5dee3/src/rpc/request.cpp#L73-L112).
+[curl configuration input](https://curl.se/docs/manpage.html#-K).
 
 The observer reads the selected tip before and after the collection.
 It walks the exact parent hashes to regtest genesis, verifies the selected
