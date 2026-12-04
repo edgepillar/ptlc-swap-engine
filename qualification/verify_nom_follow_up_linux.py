@@ -36,7 +36,7 @@ ENGINE_AND_CORE_STAGES = {
 }
 RECEIPT_SCOPES = (
     "handoff-receipt-link", "handoff-receipt-policy", "handoff-receipt-replay", "handoff-outcome", "handoff-preflight",
-    "handoff-selection-record", "handoff-selection-inspection",
+    "handoff-selection-record", "handoff-selection-inspection", "recorded-handoff-comparison",
 )
 
 
@@ -275,10 +275,19 @@ def check_handoff_receipt_macos(object_roots, engine, revision, report, *, scope
     prior = report.get("prior_failed_build")
     if prior is not None:
         check_command(prior, expected_exit=101)
+    failed_test = report.get("prior_failed_test")
+    if failed_test is not None:
+        require(failed_test["name"] in tests["review_cli"]
+                and HEX_SHA256.fullmatch(failed_test["test_input_sha256"])
+                and failed_test["test_input_sha256"] != report["candidate_files_sha256"]["tests/review_cli.rs"],
+                "Earlier failed test input differs")
+        check_command(failed_test["command"], expected_exit=101)
     if not object_roots:
         result = {"original_macos_streams": "NOT_SUPPLIED", "reported_macos_tests": sum(map(len, tests.values()))}
         if prior is not None:
             result["prior_failed_build_streams"] = "NOT_SUPPLIED"
+        if failed_test is not None:
+            result["prior_failed_test_streams"] = "NOT_SUPPLIED"
         return result
     streams = {}
     for name, command in commands.items():
@@ -296,6 +305,14 @@ def check_handoff_receipt_macos(object_roots, engine, revision, report, *, scope
         read_stream(object_roots, prior["stdout"])
         read_stream(object_roots, prior["stderr"])
         result["prior_failed_build_streams"] = "MATCHED"
+    if failed_test is not None:
+        command = failed_test["command"]
+        read_stream(object_roots, command["stderr"])
+        output = read_stream(object_roots, command["stdout"]).decode("utf-8").splitlines()
+        require(f'test {failed_test["name"]} ... FAILED' in output
+                and any(line.startswith("test result: FAILED.") for line in output),
+                "Earlier failed test stream differs")
+        result["prior_failed_test_streams"] = "MATCHED"
     return result
 
 
@@ -324,6 +341,7 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
         "handoff-preflight": "handoff-outcome",
         "handoff-selection-record": "handoff-preflight",
         "handoff-selection-inspection": "handoff-selection-record",
+        "recorded-handoff-comparison": "handoff-selection-inspection",
     }[scope]
     selected = json.loads(read_evidence(f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
@@ -444,6 +462,8 @@ if __name__ == "__main__":
                            const="handoff-selection-record", help="Verify offline handoff recording test streams")
     selection.add_argument("--handoff-selection-inspection", dest="handoff_scope", action="store_const",
                            const="handoff-selection-inspection", help="Verify offline handoff inspection test streams")
+    selection.add_argument("--recorded-handoff-comparison", dest="handoff_scope", action="store_const",
+                           const="recorded-handoff-comparison", help="Verify recorded handoff comparison test streams")
     args = parser.parse_args()
     if args.source_only is not None and args.handoff_scope not in RECEIPT_SCOPES:
         parser.error("--source-only requires a handoff receipt selection")

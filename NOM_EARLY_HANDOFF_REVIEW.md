@@ -546,7 +546,9 @@ whose headers are absent from the new capture. A placement is evidence
 within the selected momentum window. Current execution, transport and
 finality remain separate.
 
-The macOS ARM64 run passed 33 selected cases. The CLI test compares signed
+Engine `784707072fb086c66a8a2deae8f18725f1c0e5e8` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 33 selected cases on
+macOS ARM64 and 58 on the offline Linux ARM64 guest. The CLI test compares signed
 view snapshots across a shorter prefix, binds the recorded selection to
 the comparison receipt and refuses a mismatched pin or a current manifest
 without a journal checkpoint. It holds both stores read-only. A separate
@@ -555,6 +557,18 @@ against inclusion, rollback and replacement. The first macOS run captured
 the same prefix on both sides of the CLI test. Its original failure streams
 remain linked from the corrected run.
 [macOS recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native.json).
+[Linux recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native-linux-arm64.json).
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --recorded-handoff-comparison \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker matches the original native streams, including the earlier
+failure, and verifies the tested source projection. With Git objects alone,
+`--source-only "$EVIDENCE_REVISION"` verifies the source projection and
+reports the recorded counts.
 
 ## External review of the frozen reference
 

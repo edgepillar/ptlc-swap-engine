@@ -1890,6 +1890,7 @@ omits them. Historical receive placement and current execution evidence
 have distinct fields. The comparison receipt binds both and leaves
 transport, finality and action authority unestablished.
 [macOS recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native.json).
+[Linux recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native-linux-arm64.json).
 
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest
