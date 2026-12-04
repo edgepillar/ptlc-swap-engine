@@ -117,6 +117,7 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     let checkpoint = journal.checkpoint().unwrap();
     let mut rows = test.windows[..3].to_vec();
     let short_confirmation_time = rows[1].1;
+    let short_block = *rows[1].2.last().unwrap();
     let long_expiry = test.funding.long.expires_at;
     assert!(short_confirmation_time < test.funding.short.expires_at);
     rows[2].1 = long_expiry;
@@ -150,12 +151,14 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
         early_time - short_confirmation_time, pending_replay, &test.funding).unwrap();
     assert_eq!(pending_review.after_short_claim(budget).unwrap(), None);
     assert_eq!(pending_review.early_long_window(budget).unwrap(), EarlyLongWindow::Confirmed {
+        short_block_hash: short_block.hash,
         short_included_at: rows[1].0,
         short_send_timestamp: short_confirmation_time,
         long_confirmation: funding::ConfirmationWindow { bound: long_expiry - 1, expires_at: long_expiry },
     });
     assert_eq!(pending_review.early_long_window(NonZeroU64::new(6).unwrap()).unwrap(),
         EarlyLongWindow::Confirmed {
+            short_block_hash: short_block.hash,
             short_included_at: rows[1].0,
             short_send_timestamp: short_confirmation_time,
             long_confirmation: funding::ConfirmationWindow { bound: long_expiry, expires_at: long_expiry },
@@ -195,6 +198,22 @@ fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     assert!(matches!(review.reconciliation.previous.short.unwrap().resolution, Resolution::Claimed(_)));
     assert_eq!(review.reconciliation.current.short.unwrap().resolution, Resolution::Unresolved);
     assert_eq!(review.after_short_claim(budget).unwrap(), None);
+    assert!(matches!(review.early_long_window(budget).unwrap(),
+        EarlyLongWindow::Confirmed { short_block_hash, .. } if short_block_hash == short_block.hash));
+
+    let mut fork_rows = rows[..2].to_vec();
+    fork_rows[1].0.hash = [7; 32];
+    let replacement = fork_rows[1].2.last_mut().unwrap();
+    assert_eq!(*replacement, short_block);
+    replacement.hash = [8; 32];
+    let fork = fixture_model_window(test.terms.chain_id, test.anchor, &fork_rows);
+    let fork_head = Checkpoint { digest: [9; 32], snapshot: [10; 32], tip: fork.tip(),
+        relation_to_previous: Some(Relation::Fork) };
+    let fork_pair = ViewPair { previous: baseline, head: fork_head,
+        before: after.before, after: Some(fork) };
+    let fork_review = assess(&fork_pair, Policy { expected_head: fork_head.digest, ..policy });
+    assert_eq!(fork_review.reconciliation.relation, Relation::Fork);
+    assert_eq!(fork_review.early_long_window(budget).unwrap(), EarlyLongWindow::AwaitingShortSend);
     assert_eq!(journal.status().unwrap(), Status::HandoffOutcomeUnknown);
     assert_eq!(journal.prepare_handoff().unwrap(), original);
     assert_eq!(journal.checkpoint().unwrap(), checkpoint);
@@ -208,12 +227,14 @@ fn explicit_short_receive_rejection_is_distinct_from_a_pending_receive() {
         send_included_at: momentum(21), receive: header(4), receive_included_at: momentum(21),
     };
     leg.unlock.unlock = Progress::Payout {
+        unlock_hash: [11; 32],
         unlock_included_at: Some(momentum(21)),
         observation: payout::Observation::AwaitingContractReceive,
     };
     assert_eq!(short_send(&view, Some(leg), 102).unwrap(),
-        ShortSend::Confirmed { included_at: momentum(21), timestamp: 101 });
+        ShortSend::Confirmed { block_hash: [11; 32], included_at: momentum(21), timestamp: 101 });
     leg.unlock.unlock = Progress::Payout {
+        unlock_hash: [11; 32],
         unlock_included_at: Some(momentum(21)),
         observation: payout::Observation::MethodErrorInView { parent: header(5), included_at: momentum(21) },
     };

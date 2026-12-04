@@ -259,7 +259,7 @@ fn relates_both_account_signed_legs_to_contract_payouts_in_one_model_view() {
     for (result, index) in [(observed.short.unwrap(), 1), (observed.long.unwrap(), 2)] {
         assert!(matches!(result.funding, funding::Observation::AcceptedInView { .. }));
         assert!(matches!(result.unlock, Progress::Payout { unlock_included_at: Some(unlock),
-            observation: payout::Observation::PayoutInView(paid) }
+            observation: payout::Observation::PayoutInView(paid), .. }
             if unlock == test.windows[index].0 && paid.included_at == test.windows[index + 1].0));
     }
     assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);

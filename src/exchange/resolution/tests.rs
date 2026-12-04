@@ -14,7 +14,7 @@ fn payout(number: u8) -> payout::ConfirmedPayout {
 }
 
 fn claim(observation: payout::Observation) -> Progress {
-    Progress::Payout { unlock_included_at: Some(momentum(2)), observation }
+    Progress::Payout { unlock_hash: [7; 32], unlock_included_at: Some(momentum(2)), observation }
 }
 
 fn refund(observation: payout::Observation) -> Option<reclaim::Progress> {

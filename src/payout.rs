@@ -128,6 +128,7 @@ struct Child {
 
 pub(crate) struct CheckedPayout {
     pub(crate) outcome: Observation,
+    pub(crate) send_hash: Hash,
     pub(crate) send_included_at: Option<MomentumId>,
     pub(crate) child_previous_hash: Option<Hash>,
 }
@@ -294,6 +295,7 @@ pub(crate) fn checked_payout(
     let Some(unlock_included) = confirmed_send(view, &unlock)? else {
         return Ok(CheckedPayout {
             outcome: Observation::OutsideView(Component::UnlockSend),
+            send_hash: unlock.header.hash,
             send_included_at: None,
             child_previous_hash: None,
         });
@@ -319,7 +321,7 @@ pub(crate) fn checked_transfer(
     recipient_receive: Option<&[u8]>,
 ) -> Result<CheckedPayout, Error> {
     let checked = |outcome, child_previous_hash| CheckedPayout {
-        outcome, send_included_at: Some(send_included_at), child_previous_hash,
+        outcome, send_hash, send_included_at: Some(send_included_at), child_previous_hash,
     };
     let Some(raw) = contract_receive else { return Ok(checked(Observation::AwaitingContractReceive, None)); };
     let result = verify_parent(raw, view.chain_id(), send_hash, recipient, asset)?;

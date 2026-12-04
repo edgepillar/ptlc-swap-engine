@@ -24,9 +24,11 @@ be evaluated again. Any future broadcaster must record an unknown
 outcome durably before disclosing the original. Keep the exact original
 and the disclosure record on rollback. The existing journal handoff
 is a low-level custody primitive. The offline review exposes the
-send-confirmed timing under `long_confirmation_after_verified_send`
-and retains the post-claim report for settlement evidence.
+send-confirmed timing and exact short Unlock block hash under
+`long_confirmation_after_verified_send`. The post-claim report records
+settlement evidence.
 [Offline regression evidence](evidence/nom-send-confirmed-early-handoff-native.json).
+[Exact short send and branch replacement regression](evidence/nom-exact-short-handoff-native.json).
 [Pinned delayed-receive regression](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/zenon/mock/ptlc_delayed_receive_test.go#L54-L123).
 
 The [NoM recovery delta review](NOM_RECOVERY_DELTA_REVIEW.md) gives the selected
@@ -1281,18 +1283,26 @@ two confirmation bounds and expirations, and `action_permission: "none"`.
 Receipts bind this report to the selected agreement, view, and reference time.
 The policy relies on separately justified delay bounds and clock assumptions.
 
-#### Check the long confirmation window after a short claim
+#### Check the long confirmation window and short settlement
 
 Set `policy.long_confirmation_after_short_seconds` to a positive integer
 bound for long preparation, submission and confirmation. The review checks
-the selected head and reference time before assessing the short claim.
+the selected head and reference time before assessing the short send and
+settlement.
+
+`long_confirmation_after_verified_send` records the exact short Unlock block
+hash, its confirming momentum and timestamp, and the projected long
+confirmation bound. A pending contract receive leaves this timing result
+available. If the selected view displaces the short send, the timing report
+sets `observed_short_send` to null. The strict long expiry and receive
+rejection remain distinct checks.
 
 With a verified short claim in the current view, the report binds the exact
 short contract receive hash, its inclusion momentum and that momentum's
-timestamp. It compares the timestamp to the long expiry. It then adds the
-supplied budget to the checked reference time and tests that bound strictly
-against the same expiry. A short receive at the long expiry is too late, even
-when the short send was confirmed earlier.
+timestamp. The receipt also records whether that receive preceded the long
+expiry. The projected long confirmation bound is the checked reference time
+plus the supplied budget. The late receive is settlement evidence. The
+send-confirmed timing check uses the earlier confirming momentum.
 
 The `long_confirmation_after_short` receipt field retains the supplied budget
 and uses `observed_short_claim: null` when the selected view provides no
@@ -1301,10 +1311,11 @@ recipient credit depth remain separate parts of the review.
 
 The combined regression replays retained signed account blocks with modeled
 momentums. It checks a timely short send whose successful receive appears at
-the long expiry, then disappears in a shorter view. The current timing result
-loses the observed claim while the exact long original and unknown handoff
-phase stay retained. Producer and live-chain acceptance require their own
-evidence.
+the long expiry, then disappears in a shorter view. The send-confirmed
+report still identifies the short block in that shorter view. A fork with a
+different block at the same account position removes the send evidence while
+the exact long original and unknown handoff phase stay retained. Producer
+and live-chain acceptance require their own evidence.
 
 #### Bind a retained long original to the review
 
@@ -1338,12 +1349,13 @@ require separate evidence.
 Set `include_handoff_checks` in the same object to group the current evidence
 for long handoff review. The receipt includes the account context and one
 status and reason for each of the journal phase, short payout depth, long
-funding, time budget, predecessor, acknowledgment and long send.
+funding, send-confirmed time budget, predecessor, acknowledgment and long
+send.
 
-A confirmed refund fails the short-claim condition even if it meets the
-depth threshold. A short receive at the long expiry and a projected long
-confirmation at that expiry have separate reasons. A retained unknown
-handoff and a long send outside the selected window both stay unknown.
+A confirmed refund is a conflict. The short payout depth is settlement
+information. A projected long confirmation at the long expiry is a timing
+conflict. A retained unknown handoff and a long send outside the selected
+window both stay unknown.
 These checks describe the supplied evidence with `action_permission: "none"`.
 Current entry state and authority remain separate requirements.
 

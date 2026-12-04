@@ -171,7 +171,7 @@ enum ShortSend {
     ReceiveRejected,
     FundingAfterSend,
     Expired,
-    Confirmed { included_at: MomentumId, timestamp: u64 },
+    Confirmed { block_hash: Hash, included_at: MomentumId, timestamp: u64 },
 }
 
 /// Witness timing for a long handoff, scoped to the selected checked view.
@@ -183,6 +183,7 @@ pub enum EarlyLongWindow {
     ShortFundingAfterSend,
     ShortSendExpired,
     Confirmed {
+        short_block_hash: Hash,
         short_included_at: MomentumId,
         short_send_timestamp: u64,
         long_confirmation: funding::ConfirmationWindow,
@@ -206,10 +207,11 @@ impl Review {
             ShortSend::ReceiveRejected => EarlyLongWindow::ShortReceiveRejected,
             ShortSend::FundingAfterSend => EarlyLongWindow::ShortFundingAfterSend,
             ShortSend::Expired => EarlyLongWindow::ShortSendExpired,
-            ShortSend::Confirmed { included_at, timestamp } => {
+            ShortSend::Confirmed { block_hash, included_at, timestamp } => {
                 let bound = self.policy.reference_time.checked_add(budget.get())
                     .ok_or(funding::TimingError::Overflow)?;
                 EarlyLongWindow::Confirmed {
+                    short_block_hash: block_hash,
                     short_included_at: included_at,
                     short_send_timestamp: timestamp,
                     long_confirmation: funding::ConfirmationWindow { bound, expires_at: self.long_expires_at },
@@ -249,7 +251,7 @@ fn short_send(view: &View, short: Option<LegResolution>, expires_at: u64) -> Res
     if matches!(short.resolution, Resolution::Reclaimed(_)) {
         return Ok(ShortSend::Reclaimed);
     }
-    let Progress::Payout { unlock_included_at: Some(included_at), observation } = short.unlock.unlock
+    let Progress::Payout { unlock_hash, unlock_included_at: Some(included_at), observation } = short.unlock.unlock
         else { return Ok(ShortSend::Unobserved); };
     if matches!(observation, payout::Observation::MethodErrorInView { .. }) {
         return Ok(ShortSend::ReceiveRejected);
@@ -264,7 +266,7 @@ fn short_send(view: &View, short: Option<LegResolution>, expires_at: u64) -> Res
     if timestamp >= expires_at {
         return Ok(ShortSend::Expired);
     }
-    Ok(ShortSend::Confirmed { included_at, timestamp })
+    Ok(ShortSend::Confirmed { block_hash: unlock_hash, included_at, timestamp })
 }
 
 fn depth(view: &View, included: Option<MomentumId>, minimum: u64) -> Result<Depth, Error> {

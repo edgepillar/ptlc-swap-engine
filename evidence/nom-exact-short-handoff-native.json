@@ -1,0 +1,62 @@
+{
+  "application": "NO-GO",
+  "core": "NO-GO",
+  "core_source": "cc64ecf2efd0d92d82f921b52ffad8390be28052",
+  "dependency_metadata": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 392969,
+      "sha256": "7d15e1779ac236b2b49a237a9933ccec58b229418ecf7558e63683aeb2e6e894"
+    }
+  },
+  "engine_base": "4c04cf8dbc08af8da2cb99f23c43bc31a40f8c0b",
+  "harnesses": 18,
+  "independent_assessment": "UNFILLED",
+  "lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+  "modeled_short_send_replacement": true,
+  "native_test": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 63406,
+      "sha256": "17a0699d585638d75c51d704386d7155c8f7ccbea21c96a815d26e714510a5c3"
+    },
+    "stdout": {
+      "bytes": 26054,
+      "sha256": "f6b56646c916e7b5d2e5ab4e64d84305e98e6c7ab7f7b400995a2d9e2763f706"
+    }
+  },
+  "platform": "darwin-arm64",
+  "qualification": "PASSED_OFFLINE",
+  "retained_original_on_replacement": true,
+  "schema": "ptlc-nom-exact-short-handoff-regression-v1",
+  "source_changes": {
+    "src/bin/ptlc-review/main.rs": "44d2088f1252d446213f124727de0bb998e64d37320b050d7096404b2c51f7ca",
+    "src/bin/ptlc-review/report.rs": "3c1af22a6e067ddf146237315c00f66eb849e0e2e5ca131e8f57f7002ae3fe21",
+    "src/exchange.rs": "049a7ceecc4fdbf043936252495d3d1cecb719c9bf9e002278b51ea5afb5234f",
+    "src/exchange/resolution/review.rs": "5c881bc3c4d293c5700b484d3af67a6b5631275c8ec9b9a05eea56675215c59e",
+    "src/exchange/resolution/review/tests.rs": "b13057e7e1f5321a49e0e72b4978a1323b4bf641e05e29335bfbbee62784830a",
+    "src/exchange/resolution/tests.rs": "acc1d743a9dbf3d5183dd1a08a83a9544dd14d95d3ca9fdc308855371202e547",
+    "src/exchange/tests.rs": "a4b0a9aca36fb92b376448be95f239f4f04e75df8f3ee8c70528e11d65428a23",
+    "src/payout.rs": "0570e788c65a046fedae40de512bdde0a26e5532ee9489a641741e260167cc82",
+    "src/tests/view_tests.rs": "42fcb54c5a180aca2dd0736397fec2a4e7718e886f0b4021472de0cb2f41f938",
+    "src/view.rs": "cc849d6535691bab82a8cdb04c41ee43253da3d7fec1c3b5cc4056bb8b1c1d2b",
+    "tests/review_cli.rs": "c6456c8b6e172bb506479ad1f8167e238850c97f30e19fe12c182b8cbf5d7217"
+  },
+  "source_projections": {
+    "ptlc-crypto-core": "cc64ecf2efd0d92d82f921b52ffad8390be28052",
+    "ptlc-swap-engine": "5082bd630a3014f4e706ca0bdb656c3899c5a633"
+  },
+  "test_cases": 265,
+  "timing_report_exact_short_hash": true,
+  "updated_cases": [
+    "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original",
+    "exchange::resolution::review::tests::explicit_short_receive_rejection_is_distinct_from_a_pending_receive",
+    "report::tests::report_keeps_a_late_short_receive_and_the_long_bound_distinct"
+  ]
+}

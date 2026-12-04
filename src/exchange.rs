@@ -38,7 +38,7 @@ pub struct Error {
 pub enum Progress {
     AwaitingFundingAcceptance,
     AwaitingRetainedUnlock,
-    Payout { unlock_included_at: Option<MomentumId>, observation: payout::Observation },
+    Payout { unlock_hash: Hash, unlock_included_at: Option<MomentumId>, observation: payout::Observation },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,7 +121,7 @@ impl From<LegObservation> for Confirmations {
         if let funding::Observation::AcceptedInView { receive_included_at, .. } = leg.funding {
             result.funding = Some(receive_included_at);
         }
-        if let Progress::Payout { unlock_included_at, observation } = leg.unlock {
+        if let Progress::Payout { unlock_included_at, observation, .. } = leg.unlock {
             result.unlock = unlock_included_at;
             match observation {
                 payout::Observation::PayoutInView(paid) | payout::Observation::RecipientOutsideView { payout: paid, .. } => {
@@ -241,7 +241,11 @@ fn observe_leg(
             return Err(LegError::ContractOrder);
         }
     }
-    let unlock = Progress::Payout { unlock_included_at: checked.send_included_at, observation: checked.outcome };
+    let unlock = Progress::Payout {
+        unlock_hash: checked.send_hash,
+        unlock_included_at: checked.send_included_at,
+        observation: checked.outcome,
+    };
     Ok(result(unlock))
 }
 

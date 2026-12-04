@@ -285,7 +285,8 @@ pub(super) fn after_short_claim(budget: NonZeroU64, timing: Option<AfterShortCla
 
 pub(super) fn after_short_send(budget: NonZeroU64, timing: EarlyLongWindow) -> Value {
     let observation = match timing {
-        EarlyLongWindow::Confirmed { short_included_at, short_send_timestamp, long_confirmation } => json!({
+        EarlyLongWindow::Confirmed { short_block_hash, short_included_at, short_send_timestamp, long_confirmation } => json!({
+            "short_block_hash": hex(&short_block_hash),
             "short_included_at": momentum(short_included_at),
             "short_send_timestamp": short_send_timestamp,
             "long": window(long_confirmation),
@@ -353,7 +354,7 @@ mod tests {
         let claim = |observation, credit| LegResolution {
             unlock: LegObservation {
                 funding: funding::Observation::AcceptedInView { send_included_at: paid_at, receive: parent, receive_included_at: paid_at },
-                unlock: Progress::Payout { unlock_included_at: Some(paid_at), observation },
+                unlock: Progress::Payout { unlock_hash: [7; 32], unlock_included_at: Some(paid_at), observation },
             },
             reclaim: None,
             resolution: Resolution::Claimed(Transfer { payout, credit }),
@@ -395,17 +396,25 @@ mod tests {
         assert_eq!(claim["long"], json!({"confirmation_bound":112,"expires_at":110,"fits":false}));
         assert_eq!(result["action_permission"], "none");
         let early = EarlyLongWindow::Confirmed {
+            short_block_hash: [10; 32],
             short_included_at: observed.short_included_at,
             short_send_timestamp: 100,
             long_confirmation: funding::ConfirmationWindow { bound: 109, expires_at: 110 },
         };
         assert_eq!(long_timing_check(early), check("observed", "long_confirmation_bound_before_expiry"));
+        let send = after_short_send(NonZeroU64::new(2).unwrap(), early);
+        assert_eq!(send["observed_short_send"]["short_block_hash"], hex(&[10; 32]));
+        assert_eq!(send["observed_short_send"]["short_included_at"], momentum(observed.short_included_at));
+        assert_eq!(send["action_permission"], "none");
         let expired = EarlyLongWindow::Confirmed {
+            short_block_hash: [10; 32],
             short_included_at: observed.short_included_at,
             short_send_timestamp: 100,
             long_confirmation: observed.long_confirmation,
         };
         assert_eq!(long_timing_check(expired), check("conflict", "long_confirmation_bound_at_or_after_expiry"));
+        let displaced = after_short_send(NonZeroU64::new(2).unwrap(), EarlyLongWindow::AwaitingShortSend);
+        assert_eq!(displaced["observed_short_send"], Value::Null);
     }
 
     #[test]
