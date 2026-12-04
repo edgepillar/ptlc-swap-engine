@@ -8,6 +8,7 @@ mod collection;
 pub mod resolution;
 pub use capture::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence,
     ResolutionRpcLegEvidence, RetainedCapture, RetainedResolution, RpcEvidence, RpcLegEvidence};
+pub use capture::collection_attempt::AttemptError as CollectionAttemptError;
 pub use collection::{Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks, RecoveryPreview};
 
 #[derive(Clone, Copy)]

@@ -264,14 +264,16 @@ fn closing_http_failure_keeps_the_account_exchange_and_refuses_a_checkpoint() {
     let plan = CollectionPlan { expected_tip: lane.producers[0].momentum, first_request_id: FIRST_ID,
         short: Some(selected_short), long: None };
     let mut collection = Collection { journal: &journal, history: &mut lane.history, rpc_archive: &lane.rpc, captures: &lane.captures };
-    let result = collection.observe(&mut source, plan, &test.funding, &test.assets);
+    let id = [37; 32];
+    let result = collection.observe_attempt(&mut source, id, plan, &test.funding, &test.assets);
     assert!(matches!(result, Err(CollectionError::View(view::Error::Rpc(ScanError::Read(error))))
         if error.kind() == io::ErrorKind::InvalidData));
     let requests = server.join().unwrap();
     let exchanged = retained_exchange(&lane.rpc_path, &lane.rpc);
     assert_eq!((exchanged.request, exchanged.reply), (requests[2].clone(), reply));
     assert!(lane.history.latest().unwrap().is_none());
-    assert_eq!(fs::read_dir(lane.capture_path).unwrap().count(), 0);
+    assert_eq!(only_digest(&lane.capture_path, "ncollect"), id);
+    assert_eq!(fs::read_dir(lane.capture_path).unwrap().count(), 1);
     assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
 }
 
@@ -366,6 +368,7 @@ fn failed_manifest_retention_preserves_the_reads_before_checkpoint_commit() {
 }
 
 const CRASH_READY: &str = "collection sync point reached";
+const CRASH_ATTEMPT: Hash = [38; 32];
 
 fn stop_at_collection_cut() -> ! {
     println!("{CRASH_READY}");
@@ -400,12 +403,12 @@ fn collection_crash_child() {
 
     match cut.as_str() {
         "manifest" => {
-            let (_pending, _) = collection.stage(&mut source, plan, &test.funding, &test.assets).unwrap();
+            let (_pending, _) = collection.stage_attempt(&mut source, CRASH_ATTEMPT, plan, &test.funding, &test.assets).unwrap();
             assert!(source.pending.is_empty());
             stop_at_collection_cut();
         }
         "checkpoint" => {
-            collection.observe(&mut source, plan, &test.funding, &test.assets).unwrap();
+            collection.observe_attempt(&mut source, CRASH_ATTEMPT, plan, &test.funding, &test.assets).unwrap();
             assert!(source.pending.is_empty());
             stop_at_collection_cut();
         }
@@ -453,14 +456,18 @@ fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
         assert_eq!(status.signal(), Some(9));
         assert!(refused);
 
-        let manifest = only_digest(&capture_path, "nswap");
         let raw_at_reopen = fs::read(&log).unwrap();
         assert!(raw_at_reopen.starts_with(&baseline));
         assert_eq!(raw_at_reopen.len(), baseline.len() + if committed { 64 } else { 0 });
         let journal = RecoveryJournal::open_for_review(&journal_path, &test.terms).unwrap();
         let reviewed = ViewHistory::open_pinned_for_review(&history_path, anchor,
             producer_policy(anchor, &producers), Some(prior.digest)).unwrap();
-        let preview = captures.preview_collection(&rpc, &journal, &reviewed, &manifest, None, &test.funding, &test.assets).unwrap();
+        let short: Value = serde_json::from_slice(&test.short.create).unwrap();
+        let plan = CollectionPlan { expected_tip: producers[1].momentum, first_request_id: FIRST_ID,
+            short: Some(selected_create(&short)), long: None };
+        let preview = captures.preview_attempt(&rpc, &journal, &reviewed, CRASH_ATTEMPT, &plan, &test.funding, &test.assets)
+            .unwrap().unwrap();
+        let manifest = preview.retained.digest;
         assert_eq!(preview.already_recorded, committed);
         assert_eq!(preview.retained.checkpoint.tip, producers[1].momentum);
         assert_eq!(preview.current_head, Some(if committed { preview.retained.checkpoint.digest } else { prior.digest }));
@@ -477,9 +484,10 @@ fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
         let raw_at_finish = fs::read(&log).unwrap();
         assert_eq!(raw_at_finish.len(), baseline.len() + 64);
         assert!(raw_at_finish.starts_with(&raw_at_reopen));
-        collection.finish_manifest(&manifest, &test.funding, &test.assets).unwrap();
+        let repeated = collection.finish_manifest(&manifest, &test.funding, &test.assets).unwrap();
+        assert_eq!(repeated.digest, manifest);
         assert_eq!(fs::read(&log).unwrap(), raw_at_finish);
-        assert_eq!(only_digest(&capture_path, "nswap"), manifest);
+        assert_eq!(fs::read_dir(&capture_path).unwrap().count(), 2);
         assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
     }
 }

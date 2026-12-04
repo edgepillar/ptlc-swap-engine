@@ -1,10 +1,12 @@
 //! Collect account evidence between the two reads of a selected momentum frontier.
 
+use sha2::{Digest, Sha256};
+
 use crate::{Hash, RecoveryJournal, ReviewJournal, account_rpc, archive::ExchangeArchive, funding, payout, scan::ObservationSource,
     view::{self, MomentumId, Transcript}, view_history::{self, Checkpoint, PendingAppend, ReviewHistory, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence,
-    RetainedResolution, RpcLegEvidence};
+    RetainedResolution, RpcLegEvidence, capture::collection_attempt::AttemptError};
 
 const VIEW_REQUEST_IDS: u64 = 3;
 const MAX_ACCOUNT_READS: u64 = 14;
@@ -31,6 +33,56 @@ pub struct CollectionPlan {
     pub long: Option<LegBlocks>,
 }
 
+impl CollectionPlan {
+    fn validate(&self) -> Result<(), CollectionError> {
+        if self.first_request_id == 0 || self.first_request_id.checked_add(VIEW_REQUEST_IDS + MAX_ACCOUNT_READS).is_none()
+            || self.expected_tip.height == 0 || self.expected_tip.hash == [0; 32]
+            || (self.short.is_none() && self.long.is_none())
+        {
+            return Err(CollectionError::Plan);
+        }
+        Ok(())
+    }
+
+    fn attempt_binding(&self, id: Hash, journal: &RecoveryJournal<'_>, history: &ViewHistory) -> Result<Hash, CollectionError> {
+        self.validate()?;
+        let (_, producers) = history.pinned_selection(self.first_request_id).ok_or(CollectionError::ProducerSelectionRequired)?;
+        let mut digest = Sha256::new();
+        digest.update(b"Zenon/PTLC/NoM/collection-attempt/v1\0");
+        digest.update(id);
+        digest.update(journal.terms.binding);
+        digest.update(producers.digest());
+        digest.update(self.first_request_id.to_be_bytes());
+        digest.update(self.expected_tip.height.to_be_bytes());
+        digest.update(self.expected_tip.hash);
+        fn block(digest: &mut Sha256, selected: Option<Hash>) {
+            match selected {
+                Some(value) => {
+                    digest.update([1]);
+                    digest.update(value);
+                }
+                None => digest.update([0]),
+            }
+        }
+        for leg in [&self.short, &self.long] {
+            if let Some(leg) = leg {
+                block(&mut digest, Some(leg.create));
+                block(&mut digest, leg.create_receive);
+                block(&mut digest, leg.unlock_receive);
+                block(&mut digest, leg.recipient_receive);
+                block(&mut digest, leg.reclaim.as_ref().map(|reclaim| reclaim.send));
+                if let Some(reclaim) = &leg.reclaim {
+                    block(&mut digest, reclaim.contract_receive);
+                    block(&mut digest, reclaim.funder_receive);
+                }
+            } else {
+                block(&mut digest, None);
+            }
+        }
+        Ok(digest.finalize().into())
+    }
+}
+
 #[derive(Debug)]
 pub enum CollectionError {
     Plan,
@@ -40,6 +92,8 @@ pub enum CollectionError {
     MissingBlock(Hash),
     Account { hash: Hash, error: account_rpc::Error },
     Evidence(CaptureError),
+    Attempt(AttemptError),
+    AttemptAfterManifest { checkpoint: Checkpoint, manifest: Hash, error: AttemptError },
     History(view_history::Error),
     HistoryAfterManifest { checkpoint: Checkpoint, manifest: Hash, error: view_history::Error },
 }
@@ -92,6 +146,27 @@ fn commit_resolution(pending: PendingAppend<'_>, retained: RetainedResolution)
 }
 
 impl CaptureArchive {
+    /// Find a retained manifest for the exact caller-selected collection attempt.
+    /// An unsealed record has no verified recovery reference.
+    pub fn preview_attempt(
+        &self, rpc_archive: &ExchangeArchive, journal: &ReviewJournal<'_>, history: &ReviewHistory,
+        id: Hash, plan: &CollectionPlan, funding: &funding::Opening, assets: &payout::Opening,
+    ) -> Result<Option<RecoveryPreview>, CollectionError> {
+        let binding = plan.attempt_binding(id, journal.journal(), history.history())?;
+        let Some(reference) = self.read_collection_attempt(id, binding).map_err(CollectionError::Attempt)? else {
+            return Ok(None);
+        };
+        let verified = self.verify_collection(rpc_archive, journal.journal(), history.history(),
+            &reference.manifest, Some(&reference.snapshot), funding, assets)?;
+        if verified.preview.retained.checkpoint.digest != reference.checkpoint
+            || verified.preview.retained.checkpoint.tip != plan.expected_tip
+            || verified.first_request_id != plan.first_request_id
+        {
+            return Err(CollectionError::Attempt(AttemptError::InvalidRecord));
+        }
+        Ok(Some(verified.preview))
+    }
+
     /// Check the selected recovery against a shared read-only journal and history.
     pub fn preview_collection(
         &self,
@@ -154,6 +229,29 @@ impl<'a, 'terms> Collection<'a, 'terms> {
         commit_resolution(pending, retained)
     }
 
+    /// Reserve an attempt before reading RPC and retain its recovery reference before committing history.
+    pub fn observe_attempt<S: ObservationSource>(
+        &mut self, source: &mut S, id: Hash, plan: CollectionPlan,
+        funding: &funding::Opening, assets: &payout::Opening,
+    ) -> Result<RetainedResolution, CollectionError> {
+        let (pending, retained) = self.stage_attempt(source, id, plan, funding, assets)?;
+        commit_resolution(pending, retained)
+    }
+
+    pub(super) fn stage_attempt<S: ObservationSource>(
+        &mut self, source: &mut S, id: Hash, plan: CollectionPlan,
+        funding: &funding::Opening, assets: &payout::Opening,
+    ) -> Result<(PendingAppend<'_>, RetainedResolution), CollectionError> {
+        let binding = plan.attempt_binding(id, self.journal, self.history)?;
+        let captures = self.captures;
+        let writer = captures.begin_collection_attempt(id, binding).map_err(CollectionError::Attempt)?;
+        let (pending, retained) = self.stage(source, plan, funding, assets)?;
+        writer.record(&retained).map_err(|error| CollectionError::AttemptAfterManifest {
+            checkpoint: retained.checkpoint, manifest: retained.digest, error,
+        })?;
+        Ok((pending, retained))
+    }
+
     /// Complete an interrupted collection from its archived manifest.
     /// The manifest must name the exact retained snapshot.
     pub fn finish_manifest(
@@ -198,12 +296,7 @@ impl<'a, 'terms> Collection<'a, 'terms> {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<(PendingAppend<'_>, RetainedResolution), CollectionError> {
-        if plan.first_request_id == 0 || plan.first_request_id.checked_add(VIEW_REQUEST_IDS + MAX_ACCOUNT_READS).is_none()
-            || plan.expected_tip.height == 0 || plan.expected_tip.hash == [0; 32]
-            || (plan.short.is_none() && plan.long.is_none())
-        {
-            return Err(CollectionError::Plan);
-        }
+        plan.validate()?;
         let (selection, producers) = self.history.pinned_selection(plan.first_request_id)
             .ok_or(CollectionError::ProducerSelectionRequired)?;
         let pending = view::begin_pinned_read(source, selection, producers).map_err(CollectionError::View)?;

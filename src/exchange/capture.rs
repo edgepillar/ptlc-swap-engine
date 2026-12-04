@@ -9,6 +9,7 @@ use crate::{Error as JournalError, Hash, RecoveryJournal, account_rpc, archive::
 
 use super::{Error as ObservationError, LegEvidence, Observation, ReconcileError, Reconciliation, observed_exchange, reconcile_exchange};
 
+pub(super) mod collection_attempt;
 mod resolution_archive;
 pub use resolution_archive::{ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RetainedResolution};
 

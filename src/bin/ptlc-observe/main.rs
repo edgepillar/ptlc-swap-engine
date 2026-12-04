@@ -1,7 +1,7 @@
 use std::{env, io::{self, Write}, net::SocketAddr, path::{Path, PathBuf}, process::ExitCode};
 
 use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, archive::ExchangeArchive,
-    exchange::{CaptureArchive, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
+    exchange::{CaptureArchive, Collection, CollectionAttemptError, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks},
     local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,6 +64,7 @@ struct Limits {
     short: Option<Leg>,
     long: Option<Leg>,
     transport: Transport,
+    collection_attempt: Option<Digest>,
 }
 
 enum Action {
@@ -71,6 +72,7 @@ enum Action {
     Pins,
     Initialize,
     Collect,
+    CollectionProgress,
 }
 
 struct Failure {
@@ -99,6 +101,19 @@ fn observation_failure(error: CollectionError) -> Failure {
         CollectionError::MissingBlock(_) => "missing_block",
         CollectionError::Account { .. } => "rpc_account",
         CollectionError::Evidence(_) => "archive_evidence",
+        CollectionError::Attempt(error) => match error {
+            CollectionAttemptError::InvalidId => "collection_attempt_id",
+            CollectionAttemptError::Exists => "collection_attempt_exists",
+            CollectionAttemptError::Missing => "collection_attempt_missing",
+            CollectionAttemptError::InvalidRecord => "collection_attempt_invalid",
+            CollectionAttemptError::Selection => "collection_attempt_selection",
+            CollectionAttemptError::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => "collection_attempt_busy",
+            CollectionAttemptError::Storage(_) => "collection_attempt_storage",
+        },
+        CollectionError::AttemptAfterManifest { checkpoint, manifest, .. } => {
+            return Failure { code: "collection_attempt_write_outcome_unknown",
+                retained: Some(Retained::Collection { checkpoint, manifest }) };
+        }
         CollectionError::History(_) => "view_history",
         CollectionError::HistoryAfterManifest { checkpoint, manifest, .. } => {
             return Failure { code: "checkpoint_write_outcome_unknown", retained: Some(Retained::Collection { checkpoint, manifest }) };
@@ -294,17 +309,43 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
     }
     let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let paths = inputs.directories;
-    let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required)
-        .map_err(|error| if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" })?;
+    let history_error = |error| {
+        if matches!(error, view_history::Error::MissingCheckpoint) { "required_checkpoint" } else { "view_history" }
+    };
     let captures = CaptureArchive::open(&paths.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
+    let plan = CollectionPlan { expected_tip: inputs.policy.expected_tip.into(), first_request_id: inputs.policy.first_request_id,
+        short: inputs.policy.short.map(LegBlocks::from), long: inputs.policy.long.map(LegBlocks::from) };
+    let attempt = inputs.policy.collection_attempt.map(|selected| selected.0);
+    if matches!(action, Action::CollectionProgress) {
+        let id = attempt.ok_or("collection_attempt_required")?;
+        let history = ViewHistory::open_pinned_for_review(&paths.view_history, inputs.anchor, producers, required)
+            .map_err(history_error)?;
+        let found = captures.preview_attempt(&rpc, &journal, &history, id, &plan, &inputs.funding, &inputs.assets)
+            .map_err(observation_failure)?;
+        let mut report = json!({
+            "schema":"ptlc-nom-collection-progress-v1",
+            "collection_attempt":config::hex(&id),"status":"incomplete","action_permission":"none",
+        });
+        if let Some(preview) = found {
+            let checkpoint = preview.retained.checkpoint;
+            report["status"] = json!(if preview.already_recorded { "already_recorded" } else { "append_checkpoint" });
+            report["capture_manifest"] = json!(config::hex(&preview.retained.digest));
+            report["snapshot"] = json!(config::hex(&checkpoint.snapshot));
+            report["checkpoint"] = json!(config::hex(&checkpoint.digest));
+            report["current_head"] = json!(preview.current_head.map(|digest| config::hex(&digest)));
+        }
+        return Ok(report);
+    }
+    let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required).map_err(history_error)?;
     let source_archive = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
     let mut source = LoopbackHttpSource::new(&transport.curl, transport.endpoint, transport.operator_source.0, source_archive)
         .map_err(|_| "rpc_transport")?;
-    let plan = CollectionPlan { expected_tip: inputs.policy.expected_tip.into(), first_request_id: inputs.policy.first_request_id,
-        short: inputs.policy.short.map(LegBlocks::from), long: inputs.policy.long.map(LegBlocks::from) };
     let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
-    let retained = collection.observe(&mut source, plan, &inputs.funding, &inputs.assets).map_err(observation_failure)?;
+    let retained = match attempt {
+        Some(id) => collection.observe_attempt(&mut source, id, plan, &inputs.funding, &inputs.assets),
+        None => collection.observe(&mut source, plan, &inputs.funding, &inputs.assets),
+    }.map_err(observation_failure)?;
     let checkpoint = retained.checkpoint;
     Ok(json!({
         "schema":"ptlc-nom-observation-result-v1",
@@ -320,7 +361,7 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let outcome = match (args.next(), args.next(), args.next(), args.next()) {
         (Some(flag), None, None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status|--journal-long-original] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --verify-long-view OBSERVATION_CONFIG.json BASELINE_CHECKPOINT\n       ptlc-observe --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json [JOURNAL_SHA256]\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
+            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-observe [--source-id|--pins|--initialize|--collect|--collection-progress] OBSERVATION_CONFIG.json\n       ptlc-observe [--journal-checkpoint|--journal-status|--journal-long-original] JOURNAL_OR_OBSERVATION_CONFIG.json\n       ptlc-observe --verify-long-view OBSERVATION_CONFIG.json BASELINE_CHECKPOINT\n       ptlc-observe --inspect-journal JOURNAL_OR_OBSERVATION_CONFIG.json [JOURNAL_SHA256]\n       ptlc-observe --compare-journals LEFT_CONFIG.json RIGHT_CONFIG.json\n       ptlc-observe [--find-short|--record-short-scan|--short-scan-progress] SCAN_CONFIG.json\n       ptlc-observe --verify-short SCAN_CONFIG.json RECEIPT_DIGEST\n       ptlc-observe --verify-short-scan SCAN_CONFIG.json TRANSCRIPT_DIGEST");
             return ExitCode::SUCCESS;
         }
         (Some(flag), Some(path), None, None) if flag == "--source-id" => run(Action::SourceId, Path::new(&path)),
@@ -340,6 +381,7 @@ fn main() -> ExitCode {
         (Some(flag), Some(left), Some(right), None) if flag == "--compare-journals" => compare_journals(Path::new(&left), Path::new(&right)),
         (Some(flag), Some(path), None, None) if flag == "--initialize" => run(Action::Initialize, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--collect" => run(Action::Collect, Path::new(&path)),
+        (Some(flag), Some(path), None, None) if flag == "--collection-progress" => run(Action::CollectionProgress, Path::new(&path)),
         (Some(flag), Some(path), None, None) if flag == "--find-short" => find::run(Path::new(&path), find::Action::Find),
         (Some(flag), Some(path), None, None) if flag == "--record-short-scan" => find::run(Path::new(&path), find::Action::RecordScan),
         (Some(flag), Some(path), None, None) if flag == "--short-scan-progress" => find::run(Path::new(&path), find::Action::ScanProgress),

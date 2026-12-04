@@ -671,7 +671,9 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     let (mut review_config, prior) = configure_archives(&root, ArchiveSetup::Uninitialized(source_id));
     let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
     let entries = signed_entries(&signed);
-    let config = observation_config(&review_config, prior, endpoint, &entries[1]);
+    let mut config = observation_config(&review_config, prior, endpoint, &entries[1]);
+    let attempt = hex(&[29; 32]);
+    config["policy"]["collection_attempt"] = json!(attempt);
     fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
     assert!(retained_files(&root).is_empty());
     let source = observe("--source-id", &input);
@@ -697,15 +699,20 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     let before = retained_files(&root);
     assert_eq!(before.len(), 2);
+    let absent = observe("--collection-progress", &input);
+    assert_eq!(serde_json::from_slice::<Value>(&absent.stderr).unwrap()["code"], "collection_attempt_missing");
 
     let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
     let anchor_height = review_config["history"]["anchor"]["height"].as_u64().unwrap();
     let exchanges = observation_replies(&entries, anchor_height, &vector["short"]["create"]);
-    let server = thread::spawn(move || serve_observation(listener, exchanges));
+    let server = thread::spawn(move || {
+        serve_observation_with_auth(&listener, exchanges, None, "200 OK");
+        listener
+    });
     let _read_only = ReadOnlyStores::protect_selected(&root, &["journal"]);
     let observed = observe("--collect", &input);
     assert!(observed.status.success(), "{}", String::from_utf8_lossy(&observed.stderr));
-    server.join().unwrap();
+    let listener = server.join().unwrap();
     assert!(!String::from_utf8_lossy(&observed.stdout).contains(root.to_str().unwrap()));
     assert!(!String::from_utf8_lossy(&observed.stdout).contains(&endpoint.to_string()));
     let result: Value = serde_json::from_slice(&observed.stdout).unwrap();
@@ -714,8 +721,42 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert_eq!(result["tip"], config["policy"]["expected_tip"]);
     assert_ne!(result["checkpoint"], hex(&prior));
     assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 1);
-    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 2);
     let archived = retained_files(&root);
+    let found = observe("--collection-progress", &input);
+    assert!(found.status.success(), "{}", String::from_utf8_lossy(&found.stderr));
+    let progress: Value = serde_json::from_slice(&found.stdout).unwrap();
+    assert_eq!(progress, json!({
+        "schema":"ptlc-nom-collection-progress-v1","collection_attempt":attempt,"status":"already_recorded",
+        "capture_manifest":result["capture_manifest"],"snapshot":result["snapshot"],"checkpoint":result["checkpoint"],
+        "current_head":result["checkpoint"],"action_permission":"none",
+    }));
+    let duplicate = observe("--collect", &input);
+    assert_eq!(serde_json::from_slice::<Value>(&duplicate.stderr).unwrap()["code"], "collection_attempt_exists");
+    let mut changed = config.clone();
+    changed["policy"]["short"]["create"] = json!(hex(&[33; 32]));
+    fs::write(&input, serde_json::to_vec(&changed).unwrap()).unwrap();
+    let wrong = observe("--collection-progress", &input);
+    assert_eq!(serde_json::from_slice::<Value>(&wrong.stderr).unwrap()["code"], "collection_attempt_selection");
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let record_path = root.join("captures").join(format!("{attempt}.ncollect"));
+    let record = fs::read(&record_path).unwrap();
+    let torn = &record[..record.len() - 1];
+    fs::write(&record_path, torn).unwrap();
+    let incomplete = observe("--collection-progress", &input);
+    assert!(incomplete.status.success());
+    let incomplete: Value = serde_json::from_slice(&incomplete.stdout).unwrap();
+    assert_eq!(incomplete["status"], "incomplete");
+    assert!(incomplete.get("capture_manifest").is_none());
+    assert_eq!(fs::read(&record_path).unwrap(), torn);
+    let mut invalid = record.clone();
+    *invalid.last_mut().unwrap() ^= 1;
+    fs::write(&record_path, invalid).unwrap();
+    let invalid = observe("--collection-progress", &input);
+    assert_eq!(serde_json::from_slice::<Value>(&invalid.stderr).unwrap()["code"], "collection_attempt_invalid");
+    fs::write(&record_path, record).unwrap();
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    assert_eq!(retained_files(&root), archived);
     for (path, original) in before {
         if path.starts_with(root.join("journal")) {
             assert_eq!(fs::read(path).unwrap(), original);
