@@ -29,6 +29,7 @@ send-confirmed timing and exact short Unlock block hash under
 settlement evidence.
 [Offline regression evidence](evidence/nom-send-confirmed-early-handoff-native.json).
 [Exact short send and branch replacement regression](evidence/nom-exact-short-handoff-native.json).
+[Early handoff review and reproduction packet](NOM_EARLY_HANDOFF_REVIEW.md).
 [Pinned delayed-receive regression](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/zenon/mock/ptlc_delayed_receive_test.go#L54-L123).
 
 The [NoM recovery delta review](NOM_RECOVERY_DELTA_REVIEW.md) gives the selected

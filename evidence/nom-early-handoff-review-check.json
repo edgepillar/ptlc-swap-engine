@@ -1,0 +1,77 @@
+{
+  "application_core": "NO_GO",
+  "checker_sha256": "95e9950e390b01aab3df84ffac56eb9d119fef28b9cf377a1efc1786945700b1",
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 1583,
+      "sha256": "749b58bcebaec10fb4da2e2c33bc38897de1e9455cf20505b0f8b6caed5d0205"
+    }
+  },
+  "independent_review": "NOT_ESTABLISHED",
+  "python_version": "3.9.6",
+  "refusal_checks": [
+    "changed_native_receipt",
+    "earlier_core_selected_for_newer_reports",
+    "changed_executed_source_file",
+    "same_count_wrong_test_names",
+    "corrupted_original_stream",
+    "missing_original_stream",
+    "corrupted_dependency_archive"
+  ],
+  "schema": "ptlc-nom-early-handoff-review-check-evidence-v1",
+  "source_only_check": "NOT_SUPPLIED",
+  "subject_sha256": "e99867027c65144db4f5eae463f2adf4a54628cc2a21b8cb4dc14af272e02b8f",
+  "verification": {
+    "application_core": "NO_GO",
+    "dependency_inputs": "MATCHED",
+    "independent_review": "NOT_ESTABLISHED",
+    "original_streams": "MATCHED",
+    "registry_inputs_verified": 120,
+    "reports": [
+      {
+        "profile": "workspace",
+        "reported_cases": 265,
+        "revision": "4c04cf8dbc08af8da2cb99f23c43bc31a40f8c0b",
+        "workspace_test_membership": {
+          "case_count": 265,
+          "harness_count": 18,
+          "harness_membership_sha256": "23aea3696d7d64287464a53ec6771b56734cf6b568717b8f97d8b627049c982d"
+        }
+      },
+      {
+        "profile": "workspace",
+        "reported_cases": 265,
+        "revision": "f30273dd9761a4a2c14ef9cbb92fa8026a906efc",
+        "workspace_test_membership": {
+          "case_count": 265,
+          "harness_count": 18,
+          "harness_membership_sha256": "23aea3696d7d64287464a53ec6771b56734cf6b568717b8f97d8b627049c982d"
+        }
+      },
+      {
+        "profile": "selected",
+        "reported_cases": 11,
+        "revision": "9d0582992c8d7584f7d23771b550adad2976e7a9"
+      },
+      {
+        "profile": "selected",
+        "reported_cases": 8,
+        "revision": "7849834ca16d260c0b00a424136fd5ff0f4562eb"
+      }
+    ],
+    "schema": "ptlc-nom-early-handoff-review-subject-check-v1",
+    "source_and_native_receipts": "MATCHED",
+    "vendor_archives_verified": 20,
+    "verified_native_dependency_graph": {
+      "dependency_count": 153,
+      "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+      "package_count": 81
+    }
+  }
+}
