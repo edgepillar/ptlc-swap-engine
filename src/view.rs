@@ -369,6 +369,47 @@ pub fn verify_pinned_transcript(selection: Selection, transcript: &Transcript, p
     Ok(view)
 }
 
+/// Signed historical records checked against a selected anchor and producer keys.
+pub struct PinnedArchive {
+    anchor: MomentumId,
+    successors: Vec<CheckedMomentum>,
+}
+
+impl PinnedArchive {
+    /// Report account membership in the archived prefix after the anchor.
+    /// The caller selects the exact prefix end, including its hash.
+    pub fn membership_through(&self, end: MomentumId, header: &AccountHeader) -> Result<AccountMembership, Error> {
+        if end == self.anchor {
+            return Ok(AccountMembership::Unobserved);
+        }
+        let last = self.successors.iter().position(|momentum| momentum.id == end)
+            .ok_or(Error::UnavailableWindow)?;
+        checked_membership(&self.successors[..=last], header)
+    }
+}
+
+/// Check a retained getMomentumsByHeight reply for the selected interval.
+/// The reply ID is selection.first_request_id. Its count describes the source
+/// frontier when queried and may exceed the end of this historical interval.
+pub fn verify_pinned_archive(
+    selection: Selection,
+    end: MomentumId,
+    reply: &[u8],
+    producers: &ProducerPins,
+) -> Result<PinnedArchive, Error> {
+    check_selection(selection)?;
+    producers.check_selection(selection)?;
+    let width = width(selection, end)?;
+    let page = momentum_page(reply, selection.first_request_id)?;
+    if width == 0 || page.count < end.height || page.list.len() as u64 != width {
+        return Err(Error::UnavailableWindow);
+    }
+    let successors = checked_successors(selection, end, page.list, &|raw, chain| {
+        producers.check_momentum(raw, chain)
+    })?;
+    Ok(PinnedArchive { anchor: selection.anchor, successors })
+}
+
 #[cfg(test)]
 pub(crate) fn fixture_hash_window(selection: Selection, transcript: &Transcript) -> Result<View, Error> {
     verify_window(selection, transcript, |capture, chain| {
@@ -397,6 +438,37 @@ pub(crate) fn fixture_model_window(
     View { selection, tip: previous, tip_timestamp, momentums, producer_selection: None }
 }
 
+fn momentum_page(reply: &[u8], id: u64) -> Result<MomentumPage, Error> {
+    let result = checked_result(reply, id).map_err(Error::Rpc)?;
+    rpc::decode_object(result.get().as_bytes()).map_err(|_| Error::Encoding)
+}
+
+fn checked_successors(
+    selection: Selection,
+    end: MomentumId,
+    rows: Vec<Box<RawValue>>,
+    verify: &impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
+) -> Result<Vec<CheckedMomentum>, Error> {
+    let mut successors = Vec::with_capacity(rows.len());
+    let mut predecessor = selection.anchor;
+    let mut last_timestamp = 0;
+    for raw in rows {
+        let checked = verify(&raw, selection.chain_id)?;
+        if predecessor.height.checked_add(1) != Some(checked.id.height)
+            || checked.previous_hash != predecessor.hash || checked.timestamp <= last_timestamp
+        {
+            return Err(Error::Parent);
+        }
+        predecessor = checked.id;
+        last_timestamp = checked.timestamp;
+        successors.push(checked);
+    }
+    if predecessor != end {
+        return Err(Error::Parent);
+    }
+    Ok(successors)
+}
+
 fn verify_window(
     selection: Selection, transcript: &Transcript,
     verify: impl Fn(&RawValue, u64) -> Result<CheckedMomentum, Error>,
@@ -408,34 +480,17 @@ fn verify_window(
     if frontier(&transcript.frontier_after, after_id, selection, &verify)? != (tip, timestamp) {
         return Err(Error::ChangedFrontier);
     }
-    let mut momentums = Vec::new();
-    match (width, &transcript.momentums) {
-        (0, None) => (),
+    let momentums = match (width, &transcript.momentums) {
+        (0, None) => Vec::new(),
         (0, Some(_)) | (_, None) => return Err(Error::UnavailableWindow),
         (_, Some(reply)) => {
-            let result = checked_result(reply, selection.first_request_id + 1).map_err(Error::Rpc)?;
-            let batch: MomentumPage = rpc::decode_object(result.get().as_bytes()).map_err(|_| Error::Encoding)?;
+            let batch = momentum_page(reply, selection.first_request_id + 1)?;
             if batch.count != tip.height || batch.list.len() as u64 != width {
                 return Err(Error::UnavailableWindow);
             }
-            let mut predecessor = selection.anchor;
-            let mut last_timestamp = 0;
-            for raw in batch.list {
-                let checked = verify(&raw, selection.chain_id)?;
-                if checked.id.height != predecessor.height + 1 || checked.previous_hash != predecessor.hash
-                    || checked.timestamp <= last_timestamp
-                {
-                    return Err(Error::Parent);
-                }
-                predecessor = checked.id;
-                last_timestamp = checked.timestamp;
-                momentums.push(checked);
-            }
-            if predecessor != tip {
-                return Err(Error::Parent);
-            }
+            checked_successors(selection, tip, batch.list, &verify)?
         }
-    }
+    };
     Ok(View { selection, tip, tip_timestamp: Some(timestamp), momentums, producer_selection: None })
 }
 
@@ -579,11 +634,7 @@ impl View {
     }
 
     pub(crate) fn membership_at(&self, header: &AccountHeader) -> Result<AccountMembership, Error> {
-        Ok(match self.account_position(header)? {
-            None => AccountMembership::Unobserved,
-            Some((momentum, candidate)) if candidate == header => AccountMembership::Included { momentum },
-            Some((momentum, candidate)) => AccountMembership::DifferentBlock { momentum, block_hash: candidate.hash },
-        })
+        checked_membership(&self.momentums, header)
     }
 
     pub(crate) fn reconcile_header(&self, prior: &Self, header: &AccountHeader) -> Result<MembershipChange, Error> {
@@ -605,15 +656,7 @@ impl View {
     }
 
     pub(crate) fn account_position(&self, header: &AccountHeader) -> Result<Option<(MomentumId, &AccountHeader)>, Error> {
-        let mut matches = self.momentums.iter().flat_map(|momentum| {
-            momentum.content.iter().filter(|candidate| candidate.address == header.address && candidate.height == header.height)
-                .map(|candidate| (momentum.id, candidate))
-        });
-        let found = matches.next();
-        if matches.next().is_some() {
-            return Err(Error::AmbiguousMembership);
-        }
-        Ok(found)
+        account_position(&self.momentums, header)
     }
 
     pub fn relation_to(&self, prior: &Self) -> Result<Relation, Error> {
@@ -652,6 +695,29 @@ impl View {
         let header = retained_header(journal, leg)?;
         Ok(SendChange { relation, before: prior.membership(&header)?, after: self.membership(&header)? })
     }
+}
+
+fn checked_membership(momentums: &[CheckedMomentum], header: &AccountHeader) -> Result<AccountMembership, Error> {
+    Ok(match account_position(momentums, header)? {
+        None => AccountMembership::Unobserved,
+        Some((momentum, candidate)) if candidate == header => AccountMembership::Included { momentum },
+        Some((momentum, candidate)) => AccountMembership::DifferentBlock { momentum, block_hash: candidate.hash },
+    })
+}
+
+fn account_position<'a>(
+    momentums: &'a [CheckedMomentum],
+    header: &AccountHeader,
+) -> Result<Option<(MomentumId, &'a AccountHeader)>, Error> {
+    let mut matches = momentums.iter().flat_map(|momentum| {
+        momentum.content.iter().filter(|candidate| candidate.address == header.address && candidate.height == header.height)
+            .map(|candidate| (momentum.id, candidate))
+    });
+    let found = matches.next();
+    if matches.next().is_some() {
+        return Err(Error::AmbiguousMembership);
+    }
+    Ok(found)
 }
 
 fn compare_momentum_sequences(

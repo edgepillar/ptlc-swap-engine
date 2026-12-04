@@ -178,3 +178,34 @@ historical test with no original evidence directory returned the expected
 missing-input error. The original devnet replay and independent assessment
 remain outstanding.
 [Native qualification receipt](evidence/nom-fixed-recipient-signed-window-loader-native.json)
+
+### Historical placement from one signed page
+
+An archived node may have all five signed successors even if it never retained
+the original frontier replies. For row 5, a page of
+`ledger.getMomentumsByHeight` with parameters `[31, 5]` supplies a separate
+historical-placement input. Retain the original request and reply, together
+with their source and custody record. The [upstream ledger method](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/rpc/api/ledger.go#L538-L579)
+reports the query-time frontier in `count`; a historical reply can carry a
+greater value than 35. The signed records include the producer key, signature,
+and account headers. [Upstream wire fields](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/chain/nom/momentum.go#L56-L77)
+
+Use `view::verify_pinned_archive` with chain 69, the independently selected
+anchor at 30 and producer key pins, the original request ID, and the exact
+expected end at 35. The reader checks every signature, link, height, and the
+end hash. Use `membership_through` with the predecessor of the verified
+momentum 35 to check placement through 34. Through both ends, the fixture's
+unlock and contract receive should be included at 32 and 33 respectively.
+Check the payout header at 33 and the exact recipient receive, which the
+fixture reports for the first time at 35. Describe the result as membership
+in the verified archive interval. The separate original-transcript check
+establishes what the selected source returned in its two captured windows.
+Producer authority, canonicality, finality, and permission to redistribute
+still require separate evidence. The original signed page is outstanding.
+
+The offline workspace passed 264 tests across 18 harnesses, including both
+signed archive tests and the 262 previously qualified cases. The archive
+tests used the existing signed synthetic momentum fixture. They include a
+later query-time frontier, an incorrect prefix hash, incomplete or reordered
+records, a missing producer pin, and an altered signature.
+[Native archive qualification](evidence/nom-pinned-momentum-archive-native.json)

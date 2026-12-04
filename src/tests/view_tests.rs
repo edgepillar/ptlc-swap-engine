@@ -355,6 +355,74 @@ fn producer_pins_require_the_selected_key_for_every_signed_momentum() {
 }
 
 #[test]
+fn signed_archive_checks_membership_through_an_exact_historical_end() {
+    use view::AccountMembership::{DifferentBlock, Included, Unobserved};
+
+    let fixture = vectors();
+    let selected = selection(&fixture["signed_anchor"]);
+    let rows = blocks(&fixture, "signed_extension");
+    let pins = signed_view_producers();
+    let producers = view::ProducerPins::new(selected, &pins).unwrap();
+    let first = pins[0].momentum;
+    let last = pins[1].momentum;
+    let page = |id| reply(id, &json!({ "count": last.height + 8, "list": rows }));
+    let archive = view::verify_pinned_archive(selected, last, &page(FIRST_ID), &producers).unwrap();
+
+    let row = &rows[0]["content"][0];
+    let included = AccountHeader {
+        address: rpc::as_bech32(row["address"].as_str().unwrap(), "z").unwrap(),
+        height: row["height"].as_u64().unwrap(),
+        hash: fixed_hex(&row["hash"]),
+    };
+    let mut different = included;
+    different.hash[0] ^= 1;
+    assert_eq!(archive.membership_through(selected.anchor, &included).unwrap(), Unobserved);
+    assert_eq!(archive.membership_through(first, &included).unwrap(), Included { momentum: first });
+    assert_eq!(archive.membership_through(last, &included).unwrap(), Included { momentum: first });
+    assert_eq!(archive.membership_through(first, &different).unwrap(),
+        DifferentBlock { momentum: first, block_hash: included.hash });
+    assert!(matches!(
+        archive.membership_through(MomentumId { hash: [9; 32], ..first }, &included),
+        Err(view::Error::UnavailableWindow)
+    ));
+
+    let mut observed = transcript(&rows);
+    observed.momentums = Some(page(FIRST_ID + 1));
+    assert!(matches!(view::verify_pinned_transcript(selected, &observed, &producers),
+        Err(view::Error::UnavailableWindow)));
+}
+
+#[test]
+fn signed_archive_refuses_incomplete_pages_and_unselected_records() {
+    let fixture = vectors();
+    let selected = selection(&fixture["signed_anchor"]);
+    let rows = blocks(&fixture, "signed_extension");
+    let pins = signed_view_producers();
+    let end = pins[1].momentum;
+    let producers = view::ProducerPins::new(selected, &pins).unwrap();
+    let page = |id, count, rows: &[Value]| reply(id, &json!({ "count": count, "list": rows }));
+    let verify = |wire: &[u8]| view::verify_pinned_archive(selected, end, wire, &producers);
+    assert!(matches!(verify(&page(FIRST_ID, end.height, &rows[..1])),
+        Err(view::Error::UnavailableWindow)));
+    assert!(matches!(verify(&page(FIRST_ID, end.height - 1, &rows)),
+        Err(view::Error::UnavailableWindow)));
+    assert!(matches!(verify(&page(FIRST_ID + 1, end.height, &rows)), Err(view::Error::Rpc(_))));
+
+    let reversed: Vec<_> = rows.iter().rev().cloned().collect();
+    assert!(matches!(verify(&page(FIRST_ID, end.height, &reversed)), Err(view::Error::Parent)));
+    let missing = view::ProducerPins::new(selected, &pins[..1]).unwrap();
+    let original = page(FIRST_ID, end.height, &rows);
+    assert!(matches!(view::verify_pinned_archive(selected, end, &original, &missing),
+        Err(view::Error::MissingProducerPin(id)) if id == end));
+    let wrong_end = MomentumId { hash: [9; 32], ..end };
+    assert!(matches!(view::verify_pinned_archive(selected, wrong_end, &original, &producers),
+        Err(view::Error::Parent)));
+    let mut tampered = rows;
+    tampered[0]["signature"] = Value::from("A".repeat(86) + "==");
+    assert!(matches!(verify(&page(FIRST_ID, end.height, &tampered)), Err(view::Error::MomentumSignature)));
+}
+
+#[test]
 fn producer_pin_sets_are_bound_to_their_source_and_require_distinct_ids() {
     let fixture = vectors();
     let selected = selection(&fixture["signed_anchor"]);

@@ -1,0 +1,89 @@
+{
+  "added_cases": [
+    "tests::view_tests::signed_archive_checks_membership_through_an_exact_historical_end",
+    "tests::view_tests::signed_archive_refuses_incomplete_pages_and_unselected_records"
+  ],
+  "application": "NO-GO",
+  "base_revisions": {
+    "ptlc-crypto-core": "cc64ecf2efd0d92d82f921b52ffad8390be28052",
+    "ptlc-swap-engine": "5082bd630a3014f4e706ca0bdb656c3899c5a633"
+  },
+  "baseline_membership": {
+    "case_count": 262,
+    "harness_count": 18,
+    "harness_membership_sha256": "d4efdb6301c83d665e4522f9dcb5bd0b0665b8c19a672ac7799ea978f8a05613"
+  },
+  "candidate_membership": {
+    "case_count": 264,
+    "harness_count": 18,
+    "harness_membership_sha256": "ae7796e0ee071bf6eb4a860f8e66f86a2ed21668d64047bb7d627c5bad793c48"
+  },
+  "commands": {
+    "cleanup": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 39,
+        "sha256": "0f2ab004fcec28cd98680df80bf60f4afce7848011d1d7b557ff35b08e242f5e"
+      },
+      "stdout": {
+        "bytes": 75,
+        "sha256": "3b9b2f01b2178f6bb12405f2286380d3c37a0a65731c0ed6a460f5a0faf87924"
+      }
+    },
+    "metadata": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 390144,
+        "sha256": "b8a7b270bf0a126d399c7fbd9c8e2cea35d0ec33f8acfdd792aad0c2d6498004"
+      }
+    },
+    "native": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 62996,
+        "sha256": "53bde109c9b16752ed922db416f3f0c6ff3794c6fe1dbef7bb186bb8412f1691"
+      },
+      "stdout": {
+        "bytes": 25937,
+        "sha256": "2abd9758b500fe4c2e255e2a402146b37c9d1d84fe5e7620f1266a1325490e93"
+      }
+    }
+  },
+  "core": "NO-GO",
+  "dependency_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "historical_originals": "ABSENT",
+  "historical_replay": "NOT_EXECUTED",
+  "independent_assessment": "UNFILLED",
+  "result": "PASS",
+  "schema": "ptlc-nom-pinned-archive-native-v1",
+  "scope": "Synthetic signed historical page and complete offline workspace regression",
+  "source_changes": {
+    "src/tests/view_tests.rs": "42fcb54c5a180aca2dd0736397fec2a4e7718e886f0b4021472de0cb2f41f938",
+    "src/view.rs": "cc849d6535691bab82a8cdb04c41ee43253da3d7fec1c3b5cc4056bb8b1c1d2b"
+  },
+  "target": "aarch64-apple-darwin",
+  "toolchain": {
+    "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+    "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+    "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+  },
+  "upstream_rpc": {
+    "blob": "65a390aad9a2f0dd9531b391dff5de26561dea28",
+    "method": "ledger.getMomentumsByHeight",
+    "path": "rpc/api/ledger.go",
+    "repository": "zenon-network/go-zenon",
+    "revision": "e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254"
+  },
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}
