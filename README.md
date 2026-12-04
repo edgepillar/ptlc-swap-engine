@@ -1622,6 +1622,24 @@ A successful match returns the digest under `ptlc-nom-resolution-receipt-check-v
 The match is evidence that the selected offline review was reproduced. Source
 authority and any external endorsement require independent evidence.
 
+### Check a receipt selected for a recorded handoff
+
+Use the original review configuration, the saved review receipt and an
+independently retained pin for the current journal tail.
+
+```sh
+ptlc-review --check-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT
+```
+
+The command opens the journal read-only and checks that the canonical
+receipt digest matches its selected handoff record. It also checks the
+agreement, capture, view and exact retained long original in the receipt.
+It can perform this check with only the journal and its saved inputs
+available. The response reports `handoff_outcome_unknown` and carries
+`action_permission: "none"`. Use `--verify-receipt` for an independent replay
+of the original offline review against its selected archives and journal tail.
+[Native handoff receipt link verification](evidence/nom-handoff-receipt-link-native.json).
+
 ### Compare two retained sources
 
 ```sh

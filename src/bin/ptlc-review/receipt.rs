@@ -101,6 +101,18 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
     NOM.read(path)
 }
 
+pub(super) fn read_canonical_nom(path: &Path) -> Result<Receipt, &'static str> {
+    let recorded = read(path)?;
+    let mut document: Value = serde_json::from_slice(&recorded).map_err(|_| "receipt_format")?;
+    let payload = document.as_object_mut().and_then(|document| document.remove("payload"))
+        .ok_or("receipt_format")?;
+    let receipt = NOM.issue(payload);
+    if receipt.bytes() != recorded {
+        return Err("receipt_mismatch");
+    }
+    Ok(receipt)
+}
+
 pub(super) fn verify(recorded: &[u8], replay: &Receipt) -> Result<Value, &'static str> {
     if replay.bytes() != recorded {
         return Err("receipt_mismatch");

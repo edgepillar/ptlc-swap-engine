@@ -69,6 +69,18 @@ fn verify_receipt(config: &Path, receipt: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--verify-receipt").arg(config).arg(receipt).output().unwrap()
 }
 
+fn check_handoff_receipt(config: &Path, receipt: &Path, tail: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--check-handoff-receipt")
+        .arg(config).arg(receipt).arg(tail).output().unwrap()
+}
+
+fn assert_handoff_link_error(output: Output, code: &str) {
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+        json!({"schema":"ptlc-nom-handoff-receipt-link-error-v1", "code":code}));
+}
+
 fn receipt_digest(payload: &Value) -> String {
     let mut digest = Sha256::new();
     digest.update(b"Zenon/PTLC/NoM/review-receipt/v1\0");
@@ -2984,6 +2996,7 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     }
     assert_eq!(retained_files(&root), archived);
 
+    assert_handoff_link_error(check_handoff_receipt(&input, &receipt, &pin), "handoff_selection_unavailable");
     let document: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
     let review_receipt_digest: [u8; 32] = bytes(&document["digest"]);
     let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
@@ -2998,6 +3011,31 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     let archived = retained_files(&root);
     let _read_only = ReadOnlyStores::protect(&root);
     assert_error(review(&input), "long_journal_checkpoint_mismatch");
+    assert_handoff_link_error(check_handoff_receipt(&input, &receipt, &pin), "journal_tail_mismatch");
+    let tail = hex(&after);
+    let offline_input = root.join("handoff link with journal only.json");
+    let mut offline_config = config.clone();
+    for name in ["captures", "view_history", "rpc"] {
+        offline_config["directories"][name] = json!(root.join("unavailable evidence").join(name));
+    }
+    fs::write(&offline_input, serde_json::to_vec(&offline_config).unwrap()).unwrap();
+    let linked = check_handoff_receipt(&offline_input, &receipt, &tail);
+    assert!(linked.status.success(), "{}", String::from_utf8_lossy(&linked.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&linked.stdout).unwrap(), json!({
+        "schema":"ptlc-nom-handoff-receipt-link-v1", "status":"recorded_match",
+        "journal_checkpoint":tail, "journal_phase":"handoff_outcome_unknown",
+        "reviewed_checkpoint":pin, "receipt_digest":hex(&review_receipt_digest),
+        "original_sha256":hex(&original.original_digest), "block_hash":hex(&original.block_hash),
+        "reviewed_head":config["policy"]["expected_head"], "action_permission":"none",
+    }));
+    let noncanonical = root.join("noncanonical review receipt.json");
+    let mut noncanonical_bytes = fs::read(&receipt).unwrap();
+    noncanonical_bytes.push(b'\n');
+    fs::write(&noncanonical, noncanonical_bytes).unwrap();
+    assert_handoff_link_error(check_handoff_receipt(&offline_input, &noncanonical, &tail), "receipt_mismatch");
+    offline_config["policy"]["expected_head"] = json!(hex(&[9; 32]));
+    fs::write(&offline_input, serde_json::to_vec(&offline_config).unwrap()).unwrap();
+    assert_handoff_link_error(check_handoff_receipt(&offline_input, &receipt, &tail), "handoff_receipt_context");
 
     config["policy"]["retained_long_original"]["journal_checkpoint"] = json!(hex(&after));
     config["policy"]["retained_long_original"]["include_handoff_candidate"] = json!(true);
@@ -3023,6 +3061,47 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     assert_eq!(document["payload"]["report"]["retained_long_original"], report["retained_long_original"]);
     fs::write(&after_receipt, output.stdout).unwrap();
     assert!(verify_receipt(&input, &after_receipt).status.success());
+    assert_handoff_link_error(check_handoff_receipt(&input, &after_receipt, &tail), "handoff_receipt_digest_mismatch");
+    assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
+fn handoff_receipt_link_checks_the_original_even_if_its_digest_was_recorded() {
+    let root = directory();
+    let input = root.join("selected long review.json");
+    let receipt = root.join("selected long receipt.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = inputs.open_journal(&terms).unwrap();
+    let original = journal.review_long_original().unwrap().unwrap();
+    drop(journal);
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    config["policy"]["retained_long_original"] = json!({
+        "journal_checkpoint":hex(&original.checkpoint), "original_sha256":hex(&original.original_digest),
+        "block_hash":hex(&original.block_hash),
+    });
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let output = make_receipt(&input);
+    assert!(output.status.success());
+    let mut document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    document["payload"]["report"]["retained_long_original"]["original_sha256"] = json!(hex(&[9; 32]));
+    document["digest"] = json!(receipt_digest(&document["payload"]));
+    fs::write(&receipt, format!("{document}\n")).unwrap();
+
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    journal.prepare_selected_handoff(ptlc_swap_engine::HandoffSelection {
+        reviewed_checkpoint: original.checkpoint,
+        original_digest: original.original_digest,
+        block_hash: original.block_hash,
+        review_receipt_digest: bytes(&document["digest"]),
+    }).unwrap();
+    let tail = journal.checkpoint().unwrap();
+    drop(journal);
+    let archived = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    assert_handoff_link_error(check_handoff_receipt(&input, &receipt, &hex(&tail)), "handoff_receipt_context");
     assert_eq!(retained_files(&root), archived);
 }
 

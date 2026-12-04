@@ -323,6 +323,7 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--capture-comparison-inventory" => "ptlc-nom-capture-comparison-inventory-error-v1",
         Some(arg) if arg == "--capture-comparison-receipt" || arg == "--verify-capture-comparison-receipt" =>
             "ptlc-nom-capture-comparison-receipt-error-v1",
+        Some(arg) if arg == "--check-handoff-receipt" => "ptlc-nom-handoff-receipt-link-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -346,6 +347,7 @@ fn main() -> ExitCode {
                 "Usage: ptlc-review REVIEW_CONFIG.json\n",
                 "       ptlc-review --receipt REVIEW_CONFIG.json\n",
                 "       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n",
+                "       ptlc-review --check-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --capture-comparison-inventory CAPTURE_COMPARISON_CONFIG.json\n",
@@ -377,6 +379,10 @@ fn main() -> ExitCode {
         }
         (Some(flag), Some(path), Some(receipt), None, None) if flag == "--verify-receipt" => {
             verify_receipt(Path::new(&path), Path::new(&receipt))
+        }
+        (Some(flag), Some(path), Some(receipt), Some(checkpoint), None) if flag == "--check-handoff-receipt" => {
+            checkpoint.to_str().and_then(config::Hex::<32>::parse).ok_or("journal_checkpoint_format")
+                .and_then(|checkpoint| check_handoff_receipt(Path::new(&path), Path::new(&receipt), checkpoint.0))
         }
         (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
@@ -443,6 +449,7 @@ fn main() -> ExitCode {
             bitcoin_history::recover_copy(Path::new(&source), Path::new(&destination), &checkpoint, &digest)
         }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
+            && path != "--check-handoff-receipt"
             && path != "--compare" && path != "--compare-captures" && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"
             && path != "--verify-capture-comparison-receipt" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"
@@ -473,4 +480,45 @@ fn verify_receipt(config: &Path, path: &Path) -> Result<Value, &'static str> {
     let recorded = receipt::read(path)?;
     let replay = receipt::build(run(config, false)?);
     receipt::verify(&recorded, &replay)
+}
+
+fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail: [u8; 32]) -> Result<Value, &'static str> {
+    let inputs = config::read::<Limits, config::Hex<32>>(config_path, "ptlc-nom-resolution-review-v1")?;
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
+    let tail = journal.checkpoint().map_err(config::journal_error)?;
+    if tail != required_tail {
+        return Err("journal_tail_mismatch");
+    }
+    let selected = journal.selected_handoff().map_err(config::journal_error)?.ok_or("handoff_selection_unavailable")?;
+    let receipt = receipt::read_canonical_nom(receipt_path)?;
+    if receipt.digest != selected.review_receipt_digest {
+        return Err("handoff_receipt_digest_mismatch");
+    }
+    let payload = &receipt.document["payload"];
+    let report = &payload["report"];
+    let original = &report["retained_long_original"];
+    if payload["agreement_digest"] != config::hex(&inputs.terms.agreement_digest)
+        || payload["chain_id"] != inputs.terms.chain_id
+        || payload["capture_manifest"] != config::hex(&inputs.capture_manifest.0)
+        || report["schema"] != "ptlc-nom-resolution-report-v1"
+        || report["head"]["digest"] != config::hex(&inputs.policy.expected_head.0)
+        || report["producer_selection"] != config::hex(&inputs.policy.producer_selection.0)
+        || report["reference_time"] != inputs.policy.reference_time
+        || original["journal_checkpoint"] != config::hex(&selected.reviewed_checkpoint)
+        || original["journal_phase"] != "long_original_retained"
+        || original["original_sha256"] != config::hex(&selected.original_digest)
+        || original["block_hash"] != config::hex(&selected.block_hash)
+        || original["action_permission"] != "none"
+    {
+        return Err("handoff_receipt_context");
+    }
+    Ok(json!({
+        "schema":"ptlc-nom-handoff-receipt-link-v1", "status":"recorded_match",
+        "journal_checkpoint":config::hex(&tail), "journal_phase":"handoff_outcome_unknown",
+        "reviewed_checkpoint":config::hex(&selected.reviewed_checkpoint),
+        "receipt_digest":config::hex(&receipt.digest), "original_sha256":config::hex(&selected.original_digest),
+        "block_hash":config::hex(&selected.block_hash), "reviewed_head":report["head"]["digest"],
+        "action_permission":"none",
+    }))
 }
