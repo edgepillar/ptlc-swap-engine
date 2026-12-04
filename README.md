@@ -1435,6 +1435,22 @@ The [staged funding protocol](https://github.com/edgepillar/ptlc-research/blob/e
 also requires a current entry check and long pre-signature verification before
 short funding. The signer's actual sequence of actions needs separate evidence.
 
+#### Review recipient credit evidence
+
+Set `policy.include_credit_evidence` to `true` to show the receive evidence
+for each leg at the baseline and current head. Each result follows the
+selected claim or reclaim payout. The same option works with paired captures.
+
+| Status | Selected view evidence |
+| --- | --- |
+| `null` | The selected leg has no verified payout. |
+| `receive_not_supplied` | The payout is verified and no recipient receive was supplied. |
+| `signed_receive_outside_view` | The linked recipient receive verifies, and the selected view lacks the exact block. The report includes the block hash. |
+| `receive_in_view` | The report identifies the verified recipient receive by block hash and inclusion momentum. |
+
+The receipt binds the requested evidence and records `action_permission: "none"`.
+Omitting the option preserves the existing receipt format.
+
 ### Reproduce a saved review
 
 The receipt mode binds the resolution manifest digest, agreement digest, chain
@@ -1514,6 +1530,8 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
   the held journal. The report identifies its recorded receipt digest and
   block hash, whether the earlier journal checkpoint already contained the
   admission, and the exact send and acknowledgment placement in each view.
+- Optional `policy.include_credit_evidence` to review the recipient receive
+  evidence independently for each capture and each leg.
 
 The short admission stays retained when its block is unobserved or a different
 block occupies its account position. The recorded receipt digest identifies

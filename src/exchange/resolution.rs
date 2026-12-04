@@ -33,6 +33,17 @@ pub struct LegResolution {
     pub resolution: Resolution,
 }
 
+impl LegResolution {
+    /// Report the receive evidence for the selected payout path.
+    pub fn credit_evidence(self) -> Option<payout::CreditEvidence> {
+        match (self.resolution, self.unlock.unlock, self.reclaim) {
+            (Resolution::Claimed(_), Progress::Payout { observation, .. }, _) => observation.credit_evidence(),
+            (Resolution::Reclaimed(_), _, Some(reclaim::Progress::InView { refund, .. })) => refund.credit_evidence(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FundingSequenceRelation {
     AcknowledgmentOutsideView,

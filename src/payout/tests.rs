@@ -113,6 +113,41 @@ fn synthetic_parent(unlock: AccountHeader, confirmed: MomentumId, recipient: [u8
 }
 
 #[test]
+fn delayed_signed_receive_for_another_account_never_confirms_the_payout_credit() {
+    let data = vector();
+    let parent = &data["contract_receive"];
+    let child = &parent["descendantBlocks"][0];
+    let receipt = &data["authorized_relocated_receipt"];
+    let (parent_bytes, receipt_bytes) = (wire(parent), wire(receipt));
+    let payout_recipient = rpc::as_bech32(text(&child["toAddress"]), "z").unwrap();
+    let recipient_header = head(receipt);
+    assert_ne!(recipient_header.address, payout_recipient);
+    assert_eq!(verify_recipient(&receipt_bytes, CHAIN, recipient_header.address, head(child)).unwrap().0, recipient_header);
+
+    let execution = acknowledged(parent);
+    let anchor = MomentumId { height: execution.height - 1, hash: [80; 32] };
+    let paid = MomentumId { height: execution.height + 1, hash: [81; 32] };
+    let wait = MomentumId { height: paid.height + 1, hash: [82; 32] };
+    let received = MomentumId { height: wait.height + 1, hash: [83; 32] };
+    let rows = [(execution, 900, Vec::new()), (paid, 910, vec![head(parent), head(child)]),
+        (wait, 920, Vec::new()), (received, 930, vec![recipient_header])];
+    let previous = view::fixture_model_window(CHAIN, anchor, &rows[..2]);
+    let later = view::fixture_model_window(CHAIN, anchor, &rows);
+    assert_eq!(later.membership(&recipient_header).unwrap(), Some(received));
+
+    let send_hash = fixed_hex(&parent["fromBlockHash"]);
+    let expected = ConfirmedPayout { parent: head(parent), child: head(child), included_at: paid };
+    for view in [&previous, &later] {
+        let check = |signed_receive: Option<&[u8]>| checked_transfer(view, send_hash, execution,
+            payout_recipient, financial_terms().short, Some(&parent_bytes), signed_receive);
+        let observed = check(None).unwrap().outcome;
+        assert_eq!(observed, Observation::PayoutInView(expected));
+        assert_eq!(observed.credit_evidence(), Some(CreditEvidence::ReceiveNotSupplied));
+        assert!(matches!(check(Some(receipt_bytes.as_slice())), Err(Error::Link)));
+    }
+}
+
+#[test]
 fn ties_the_selected_unlock_to_a_payout_through_parent_membership() {
     let mut fixture = fixtures();
     let opening = financial_terms();

@@ -19,6 +19,8 @@ struct Policy {
     previous_journal_checkpoint: Option<Hex<32>>,
     #[serde(default)]
     include_short_admission: bool,
+    #[serde(default)]
+    include_credit_evidence: bool,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +112,9 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     if options.include_short_admission {
         result["short_admission"] = compared.short_admission.map_or_else(
             || json!({"status":"not_admitted","action_permission":"none"}), short_admission);
+    }
+    if inputs.policy.include_credit_evidence {
+        result["credit_evidence"] = report::credit_evidence(&compared.previous.observation, &compared.current.observation);
     }
     if !include_inventory {
         return Ok(result);

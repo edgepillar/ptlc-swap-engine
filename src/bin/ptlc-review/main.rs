@@ -48,6 +48,8 @@ struct Limits {
     retained_long_original: Option<LongOriginalPins>,
     #[serde(default)]
     include_funding_sequence: bool,
+    #[serde(default)]
+    include_credit_evidence: bool,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +158,10 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         None
     };
     let mut report = report::review(&evaluated);
+    if limits.include_credit_evidence {
+        let replay = &evaluated.reconciliation;
+        report["credit_evidence"] = report::credit_evidence(&replay.previous, &replay.current);
+    }
     if let Some(budget) = limits.disclosure_budget {
         let timing = inputs.funding.disclosure_timing(&terms, &inputs.assets, policy.reference_time, budget)
             .map_err(|error| match error {

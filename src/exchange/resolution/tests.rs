@@ -41,6 +41,15 @@ fn a_failed_claim_does_not_consume_the_entry_and_funder_credit_needs_inclusion()
         payout: paid, credit: Some((receipt, momentum(8))),
     }));
     assert_eq!(resolve_paths(failed, refund(payout::Observation::AwaitingContractReceive)).unwrap(), Resolution::Unresolved);
+    let reported = |reclaim| LegResolution {
+        unlock: LegObservation { funding: funding::Observation::AwaitingReceive { send_included_at: momentum(1) }, unlock: failed },
+        reclaim,
+        resolution: resolve_paths(failed, reclaim).unwrap(),
+    }.credit_evidence();
+    assert_eq!(reported(refund(payout::Observation::PayoutInView(paid))), Some(payout::CreditEvidence::ReceiveNotSupplied));
+    assert_eq!(reported(absent), Some(payout::CreditEvidence::SignedReceiveOutsideView { receipt }));
+    assert_eq!(reported(credited), Some(payout::CreditEvidence::ReceiveInView { receipt, included_at: momentum(8) }));
+    assert_eq!(reported(refund(payout::Observation::AwaitingContractReceive)), None);
 }
 
 #[test]

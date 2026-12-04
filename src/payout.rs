@@ -88,7 +88,24 @@ pub enum Observation {
     RecipientInView { payout: ConfirmedPayout, receipt: AccountHeader, included_at: MomentumId },
 }
 
+/// Signed receive evidence for a payout verified in the selected view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CreditEvidence {
+    ReceiveNotSupplied,
+    SignedReceiveOutsideView { receipt: AccountHeader },
+    ReceiveInView { receipt: AccountHeader, included_at: MomentumId },
+}
+
 impl Observation {
+    pub fn credit_evidence(self) -> Option<CreditEvidence> {
+        match self {
+            Self::PayoutInView(_) => Some(CreditEvidence::ReceiveNotSupplied),
+            Self::RecipientOutsideView { receipt, .. } => Some(CreditEvidence::SignedReceiveOutsideView { receipt }),
+            Self::RecipientInView { receipt, included_at, .. } => Some(CreditEvidence::ReceiveInView { receipt, included_at }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn payout(self) -> Option<ConfirmedPayout> {
         match self {
             Self::PayoutInView(paid) | Self::RecipientOutsideView { payout: paid, .. }

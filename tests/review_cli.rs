@@ -2207,6 +2207,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
         "phase":"handoff_outcome_unknown","selection":"manifest_checkpoint"}));
     assert_eq!(report["current"]["capture_journal_checkpoint"], hex(&journal_checkpoint));
     assert!(report.get("short_admission").is_none());
+    assert!(report.get("credit_evidence").is_none());
     assert_eq!(report["canonicality"], "not_established");
     assert_eq!(report["finality"], "not_established");
     assert_eq!(report["action_permission"], "none");
@@ -2250,6 +2251,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     changed = config.clone();
     changed["capture_manifest"]["previous"] = json!(hex(&before_long_capture.digest));
     changed["policy"]["include_short_admission"] = json!(true);
+    changed["policy"]["include_credit_evidence"] = json!(true);
     let automatic = compare(&changed);
     assert!(automatic.status.success(), "{}", String::from_utf8_lossy(&automatic.stderr));
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&old_journal));
@@ -2272,6 +2274,9 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["short_admission"]["kind"], "original");
     assert_eq!(report["short_admission"]["previously_admitted"], true);
     assert_eq!(report["short_admission"]["action_permission"], "none");
+    assert_eq!(report["credit_evidence"], json!({
+        "previous":{"short":null,"long":null},"current":{"short":null,"long":null},"action_permission":"none",
+    }));
     check_capture_comparison_receipt(&root, &changed, &report, &config,
         [previous_head.snapshot, current_head.snapshot, intermediate.snapshot], expected_rpc);
 
@@ -2567,8 +2572,10 @@ fn funding_sequence_report_binds_missing_evidence_without_changing_old_receipts(
     assert!(original.status.success());
     let original_doc: Value = serde_json::from_slice(&original.stdout).unwrap();
     assert!(original_doc["payload"]["report"].get("funding_sequence").is_none());
+    assert!(original_doc["payload"]["report"].get("credit_evidence").is_none());
 
     config["policy"]["include_funding_sequence"] = json!(true);
+    config["policy"]["include_credit_evidence"] = json!(true);
     write(&config);
     let requested = make_receipt(&input);
     assert!(requested.status.success());
@@ -2576,12 +2583,17 @@ fn funding_sequence_report_binds_missing_evidence_without_changing_old_receipts(
     assert_eq!(document["payload"]["report"]["funding_sequence"], json!({
         "previous":{"status":"unobserved"}, "current":{"status":"unobserved"}, "action_permission":"none",
     }));
+    assert_eq!(document["payload"]["report"]["credit_evidence"], json!({
+        "previous":{"short":null,"long":null},"current":{"short":null,"long":null},"action_permission":"none",
+    }));
     fs::write(&receipt, requested.stdout).unwrap();
     assert!(verify_receipt(&input, &receipt).status.success());
 
-    config["policy"]["include_funding_sequence"] = json!(false);
+    config["policy"]["include_credit_evidence"] = json!(false);
     write(&config);
     assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    config["policy"]["include_funding_sequence"] = json!(false);
+    write(&config);
     assert_eq!(make_receipt(&input).stdout, original.stdout);
     assert_eq!(retained_files(&root), original_archives);
 }

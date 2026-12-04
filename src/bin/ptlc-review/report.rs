@@ -1,8 +1,8 @@
 use std::num::NonZeroU64;
 
 use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
-    Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, LegDepth, Review}}},
-    funding::{self, entry::state::trace::{Basis, Fact}},
+    Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, LegDepth, Review}}},
+    funding::{self, entry::state::trace::{Basis, Fact}}, payout::CreditEvidence,
     view::{AccountMembership, LongSendContext, MembershipChange, MomentumId}, view_history::Checkpoint};
 use serde_json::{Value, json};
 
@@ -42,6 +42,27 @@ fn leg(old: Option<LegResolution>, current: Option<LegResolution>, depths: Optio
     let (Some(current), Some(depths)) = (current, depths) else { return Value::Null; };
     json!({"funding":funding_status(current.unlock.funding), "previous_resolution":old.map(resolution), "resolution":resolution(current),
         "payout_depth":depth(depths.payout), "credit_depth":depth(depths.credit)})
+}
+
+pub(super) fn credit_evidence(previous: &Observation, current: &Observation) -> Value {
+    let selected = |observation: &Observation| json!({
+        "short":credit_evidence_for_leg(observation.short),
+        "long":credit_evidence_for_leg(observation.long),
+    });
+    json!({"previous":selected(previous), "current":selected(current), "action_permission":"none"})
+}
+
+fn credit_evidence_for_leg(leg: Option<LegResolution>) -> Value {
+    match leg.and_then(LegResolution::credit_evidence) {
+        None => Value::Null,
+        Some(CreditEvidence::ReceiveNotSupplied) => json!({"status":"receive_not_supplied"}),
+        Some(CreditEvidence::SignedReceiveOutsideView { receipt }) => json!({
+            "status":"signed_receive_outside_view","block_hash":hex(&receipt.hash),
+        }),
+        Some(CreditEvidence::ReceiveInView { receipt, included_at }) => json!({
+            "status":"receive_in_view","block_hash":hex(&receipt.hash),"included_at":momentum(included_at),
+        }),
+    }
 }
 
 pub fn review(value: &Review) -> Value {
@@ -299,6 +320,45 @@ mod tests {
     use super::*;
     use ptlc_swap_engine::{exchange::{LegObservation, Progress, resolution::Transfer}, payout::ConfirmedPayout,
         view::{AccountHeader, MomentumId}};
+
+    #[test]
+    fn credit_report_separates_missing_signed_unplaced_and_included_receives() {
+        use ptlc_swap_engine::payout::Observation as PayoutObservation;
+
+        let paid_at = MomentumId { height: 4, hash: [4; 32] };
+        let credited_at = MomentumId { height: 7, hash: [7; 32] };
+        let parent = AccountHeader { height: 2, address: [2; 20], hash: [2; 32] };
+        let child = AccountHeader { height: 1, hash: [3; 32], ..parent };
+        let receipt = AccountHeader { height: 9, address: [9; 20], hash: [9; 32] };
+        let payout = ConfirmedPayout { parent, child, included_at: paid_at };
+        let claim = |observation, credit| LegResolution {
+            unlock: LegObservation {
+                funding: funding::Observation::AcceptedInView { send_included_at: paid_at, receive: parent, receive_included_at: paid_at },
+                unlock: Progress::Payout { unlock_included_at: Some(paid_at), observation },
+            },
+            reclaim: None,
+            resolution: Resolution::Claimed(Transfer { payout, credit }),
+        };
+        let before = Observation {
+            tip: paid_at, funding_sequence: None,
+            short: Some(claim(PayoutObservation::RecipientOutsideView { payout, receipt }, None)),
+            long: Some(claim(PayoutObservation::PayoutInView(payout), None)),
+        };
+        let after = Observation {
+            tip: credited_at, funding_sequence: None,
+            short: Some(claim(PayoutObservation::RecipientInView { payout, receipt, included_at: credited_at },
+                Some((receipt, credited_at)))),
+            long: None,
+        };
+        let result = credit_evidence(&before, &after);
+        assert_eq!(result["previous"]["long"], json!({"status":"receive_not_supplied"}));
+        assert_eq!(result["previous"]["short"], json!({"status":"signed_receive_outside_view","block_hash":hex(&receipt.hash)}));
+        assert_eq!(result["current"]["short"], json!({
+            "status":"receive_in_view","block_hash":hex(&receipt.hash),"included_at":momentum(credited_at),
+        }));
+        assert!(result["current"]["long"].is_null());
+        assert_eq!(result["action_permission"], "none");
+    }
 
     #[test]
     fn report_keeps_a_late_short_receive_and_the_long_bound_distinct() {
