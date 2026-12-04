@@ -1707,10 +1707,12 @@ and trailing byte count describe the opened journal at inspection time.
 The command refuses a different selected receipt, a legacy frame or a
 corrupt complete frame. It checks any independent checkpoint supplied in
 the configuration, including a newer checkpoint retained by a separate
-observer. A matching frame can be passed to `--check-handoff-receipt` or
-`--replay-handoff-receipt` using the reported verified checkpoint. Transport
-outcome remains unestablished and the inspection grants no action permission.
+observer. For a matching frame, use the original review configuration with
+`--check-handoff-receipt` or `--replay-handoff-receipt` and pass the reported
+verified checkpoint as the current-tail argument. Transport outcome remains
+unestablished and the inspection grants no action permission.
 [macOS inspection evidence](evidence/nom-handoff-selection-inspection-native.json).
+[Linux inspection evidence](evidence/nom-handoff-selection-inspection-native-linux-arm64.json).
 
 ### Check a receipt selected for a recorded handoff
 

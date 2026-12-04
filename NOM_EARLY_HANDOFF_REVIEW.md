@@ -514,13 +514,26 @@ The report carries the inspected file digest and grants no action permission.
 An older restored copy can end at the same pre-write checkpoint. An
 independently retained newer checkpoint is still required when available.
 
-The macOS ARM64 run passed 31 selected cases. The CLI test models a lost
+Engine `54e31c1b1572e285f4801995b7805cef0a15d146` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 31 selected cases on
+macOS ARM64 and 56 on the offline Linux ARM64 guest. The CLI test models a lost
 write reply by inspecting the synthetic journal using only the original
 pins and receipt. It covers absence, a complete match, an exclusively held
 journal, a frame missing its last byte, a newer independent checkpoint,
 a different selected digest, a legacy frame and a corrupt complete frame.
 The configured capture and view archives are unavailable in that case.
 [macOS inspection evidence](evidence/nom-handoff-selection-inspection-native.json).
+[Linux inspection evidence](evidence/nom-handoff-selection-inspection-native-linux-arm64.json).
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-selection-inspection \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker matches the original test streams and the source inventory.
+With Git objects alone, use `--source-only "$EVIDENCE_REVISION"` to
+verify the source projection and read the reported test counts.
 
 ## External review of the frozen reference
 

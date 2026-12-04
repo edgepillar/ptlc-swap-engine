@@ -1,0 +1,141 @@
+{
+  "application_core": "NO_GO",
+  "boot_assembly_command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 65,
+      "sha256": "61cb526cbc01795e64b151a158bc4157a64f88670a5a5d8094b6215b75f31070"
+    }
+  },
+  "boot_media": {
+    "accelerator": "tcg",
+    "base_capsule_sha256": "335e6e2b1aa004ef2e9335fafec60fd6b42e4147f33c14895fcbc447609e9a90",
+    "board": "virt",
+    "cargo_jobs": 4,
+    "cpu": "cortex-a72",
+    "cpu_count": 4,
+    "guest_init_sha256": "491f2f2fe13be9d4592fd28cf6d5101b0c6585742aa02912c5f2c6e6ac681112",
+    "initramfs_bytes": 403684621,
+    "initramfs_sha256": "5238aa1dc199e21d7ac6948154340bc4638ab510ee921ad6b3492ed90510fe15",
+    "kernel_sha256": "4ac63d06e6cf5820905ffa7741292cfbe90fb0cf1edba4c42e871f6daf699437",
+    "ram_mb": 8192,
+    "source_overlay_sha256": "9a0c6e57bff17352bc46850ca402cf556343d201f9b20ab1dea0db5298b4b1b4"
+  },
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 1109595,
+      "sha256": "5624398b4aaccf0fd6d7cc877fa79d92925dd64043d6e7742c5f7ad4db1fc4db"
+    }
+  },
+  "compiled_harnesses": [
+    "nom_original",
+    "nom_send",
+    "nom_unlock",
+    "ptlc-review",
+    "ptlc_crypto_core",
+    "ptlc_swap_engine",
+    "review_cli"
+  ],
+  "compiler_host": "aarch64-unknown-linux-musl",
+  "guest": "Linux 6.18.60-0-virt aarch64",
+  "independent_review": "NOT_ESTABLISHED",
+  "kernel_bytes": 10416640,
+  "macos_handoff_selection_inspection_record_sha256": "cac6f4cd7e12f4d7c6b06b20edee86c463e6e4f9da2cca2a16d409ec0da68029",
+  "previous_linux_record_sha256": "46c49679e3d6c5bc71c51fba19c40c1d9f3093cf68181f780650887566163b79",
+  "qemu_version": "QEMU emulator version 11.1.1",
+  "rust_version": "1.100.0",
+  "schema": "ptlc-nom-handoff-selection-inspection-native-linux-arm64-v1",
+  "source_manifest_bytes": 16706,
+  "source_manifest_sha256": "1df84adbd17342dbd89834d3cd6949b97bbf24ca2bf338892b3f6bdd8566dc8e",
+  "subject_revisions": {
+    "ptlc-crypto-core": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "ptlc-swap-engine": "54e31c1b1572e285f4801995b7805cef0a15d146"
+  },
+  "target_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "tests": {
+    "nom_original": [
+      "refuses_alias_substitution_and_a_different_selected_block",
+      "refuses_invalid_selected_originals_and_bounds_the_wire",
+      "selected_original_recovers_the_matching_fixed_recipient_witness",
+      "verifies_each_selected_original_and_keeps_its_exact_bytes"
+    ],
+    "nom_send": [
+      "binds_all_send_fields_and_refuses_another_block_profile",
+      "rejects_changed_calldata_even_after_rehashing_and_refuses_wrong_sender",
+      "verified_user_send_recovers_only_the_matching_unlock_witness",
+      "verifies_public_signatures_of_both_frozen_user_sends"
+    ],
+    "nom_unlock": [
+      "fixed_unlock_matches_all_pinned_bip340_messages",
+      "witnesses::either_nom_leg_recovers_the_other_from_direct_and_proxy_evidence",
+      "witnesses::refuses_noncanonical_abi_and_invalid_or_cross_leg_witnesses",
+      "witnesses::refuses_wrong_chain_contract_entry_and_recipient"
+    ],
+    "ptlc-review": [
+      "handoff_preflight::tests::preflight_only_emits_selection_for_observed_signed_entry_checks",
+      "nom_capture_comparison::tests::short_depth_uses_each_capture_tip_and_preserves_expired_confirmation",
+      "report::tests::account_progress_reports_a_higher_height_without_claiming_send_inclusion",
+      "report::tests::entry_handoff_deadline_requires_the_full_budget_strictly_before_expiry",
+      "report::tests::entry_handoff_links_the_exact_funding_receive_and_distinguishes_storage_authority",
+      "report::tests::expired_short_send_confirmation_keeps_the_selected_cutoff_evidence",
+      "report::tests::handoff_checks_distinguish_short_refund_from_claim_and_long_funding",
+      "report::tests::handoff_outcome_keeps_payout_and_lost_credit_bound_to_the_selected_send",
+      "report::tests::handoff_sender_position_uses_only_selected_view_evidence",
+      "report::tests::head_receipt_binds_retained_short_rejection_provenance",
+      "report::tests::report_keeps_a_late_short_receive_and_the_long_bound_distinct",
+      "report::tests::selected_view_candidate_uses_send_timing_and_preserves_conflicts"
+    ],
+    "ptlc_swap_engine": [
+      "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original",
+      "exchange::resolution::review::tests::depth_refuses_an_equal_height_momentum_from_another_branch",
+      "exchange::resolution::review::tests::explicit_short_receive_rejection_is_distinct_from_a_pending_receive",
+      "exchange::resolution::review::tests::omitted_short_rejection_stays_in_effect_only_in_the_same_execution_context",
+      "exchange::resolution::review::tests::selected_earlier_rejection_survives_repeated_receive_omissions",
+      "tests::independent_journal_checkpoint_accepts_a_valid_extension_and_refuses_an_older_restore",
+      "tests::kill_after_handoff_preserves_unknown_and_the_exact_bytes",
+      "tests::kill_after_long_original_requires_an_explicit_handoff",
+      "tests::kill_after_rpc_charge_preserves_capture_and_refuses_retry",
+      "tests::killed_selected_handoff_reopens_with_only_the_recorded_selection",
+      "tests::read_only_journal_reviewers_share_access_and_exclude_writers",
+      "tests::recovers_from_the_exact_rpc_capture_before_receive",
+      "tests::refuses_invalid_rpc_captures_before_charging",
+      "tests::rejects_a_verified_funding_send_before_recovery_charge",
+      "tests::retains_completion_and_handoff_in_separate_durable_steps",
+      "tests::scan_tests::finds_a_witness_in_account_history_without_pool_visibility",
+      "tests::scan_tests::short_receipt_review_binds_the_exact_charge_without_advancing_recovery",
+      "tests::selected_handoff_requires_the_exact_checkpoint_and_long_original",
+      "view::tests::sender_progress_keeps_higher_observed_height_separate_from_exact_membership"
+    ],
+    "review_cli": [
+      "disclosure_timing_refuses_invalid_bounds_and_a_stale_view",
+      "handoff_preflight_rechecks_the_receipt_and_independent_pins",
+      "handoff_receipt_link_checks_the_original_even_if_its_digest_was_recorded",
+      "handoff_selection_inspection_distinguishes_a_lost_reply_from_a_torn_frame",
+      "handoff_selection_record_rechecks_both_heads_under_lock",
+      "journal_inspection_reports_only_a_checked_prefix_of_a_torn_copy",
+      "offline_disclosure_timing_is_bound_into_the_review_receipt",
+      "post_short_claim_timing_binds_the_budget_and_keeps_missing_claim_unobserved",
+      "replays_selected_handoff_after_journal_and_view_advance",
+      "retained_long_review_binds_the_exact_tail_and_same_view_membership",
+      "retained_long_review_requires_the_budget_and_both_original_identifiers",
+      "review_binds_the_exact_signed_entry_patch_window_to_its_receipt",
+      "same_source_capture_comparison_replays_each_checkpoint_without_advancing_custody"
+    ]
+  },
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}
