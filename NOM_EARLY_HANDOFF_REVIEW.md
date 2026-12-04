@@ -196,6 +196,26 @@ the base capsule, source layer, source inventory and both runs. Keep the
 raw streams and guest data in private custody.
 [Follow-up Linux verification record](evidence/nom-handoff-follow-up-native-linux-arm64.json).
 
+### Zero-amount recovery on Linux ARM64
+
+The next selection compiles engine `ac94600` and core `6a207be` inside the
+same offline Linux ARM64 guest. It combines the earlier handoff selection
+with the zero-amount admission tests. All 36 selected cases passed across
+the engine library, review binary, CLI and three core integration harnesses.
+The signed funding fixture stays outside recovery admission, and a valid
+Unlock still recovers after the journal is reopened. The selection also
+checks exact send re-inclusion, receipt binding and process interruption.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --zero-amount \
+  --core "$CORE_REPO" --object-root "$ORIGINAL_OBJECTS"
+```
+
+The verifier replays the original guest output against the committed source
+and the locked dependency graph. It also matches the recorded source
+revision to the macOS amount and consumer evidence.
+[Zero-amount Linux verification record](evidence/nom-zero-amount-native-linux-arm64.json).
+
 ## Questions for independent review
 
 - Can the caller establish the current approved view, producer selection

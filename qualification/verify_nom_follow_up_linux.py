@@ -13,7 +13,7 @@ from pathlib import Path
 
 from verify_cross_chain_review import HEX_SHA256, git, read_blob, read_file, require, safe_relative, sha256
 from verify_nom_early_handoff import GIT_ID, check_command, read_stream
-from verify_nom_native_linux import verify_guest
+from verify_nom_native_linux import HARNESS_STAGES, verify_guest
 
 
 ENGINE = Path(__file__).resolve().parent.parent
@@ -119,6 +119,43 @@ def verify_boot_capsule(object_roots, base_sha256, base_size, overlay, selected_
     raise ValueError("Original Linux base capsule is missing")
 
 
+def verify_archived_run(object_roots, engine, core, selected, older, expected_lock,
+                        harness_stages=HARNESS_STAGES, compiled_harnesses=None):
+    media = selected["boot_media"]
+    require(media["base_capsule_sha256"] == older["boot_media"]["read_only_capsule_sha256"]
+            and media["kernel_sha256"] == older["guest_kernel_sha256"], "Linux follow-up boot inputs differ")
+    size = media["initramfs_bytes"] - older["boot_media"]["initramfs_bytes"]
+    require(size > 0, "Linux source overlay size differs")
+    compressed = read_stream(object_roots, {"sha256": media["source_overlay_sha256"], "bytes": size})
+    verify_boot_capsule(object_roots, media["base_capsule_sha256"], older["boot_media"]["initramfs_bytes"],
+                        compressed, media["initramfs_sha256"])
+    expected = workspace_files(engine, core, selected["subject_revisions"])
+    require(sha256(expected["Cargo.lock"]) == selected["workspace_lock_sha256"]
+            == expected_lock, "Linux follow-up lock differs")
+    manifest = verify_source_overlay(compressed, expected, media["guest_init_sha256"])
+    require(read_stream(object_roots, {"sha256": sha256(manifest), "bytes": len(manifest)}) == manifest,
+            "Linux follow-up retained manifest differs")
+
+    command = selected["command"]
+    check_command(command)
+    read_stream(object_roots, command["stderr"])
+    output = read_stream(object_roots, command["stdout"]).decode("utf-8").replace("\r", "")
+    require(re.findall(r"^PTLC_NATIVE_SOURCE ([0-9a-f]{64})$", output, re.M) == [sha256(manifest)],
+            "Linux follow-up guest source check differs")
+    verify_guest(output, selected, harness_stages, compiled_harnesses)
+    if "prior_deadline" in selected:
+        prior = selected["prior_deadline"]
+        attempt = prior["command"]
+        check_command(attempt, expected_exit=1)
+        stderr = read_stream(object_roots, attempt["stderr"])
+        stdout = read_stream(object_roots, attempt["stdout"])
+        require(prior["guest_exit"] is None and b"PTLC_NATIVE_DONE " not in stdout
+                and b"TimeoutExpired" in stderr, "Prior Linux deadline evidence differs")
+    return {"application_core": "NO_GO", "independent_review": "NOT_ESTABLISHED",
+            "original_linux_streams": "MATCHED", "source_files": len(expected),
+            "tests": sum(map(len, selected["tests"].values()))}
+
+
 def check(object_roots, engine, core):
     evidence = engine / "evidence"
     selected = json.loads(read_file(evidence / "nom-handoff-follow-up-native-linux-arm64.json"))
@@ -149,44 +186,62 @@ def check(object_roots, engine, core):
             "Linux follow-up candidate projection differs")
     require(selected["target_graph"] == older["target_graph"] == reinclusion["dependency_graph"],
             "Linux follow-up dependency graph differs")
-    media = selected["boot_media"]
-    require(media["base_capsule_sha256"] == older["boot_media"]["read_only_capsule_sha256"]
-            and media["kernel_sha256"] == older["guest_kernel_sha256"], "Linux follow-up boot inputs differ")
-    size = media["initramfs_bytes"] - older["boot_media"]["initramfs_bytes"]
-    require(size > 0, "Linux source overlay size differs")
-    compressed = read_stream(object_roots, {"sha256": media["source_overlay_sha256"], "bytes": size})
-    verify_boot_capsule(object_roots, media["base_capsule_sha256"], older["boot_media"]["initramfs_bytes"],
-                        compressed, media["initramfs_sha256"])
-    expected = workspace_files(engine, core, revisions)
-    require(sha256(expected["Cargo.lock"]) == selected["workspace_lock_sha256"]
-            == reinclusion["workspace_lock_sha256"], "Linux follow-up lock differs")
-    manifest = verify_source_overlay(compressed, expected, media["guest_init_sha256"])
-    require(read_stream(object_roots, {"sha256": sha256(manifest), "bytes": len(manifest)}) == manifest,
-            "Linux follow-up retained manifest differs")
+    return verify_archived_run(object_roots, engine, core, selected, older, reinclusion["workspace_lock_sha256"])
 
-    command = selected["command"]
-    check_command(command)
-    read_stream(object_roots, command["stderr"])
-    output = read_stream(object_roots, command["stdout"]).decode("utf-8").replace("\r", "")
-    require(re.findall(r"^PTLC_NATIVE_SOURCE ([0-9a-f]{64})$", output, re.M) == [sha256(manifest)],
-            "Linux follow-up guest source check differs")
-    verify_guest(output, selected)
-    if "prior_deadline" in selected:
-        prior = selected["prior_deadline"]
-        attempt = prior["command"]
-        check_command(attempt, expected_exit=1)
-        stderr = read_stream(object_roots, attempt["stderr"])
-        stdout = read_stream(object_roots, attempt["stdout"])
-        require(prior["guest_exit"] is None and b"PTLC_NATIVE_DONE " not in stdout
-                and b"TimeoutExpired" in stderr, "Prior Linux deadline evidence differs")
-    return {"application_core": "NO_GO", "independent_review": "NOT_ESTABLISHED",
-            "original_linux_streams": "MATCHED", "source_files": len(expected),
-            "tests": sum(map(len, selected["tests"].values()))}
+
+def check_zero_amount(object_roots, engine, core):
+    evidence = engine / "evidence"
+    selected = json.loads(read_file(evidence / "nom-zero-amount-native-linux-arm64.json"))
+    require(selected["schema"] == "ptlc-nom-zero-amount-native-linux-arm64-v1"
+            and selected["application_core"] == "NO_GO"
+            and selected["independent_review"] == "NOT_ESTABLISHED", "Linux amount scope differs")
+    mac_raw = read_file(evidence / "nom-verified-unlock-amount-native.json")
+    previous_raw = read_file(evidence / "nom-handoff-follow-up-native-linux-arm64.json")
+    consumers_raw = read_file(core / "evidence/nom-zero-amount-consumers.json")
+    require(sha256(mac_raw) == selected["macos_amount_record_sha256"]
+            and sha256(previous_raw) == selected["prior_linux_record_sha256"]
+            and sha256(consumers_raw) == selected["consumer_record_sha256"], "Linux amount inputs differ")
+    mac, previous, consumers = map(json.loads, (mac_raw, previous_raw, consumers_raw))
+    revisions = selected["subject_revisions"]
+    require(set(revisions) == {"ptlc-swap-engine", "ptlc-crypto-core"}
+            and all(GIT_ID.fullmatch(rev) for rev in revisions.values())
+            and revisions["ptlc-crypto-core"] == mac["verified_core_revision"] == consumers["subject_revision"],
+            "Linux amount revision selection differs")
+    inspected = selected["inspected_core_head"]
+    require(GIT_ID.fullmatch(inspected)
+            and not git(core, "diff-tree", "-r", "--name-only", revisions["ptlc-crypto-core"], inspected,
+                        "--", "Cargo.toml", "src", "tests", "worker").strip(),
+            "Inspected core head differs from the tested sources")
+    for label, checkout in (("ptlc-swap-engine", engine), ("ptlc-crypto-core", core)):
+        revision = revisions[label]
+        require(git(checkout, "rev-parse", f"{revision}^").decode("ascii").strip() == mac["source_revisions"][label]
+                and all(sha256(read_blob(checkout, revision, leaf)) == digest
+                        for leaf, digest in mac["candidate_files_sha256"][label].items()),
+                "Linux amount candidate projection differs")
+
+    harnesses = {**HARNESS_STAGES, "nom_original": "TESTS_NOM_ORIGINAL",
+                 "nom_send": "TESTS_NOM_SEND", "nom_unlock": "TESTS_NOM_UNLOCK"}
+    tests = {key: sorted(names) for key, names in previous["tests"].items()}
+    tests["ptlc_swap_engine"] = sorted(set(tests["ptlc_swap_engine"] + mac["tests"]["ptlc-swap-engine"]))
+    core_tests = mac["tests"]["ptlc-crypto-core"]
+    require(len(core_tests) == 12, "Unexpected core test selection")
+    for index, name in enumerate(("nom_original", "nom_send", "nom_unlock")):
+        tests[name] = sorted(core_tests[4 * index:4 * (index + 1)])
+    compiled = sorted([*tests, "ptlc_crypto_core"])
+    require(selected["tests"] == tests and selected["compiled_harnesses"] == compiled,
+            "Linux amount test selection differs")
+    require(selected["target_graph"] == mac["dependency_graph"] == previous["target_graph"],
+            "Linux amount dependency graph differs")
+    older = json.loads(read_file(evidence / "nom-early-handoff-native-linux-arm64.json"))
+    return verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"],
+                               harnesses, compiled)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--object-root", type=Path, action="append", required=True)
     parser.add_argument("--core", type=Path, required=True)
+    parser.add_argument("--zero-amount", action="store_true", help="Verify the zero-amount recovery selection")
     args = parser.parse_args()
-    print(json.dumps(check(args.object_root, ENGINE, args.core), sort_keys=True))
+    checked = check_zero_amount if args.zero_amount else check
+    print(json.dumps(checked(args.object_root, ENGINE, args.core), sort_keys=True))

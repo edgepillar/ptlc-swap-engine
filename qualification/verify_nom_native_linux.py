@@ -31,10 +31,11 @@ def stage(output, name):
     return parts[1].split("\nPTLC_NATIVE_", 1)[0]
 
 
-def verify_guest(output, receipt):
+def verify_guest(output, receipt, harness_stages=HARNESS_STAGES, compiled_harnesses=None):
     endings = re.findall(r"^PTLC_NATIVE_DONE (\d+)$", output, re.M)
     require(endings == ["0"], "Linux guest exit differs")
-    require(re.findall(r"^PTLC_NATIVE_([A-Z_]+)$", output, re.M) == GUEST_STAGES,
+    expected_stages = GUEST_STAGES[:-len(HARNESS_STAGES)] + list(harness_stages.values())
+    require(re.findall(r"^PTLC_NATIVE_([A-Z_]+)$", output, re.M) == expected_stages,
             "Linux guest stage order differs")
     media = re.findall(r"^PTLC_NATIVE_MEDIA (.+)$", output, re.M)
     require(len(media) == 1 and json.loads(media[0]) == receipt["boot_media"], "Linux boot media differs")
@@ -56,8 +57,9 @@ def verify_guest(output, receipt):
             "Native Linux dependency graph differs")
     built = stage(output, "BUILD_BEGIN")
     check_compiled_harnesses("\n".join(line for line in built.splitlines() if line.startswith("{")),
-                             receipt["tests"])
-    for name, marker in HARNESS_STAGES.items():
+                             compiled_harnesses if compiled_harnesses is not None else receipt["tests"])
+    require(harness_stages.keys() == receipt["tests"].keys(), "Linux test harness scope differs")
+    for name, marker in harness_stages.items():
         result = re.findall(r"^running \d+ tests?\n.*?^test result: [^\n]+$", stage(output, marker), re.M | re.S)
         require(len(result) == 1, f"Incomplete or repeated Linux harness {name}")
         check_selected_harness(result[0].encode("ascii"), receipt["tests"][name])
