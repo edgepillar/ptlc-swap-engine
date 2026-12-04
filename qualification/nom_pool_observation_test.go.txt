@@ -1,0 +1,35 @@
+package chain
+
+import (
+    "fmt"
+    "os"
+    "testing"
+
+    "github.com/zenon-network/go-zenon/common/db"
+    "github.com/zenon-network/go-zenon/common/types"
+)
+
+type researchListingStable struct {
+    fakeStable
+    reads int
+}
+
+func (stable *researchListingStable) GetStableAccountDB(address types.Address) db.DB {
+    stable.reads++
+    return stable.fakeStable.GetStableAccountDB(address)
+}
+
+func TestResearchFreshAccountPoolListing(t *testing.T) {
+    stable := &researchListingStable{}
+    pool := newAccountPool(stable)
+    address := types.Address{1}
+    listing := pool.GetUncommittedAccountBlocksByAddress(address)
+    if listing == nil || len(listing) != 0 {
+        t.Fatal("expected a non-nil empty uncommitted listing")
+    }
+    if fmt.Sprint(stable.reads) != os.Getenv("PTLC_RESEARCH_POOL_LOOKUPS") ||
+        fmt.Sprint(len(pool.managers)) != os.Getenv("PTLC_RESEARCH_POOL_MANAGERS") {
+        t.Fatal("empty listing did not match the selected pool bookkeeping")
+    }
+    t.Logf("empty_listing=true stable_db_reads=%d managers=%d", stable.reads, len(pool.managers))
+}

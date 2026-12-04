@@ -24,6 +24,9 @@ and the exact membership of all 262 tests across 18 harnesses. The
 pins the new Cargo metadata, test streams and checker result separately
 from the original native run.
 
+The separate [native upstream comparison](NOM_UPSTREAM_OBSERVATION.md)
+covers the selected go-zenon release candidate and development revision.
+
 ## Inspect and reproduce
 
 Provide local Git repositories containing the selected revisions. The
