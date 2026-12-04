@@ -294,6 +294,59 @@ fn omitted_short_rejection_stays_in_effect_only_in_the_same_execution_context() 
 }
 
 #[test]
+fn selected_earlier_rejection_survives_repeated_receive_omissions() {
+    use crate::{exchange::tests::scenario, view_history::Checkpoint};
+
+    let test = scenario();
+    let journal = test.journal();
+    let journal_checkpoint = journal.checkpoint().unwrap();
+    let (receive, failure) = test.short_method_error();
+    let mut rows = test.windows[..3].to_vec();
+    rows[2].2[0] = receive;
+    let selected = fixture_model_window(test.terms.chain_id, test.anchor, &rows);
+    let rolled_back = fixture_model_window(test.terms.chain_id, test.anchor, &rows[..2]);
+    let retain = |id, view: &View, failure: Option<&[u8]>| {
+        let evidence = Evidence {
+            unlock: crate::exchange::LegEvidence { unlock_receive: failure, ..test.short.proof(&[]) },
+            reclaim: None,
+        };
+        let observation = super::super::observe(&journal, view, &test.funding, &test.assets,
+            Some(evidence), None).unwrap();
+        RetainedResolution { digest: [id; 32], capture_journal_checkpoint: Some(journal_checkpoint), observation,
+            checkpoint: Checkpoint { digest: [id + 1; 32], snapshot: [id + 2; 32],
+                tip: view.tip(), relation_to_previous: None } }
+    };
+    let rejection = retain(3, &selected, Some(&failure));
+    let previous = retain(6, &selected, None);
+    let current = retain(9, &selected, None);
+    assert!(prior_short_rejection(&previous.observation, &current.observation, &selected).unwrap().is_none());
+
+    let projected = retained_short_rejection(&rejection, &previous, &selected, &current, &selected).unwrap();
+    assert_eq!(projected.capture_manifest, rejection.digest);
+    assert_eq!(projected.checkpoint, rejection.checkpoint);
+    assert_eq!(projected.journal_checkpoint, journal_checkpoint);
+    let policy = CaptureTimingPolicy {
+        reference_time: NonZeroU64::new(rows[2].1).unwrap(), maximum_age_seconds: 10,
+        long_confirmation_seconds: NonZeroU64::MIN,
+    };
+    for (capture, placement) in [(&previous, projected.previous), (&current, projected.current)] {
+        assert_eq!(placement.receive, receive);
+        let timing = capture_handoff_timing(&selected, &capture.observation, &test.funding, policy, Some(placement)).unwrap();
+        assert_eq!(timing.window, Some(EarlyLongWindow::ShortReceiveRejected));
+    }
+
+    let current = retain(12, &rolled_back, None);
+    let projected = retained_short_rejection(&rejection, &previous, &selected, &current, &rolled_back).unwrap();
+    assert!(projected.previous.applies_to_current_send());
+    assert!(!projected.current.applies_to_current_send());
+    let timing = capture_handoff_timing(&rolled_back, &current.observation, &test.funding, policy, Some(projected.current)).unwrap();
+    assert!(matches!(timing.window, Some(EarlyLongWindow::Confirmed { long_confirmation, .. }) if long_confirmation.fits()));
+    assert!(matches!(retained_short_rejection(&previous, &previous, &selected, &current, &rolled_back),
+        Err(Error::RetainedShortRejection)));
+    assert_eq!(journal.checkpoint().unwrap(), journal_checkpoint);
+}
+
+#[test]
 fn explicit_short_receive_rejection_is_distinct_from_a_pending_receive() {
     let view = fixture_model_window(69, momentum(20), &[(momentum(21), 101, vec![])]);
     let mut leg = short_resolution(Resolution::Unresolved);

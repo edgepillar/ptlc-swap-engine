@@ -498,8 +498,24 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::review::CaptureComparison, CaptureError> {
+        self.compare_resolution_captures_with_timing_review(rpc_archive, journal, history, selection, options,
+            timing.map(|policy| resolution::review::CaptureTimingReview { policy, retained_short_rejection: None }), funding, assets)
+    }
+
+    /// Recheck an explicitly selected earlier short rejection in both comparison views.
+    pub fn compare_resolution_captures_with_timing_review(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ReviewHistory,
+        selection: resolution::review::CaptureSelection,
+        options: resolution::review::CaptureReviewOptions,
+        timing: Option<resolution::review::CaptureTimingReview>,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<resolution::review::CaptureComparison, CaptureError> {
         use resolution::review::{CaptureComparison, Error, capture_handoff_timing, compare_short_admission,
-            prior_short_rejection, prior_transfer_placement};
+            prior_short_rejection, prior_transfer_placement, retained_short_rejection};
 
         let history = history.history();
         let live_journal = journal.journal();
@@ -552,10 +568,25 @@ impl CaptureArchive {
         } else {
             None
         };
-        let handoff_timing = timing.map(|policy| {
+        let retained_short_rejection = timing.and_then(|timing| timing.retained_short_rejection).map(|digest| {
+            let manifest = self.read_resolution_manifest(live_journal, &digest)?;
+            let selected_journal = manifest.record.journal_checkpoint
+                .ok_or(CaptureError::ResolutionReview(Error::RetainedShortRejection))?;
+            let (checkpoint, view) = history.checked_earlier_view(&manifest.record.checkpoint, &pair.previous.digest)
+                .map_err(CaptureError::History)?;
+            let state = journal.replay_at(&selected_journal).map_err(CaptureError::Journal)?;
+            let evidence = JournalEvidence { state: &state, ..current_journal };
+            let retained = replay(manifest, checkpoint, &view, evidence)?;
+            retained_short_rejection(&retained, &previous, &pair.before, &current, after)
+                .map_err(CaptureError::ResolutionReview)
+        }).transpose()?;
+        let handoff_timing = timing.map(|timing| {
+            let earlier = retained_short_rejection.map(|retained| retained.previous);
+            let later = previous_short_rejection.filter(|prior| prior.applies_to_current_send())
+                .or_else(|| retained_short_rejection.map(|retained| retained.current));
             Ok((
-                capture_handoff_timing(&pair.before, &previous.observation, funding, policy, None)?,
-                capture_handoff_timing(after, &current.observation, funding, policy, previous_short_rejection)?,
+                capture_handoff_timing(&pair.before, &previous.observation, funding, timing.policy, earlier)?,
+                capture_handoff_timing(after, &current.observation, funding, timing.policy, later)?,
             ))
         }).transpose().map_err(CaptureError::ResolutionReview)?;
         journal.checkpoint().map_err(CaptureError::Journal)?;
@@ -564,7 +595,7 @@ impl CaptureArchive {
             previous_journal_phase: previous_journal.state.status(),
             previous_short_in_current: prior_transfer_placement(previous.observation.short, after).map_err(view_error)?,
             previous_long_in_current: prior_transfer_placement(previous.observation.long, after).map_err(view_error)?,
-            short_admission, handoff_timing, previous_short_rejection,
+            short_admission, handoff_timing, previous_short_rejection, retained_short_rejection,
             previous,
             current,
         })

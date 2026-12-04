@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, path::Path};
 use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeArchive, FileFingerprint},
     exchange::{CaptureArchive, CaptureError, RetainedResolution,
     resolution::{LegResolution, Resolution, SignedReceivePlacement,
-        review::{CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy,
-            PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
+        review::{CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy, CaptureTimingReview,
+            PriorShortRejection, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
     view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ struct Policy {
     #[serde(default)]
     include_prior_receive_placement: bool,
     handoff_timing: Option<CaptureTimingPolicy>,
+    retained_short_rejection: Option<Hex<32>>,
 }
 
 #[derive(Deserialize)]
@@ -80,8 +81,13 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
         include_short_admission: inputs.policy.include_short_admission,
     };
     let timing = inputs.policy.handoff_timing;
-    let compared = captures.compare_resolution_captures_with_timing(&rpc, &journal, &history, selection,
-        options, timing, &inputs.funding, &inputs.assets).map_err(|error| match error {
+    let rejection_manifest = inputs.policy.retained_short_rejection.map(|manifest| manifest.0);
+    if rejection_manifest.is_some() && timing.is_none() {
+        return Err("retained_short_rejection");
+    }
+    let timing_review = timing.map(|policy| CaptureTimingReview { policy, retained_short_rejection: rejection_manifest });
+    let compared = captures.compare_resolution_captures_with_timing_review(&rpc, &journal, &history, selection,
+        options, timing_review, &inputs.funding, &inputs.assets).map_err(|error| match error {
             CaptureError::Journal(JournalError::JournalCheckpointMissing) => "previous_journal_checkpoint",
             _ => report::error(error),
         })?;
@@ -128,14 +134,16 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             "action_permission":"none",
         });
         if let Some(prior) = compared.previous_short_rejection {
-            result["handoff_timing"]["previous_short_rejection"] = json!({
-                "short_block_hash":hex(&prior.short_block_hash),
-                "short_included_at":momentum(prior.short_included_at),
-                "receive_block_hash":hex(&prior.receive.hash),
-                "previous_included_at":momentum(prior.previous_included_at),
-                "current_placement":membership_status(prior.current_placement),
-                "same_send_context":prior.same_send_context,
-                "applies_to_current_send":prior.applies_to_current_send(),
+            result["handoff_timing"]["previous_short_rejection"] = short_rejection(prior);
+        }
+        if let Some(retained) = compared.retained_short_rejection {
+            result["handoff_timing"]["retained_short_rejection"] = json!({
+                "capture_manifest":hex(&retained.capture_manifest),
+                "checkpoint":hex(&retained.checkpoint.digest),
+                "snapshot":hex(&retained.checkpoint.snapshot),
+                "journal_checkpoint":hex(&retained.journal_checkpoint),
+                "previous":short_rejection(retained.previous),
+                "current":short_rejection(retained.current),
             });
         }
     }
@@ -166,7 +174,13 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     let files = history.fingerprints().map_err(|_| "view_history")?;
     let (previous, previous_receipts) = captures.resolution_files(&journal, &selection.previous_manifest).map_err(report::error)?;
     let (current, current_receipts) = captures.resolution_files(&journal, &selection.current_manifest).map_err(report::error)?;
-    let selected: BTreeSet<_> = previous_receipts.into_iter().chain(current_receipts).collect();
+    let mut manifests = json!({"previous":fingerprint(previous),"current":fingerprint(current)});
+    let mut selected: BTreeSet<_> = previous_receipts.into_iter().chain(current_receipts).collect();
+    if let Some(retained) = compared.retained_short_rejection {
+        let (file, receipts) = captures.resolution_files(&journal, &retained.capture_manifest).map_err(report::error)?;
+        manifests["retained_short_rejection"] = fingerprint(file);
+        selected.extend(receipts);
+    }
     let exchanges = selected.into_iter().map(|receipt| {
         let file = rpc.fingerprint(&receipt).map_err(|_| "rpc_archive")?;
         Ok::<_, &'static str>(json!({"receipt_digest":hex(&receipt),"file":fingerprint(file)}))
@@ -180,7 +194,7 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             "log":fingerprint(files.log),
             "snapshots":files.snapshots.into_iter().map(fingerprint).collect::<Vec<_>>(),
         },
-        "capture_manifests":{"previous":fingerprint(previous),"current":fingerprint(current)},
+        "capture_manifests":manifests,
         "rpc_exchanges":exchanges,
         "action_permission":"none",
     }))
@@ -196,6 +210,18 @@ fn handoff_timing(value: CaptureHandoffTiming) -> Value {
         "age_seconds":value.age_seconds,
         "freshness":if value.window.is_some() { "within_age_bound" } else { "stale_tip" },
         "assessment":value.window.map(report::short_send_evidence),
+    })
+}
+
+fn short_rejection(value: PriorShortRejection) -> Value {
+    json!({
+        "short_block_hash":hex(&value.short_block_hash),
+        "short_included_at":momentum(value.short_included_at),
+        "receive_block_hash":hex(&value.receive.hash),
+        "previous_included_at":momentum(value.previous_included_at),
+        "current_placement":membership_status(value.current_placement),
+        "same_send_context":value.same_send_context,
+        "applies_to_current_send":value.applies_to_current_send(),
     })
 }
 

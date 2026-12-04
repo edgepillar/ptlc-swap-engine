@@ -1605,6 +1605,25 @@ timing assessment to the current view. A rejection still requires its separate
 policy. The comparison receipt binds the placement and the timing result.
 [Native short rejection verification](evidence/nom-prior-short-rejection-native.json).
 
+When both captures omit the receive, set `policy.retained_short_rejection`
+to the independently retained manifest digest of a capture that verified the
+rejection. This option requires `policy.handoff_timing`. The selected manifest
+must carry its journal checkpoint and precede the previous capture in the
+same view log. The comparison replays it under its own journal checkpoint
+and projects the verified rejection separately into each view. Each placement
+uses the same exact Unlock, confirming momentum and receive checks. A missing,
+unverified or out-of-order source refuses the explicit selection.
+
+The receipt binds the source manifest, journal and view selections and both
+placements. The inventory includes the source manifest and its RPC receipts.
+Callers that omit the new option retain the two-capture behavior and receipt
+shape. A native macOS ARM64 selection passed 11 cases. The positive
+repeated-omission and rollback cases use modeled momentum membership. The
+CLI cases cover refusal of an earlier capture without a verified rejection,
+an out-of-order selection, a manifest without a journal checkpoint and a
+selection without timing policy.
+[Native retained rejection verification](evidence/nom-retained-rejection-selection-native.json).
+
 The short admission stays retained when its block is unobserved or a different
 block occupies its account position. The recorded receipt digest identifies
 the journal entry. External receipt availability and public disclosure require

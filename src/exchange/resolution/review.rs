@@ -3,7 +3,7 @@
 use std::num::NonZeroU64;
 
 use crate::{Hash, JournalEvidence, RecoveryJournal, ShortEvidence, Status, exchange::{Progress, RetainedResolution}, funding, payout,
-    view::{self, AccountHeader, AccountMembership, BranchComparison, Leg, MomentumId, View}, view_history::{self, ViewHistory}};
+    view::{self, AccountHeader, AccountMembership, BranchComparison, Leg, MomentumId, View}, view_history::{self, Checkpoint, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
 
@@ -30,6 +30,7 @@ pub enum Error {
     Timing(funding::TimingError),
     Replay(ReplayError),
     ConfirmationOutsideView(MomentumId),
+    RetainedShortRejection,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,6 +83,13 @@ pub struct CaptureTimingPolicy {
     pub long_confirmation_seconds: NonZeroU64,
 }
 
+/// Select timing policy and an independently retained, earlier rejection capture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureTimingReview {
+    pub policy: CaptureTimingPolicy,
+    pub retained_short_rejection: Option<Hash>,
+}
+
 /// A stale view retains its age and tip time without a timing assessment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CaptureHandoffTiming {
@@ -106,6 +114,16 @@ impl PriorShortRejection {
         self.same_send_context && matches!(self.current_placement, AccountMembership::Included { momentum }
             if momentum.height > self.short_included_at.height)
     }
+}
+
+/// Projection of one verified earlier rejection into both selected views.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetainedShortRejection {
+    pub capture_manifest: Hash,
+    pub checkpoint: Checkpoint,
+    pub journal_checkpoint: Hash,
+    pub previous: PriorShortRejection,
+    pub current: PriorShortRejection,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -147,6 +165,7 @@ pub struct CaptureComparison {
     pub short_admission: Option<RetainedShortAdmission>,
     pub handoff_timing: Option<(CaptureHandoffTiming, CaptureHandoffTiming)>,
     pub previous_short_rejection: Option<PriorShortRejection>,
+    pub retained_short_rejection: Option<RetainedShortRejection>,
 }
 
 pub(crate) fn compare_short_admission(
@@ -304,6 +323,22 @@ pub(crate) fn prior_short_rejection(
     Ok(Some(PriorShortRejection { short_block_hash: unlock_hash, short_included_at,
         receive: parent, previous_included_at: included_at, current_placement: view.membership_at(&parent)?,
         same_send_context }))
+}
+
+pub(crate) fn retained_short_rejection(
+    retained: &RetainedResolution, previous: &RetainedResolution, before: &View,
+    current: &RetainedResolution, after: &View,
+) -> Result<RetainedShortRejection, Error> {
+    let journal_checkpoint = retained.capture_journal_checkpoint.ok_or(Error::RetainedShortRejection)?;
+    let placement = |candidate: &RetainedResolution, view: &View| {
+        prior_short_rejection(&retained.observation, &candidate.observation, view)
+            .map_err(|error| Error::History(view_history::Error::View(error)))?
+            .ok_or(Error::RetainedShortRejection)
+    };
+    Ok(RetainedShortRejection {
+        capture_manifest: retained.digest, checkpoint: retained.checkpoint, journal_checkpoint,
+        previous: placement(previous, before)?, current: placement(current, after)?,
+    })
 }
 
 impl ShortClaim {

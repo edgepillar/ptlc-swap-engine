@@ -367,6 +367,7 @@ pub fn error(error: CaptureError) -> &'static str {
         CaptureError::ResolutionReview(review::Error::ProducerSelection) => "producer_selection",
         CaptureError::ResolutionReview(review::Error::FutureTip { .. }) => "future_tip",
         CaptureError::ResolutionReview(review::Error::StaleTip { .. }) => "stale_tip",
+        CaptureError::ResolutionReview(review::Error::RetainedShortRejection) => "retained_short_rejection",
         CaptureError::ResolutionReview(review::Error::Timing(funding::TimingError::Overflow)) => "timing_overflow",
         _ => "archive_review",
     }

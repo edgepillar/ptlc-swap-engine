@@ -447,6 +447,16 @@ impl ViewHistory {
         Ok((checkpoint, view))
     }
 
+    /// Require a strictly earlier record, even when a fork lowers the tip height.
+    pub(crate) fn checked_earlier_view(&self, earlier: &Hash, later: &Hash) -> Result<(Checkpoint, View), Error> {
+        let mut records = self.checkpoints.iter();
+        let earlier = records.find(|entry| &entry.digest == earlier).ok_or(Error::MissingCheckpoint)?;
+        if !records.any(|entry| &entry.digest == later) {
+            return Err(Error::CheckpointOrder);
+        }
+        self.checked_view(&earlier.digest)
+    }
+
     fn checked_log_bytes(&self) -> Result<Vec<u8>, Error> {
         self.check()?;
         let header = self.pin.header(self.producers.as_ref())?;

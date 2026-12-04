@@ -2219,6 +2219,9 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     let short_evidence = leg_evidence("short", 97);
     let long_evidence = leg_evidence("long", 98);
     let expected_rpc = [short_evidence.unlock.create, long_evidence.unlock.create];
+    let older_without_rejection = captures.retain_resolution_at(&rpc, &journal, &history, &intermediate.digest,
+        &inputs.funding, &inputs.assets,
+        ResolutionRpcEvidence { short: Some(leg_evidence("short", 97)), long: None }).unwrap();
     let before_long_capture = captures.retain_resolution_at(&rpc, &journal, &history, &previous_head.digest, &inputs.funding, &inputs.assets,
         ResolutionRpcEvidence { short: Some(short_evidence), long: Some(long_evidence) }).unwrap();
     journal.retain_long(unlock_selection(&vector["long"], &long_wire)).unwrap();
@@ -2369,6 +2372,15 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     different_budget["policy"]["handoff_timing"]["long_confirmation_seconds"] = json!(6);
     check_capture_comparison_receipt(&root, &changed, &timed, &different_budget,
         [previous_head.snapshot, current_head.snapshot, intermediate.snapshot], expected_rpc);
+    let mut retained_rejection = changed.clone();
+    retained_rejection["policy"]["retained_short_rejection"] = json!(hex(&older_without_rejection.digest));
+    refuse(&retained_rejection, "retained_short_rejection");
+    retained_rejection["policy"]["retained_short_rejection"] = json!(hex(&before_long_capture.digest));
+    refuse(&retained_rejection, "archive_review");
+    retained_rejection["policy"]["retained_short_rejection"] = json!(old_candidate_manifest);
+    refuse(&retained_rejection, "retained_short_rejection");
+    retained_rejection["policy"].as_object_mut().unwrap().remove("handoff_timing");
+    refuse(&retained_rejection, "retained_short_rejection");
     changed["policy"]["handoff_timing"]["reference_time"] = json!(701);
     refuse(&changed, "future_tip");
     changed["policy"]["handoff_timing"]["reference_time"] = json!(704);
