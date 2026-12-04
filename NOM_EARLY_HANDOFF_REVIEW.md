@@ -328,6 +328,34 @@ assembly records, and the exact union of the prior Linux selection and
 the per-view macOS selection.
 [Per-view short send depth Linux evidence](evidence/nom-capture-short-send-depth-native-linux-arm64.json).
 
+### Recorded handoff receipt on macOS and Linux ARM64
+
+The selected source is engine `867af2f1029d7c527e39b8ad8d0762b101ca2b77`
+and core `f2df2a5832f2d3bae7f7fcd723899518e05037a5`. The macOS selection
+passed 22 cases. The offline Linux guest passed the 47-case union with the
+preceding Linux selection. The tests exercise a read-only journal check
+with the original capture stores unavailable. It matches the canonical
+receipt and exact long original to the recorded selection at an independently
+retained current journal checkpoint. It rejects a stale checkpoint, a
+mismatched view or original, and a different receipt digest. A matched
+record reports `handoff_outcome_unknown` and `action_permission: none`.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-receipt-link \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+Provide the original private object stores, including the retained macOS
+command streams. The checker verifies both platforms' actual command exits,
+complete streams, locked workspace, built harnesses and exact test identities.
+For an independent rerun, use the pinned [workspace layout](CROSS_CHAIN_RECOVERY_REVIEW.md#inspect-and-reproduce)
+and select the cases named in the reports below. Record the actual results,
+platform and toolchain. Authority to disclose, successful delivery and
+independent assessment require separate evidence.
+[macOS receipt evidence](evidence/nom-handoff-receipt-link-native.json).
+[Linux receipt evidence](evidence/nom-handoff-receipt-link-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference

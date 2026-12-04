@@ -11,8 +11,12 @@ import re
 import stat
 from pathlib import Path
 
+from cargo_graph import fingerprint, normalized_graph
 from verify_cross_chain_review import HEX_SHA256, git, read_blob, read_file, require, safe_relative, sha256
-from verify_nom_early_handoff import GIT_ID, check_command, check_projection, read_stream
+from verify_nom_early_handoff import (
+    GIT_ID, check_command, check_compiled_harnesses, check_projection,
+    check_restored_inputs, check_selected_harness, read_stream,
+)
 from verify_nom_native_linux import HARNESS_STAGES, verify_guest
 
 
@@ -244,6 +248,34 @@ def check_zero_amount(object_roots, engine, core):
                                ENGINE_AND_CORE_STAGES, compiled)
 
 
+def check_handoff_receipt_macos(object_roots, engine, revision, report, *, scope):
+    require(report["schema"] == f"ptlc-nom-{scope}-native-v1"
+            and report["target"] == "aarch64-apple-darwin"
+            and report["application_core"] == "NO_GO", "macOS receipt linkage scope differs")
+    manifests = {path: sha256(read_blob(engine, revision, f"qualification/{leaf}"))
+                 for path, leaf in MANIFESTS.items()}
+    require(manifests.pop("Cargo.lock") == report["workspace_lock_sha256"]
+            and manifests == report["staged_manifest_sha256"], "macOS workspace manifests differ")
+    tests = report["tests"]
+    commands = report["commands"]
+    require(tests.keys() == HARNESS_STAGES.keys()
+            and commands.keys() == {"restore-pinned-inputs", "metadata", "build", *tests},
+            "macOS receipt linkage command selection differs")
+    streams = {}
+    for name, command in commands.items():
+        check_command(command)
+        read_stream(object_roots, command["stderr"])
+        streams[name] = read_stream(object_roots, command["stdout"])
+    check_restored_inputs(streams["restore-pinned-inputs"], report["workspace_lock_sha256"])
+    metadata = json.loads(streams["metadata"])
+    require(fingerprint(normalized_graph(metadata)) == report["dependency_graph"],
+            "Original macOS dependency graph differs")
+    check_compiled_harnesses(streams["build"], tests)
+    for name, expected in tests.items():
+        check_selected_harness(streams[name], expected)
+    return {"original_macos_streams": "MATCHED", "macos_tests": sum(map(len, tests.values()))}
+
+
 def check_selected_handoff(object_roots, engine, core, *, scope="selected-handoff"):
     evidence = engine / "evidence"
     baseline = {
@@ -252,6 +284,7 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
         "handoff-entry": "handoff-candidate",
         "short-send-depth": "handoff-entry",
         "capture-short-send-depth": "short-send-depth",
+        "handoff-receipt-link": "capture-short-send-depth",
     }[scope]
     selected = json.loads(read_file(evidence / f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
@@ -305,15 +338,18 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
     if scope == "handoff-entry":
         require(selected["earlier_admission"] == {"outcome": "FAILURE", "reason": "SHARED_SCRATCH_QUOTA",
                                                    "guest_started": False}, "Earlier Linux admission differs")
-    if scope in ("handoff-entry", "short-send-depth", "capture-short-send-depth"):
+    if scope in ("handoff-entry", "short-send-depth", "capture-short-send-depth", "handoff-receipt-link"):
         assembly = selected["boot_assembly_command"]
         check_command(assembly)
         require(read_stream(object_roots, assembly["stdout"]) == (media["initramfs_sha256"] + "\n").encode("ascii"),
                 "Linux boot assembly output differs")
         read_stream(object_roots, assembly["stderr"])
     older = json.loads(read_file(evidence / "nom-early-handoff-native-linux-arm64.json"))
-    return verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"],
-                               ENGINE_AND_CORE_STAGES, compiled)
+    result = verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"],
+                                 ENGINE_AND_CORE_STAGES, compiled)
+    if scope == "handoff-receipt-link":
+        result.update(check_handoff_receipt_macos(object_roots, engine, engine_revision, mac, scope=scope))
+    return result
 
 
 if __name__ == "__main__":
@@ -332,6 +368,8 @@ if __name__ == "__main__":
                            help="Verify the selected short send successor depth tests")
     selection.add_argument("--capture-short-send-depth", dest="handoff_scope", action="store_const",
                            const="capture-short-send-depth", help="Verify per-view short send depth tests")
+    selection.add_argument("--handoff-receipt-link", dest="handoff_scope", action="store_const",
+                           const="handoff-receipt-link", help="Verify the receipt linkage native test streams")
     args = parser.parse_args()
     if args.zero_amount:
         result = check_zero_amount(args.object_root, ENGINE, args.core)
