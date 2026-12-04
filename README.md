@@ -1301,6 +1301,20 @@ available. If the selected view displaces the short send, the timing report
 sets `observed_short_send` to null. The strict long expiry and receive
 rejection remain distinct checks.
 
+Set `policy.retained_short_rejection` to the independently retained manifest
+digest of an earlier capture that verified a rejection. This option requires
+`policy.long_confirmation_after_short_seconds`. The review checks the source
+in the same view log before the selected head and replays it under the journal
+checkpoint stored in that manifest. If the current view still includes the
+exact rejecting receive after the same confirming momentum for the same
+Unlock, the early timing and retained-long handoff checks report the rejection.
+The `retained_short_rejection` report and receipt bind the source checkpoint,
+snapshot, journal checkpoint and placement, including a rollback that removes
+the rejection from the selected view. A native macOS ARM64 selection passed
+12 cases, covering modeled rejection placement and rollback, receipt binding,
+and CLI refusal of an unusable rejection source.
+[Native head review verification](evidence/nom-retained-rejection-head-review-native.json).
+
 With a verified short claim in the current view, the report binds the exact
 short contract receive hash, its inclusion momentum and that momentum's
 timestamp. The receipt also records whether that receive preceded the long

@@ -1,7 +1,8 @@
 use std::num::NonZeroU64;
 
 use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
-    Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, EarlyLongWindow, LegDepth, Review}}},
+    Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, EarlyLongWindow, LegDepth,
+        PriorShortRejection, RetainedShortRejectionAtHead, Review}}},
     funding::{self, entry::state::trace::{Basis, Fact}}, payout::CreditEvidence,
     view::{AccountMembership, LongSendContext, MembershipChange, MomentumId, SenderProgress},
     view_history::{Checkpoint, HandoffAccountProgress}};
@@ -76,6 +77,9 @@ pub fn review(value: &Review) -> Value {
         "long":leg(replay.previous.long, replay.current.long, value.long)});
     if let Some(checkpoint) = value.capture_journal_checkpoint {
         result["capture_journal_checkpoint"] = json!(hex(&checkpoint));
+    }
+    if let Some(retained) = value.retained_short_rejection {
+        result["retained_short_rejection"] = retained_short_rejection(retained);
     }
     result
 }
@@ -321,6 +325,29 @@ pub(super) fn after_short_send(budget: NonZeroU64, timing: EarlyLongWindow) -> V
     result
 }
 
+fn retained_short_rejection(value: RetainedShortRejectionAtHead) -> Value {
+    json!({
+        "capture_manifest":hex(&value.capture_manifest),
+        "checkpoint":hex(&value.checkpoint.digest),
+        "snapshot":hex(&value.checkpoint.snapshot),
+        "journal_checkpoint":hex(&value.journal_checkpoint),
+        "placement":short_rejection(value.placement),
+        "action_permission":"none",
+    })
+}
+
+pub(super) fn short_rejection(value: PriorShortRejection) -> Value {
+    json!({
+        "short_block_hash":hex(&value.short_block_hash),
+        "short_included_at":momentum(value.short_included_at),
+        "receive_block_hash":hex(&value.receive.hash),
+        "previous_included_at":momentum(value.previous_included_at),
+        "current_placement":membership_status(value.current_placement),
+        "same_send_context":value.same_send_context,
+        "applies_to_current_send":value.applies_to_current_send(),
+    })
+}
+
 pub(super) fn short_send_evidence(timing: EarlyLongWindow) -> Value {
     let observation = match timing {
         EarlyLongWindow::Confirmed { short_block_hash, short_included_at, short_send_timestamp, long_confirmation } => json!({
@@ -378,6 +405,41 @@ mod tests {
     use super::*;
     use ptlc_swap_engine::{exchange::{LegObservation, Progress, resolution::Transfer}, payout::ConfirmedPayout,
         view::{AccountHeader, MomentumId}};
+
+    #[test]
+    fn head_receipt_binds_retained_short_rejection_provenance() {
+        use super::super::{Evaluation, receipt};
+
+        let send = MomentumId { height: 4, hash: [4; 32] };
+        let included = MomentumId { height: 5, hash: [5; 32] };
+        let retained = RetainedShortRejectionAtHead {
+            capture_manifest: [1; 32], journal_checkpoint: [2; 32],
+            checkpoint: Checkpoint { digest: [3; 32], snapshot: [6; 32], tip: included, relation_to_previous: None },
+            placement: PriorShortRejection { short_block_hash: [7; 32], short_included_at: send,
+                receive: AccountHeader { address: [8; 20], height: 9, hash: [9; 32] }, previous_included_at: included,
+                current_placement: AccountMembership::Included { momentum: included }, same_send_context: true },
+        };
+        let issue = |retained| {
+            let report = json!({
+                "retained_short_rejection":retained_short_rejection(retained),
+                "long_confirmation_after_verified_send":after_short_send(NonZeroU64::MIN, EarlyLongWindow::ShortReceiveRejected),
+            });
+            receipt::build(Evaluation { report, agreement: [10; 32], evidence: [11; 32], chain_id: 69,
+                source: [12; 32], terms_binding: [13; 32], comparison_view: None, entry_storage: None })
+        };
+        let issued = issue(retained);
+        let source = &issued.document["payload"]["report"]["retained_short_rejection"];
+        assert_eq!(source["capture_manifest"], hex(&retained.capture_manifest));
+        assert_eq!(source["checkpoint"], hex(&retained.checkpoint.digest));
+        assert_eq!(source["journal_checkpoint"], hex(&retained.journal_checkpoint));
+        assert_eq!(source["placement"]["applies_to_current_send"], true);
+        assert_eq!(source["action_permission"], "none");
+        assert!(receipt::verify(&issued.bytes(), &issue(retained)).is_ok());
+        let changed = RetainedShortRejectionAtHead {
+            checkpoint: Checkpoint { snapshot: [14; 32], ..retained.checkpoint }, ..retained
+        };
+        assert_eq!(receipt::verify(&issued.bytes(), &issue(changed)), Err("receipt_mismatch"));
+    }
 
     #[test]
     fn credit_report_separates_missing_signed_unplaced_and_included_receives() {

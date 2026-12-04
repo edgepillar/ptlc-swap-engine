@@ -55,6 +55,7 @@ pub struct Review {
     pub reconciliation: Reconciliation,
     pub short: Option<LegDepth>,
     pub long: Option<LegDepth>,
+    pub retained_short_rejection: Option<RetainedShortRejectionAtHead>,
     short_claim: Option<ShortClaim>,
     short_send: ShortSend,
     long_expires_at: u64,
@@ -124,6 +125,15 @@ pub struct RetainedShortRejection {
     pub journal_checkpoint: Hash,
     pub previous: PriorShortRejection,
     pub current: PriorShortRejection,
+}
+
+/// One earlier rejection replayed and placed at the selected head.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetainedShortRejectionAtHead {
+    pub capture_manifest: Hash,
+    pub checkpoint: Checkpoint,
+    pub journal_checkpoint: Hash,
+    pub placement: PriorShortRejection,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -260,9 +270,29 @@ impl Review {
     pub fn early_long_window(&self, budget: NonZeroU64) -> Result<EarlyLongWindow, funding::TimingError> {
         self.short_send.assess(self.policy.reference_time, budget, self.long_expires_at)
     }
+
+    pub(crate) fn apply_retained_rejection(&mut self, retained: &RetainedResolution, view: &View) -> Result<(), Error> {
+        let journal_checkpoint = retained.capture_journal_checkpoint.ok_or(Error::RetainedShortRejection)?;
+        let placement = rejection_placement(retained, &self.reconciliation.current, view)?;
+        self.short_send = self.short_send.with_rejection(Some(placement));
+        self.retained_short_rejection = Some(RetainedShortRejectionAtHead {
+            capture_manifest: retained.digest, checkpoint: retained.checkpoint, journal_checkpoint, placement,
+        });
+        Ok(())
+    }
 }
 
 impl ShortSend {
+    fn with_rejection(self, prior: Option<PriorShortRejection>) -> Self {
+        if matches!(self, Self::Confirmed { .. } | Self::Expired)
+            && prior.is_some_and(PriorShortRejection::applies_to_current_send)
+        {
+            Self::ReceiveRejected
+        } else {
+            self
+        }
+    }
+
     fn assess(self, reference_time: u64, budget: NonZeroU64, long_expires_at: u64)
         -> Result<EarlyLongWindow, funding::TimingError>
     {
@@ -294,14 +324,7 @@ pub(crate) fn capture_handoff_timing(
     let reference_time = policy.reference_time.get();
     let age_seconds = reference_time.checked_sub(tip_timestamp).ok_or(Error::FutureTip { timestamp: tip_timestamp })?;
     let window = if age_seconds <= policy.maximum_age_seconds {
-        let short = short_send(view, observed.short, funding.short.expires_at)?;
-        let short = if matches!(short, ShortSend::Confirmed { .. } | ShortSend::Expired)
-            && previous_rejection.is_some_and(PriorShortRejection::applies_to_current_send)
-        {
-            ShortSend::ReceiveRejected
-        } else {
-            short
-        };
+        let short = short_send(view, observed.short, funding.short.expires_at)?.with_rejection(previous_rejection);
         Some(short.assess(reference_time, policy.long_confirmation_seconds, funding.long.expires_at)
             .map_err(Error::Timing)?)
     } else {
@@ -330,15 +353,19 @@ pub(crate) fn retained_short_rejection(
     current: &RetainedResolution, after: &View,
 ) -> Result<RetainedShortRejection, Error> {
     let journal_checkpoint = retained.capture_journal_checkpoint.ok_or(Error::RetainedShortRejection)?;
-    let placement = |candidate: &RetainedResolution, view: &View| {
-        prior_short_rejection(&retained.observation, &candidate.observation, view)
-            .map_err(|error| Error::History(view_history::Error::View(error)))?
-            .ok_or(Error::RetainedShortRejection)
-    };
     Ok(RetainedShortRejection {
         capture_manifest: retained.digest, checkpoint: retained.checkpoint, journal_checkpoint,
-        previous: placement(previous, before)?, current: placement(current, after)?,
+        previous: rejection_placement(retained, &previous.observation, before)?,
+        current: rejection_placement(retained, &current.observation, after)?,
     })
+}
+
+fn rejection_placement(retained: &RetainedResolution, candidate: &super::Observation, view: &View)
+    -> Result<PriorShortRejection, Error>
+{
+    prior_short_rejection(&retained.observation, candidate, view)
+        .map_err(|error| Error::History(view_history::Error::View(error)))?
+        .ok_or(Error::RetainedShortRejection)
 }
 
 impl ShortClaim {
@@ -458,7 +485,7 @@ fn summarize(
     let assess = |leg| leg_depth(view, leg, policy.minimum_successors);
     let short = reconciliation.current.short.map(assess).transpose()?;
     let long = reconciliation.current.long.map(assess).transpose()?;
-    Ok(Review { policy, tip_timestamp, age_seconds, capture_journal_checkpoint: None,
+    Ok(Review { policy, tip_timestamp, age_seconds, capture_journal_checkpoint: None, retained_short_rejection: None,
         reconciliation, short, long, short_claim, short_send, long_expires_at })
 }
 

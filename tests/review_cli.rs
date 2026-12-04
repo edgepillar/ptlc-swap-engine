@@ -2174,6 +2174,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     let root = directory();
     let input = root.join("capture comparison.json");
     let (mut config, _) = configure_archives(&root, ArchiveSetup::Review);
+    let mut head_review = config.clone();
     let original_manifest = config["capture_manifest"].as_str().unwrap();
     let raw = fs::read(root.join("captures").join(format!("{original_manifest}.nswap"))).unwrap();
     let fields = raw.strip_prefix(b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v2\0").unwrap();
@@ -2392,6 +2393,29 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     refuse(&changed, "journal_tail_mismatch");
     changed.as_object_mut().unwrap().remove("required_journal_checkpoint");
     refuse(&changed, "required_journal_checkpoint");
+
+    head_review["capture_manifest"] = json!(hex(&current.digest));
+    head_review["required_journal_checkpoint"] = json!(hex(&journal_checkpoint));
+    head_review["policy"]["expected_head"] = json!(hex(&current_head.digest));
+    head_review["policy"]["reference_time"] = json!(704);
+    head_review["policy"]["maximum_age_seconds"] = json!(10);
+    let write_head = |settings: &Value| fs::write(&input, serde_json::to_vec(settings).unwrap()).unwrap();
+    write_head(&head_review);
+    let receipt = make_receipt(&input);
+    assert!(receipt.status.success(), "{}", String::from_utf8_lossy(&receipt.stderr));
+    head_review["policy"]["retained_short_rejection"] = json!(hex(&older_without_rejection.digest));
+    write_head(&head_review);
+    assert_error(review(&input), "long_confirmation_budget_required");
+    head_review["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    write_head(&head_review);
+    assert_error(review(&input), "retained_short_rejection");
+    assert_error(make_receipt(&input), "retained_short_rejection");
+    head_review["policy"]["retained_short_rejection"] = json!(hex(&current.digest));
+    write_head(&head_review);
+    assert_error(review(&input), "archive_review");
+    head_review["policy"]["retained_short_rejection"] = json!(old_candidate_manifest);
+    write_head(&head_review);
+    assert_error(review(&input), "retained_short_rejection");
     assert_eq!(retained_files(&root), retained);
 }
 

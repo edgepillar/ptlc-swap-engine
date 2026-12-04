@@ -45,6 +45,7 @@ struct Limits {
     minimum_successors: u64,
     disclosure_budget: Option<funding::DisclosureBudget>,
     long_confirmation_after_short_seconds: Option<NonZeroU64>,
+    retained_short_rejection: Option<config::Hex<32>>,
     retained_long_original: Option<LongOriginalPins>,
     #[serde(default)]
     include_funding_sequence: bool,
@@ -138,7 +139,9 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
     let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
     let limits = inputs.policy;
-    if limits.retained_long_original.is_some() && limits.long_confirmation_after_short_seconds.is_none() {
+    if (limits.retained_long_original.is_some() || limits.retained_short_rejection.is_some())
+        && limits.long_confirmation_after_short_seconds.is_none()
+    {
         return Err("long_confirmation_budget_required");
     }
     let long_original = limits.retained_long_original.as_ref().map(|pins|
@@ -150,8 +153,12 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
     let captures = CaptureArchive::open(&directories.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
-    let evaluated = captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest.0, policy,
-        &inputs.funding, &inputs.assets).map_err(report::error)?;
+    let evaluated = if let Some(rejection) = &limits.retained_short_rejection {
+        captures.review_read_only_with_rejection(&rpc, &journal, &history, &inputs.capture_manifest.0,
+            &rejection.0, policy, &inputs.funding, &inputs.assets)
+    } else {
+        captures.review_read_only(&rpc, &journal, &history, &inputs.capture_manifest.0, policy, &inputs.funding, &inputs.assets)
+    }.map_err(report::error)?;
     let needs_patches = long_original.as_ref().is_some_and(|(_, pins)| pins.entry_patch_window.is_some());
     let selected_view = if include_view || needs_patches {
         let (_, view) = history.checked_view(&evaluated.reconciliation.head.digest).map_err(|_| "view_history")?;

@@ -4,7 +4,7 @@ use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeA
     exchange::{CaptureArchive, CaptureError, RetainedResolution,
     resolution::{LegResolution, Resolution, SignedReceivePlacement,
         review::{CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy, CaptureTimingReview,
-            PriorShortRejection, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
+            PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
     view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -134,7 +134,7 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             "action_permission":"none",
         });
         if let Some(prior) = compared.previous_short_rejection {
-            result["handoff_timing"]["previous_short_rejection"] = short_rejection(prior);
+            result["handoff_timing"]["previous_short_rejection"] = report::short_rejection(prior);
         }
         if let Some(retained) = compared.retained_short_rejection {
             result["handoff_timing"]["retained_short_rejection"] = json!({
@@ -142,8 +142,8 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
                 "checkpoint":hex(&retained.checkpoint.digest),
                 "snapshot":hex(&retained.checkpoint.snapshot),
                 "journal_checkpoint":hex(&retained.journal_checkpoint),
-                "previous":short_rejection(retained.previous),
-                "current":short_rejection(retained.current),
+                "previous":report::short_rejection(retained.previous),
+                "current":report::short_rejection(retained.current),
             });
         }
     }
@@ -210,18 +210,6 @@ fn handoff_timing(value: CaptureHandoffTiming) -> Value {
         "age_seconds":value.age_seconds,
         "freshness":if value.window.is_some() { "within_age_bound" } else { "stale_tip" },
         "assessment":value.window.map(report::short_send_evidence),
-    })
-}
-
-fn short_rejection(value: PriorShortRejection) -> Value {
-    json!({
-        "short_block_hash":hex(&value.short_block_hash),
-        "short_included_at":momentum(value.short_included_at),
-        "receive_block_hash":hex(&value.receive.hash),
-        "previous_included_at":momentum(value.previous_included_at),
-        "current_placement":membership_status(value.current_placement),
-        "same_send_context":value.same_send_context,
-        "applies_to_current_send":value.applies_to_current_send(),
     })
 }
 

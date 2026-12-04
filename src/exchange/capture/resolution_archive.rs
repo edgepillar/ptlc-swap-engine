@@ -427,6 +427,66 @@ impl CaptureArchive {
         self.review_resolution(rpc_archive, journal.journal(), history.history(), digest, policy, funding, assets)
     }
 
+    /// Include a separately retained short rejection in the read-only head review.
+    pub fn review_read_only_with_rejection(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ReviewHistory,
+        digest: &Hash,
+        rejection: &Hash,
+        policy: resolution::review::Policy,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<resolution::review::Review, CaptureError> {
+        let mut review = self.review_read_only(rpc_archive, journal, history, digest, policy, funding, assets)?;
+        let head = review.reconciliation.head.digest;
+        let retained = self.replay_earlier_rejection(rpc_archive, journal, history.history(), rejection, &head, funding, assets)?;
+        let (_, view) = history.checked_view(&head).map_err(CaptureError::History)?;
+        review.apply_retained_rejection(&retained, &view).map_err(CaptureError::ResolutionReview)?;
+        Ok(review)
+    }
+
+    fn replay_earlier_rejection(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ViewHistory,
+        digest: &Hash,
+        later: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<RetainedResolution, CaptureError> {
+        let live = journal.journal();
+        let manifest = self.read_resolution_manifest(live, digest)?;
+        let selected_journal = manifest.record.journal_checkpoint
+            .ok_or(CaptureError::ResolutionReview(resolution::review::Error::RetainedShortRejection))?;
+        let (checkpoint, view) = history.checked_earlier_view(&manifest.record.checkpoint, later)
+            .map_err(CaptureError::History)?;
+        let state = journal.replay_at(&selected_journal).map_err(CaptureError::Journal)?;
+        let evidence = JournalEvidence { state: &state, ..live.evidence() };
+        Self::replay_checked_resolution(rpc_archive, history.source_id(), manifest, checkpoint, &view, evidence, funding, assets)
+    }
+
+    fn replay_checked_resolution(
+        rpc_archive: &ExchangeArchive,
+        source_id: Hash,
+        manifest: ResolutionManifest,
+        checkpoint: Checkpoint,
+        view: &View,
+        journal: JournalEvidence<'_>,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<RetainedResolution, CaptureError> {
+        manifest.check_snapshot(&checkpoint.snapshot)?;
+        let stored = Self::load_resolution(rpc_archive, journal.state, source_id, &manifest, None)?;
+        let observation = resolution::observe_in(journal, view, funding, assets,
+            stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
+            .map_err(CaptureError::Resolution)?;
+        Ok(RetainedResolution { digest: manifest.digest, checkpoint,
+            capture_journal_checkpoint: manifest.record.journal_checkpoint, observation })
+    }
+
     /// Identify a checked resolution manifest and the RPC receipts it references.
     pub fn resolution_files(&self, journal: &ReviewJournal<'_>, digest: &Hash)
         -> Result<(FileFingerprint, Vec<Hash>), CaptureError>
@@ -547,14 +607,8 @@ impl CaptureArchive {
             Some(journal.replay_at(&previous_checkpoint).map_err(CaptureError::Journal)?)
         };
         let previous_journal = JournalEvidence { state: earlier_state.as_ref().unwrap_or(current_journal.state), ..current_journal };
-        let replay = |manifest: ResolutionManifest, checkpoint: Checkpoint, view: &View, journal: JournalEvidence<'_>| {
-            manifest.check_snapshot(&checkpoint.snapshot)?;
-            let stored = Self::load_resolution(rpc_archive, journal.state, history.source_id(), &manifest, None)?;
-            let observation = resolution::observe_in(journal, view, funding, assets,
-                stored.short.as_ref().map(StoredResolutionLeg::borrow), stored.long.as_ref().map(StoredResolutionLeg::borrow))
-                .map_err(CaptureError::Resolution)?;
-            Ok::<_, CaptureError>(RetainedResolution { digest: manifest.digest, checkpoint,
-                capture_journal_checkpoint: manifest.record.journal_checkpoint, observation })
+        let replay = |manifest, checkpoint, view: &View, journal: JournalEvidence<'_>| {
+            Self::replay_checked_resolution(rpc_archive, history.source_id(), manifest, checkpoint, view, journal, funding, assets)
         };
         let previous = replay(previous, pair.previous, &pair.before, previous_journal)?;
         let current = replay(current, pair.head, after, current_journal)?;
@@ -569,14 +623,7 @@ impl CaptureArchive {
             None
         };
         let retained_short_rejection = timing.and_then(|timing| timing.retained_short_rejection).map(|digest| {
-            let manifest = self.read_resolution_manifest(live_journal, &digest)?;
-            let selected_journal = manifest.record.journal_checkpoint
-                .ok_or(CaptureError::ResolutionReview(Error::RetainedShortRejection))?;
-            let (checkpoint, view) = history.checked_earlier_view(&manifest.record.checkpoint, &pair.previous.digest)
-                .map_err(CaptureError::History)?;
-            let state = journal.replay_at(&selected_journal).map_err(CaptureError::Journal)?;
-            let evidence = JournalEvidence { state: &state, ..current_journal };
-            let retained = replay(manifest, checkpoint, &view, evidence)?;
+            let retained = self.replay_earlier_rejection(rpc_archive, journal, history, &digest, &pair.previous.digest, funding, assets)?;
             retained_short_rejection(&retained, &previous, &pair.before, &current, after)
                 .map_err(CaptureError::ResolutionReview)
         }).transpose()?;

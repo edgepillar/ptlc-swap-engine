@@ -335,12 +335,32 @@ fn selected_earlier_rejection_survives_repeated_receive_omissions() {
         assert_eq!(timing.window, Some(EarlyLongWindow::ShortReceiveRejected));
     }
 
+    let head_review = |view: &View, current: &RetainedResolution, relation| {
+        let tip_time = view.tip_timestamp().unwrap();
+        let policy = Policy { expected_head: current.checkpoint.digest, producer_selection: [19; 32],
+            reference_time: policy.reference_time.get(), maximum_age_seconds: policy.maximum_age_seconds,
+            minimum_successors: 1 };
+        let reconciliation = Reconciliation { baseline: previous.checkpoint, head: current.checkpoint,
+            relation, previous: previous.observation, current: current.observation };
+        summarize(view, policy, tip_time, policy.reference_time - tip_time, reconciliation, &test.funding).unwrap()
+    };
+    let mut review = head_review(&selected, &current, view::Relation::Same);
+    assert!(matches!(review.early_long_window(policy.long_confirmation_seconds).unwrap(),
+        EarlyLongWindow::Confirmed { .. }));
+    review.apply_retained_rejection(&rejection, &selected).unwrap();
+    assert_eq!(review.early_long_window(policy.long_confirmation_seconds).unwrap(), EarlyLongWindow::ShortReceiveRejected);
+    assert_eq!(review.retained_short_rejection.unwrap().placement, projected.current);
+
     let current = retain(12, &rolled_back, None);
     let projected = retained_short_rejection(&rejection, &previous, &selected, &current, &rolled_back).unwrap();
     assert!(projected.previous.applies_to_current_send());
     assert!(!projected.current.applies_to_current_send());
     let timing = capture_handoff_timing(&rolled_back, &current.observation, &test.funding, policy, Some(projected.current)).unwrap();
     assert!(matches!(timing.window, Some(EarlyLongWindow::Confirmed { long_confirmation, .. }) if long_confirmation.fits()));
+    let mut review = head_review(&rolled_back, &current, view::Relation::ShorterPrefix);
+    review.apply_retained_rejection(&rejection, &rolled_back).unwrap();
+    assert_eq!(review.early_long_window(policy.long_confirmation_seconds).unwrap(), timing.window.unwrap());
+    assert_eq!(review.retained_short_rejection.unwrap().placement, projected.current);
     assert!(matches!(retained_short_rejection(&previous, &previous, &selected, &current, &rolled_back),
         Err(Error::RetainedShortRejection)));
     assert_eq!(journal.checkpoint().unwrap(), journal_checkpoint);
