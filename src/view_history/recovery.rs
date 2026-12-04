@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Hash, archive::PrivateDirectory, log::{open_directory, same_inode}, view::ProducerPins};
 
-use super::{AnchorPin, Checkpoint, Error, LOG_NAME, MAX_SNAPSHOT, OpenMode, RECORD, ViewHistory};
+use super::{AnchorPin, Checkpoint, Error, LOG_NAME, MAX_SNAPSHOT, OpenMode, RECORD, ViewHistory, checkpoint_record};
 
 const PENDING_LOG: &str = "views-v1.copy";
 
@@ -97,13 +97,8 @@ impl HistoryRecovery {
     fn copy(&self, target: RecoveryTarget<'_>, pending: Option<Checkpoint>) -> Result<RecoveredHistory, Error> {
         let inspected = self.check_target(&target)?;
         let (prefix, trailing) = self.bytes.split_at(self.prefix_bytes);
-        if let Some(checkpoint) = pending {
-            let mut record = [0; RECORD];
-            record[..32].copy_from_slice(&checkpoint.snapshot);
-            record[32..].copy_from_slice(&checkpoint.digest);
-            if !record.starts_with(trailing) {
-                return Err(Error::RecoveryTail);
-            }
+        if pending.is_some_and(|checkpoint| !checkpoint_record(checkpoint).starts_with(trailing)) {
+            return Err(Error::RecoveryTail);
         }
 
         let name = target.directory.file_name().ok_or(Error::RecoveryDestination)?;

@@ -128,6 +128,13 @@ fn checkpoint_digest(previous: &Hash, snapshot: &Hash) -> Hash {
     hash.finalize().into()
 }
 
+fn checkpoint_record(checkpoint: Checkpoint) -> [u8; RECORD] {
+    let mut record = [0; RECORD];
+    record[..32].copy_from_slice(&checkpoint.snapshot);
+    record[32..].copy_from_slice(&checkpoint.digest);
+    record
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum OpenMode {
     Writer,
@@ -477,13 +484,13 @@ impl ViewHistory {
         self.check()?;
         self.uncertain = true;
         self.log.seek(SeekFrom::End(0))?;
-        let mut record = [0; RECORD];
-        record[..32].copy_from_slice(&checkpoint.snapshot);
-        record[32..].copy_from_slice(&checkpoint.digest);
+        let record = checkpoint_record(checkpoint);
         self.log.write_all(&record)?;
         self.log.sync_all()?;
+        let mut persisted = [0; RECORD];
+        self.log.read_exact_at(&mut persisted, self.log_size as u64)?;
         self.directory.check_file(&self.path, &self.log)?;
-        if self.log.metadata()?.len() != (self.log_size + RECORD) as u64 {
+        if persisted != record || self.log.metadata()?.len() != (self.log_size + RECORD) as u64 {
             return Err(Error::InvalidHistory);
         }
         self.log_size += RECORD;

@@ -963,8 +963,9 @@ execution and payout require independent evidence.
 
 `view_history::ViewHistory` stores the exact frontier and window replies in a
 private content-addressed snapshot. It syncs and checks the snapshot before
-appending the checkpoint that selects it. The history covers one source,
-chain and anchor and holds at most 128 checkpoints. Submitting the same
+appending the checkpoint that selects it. A committed checkpoint is synced
+and read back before it becomes the current in-memory head. The history
+covers one source, chain and anchor and holds at most 128 checkpoints. Submitting the same
 snapshot at the head returns its existing checkpoint.
 
 Reopen validates checkpoint links and rechecks each selected snapshot's
@@ -1653,6 +1654,11 @@ attempt's expected checkpoint record. The copy carries its pending
 snapshot without recording the checkpoint. Point the original observation
 configuration's `directories.view_history` at the copy and use
 `--finish-attempt` to verify and commit the checkpoint there.
+
+The native suite also applies a file-size limit to a separate recovery
+process. Its checkpoint write stops partway through the actual history
+record. Recovery copies the verified prefix and finishes the sealed
+attempt in the copy, preserving the original partial bytes.
 
 ### Inspect a short witness
 

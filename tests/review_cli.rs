@@ -1793,6 +1793,101 @@ fn recovery_command_completes_one_checkpoint_and_then_repeats_without_writing() 
 }
 
 #[test]
+fn recovery_command_repairs_a_real_short_checkpoint_write_in_a_new_history() {
+    let root = directory();
+    let sample = root.join("file-limit-sample");
+    let limit_setup = "trap '' XFSZ || exit 2\nulimit -f 1 || exit 2\n";
+    let measured = Command::new("/bin/sh").arg("-c").arg(format!("{limit_setup}printf '%2048s' '' > \"$1\""))
+        .arg("ptlc-limit-probe").arg(&sample).output().unwrap();
+    assert!(!measured.status.success());
+    let limit = fs::metadata(&sample).unwrap().len() as usize;
+    assert!((512..2048).contains(&limit));
+
+    let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (review_config, _) = configure_archives(&root, ArchiveSetup::Observe(source_id));
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let entries = signed_entries(&signed);
+    let inputs = cli_config::parse::<Value, cli_config::Hex<32>>(
+        &serde_json::to_vec(&review_config).unwrap(), "ptlc-nom-resolution-review-v1",
+    ).unwrap();
+    let producers = inputs.producer_pins(bytes(&review_config["policy"]["producer_selection"])).unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = inputs.open_journal(&terms).unwrap();
+    let captures = CaptureArchive::open(&inputs.directories.captures).unwrap();
+    let rpc = ExchangeArchive::open(&inputs.directories.rpc).unwrap();
+    let mut history = ViewHistory::open_pinned(&inputs.directories.view_history, inputs.anchor, producers, None).unwrap();
+    let log = inputs.directories.view_history.join("views-v1.log");
+    let mut count = 1;
+    let mut head = history.latest().unwrap().unwrap().0;
+    while fs::metadata(&log).unwrap().len() as usize + 64 <= limit {
+        count = 3 - count;
+        head = history.append(91, &transcript(&entries[..count])).unwrap();
+    }
+    let baseline = fs::read(&log).unwrap();
+    assert!(baseline.len() < limit && limit < baseline.len() + 64);
+
+    count = 3 - count;
+    let tip = &entries[count - 1];
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let create = &vector["short"]["create"];
+    let replies = observation_replies(&entries[..count], inputs.anchor.anchor.height, create);
+    let mut source = CollectionReplies { source_id, rpc: &rpc, replies: replies.into() };
+    let plan = CollectionPlan { expected_tip: MomentumId { height: tip["height"].as_u64().unwrap(), hash: bytes(&tip["hash"]) },
+        first_request_id: 91, short: Some(LegBlocks { create: bytes(&create["hash"]), create_receive: None,
+            unlock_receive: None, recipient_receive: None, reclaim: None }), long: None };
+    let id = [35; 32];
+    let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
+    let retained = collection.observe_attempt(&mut source, id, plan, &inputs.funding, &inputs.assets).unwrap();
+    assert!(source.replies.is_empty());
+    drop((history, journal));
+    let committed = retained_files(&root);
+    let complete = fs::read(&log).unwrap();
+    assert_eq!(complete.len(), baseline.len() + 64);
+    fs::write(&log, &baseline).unwrap();
+
+    let input = root.join("file-limit-observation.json");
+    let mut config = observation_config(&review_config, head.digest, endpoint, tip);
+    config["policy"]["collection_attempt"] = json!(hex(&id));
+    config["policy"]["transport"]["curl"] = json!("unused-curl");
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let failed = Command::new("/bin/sh").arg("-c").arg(format!("{limit_setup}exec \"$@\"")).arg("ptlc-checkpoint-limit")
+        .arg(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish-attempt").arg(&input).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(failed.stdout.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&failed.stderr).unwrap()["code"], "checkpoint_write_outcome_unknown");
+    let torn = fs::read(&log).unwrap();
+    assert_eq!(torn, complete[..limit]);
+    for (path, original) in &committed {
+        if *path != log {
+            assert_eq!(fs::read(path).unwrap(), *original);
+        }
+    }
+
+    let copied = root.join("file-limit-recovered-views");
+    let recovered = Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--recover-history-copy")
+        .arg(&input).arg(&copied).arg(hex(&Sha256::digest(&torn))).arg(hex(&head.digest)).output().unwrap();
+    assert!(recovered.status.success(), "{}", String::from_utf8_lossy(&recovered.stderr));
+    let recovered: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(recovered["trailing_bytes"], limit - baseline.len());
+    assert_eq!(recovered["verified_prefix"]["head"]["checkpoint"], hex(&head.digest));
+    assert_eq!(recovered["pending_checkpoint"]["checkpoint"], hex(&retained.checkpoint.digest));
+    let copied_log = copied.join("views-v1.log");
+    assert_eq!(fs::read(&copied_log).unwrap(), baseline);
+    config["directories"]["view_history"] = json!(copied);
+    fs::write(&input, serde_json::to_vec(&config).unwrap()).unwrap();
+    let finish = || Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish-attempt").arg(&input).output().unwrap();
+    let finished = finish();
+    assert!(finished.status.success(), "{}", String::from_utf8_lossy(&finished.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&finished.stdout).unwrap()["action"], "appended_checkpoint");
+    let repeated = finish();
+    assert!(repeated.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&repeated.stdout).unwrap()["action"], "already_recorded");
+    assert_eq!(fs::read(copied_log).unwrap(), complete);
+    assert_eq!(fs::read(log).unwrap(), torn);
+}
+
+#[test]
 fn recovery_command_refuses_unmatched_selections_without_changing_archives() {
     let root = directory();
     let input = root.join("recovery input.json");
