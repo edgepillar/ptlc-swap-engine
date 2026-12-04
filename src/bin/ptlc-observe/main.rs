@@ -274,6 +274,18 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
                 report["capture_journal_checkpoint"] = json!(config::hex(&checkpoint));
             }
         }
+        if inputs.policy.track_attempt_accounts {
+            let accounts = captures.attempt_account_progress(&rpc, &journal, &history, id, &plan)
+                .map_err(observation_failure)?;
+            report["account_progress"] = json!(accounts.map(|accounts| json!({
+                "receipts":accounts.receipts.into_iter().map(|receipt| json!({
+                    "block_hash":config::hex(&receipt.block_hash),
+                    "receipt_digest":config::hex(&receipt.digest()),
+                    "request_sha256":config::hex(&receipt.request_digest),
+                })).collect::<Vec<_>>(),
+                "trailing_bytes":accounts.trailing_bytes,
+            })));
+        }
         return Ok(report);
     }
     let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required).map_err(history_error)?;
@@ -282,6 +294,9 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
         .map_err(|_| "rpc_transport")?;
     let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
     let retained = match attempt {
+        Some(id) if inputs.policy.track_attempt_accounts => {
+            collection.observe_attempt_tracking_accounts(&mut source, id, plan, &inputs.funding, &inputs.assets)
+        }
         Some(id) => collection.observe_attempt(&mut source, id, plan, &inputs.funding, &inputs.assets),
         None => collection.observe(&mut source, plan, &inputs.funding, &inputs.assets),
     }.map_err(observation_failure)?;

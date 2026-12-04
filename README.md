@@ -1761,6 +1761,18 @@ checkpoint separately from the current head. Recovery makes no new entry
 for an already recorded attempt. An uncommitted attempt still needs the
 history and journal tails that match its original checkpoint and manifest.
 
+Set `policy.track_attempt_accounts` to `true` with a named attempt to
+retain the ordered references to matched account reads. The collector syncs
+each receipt reference after retaining the exact RPC exchange and before
+issuing another read. A read interrupted before its reference was synced
+may have an archive object without a reference for this attempt.
+`--collection-progress` rechecks the references against the selected source,
+request order and block hashes and reports the intact prefix. A torn final
+reference contributes only a trailing byte count. An attempt without a
+reference file reports `account_progress: null` when the option is selected.
+These references provide no recovery manifest, chain inclusion or permission
+to reuse the attempt identifier.
+
 If a history record was only partially written, inspect the original
 read-only and copy its verified prefix to a new private directory.
 

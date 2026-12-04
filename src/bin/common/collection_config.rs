@@ -63,6 +63,8 @@ pub(super) struct Policy {
     long: Option<Leg>,
     pub transport: Transport,
     pub collection_attempt: Option<Digest>,
+    #[serde(default)]
+    pub track_attempt_accounts: bool,
 }
 
 impl Policy {
@@ -76,6 +78,9 @@ pub(super) fn parse(payload: &[u8]) -> Result<config::Inputs<Policy, Option<Dige
     let inputs = config::parse::<Policy, Option<Digest>>(payload, "ptlc-nom-collection-observation-v1")?;
     if inputs.capture_manifest.is_some() {
         return Err("config_format");
+    }
+    if inputs.policy.track_attempt_accounts && inputs.policy.collection_attempt.is_none() {
+        return Err("collection_attempt_required");
     }
     Ok(inputs)
 }

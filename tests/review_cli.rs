@@ -949,6 +949,7 @@ fn collection_restarts_after_a_partial_http_reply_and_changed_signed_frontier() 
     let short = &vector["short"]["create"];
     let long = &vector["long"]["create"];
     config["policy"]["long"] = json!({"create":long["hash"]});
+    config["policy"]["track_attempt_accounts"] = json!(true);
     let anchor = review_config["history"]["anchor"]["height"].as_u64().unwrap();
     let collect_responses = || {
         let mut replies = Vec::from(observation_replies(&entries, anchor, short));
@@ -984,6 +985,7 @@ fn collection_restarts_after_a_partial_http_reply_and_changed_signed_frontier() 
         let refused = Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish-attempt").arg(&input).output().unwrap();
         assert_eq!(refused.status.code(), Some(1));
         assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "collection_attempt_incomplete");
+        progress["account_progress"].clone()
     };
     let history_log = root.join("views/views-v1.log");
     let prior_log = fs::read(&history_log).unwrap();
@@ -998,16 +1000,19 @@ fn collection_restarts_after_a_partial_http_reply_and_changed_signed_frontier() 
     cut[3].2 += 1;
     let (listener, outcome) = run(listener, &config, cut);
     refuse(outcome, "rpc_reply_incomplete");
-    confirm_incomplete();
+    let tracked = confirm_incomplete();
     assert_eq!(fs::read(&history_log).unwrap(), prior_log);
     let partial = retained_files(&root);
-    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 2);
     let mut rpc_files = fs::read_dir(root.join("rpc")).unwrap();
     let retained_short = rpc_files.next().unwrap().unwrap().path();
     assert!(rpc_files.next().is_none());
     let digest = bytes(&json!(retained_short.file_stem().unwrap().to_str().unwrap()));
     let stored = ExchangeArchive::open(&root.join("rpc")).unwrap().load(&digest).unwrap();
     assert_eq!(stored.reply, reply(94, short.clone()));
+    assert_eq!(tracked, json!({"receipts":[{
+        "block_hash":short["hash"],"receipt_digest":hex(&digest),"request_sha256":hex(&stored.receipt.request_digest),
+    }],"trailing_bytes":0}));
 
     config["policy"]["collection_attempt"] = json!(hex(&[42; 32]));
     let mut changed = collect_responses();
@@ -1016,10 +1021,25 @@ fn collection_restarts_after_a_partial_http_reply_and_changed_signed_frontier() 
     changed[4].1 = closing;
     let (listener, outcome) = run(listener, &config, changed);
     refuse(outcome, "frontier_changed");
-    confirm_incomplete();
+    let tracked = confirm_incomplete();
+    assert_eq!(tracked["receipts"].as_array().unwrap().len(), 2);
+    assert_eq!(tracked["receipts"][0]["block_hash"], short["hash"]);
+    assert_eq!(tracked["receipts"][1]["block_hash"], long["hash"]);
+    let progress_file = root.join("captures").join(format!("{}.ncollect-accounts", hex(&[42; 32])));
+    let original = fs::read(&progress_file).unwrap();
+    let torn = &original[..original.len() - 1];
+    fs::write(&progress_file, torn).unwrap();
+    assert_eq!(confirm_incomplete(), json!({"receipts":[tracked["receipts"][0]],"trailing_bytes":63}));
+    assert_eq!(fs::read(&progress_file).unwrap(), torn);
+    let mut invalid = original.clone();
+    *invalid.last_mut().unwrap() ^= 1;
+    fs::write(&progress_file, &invalid).unwrap();
+    refuse(observe("--collection-progress", &input), "collection_attempt_invalid");
+    assert_eq!(fs::read(&progress_file).unwrap(), invalid);
+    fs::write(&progress_file, original).unwrap();
     assert_eq!(retained_files(&root).iter().filter(|(path, _)| path.starts_with(root.join("views"))).count(), 2);
     assert_eq!(fs::read(&history_log).unwrap(), prior_log);
-    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 4);
     assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 2);
     for (path, original) in &partial {
         assert_eq!(fs::read(path).unwrap(), *original);
@@ -1031,11 +1051,17 @@ fn collection_restarts_after_a_partial_http_reply_and_changed_signed_frontier() 
     assert!(outcome.status.success(), "{}", String::from_utf8_lossy(&outcome.stderr));
     let collected: Value = serde_json::from_slice(&outcome.stdout).unwrap();
     assert_eq!(collected["tip"], config["policy"]["expected_tip"]);
+    let complete = observe("--collection-progress", &input);
+    assert!(complete.status.success(), "{}", String::from_utf8_lossy(&complete.stderr));
+    let complete: Value = serde_json::from_slice(&complete.stdout).unwrap();
+    assert_eq!(complete["status"], "already_recorded");
+    assert_eq!(complete["checkpoint"], collected["checkpoint"]);
+    assert_eq!(complete["account_progress"], tracked);
     let committed_log = fs::read(&history_log).unwrap();
     assert!(committed_log.starts_with(&prior_log));
     assert_eq!(committed_log.len(), prior_log.len() + 64);
     assert_eq!(fs::read(&journal_log).unwrap(), prior_journal);
-    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 4);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 7);
     assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 2);
     for (path, original) in after_change {
         if path != history_log {

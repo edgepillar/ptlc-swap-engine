@@ -377,7 +377,7 @@ fn recorded_attempt_replays_its_original_checkpoint_and_journal_after_both_advan
     let pending_id = [41; 32];
     let mut collection = Collection { journal: &journal, history: &mut history, rpc_archive: &rpc, captures: &captures };
     let (pending, uncommitted) = collection.stage_attempt(&mut script(&extension, 2), pending_id,
-        plan(1), &test.funding, &test.assets).unwrap();
+        plan(1), &test.funding, &test.assets, false).unwrap();
     drop(pending);
     let recorded = collection.observe_attempt(&mut script(&first, 1), original_id,
         plan(0), &test.funding, &test.assets).unwrap();
@@ -487,12 +487,14 @@ fn collection_crash_child() {
 
     match cut.as_str() {
         "reference" => {
-            let (_pending, _) = collection.prepare_attempt(&mut source, CRASH_ATTEMPT, plan, &test.funding, &test.assets).unwrap();
+            let (_pending, _) = collection.prepare_attempt(&mut source, CRASH_ATTEMPT, plan,
+                &test.funding, &test.assets, false).unwrap();
             assert!(source.pending.is_empty());
             stop_at_collection_cut();
         }
         "manifest" => {
-            let (_pending, _) = collection.stage_attempt(&mut source, CRASH_ATTEMPT, plan, &test.funding, &test.assets).unwrap();
+            let (_pending, _) = collection.stage_attempt(&mut source, CRASH_ATTEMPT, plan,
+                &test.funding, &test.assets, false).unwrap();
             assert!(source.pending.is_empty());
             stop_at_collection_cut();
         }
@@ -575,7 +577,8 @@ fn sigkill_at_collection_sync_points_recovers_the_exact_manifest() {
             let mut script = opening(anchor.anchor, &window, 2);
             script.extend([account(FIRST_ID + 3, selected_create(&short).create, &short), close(&window)]);
             let mut source = Source { source: anchor.source_id, pending: script, archive: &rpc };
-            let (pending, identical) = collection.stage_attempt(&mut source, [39; 32], plan(), &test.funding, &test.assets).unwrap();
+            let (pending, identical) = collection.stage_attempt(&mut source, [39; 32], plan(),
+                &test.funding, &test.assets, false).unwrap();
             drop(pending);
             assert!(source.pending.is_empty());
             assert!(capture_path.join(format!("{}.nswap", hex(&identical.digest))).is_file());

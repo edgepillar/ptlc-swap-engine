@@ -65,7 +65,7 @@ pub struct RetainedCapture {
 
 /// Stores one file per exact account body and a separate manifest per selection.
 pub struct CaptureArchive {
-    directory: PrivateDirectory,
+    pub(super) directory: PrivateDirectory,
 }
 
 /// Digests of retained RPC receipts for one leg.
