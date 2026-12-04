@@ -20,6 +20,7 @@ mod bitcoin_refund_pair;
 mod bitcoin_settlement;
 mod bitcoin_witness_history;
 mod entry_patch;
+mod handoff_preflight;
 mod nom_capture_comparison;
 mod receipt;
 mod report;
@@ -349,6 +350,7 @@ fn main() -> ExitCode {
             "ptlc-nom-capture-comparison-receipt-error-v1",
         Some(arg) if arg == "--check-handoff-receipt" => "ptlc-nom-handoff-receipt-link-error-v1",
         Some(arg) if arg == "--replay-handoff-receipt" => "ptlc-nom-handoff-receipt-replay-error-v1",
+        Some(arg) if arg == "--preflight-handoff" => "ptlc-nom-handoff-preflight-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -374,6 +376,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n",
                 "       ptlc-review --check-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
                 "       ptlc-review --replay-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
+                "       ptlc-review --preflight-handoff REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --capture-comparison-inventory CAPTURE_COMPARISON_CONFIG.json\n",
@@ -411,6 +414,9 @@ fn main() -> ExitCode {
             checkpoint.to_str().and_then(config::Hex::<32>::parse).ok_or("journal_checkpoint_format")
                 .and_then(|checkpoint| check_handoff_receipt(Path::new(&path), Path::new(&receipt), checkpoint.0,
                     flag == "--replay-handoff-receipt"))
+        }
+        (Some(flag), Some(path), Some(receipt), Some(pins), None) if flag == "--preflight-handoff" => {
+            handoff_preflight::check(Path::new(&path), Path::new(&receipt), Path::new(&pins))
         }
         (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
@@ -477,7 +483,7 @@ fn main() -> ExitCode {
             bitcoin_history::recover_copy(Path::new(&source), Path::new(&destination), &checkpoint, &digest)
         }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
-            && path != "--check-handoff-receipt" && path != "--replay-handoff-receipt"
+            && path != "--check-handoff-receipt" && path != "--replay-handoff-receipt" && path != "--preflight-handoff"
             && path != "--compare" && path != "--compare-captures" && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"
             && path != "--verify-capture-comparison-receipt" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"

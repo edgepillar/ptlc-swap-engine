@@ -1634,6 +1634,32 @@ A successful match returns the digest under `ptlc-nom-resolution-receipt-check-v
 The match is evidence that the selected offline review was reproduced. Source
 authority and any external endorsement require independent evidence.
 
+### Preflight a receipt before recording a handoff
+
+Use a saved review receipt, the review configuration and separately
+selected pins for this attempt.
+
+```sh
+ptlc-review --preflight-handoff REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json
+```
+
+The pin file is a JSON object with schema `ptlc-nom-handoff-preflight-pins-v1`.
+Set `terms_binding` from the prepared agreement and independently select
+`receipt_digest`, `journal_checkpoint`, `capture_manifest`, `view_head` and
+`producer_selection` as lowercase 32-byte hex strings. Supply the selected
+`reference_time`, `maximum_age_seconds`, `minimum_successors`,
+`minimum_short_send_successors` and `long_confirmation_seconds` as integers.
+The review uses `include_handoff_candidate` and an entry patch window for
+the signed long-entry checks. The reference time comes from the caller.
+
+The command replays the receipt byte for byte at the exact checked journal
+tail and view head. It returns the four handoff selection identifiers only
+when the candidate and signed entry checks pass in that view. An incomplete
+or conflicting review, or a recorded unknown handoff, returns no selection.
+The command opens both logs read-only and reports `action_permission: "none"`.
+The account-pool frontier and authorization remain separate evidence.
+[Native handoff preflight evidence](evidence/nom-handoff-preflight-native.json).
+
 ### Check a receipt selected for a recorded handoff
 
 Use the original review configuration, the saved review receipt and an

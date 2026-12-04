@@ -3144,6 +3144,92 @@ fn handoff_receipt_link_checks_the_original_even_if_its_digest_was_recorded() {
 }
 
 #[test]
+fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
+    let root = directory();
+    let input = root.join("preflight review.json");
+    let saved = root.join("preflight receipt.json");
+    let pins = root.join("independent preflight pins.json");
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let write = |path: &Path, config: &Value| fs::write(path, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&input, &config);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let original = inputs.open_journal(&terms).unwrap().review_long_original().unwrap().unwrap();
+    config["required_journal_checkpoint"] = json!(hex(&original.checkpoint));
+    config["policy"]["retained_long_original"] = json!({
+        "journal_checkpoint":hex(&original.checkpoint), "original_sha256":hex(&original.original_digest),
+        "block_hash":hex(&original.block_hash), "include_handoff_candidate":true,
+    });
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    config["policy"]["minimum_short_send_successors"] = json!(1);
+    write(&input, &config);
+    let output = make_receipt(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    fs::write(&saved, &output.stdout).unwrap();
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let selected = json!({
+        "schema":"ptlc-nom-handoff-preflight-pins-v1", "receipt_digest":document["digest"],
+        "journal_checkpoint":hex(&original.checkpoint), "terms_binding":hex(&terms.binding_digest()),
+        "capture_manifest":config["capture_manifest"], "view_head":config["policy"]["expected_head"],
+        "producer_selection":config["policy"]["producer_selection"], "reference_time":config["policy"]["reference_time"],
+        "maximum_age_seconds":config["policy"]["maximum_age_seconds"], "minimum_successors":config["policy"]["minimum_successors"],
+        "minimum_short_send_successors":1, "long_confirmation_seconds":5,
+    });
+    write(&pins, &selected);
+    let preflight = || Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
+        .arg("--preflight-handoff").arg(&input).arg(&saved).arg(&pins).output().unwrap();
+    let expect_error = |code| {
+        let output = preflight();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-handoff-preflight-error-v1", "code":code}));
+    };
+    let archived = retained_files(&root);
+    {
+        let _read_only = ReadOnlyStores::protect(&root);
+        let output = preflight();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["status"], "incomplete");
+        assert_eq!(result["receipt_digest"], document["digest"]);
+        assert_eq!(result["action_permission"], "none");
+        assert!(result["selection"].is_null());
+        for (field, changed) in [
+            ("reference_time", json!(707)), ("view_head", json!(hex(&[19; 32]))),
+            ("minimum_short_send_successors", json!(2)), ("long_confirmation_seconds", json!(6)),
+        ] {
+            let mut wrong = selected.clone();
+            wrong[field] = changed;
+            write(&pins, &wrong);
+            expect_error("preflight_pins_mismatch");
+        }
+        let mut wrong_digest = selected.clone();
+        wrong_digest["receipt_digest"] = json!(hex(&[20; 32]));
+        write(&pins, &wrong_digest);
+        expect_error("preflight_receipt_digest_mismatch");
+        write(&pins, &selected);
+        let mut changed = config.clone();
+        changed["policy"]["include_credit_evidence"] = json!(true);
+        write(&input, &changed);
+        expect_error("receipt_mismatch");
+        write(&input, &config);
+        assert_eq!(retained_files(&root), archived);
+    }
+
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    journal.prepare_selected_handoff(ptlc_swap_engine::HandoffSelection {
+        reviewed_checkpoint: original.checkpoint, original_digest: original.original_digest,
+        block_hash: original.block_hash, review_receipt_digest: bytes(&document["digest"]),
+    }).unwrap();
+    drop(journal);
+    let archived = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    expect_error("long_journal_checkpoint_mismatch");
+    assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
 fn replays_selected_handoff_after_journal_and_view_advance() {
     let root = directory();
     let input = root.join("historical review.json");

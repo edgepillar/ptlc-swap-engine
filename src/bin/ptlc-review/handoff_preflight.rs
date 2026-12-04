@@ -1,0 +1,148 @@
+//! Recheck a pre-handoff receipt against separately selected review pins.
+
+use std::{num::NonZeroU64, path::Path};
+
+use ptlc_swap_engine::PreparedTerms;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Limits, config::{self, Hex, InputError, Inputs, hex}, evaluate, receipt};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pins {
+    schema: String,
+    receipt_digest: Hex<32>,
+    journal_checkpoint: Hex<32>,
+    terms_binding: Hex<32>,
+    capture_manifest: Hex<32>,
+    view_head: Hex<32>,
+    producer_selection: Hex<32>,
+    reference_time: NonZeroU64,
+    maximum_age_seconds: u64,
+    minimum_successors: u64,
+    minimum_short_send_successors: u64,
+    long_confirmation_seconds: NonZeroU64,
+}
+
+impl Pins {
+    fn read(path: &Path) -> Result<Self, &'static str> {
+        let bytes = config::read_bounded(path, 4096).map_err(|error| match error {
+            InputError::Read => "preflight_pins_read",
+            InputError::Size => "preflight_pins_size",
+        })?;
+        let pins: Self = serde_json::from_slice(&bytes).map_err(|_| "preflight_pins_format")?;
+        if pins.schema != "ptlc-nom-handoff-preflight-pins-v1" {
+            return Err("preflight_pins_schema");
+        }
+        Ok(pins)
+    }
+
+    fn check_config(&self, inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms) -> Result<(), &'static str> {
+        let policy = &inputs.policy;
+        let original = policy.retained_long_original.as_ref().ok_or("handoff_candidate_required")?;
+        if !original.include_handoff_candidate {
+            return Err("handoff_candidate_required");
+        }
+        if original.journal_checkpoint.0 != self.journal_checkpoint.0
+            || terms.binding_digest() != self.terms_binding.0
+            || inputs.capture_manifest.0 != self.capture_manifest.0
+            || policy.expected_head.0 != self.view_head.0
+            || policy.producer_selection.0 != self.producer_selection.0
+            || policy.reference_time != self.reference_time.get()
+            || policy.maximum_age_seconds != self.maximum_age_seconds
+            || policy.minimum_successors != self.minimum_successors
+            || policy.minimum_short_send_successors != Some(self.minimum_short_send_successors)
+            || policy.long_confirmation_after_short_seconds != Some(self.long_confirmation_seconds)
+        {
+            return Err("preflight_pins_mismatch");
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn check(config_path: &Path, receipt_path: &Path, pins_path: &Path) -> Result<Value, &'static str> {
+    let pins = Pins::read(pins_path)?;
+    let inputs = config::read::<Limits, Hex<32>>(config_path, "ptlc-nom-resolution-review-v1")?;
+    let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    pins.check_config(&inputs, &terms)?;
+    let saved = receipt::read_canonical_nom(receipt_path)?;
+    if saved.digest != pins.receipt_digest.0 {
+        return Err("preflight_receipt_digest_mismatch");
+    }
+    let replayed = receipt::build(evaluate(inputs, &terms, None, false)?);
+    receipt::verify(&saved.bytes(), &replayed)?;
+    let report = &replayed.document["payload"]["report"];
+    result(&report["retained_long_original"], &pins)
+}
+
+fn result(original: &Value, pins: &Pins) -> Result<Value, &'static str> {
+    let checks = &original["handoff_checks"];
+    let candidate = &checks["selected_view_candidate"];
+    let status = candidate["status"].as_str().ok_or("handoff_candidate_required")?;
+    let mut blockers = candidate["blockers"].as_array().ok_or("handoff_candidate_required")?.clone();
+    let signed_entry = ["current_entry", "funding_write", "reclaim_policy", "deadline"].iter()
+        .all(|name| checks["entry"][*name]["status"] == "observed");
+    let selection = match status {
+        "checks_passed_in_selected_view" if signed_entry => json!({
+            "reviewed_checkpoint":hex(&pins.journal_checkpoint.0),
+            "original_digest":original["original_sha256"],
+            "block_hash":original["block_hash"],
+            "review_receipt_digest":hex(&pins.receipt_digest.0),
+        }),
+        "checks_passed_in_selected_view" => {
+            blockers.push(json!({"status":"missing", "reason":"signed_entry_evidence_required"}));
+            Value::Null
+        }
+        "incomplete" | "conflict" | "handoff_outcome_unknown" => Value::Null,
+        _ => return Err("handoff_candidate_required"),
+    };
+    let status = if status == "checks_passed_in_selected_view" && selection.is_null() { "incomplete" } else { status };
+    Ok(json!({
+        "schema":"ptlc-nom-handoff-preflight-v1", "status":status, "blockers":blockers,
+        "scope":"selected_momentum_view",
+        "receipt_digest":hex(&pins.receipt_digest.0), "view_head":hex(&pins.view_head.0),
+        "journal_checkpoint":hex(&pins.journal_checkpoint.0), "reference_time":pins.reference_time.get(),
+        "terms_binding":hex(&pins.terms_binding.0), "capture_manifest":hex(&pins.capture_manifest.0),
+        "producer_selection":hex(&pins.producer_selection.0),
+        "selection":selection, "account_pool_frontier":"not_established", "action_permission":"none",
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_only_emits_selection_for_observed_signed_entry_checks() {
+        let pins = Pins {
+            schema: "ptlc-nom-handoff-preflight-pins-v1".to_owned(), receipt_digest: Hex([1; 32]),
+            journal_checkpoint: Hex([2; 32]), terms_binding: Hex([3; 32]), capture_manifest: Hex([4; 32]),
+            view_head: Hex([5; 32]), producer_selection: Hex([6; 32]), reference_time: NonZeroU64::MIN,
+            maximum_age_seconds: 2, minimum_successors: 3, minimum_short_send_successors: 4,
+            long_confirmation_seconds: NonZeroU64::MIN,
+        };
+        let mut review = json!({
+            "original_sha256":hex(&[7; 32]), "block_hash":hex(&[8; 32]),
+            "handoff_checks":{"selected_view_candidate":{"status":"checks_passed_in_selected_view", "blockers":[]}},
+        });
+        let missing = result(&review, &pins).unwrap();
+        assert_eq!(missing["status"], "incomplete");
+        assert_eq!(missing["blockers"][0]["reason"], "signed_entry_evidence_required");
+        assert!(missing["selection"].is_null());
+
+        review["handoff_checks"]["entry"] = json!({
+            "current_entry":{"status":"observed"}, "funding_write":{"status":"observed"},
+            "reclaim_policy":{"status":"observed"}, "deadline":{"status":"observed"},
+        });
+        let ready = result(&review, &pins).unwrap();
+        assert_eq!(ready["status"], "checks_passed_in_selected_view");
+        assert_eq!(ready["selection"], json!({
+            "reviewed_checkpoint":hex(&[2; 32]), "review_receipt_digest":hex(&[1; 32]),
+            "original_digest":hex(&[7; 32]), "block_hash":hex(&[8; 32]),
+        }));
+        assert_eq!(ready["action_permission"], "none");
+        review["handoff_checks"]["selected_view_candidate"]["status"] = json!("handoff_outcome_unknown");
+        assert!(result(&review, &pins).unwrap()["selection"].is_null());
+    }
+}
