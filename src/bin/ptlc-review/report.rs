@@ -1,9 +1,9 @@
 use std::num::NonZeroU64;
 
-use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
+use ptlc_swap_engine::{LongOriginalReview, Status, exchange::{CaptureError, Progress, resolution::{FundingSequence, FundingSequenceRelation, LegResolution,
     Observation, Reconciliation, Resolution, review::{self, AfterShortClaim, Depth, EarlyLongWindow, LegDepth,
         PriorShortRejection, RetainedShortRejectionAtHead, Review, ShortSendConfirmation}}},
-    funding::{self, entry::state::trace::{Basis, Fact}}, payout::CreditEvidence,
+    funding::{self, entry::state::trace::{Basis, Fact}}, payout::{Component, CreditEvidence, Observation as PayoutObservation},
     view::{AccountMembership, LongSendContext, MembershipChange, MomentumId, SenderProgress},
     view_history::{Checkpoint, HandoffAccountProgress}};
 use serde_json::{Value, json};
@@ -55,13 +55,16 @@ pub(super) fn credit_evidence(previous: &Observation, current: &Observation) -> 
 }
 
 fn credit_evidence_for_leg(leg: Option<LegResolution>) -> Value {
-    match leg.and_then(LegResolution::credit_evidence) {
-        None => Value::Null,
-        Some(CreditEvidence::ReceiveNotSupplied) => json!({"status":"receive_not_supplied"}),
-        Some(CreditEvidence::SignedReceiveOutsideView { receipt }) => json!({
+    leg.and_then(LegResolution::credit_evidence).map_or(Value::Null, credit_status)
+}
+
+fn credit_status(evidence: CreditEvidence) -> Value {
+    match evidence {
+        CreditEvidence::ReceiveNotSupplied => json!({"status":"receive_not_supplied"}),
+        CreditEvidence::SignedReceiveOutsideView { receipt } => json!({
             "status":"signed_receive_outside_view","block_hash":hex(&receipt.hash),
         }),
-        Some(CreditEvidence::ReceiveInView { receipt, included_at }) => json!({
+        CreditEvidence::ReceiveInView { receipt, included_at } => json!({
             "status":"receive_in_view","block_hash":hex(&receipt.hash),"included_at":momentum(included_at),
         }),
     }
@@ -91,6 +94,54 @@ pub(super) fn long_original(original: LongOriginalReview, membership: Membership
         "before":membership_status(membership.before), "after":membership_status(membership.after),
         "action_permission":"none",
     })
+}
+
+pub(super) fn handoff_outcome(replay: &Reconciliation, block_hash: [u8; 32], membership: MembershipChange)
+    -> Result<Value, &'static str>
+{
+    Ok(json!({
+        "scope":"selected_momentum_windows",
+        "before":handoff_observation(block_hash, membership.before, replay.previous.long)?,
+        "after":handoff_observation(block_hash, membership.after, replay.current.long)?,
+        "account_pool_frontier":"not_established", "finality":"not_established", "action_permission":"none",
+    }))
+}
+
+fn handoff_observation(block_hash: [u8; 32], membership: AccountMembership, long: Option<LegResolution>)
+    -> Result<Value, &'static str>
+{
+    let included = match membership {
+        AccountMembership::Included { momentum } => Some(momentum),
+        AccountMembership::Unobserved | AccountMembership::DifferentBlock { .. } => None,
+    };
+    let observation = match long.map(|leg| leg.unlock.unlock) {
+        Some(Progress::Payout { unlock_hash, unlock_included_at, observation }) => {
+            let send_outside_view = observation == PayoutObservation::OutsideView(Component::UnlockSend);
+            if unlock_hash != block_hash || unlock_included_at != included || send_outside_view != included.is_none() {
+                return Err("handoff_outcome_context");
+            }
+            Some(observation)
+        }
+        _ => None,
+    };
+    let contract_receive = match observation {
+        None | Some(PayoutObservation::OutsideView(Component::UnlockSend)) => json!({"status":"not_established"}),
+        Some(PayoutObservation::AwaitingContractReceive) => json!({"status":"receive_not_supplied"}),
+        Some(PayoutObservation::OutsideView(Component::ContractReceive)) => json!({"status":"outside_selected_view"}),
+        Some(PayoutObservation::MethodErrorInView { parent, included_at }) => json!({
+            "status":"method_error_in_view", "block_hash":hex(&parent.hash), "included_at":momentum(included_at),
+        }),
+        Some(PayoutObservation::PayoutInView(payout) | PayoutObservation::RecipientOutsideView { payout, .. }
+            | PayoutObservation::RecipientInView { payout, .. }) => json!({
+            "status":"payout_in_view", "block_hash":hex(&payout.parent.hash),
+            "payout_block_hash":hex(&payout.child.hash), "included_at":momentum(payout.included_at),
+        }),
+    };
+    Ok(json!({
+        "send":membership_status(membership), "contract_receive":contract_receive,
+        "recipient_credit":observation.and_then(PayoutObservation::credit_evidence)
+            .map_or_else(|| json!({"status":"not_established"}), credit_status),
+    }))
 }
 
 pub(super) fn long_account_context(context: LongSendContext) -> Value {
@@ -574,6 +625,70 @@ mod tests {
         }));
         assert!(result["current"]["long"].is_null());
         assert_eq!(result["action_permission"], "none");
+    }
+
+    #[test]
+    fn handoff_outcome_keeps_payout_and_lost_credit_bound_to_the_selected_send() {
+        let send_at = MomentumId { height: 3, hash: [3; 32] };
+        let paid_at = MomentumId { height: 4, hash: [4; 32] };
+        let credited_at = MomentumId { height: 7, hash: [7; 32] };
+        let parent = AccountHeader { height: 2, address: [2; 20], hash: [2; 32] };
+        let child = AccountHeader { height: 1, hash: [5; 32], ..parent };
+        let receipt = AccountHeader { height: 9, address: [9; 20], hash: [9; 32] };
+        let payout = ConfirmedPayout { parent, child, included_at: paid_at };
+        let block_hash = [10; 32];
+        let send = AccountMembership::Included { momentum: send_at };
+        let leg = |observation| Some(LegResolution {
+            unlock: LegObservation {
+                funding: funding::Observation::AcceptedInView { send_included_at: send_at, receive: parent,
+                    receive_included_at: send_at },
+                unlock: Progress::Payout { unlock_hash: block_hash, unlock_included_at: Some(send_at), observation },
+            },
+            reclaim: None,
+            resolution: Resolution::Unresolved,
+        });
+        let credited = PayoutObservation::RecipientInView { payout, receipt, included_at: credited_at };
+        let unplaced = PayoutObservation::RecipientOutsideView { payout, receipt };
+        let checkpoint = Checkpoint { digest: [11; 32], snapshot: [12; 32], tip: credited_at, relation_to_previous: None };
+        let replay = Reconciliation {
+            baseline: checkpoint, head: Checkpoint { digest: [13; 32], tip: paid_at, ..checkpoint },
+            relation: ptlc_swap_engine::view::Relation::ShorterPrefix,
+            previous: Observation { tip: credited_at, short: None, long: leg(credited), funding_sequence: None },
+            current: Observation { tip: paid_at, short: None, long: leg(unplaced), funding_sequence: None },
+        };
+        let membership = MembershipChange { relation: replay.relation, before: send, after: send };
+        let outcome = handoff_outcome(&replay, block_hash, membership).unwrap();
+        assert_eq!(outcome["before"]["contract_receive"], json!({
+            "status":"payout_in_view", "block_hash":hex(&parent.hash),
+            "payout_block_hash":hex(&child.hash), "included_at":momentum(paid_at),
+        }));
+        assert_eq!(outcome["after"]["contract_receive"], outcome["before"]["contract_receive"]);
+        assert_eq!(outcome["before"]["recipient_credit"], json!({
+            "status":"receive_in_view", "block_hash":hex(&receipt.hash), "included_at":momentum(credited_at),
+        }));
+        assert_eq!(outcome["after"]["recipient_credit"], json!({
+            "status":"signed_receive_outside_view", "block_hash":hex(&receipt.hash),
+        }));
+        assert_eq!(outcome["action_permission"], "none");
+        assert_eq!(handoff_outcome(&replay, [14; 32], membership), Err("handoff_outcome_context"));
+        let same_height_fork = AccountMembership::Included { momentum: MomentumId { hash: [15; 32], ..send_at } };
+        assert_eq!(handoff_observation(block_hash, same_height_fork, leg(credited)), Err("handoff_outcome_context"));
+
+        let rejected = PayoutObservation::MethodErrorInView { parent, included_at: paid_at };
+        let result = handoff_observation(block_hash, send, leg(rejected)).unwrap();
+        assert_eq!(result["contract_receive"], json!({
+            "status":"method_error_in_view", "block_hash":hex(&parent.hash), "included_at":momentum(paid_at),
+        }));
+        assert_eq!(result["recipient_credit"], json!({"status":"not_established"}));
+        let pending = handoff_observation(block_hash, send, leg(PayoutObservation::AwaitingContractReceive)).unwrap();
+        assert_eq!(pending["contract_receive"], json!({"status":"receive_not_supplied"}));
+        let other = AccountMembership::DifferentBlock { momentum: send_at, block_hash: [16; 32] };
+        let incomplete = handoff_observation(block_hash, other, None).unwrap();
+        assert_eq!(incomplete["send"]["status"], "different_block_at_position");
+        assert_eq!(incomplete["contract_receive"], json!({"status":"not_established"}));
+        let mut missing_send = leg(credited).unwrap();
+        missing_send.unlock.unlock = Progress::Payout { unlock_hash: block_hash, unlock_included_at: None, observation: credited };
+        assert_eq!(handoff_observation(block_hash, other, Some(missing_send)), Err("handoff_outcome_context"));
     }
 
     #[test]

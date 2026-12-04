@@ -1454,6 +1454,18 @@ the selected view has changed.
 [Native candidate verification](evidence/nom-handoff-candidate-native.json).
 [Native signed entry candidate verification](evidence/nom-handoff-entry-native.json).
 
+Set `include_handoff_outcome` on `policy.retained_long_original` to bind
+the observed outcome to the recorded handoff. It requires a selected
+handoff record and its exact long original. For each of the baseline and
+head windows, the report identifies the send's membership, the linked
+contract receive status and the evidence of recipient credit. A payout
+in the view can coexist with an unobserved credit or a signed recipient
+receive outside that view. A method error has no payout evidence.
+The receipt binds both windows to the recorded selection and original.
+The journal phase stays `handoff_outcome_unknown`. Account-pool frontier
+and finality stay unestablished, with `action_permission: "none"`.
+[Native handoff outcome evidence](evidence/nom-handoff-outcome-native.json).
+
 Set `include_account_progress` in the same object to include the exact
 retained short send's membership and the highest observed account height
 for the long sender at both checkpoints. The long report distinguishes

@@ -2997,6 +2997,11 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     assert_eq!(retained_files(&root), archived);
 
     assert_handoff_link_error(check_handoff_receipt(&input, &receipt, &pin), "handoff_selection_unavailable");
+    let mut outcome_config = config.clone();
+    outcome_config["policy"]["retained_long_original"]["include_handoff_outcome"] = json!(true);
+    write(&outcome_config);
+    assert_error(review(&input), "handoff_selection_unavailable");
+    write(&config);
     let document: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
     let review_receipt_digest: [u8; 32] = bytes(&document["digest"]);
     let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
@@ -3075,6 +3080,26 @@ fn retained_long_review_binds_the_exact_tail_and_same_view_membership() {
     fs::write(&after_receipt, output.stdout).unwrap();
     assert!(verify_receipt(&input, &after_receipt).status.success());
     assert_handoff_link_error(check_handoff_receipt(&input, &after_receipt, &tail), "handoff_receipt_digest_mismatch");
+    config["policy"]["retained_long_original"]["include_handoff_outcome"] = json!(true);
+    write(&config);
+    let output = make_receipt(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let long = &document["payload"]["report"]["retained_long_original"];
+    assert_eq!(long["selected_handoff"], report["retained_long_original"]["selected_handoff"]);
+    assert_eq!(long["journal_phase"], "handoff_outcome_unknown");
+    let missing = json!({
+        "send":{"status":"outside_selected_view"}, "contract_receive":{"status":"not_established"},
+        "recipient_credit":{"status":"not_established"},
+    });
+    assert_eq!(long["handoff_outcome"], json!({
+        "scope":"selected_momentum_windows", "before":missing, "after":missing,
+        "account_pool_frontier":"not_established", "finality":"not_established", "action_permission":"none",
+    }));
+    assert_error(verify_receipt(&input, &after_receipt), "receipt_mismatch");
+    let outcome_receipt = root.join("handoff outcome receipt.json");
+    fs::write(&outcome_receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &outcome_receipt).status.success());
     assert_eq!(retained_files(&root), archived);
 }
 

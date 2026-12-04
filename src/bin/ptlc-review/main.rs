@@ -73,6 +73,8 @@ struct LongOriginalPins {
     #[serde(default)]
     include_handoff_candidate: bool,
     #[serde(default)]
+    include_handoff_outcome: bool,
+    #[serde(default)]
     include_entry_handoff_checks: bool,
     frontier_entry_capture: Option<EntryCaptureFiles>,
     entry_patch_window: Option<Vec<entry_patch::FilePin>>,
@@ -242,20 +244,25 @@ fn evaluate<'terms>(
         let progress = (pins.include_account_progress || include_sender).then(||
             history.reconcile_handoff_account_progress(baseline, head, &journal)
                 .map_err(|_| "handoff_account_progress")).transpose()?;
-        let mut long_report = if let Some(context) = context {
-            let mut result = report::long_original(original, context.send);
-            result["account_context"] = report::long_account_context(context);
-            result
-        } else {
-            let change = history.reconcile_retained_send(baseline, head, &journal, view::Leg::Long)
-                .map_err(|_| "long_membership")?;
-            report::long_original(original, change)
+        let membership = match context {
+            Some(context) => context.send,
+            None => history.reconcile_retained_send(baseline, head, &journal, view::Leg::Long)
+                .map_err(|_| "long_membership")?,
         };
+        let mut long_report = report::long_original(original, membership);
+        if let Some(context) = context {
+            long_report["account_context"] = report::long_account_context(context);
+        }
         if let Some(selection) = journal.selected_handoff().map_err(config::journal_error)? {
             long_report["selected_handoff"] = json!({
                 "reviewed_checkpoint":config::hex(&selection.reviewed_checkpoint),
                 "review_receipt_digest":config::hex(&selection.review_receipt_digest),
             });
+            if pins.include_handoff_outcome {
+                long_report["handoff_outcome"] = report::handoff_outcome(&evaluated.reconciliation, original.block_hash, membership)?;
+            }
+        } else if pins.include_handoff_outcome {
+            return Err("handoff_selection_unavailable");
         }
         if let Some(progress) = progress.filter(|_| pins.include_account_progress) {
             long_report["account_progress"] = report::handoff_account_progress(progress);
