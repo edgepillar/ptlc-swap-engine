@@ -394,6 +394,30 @@ independent rerun require separate evidence.
 [macOS timing policy evidence](evidence/nom-handoff-receipt-policy-native.json).
 [Linux timing policy evidence](evidence/nom-handoff-receipt-policy-native-linux-arm64.json).
 
+### Replay after the journal and view history advance
+
+Engine `0e1916ab6d61f283053c0a364b18b1a38b16657f` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 25 selected cases on
+macOS ARM64 and 50 on the offline Linux ARM64 guest. The replay case
+records a handoff, appends a shorter view and reproduces the exact
+earlier receipt under shared locks. It refuses a stale journal pin, a
+later required checkpoint, altered report inputs and an unavailable
+view archive. The saved journals and archives stay byte-identical.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-receipt-replay \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker verifies both platforms' original command streams. With the
+two Git repositories alone, `--source-only "$EVIDENCE_REVISION"` checks
+the source inventory and receipt bindings at the commit containing the
+Linux evidence. A replay match continues to report an unknown handoff
+outcome with no action permission.
+[macOS historical replay evidence](evidence/nom-handoff-receipt-replay-native.json).
+[Linux historical replay evidence](evidence/nom-handoff-receipt-replay-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference

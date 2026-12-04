@@ -34,6 +34,7 @@ ENGINE_AND_CORE_STAGES = {
     "nom_send": "TESTS_NOM_SEND",
     "nom_unlock": "TESTS_NOM_UNLOCK",
 }
+RECEIPT_SCOPES = ("handoff-receipt-link", "handoff-receipt-policy", "handoff-receipt-replay")
 
 
 def workspace_files(engine, core, revisions):
@@ -285,7 +286,7 @@ def check_handoff_receipt_macos(object_roots, engine, revision, report, *, scope
 
 
 def check_selected_handoff(object_roots, engine, core, *, scope="selected-handoff", evidence_revision=None):
-    receipt_scope = scope in ("handoff-receipt-link", "handoff-receipt-policy")
+    receipt_scope = scope in RECEIPT_SCOPES
     if evidence_revision is not None:
         require(receipt_scope and not object_roots and GIT_ID.fullmatch(evidence_revision),
                 "Source-only verification needs an exact receipt evidence revision")
@@ -304,6 +305,7 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
         "capture-short-send-depth": "short-send-depth",
         "handoff-receipt-link": "capture-short-send-depth",
         "handoff-receipt-policy": "handoff-receipt-link",
+        "handoff-receipt-replay": "handoff-receipt-policy",
     }[scope]
     selected = json.loads(read_evidence(f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
@@ -414,9 +416,11 @@ if __name__ == "__main__":
                            const="handoff-receipt-link", help="Verify the receipt linkage native test streams")
     selection.add_argument("--handoff-receipt-policy", dest="handoff_scope", action="store_const",
                            const="handoff-receipt-policy", help="Verify the recorded timing policy native test streams")
+    selection.add_argument("--handoff-receipt-replay", dest="handoff_scope", action="store_const",
+                           const="handoff-receipt-replay", help="Verify the historical receipt replay native test streams")
     args = parser.parse_args()
-    if args.source_only is not None and args.handoff_scope not in ("handoff-receipt-link", "handoff-receipt-policy"):
-        parser.error("--source-only requires a receipt linkage or policy selection")
+    if args.source_only is not None and args.handoff_scope not in RECEIPT_SCOPES:
+        parser.error("--source-only requires a handoff receipt selection")
     try:
         if args.zero_amount:
             result = check_zero_amount(args.object_root, ENGINE, args.core)

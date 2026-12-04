@@ -1652,7 +1652,9 @@ ptlc-review --replay-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOU
 The command checks the current journal against the independent tail pin
 and its recorded handoff selection. It replays the pre-handoff journal and
 the original reviewed view head under shared locks and compares the
-recomputed receipt byte for byte. A successful `replayed_match` preserves
+recomputed receipt byte for byte. Both backing logs must validate in full.
+The replay selects evidence only through the recorded checkpoints.
+A successful `replayed_match` preserves
 `handoff_outcome_unknown` and reports `action_permission: "none"`.
 [Native handoff replay evidence](evidence/nom-handoff-receipt-replay-native.json).
 
