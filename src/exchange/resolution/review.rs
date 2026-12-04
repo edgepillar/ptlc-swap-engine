@@ -31,6 +31,7 @@ pub enum Error {
     Replay(ReplayError),
     ConfirmationOutsideView(MomentumId),
     RetainedShortRejection,
+    RetainedHandoffOutcome,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,6 +165,23 @@ pub struct PriorTransferPlacement {
     pub credit: Option<AccountMembership>,
 }
 
+/// Placement of the exact headers from an earlier verified long Unlock outcome.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HandoffOutcomePlacement {
+    pub send: AccountMembership,
+    pub contract_receive: AccountMembership,
+    pub payout_child: Option<AccountMembership>,
+    pub signed_recipient_receive: Option<AccountMembership>,
+}
+
+#[derive(Debug)]
+pub struct RetainedHandoffOutcome {
+    pub source: RetainedResolution,
+    pub send_included_at: MomentumId,
+    pub previous: HandoffOutcomePlacement,
+    pub current: HandoffOutcomePlacement,
+}
+
 #[derive(Debug)]
 pub struct CaptureComparison {
     pub branch: BranchComparison,
@@ -212,6 +230,29 @@ pub(crate) fn prior_transfer_placement(
         payout_child: current.membership_at(&transfer.payout.child)?,
         credit: transfer.credit.map(|(header, _)| current.membership_at(&header)).transpose()?,
     }))
+}
+
+pub(crate) fn retained_handoff_outcome(
+    source: RetainedResolution, retained_send: AccountHeader, previous: &View, current: &View,
+) -> Result<RetainedHandoffOutcome, Error> {
+    let leg = source.observation.long.ok_or(Error::RetainedHandoffOutcome)?;
+    let Progress::Payout { unlock_hash, unlock_included_at: Some(send_included_at), observation } = leg.unlock.unlock
+        else { return Err(Error::RetainedHandoffOutcome); };
+    if unlock_hash != retained_send.hash {
+        return Err(Error::RetainedHandoffOutcome);
+    }
+    let placement = |view: &View| -> Result<HandoffOutcomePlacement, Error> {
+        let view_error = |error| Error::History(view_history::Error::View(error));
+        let (_, contract_receive) = leg.unlock_receive_placement(view).map_err(view_error)?
+            .ok_or(Error::RetainedHandoffOutcome)?;
+        let payout_child = observation.payout().map(|payout| view.membership_at(&payout.child))
+            .transpose().map_err(view_error)?;
+        let signed_recipient_receive = leg.signed_receive_placement(view).map_err(view_error)?
+            .map(|receive| receive.membership);
+        Ok(HandoffOutcomePlacement { send: view.membership_at(&retained_send).map_err(view_error)?,
+            contract_receive, payout_child, signed_recipient_receive })
+    };
+    Ok(RetainedHandoffOutcome { source, send_included_at, previous: placement(previous)?, current: placement(current)? })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

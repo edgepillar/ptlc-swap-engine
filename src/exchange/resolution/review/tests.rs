@@ -77,6 +77,64 @@ fn previous_unlock_receive_placement_handles_payout_and_method_error() {
 }
 
 #[test]
+fn retained_long_outcome_is_projected_across_repeated_receive_omissions() {
+    use crate::{HandoffSelection, exchange::tests::scenario};
+
+    let test = scenario();
+    let mut journal = test.journal();
+    let send = test.windows[2].2[1];
+    let original_digest = journal.state.long.as_ref().unwrap().original_digest;
+    let reviewed_checkpoint = journal.checkpoint().unwrap();
+    journal.prepare_selected_handoff(HandoffSelection { reviewed_checkpoint, original_digest, block_hash: send.hash,
+        review_receipt_digest: [7; 32] }).unwrap();
+    let tail = journal.checkpoint().unwrap();
+    let model = |rows: &[_]| fixture_model_window(test.terms.chain_id, test.anchor, rows);
+    let observe = |view: &View, receive| {
+        let long = Evidence { unlock: crate::exchange::LegEvidence { unlock_receive: receive, ..test.long.proof(&[]) },
+            reclaim: None };
+        super::super::observe(&journal, view, &test.funding, &test.assets, None, Some(long)).unwrap()
+    };
+    let retained = |view: &View, receive| RetainedResolution {
+        digest: [8; 32], capture_journal_checkpoint: Some(tail),
+        checkpoint: Checkpoint { digest: [9; 32], snapshot: [10; 32], tip: view.tip(), relation_to_previous: None },
+        observation: observe(view, receive),
+    };
+    let full = model(&test.windows);
+    let shortened = model(&test.windows[..3]);
+    for view in [&full, &shortened] {
+        assert!(matches!(observe(view, None).long.unwrap().unlock.unlock,
+            Progress::Payout { observation: payout::Observation::AwaitingContractReceive, .. }));
+    }
+    let payout_bytes = serde_json::to_vec(&test.long.unlock_receive).unwrap();
+    let payout = retained_handoff_outcome(retained(&full, Some(&payout_bytes)), send, &full, &shortened).unwrap();
+    assert_eq!(payout.send_included_at, test.windows[2].0);
+    assert_eq!(payout.previous.send, payout.current.send);
+    assert_eq!(payout.previous.contract_receive, AccountMembership::Included { momentum: test.windows[3].0 });
+    assert_eq!(payout.current.contract_receive, AccountMembership::Unobserved);
+    assert_eq!(payout.current.payout_child, Some(AccountMembership::Unobserved));
+
+    let (failure, failure_bytes) = test.long_method_error();
+    let mut rows = test.windows.clone();
+    rows[3].2 = vec![failure];
+    let failed = model(&rows);
+    let mut fork = rows.clone();
+    fork[3].0.hash = [96; 32];
+    fork[3].2[0].hash = [97; 32];
+    let replaced = model(&fork);
+    let outcome = retained_handoff_outcome(retained(&failed, Some(&failure_bytes)), send, &failed, &replaced).unwrap();
+    assert_eq!(outcome.previous.contract_receive, AccountMembership::Included { momentum: rows[3].0 });
+    assert_eq!(outcome.current.contract_receive,
+        AccountMembership::DifferentBlock { momentum: fork[3].0, block_hash: [97; 32] });
+    assert_eq!(outcome.previous.payout_child, None);
+    assert!(matches!(retained_handoff_outcome(retained(&full, None), send, &full, &shortened),
+        Err(Error::RetainedHandoffOutcome)));
+    let different = AccountHeader { hash: [98; 32], ..send };
+    assert!(matches!(retained_handoff_outcome(retained(&full, Some(&payout_bytes)), different, &full, &shortened),
+        Err(Error::RetainedHandoffOutcome)));
+    assert_eq!(journal.checkpoint().unwrap(), tail);
+}
+
+#[test]
 fn depth_refuses_an_equal_height_momentum_from_another_branch() {
     let view = fixture_model_window(69, momentum(20), &[(momentum(21), 101, vec![])]);
     let alternative = MomentumId { hash: [4; 32], ..momentum(21) };

@@ -1892,6 +1892,23 @@ transport, finality and action authority unestablished.
 [macOS recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native.json).
 [Linux recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native-linux-arm64.json).
 
+When both compared captures omit the long Unlock receive, also set
+`policy.retained_handoff_outcome` to the independently retained manifest
+digest that verified its payout or method error. This option requires
+`policy.recorded_handoff`. The selected manifest must carry the exact
+selected journal tail and precede the previous capture in the same
+history. Replaying the source verifies the exact retained long Unlock.
+
+The `recorded_handoff.retained_outcome` section identifies the source
+manifest, snapshot, journal checkpoint and verified historical outcome.
+It checks the placement of its exact send, contract receive, payout child
+and available signed recipient receive in both compared views. Each
+placement records whether the send still has the same confirming momentum.
+The two captures' own outcome fields keep their original meaning. The
+comparison receipt binds the source and both projections, and the
+inventory includes the source manifest and its RPC receipts.
+[macOS retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native.json).
+
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest
 binds the recorded bytes. The optional timing policy measures age from each

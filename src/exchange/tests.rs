@@ -144,6 +144,14 @@ impl Scenario {
         (header, wire(&failure))
     }
 
+    pub(super) fn long_method_error(&self) -> (AccountHeader, Vec<u8>) {
+        let mut failure = self.long.unlock_receive.clone();
+        failure["data"] = Value::from(STANDARD.encode(2u64.to_be_bytes()));
+        failure["descendantBlocks"] = json!([]);
+        let header = rehash(&mut failure, self.windows[2].0, self.windows[2].2[0], &[]);
+        (header, wire(&failure))
+    }
+
     pub(super) fn journal(&self) -> RecoveryJournal<'_> {
         self.journal_at(&directory())
     }

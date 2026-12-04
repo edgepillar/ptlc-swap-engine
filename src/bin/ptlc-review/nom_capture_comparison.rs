@@ -4,8 +4,9 @@ use ptlc_swap_engine::{Error as JournalError, HandoffSelection, PreparedTerms, R
     exchange::{CaptureArchive, CaptureError, Progress, RetainedResolution,
     resolution::{LegResolution, Resolution, SignedReceivePlacement,
         review::{CaptureComparison, CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy, CaptureTimingReview,
-            Depth, EarlyLongWindow, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
-    view::{AccountMembership, Leg}, view_history::{ReviewHistory, ViewHistory}};
+            Depth, EarlyLongWindow, HandoffOutcomePlacement, PriorTransferPlacement, RetainedHandoffOutcome,
+            RetainedShortAdmission, ShortAdmissionKind}}},
+    view::{AccountMembership, Leg}, view_history::{Error as HistoryError, ReviewHistory, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -29,6 +30,7 @@ struct Policy {
     minimum_short_send_successors: Option<u64>,
     retained_short_rejection: Option<Hex<32>>,
     recorded_handoff: Option<RecordedHandoffPins>,
+    retained_handoff_outcome: Option<Hex<32>>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +95,10 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
         return Err("journal_tail_mismatch");
     }
     let handoff = inputs.policy.recorded_handoff.as_ref().map(|pins| pins.select(&journal)).transpose()?;
+    let retained_handoff = inputs.policy.retained_handoff_outcome.map(|digest| digest.0);
+    if retained_handoff.is_some() && handoff.is_none() {
+        return Err("recorded_handoff_required");
+    }
     let directories = &inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, inputs.anchor, producers, None)
         .map_err(|_| "view_history")?;
@@ -208,6 +214,15 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             return Err("current_capture_journal_checkpoint_required");
         }
         result["recorded_handoff"] = compare_recorded_handoff(handoff, &compared, &history, &journal)?;
+        if let Some(digest) = retained_handoff {
+            let retained = captures.replay_earlier_handoff_outcome(&rpc, &journal, &history, &digest,
+                &compared.previous.checkpoint.digest, &compared.current.checkpoint.digest,
+                &inputs.funding, &inputs.assets).map_err(|error| match error {
+                    CaptureError::History(HistoryError::CheckpointOrder) => "retained_handoff_outcome_order",
+                    other => report::error(other),
+                })?;
+            result["recorded_handoff"]["retained_outcome"] = retained_outcome(handoff, &retained)?;
+        }
     }
     if !include_inventory {
         return Ok(result);
@@ -223,6 +238,11 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     if let Some(retained) = compared.retained_short_rejection {
         let (file, receipts) = captures.resolution_files(&journal, &retained.capture_manifest).map_err(report::error)?;
         manifests["retained_short_rejection"] = fingerprint(file);
+        selected.extend(receipts);
+    }
+    if let Some(digest) = retained_handoff {
+        let (file, receipts) = captures.resolution_files(&journal, &digest).map_err(report::error)?;
+        manifests["retained_handoff_outcome"] = fingerprint(file);
         selected.extend(receipts);
     }
     let exchanges = selected.into_iter().map(|receipt| {
@@ -275,6 +295,25 @@ fn compare_recorded_handoff(selection: HandoffSelection, compared: &CaptureCompa
         "previous_contract_receive_in_current":contract_receive, "previous_payout_in_current":payout,
         "previous_signed_credit_in_current":signed_credit, "account_pool_frontier":"not_established",
         "transport_outcome":"not_established", "finality":"not_established", "action_permission":"none",
+    }))
+}
+
+fn retained_outcome(selection: HandoffSelection, retained: &RetainedHandoffOutcome) -> Result<Value, &'static str> {
+    let source = &retained.source;
+    let journal_checkpoint = source.capture_journal_checkpoint.ok_or("retained_handoff_outcome")?;
+    let confirming = AccountMembership::Included { momentum: retained.send_included_at };
+    let placement = |value: HandoffOutcomePlacement| json!({
+        "send":membership_status(value.send), "same_send_confirmation":value.send == confirming,
+        "contract_receive":membership_status(value.contract_receive),
+        "payout_child":value.payout_child.map(membership_status),
+        "signed_recipient_receive":value.signed_recipient_receive.map(membership_status),
+    });
+    Ok(json!({
+        "capture_manifest":hex(&source.digest), "checkpoint":hex(&source.checkpoint.digest),
+        "snapshot":hex(&source.checkpoint.snapshot), "journal_checkpoint":hex(&journal_checkpoint),
+        "source":report::handoff_observation(selection.block_hash, confirming, source.observation.long)?,
+        "previous_placement":placement(retained.previous), "current_placement":placement(retained.current),
+        "action_permission":"none",
     }))
 }
 
@@ -397,6 +436,44 @@ mod tests {
     use super::*;
     use ptlc_swap_engine::{exchange::{LegObservation, resolution::Observation}, funding,
         payout, view::{AccountHeader, MomentumId}, view_history::Checkpoint};
+
+    #[test]
+    fn retained_handoff_outcome_receipt_binds_the_source_and_both_placements() {
+        let selected = HandoffSelection { reviewed_checkpoint: [1; 32], original_digest: [2; 32],
+            block_hash: [3; 32], review_receipt_digest: [4; 32] };
+        let send_at = MomentumId { height: 5, hash: [5; 32] };
+        let receive_at = MomentumId { height: 6, hash: [6; 32] };
+        let receive = AccountHeader { height: 7, hash: [7; 32], address: [8; 20] };
+        let old = LegResolution {
+            unlock: LegObservation { funding: funding::Observation::AwaitingReceive { send_included_at: send_at },
+                unlock: Progress::Payout { unlock_hash: selected.block_hash, unlock_included_at: Some(send_at),
+                    observation: payout::Observation::MethodErrorInView { parent: receive, included_at: receive_at } } },
+            reclaim: None, resolution: Resolution::Unresolved,
+        };
+        let retained = RetainedResolution { digest: [9; 32], capture_journal_checkpoint: Some([10; 32]),
+            checkpoint: Checkpoint { digest: [11; 32], snapshot: [12; 32], tip: receive_at, relation_to_previous: None },
+            observation: Observation { tip: receive_at, short: None, long: Some(old), funding_sequence: None } };
+        let previous = HandoffOutcomePlacement {
+            send: AccountMembership::Included { momentum: send_at },
+            contract_receive: AccountMembership::Included { momentum: receive_at },
+            payout_child: None, signed_recipient_receive: None,
+        };
+        let mut outcome = RetainedHandoffOutcome { source: retained, send_included_at: send_at, previous,
+            current: HandoffOutcomePlacement { send: AccountMembership::Included { momentum: MomentumId { hash: [13; 32], ..send_at } },
+                contract_receive: AccountMembership::Unobserved, ..previous } };
+        let proof = retained_outcome(selected, &outcome).unwrap();
+        assert_eq!(proof["source"]["contract_receive"]["status"], "method_error_in_view");
+        assert_eq!(proof["source"]["contract_receive"]["block_hash"], hex(&receive.hash));
+        assert_eq!(proof["previous_placement"]["same_send_confirmation"], true);
+        assert_eq!(proof["current_placement"]["same_send_confirmation"], false);
+        assert_eq!(proof["current_placement"]["contract_receive"]["status"], "outside_selected_view");
+        assert_eq!(proof["action_permission"], "none");
+        let issued = NOM_CAPTURE_COMPARISON.issue_bounded(json!({"retained_outcome":proof})).unwrap();
+        outcome.source.digest = [14; 32];
+        let changed = retained_outcome(selected, &outcome).unwrap();
+        let replay = NOM_CAPTURE_COMPARISON.issue_bounded(json!({"retained_outcome":changed})).unwrap();
+        assert_ne!(issued.digest, replay.digest);
+    }
 
     #[test]
     fn short_depth_uses_each_capture_tip_and_preserves_expired_confirmation() {

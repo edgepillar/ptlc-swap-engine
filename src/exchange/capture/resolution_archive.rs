@@ -468,6 +468,45 @@ impl CaptureArchive {
         Self::replay_checked_resolution(rpc_archive, history.source_id(), manifest, checkpoint, &view, evidence, funding, assets)
     }
 
+    /// Replay a verified long Unlock outcome retained at the exact selected handoff's journal tail.
+    /// Project its headers into two later views without interpreting placement as execution.
+    pub fn replay_earlier_handoff_outcome(
+        &self,
+        rpc_archive: &ExchangeArchive,
+        journal: &ReviewJournal<'_>,
+        history: &ReviewHistory,
+        digest: &Hash,
+        previous: &Hash,
+        current: &Hash,
+        funding: &funding::Opening,
+        assets: &payout::Opening,
+    ) -> Result<resolution::review::RetainedHandoffOutcome, CaptureError> {
+        use resolution::review::{Error, retained_handoff_outcome};
+
+        let history = history.history();
+        let live = journal.journal();
+        let manifest = self.read_resolution_manifest(live, digest)?;
+        if journal.selected_handoff().map_err(CaptureError::Journal)?.is_none()
+            || manifest.record.journal_checkpoint != Some(journal.checkpoint().map_err(CaptureError::Journal)?)
+        {
+            return Err(CaptureError::ResolutionReview(Error::RetainedHandoffOutcome));
+        }
+        let pair = history.checked_pair(previous).map_err(CaptureError::History)?
+            .ok_or(CaptureError::ResolutionReview(Error::EmptyHistory))?;
+        if pair.head.digest != *current {
+            return Err(CaptureError::ResolutionReview(Error::HeadMismatch { recorded: pair.head.digest }));
+        }
+        let after = pair.after.as_ref().ok_or(CaptureError::CheckpointSelection)?;
+        let (checkpoint, view) = history.checked_earlier_view(&manifest.record.checkpoint, previous)
+            .map_err(CaptureError::History)?;
+        let source = Self::replay_checked_resolution(rpc_archive, history.source_id(), manifest, checkpoint, &view,
+            live.evidence(), funding, assets)?;
+        let send = crate::view::retained_header(live, Leg::Long)
+            .map_err(|error| CaptureError::History(crate::view_history::Error::View(error)))?;
+        journal.checkpoint().map_err(CaptureError::Journal)?;
+        retained_handoff_outcome(source, send, &pair.before, after).map_err(CaptureError::ResolutionReview)
+    }
+
     fn replay_checked_resolution(
         rpc_archive: &ExchangeArchive,
         source_id: Hash,

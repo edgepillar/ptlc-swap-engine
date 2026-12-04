@@ -2466,6 +2466,10 @@ fn same_source_comparison_binds_the_exact_recorded_handoff_across_a_rollback() {
     let archives = CaptureArchive::open(&inputs.directories.captures).unwrap();
     let (_, receipts) = archives.resolution_files(&inputs.open_journal(&terms).unwrap(), &inputs.capture_manifest.0).unwrap();
     let [short_create] = receipts.as_slice() else { panic!("expected the earlier short Create receipt"); };
+    let source_path = inputs.directories.captures.join(format!("{}.nswap", hex(&inputs.capture_manifest.0)));
+    let source_bytes = fs::read(source_path).unwrap();
+    let source_fields = source_bytes.strip_prefix(b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v2\0").unwrap();
+    let source_head: [u8; 32] = source_fields[32..64].try_into().unwrap();
     let selection = ptlc_swap_engine::HandoffSelection {
         reviewed_checkpoint: original.checkpoint, original_digest: original.original_digest,
         block_hash: original.block_hash, review_receipt_digest: bytes(&preflight_pins["receipt_digest"]),
@@ -2483,6 +2487,8 @@ fn same_source_comparison_binds_the_exact_recorded_handoff_across_a_rollback() {
         evidence()).unwrap();
     journal.prepare_selected_handoff(selection).unwrap();
     let tail = journal.checkpoint().unwrap();
+    let source = archives.retain_resolution_at(&rpc, &journal, &history, &source_head, &inputs.funding, &inputs.assets,
+        evidence()).unwrap();
     let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
     let head = history.append(91, &transcript(&signed_entries(&signed)[..1])).unwrap();
     let current = archives.retain_resolution_at(&rpc, &journal, &history, &head.digest, &inputs.funding, &inputs.assets,
@@ -2556,6 +2562,17 @@ fn same_source_comparison_binds_the_exact_recorded_handoff_across_a_rollback() {
         changed["policy"]["recorded_handoff"][name] = json!(hex(&[90; 32]));
         expect_error(command("--compare-captures", &changed), "ptlc-nom-capture-comparison-error-v1", "handoff_selection_mismatch");
     }
+    let mut retained = config.clone();
+    retained["policy"]["retained_handoff_outcome"] = json!(hex(&source.digest));
+    expect_error(command("--compare-captures", &retained), "ptlc-nom-capture-comparison-error-v1", "retained_handoff_outcome");
+    expect_error(command("--capture-comparison-receipt", &retained), "ptlc-nom-capture-comparison-receipt-error-v1",
+        "retained_handoff_outcome");
+    retained["policy"]["retained_handoff_outcome"] = json!(hex(&current.digest));
+    expect_error(command("--compare-captures", &retained), "ptlc-nom-capture-comparison-error-v1",
+        "retained_handoff_outcome_order");
+    retained["policy"].as_object_mut().unwrap().remove("recorded_handoff");
+    expect_error(command("--compare-captures", &retained), "ptlc-nom-capture-comparison-error-v1",
+        "recorded_handoff_required");
     config["capture_manifest"]["current"] = json!(legacy_digest);
     expect_error(command("--compare-captures", &config), "ptlc-nom-capture-comparison-error-v1",
         "current_capture_journal_checkpoint_required");

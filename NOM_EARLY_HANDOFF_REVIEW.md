@@ -570,6 +570,24 @@ failure, and verifies the tested source projection. With Git objects alone,
 `--source-only "$EVIDENCE_REVISION"` verifies the source projection and
 reports the recorded counts.
 
+### Recheck a retained outcome after repeated omissions
+
+An independently selected earlier capture can supply a verified long
+Unlock receive that both later captures omit. The replay requires the
+same recorded handoff journal tail and a source view strictly earlier
+than the pair. It reports the source's verified outcome and checks the
+exact send, contract receive, payout child and signed recipient receive
+where available in each later view. Receive placement alone supplies
+no current execution or action authority.
+
+The macOS ARM64 run passed 35 selected cases. The model uses retained
+synthetic account blocks with modeled momentum windows. It compares
+omitted payout evidence after a rollback and omitted method-error
+evidence after replacement. The receipt test binds the source and the
+two placements. The CLI refuses a source without a verified outcome,
+an out-of-order source, and a source selection without handoff pins.
+[macOS retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference
