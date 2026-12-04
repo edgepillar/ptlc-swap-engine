@@ -143,7 +143,7 @@ fn record_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pin
     }))
 }
 
-fn selection_report(selection: &HandoffSelection) -> Value {
+pub(super) fn selection_report(selection: &HandoffSelection) -> Value {
     json!({
         "reviewed_checkpoint":hex(&selection.reviewed_checkpoint), "original_digest":hex(&selection.original_digest),
         "block_hash":hex(&selection.block_hash), "review_receipt_digest":hex(&selection.review_receipt_digest),

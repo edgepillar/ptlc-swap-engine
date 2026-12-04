@@ -535,6 +535,27 @@ The checker matches the original test streams and the source inventory.
 With Git objects alone, use `--source-only "$EVIDENCE_REVISION"` to
 verify the source projection and read the reported test counts.
 
+### Compare one recorded handoff across retained views
+
+The same-source capture comparison can pin the exact handoff selection to
+both replays. The current capture must retain its journal checkpoint. The
+report shows the exact long Unlock in each view and checks the placement of
+its earlier contract receive, payout and signed recipient receive in the
+current view when available. This includes earlier method-error receives
+whose headers are absent from the new capture. A placement is evidence
+within the selected momentum window. Current execution, transport and
+finality remain separate.
+
+The macOS ARM64 run passed 33 selected cases. The CLI test compares signed
+view snapshots across a shorter prefix, binds the recorded selection to
+the comparison receipt and refuses a mismatched pin or a current manifest
+without a journal checkpoint. It holds both stores read-only. A separate
+model checks the exact earlier payout and method-error receive headers
+against inclusion, rollback and replacement. The first macOS run captured
+the same prefix on both sides of the CLI test. Its original failure streams
+remain linked from the corrected run.
+[macOS recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference

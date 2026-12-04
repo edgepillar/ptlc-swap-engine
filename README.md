@@ -1806,6 +1806,11 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
 - Optional `policy.include_prior_receive_placement` to look for a previously
   verified signed recipient receive in the current view, including when the
   current manifest omits that receive.
+- Optional `policy.recorded_handoff` to compare the exact recorded long
+  handoff. Supply the independently retained `reviewed_checkpoint`,
+  `review_receipt_digest`, `original_digest` and `block_hash` from the
+  recorded selection. The current manifest must carry the supplied exact
+  journal tail.
 - Optional `policy.handoff_timing` with a positive `reference_time`, a
   `maximum_age_seconds` bound and a positive `long_confirmation_seconds`
   budget. Each replay uses the same supplied clock and budget. A view within
@@ -1871,6 +1876,20 @@ null leg has no earlier verified signed receive. Placement describes membership
 of that header. Confirmation of current account credit requires current payout,
 recipient, and acknowledgment evidence. The opt-in field is bound in the
 comparison receipt and input inventory.
+
+The `recorded_handoff` report compares both captures against one selected
+journal record and long original. Each capture keeps its own journal context.
+The report shows send, contract receive and credit evidence from each.
+When the earlier view
+included the send, the report indicates whether the exact confirming
+momentum still includes it. It also checks placement of an earlier
+verified Unlock receive, including a method error, in the current view.
+For a verified long payout it checks the earlier payout and any signed
+recipient receive in the current view, including when the new capture
+omits them. Historical receive placement and current execution evidence
+have distinct fields. The comparison receipt binds both and leaves
+transport, finality and action authority unestablished.
+[macOS recorded-handoff comparison evidence](evidence/nom-recorded-handoff-comparison-native.json).
 
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest

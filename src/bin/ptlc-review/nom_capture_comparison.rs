@@ -1,15 +1,16 @@
 use std::{collections::BTreeSet, path::Path};
 
-use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeArchive, FileFingerprint},
+use ptlc_swap_engine::{Error as JournalError, HandoffSelection, PreparedTerms, ReviewJournal, archive::{ExchangeArchive, FileFingerprint},
     exchange::{CaptureArchive, CaptureError, Progress, RetainedResolution,
     resolution::{LegResolution, Resolution, SignedReceivePlacement,
-        review::{CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy, CaptureTimingReview,
+        review::{CaptureComparison, CaptureHandoffTiming, CaptureReviewOptions, CaptureSelection, CaptureTimingPolicy, CaptureTimingReview,
             Depth, EarlyLongWindow, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
-    view_history::ViewHistory};
+    view::{AccountMembership, Leg}, view_history::{ReviewHistory, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{config::{self, Hex, hex}, observation_report::{journal_phase, membership_status, momentum, relation},
+use super::{config::{self, Hex, hex}, handoff_preflight::selection_report,
+    observation_report::{journal_phase, membership_status, momentum, relation},
     receipt::{self, NOM_CAPTURE_COMPARISON, Receipt}, report};
 
 #[derive(Deserialize)]
@@ -27,6 +28,31 @@ struct Policy {
     handoff_timing: Option<CaptureTimingPolicy>,
     minimum_short_send_successors: Option<u64>,
     retained_short_rejection: Option<Hex<32>>,
+    recorded_handoff: Option<RecordedHandoffPins>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedHandoffPins {
+    reviewed_checkpoint: Hex<32>,
+    original_digest: Hex<32>,
+    block_hash: Hex<32>,
+    review_receipt_digest: Hex<32>,
+}
+
+impl RecordedHandoffPins {
+    fn select(&self, journal: &ReviewJournal<'_>) -> Result<HandoffSelection, &'static str> {
+        let recorded = journal.selected_handoff().map_err(config::journal_error)?
+            .ok_or("handoff_selection_unavailable")?;
+        let expected = HandoffSelection {
+            reviewed_checkpoint: self.reviewed_checkpoint.0, original_digest: self.original_digest.0,
+            block_hash: self.block_hash.0, review_receipt_digest: self.review_receipt_digest.0,
+        };
+        if recorded != expected {
+            return Err("handoff_selection_mismatch");
+        }
+        Ok(recorded)
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,6 +92,7 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     if journal.checkpoint().map_err(config::journal_error)? != required_journal {
         return Err("journal_tail_mismatch");
     }
+    let handoff = inputs.policy.recorded_handoff.as_ref().map(|pins| pins.select(&journal)).transpose()?;
     let directories = &inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, inputs.anchor, producers, None)
         .map_err(|_| "view_history")?;
@@ -176,6 +203,12 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             "action_permission":"none",
         });
     }
+    if let Some(handoff) = handoff {
+        if compared.current.capture_journal_checkpoint != Some(required_journal) {
+            return Err("current_capture_journal_checkpoint_required");
+        }
+        result["recorded_handoff"] = compare_recorded_handoff(handoff, &compared, &history, &journal)?;
+    }
     if !include_inventory {
         return Ok(result);
     }
@@ -208,6 +241,40 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
         "capture_manifests":manifests,
         "rpc_exchanges":exchanges,
         "action_permission":"none",
+    }))
+}
+
+fn compare_recorded_handoff(selection: HandoffSelection, compared: &CaptureComparison,
+    history: &ReviewHistory, journal: &ReviewJournal<'_>) -> Result<Value, &'static str>
+{
+    let membership = history.reconcile_retained_send(&compared.previous.checkpoint.digest,
+        &compared.current.checkpoint.digest, journal, Leg::Long).map_err(|_| "long_membership")?;
+    let old = compared.previous.observation.long;
+    let previous = report::handoff_observation(selection.block_hash, membership.before, old)?;
+    let current = report::handoff_observation(selection.block_hash, membership.after, compared.current.observation.long)?;
+    let mut contract_receive = None;
+    let mut signed_credit = None;
+    let mut payout = None;
+    if let Some(leg) = old {
+        let (_, current_view) = history.checked_view(&compared.current.checkpoint.digest).map_err(|_| "view_history")?;
+        contract_receive = leg.unlock_receive_placement(&current_view).map_err(|_| "prior_receive_membership")?
+            .map(|(header, membership)| json!({"block_hash":hex(&header.hash), "placement":membership_status(membership)}));
+        if matches!(leg.resolution, Resolution::Claimed(_)) {
+            payout = compared.previous_long_in_current.map(placement);
+            signed_credit = leg.signed_receive_placement(&current_view).map_err(|_| "prior_receive_membership")?
+                .map(signed_receive_placement);
+        }
+    }
+    let previous_confirmation_retained = match membership.before {
+        AccountMembership::Included { .. } => Some(membership.before == membership.after),
+        _ => None,
+    };
+    Ok(json!({
+        "scope":"selected_momentum_windows", "selection":selection_report(&selection),
+        "previous":previous, "current":current, "previous_send_confirmation_retained":previous_confirmation_retained,
+        "previous_contract_receive_in_current":contract_receive, "previous_payout_in_current":payout,
+        "previous_signed_credit_in_current":signed_credit, "account_pool_frontier":"not_established",
+        "transport_outcome":"not_established", "finality":"not_established", "action_permission":"none",
     }))
 }
 

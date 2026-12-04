@@ -60,6 +60,20 @@ impl LegResolution {
         let membership = selected.membership_at(&receipt)?;
         Ok(Some(SignedReceivePlacement { receipt, membership }))
     }
+
+    /// Check the header of an earlier confirmed Unlock receive, including a method error.
+    /// Placement in the later view does not establish execution there.
+    pub fn unlock_receive_placement(self, selected: &View)
+        -> Result<Option<(view::AccountHeader, view::AccountMembership)>, view::Error>
+    {
+        let Progress::Payout { unlock_included_at: Some(_), observation, .. } = self.unlock.unlock
+            else { return Ok(None); };
+        let receipt = match observation {
+            payout::Observation::MethodErrorInView { parent, .. } => Some(parent),
+            observation => observation.payout().map(|payout| payout.parent),
+        };
+        receipt.map(|receipt| selected.membership_at(&receipt).map(|membership| (receipt, membership))).transpose()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

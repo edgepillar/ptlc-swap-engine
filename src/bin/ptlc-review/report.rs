@@ -107,7 +107,7 @@ pub(super) fn handoff_outcome(replay: &Reconciliation, block_hash: [u8; 32], mem
     }))
 }
 
-fn handoff_observation(block_hash: [u8; 32], membership: AccountMembership, long: Option<LegResolution>)
+pub(super) fn handoff_observation(block_hash: [u8; 32], membership: AccountMembership, long: Option<LegResolution>)
     -> Result<Value, &'static str>
 {
     let included = match membership {

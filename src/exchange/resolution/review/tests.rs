@@ -44,6 +44,39 @@ fn the_payout_and_credit_have_independent_successor_depths() {
 }
 
 #[test]
+fn previous_unlock_receive_placement_handles_payout_and_method_error() {
+    let prior_parent = header(5);
+    let payout = payout::ConfirmedPayout { parent: prior_parent, child: header(4), included_at: momentum(22) };
+    let sample = |observation| LegResolution {
+        unlock: LegObservation {
+            funding: funding::Observation::AwaitingReceive { send_included_at: momentum(21) },
+            unlock: Progress::Payout { unlock_hash: [93; 32], unlock_included_at: Some(momentum(21)), observation },
+        },
+        reclaim: None,
+        resolution: Resolution::Unresolved,
+    };
+    let paid = sample(payout::Observation::PayoutInView(payout));
+    let rejected = sample(payout::Observation::MethodErrorInView { parent: prior_parent, included_at: momentum(22) });
+    let pending = sample(payout::Observation::AwaitingContractReceive);
+    let included = fixture_model_window(69, momentum(20), &[(momentum(21), 101, vec![]),
+        (momentum(22), 102, vec![prior_parent])]);
+    let shortened = fixture_model_window(69, momentum(20), &[(momentum(21), 101, vec![])]);
+    let fork = MomentumId { hash: [99; 32], ..momentum(22) };
+    let replacement = AccountHeader { hash: [98; 32], ..prior_parent };
+    let replaced = fixture_model_window(69, momentum(20), &[(momentum(21), 101, vec![]),
+        (fork, 102, vec![replacement])]);
+    for previous in [paid, rejected] {
+        assert_eq!(previous.unlock_receive_placement(&included).unwrap(),
+            Some((prior_parent, AccountMembership::Included { momentum: momentum(22) })));
+        assert_eq!(previous.unlock_receive_placement(&shortened).unwrap(),
+            Some((prior_parent, AccountMembership::Unobserved)));
+        assert_eq!(previous.unlock_receive_placement(&replaced).unwrap(),
+            Some((prior_parent, AccountMembership::DifferentBlock { momentum: fork, block_hash: replacement.hash })));
+    }
+    assert_eq!(pending.unlock_receive_placement(&included).unwrap(), None);
+}
+
+#[test]
 fn depth_refuses_an_equal_height_momentum_from_another_branch() {
     let view = fixture_model_window(69, momentum(20), &[(momentum(21), 101, vec![])]);
     let alternative = MomentumId { hash: [4; 32], ..momentum(21) };

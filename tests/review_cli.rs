@@ -2296,6 +2296,12 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
             json!({"schema":"ptlc-nom-capture-comparison-error-v1","code":code}));
     };
     let mut changed = config.clone();
+    changed["policy"]["recorded_handoff"] = json!({
+        "reviewed_checkpoint":hex(&before_long_original), "review_receipt_digest":hex(&[8; 32]),
+        "original_digest":hex(&[9; 32]), "block_hash":vector["long"]["unlock_hash"],
+    });
+    refuse(&changed, "handoff_selection_unavailable");
+    changed = config.clone();
     changed["policy"]["expected_head"] = json!(hex(&previous_head.digest));
     refuse(&changed, "head_mismatch");
     changed = config.clone();
@@ -2446,6 +2452,114 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     write_head(&head_review);
     assert_error(review(&input), "retained_short_rejection");
     assert_eq!(retained_files(&root), retained);
+}
+
+#[test]
+fn same_source_comparison_binds_the_exact_recorded_handoff_across_a_rollback() {
+    let root = directory();
+    let input = root.join("capture comparison.json");
+    let receipt = root.join("saved handoff receipt.json");
+    let pins = root.join("independent pins.json");
+    let (mut config, preflight_pins, original) = configure_handoff_review(&root, &input, &receipt, &pins);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let archives = CaptureArchive::open(&inputs.directories.captures).unwrap();
+    let (_, receipts) = archives.resolution_files(&inputs.open_journal(&terms).unwrap(), &inputs.capture_manifest.0).unwrap();
+    let [short_create] = receipts.as_slice() else { panic!("expected the earlier short Create receipt"); };
+    let selection = ptlc_swap_engine::HandoffSelection {
+        reviewed_checkpoint: original.checkpoint, original_digest: original.original_digest,
+        block_hash: original.block_hash, review_receipt_digest: bytes(&preflight_pins["receipt_digest"]),
+    };
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    let earlier_head = bytes(&config["policy"]["expected_head"]);
+    let producers = inputs.computed_producer_pins().unwrap();
+    let mut history = ViewHistory::open_pinned(&inputs.directories.view_history, inputs.anchor, producers, Some(earlier_head)).unwrap();
+    let rpc = ExchangeArchive::open(&inputs.directories.rpc).unwrap();
+    let evidence = || ResolutionRpcEvidence { short: Some(ResolutionRpcLegEvidence {
+        unlock: RpcLegEvidence { create: *short_create, create_receive: None, unlock_receive: None, recipient_receive: None },
+        reclaim: None,
+    }), long: None };
+    let previous = archives.retain_resolution_at(&rpc, &journal, &history, &earlier_head, &inputs.funding, &inputs.assets,
+        evidence()).unwrap();
+    journal.prepare_selected_handoff(selection).unwrap();
+    let tail = journal.checkpoint().unwrap();
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let head = history.append(91, &transcript(&signed_entries(&signed)[..1])).unwrap();
+    let current = archives.retain_resolution_at(&rpc, &journal, &history, &head.digest, &inputs.funding, &inputs.assets,
+        evidence()).unwrap();
+    drop((journal, history));
+
+    let current_path = inputs.directories.captures.join(format!("{}.nswap", hex(&current.digest)));
+    let raw = fs::read(current_path).unwrap();
+    let payload = raw.strip_prefix(b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v2\0").unwrap();
+    let mut legacy = Vec::from(&b"PTLC-NOM-RESOLUTION-RPC-CAPTURES-v1\0"[..]);
+    legacy.extend_from_slice(&payload[..64]);
+    legacy.extend_from_slice(&payload[96..]);
+    let legacy_digest = hex(&Sha256::digest(&legacy));
+    let legacy_path = inputs.directories.captures.join(format!("{legacy_digest}.nswap"));
+    fs::write(&legacy_path, legacy).unwrap();
+    fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    config["schema"] = json!("ptlc-nom-capture-comparison-v1");
+    config["capture_manifest"] = json!({"previous":hex(&previous.digest), "current":hex(&current.digest)});
+    config["required_journal_checkpoint"] = json!(hex(&tail));
+    let pins = json!({
+        "reviewed_checkpoint":hex(&selection.reviewed_checkpoint), "original_digest":hex(&selection.original_digest),
+        "block_hash":hex(&selection.block_hash), "review_receipt_digest":hex(&selection.review_receipt_digest),
+    });
+    config["policy"] = json!({"expected_head":hex(&head.digest),
+        "producer_selection":preflight_pins["producer_selection"], "recorded_handoff":pins});
+    let archived = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    let command = |flag, config: &Value| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(flag).arg(&input).output().unwrap()
+    };
+    let output = command("--compare-captures", &config);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["current_relation_to_previous"], "shorter_prefix");
+    assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
+    let missing = json!({"send":{"status":"outside_selected_view"},
+        "contract_receive":{"status":"not_established"}, "recipient_credit":{"status":"not_established"}});
+    assert_eq!(report["recorded_handoff"], json!({
+        "scope":"selected_momentum_windows", "selection":pins, "previous":missing, "current":missing,
+        "previous_send_confirmation_retained":null, "previous_contract_receive_in_current":null,
+        "previous_payout_in_current":null, "previous_signed_credit_in_current":null,
+        "account_pool_frontier":"not_established", "transport_outcome":"not_established",
+        "finality":"not_established", "action_permission":"none",
+    }));
+    let issued = command("--capture-comparison-receipt", &config);
+    assert!(issued.status.success(), "{}", String::from_utf8_lossy(&issued.stderr));
+    let receipt: Value = serde_json::from_slice(&issued.stdout).unwrap();
+    assert_eq!(receipt["payload"]["report"], report);
+    let saved = root.join("comparison receipt.json");
+    fs::write(&saved, &issued.stdout).unwrap();
+    let verify = || Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--verify-capture-comparison-receipt")
+        .arg(&input).arg(&saved).output().unwrap();
+    assert!(verify().status.success());
+    let expect_error = |output: Output, schema, code| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(), json!({"schema":schema, "code":code}));
+    };
+    let mut unpinned = config.clone();
+    unpinned["policy"].as_object_mut().unwrap().remove("recorded_handoff");
+    let plain = command("--compare-captures", &unpinned);
+    assert!(plain.status.success());
+    let mut expected = report;
+    expected.as_object_mut().unwrap().remove("recorded_handoff");
+    assert_eq!(serde_json::from_slice::<Value>(&plain.stdout).unwrap(), expected);
+    expect_error(verify(), "ptlc-nom-capture-comparison-receipt-error-v1", "receipt_mismatch");
+    for name in ["reviewed_checkpoint", "original_digest", "block_hash", "review_receipt_digest"] {
+        let mut changed = config.clone();
+        changed["policy"]["recorded_handoff"][name] = json!(hex(&[90; 32]));
+        expect_error(command("--compare-captures", &changed), "ptlc-nom-capture-comparison-error-v1", "handoff_selection_mismatch");
+    }
+    config["capture_manifest"]["current"] = json!(legacy_digest);
+    expect_error(command("--compare-captures", &config), "ptlc-nom-capture-comparison-error-v1",
+        "current_capture_journal_checkpoint_required");
+    assert_eq!(retained_files(&root), archived);
 }
 
 fn check_capture_comparison_receipt(
