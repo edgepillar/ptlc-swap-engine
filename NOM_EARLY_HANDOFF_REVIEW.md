@@ -478,7 +478,9 @@ checkpoint identifies an unknown outcome and carries no permission to
 disclose the retained original. An interruption may leave the frame
 durable, so inspect the journal before any retry.
 
-The macOS ARM64 run passed 29 selected cases. The storage test uses the
+Engine `cd1c22b7246540db223d2cc4b041818481224f30` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 29 selected cases on
+macOS ARM64 and 54 on the offline Linux ARM64 guest. The storage test uses the
 retained synthetic original and producer-pinned history together with
 a modeled selection. It refuses an earlier view, an earlier view
 selected through a historical reader, different producer or original
@@ -488,6 +490,19 @@ unknown outcome. The CLI tests use retained captures and show refusal
 when preflight is incomplete or the journal has already advanced. A
 complete signed positive fixture for the CLI remains an evidence need.
 [macOS recording evidence](evidence/nom-handoff-selection-record-native.json).
+[Linux recording evidence](evidence/nom-handoff-selection-record-native-linux-arm64.json).
+[Positive early-recovery fixture request](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7424511601).
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-selection-record \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker matches both platforms' retained command streams and validates
+the exact source projection. With Git objects alone,
+`--source-only "$EVIDENCE_REVISION"` verifies the inventory and reports
+the evidence's test counts.
 
 ## External review of the frozen reference
 
@@ -527,6 +542,9 @@ signed rejected-Unlock fixture remain open.
   receive and its send-confirming momentum remain in the selected view?
 - Can a displaced send or a higher observed sender account position be
   mistaken for eligibility to hand off the retained long original?
+- Does recording refuse a stale selection if either log advances between
+  replay and the lock acquisition? Can the caller resolve a lost command
+  reply from the recorded receipt link and journal state?
 - Does a future integration retain exact original bytes and durably record
   an unknown outcome before handing them off? Can it reconcile that
   outcome after a view change without replacing the original?

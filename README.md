@@ -1680,8 +1680,8 @@ The command does not return the original or contact a node.
 Repeating a preflight after that write cannot record another handoff using
 the old receipt. If the command is interrupted or reports
 `handoff_record_state_unconfirmed`, inspect the retained journal before any
-new attempt. Use `--check-handoff-receipt` or `--replay-handoff-receipt` for a
-complete recorded handoff. The input reference time belongs to the selected
+new attempt. Use `--check-handoff-receipt` or `--replay-handoff-receipt` for
+the retained handoff record. The input reference time belongs to the selected
 offline review. Account-pool frontier, current chain selection, finality and
 transport authority require separate evidence.
 [macOS recording evidence](evidence/nom-handoff-selection-record-native.json).
