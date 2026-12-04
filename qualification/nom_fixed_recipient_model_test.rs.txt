@@ -1,0 +1,86 @@
+
+#[test]
+fn public_devnet_fixed_recipient_receives_in_modeled_windows() {
+    let path = std::env::var_os("PTLC_PUBLIC_ACCOUNT_FIXTURE").expect("public fixture path");
+    let raw = std::fs::read(path).expect("read public fixture");
+    assert_eq!(raw.len(), 115564);
+    assert_eq!(hex(&Sha256::digest(&raw)),
+        "34ecd936d81475acf7c19508ff24f77c944b3984983bfbc3fd73b2474d88aad9");
+    let selected: Vec<usize> =
+        serde_json::from_str(&std::env::var("PTLC_PUBLIC_ACCOUNT_CASES").unwrap()).unwrap();
+    assert_eq!(selected.len(), 4);
+    let fixture: Value = serde_json::from_slice(&raw).unwrap();
+    let blocks = fixture["result"]["list"].as_array().unwrap();
+    let confirmation = |block: &Value| {
+        let value = &block["confirmationDetail"];
+        MomentumId { height: value["momentumHeight"].as_u64().unwrap(), hash: fixed_hex(&value["momentumHash"]) }
+    };
+    for index in selected {
+        let parent = &blocks[index];
+        let committed = &parent["descendantBlocks"][0];
+        let child = blocks.iter().find(|row| row["hash"] == committed["hash"]).unwrap();
+        let cause = &parent["pairedAccountBlock"];
+        let signed_receive = &child["pairedAccountBlock"];
+        let receipt = head(signed_receive);
+        let recipient = rpc::as_bech32(text(&child["toAddress"]), "z").unwrap();
+        assert_eq!(recipient, receipt.address);
+        let contract_parent = head(parent);
+        let contract_child = head(child);
+        let source_confirmation = confirmation(cause);
+        let paid = confirmation(parent);
+        let credit = confirmation(signed_receive);
+        let ack = acknowledged(signed_receive);
+        assert_eq!(acknowledged(parent), source_confirmation);
+        assert_eq!(confirmation(child), paid);
+        assert!(source_confirmation.height < paid.height);
+        assert!(paid.height <= ack.height && ack.height < credit.height);
+        assert!(credit.height - source_confirmation.height <= 32);
+        let child_wire = wire(child);
+        let parsed = RpcBlock::parse(&child_wire).unwrap();
+        let payload = parsed.data().unwrap();
+        let fields = parsed.fields(&payload, &[]).unwrap();
+        let asset = Asset { token: fields.token, amount: fields.amount };
+        let mut anchors = std::collections::BTreeMap::new();
+        for id in [source_confirmation, paid, ack, credit] {
+            if let Some(existing) = anchors.insert(id.height, id) {
+                assert_eq!(existing, id);
+            }
+        }
+        let groups: Vec<_> = (source_confirmation.height..=credit.height).enumerate()
+            .map(|(offset, height)| {
+                let id = anchors.get(&height).copied().unwrap_or_else(|| {
+                    let mut hash = Sha256::new();
+                    hash.update(b"modeled-momentum-gap");
+                    hash.update(height.to_be_bytes());
+                    MomentumId { height, hash: hash.finalize().into() }
+                });
+                let contents = if id == source_confirmation { vec![head(cause)] }
+                    else if id == paid { vec![contract_parent, contract_child] }
+                    else if id == credit { vec![receipt] }
+                    else { Vec::new() };
+                (id, 1 + offset as u64, contents)
+            }).collect();
+        let anchor = MomentumId { height: source_confirmation.height - 1, hash: [0x7e; 32] };
+        let before = view::fixture_model_window(CHAIN, anchor, &groups[..groups.len() - 1]);
+        let after = view::fixture_model_window(CHAIN, anchor, &groups);
+        let parent_wire = wire(parent);
+        let receipt_wire = wire(signed_receive);
+        let input_id = fixed_hex(&cause["hash"]);
+        let payout = ConfirmedPayout { parent: contract_parent, child: contract_child, included_at: paid };
+        let check = |model: &View, receive: Option<&[u8]>| {
+            checked_transfer(model, input_id, source_confirmation, recipient, asset,
+                Some(&parent_wire), receive).unwrap().outcome
+        };
+        assert_eq!(check(&before, None), Observation::PayoutInView(payout));
+        assert_eq!(check(&before, Some(&receipt_wire)), Observation::RecipientOutsideView { payout, receipt });
+        assert_eq!(check(&after, Some(&receipt_wire)),
+            Observation::RecipientInView { payout, receipt, included_at: credit });
+        let mut removed = groups;
+        let (tip, _, contents) = removed.last_mut().unwrap();
+        tip.hash = [0x9e; 32];
+        contents.clear();
+        let former_branch = view::fixture_model_window(CHAIN, anchor, &removed);
+        assert_eq!(check(&former_branch, Some(&receipt_wire)), Observation::RecipientOutsideView { payout, receipt });
+    }
+    println!("PTLC_FIXED_RECIPIENT_MODELED=4");
+}

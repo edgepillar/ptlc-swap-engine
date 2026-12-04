@@ -59,11 +59,57 @@ test exit and files reviewed.
 | Interrupted collection | [Reference ordering](evidence/nom-collection-attempt-reference-order-native.json), [HTTP interruption](evidence/nom-collection-http-interruption-native.json), [account read progress](evidence/nom-attempt-account-progress-native.json) | Can a disconnected or restarted reader report only the matched, durable responses without treating a partial response or changed frontier as a complete view? |
 | Exact local recovery | [Torn history](evidence/nom-torn-history-recovery-native.json), [actual short write](evidence/nom-short-checkpoint-write-native.json), [historical retry](evidence/nom-historical-attempt-recovery-native.json) | Does recovery preserve the source log, bind the exact attempt and refuse a snapshot at a different checkpoint? Does an already recorded attempt replay the original journal state after later changes? |
 | Capture and journal selection | [Journal binding](evidence/nom-capture-journal-binding-native.json), [comparison receipt](evidence/nom-capture-comparison-receipt-native.json), [input inventory](evidence/nom-capture-comparison-inventory-native.json) | Can a reviewer reproduce both observations from exactly the retained inputs and detect a change to the chosen source, checkpoint or journal prefix? |
-| Delayed recipient credit | [Recipient binding](evidence/nom-delayed-recipient-evidence-native.json), [prior receive placement](evidence/nom-prior-receive-placement-native.json) | Are the payout, signed receive, branch placement and actual recipient credit evaluated under their own evidence? Can a missing or replaced receive be reproduced from the selected views? |
+| Delayed recipient credit | [Recipient binding](evidence/nom-delayed-recipient-evidence-native.json), [prior receive placement](evidence/nom-prior-receive-placement-native.json), [modeled receive check](#modeled-recipient-receive-check) | Are the payout, signed receive, branch placement and actual recipient credit evaluated under their own evidence? Can a missing or replaced receive be reproduced from the selected views? |
 
 The native cases use retained signed synthetic NoM views, modeled account
-placement and local loopback HTTP. Positive same-recipient composition,
-hardware power-loss behavior, live NoM execution, canonicality, finality,
-hosted CI and independent assessment are open. Application and core remain
-**NO-GO**. Report any findings against the selected source and identify
+placement and local loopback HTTP. Same-recipient composition against original
+momentum views, hardware power-loss behavior, live NoM execution, canonicality,
+finality, hosted CI and independent assessment are open. Application and core
+remain **NO-GO**. Report any findings against the selected source and identify
 the exercised fixtures and excluded obligations.
+
+## Modeled recipient receive check
+
+The console's [pinned devnet fixture](https://github.com/sol-znn/ptlc-console/blob/3b6e5601da164c2c8a8274eac1a1a507924e9697/web/tests/fixtures/contract-chain.json)
+contains 12 contract-payout and recipient-receive pairs. The offline readback
+matched the payout links and verified 24 Ed25519 signatures across the linked
+user sends and receives. Four direct `Unlock` calls link to a recorded
+`Create` with a fixed recipient. Use the
+[native receipt](evidence/nom-fixed-recipient-modeled-window-native.json) for
+the immutable input digest, selected rows, engine and core trees, and original
+stream digests. The fixture stays at its upstream location while its
+redistribution terms are unconfirmed.
+
+One targeted Rust test used the original account blocks and modeled momentum
+windows with the fixture's RPC confirmation summaries. For each fixed-recipient
+path, the engine reported the receive outside the view before inclusion,
+inside the view after inclusion, and outside again in an alternative modeled
+view. The fixture contains RPC confirmation summaries and the original momentum
+windows remain outstanding. The native process exited zero. The cleanup
+command failed before removal because it lacked the toolchain argument. The
+original outputs and failed cleanup attempt remain retained.
+[Momentum and fixture review request](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7402040372).
+
+Assemble a fresh private copy of the pinned offline workspace described above.
+Set `PTLC_RECEIVE_TEST_OVERLAY` to the retained
+[test overlay](qualification/nom_fixed_recipient_model_test.rs.txt) and
+`PTLC_PUBLIC_ACCOUNT_FIXTURE` to the authorized original fixture. From the
+workspace root, append the overlay once and run the named test.
+
+```sh
+(
+  set -eu
+  test "$(git hash-object ptlc-swap-engine/src/payout/tests.rs)" = \
+    725f2785f61b93a0ae3a2f5b3078670d01b7631c
+  cat "$PTLC_RECEIVE_TEST_OVERLAY" >> ptlc-swap-engine/src/payout/tests.rs
+  CARGO_INCREMENTAL=0 PTLC_PUBLIC_ACCOUNT_CASES='[2,5,10,12]' \
+    PTLC_PUBLIC_ACCOUNT_FIXTURE="$PTLC_PUBLIC_ACCOUNT_FIXTURE" \
+    cargo test --offline --locked --release --package ptlc-swap-engine --lib \
+      --jobs 2 payout::tests::public_devnet_fixed_recipient_receives_in_modeled_windows \
+      -- --exact --nocapture
+)
+```
+
+The expected native exit is zero with one passing test and the marker
+`PTLC_FIXED_RECIPIENT_MODELED=4`. This test extends the review material with
+modeled placement and leaves original-view qualification open.
