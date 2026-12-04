@@ -1430,12 +1430,18 @@ account position blocks the candidate. Missing short payout evidence remains a
 settlement detail, so a pending short receive leaves this path available.
 
 `checks_passed_in_selected_view` covers the supplied momentum view. The
-current account-pool frontier, entry state and authority require their own
-evidence. The candidate report carries `action_permission: "none"`. A
-known receive rejection reports `short_receive_rejection_requires_separate_policy`.
+candidate also checks current entry state, the Create write, the reclaim
+lock and the deadline when an `entry_patch_window` is supplied. Unresolved
+entry checks keep that candidate incomplete. A signed entry conflict blocks
+it. The entry state remains unestablished when the window is absent. Anchor
+snapshot facts remain conditional. The current account-pool frontier and
+action authority require their own evidence. The candidate report carries
+`action_permission: "none"`. A known receive rejection reports
+`short_receive_rejection_requires_separate_policy`.
 A recorded handoff with an unknown outcome stays in reconciliation even when
 the selected view has changed.
 [Native candidate verification](evidence/nom-handoff-candidate-native.json).
+[Native signed entry candidate verification](evidence/nom-handoff-entry-native.json).
 
 Set `include_account_progress` in the same object to include the exact
 retained short send's membership and the highest observed account height

@@ -202,7 +202,7 @@ fn long_timing_check(timing: EarlyLongWindow) -> Check {
 
 pub(super) fn long_handoff_checks(
     review: &Review, status: Status, context: LongSendContext, timing: EarlyLongWindow,
-    candidate_progress: Option<HandoffAccountProgress>,
+    candidate_progress: Option<HandoffAccountProgress>, entry: Option<EntryHandoffChecks>,
 ) -> Value {
     let journal = match status {
         Status::LongOriginalRetained => check(Observed, "long_original_retained"),
@@ -236,15 +236,20 @@ pub(super) fn long_handoff_checks(
     });
     if let Some(progress) = candidate_progress {
         result["selected_view_candidate"] = selected_view_candidate(status,
-            [journal, timing, funding, predecessor, acknowledgment], handoff_sender_check(progress));
+            [journal, timing, funding, predecessor, acknowledgment], handoff_sender_check(progress),
+            entry.as_ref().map(|entry| entry.required));
+    }
+    if let Some(entry) = entry {
+        result["entry"] = entry.report;
     }
     result
 }
 
-fn selected_view_candidate(status: Status, required: [Check; 5], sender: Check) -> Value {
+fn selected_view_candidate(status: Status, required: [Check; 5], sender: Check, entry: Option<[Check; 4]>) -> Value {
     // The payout depth is settlement evidence. Only the verified short send
     // and its timing enter the initial candidate check.
-    let blockers: Vec<_> = required.into_iter().filter(|check| check.status != Observed)
+    let blockers: Vec<_> = required.into_iter().chain(entry.into_iter().flatten())
+        .filter(|check| check.status != Observed)
         .chain((sender.status == Conflict).then_some(sender)).collect();
     let outcome = if status == Status::HandoffOutcomeUnknown {
         "handoff_outcome_unknown"
@@ -261,9 +266,22 @@ fn selected_view_candidate(status: Status, required: [Check; 5], sender: Check) 
     })
 }
 
+#[derive(serde::Serialize)]
+struct EntryCheck {
+    #[serde(flatten)]
+    check: Check,
+    #[serde(flatten)]
+    context: Value,
+}
+
+pub(super) struct EntryHandoffChecks {
+    required: [Check; 4],
+    report: Value,
+}
+
 pub(super) fn entry_handoff_checks(
     review: &Review, storage: &StorageReview, expires_at: u64, confirmation_budget: NonZeroU64,
-) -> Result<Value, &'static str> {
+) -> Result<EntryHandoffChecks, &'static str> {
     let head = review.reconciliation.head.tip;
     let facts = storage.at(head).ok_or("entry_handoff_head")?;
     let long = review.reconciliation.current.long;
@@ -275,66 +293,69 @@ pub(super) fn entry_handoff_checks(
         storage.at(id).map(|facts| facts.entry).ok_or("entry_handoff_create_momentum")
     }).transpose()?.unwrap_or_default();
     let resolved = long.is_some_and(|leg| matches!(leg.resolution, Resolution::Claimed(_) | Resolution::Reclaimed(_)));
-    Ok(json!({
-        "checkpoint":momentum(head),
-        "current_entry":current_entry_check(facts.entry, resolved),
-        "funding_write":funding_write_check(at_receive, accepted_at, storage.expected_entry_sha256()),
-        "reclaim_policy":reclaim_policy_check(facts.reclaim_lock),
-        "deadline":entry_deadline(expires_at, review.tip_timestamp, review.policy.reference_time, confirmation_budget),
-        "action_permission":"none",
-    }))
-}
-
-fn current_entry_check(fact: Fact, resolved: bool) -> Value {
-    let (status, reason) = match fact {
-        Fact::Unobserved => ("unknown", "long_entry_unobserved"),
-        Fact::Known { basis: Basis::AnchorSnapshot, .. } => ("unknown", "long_entry_snapshot_authority_unverified"),
-        Fact::Known { value_sha256: None, .. } => ("conflict", "long_entry_deleted_in_view"),
-        Fact::Known { value_sha256: Some(_), .. } if resolved => ("conflict", "long_entry_present_after_observed_resolution"),
-        Fact::Known { value_sha256: Some(_), .. } => ("observed", "long_entry_terms_in_signed_view"),
-    };
-    json!({"status":status, "reason":reason, "evidence":storage_fact(fact)})
-}
-
-fn funding_write_check(at_receive: Fact, accepted_at: Option<MomentumId>, expected_entry: [u8; 32]) -> Value {
-    let (status, reason) = match (accepted_at, at_receive) {
-        (None, _) => ("unknown", "long_create_receive_unobserved"),
-        (Some(accepted), Fact::Known { basis: Basis::SignedPatch, momentum, value_sha256: Some(value) })
-            if accepted == momentum && value == expected_entry => ("observed", "long_entry_written_at_create_receive"),
-        (Some(accepted), Fact::Known { basis: Basis::SignedPatch, momentum, value_sha256: Some(_) })
-            if accepted == momentum => ("conflict", "long_entry_write_terms_mismatch"),
-        (Some(_), Fact::Known { basis: Basis::SignedPatch, value_sha256: Some(_), .. }) =>
-            ("conflict", "long_entry_write_at_different_momentum"),
-        (Some(_), _) => ("unknown", "long_entry_write_unobserved"),
-    };
-    json!({"status":status, "reason":reason, "create_receive":accepted_at.map(momentum)})
-}
-
-fn reclaim_policy_check(fact: Fact) -> Value {
-    let (status, reason) = match fact {
-        Fact::Unobserved => ("unknown", "long_reclaim_lock_unobserved"),
-        Fact::Known { basis: Basis::AnchorSnapshot, .. } => ("unknown", "long_reclaim_lock_snapshot_authority_unverified"),
-        Fact::Known { value_sha256: None, .. } => ("observed", "long_reclaim_lock_absent_in_signed_view"),
-        Fact::Known { value_sha256: Some(_), .. } => ("conflict", "unexpected_long_reclaim_lock_in_view"),
-    };
-    json!({"status":status, "reason":reason, "evidence":storage_fact(fact)})
-}
-
-fn entry_deadline(expires_at: u64, tip_time: u64, reference_time: u64, budget: NonZeroU64) -> Value {
-    let remaining = expires_at.saturating_sub(reference_time);
-    let (status, reason) = if tip_time >= expires_at {
-        ("conflict", "long_entry_expired_at_selected_tip")
-    } else if remaining == 0 {
-        ("conflict", "long_entry_expired_at_reference_time")
-    } else if budget.get() >= remaining {
-        ("conflict", "long_confirmation_budget_reaches_expiry")
-    } else {
-        ("observed", "long_confirmation_budget_fits_before_expiry")
-    };
-    json!({
-        "status":status, "reason":reason, "expires_at":expires_at, "tip_timestamp":tip_time,
-        "reference_time":reference_time, "remaining_seconds":remaining, "confirmation_budget_seconds":budget,
+    let current = current_entry_check(facts.entry, resolved);
+    let write = funding_write_check(at_receive, accepted_at, storage.expected_entry_sha256());
+    let reclaim = reclaim_policy_check(facts.reclaim_lock);
+    let deadline = entry_deadline(expires_at, review.tip_timestamp, review.policy.reference_time, confirmation_budget);
+    Ok(EntryHandoffChecks {
+        required: [current.check, write.check, reclaim.check, deadline.check],
+        report: json!({
+            "checkpoint":momentum(head), "current_entry":current, "funding_write":write,
+            "reclaim_policy":reclaim, "deadline":deadline, "action_permission":"none",
+        }),
     })
+}
+
+fn current_entry_check(fact: Fact, resolved: bool) -> EntryCheck {
+    let check = match fact {
+        Fact::Unobserved => check(Unknown, "long_entry_unobserved"),
+        Fact::Known { basis: Basis::AnchorSnapshot, .. } => check(Unknown, "long_entry_snapshot_authority_unverified"),
+        Fact::Known { value_sha256: None, .. } => check(Conflict, "long_entry_deleted_in_view"),
+        Fact::Known { value_sha256: Some(_), .. } if resolved => check(Conflict, "long_entry_present_after_observed_resolution"),
+        Fact::Known { value_sha256: Some(_), .. } => check(Observed, "long_entry_terms_in_signed_view"),
+    };
+    EntryCheck { check, context: json!({"evidence":storage_fact(fact)}) }
+}
+
+fn funding_write_check(at_receive: Fact, accepted_at: Option<MomentumId>, expected_entry: [u8; 32]) -> EntryCheck {
+    let check = match (accepted_at, at_receive) {
+        (None, _) => check(Unknown, "long_create_receive_unobserved"),
+        (Some(accepted), Fact::Known { basis: Basis::SignedPatch, momentum, value_sha256: Some(value) })
+            if accepted == momentum && value == expected_entry => check(Observed, "long_entry_written_at_create_receive"),
+        (Some(accepted), Fact::Known { basis: Basis::SignedPatch, momentum, value_sha256: Some(_) })
+            if accepted == momentum => check(Conflict, "long_entry_write_terms_mismatch"),
+        (Some(_), Fact::Known { basis: Basis::SignedPatch, value_sha256: Some(_), .. }) =>
+            check(Conflict, "long_entry_write_at_different_momentum"),
+        (Some(_), _) => check(Unknown, "long_entry_write_unobserved"),
+    };
+    EntryCheck { check, context: json!({"create_receive":accepted_at.map(momentum)}) }
+}
+
+fn reclaim_policy_check(fact: Fact) -> EntryCheck {
+    let check = match fact {
+        Fact::Unobserved => check(Unknown, "long_reclaim_lock_unobserved"),
+        Fact::Known { basis: Basis::AnchorSnapshot, .. } => check(Unknown, "long_reclaim_lock_snapshot_authority_unverified"),
+        Fact::Known { value_sha256: None, .. } => check(Observed, "long_reclaim_lock_absent_in_signed_view"),
+        Fact::Known { value_sha256: Some(_), .. } => check(Conflict, "unexpected_long_reclaim_lock_in_view"),
+    };
+    EntryCheck { check, context: json!({"evidence":storage_fact(fact)}) }
+}
+
+fn entry_deadline(expires_at: u64, tip_time: u64, reference_time: u64, budget: NonZeroU64) -> EntryCheck {
+    let remaining = expires_at.saturating_sub(reference_time);
+    let check = if tip_time >= expires_at {
+        check(Conflict, "long_entry_expired_at_selected_tip")
+    } else if remaining == 0 {
+        check(Conflict, "long_entry_expired_at_reference_time")
+    } else if budget.get() >= remaining {
+        check(Conflict, "long_confirmation_budget_reaches_expiry")
+    } else {
+        check(Observed, "long_confirmation_budget_fits_before_expiry")
+    };
+    EntryCheck { check, context: json!({
+        "expires_at":expires_at, "tip_timestamp":tip_time,
+        "reference_time":reference_time, "remaining_seconds":remaining, "confirmation_budget_seconds":budget,
+    }) }
 }
 
 fn window(value: funding::ConfirmationWindow) -> Value {
@@ -643,7 +664,7 @@ mod tests {
         let sender = check(Unknown, "account_pool_frontier_unestablished");
         let status = Status::LongOriginalRetained;
         assert_eq!(short_claim_check(None, None), check(Missing, "short_payout_unobserved"));
-        assert_eq!(selected_view_candidate(status, clear, sender), json!({
+        assert_eq!(selected_view_candidate(status, clear, sender, None), json!({
             "status":"checks_passed_in_selected_view", "blockers":[], "scope":"selected_momentum_view",
             "account_pool_frontier":"not_established", "action_permission":"none",
         }));
@@ -658,19 +679,40 @@ mod tests {
         ] {
             let mut required = clear;
             required[1] = long_timing_check(timing);
-            let result = selected_view_candidate(status, required, sender);
+            let result = selected_view_candidate(status, required, sender, None);
             assert_eq!(result["status"], outcome);
             assert_eq!(result["blockers"][0]["reason"], reason);
         }
         let conflict = check(Conflict, "long_sender_observed_beyond_retained_position");
-        let result = selected_view_candidate(status, clear, conflict);
+        let result = selected_view_candidate(status, clear, conflict, None);
         assert_eq!(result["status"], "conflict");
         assert_eq!(result["blockers"], json!([conflict]));
         let mut prior = clear;
         prior[0] = check(Unknown, "handoff_outcome_unknown");
-        let result = selected_view_candidate(Status::HandoffOutcomeUnknown, prior, conflict);
+        let result = selected_view_candidate(Status::HandoffOutcomeUnknown, prior, conflict, None);
         assert_eq!(result["status"], "handoff_outcome_unknown");
         assert_eq!(result["blockers"], json!([prior[0], conflict]));
+
+        let written = Fact::Known { basis: Basis::SignedPatch, momentum: included_at, value_sha256: Some([9; 32]) };
+        let deleted = Fact::Known { basis: Basis::SignedPatch, momentum: included_at, value_sha256: None };
+        let anchor = Fact::Known { basis: Basis::AnchorSnapshot, momentum: included_at, value_sha256: Some([9; 32]) };
+        let entry = [current_entry_check(written, false).check,
+            funding_write_check(written, Some(included_at), [9; 32]).check,
+            reclaim_policy_check(deleted).check, entry_deadline(110, 104, 104, NonZeroU64::MIN).check];
+        assert_eq!(selected_view_candidate(status, clear, sender, Some(entry))["status"],
+            "checks_passed_in_selected_view");
+        for (fact, expected) in [(deleted, "conflict"), (anchor, "incomplete")] {
+            let mut checked = entry;
+            checked[0] = current_entry_check(fact, false).check;
+            let result = selected_view_candidate(status, clear, sender, Some(checked));
+            assert_eq!(result["status"], expected);
+            assert_eq!(result["blockers"], json!([checked[0]]));
+        }
+        let mut wrong_write = entry;
+        wrong_write[1] = funding_write_check(written, Some(included_at), [8; 32]).check;
+        let result = selected_view_candidate(status, clear, sender, Some(wrong_write));
+        assert_eq!(result["status"], "conflict");
+        assert_eq!(result["blockers"], json!([wrong_write[1]]));
     }
 
     #[test]
@@ -747,33 +789,33 @@ mod tests {
         let written = Fact::Known { basis: Basis::SignedPatch, momentum: receive, value_sha256: Some([4; 32]) };
         let deleted = Fact::Known { basis: Basis::SignedPatch, momentum: other, value_sha256: None };
         let snapshot = Fact::Known { basis: Basis::AnchorSnapshot, momentum: receive, value_sha256: Some([4; 32]) };
-        assert_eq!(current_entry_check(written, false)["status"], "observed");
-        assert_eq!(current_entry_check(written, true)["reason"], "long_entry_present_after_observed_resolution");
-        assert_eq!(current_entry_check(deleted, false)["reason"], "long_entry_deleted_in_view");
-        assert_eq!(current_entry_check(snapshot, false)["status"], "unknown");
-        assert_eq!(current_entry_check(Fact::Unobserved, false)["reason"], "long_entry_unobserved");
+        assert_eq!(current_entry_check(written, false).check.status, Observed);
+        assert_eq!(current_entry_check(written, true).check.reason, "long_entry_present_after_observed_resolution");
+        assert_eq!(current_entry_check(deleted, false).check.reason, "long_entry_deleted_in_view");
+        assert_eq!(current_entry_check(snapshot, false).check.status, Unknown);
+        assert_eq!(current_entry_check(Fact::Unobserved, false).check.reason, "long_entry_unobserved");
 
-        assert_eq!(funding_write_check(written, Some(receive), [4; 32]), json!({
+        assert_eq!(json!(funding_write_check(written, Some(receive), [4; 32])), json!({
             "status":"observed", "reason":"long_entry_written_at_create_receive", "create_receive":momentum(receive),
         }));
-        assert_eq!(funding_write_check(written, Some(receive), [7; 32])["reason"], "long_entry_write_terms_mismatch");
-        assert_eq!(funding_write_check(written, Some(other), [4; 32])["reason"], "long_entry_write_at_different_momentum");
-        assert_eq!(funding_write_check(written, None, [4; 32])["status"], "unknown");
-        assert_eq!(funding_write_check(snapshot, Some(receive), [4; 32])["reason"], "long_entry_write_unobserved");
-        assert_eq!(funding_write_check(deleted, Some(other), [4; 32])["status"], "unknown");
-        assert_eq!(reclaim_policy_check(written)["reason"], "unexpected_long_reclaim_lock_in_view");
-        assert_eq!(reclaim_policy_check(deleted)["status"], "observed");
-        assert_eq!(reclaim_policy_check(snapshot)["status"], "unknown");
+        assert_eq!(funding_write_check(written, Some(receive), [7; 32]).check.reason, "long_entry_write_terms_mismatch");
+        assert_eq!(funding_write_check(written, Some(other), [4; 32]).check.reason, "long_entry_write_at_different_momentum");
+        assert_eq!(funding_write_check(written, None, [4; 32]).check.status, Unknown);
+        assert_eq!(funding_write_check(snapshot, Some(receive), [4; 32]).check.reason, "long_entry_write_unobserved");
+        assert_eq!(funding_write_check(deleted, Some(other), [4; 32]).check.status, Unknown);
+        assert_eq!(reclaim_policy_check(written).check.reason, "unexpected_long_reclaim_lock_in_view");
+        assert_eq!(reclaim_policy_check(deleted).check.status, Observed);
+        assert_eq!(reclaim_policy_check(snapshot).check.status, Unknown);
     }
 
     #[test]
     fn entry_handoff_deadline_requires_the_full_budget_strictly_before_expiry() {
         let check = |tip, reference, budget| entry_deadline(110, tip, reference, NonZeroU64::new(budget).unwrap());
-        assert_eq!(check(100, 105, 4)["status"], "observed");
-        assert_eq!(check(100, 105, 5)["reason"], "long_confirmation_budget_reaches_expiry");
-        assert_eq!(check(100, 105, u64::MAX)["reason"], "long_confirmation_budget_reaches_expiry");
-        assert_eq!(check(109, 110, 1)["reason"], "long_entry_expired_at_reference_time");
-        assert_eq!(check(110, 111, 1)["reason"], "long_entry_expired_at_selected_tip");
-        assert_eq!(check(110, 111, 1)["remaining_seconds"], 0);
+        assert_eq!(check(100, 105, 4).check.status, Observed);
+        assert_eq!(check(100, 105, 5).check.reason, "long_confirmation_budget_reaches_expiry");
+        assert_eq!(check(100, 105, u64::MAX).check.reason, "long_confirmation_budget_reaches_expiry");
+        assert_eq!(check(109, 110, 1).check.reason, "long_entry_expired_at_reference_time");
+        assert_eq!(check(110, 111, 1).check.reason, "long_entry_expired_at_selected_tip");
+        assert_eq!(check(110, 111, 1).context["remaining_seconds"], 0);
     }
 }

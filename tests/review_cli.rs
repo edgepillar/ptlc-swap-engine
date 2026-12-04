@@ -3162,6 +3162,26 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
     assert_eq!(handoff["entry"]["deadline"]["status"], "observed");
     assert_eq!(handoff["entry"]["action_permission"], "none");
 
+    let mut candidate = config.clone();
+    config_patch(&mut candidate)["include_entry_handoff_checks"] = json!(false);
+    config_patch(&mut candidate)["include_handoff_candidate"] = json!(true);
+    write(&candidate);
+    let candidate_receipt = root.join("candidate entry receipt.json");
+    let output = make_receipt(&input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let checks = &document["payload"]["report"]["retained_long_original"]["handoff_checks"];
+    assert_eq!(checks["entry"], handoff["entry"]);
+    let selected = &checks["selected_view_candidate"];
+    assert_eq!(selected["status"], "incomplete");
+    let blockers = selected["blockers"].as_array().unwrap();
+    for reason in ["long_entry_unobserved", "long_create_receive_unobserved", "long_reclaim_lock_unobserved"] {
+        assert!(blockers.iter().any(|check| check["reason"] == reason));
+    }
+    fs::write(&candidate_receipt, output.stdout).unwrap();
+    assert!(verify_receipt(&input, &candidate_receipt).status.success());
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+
     config["policy"]["retained_long_original"]["entry_patch_snapshot"] =
         json!({"path":snapshot, "selection_digest":baseline_pin});
     write(&config);
@@ -3191,14 +3211,19 @@ fn review_binds_the_exact_signed_entry_patch_window_to_its_receipt() {
     assert!(verify_receipt(&input, &receipt).status.success());
 
     let mut expired = config.clone();
+    config_patch(&mut expired)["include_handoff_candidate"] = json!(true);
     expired["policy"]["reference_time"] = json!(2000);
     expired["policy"]["maximum_age_seconds"] = json!(1500);
     write(&expired);
     let output = review(&input);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expired: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(expired["retained_long_original"]["handoff_checks"]["entry"]["deadline"]["reason"],
-        "long_entry_expired_at_reference_time");
+    let checks = &expired["retained_long_original"]["handoff_checks"];
+    let deadline = "long_entry_expired_at_reference_time";
+    assert_eq!(checks["entry"]["deadline"]["reason"], deadline);
+    let selected = &checks["selected_view_candidate"];
+    assert_eq!(selected["status"], "conflict");
+    assert!(selected["blockers"].as_array().unwrap().iter().any(|check| check["reason"] == deadline));
 
     let window = config_patch(&mut config)["entry_patch_window"].take();
     write(&config);

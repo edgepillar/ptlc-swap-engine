@@ -222,13 +222,6 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         let mut long_report = if let Some(context) = context {
             let mut result = report::long_original(original, context.send);
             result["account_context"] = report::long_account_context(context);
-            if include_handoff {
-                result["handoff_checks"] = report::long_handoff_checks(
-                    &evaluated, original.status, context,
-                    early.ok_or("long_confirmation_budget_required")?.1,
-                    progress.filter(|_| pins.include_handoff_candidate),
-                );
-            }
             result
         } else {
             let change = history.reconcile_retained_send(baseline, head, &journal, view::Leg::Long)
@@ -241,30 +234,36 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
                 "review_receipt_digest":config::hex(&selection.review_receipt_digest),
             });
         }
-        if let Some(progress) = progress {
-            if pins.include_account_progress {
-                long_report["account_progress"] = report::handoff_account_progress(progress);
-            }
-            if include_sender {
-                long_report["handoff_checks"]["sender_position"] = report::handoff_sender_position(progress);
-            }
+        if let Some(progress) = progress.filter(|_| pins.include_account_progress) {
+            long_report["account_progress"] = report::handoff_account_progress(progress);
         }
         if let Some(capture) = &pins.frontier_entry_capture {
             long_report["frontier_entry_capture"] = capture.review(&terms, &inputs.funding, &inputs.assets)?;
         }
+        let mut entry_checks = None;
         if let Some(patches) = &pins.entry_patch_window {
             let view = selected_view.as_ref().ok_or("view_history")?;
             let reviewed = entry_patch::review(
                 patches, pins.entry_patch_snapshot.as_ref(), pins.include_reclaim_lock, view,
                 &terms, &inputs.funding, &inputs.assets,
             )?;
-            if pins.include_entry_handoff_checks {
+            if pins.include_entry_handoff_checks || pins.include_handoff_candidate {
                 let budget = limits.long_confirmation_after_short_seconds.ok_or("long_confirmation_budget_required")?;
-                long_report["handoff_checks"]["entry"] =
-                    report::entry_handoff_checks(&evaluated, &reviewed.storage, inputs.funding.long.expires_at, budget)?;
+                entry_checks = Some(report::entry_handoff_checks(
+                    &evaluated, &reviewed.storage, inputs.funding.long.expires_at, budget)?);
             }
             long_report["entry_patch_window"] = reviewed.report;
             entry_storage = Some(reviewed.storage);
+        }
+        if let Some(context) = context.filter(|_| include_handoff) {
+            let mut checks = report::long_handoff_checks(
+                &evaluated, original.status, context, early.ok_or("long_confirmation_budget_required")?.1,
+                progress.filter(|_| pins.include_handoff_candidate), entry_checks,
+            );
+            if let Some(progress) = progress.filter(|_| include_sender) {
+                checks["sender_position"] = report::handoff_sender_position(progress);
+            }
+            long_report["handoff_checks"] = checks;
         }
         report["retained_long_original"] = long_report;
     }

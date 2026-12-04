@@ -271,6 +271,25 @@ pins, and the exact union of the prior Linux selection and the candidate's
 macOS selection.
 [Early handoff candidate Linux evidence](evidence/nom-handoff-candidate-native-linux-arm64.json).
 
+## External review of the frozen reference
+
+`mrstockholmz` reported source review and execution at frozen reference
+`439d91be34135b6d4eaea70c89d0af5b8d76faed` and go-zenon
+`e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254`. The eight Python recovery tests
+passed on Python 3.13. The pinned delayed-receive test passed on Go 1.27.4.
+The review confirms that the frozen reference retains the early completion
+and still waits for the short receive before admitting the long attempt.
+It also confirms that NoM uses the short send's confirming momentum for
+the delayed receive. This resolves the evidence request on the frozen
+timing limitation.
+[External assessment](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7417159714).
+
+The reviewer proposed measuring confidence in the short send from its exact
+confirming momentum. A successor-depth policy would measure the selected
+chain after that momentum. The long confirmation budget still uses a time
+bound strictly before the long expiry. Independent assessment of the swap
+engine and the signed rejected-Unlock fixture remain open.
+
 ## Questions for independent review
 
 - Can the caller establish the current approved view, producer selection
