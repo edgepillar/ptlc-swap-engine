@@ -1,0 +1,106 @@
+{
+  "application_core": "NO_GO",
+  "commands": {
+    "cli-source-only": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 957,
+        "sha256": "dc2afec72406f2e911b38053cb594758928b2ff02b1648e3fae67f306a1a1478"
+      }
+    },
+    "review-evidence": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 1763,
+        "sha256": "a9d931960779e1993043f20dd5ca9e6f7ceacc44c02e33be1de58364a7efd781"
+      }
+    }
+  },
+  "files_sha256": {
+    "qualification/nom-early-handoff-review-v1.json": "e99867027c65144db4f5eae463f2adf4a54628cc2a21b8cb4dc14af272e02b8f",
+    "qualification/nom-early-handoff-review-v2.json": "93cdc06e103696ddeb379a65125e8ae5f9de12fa1ffd5671800ac5311b370736",
+    "qualification/verify_nom_early_handoff.py": "df5fd91b344ac3d592ce059f58a8495f11f5049ba9bd88fb3b0a5c9bcbdcc3f9"
+  },
+  "independent_review": "NOT_ESTABLISHED",
+  "schema": "ptlc-nom-early-handoff-review-check-evidence-v2",
+  "verification": {
+    "input_inventory": {
+      "registry": 120,
+      "vendor_archives": 20
+    },
+    "refusal_checks": [
+      "changed_v1_subject_digest",
+      "reordered_v1_receipts",
+      "changed_terminal_receipt",
+      "changed_application_boundary",
+      "wrong_built_harness",
+      "inconsistent_restored_lock",
+      "relabeled_failed_build",
+      "corrupted_prior_failure_stream",
+      "same_count_wrong_terminal_test"
+    ],
+    "source_only_status": "NOT_SUPPLIED",
+    "v1_receipts_unchanged": true,
+    "verification": {
+      "application_core": "NO_GO",
+      "dependency_inputs": "NOT_SUPPLIED",
+      "independent_review": "NOT_ESTABLISHED",
+      "original_streams": "MATCHED",
+      "reports": [
+        {
+          "profile": "workspace",
+          "reported_cases": 265,
+          "revision": "4c04cf8dbc08af8da2cb99f23c43bc31a40f8c0b",
+          "workspace_test_membership": {
+            "case_count": 265,
+            "harness_count": 18,
+            "harness_membership_sha256": "23aea3696d7d64287464a53ec6771b56734cf6b568717b8f97d8b627049c982d"
+          }
+        },
+        {
+          "profile": "workspace",
+          "reported_cases": 265,
+          "revision": "f30273dd9761a4a2c14ef9cbb92fa8026a906efc",
+          "workspace_test_membership": {
+            "case_count": 265,
+            "harness_count": 18,
+            "harness_membership_sha256": "23aea3696d7d64287464a53ec6771b56734cf6b568717b8f97d8b627049c982d"
+          }
+        },
+        {
+          "profile": "selected",
+          "reported_cases": 11,
+          "revision": "9d0582992c8d7584f7d23771b550adad2976e7a9"
+        },
+        {
+          "profile": "selected",
+          "reported_cases": 8,
+          "revision": "7849834ca16d260c0b00a424136fd5ff0f4562eb"
+        },
+        {
+          "prior_failed_build_streams": "MATCHED",
+          "profile": "reused-metadata",
+          "reported_cases": 10,
+          "revision": "24eb9757f71c71a360f02731fb652f554be845da"
+        }
+      ],
+      "schema": "ptlc-nom-early-handoff-review-subject-check-v2",
+      "source_and_native_receipts": "MATCHED",
+      "verified_native_dependency_graph": {
+        "dependency_count": 153,
+        "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+        "package_count": 81
+      }
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "application_core": "NO_GO",
+  "core_revision": "749caa918bae8dbb08163565c111beccb05da745",
+  "core_tree": "6b4b8a7b6b2e151bce3bf82333dca62c49dcb4f9",
+  "dependency_inventory": {
+    "path": "qualification/cross-chain-review-v1.json",
+    "sha256": "37dbcf53318a1fcaf684b83d6a0360ddae9d3431de3a5bb20c3fec3aedc702f7"
+  },
+  "engine_revision": "24eb9757f71c71a360f02731fb652f554be845da",
+  "engine_tree": "79bf82ccec091d3492a6630a55510385bf7b7768",
+  "independent_review": "NOT_ESTABLISHED",
+  "previous_subject_sha256": "e99867027c65144db4f5eae463f2adf4a54628cc2a21b8cb4dc14af272e02b8f",
+  "reports": [
+    {
+      "path": "evidence/nom-send-confirmed-early-handoff-native.json",
+      "profile": "workspace",
+      "revision": "4c04cf8dbc08af8da2cb99f23c43bc31a40f8c0b",
+      "schema": "ptlc-nom-send-confirmed-early-handoff-regression-v1",
+      "sha256": "0f090cb2e371f79e7545a9a26035c2e53bdbeb270758c9e2533cb9cf6833d1c9"
+    },
+    {
+      "path": "evidence/nom-exact-short-handoff-native.json",
+      "profile": "workspace",
+      "revision": "f30273dd9761a4a2c14ef9cbb92fa8026a906efc",
+      "schema": "ptlc-nom-exact-short-handoff-regression-v1",
+      "sha256": "5d91db97cd16f4dc2b06b74ddaefc60001179504ec7848fec893b3faaa0ef279"
+    },
+    {
+      "path": "evidence/nom-handoff-account-progress-native.json",
+      "profile": "selected",
+      "revision": "9d0582992c8d7584f7d23771b550adad2976e7a9",
+      "schema": "ptlc-handoff-account-progress-native-v1",
+      "sha256": "521d83934f46d635aea2b50367104c240fd5b1276cb90b880ee19943a9447b73"
+    },
+    {
+      "path": "evidence/nom-capture-handoff-timing-native.json",
+      "profile": "selected",
+      "revision": "7849834ca16d260c0b00a424136fd5ff0f4562eb",
+      "schema": "ptlc-capture-handoff-timing-native-v1",
+      "sha256": "43c0b5ab29319e4ea876efd5d4ce437b290ea63b054b4aa61e6b1d9a7ecf8b88"
+    },
+    {
+      "path": "evidence/nom-prior-short-rejection-native.json",
+      "profile": "reused-metadata",
+      "revision": "24eb9757f71c71a360f02731fb652f554be845da",
+      "schema": "ptlc-nom-prior-short-rejection-native-v1",
+      "sha256": "e1d1f3e91c6c554838e0c76806936ee5da3143a0729f8a4c07525e3720007107"
+    }
+  ],
+  "review_request": "https://github.com/edgepillar/ptlc-research/issues/250",
+  "schema": "ptlc-nom-early-handoff-review-subject-v2",
+  "target": "aarch64-apple-darwin",
+  "workspace_files_sha256": {
+    "qualification/Cargo.workspace.lock": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+    "qualification/Cargo.workspace.toml": "b93b209e6a329084ed3a9393f9e12a9f8533237264543083e0cdb3d2f5907d32",
+    "qualification/cargo_graph.py": "b1dc077738c38dfe07bd1eaab765a10fb6be6fed847729aca164dd86e4645acc",
+    "qualification/ptlc-crypto-core.Cargo.toml": "66eecbd2701ba4ad4150b812416dd6ab19e5c3922ad7ec55308db6d60f4a9f9b"
+  }
+}

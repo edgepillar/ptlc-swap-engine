@@ -15,6 +15,7 @@ from verify_cross_chain_review import (
 
 
 SUBJECT = Path(__file__).with_name("nom-early-handoff-review-v1.json")
+SUBJECT_V2 = SUBJECT.with_name("nom-early-handoff-review-v2.json")
 GIT_ID = re.compile(r"[0-9a-f]{40}")
 TEST_RESULT = re.compile(
     r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s",
@@ -31,14 +32,18 @@ def check_ancestor(repo, earlier, later):
     require(text_git(repo, "merge-base", earlier, later) == earlier, "Source ancestry differs")
 
 
+def check_command(command, expected_exit=0):
+    require(type(command["actual_exit"]) is int and command["actual_exit"] == expected_exit
+            and command["output_complete"] is True, "Native command exit or completion differs")
+    for stream in ("stdout", "stderr"):
+        pin = command[stream]
+        require(type(pin["bytes"]) is int and 0 <= pin["bytes"] <= MAX_BYTES
+                and HEX_SHA256.fullmatch(pin["sha256"]), "Invalid native stream pin")
+
+
 def check_commands(commands):
     for command in commands.values():
-        require(command["actual_exit"] == 0 and command["output_complete"] is True,
-                "Native command did not finish successfully")
-        for stream in ("stdout", "stderr"):
-            pin = command[stream]
-            require(type(pin["bytes"]) is int and 0 <= pin["bytes"] <= MAX_BYTES
-                    and HEX_SHA256.fullmatch(pin["sha256"]), "Invalid native stream pin")
+        check_command(command)
 
 
 def read_stream(roots, pin):
@@ -70,6 +75,19 @@ def check_selected_harness(raw, expected):
     require(sorted(names) == sorted(expected), "Selected native test identity differs")
 
 
+def check_compiled_harnesses(raw, expected):
+    rows = [json.loads(line) for line in raw.splitlines()]
+    finished = [row["success"] for row in rows if row["reason"] == "build-finished"]
+    require(len(finished) == 1 and finished[0] is True, "Original native build did not complete successfully")
+    harnesses = [row["target"]["name"] for row in rows if row["reason"] == "compiler-artifact"
+                 and row.get("executable") and row["profile"]["test"]]
+    require(sorted(harnesses) == sorted(expected), "Original built harness membership differs")
+
+
+def check_restored_inputs(output, lock_sha256):
+    require(json.loads(output) == {"lock_sha256": lock_sha256}, "Restored workspace lock differs")
+
+
 def check_projection(engine, revision, base, changed):
     changed_paths = git(engine, "diff-tree", "-r", "--no-renames", "--name-only", "-z",
                         base, revision, "--", *ENGINE_INPUTS).decode("ascii").split("\0")
@@ -89,7 +107,8 @@ def check_report(engine, core, subject, row, roots, graph):
     require(report["lock_sha256"] == subject["workspace_files_sha256"]["qualification/Cargo.workspace.lock"],
             "Native workspace lock differs")
     parent = text_git(engine, "rev-parse", revision + "^")
-    if row["profile"] == "workspace":
+    profile = row["profile"]
+    if profile == "workspace":
         require(report["engine_base"] == parent and report["qualification"] == "PASSED_OFFLINE",
                 "Workspace receipt source or result differs")
         require(report["platform"] == "darwin-arm64", "Workspace receipt platform differs")
@@ -99,8 +118,7 @@ def check_report(engine, core, subject, row, roots, graph):
         check_projection(engine, revision, projection["ptlc-swap-engine"], report["source_changes"])
         commands = {"metadata": report["dependency_metadata"], "native": report["native_test"]}
         cases = report["test_cases"]
-    else:
-        require(row["profile"] == "selected", "Unknown native receipt profile")
+    elif profile == "selected":
         projection = report["base_revisions"]
         require(projection["ptlc-swap-engine"] == parent and report["platform"] == subject["target"],
                 "Selected receipt source or platform differs")
@@ -108,6 +126,18 @@ def check_report(engine, core, subject, row, roots, graph):
         check_projection(engine, revision, parent, report["candidate_files"])
         commands = report["commands"]
         require(commands.keys() == {"metadata", "build", *report["tests"]}, "Selected command membership differs")
+        cases = sum(len(names) for names in report["tests"].values())
+    else:
+        require(profile == "reused-metadata", "Unknown native receipt profile")
+        projection = report["source_revisions"]
+        require(projection["ptlc-swap-engine"] == parent and report["target"] == subject["target"],
+                "Reused metadata receipt source or platform differs")
+        require(report["dependency_graph"] == graph, "Reused native dependency graph differs")
+        check_projection(engine, revision, parent, report["candidate_files_sha256"])
+        require(report["commands"].keys() == {"restore-pinned-inputs", "build", *report["tests"]},
+                "Restored command membership differs")
+        commands = {"metadata": report["reused_metadata"], **report["commands"]}
+        check_command(report["prior_build"], expected_exit=101)
         cases = sum(len(names) for names in report["tests"].values())
     check_ancestor(core, projection["ptlc-crypto-core"], subject["core_revision"])
     check_commands(commands)
@@ -117,24 +147,34 @@ def check_report(engine, core, subject, row, roots, graph):
             read_stream(roots, command["stderr"])
         meta = read_stream(roots, commands["metadata"]["stdout"])
         require(fingerprint(normalized_graph(json.loads(meta))) == graph, "Original native dependency graph differs")
-        if row["profile"] == "workspace":
+        if profile == "workspace":
             membership, tests = test_membership(read_stream(roots, commands["native"]["stdout"]).decode("ascii"))
             require(membership["case_count"] == cases and membership["harness_count"] == report["harnesses"],
                     "Original workspace test count differs")
             required = [report["added_test"]] if "added_test" in report else report["updated_cases"]
             require(set(required) <= tests, "Required early handoff case is missing")
         else:
-            read_stream(roots, commands["build"]["stdout"])
+            built = read_stream(roots, commands["build"]["stdout"])
+            if profile == "reused-metadata":
+                check_compiled_harnesses(built, report["tests"])
+                check_restored_inputs(read_stream(roots, commands["restore-pinned-inputs"]["stdout"]),
+                                      report["lock_sha256"])
+                for stream in ("stdout", "stderr"):
+                    read_stream(roots, report["prior_build"][stream])
             for harness, expected in report["tests"].items():
                 check_selected_harness(read_stream(roots, commands[harness]["stdout"]), expected)
-    result = {"revision": revision, "profile": row["profile"], "reported_cases": cases}
+    result = {"revision": revision, "profile": profile, "reported_cases": cases}
+    if profile == "reused-metadata":
+        result["prior_failed_build_streams"] = "MATCHED" if roots else "NOT_SUPPLIED"
     if membership is not None:
         result["workspace_test_membership"] = membership
     return result
 
 
 def check(engine, core, subject, roots, dependency_inputs=None):
-    require(subject["schema"] == "ptlc-nom-early-handoff-review-subject-v1", "Review subject schema differs")
+    schema = subject["schema"]
+    require(schema in ("ptlc-nom-early-handoff-review-subject-v1", "ptlc-nom-early-handoff-review-subject-v2"),
+            "Review subject schema differs")
     require(subject["application_core"] == "NO_GO" and subject["independent_review"] == "NOT_ESTABLISHED",
             "Review boundary differs")
     for repo, label in ((engine, "engine"), (core, "core")):
@@ -161,7 +201,13 @@ def check(engine, core, subject, roots, dependency_inputs=None):
             lambda name: read_file(dependency_inputs / "vendor" / name, 16 * 1024 * 1024),
         )
     rows = subject["reports"]
-    require(len(rows) == 4 and rows[-1]["revision"] == revision, "Review receipt selection differs")
+    latest = schema.endswith("-v2")
+    require(len(rows) == (5 if latest else 4) and rows[-1]["revision"] == revision, "Review receipt selection differs")
+    if latest:
+        previous_subject = read_blob(engine, revision, f"qualification/{SUBJECT.name}")
+        require(sha256(previous_subject) == subject["previous_subject_sha256"], "Prior review subject differs")
+        require(rows[:-1] == json.loads(previous_subject)["reports"] and rows[-1]["profile"] == "reused-metadata",
+                "Prior review receipt selection differs")
     require(len({row["revision"] for row in rows}) == len(rows), "Duplicate review receipt revision")
     previous = rows[0]["revision"]
     results = []
@@ -171,7 +217,7 @@ def check(engine, core, subject, roots, dependency_inputs=None):
         results.append(check_report(engine, core, subject, row, roots, dependency["dependency_graph"]))
         previous = row["revision"]
     return {
-        "schema": "ptlc-nom-early-handoff-review-subject-check-v1",
+        "schema": "ptlc-nom-early-handoff-review-subject-check-v2" if latest else "ptlc-nom-early-handoff-review-subject-check-v1",
         "source_and_native_receipts": "MATCHED",
         "original_streams": "MATCHED" if roots else "NOT_SUPPLIED",
         "verified_native_dependency_graph": dependency["dependency_graph"] if roots else None,
@@ -186,11 +232,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--core", type=Path, required=True)
+    parser.add_argument("--version", choices=("v1", "v2"), default="v1")
     parser.add_argument("--object-root", type=Path, action="append", default=[])
     parser.add_argument("--dependency-inputs", type=Path)
     args = parser.parse_args()
     try:
-        raw = read_file(SUBJECT)
+        raw = read_file(SUBJECT_V2 if args.version == "v2" else SUBJECT)
         result = check(args.engine, args.core, json.loads(raw), args.object_root, args.dependency_inputs)
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, IndexError, subprocess.TimeoutExpired) as error:
         reason = str(error) if type(error) is ValueError else "Verification input unavailable or invalid"
