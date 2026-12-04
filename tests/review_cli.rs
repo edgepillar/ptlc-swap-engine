@@ -2208,6 +2208,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["current"]["capture_journal_checkpoint"], hex(&journal_checkpoint));
     assert!(report.get("short_admission").is_none());
     assert!(report.get("credit_evidence").is_none());
+    assert!(report.get("previous_receive_placement_in_current").is_none());
     assert_eq!(report["canonicality"], "not_established");
     assert_eq!(report["finality"], "not_established");
     assert_eq!(report["action_permission"], "none");
@@ -2277,7 +2278,18 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["credit_evidence"], json!({
         "previous":{"short":null,"long":null},"current":{"short":null,"long":null},"action_permission":"none",
     }));
-    check_capture_comparison_receipt(&root, &changed, &report, &config,
+    assert!(report.get("previous_receive_placement_in_current").is_none());
+    let without_placement = changed.clone();
+    changed["policy"]["include_prior_receive_placement"] = json!(true);
+    let with_placement = compare(&changed);
+    assert!(with_placement.status.success(), "{}", String::from_utf8_lossy(&with_placement.stderr));
+    let with_placement: Value = serde_json::from_slice(&with_placement.stdout).unwrap();
+    assert_eq!(with_placement["previous_receive_placement_in_current"],
+        json!({"short":null, "long":null, "action_permission":"none"}));
+    let mut old_report = with_placement.clone();
+    old_report.as_object_mut().unwrap().remove("previous_receive_placement_in_current");
+    assert_eq!(old_report, report);
+    check_capture_comparison_receipt(&root, &changed, &with_placement, &without_placement,
         [previous_head.snapshot, current_head.snapshot, intermediate.snapshot], expected_rpc);
 
     changed = config.clone();

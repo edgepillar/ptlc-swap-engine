@@ -53,6 +53,47 @@ fn a_failed_claim_does_not_consume_the_entry_and_funder_credit_needs_inclusion()
 }
 
 #[test]
+fn an_earlier_signed_receive_can_be_tracked_without_resolving_current_credit() {
+    use crate::view::AccountMembership;
+
+    let paid = payout(3);
+    let receipt = block(8);
+    let awaiting = payout::Observation::RecipientOutsideView { payout: paid, receipt };
+    let leg = |unlock, reclaim| LegResolution {
+        unlock: LegObservation { funding: funding::Observation::AwaitingReceive { send_included_at: momentum(1) }, unlock },
+        reclaim,
+        resolution: resolve_paths(unlock, reclaim).unwrap(),
+    };
+    let short = leg(claim(awaiting), None);
+    let long = leg(Progress::AwaitingFundingAcceptance, refund(awaiting));
+    let missing = view::fixture_model_window(69, momentum(3), &[(momentum(4), 104, vec![])]);
+    let later = view::fixture_model_window(69, momentum(3), &[
+        (momentum(4), 104, vec![]), (momentum(5), 105, vec![receipt]),
+    ]);
+    let replaced = AccountHeader { hash: [9; 32], ..receipt };
+    let fork = MomentumId { hash: [40; 32], ..momentum(5) };
+    let forked = view::fixture_model_window(69, momentum(3), &[
+        (momentum(4), 104, vec![]), (fork, 105, vec![replaced]),
+    ]);
+    let ambiguous = view::fixture_model_window(69, momentum(3), &[
+        (momentum(4), 104, vec![receipt]), (momentum(5), 105, vec![replaced]),
+    ]);
+    for leg in [short, long] {
+        assert_eq!(leg.signed_receive_placement(&missing).unwrap(),
+            Some(SignedReceivePlacement { receipt, membership: AccountMembership::Unobserved }));
+        assert_eq!(leg.signed_receive_placement(&later).unwrap(),
+            Some(SignedReceivePlacement { receipt, membership: AccountMembership::Included { momentum: momentum(5) } }));
+        assert_eq!(leg.signed_receive_placement(&forked).unwrap(),
+            Some(SignedReceivePlacement { receipt,
+                membership: AccountMembership::DifferentBlock { momentum: fork, block_hash: replaced.hash } }));
+        assert!(matches!(leg.signed_receive_placement(&ambiguous), Err(view::Error::AmbiguousMembership)));
+        let transfer = Transfer { payout: paid, credit: None };
+        assert!(leg.resolution == Resolution::Claimed(transfer) || leg.resolution == Resolution::Reclaimed(transfer));
+    }
+    assert_eq!(leg(claim(payout::Observation::PayoutInView(paid)), None).signed_receive_placement(&later).unwrap(), None);
+}
+
+#[test]
 fn funding_sequence_requires_the_exact_acknowledgment_in_the_same_view() {
     let view = view::fixture_model_window(69, momentum(1), &[
         (momentum(2), 102, vec![]), (momentum(3), 103, vec![block(7)]), (momentum(4), 104, vec![]),

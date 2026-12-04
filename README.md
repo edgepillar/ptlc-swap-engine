@@ -1532,6 +1532,9 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
   admission, and the exact send and acknowledgment placement in each view.
 - Optional `policy.include_credit_evidence` to review the recipient receive
   evidence independently for each capture and each leg.
+- Optional `policy.include_prior_receive_placement` to look for a previously
+  verified signed recipient receive in the current view, including when the
+  current manifest omits that receive.
 
 The short admission stays retained when its block is unobserved or a different
 block occupies its account position. The recorded receipt digest identifies
@@ -1547,6 +1550,13 @@ the manifest omitted that leg. For a prior verified payout, the report checks
 the exact parent, child and any observed credit in the current view, including
 when the current manifest omitted the leg. This distinguishes a different block
 at a known position from a position outside the selected window.
+
+`previous_receive_placement_in_current` includes the prior receive hash and
+its exact placement for each leg with an earlier verified signed receive. A
+null leg has no earlier verified signed receive. Placement describes membership
+of that header. Confirmation of current account credit requires current payout,
+recipient, and acknowledgment evidence. The opt-in field is bound in the
+comparison receipt and input inventory.
 
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest

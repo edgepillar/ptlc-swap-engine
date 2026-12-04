@@ -33,6 +33,13 @@ pub struct LegResolution {
     pub resolution: Resolution,
 }
 
+/// Placement of an earlier verified receive header in another checked view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SignedReceivePlacement {
+    pub receipt: view::AccountHeader,
+    pub membership: view::AccountMembership,
+}
+
 impl LegResolution {
     /// Report the receive evidence for the selected payout path.
     pub fn credit_evidence(self) -> Option<payout::CreditEvidence> {
@@ -41,6 +48,17 @@ impl LegResolution {
             (Resolution::Reclaimed(_), _, Some(reclaim::Progress::InView { refund, .. })) => refund.credit_evidence(),
             _ => None,
         }
+    }
+
+    /// Check the earlier signed header's placement without resolving credit in this view.
+    pub fn signed_receive_placement(self, selected: &View) -> Result<Option<SignedReceivePlacement>, view::Error> {
+        let receipt = match self.credit_evidence() {
+            Some(payout::CreditEvidence::SignedReceiveOutsideView { receipt }
+                | payout::CreditEvidence::ReceiveInView { receipt, .. }) => receipt,
+            _ => return Ok(None),
+        };
+        let membership = selected.membership_at(&receipt)?;
+        Ok(Some(SignedReceivePlacement { receipt, membership }))
     }
 }
 

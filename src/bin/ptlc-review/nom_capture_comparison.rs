@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeArchive, FileFingerprint},
     exchange::{CaptureArchive, CaptureError, RetainedResolution,
-    resolution::{LegResolution, Resolution,
+    resolution::{LegResolution, Resolution, SignedReceivePlacement,
         review::{CaptureReviewOptions, CaptureSelection, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
     view_history::ViewHistory};
 use serde::Deserialize;
@@ -21,6 +21,8 @@ struct Policy {
     include_short_admission: bool,
     #[serde(default)]
     include_credit_evidence: bool,
+    #[serde(default)]
+    include_prior_receive_placement: bool,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +117,21 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
     }
     if inputs.policy.include_credit_evidence {
         result["credit_evidence"] = report::credit_evidence(&compared.previous.observation, &compared.current.observation);
+    }
+    if inputs.policy.include_prior_receive_placement {
+        let (_, current_view) = history.checked_view(&compared.current.checkpoint.digest).map_err(|_| "view_history")?;
+        let selected = |leg: Option<LegResolution>| {
+            let Some(leg) = leg else { return Ok(None); };
+            leg.signed_receive_placement(&current_view)
+                .map(|evidence| evidence.map(signed_receive_placement))
+                .map_err(|_| "prior_receive_membership")
+        };
+        let previous = &compared.previous.observation;
+        result["previous_receive_placement_in_current"] = json!({
+            "short":selected(previous.short)?,
+            "long":selected(previous.long)?,
+            "action_permission":"none",
+        });
     }
     if !include_inventory {
         return Ok(result);
@@ -211,4 +228,8 @@ fn placement(value: PriorTransferPlacement) -> Value {
         "payout_child":membership_status(value.payout_child),
         "credit":value.credit.map(membership_status),
     })
+}
+
+fn signed_receive_placement(value: SignedReceivePlacement) -> Value {
+    json!({"block_hash":hex(&value.receipt.hash), "placement":membership_status(value.membership)})
 }
