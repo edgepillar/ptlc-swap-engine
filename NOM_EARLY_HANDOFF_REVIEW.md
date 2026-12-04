@@ -253,6 +253,24 @@ exact compiled harnesses and test identities. Raw guest streams and build
 paths remain in private custody.
 [Selected handoff Linux verification record](evidence/nom-selected-handoff-native-linux-arm64.json).
 
+### Early handoff candidate on Linux ARM64
+
+The same offline guest compiled engine `4ac0392` and core `f2df2a5`.
+All 43 selected cases passed. The selection exercises a timely verified
+short send with payout still pending, checks the strict long deadline and
+receive rejection, and binds the candidate and recorded unknown outcome to
+offline CLI receipts.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-candidate \
+  --core "$CORE_REPO" --object-root "$ORIGINAL_OBJECTS"
+```
+
+The checker verifies the original guest output, the source and dependency
+pins, and the exact union of the prior Linux selection and the candidate's
+macOS selection.
+[Early handoff candidate Linux evidence](evidence/nom-handoff-candidate-native-linux-arm64.json).
+
 ## Questions for independent review
 
 - Can the caller establish the current approved view, producer selection

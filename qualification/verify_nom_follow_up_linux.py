@@ -244,29 +244,39 @@ def check_zero_amount(object_roots, engine, core):
                                ENGINE_AND_CORE_STAGES, compiled)
 
 
-def check_selected_handoff(object_roots, engine, core):
+def check_selected_handoff(object_roots, engine, core, *, candidate=False):
     evidence = engine / "evidence"
-    selected = json.loads(read_file(evidence / "nom-selected-handoff-native-linux-arm64.json"))
-    require(selected["schema"] == "ptlc-nom-selected-handoff-native-linux-arm64-v1"
+    scope, baseline = ("handoff-candidate", "selected-handoff") if candidate else ("selected-handoff", "zero-amount")
+    selected = json.loads(read_file(evidence / f"nom-{scope}-native-linux-arm64.json"))
+    require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
             and selected["application_core"] == "NO_GO"
             and selected["independent_review"] == "NOT_ESTABLISHED", "Selected handoff review scope differs")
-    mac_raw = read_file(evidence / "nom-selected-handoff-native.json")
-    previous_raw = read_file(evidence / "nom-zero-amount-native-linux-arm64.json")
-    require(sha256(mac_raw) == selected["macos_selected_handoff_record_sha256"]
+    mac_raw = read_file(evidence / f"nom-{scope}-native.json")
+    previous_raw = read_file(evidence / f"nom-{baseline}-native-linux-arm64.json")
+    require(sha256(mac_raw) == selected[f"macos_{scope.replace('-', '_')}_record_sha256"]
             and sha256(previous_raw) == selected["previous_linux_record_sha256"],
             "Selected handoff comparison receipts differ")
     mac, previous = map(json.loads, (mac_raw, previous_raw))
+    previous_core = previous["subject_revisions"]["ptlc-crypto-core"] if candidate else previous["inspected_core_head"]
     revisions = selected["subject_revisions"]
     require(set(revisions) == {"ptlc-swap-engine", "ptlc-crypto-core"}
             and all(GIT_ID.fullmatch(rev) for rev in revisions.values())
             and revisions["ptlc-crypto-core"] == mac["source_revisions"]["ptlc-crypto-core"]
-            == previous["inspected_core_head"], "Selected handoff source revisions differ")
+            == previous_core, "Selected handoff source revisions differ")
     engine_revision = revisions["ptlc-swap-engine"]
     base = mac["source_revisions"]["ptlc-swap-engine"]
     require(git(engine, "rev-parse", f"{engine_revision}^").decode("ascii").strip() == base,
             "Selected handoff candidate parent differs")
     check_projection(engine, engine_revision, base, mac["candidate_files_sha256"])
-    require(not git(core, "diff-tree", "-r", "--name-only", previous["subject_revisions"]["ptlc-crypto-core"],
+    previous_engine = previous["subject_revisions"]["ptlc-swap-engine"]
+    previous_tested_core = previous["subject_revisions"]["ptlc-crypto-core"]
+    require(GIT_ID.fullmatch(previous_engine) and GIT_ID.fullmatch(previous_tested_core),
+            "Prior Linux source revision differs")
+    require(git(engine, "merge-base", previous_engine, base).decode("ascii").strip() == previous_engine
+            and not git(engine, "diff-tree", "-r", "--name-only", previous_engine, base,
+                        "--", "Cargo.toml", "src", "tests", "fixtures").strip(),
+            "Selected handoff parent differs from the prior Linux test sources")
+    require(not git(core, "diff-tree", "-r", "--name-only", previous_tested_core,
                     revisions["ptlc-crypto-core"], "--", "Cargo.toml", "src", "tests", "worker").strip(),
             "Selected handoff core inputs differ from the earlier Linux run")
 
@@ -297,10 +307,12 @@ if __name__ == "__main__":
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--zero-amount", action="store_true", help="Verify the zero-amount recovery selection")
     selection.add_argument("--selected-handoff", action="store_true", help="Verify the selected handoff recovery tests")
+    selection.add_argument("--handoff-candidate", action="store_true", help="Verify the early handoff candidate tests")
     args = parser.parse_args()
-    checked = check
     if args.zero_amount:
-        checked = check_zero_amount
-    elif args.selected_handoff:
-        checked = check_selected_handoff
-    print(json.dumps(checked(args.object_root, ENGINE, args.core), sort_keys=True))
+        result = check_zero_amount(args.object_root, ENGINE, args.core)
+    elif args.selected_handoff or args.handoff_candidate:
+        result = check_selected_handoff(args.object_root, ENGINE, args.core, candidate=args.handoff_candidate)
+    else:
+        result = check(args.object_root, ENGINE, args.core)
+    print(json.dumps(result, sort_keys=True))
