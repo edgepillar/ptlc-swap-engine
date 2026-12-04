@@ -481,6 +481,16 @@ impl<'a> ReviewJournal<'a> {
         self.0.selected_handoff()
     }
 
+    /// Reopen the recorded pre-handoff state in memory under the same shared lock.
+    /// The whole backing journal stays checked and the returned handle is read-only.
+    pub fn before_selected_handoff(mut self, required: Option<Hash>) -> Result<Self, Error> {
+        let selected = self.selected_handoff()?.ok_or(Error::OutOfOrder)?;
+        self.0.state = self.0.replay_at(&selected.reviewed_checkpoint)?;
+        self.0.log.select_review_prefix(&selected.reviewed_checkpoint)?;
+        self.0.log.require_checkpoint(required)?;
+        Ok(self)
+    }
+
     /// Compare retained histories under the same terms and their held read locks.
     pub fn compare(&self, other: &ReviewJournal<'_>) -> Result<JournalComparison, Error> {
         if self.0.terms.binding_digest() != other.0.terms.binding_digest() {

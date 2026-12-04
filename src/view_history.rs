@@ -151,6 +151,7 @@ pub struct ViewHistory {
     producers: Option<ProducerPins>,
     log_size: usize,
     checkpoints: Vec<Checkpoint>,
+    review_prefix_len: Option<usize>,
     tail: Hash,
     latest: Option<(Checkpoint, View)>,
     uncertain: bool,
@@ -194,6 +195,16 @@ pub struct ViewHistoryFiles {
 }
 
 impl ReviewHistory {
+    /// Select a historical review head while keeping the complete log checked.
+    pub fn at_checkpoint(mut self, digest: &Hash) -> Result<Self, Error> {
+        let selected = self.checked_view(digest)?;
+        let index = self.0.available_checkpoints().iter().position(|entry| &entry.digest == digest)
+            .ok_or(Error::MissingCheckpoint)?;
+        self.0.review_prefix_len = Some(index + 1);
+        self.0.latest = Some(selected);
+        Ok(self)
+    }
+
     /// Reverify the exact checkpoint under this shared read-only handle.
     pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
         self.0.checked_view(digest)
@@ -216,7 +227,7 @@ impl ReviewHistory {
     }
 
     fn ordered_views(&self, baseline: &Hash, selected: &Hash) -> Result<(View, Option<View>), Error> {
-        let position = |digest| self.0.checkpoints.iter().position(|checkpoint| &checkpoint.digest == digest)
+        let position = |digest| self.0.available_checkpoints().iter().position(|checkpoint| &checkpoint.digest == digest)
             .ok_or(Error::MissingCheckpoint);
         let start = position(baseline)?;
         let end = position(selected)?;
@@ -314,6 +325,7 @@ impl ViewHistory {
         log.sync_all()?;
         directory.sync()?;
         let history = Self { directory, path, log, pin, producers, log_size: header.len(), checkpoints: Vec::new(),
+            review_prefix_len: None,
             tail: Sha256::digest(header).into(), latest: None, uncertain: false };
         history.check()?;
         Ok(history)
@@ -357,6 +369,7 @@ impl ViewHistory {
             return Err(Error::InvalidHistory);
         }
         let mut history = Self { directory, path, log, pin, producers, log_size: bytes.len(), checkpoints: Vec::with_capacity(records.len() / RECORD),
+            review_prefix_len: None,
             tail: Sha256::digest(header).into(), latest: None, uncertain: false };
         let mut found = required_checkpoint.is_none();
         for record in records.chunks_exact(RECORD) {
@@ -437,7 +450,8 @@ impl ViewHistory {
     /// A retained snapshot alone cannot select a view.
     pub fn checked_view(&self, digest: &Hash) -> Result<(Checkpoint, View), Error> {
         self.check()?;
-        let checkpoint = *self.checkpoints.iter().find(|entry| &entry.digest == digest).ok_or(Error::MissingCheckpoint)?;
+        let checkpoint = *self.available_checkpoints().iter().find(|entry| &entry.digest == digest)
+            .ok_or(Error::MissingCheckpoint)?;
         self.checked_log_bytes()?;
         let (id, transcript) = decode(&self.load_snapshot(&checkpoint.snapshot)?)?;
         let view = self.verify(id, &transcript)?;
@@ -449,12 +463,16 @@ impl ViewHistory {
 
     /// Require a strictly earlier record, even when a fork lowers the tip height.
     pub(crate) fn checked_earlier_view(&self, earlier: &Hash, later: &Hash) -> Result<(Checkpoint, View), Error> {
-        let mut records = self.checkpoints.iter();
+        let mut records = self.available_checkpoints().iter();
         let earlier = records.find(|entry| &entry.digest == earlier).ok_or(Error::MissingCheckpoint)?;
         if !records.any(|entry| &entry.digest == later) {
             return Err(Error::CheckpointOrder);
         }
         self.checked_view(&earlier.digest)
+    }
+
+    fn available_checkpoints(&self) -> &[Checkpoint] {
+        &self.checkpoints[..self.review_prefix_len.unwrap_or(self.checkpoints.len())]
     }
 
     fn checked_log_bytes(&self) -> Result<Vec<u8>, Error> {

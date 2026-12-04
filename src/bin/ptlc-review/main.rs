@@ -142,9 +142,22 @@ impl LongOriginalPins {
 fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
     let inputs = config::read::<Limits, config::Hex<32>>(path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+    evaluate(inputs, &terms, None, include_view)
+}
+
+fn evaluate<'terms>(
+    inputs: config::Inputs<Limits, config::Hex<32>>,
+    terms: &'terms PreparedTerms,
+    historical_journal: Option<ReviewJournal<'terms>>,
+    include_view: bool,
+) -> Result<Evaluation, &'static str> {
     let anchor = inputs.anchor;
     let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
-    let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
+    let historical_head = historical_journal.as_ref().map(|_| inputs.policy.expected_head.0);
+    let journal = match historical_journal {
+        Some(journal) => journal,
+        None => inputs.open_journal(terms).map_err(config::journal_error)?,
+    };
     let limits = inputs.policy;
     if (limits.retained_long_original.is_some() || limits.retained_short_rejection.is_some()
         || limits.include_short_send_confirmation || limits.minimum_short_send_successors.is_some())
@@ -159,6 +172,10 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         minimum_successors: limits.minimum_successors };
     let directories = inputs.directories;
     let history = ViewHistory::open_pinned_for_review(&directories.view_history, anchor, producers, None).map_err(|_| "view_history")?;
+    let history = match historical_head {
+        Some(head) => history.at_checkpoint(&head).map_err(|_| "view_history")?,
+        None => history,
+    };
     let captures = CaptureArchive::open(&directories.captures).map_err(|_| "capture_archive")?;
     let rpc = ExchangeArchive::open(&directories.rpc).map_err(|_| "rpc_archive")?;
     let evaluated = if let Some(rejection) = &limits.retained_short_rejection {
@@ -180,7 +197,7 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
         report["credit_evidence"] = report::credit_evidence(&replay.previous, &replay.current);
     }
     if let Some(budget) = limits.disclosure_budget {
-        let timing = inputs.funding.disclosure_timing(&terms, &inputs.assets, policy.reference_time, budget)
+        let timing = inputs.funding.disclosure_timing(terms, &inputs.assets, policy.reference_time, budget)
             .map_err(|error| match error {
                 funding::TimingError::Agreement => "timing_agreement",
                 funding::TimingError::Policy => "timing_policy",
@@ -244,14 +261,14 @@ fn run(path: &Path, include_view: bool) -> Result<Evaluation, &'static str> {
             long_report["account_progress"] = report::handoff_account_progress(progress);
         }
         if let Some(capture) = &pins.frontier_entry_capture {
-            long_report["frontier_entry_capture"] = capture.review(&terms, &inputs.funding, &inputs.assets)?;
+            long_report["frontier_entry_capture"] = capture.review(terms, &inputs.funding, &inputs.assets)?;
         }
         let mut entry_checks = None;
         if let Some(patches) = &pins.entry_patch_window {
             let view = selected_view.as_ref().ok_or("view_history")?;
             let reviewed = entry_patch::review(
                 patches, pins.entry_patch_snapshot.as_ref(), pins.include_reclaim_lock, view,
-                &terms, &inputs.funding, &inputs.assets,
+                terms, &inputs.funding, &inputs.assets,
             )?;
             if pins.include_entry_handoff_checks || pins.include_handoff_candidate {
                 let budget = limits.long_confirmation_after_short_seconds.ok_or("long_confirmation_budget_required")?;
@@ -324,6 +341,7 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--capture-comparison-receipt" || arg == "--verify-capture-comparison-receipt" =>
             "ptlc-nom-capture-comparison-receipt-error-v1",
         Some(arg) if arg == "--check-handoff-receipt" => "ptlc-nom-handoff-receipt-link-error-v1",
+        Some(arg) if arg == "--replay-handoff-receipt" => "ptlc-nom-handoff-receipt-replay-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -348,6 +366,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --receipt REVIEW_CONFIG.json\n",
                 "       ptlc-review --verify-receipt REVIEW_CONFIG.json RECEIPT.json\n",
                 "       ptlc-review --check-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
+                "       ptlc-review --replay-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --capture-comparison-inventory CAPTURE_COMPARISON_CONFIG.json\n",
@@ -380,9 +399,11 @@ fn main() -> ExitCode {
         (Some(flag), Some(path), Some(receipt), None, None) if flag == "--verify-receipt" => {
             verify_receipt(Path::new(&path), Path::new(&receipt))
         }
-        (Some(flag), Some(path), Some(receipt), Some(checkpoint), None) if flag == "--check-handoff-receipt" => {
+        (Some(flag), Some(path), Some(receipt), Some(checkpoint), None)
+            if flag == "--check-handoff-receipt" || flag == "--replay-handoff-receipt" => {
             checkpoint.to_str().and_then(config::Hex::<32>::parse).ok_or("journal_checkpoint_format")
-                .and_then(|checkpoint| check_handoff_receipt(Path::new(&path), Path::new(&receipt), checkpoint.0))
+                .and_then(|checkpoint| check_handoff_receipt(Path::new(&path), Path::new(&receipt), checkpoint.0,
+                    flag == "--replay-handoff-receipt"))
         }
         (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
@@ -449,7 +470,7 @@ fn main() -> ExitCode {
             bitcoin_history::recover_copy(Path::new(&source), Path::new(&destination), &checkpoint, &digest)
         }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
-            && path != "--check-handoff-receipt"
+            && path != "--check-handoff-receipt" && path != "--replay-handoff-receipt"
             && path != "--compare" && path != "--compare-captures" && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"
             && path != "--verify-capture-comparison-receipt" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"
@@ -482,7 +503,7 @@ fn verify_receipt(config: &Path, path: &Path) -> Result<Value, &'static str> {
     receipt::verify(&recorded, &replay)
 }
 
-fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail: [u8; 32]) -> Result<Value, &'static str> {
+fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail: [u8; 32], replay: bool) -> Result<Value, &'static str> {
     let inputs = config::read::<Limits, config::Hex<32>>(config_path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
@@ -520,8 +541,16 @@ fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail:
     {
         return Err("handoff_receipt_context");
     }
+    let (schema, status) = if replay {
+        let historical = journal.before_selected_handoff(inputs.required_journal_checkpoint).map_err(config::journal_error)?;
+        let recomputed = receipt::build(evaluate(inputs, &terms, Some(historical), false)?);
+        receipt::verify(&receipt.bytes(), &recomputed)?;
+        ("ptlc-nom-handoff-receipt-replay-v1", "replayed_match")
+    } else {
+        ("ptlc-nom-handoff-receipt-link-v1", "recorded_match")
+    };
     Ok(json!({
-        "schema":"ptlc-nom-handoff-receipt-link-v1", "status":"recorded_match",
+        "schema":schema, "status":status,
         "journal_checkpoint":config::hex(&tail), "journal_phase":"handoff_outcome_unknown",
         "reviewed_checkpoint":config::hex(&selected.reviewed_checkpoint),
         "receipt_digest":config::hex(&receipt.digest), "original_sha256":config::hex(&selected.original_digest),

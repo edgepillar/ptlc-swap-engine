@@ -3119,6 +3119,93 @@ fn handoff_receipt_link_checks_the_original_even_if_its_digest_was_recorded() {
 }
 
 #[test]
+fn replays_selected_handoff_after_journal_and_view_advance() {
+    let root = directory();
+    let input = root.join("historical review.json");
+    let receipt = root.join("historical receipt.json");
+    let (mut config, baseline) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = inputs.open_journal(&terms).unwrap();
+    let original = journal.review_long_original().unwrap().unwrap();
+    drop(journal);
+    let ptlc_swap_engine::LongOriginalReview { checkpoint, original_digest, block_hash, .. } = original;
+    config["required_journal_checkpoint"] = json!(hex(&checkpoint));
+    config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
+    config["policy"]["retained_long_original"] = json!({
+        "journal_checkpoint":hex(&checkpoint), "original_sha256":hex(&original_digest), "block_hash":hex(&block_hash),
+        "include_handoff_candidate":true,
+    });
+    write(&config);
+    let original_receipt = make_receipt(&input);
+    assert!(original_receipt.status.success(), "{}", String::from_utf8_lossy(&original_receipt.stderr));
+    fs::write(&receipt, &original_receipt.stdout).unwrap();
+    let document: Value = serde_json::from_slice(&original_receipt.stdout).unwrap();
+    let digest = bytes(&document["digest"]);
+    let replay = |tail: &[u8; 32]| Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
+        .arg("--replay-handoff-receipt").arg(&input).arg(&receipt).arg(hex(tail)).output().unwrap();
+    let expect_error = |tail, code| {
+        let output = replay(tail);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-handoff-receipt-replay-error-v1", "code":code}));
+    };
+    expect_error(&checkpoint, "handoff_selection_unavailable");
+
+    let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    journal.prepare_selected_handoff(ptlc_swap_engine::HandoffSelection {
+        reviewed_checkpoint: checkpoint, original_digest, block_hash, review_receipt_digest: digest,
+    }).unwrap();
+    let tail = journal.checkpoint().unwrap();
+    drop(journal);
+    let head = bytes(&config["policy"]["expected_head"]);
+    let producers = inputs.computed_producer_pins().unwrap();
+    let mut history = ViewHistory::open_pinned(&inputs.directories.view_history, inputs.anchor, producers, Some(head)).unwrap();
+    let (baseline, _) = history.checked_view(&baseline).unwrap();
+    let (request, transcript) = history.retained_transcript(&baseline.snapshot).unwrap();
+    let later = history.append(request, &transcript).unwrap();
+    assert_ne!(later.digest, head);
+    assert_eq!(later.tip, baseline.tip);
+    drop(history);
+    let historical = ViewHistory::open_pinned_for_review(&inputs.directories.view_history, inputs.anchor,
+        inputs.computed_producer_pins().unwrap(), Some(later.digest)).unwrap().at_checkpoint(&head).unwrap();
+    assert!(historical.checked_view(&baseline.digest).is_ok());
+    assert!(matches!(historical.checked_view(&later.digest), Err(ptlc_swap_engine::view_history::Error::MissingCheckpoint)));
+    drop(historical);
+    let archived = retained_files(&root);
+    let _read_only = ReadOnlyStores::protect(&root);
+    assert_error(verify_receipt(&input, &receipt), "long_journal_checkpoint_mismatch");
+    expect_error(&checkpoint, "journal_tail_mismatch");
+    let output = replay(&tail);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), json!({
+        "schema":"ptlc-nom-handoff-receipt-replay-v1", "status":"replayed_match",
+        "journal_checkpoint":hex(&tail), "journal_phase":"handoff_outcome_unknown",
+        "reviewed_checkpoint":hex(&checkpoint), "receipt_digest":hex(&digest),
+        "original_sha256":hex(&original_digest), "block_hash":hex(&block_hash),
+        "reviewed_head":hex(&head), "action_permission":"none",
+    }));
+
+    let mut changed = config.clone();
+    changed["required_journal_checkpoint"] = json!(hex(&tail));
+    write(&changed);
+    expect_error(&tail, "required_journal_checkpoint");
+    let mut changed = config.clone();
+    changed["policy"]["include_credit_evidence"] = json!(true);
+    write(&changed);
+    expect_error(&tail, "receipt_mismatch");
+    let mut changed = config.clone();
+    changed["directories"]["view_history"] = json!(root.join("unavailable views"));
+    write(&changed);
+    expect_error(&tail, "view_history");
+    assert!(check_handoff_receipt(&input, &receipt, &hex(&tail)).status.success());
+    assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
 fn retained_long_review_requires_the_budget_and_both_original_identifiers() {
     let root = directory();
     let input = root.join("bound long review.json");

@@ -443,10 +443,11 @@ The branch-replacement and higher-account-position tests use modeled
 momentums around retained synthetic account blocks. The receipt tests use
 retained producer-pinned views. An original signed window exercising the
 complete same-recipient flow is still an open evidence request.
-Upstream's `PT-8` exercises a fixed recipient through `ProxyUnlock` and
-checks the recipient's balance after its account receive. The same case
-checks that rejected direct Unlock calls reach a failed contract receive.
-A replay needs the original signed momentum windows and independently
+Upstream's `PT-8` exercises a fixed destination with a secp256k1 scalar
+lock. It checks both payout via `ProxyUnlock` and direct Unlock calls
+that reach a failed contract receive. The current recovery profile uses
+a fixed-recipient BIP340 signature lock and direct Unlock. Its replay
+needs the original signed momentum windows and independently
 selected anchor and producer references. The signed receive records the
 failure status. A detailed error reason belongs to a separate VM replay.
 The standard test run omits the `e2e` build tag and has no attached

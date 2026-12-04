@@ -1642,6 +1642,20 @@ of the original offline review against its selected archives and journal tail.
 [Native handoff receipt link verification](evidence/nom-handoff-receipt-link-native.json).
 [Native handoff policy evidence](evidence/nom-handoff-receipt-policy-native.json).
 
+When the original capture, RPC and view archives are available, replay the
+exact saved review after the handoff or view history has advanced.
+
+```sh
+ptlc-review --replay-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT
+```
+
+The command checks the current journal against the independent tail pin
+and its recorded handoff selection. It replays the pre-handoff journal and
+the original reviewed view head under shared locks and compares the
+recomputed receipt byte for byte. A successful `replayed_match` preserves
+`handoff_outcome_unknown` and reports `action_permission: "none"`.
+[Native handoff replay evidence](evidence/nom-handoff-receipt-replay-native.json).
+
 ### Compare two retained sources
 
 ```sh

@@ -289,6 +289,14 @@ impl Log {
         Ok(())
     }
 
+    /// Limit checkpoint lookup while continuing to verify the entire backing file.
+    pub(crate) fn select_review_prefix(&mut self, checkpoint: &Hash) -> Result<(), Error> {
+        let position = self.checkpoints()?.iter().position(|digest| digest == checkpoint)
+            .ok_or(Error::JournalCheckpointMissing)?;
+        self.checkpoints.truncate(position + 1);
+        Ok(())
+    }
+
     pub(crate) fn append(&mut self, payload: &[u8]) -> Result<(), Error> {
         self.write_unknown = true;
         if payload.is_empty() || payload.len() > MAX_RECORD || self.checkpoints.len() > MAX_FRAMES {
