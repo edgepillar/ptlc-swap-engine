@@ -356,6 +356,44 @@ independent assessment require separate evidence.
 [macOS receipt evidence](evidence/nom-handoff-receipt-link-native.json).
 [Linux receipt evidence](evidence/nom-handoff-receipt-link-native-linux-arm64.json).
 
+Reviewers with only the Git objects can verify the source inventory and
+receipt bindings at the exact evidence revision.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-receipt-link \
+  --core "$CORE_REPO" --source-only fddf7a383a453dfb8739c6fe1678e65c14acf94e
+```
+
+This mode reads the committed evidence and builds the source inventory from
+the selected Git objects. Its test counts are the counts declared by the
+receipts. Both original-stream fields report `NOT_SUPPLIED`. An independent
+rerun or examination of the original streams requires the corresponding
+build inputs or archived objects.
+
+### Timing policy of a recorded handoff
+
+Engine `8495491cf91a6f4fda48e12f43987fa38bf9a497` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 22 selected cases on
+macOS ARM64 and 47 on the offline Linux ARM64 guest. The saved-receipt
+check verifies the recorded view age limit, successor threshold, long
+confirmation budget and optional short-send successor threshold against
+the supplied review configuration. The regression changes each of those
+settings and also checks refusal when the long budget is absent.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --handoff-receipt-policy \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+With the two Git repositories alone, use `--source-only "$EVIDENCE_REVISION"`
+in place of the object-root arguments. Select the exact commit containing
+the Linux evidence below. Source-only verification checks the inventory
+and reports the declared test counts. Original command streams and an
+independent rerun require separate evidence.
+[macOS timing policy evidence](evidence/nom-handoff-receipt-policy-native.json).
+[Linux timing policy evidence](evidence/nom-handoff-receipt-policy-native-linux-arm64.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference
@@ -406,10 +444,16 @@ momentums around retained synthetic account blocks. The receipt tests use
 retained producer-pinned views. An original signed window exercising the
 complete same-recipient flow is still an open evidence request.
 Upstream's `PT-8` exercises a fixed recipient through `ProxyUnlock` and
-checks the recipient's balance after its account receive. A replay of the
-direct Unlock path still needs the original signed momentum windows and
-independently selected anchor and producer references.
+checks the recipient's balance after its account receive. The same case
+checks that rejected direct Unlock calls reach a failed contract receive.
+A replay needs the original signed momentum windows and independently
+selected anchor and producer references. The signed receive records the
+failure status. A detailed error reason belongs to a separate VM replay.
+The standard test run omits the `e2e` build tag and has no attached
+artifacts for this fixture.
 [Pinned upstream end-to-end case](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/test/e2e/ptlc_test.go#L194-L208).
+[Upstream test run](https://github.com/zenon-network/go-zenon/actions/runs/46614224368).
+[Signed rejection fixture request](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7411489663).
 Account-pool frontier, live execution, operator authority, canonicality,
 finality and independent assessment remain open. Application and core
 remain **NO-GO**.

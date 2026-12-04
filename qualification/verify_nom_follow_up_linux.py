@@ -9,6 +9,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path
 
 from cargo_graph import fingerprint, normalized_graph
@@ -92,9 +93,13 @@ def unpack_overlay(compressed):
     raise ValueError("Missing Linux overlay trailer")
 
 
+def source_inventory(files):
+    return b"".join(f"{sha256(raw)}  {name}\n".encode("ascii") for name, raw in sorted(files.items()))
+
+
 def verify_source_overlay(compressed, expected, init_sha256):
     files = unpack_overlay(compressed)
-    manifest = b"".join(f"{sha256(raw)}  {name}\n".encode("ascii") for name, raw in sorted(expected.items()))
+    manifest = source_inventory(expected)
     require(files.pop("ptlc/source.sha256") == manifest, "Linux source inventory differs")
     require(sha256(files.pop("init")) == init_sha256, "Linux follow-up guest init digest differs")
     require(files == {f"ptlc/current/workspace/{name}": raw for name, raw in expected.items()},
@@ -261,9 +266,12 @@ def check_handoff_receipt_macos(object_roots, engine, revision, report, *, scope
     require(tests.keys() == HARNESS_STAGES.keys()
             and commands.keys() == {"restore-pinned-inputs", "metadata", "build", *tests},
             "macOS receipt linkage command selection differs")
+    for command in commands.values():
+        check_command(command)
+    if not object_roots:
+        return {"original_macos_streams": "NOT_SUPPLIED", "reported_macos_tests": sum(map(len, tests.values()))}
     streams = {}
     for name, command in commands.items():
-        check_command(command)
         read_stream(object_roots, command["stderr"])
         streams[name] = read_stream(object_roots, command["stdout"])
     check_restored_inputs(streams["restore-pinned-inputs"], report["workspace_lock_sha256"])
@@ -276,8 +284,18 @@ def check_handoff_receipt_macos(object_roots, engine, revision, report, *, scope
     return {"original_macos_streams": "MATCHED", "macos_tests": sum(map(len, tests.values()))}
 
 
-def check_selected_handoff(object_roots, engine, core, *, scope="selected-handoff"):
-    evidence = engine / "evidence"
+def check_selected_handoff(object_roots, engine, core, *, scope="selected-handoff", evidence_revision=None):
+    receipt_scope = scope in ("handoff-receipt-link", "handoff-receipt-policy")
+    if evidence_revision is not None:
+        require(receipt_scope and not object_roots and GIT_ID.fullmatch(evidence_revision),
+                "Source-only verification needs an exact receipt evidence revision")
+
+    def read_evidence(name):
+        path = f"evidence/{name}"
+        if evidence_revision is not None:
+            return read_blob(engine, evidence_revision, path)
+        return read_file(engine / path)
+
     baseline = {
         "selected-handoff": "zero-amount",
         "handoff-candidate": "selected-handoff",
@@ -285,13 +303,15 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
         "short-send-depth": "handoff-entry",
         "capture-short-send-depth": "short-send-depth",
         "handoff-receipt-link": "capture-short-send-depth",
+        "handoff-receipt-policy": "handoff-receipt-link",
     }[scope]
-    selected = json.loads(read_file(evidence / f"nom-{scope}-native-linux-arm64.json"))
+    selected = json.loads(read_evidence(f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
             and selected["application_core"] == "NO_GO"
             and selected["independent_review"] == "NOT_ESTABLISHED", "Selected handoff review scope differs")
-    mac_raw = read_file(evidence / f"nom-{scope}-native.json")
-    previous_raw = read_file(evidence / f"nom-{baseline}-native-linux-arm64.json")
+    mac_name = f"nom-{scope}-native.json"
+    mac_raw = read_evidence(mac_name)
+    previous_raw = read_evidence(f"nom-{baseline}-native-linux-arm64.json")
     require(sha256(mac_raw) == selected[f"macos_{scope.replace('-', '_')}_record_sha256"]
             and sha256(previous_raw) == selected["previous_linux_record_sha256"],
             "Selected handoff comparison receipts differ")
@@ -330,6 +350,25 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
     require(selected["target_graph"] == mac["dependency_graph"] == previous["target_graph"],
             "Selected handoff dependency graph differs")
 
+    if evidence_revision is not None:
+        require(git(engine, "merge-base", engine_revision, evidence_revision).decode("ascii").strip() == engine_revision,
+                "Evidence revision does not contain the tested engine revision")
+        require(read_blob(engine, engine_revision, f"evidence/{mac_name}") == mac_raw,
+                "macOS evidence differs from the tested source revision")
+        expected = workspace_files(engine, core, revisions)
+        manifest = source_inventory(expected)
+        require(len(manifest) == selected["source_manifest_bytes"]
+                and sha256(manifest) == selected["source_manifest_sha256"], "Linux source inventory pin differs")
+        require(sha256(expected["Cargo.lock"]) == selected["workspace_lock_sha256"] == mac["workspace_lock_sha256"],
+                "Linux follow-up lock differs")
+        check_command(selected["command"])
+        check_command(selected["boot_assembly_command"])
+        return {"application_core": "NO_GO", "independent_review": "NOT_ESTABLISHED",
+                "evidence_revision": evidence_revision, "subject_revisions": revisions,
+                "source_inventory": "MATCHED", "source_files": len(expected),
+                "original_linux_streams": "NOT_SUPPLIED", "reported_linux_tests": sum(map(len, tests.values())),
+                **check_handoff_receipt_macos((), engine, engine_revision, mac, scope=scope)}
+
     media = selected["boot_media"]
     kernel_size = selected["kernel_bytes"]
     require(HEX_SHA256.fullmatch(media["kernel_sha256"]) and type(kernel_size) is int
@@ -338,23 +377,26 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
     if scope == "handoff-entry":
         require(selected["earlier_admission"] == {"outcome": "FAILURE", "reason": "SHARED_SCRATCH_QUOTA",
                                                    "guest_started": False}, "Earlier Linux admission differs")
-    if scope in ("handoff-entry", "short-send-depth", "capture-short-send-depth", "handoff-receipt-link"):
+    if scope not in ("selected-handoff", "handoff-candidate"):
         assembly = selected["boot_assembly_command"]
         check_command(assembly)
         require(read_stream(object_roots, assembly["stdout"]) == (media["initramfs_sha256"] + "\n").encode("ascii"),
                 "Linux boot assembly output differs")
         read_stream(object_roots, assembly["stderr"])
-    older = json.loads(read_file(evidence / "nom-early-handoff-native-linux-arm64.json"))
+    older = json.loads(read_evidence("nom-early-handoff-native-linux-arm64.json"))
     result = verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"],
                                  ENGINE_AND_CORE_STAGES, compiled)
-    if scope == "handoff-receipt-link":
+    if receipt_scope:
         result.update(check_handoff_receipt_macos(object_roots, engine, engine_revision, mac, scope=scope))
     return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--object-root", type=Path, action="append", required=True)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--object-root", type=Path, action="append")
+    inputs.add_argument("--source-only", metavar="EVIDENCE_REVISION",
+                        help="Check receipt evidence from an exact Git revision without original streams")
     parser.add_argument("--core", type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--zero-amount", action="store_true", help="Verify the zero-amount recovery selection")
@@ -370,11 +412,20 @@ if __name__ == "__main__":
                            const="capture-short-send-depth", help="Verify per-view short send depth tests")
     selection.add_argument("--handoff-receipt-link", dest="handoff_scope", action="store_const",
                            const="handoff-receipt-link", help="Verify the receipt linkage native test streams")
+    selection.add_argument("--handoff-receipt-policy", dest="handoff_scope", action="store_const",
+                           const="handoff-receipt-policy", help="Verify the recorded timing policy native test streams")
     args = parser.parse_args()
-    if args.zero_amount:
-        result = check_zero_amount(args.object_root, ENGINE, args.core)
-    elif args.handoff_scope:
-        result = check_selected_handoff(args.object_root, ENGINE, args.core, scope=args.handoff_scope)
-    else:
-        result = check(args.object_root, ENGINE, args.core)
+    if args.source_only is not None and args.handoff_scope not in ("handoff-receipt-link", "handoff-receipt-policy"):
+        parser.error("--source-only requires a receipt linkage or policy selection")
+    try:
+        if args.zero_amount:
+            result = check_zero_amount(args.object_root, ENGINE, args.core)
+        elif args.handoff_scope:
+            result = check_selected_handoff(args.object_root, ENGINE, args.core, scope=args.handoff_scope,
+                                            evidence_revision=args.source_only)
+        else:
+            result = check(args.object_root, ENGINE, args.core)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.TimeoutExpired) as error:
+        reason = str(error) if type(error) is ValueError else "Verification input unavailable or invalid"
+        parser.exit(1, reason + "\n")
     print(json.dumps(result, sort_keys=True))
