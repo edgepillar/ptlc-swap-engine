@@ -12,7 +12,7 @@ import stat
 from pathlib import Path
 
 from verify_cross_chain_review import HEX_SHA256, git, read_blob, read_file, require, safe_relative, sha256
-from verify_nom_early_handoff import GIT_ID, check_command, read_stream
+from verify_nom_early_handoff import GIT_ID, check_command, check_projection, read_stream
 from verify_nom_native_linux import HARNESS_STAGES, verify_guest
 
 
@@ -22,6 +22,12 @@ MANIFESTS = {
     "Cargo.lock": "Cargo.workspace.lock",
     "Cargo.toml": "Cargo.workspace.toml",
     "ptlc-crypto-core/Cargo.toml": "ptlc-crypto-core.Cargo.toml",
+}
+ENGINE_AND_CORE_STAGES = {
+    **HARNESS_STAGES,
+    "nom_original": "TESTS_NOM_ORIGINAL",
+    "nom_send": "TESTS_NOM_SEND",
+    "nom_unlock": "TESTS_NOM_UNLOCK",
 }
 
 
@@ -133,6 +139,9 @@ def verify_archived_run(object_roots, engine, core, selected, older, expected_lo
     require(sha256(expected["Cargo.lock"]) == selected["workspace_lock_sha256"]
             == expected_lock, "Linux follow-up lock differs")
     manifest = verify_source_overlay(compressed, expected, media["guest_init_sha256"])
+    if "source_manifest_sha256" in selected:
+        require(selected["source_manifest_sha256"] == sha256(manifest)
+                and selected["source_manifest_bytes"] == len(manifest), "Linux source inventory pin differs")
     require(read_stream(object_roots, {"sha256": sha256(manifest), "bytes": len(manifest)}) == manifest,
             "Linux follow-up retained manifest differs")
 
@@ -219,8 +228,6 @@ def check_zero_amount(object_roots, engine, core):
                         for leaf, digest in mac["candidate_files_sha256"][label].items()),
                 "Linux amount candidate projection differs")
 
-    harnesses = {**HARNESS_STAGES, "nom_original": "TESTS_NOM_ORIGINAL",
-                 "nom_send": "TESTS_NOM_SEND", "nom_unlock": "TESTS_NOM_UNLOCK"}
     tests = {key: sorted(names) for key, names in previous["tests"].items()}
     tests["ptlc_swap_engine"] = sorted(set(tests["ptlc_swap_engine"] + mac["tests"]["ptlc-swap-engine"]))
     core_tests = mac["tests"]["ptlc-crypto-core"]
@@ -234,14 +241,66 @@ def check_zero_amount(object_roots, engine, core):
             "Linux amount dependency graph differs")
     older = json.loads(read_file(evidence / "nom-early-handoff-native-linux-arm64.json"))
     return verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"],
-                               harnesses, compiled)
+                               ENGINE_AND_CORE_STAGES, compiled)
+
+
+def check_selected_handoff(object_roots, engine, core):
+    evidence = engine / "evidence"
+    selected = json.loads(read_file(evidence / "nom-selected-handoff-native-linux-arm64.json"))
+    require(selected["schema"] == "ptlc-nom-selected-handoff-native-linux-arm64-v1"
+            and selected["application_core"] == "NO_GO"
+            and selected["independent_review"] == "NOT_ESTABLISHED", "Selected handoff review scope differs")
+    mac_raw = read_file(evidence / "nom-selected-handoff-native.json")
+    previous_raw = read_file(evidence / "nom-zero-amount-native-linux-arm64.json")
+    require(sha256(mac_raw) == selected["macos_selected_handoff_record_sha256"]
+            and sha256(previous_raw) == selected["previous_linux_record_sha256"],
+            "Selected handoff comparison receipts differ")
+    mac, previous = map(json.loads, (mac_raw, previous_raw))
+    revisions = selected["subject_revisions"]
+    require(set(revisions) == {"ptlc-swap-engine", "ptlc-crypto-core"}
+            and all(GIT_ID.fullmatch(rev) for rev in revisions.values())
+            and revisions["ptlc-crypto-core"] == mac["source_revisions"]["ptlc-crypto-core"]
+            == previous["inspected_core_head"], "Selected handoff source revisions differ")
+    engine_revision = revisions["ptlc-swap-engine"]
+    base = mac["source_revisions"]["ptlc-swap-engine"]
+    require(git(engine, "rev-parse", f"{engine_revision}^").decode("ascii").strip() == base,
+            "Selected handoff candidate parent differs")
+    check_projection(engine, engine_revision, base, mac["candidate_files_sha256"])
+    require(not git(core, "diff-tree", "-r", "--name-only", previous["subject_revisions"]["ptlc-crypto-core"],
+                    revisions["ptlc-crypto-core"], "--", "Cargo.toml", "src", "tests", "worker").strip(),
+            "Selected handoff core inputs differ from the earlier Linux run")
+
+    require(mac["tests"].keys() == HARNESS_STAGES.keys()
+            and previous["tests"].keys() == ENGINE_AND_CORE_STAGES.keys(), "Selected handoff test groups differ")
+    tests = {harness: sorted(set(names + mac["tests"].get(harness, [])))
+             for harness, names in previous["tests"].items()}
+    compiled = sorted([*tests, "ptlc_crypto_core"])
+    require(selected["tests"] == tests and selected["compiled_harnesses"] == compiled,
+            "Selected handoff test selection differs")
+    require(selected["target_graph"] == mac["dependency_graph"] == previous["target_graph"],
+            "Selected handoff dependency graph differs")
+
+    media = selected["boot_media"]
+    kernel_size = selected["kernel_bytes"]
+    require(HEX_SHA256.fullmatch(media["kernel_sha256"]) and type(kernel_size) is int
+            and 0 < kernel_size < 16 * 1024 * 1024, "Invalid Linux kernel pin")
+    read_stream(object_roots, {"sha256": media["kernel_sha256"], "bytes": kernel_size})
+    older = json.loads(read_file(evidence / "nom-early-handoff-native-linux-arm64.json"))
+    return verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"],
+                               ENGINE_AND_CORE_STAGES, compiled)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--object-root", type=Path, action="append", required=True)
     parser.add_argument("--core", type=Path, required=True)
-    parser.add_argument("--zero-amount", action="store_true", help="Verify the zero-amount recovery selection")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--zero-amount", action="store_true", help="Verify the zero-amount recovery selection")
+    selection.add_argument("--selected-handoff", action="store_true", help="Verify the selected handoff recovery tests")
     args = parser.parse_args()
-    checked = check_zero_amount if args.zero_amount else check
+    checked = check
+    if args.zero_amount:
+        checked = check_zero_amount
+    elif args.selected_handoff:
+        checked = check_selected_handoff
     print(json.dumps(checked(args.object_root, ENGINE, args.core), sort_keys=True))

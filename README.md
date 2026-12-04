@@ -907,7 +907,8 @@ checkpoint and receipt digest in the report and its receipt.
 Existing handoff frames retain their unbound format. The selected handoff
 uses event tag `6` followed by the 32-byte receipt digest. Readers that
 predate this format refuse journals containing the new event.
-[Native selected handoff verification](evidence/nom-selected-handoff-native.json).
+[Selected handoff verification on macOS ARM64](evidence/nom-selected-handoff-native.json).
+[Selected handoff verification on Linux ARM64](evidence/nom-selected-handoff-native-linux-arm64.json).
 
 ## Observed RPC sends
 

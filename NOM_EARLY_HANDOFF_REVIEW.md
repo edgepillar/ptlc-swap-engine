@@ -9,6 +9,23 @@ be strictly before `E_long`. Entry state, account position and authority
 have separate checks.
 [Pinned delayed-receive regression](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/zenon/mock/ptlc_delayed_receive_test.go#L54-L123).
 
+## Required decision behavior
+
+| Selected evidence or journal state | Effect on a future handoff policy |
+| --- | --- |
+| The current authenticated view confirms the exact short Unlock before `E_short`, its witness verifies, and the short receive is pending | The long path must be available when its other checks pass and the confirmation bound is before `E_long`. The policy must allow missing `short_payout` evidence in this case. |
+| The short send is displaced or first confirmed at or after `E_short` | Re-evaluate against the selected view. Block a new handoff while the exact send lacks a timely confirmation. |
+| The selected execution context contains a verified short receive rejection | Apply the separate rejection policy. |
+| The projected long confirmation reaches or exceeds `E_long` | Block a new handoff under this policy. |
+| The journal records an unknown handoff outcome | Reconcile the exact retained original and the recorded selection. Reopening the journal leaves delivery unknown. |
+
+The offline review reports the timing evidence separately from short payout,
+long entry state, sender position and delivery. A caller applies an authorized
+policy to a current authenticated view. The journal records the caller's
+selection and grants no action permission.
+
+## Pinned offline evidence
+
 | Review item | Selected revision | Original local coverage |
 | --- | --- | --- |
 | Send-confirmed timing and receive rejection | `4c04cf8dbc08af8da2cb99f23c43bc31a40f8c0b` | 265 cases across 18 native harnesses |
@@ -216,6 +233,26 @@ and the locked dependency graph. It also matches the recorded source
 revision to the macOS amount and consumer evidence.
 [Zero-amount Linux verification record](evidence/nom-zero-amount-native-linux-arm64.json).
 
+### Selected handoff on Linux ARM64
+
+The offline guest compiled engine `35b6a0c` and core `f2df2a5` with ARM64
+Linux Rust and Cargo 1.100.0. The combined selection passed 39 cases,
+covering the preceding zero-amount checks and the selected review receipt.
+It checks that the journal only reopens the retained bytes for the recorded
+selection, keeps the outcome unknown after process interruption, and includes
+the selected checkpoint and receipt digest in subsequent CLI reviews.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --selected-handoff \
+  --core "$CORE_REPO" --object-root "$ORIGINAL_OBJECTS"
+```
+
+This check verifies the original kernel, boot capsule, source layer and
+guest output, the current Git sources and locked dependency graph, and the
+exact compiled harnesses and test identities. Raw guest streams and build
+paths remain in private custody.
+[Selected handoff Linux verification record](evidence/nom-selected-handoff-native-linux-arm64.json).
+
 ## Questions for independent review
 
 - Can the caller establish the current approved view, producer selection
@@ -229,11 +266,19 @@ revision to the macOS amount and consumer evidence.
 - Does a future integration retain exact original bytes and durably record
   an unknown outcome before handing them off? Can it reconcile that
   outcome after a view change without replacing the original?
+- Does the caller verify the selected receipt against its current evidence
+  before the first handoff? Can it distinguish reading the already retained
+  bytes after restart from a fresh decision to disclose them?
 
 The branch-replacement and higher-account-position tests use modeled
 momentums around retained synthetic account blocks. The receipt tests use
 retained producer-pinned views. An original signed window exercising the
 complete same-recipient flow is still an open evidence request.
+Upstream's `PT-8` exercises a fixed recipient through `ProxyUnlock` and
+checks the recipient's balance after its account receive. A replay of the
+direct Unlock path still needs the original signed momentum windows and
+independently selected anchor and producer references.
+[Pinned upstream end-to-end case](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/test/e2e/ptlc_test.go#L194-L208).
 Account-pool frontier, live execution, operator authority, canonicality,
 finality and independent assessment remain open. Application and core
 remain **NO-GO**.
