@@ -2,8 +2,8 @@
 
 use std::num::NonZeroU64;
 
-use crate::{Hash, RecoveryJournal, Status, exchange::RetainedResolution, funding, payout,
-    view::{self, AccountMembership, BranchComparison, MomentumId, View}, view_history::{self, ViewHistory}};
+use crate::{Hash, JournalEvidence, RecoveryJournal, ShortEvidence, Status, exchange::RetainedResolution, funding, payout,
+    view::{self, AccountMembership, BranchComparison, Leg, MomentumId, View}, view_history::{self, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
 
@@ -64,6 +64,32 @@ pub struct CaptureSelection {
     pub expected_head: Hash,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CaptureReviewOptions {
+    pub previous_journal_checkpoint: Option<Hash>,
+    pub include_short_admission: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShortAdmissionKind {
+    Original,
+    RpcBody,
+}
+
+/// Placement of the exact retained short send, scoped to the two selected views.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetainedShortAdmission {
+    pub recorded_receipt: Hash,
+    pub block_hash: Hash,
+    pub kind: ShortAdmissionKind,
+    pub previously_admitted: bool,
+    pub previous_placement: AccountMembership,
+    pub current_placement: AccountMembership,
+    pub acknowledgment: MomentumId,
+    pub acknowledgment_in_previous: bool,
+    pub acknowledgment_in_current: bool,
+}
+
 /// Placement of the exact previously verified payout and account credit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PriorTransferPlacement {
@@ -80,6 +106,29 @@ pub struct CaptureComparison {
     pub current: RetainedResolution,
     pub previous_short_in_current: Option<PriorTransferPlacement>,
     pub previous_long_in_current: Option<PriorTransferPlacement>,
+    pub short_admission: Option<RetainedShortAdmission>,
+}
+
+pub(crate) fn compare_short_admission(
+    previous: JournalEvidence<'_>, current: JournalEvidence<'_>, before: &View, after: &View,
+) -> Result<Option<RetainedShortAdmission>, view::Error> {
+    let Some((receipt, original)) = &current.state.short else { return Ok(None); };
+    let send = view::retained_send_in(current, Leg::Short)?;
+    let kind = match original {
+        ShortEvidence::Original(_) => ShortAdmissionKind::Original,
+        ShortEvidence::Rpc { .. } => ShortAdmissionKind::RpcBody,
+    };
+    Ok(Some(RetainedShortAdmission {
+        recorded_receipt: *receipt,
+        block_hash: send.header.hash,
+        kind,
+        previously_admitted: previous.state.short.as_ref().is_some_and(|(digest, _)| digest == receipt),
+        previous_placement: before.membership_at(&send.header)?,
+        current_placement: after.membership_at(&send.header)?,
+        acknowledgment: send.acknowledged,
+        acknowledgment_in_previous: before.contains_momentum(send.acknowledged),
+        acknowledgment_in_current: after.contains_momentum(send.acknowledged),
+    }))
 }
 
 pub(crate) fn prior_transfer_placement(

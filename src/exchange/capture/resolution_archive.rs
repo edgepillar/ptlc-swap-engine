@@ -415,7 +415,8 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::review::CaptureComparison, CaptureError> {
-        self.compare_resolution_captures_using(rpc_archive, journal, history, selection, None, funding, assets)
+        self.compare_resolution_captures_with_options(rpc_archive, journal, history, selection,
+            resolution::review::CaptureReviewOptions::default(), funding, assets)
     }
 
     /// Reevaluate the earlier capture under a caller-selected prefix of the held journal.
@@ -430,20 +431,24 @@ impl CaptureArchive {
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::review::CaptureComparison, CaptureError> {
-        self.compare_resolution_captures_using(rpc_archive, journal, history, selection, Some(previous_journal_checkpoint), funding, assets)
+        let options = resolution::review::CaptureReviewOptions {
+            previous_journal_checkpoint: Some(*previous_journal_checkpoint), include_short_admission: false,
+        };
+        self.compare_resolution_captures_with_options(rpc_archive, journal, history, selection, options, funding, assets)
     }
 
-    fn compare_resolution_captures_using(
+    /// Compare captures and any requested custody observations under both read locks.
+    pub fn compare_resolution_captures_with_options(
         &self,
         rpc_archive: &ExchangeArchive,
         journal: &ReviewJournal<'_>,
         history: &ReviewHistory,
         selection: resolution::review::CaptureSelection,
-        previous_journal_checkpoint: Option<&Hash>,
+        options: resolution::review::CaptureReviewOptions,
         funding: &funding::Opening,
         assets: &payout::Opening,
     ) -> Result<resolution::review::CaptureComparison, CaptureError> {
-        use resolution::review::{CaptureComparison, Error, prior_transfer_placement};
+        use resolution::review::{CaptureComparison, Error, compare_short_admission, prior_transfer_placement};
 
         let history = history.history();
         let live_journal = journal.journal();
@@ -464,10 +469,10 @@ impl CaptureArchive {
         let current_journal = live_journal.evidence();
         let current_checkpoint = journal.checkpoint().map_err(CaptureError::Journal)?;
         current.check_journal_checkpoint(&current_checkpoint)?;
-        if let Some(requested) = previous_journal_checkpoint {
-            previous.check_journal_checkpoint(requested)?;
+        if let Some(requested) = options.previous_journal_checkpoint {
+            previous.check_journal_checkpoint(&requested)?;
         }
-        let previous_checkpoint = previous.record.journal_checkpoint.or(previous_journal_checkpoint.copied())
+        let previous_checkpoint = previous.record.journal_checkpoint.or(options.previous_journal_checkpoint)
             .unwrap_or(current_checkpoint);
         let earlier_state = if previous_checkpoint == current_checkpoint {
             None
@@ -486,12 +491,18 @@ impl CaptureArchive {
         };
         let previous = replay(previous, pair.previous, &pair.before, previous_journal)?;
         let current = replay(current, pair.head, after, current_journal)?;
+        let short_admission = if options.include_short_admission {
+            compare_short_admission(previous_journal, current_journal, &pair.before, after).map_err(view_error)?
+        } else {
+            None
+        };
         journal.checkpoint().map_err(CaptureError::Journal)?;
         Ok(CaptureComparison {
             branch,
             previous_journal_phase: previous_journal.state.status(),
             previous_short_in_current: prior_transfer_placement(previous.observation.short, after).map_err(view_error)?,
             previous_long_in_current: prior_transfer_placement(previous.observation.long, after).map_err(view_error)?,
+            short_admission,
             previous,
             current,
         })

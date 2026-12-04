@@ -188,6 +188,44 @@ fn long_account_context_checks_exact_predecessor_and_acknowledgment_across_a_for
 }
 
 #[test]
+fn retained_short_admission_survives_view_loss_and_replacement() {
+    use crate::{JournalEvidence, State, view::AccountMembership};
+    use resolution::review::{ShortAdmissionKind, compare_short_admission};
+
+    let test = scenario();
+    let journal = test.journal();
+    let checked = journal.evidence();
+    let initial_checkpoint = journal.log.checkpoints().unwrap()[0];
+    let initial = State::replay(journal.log.records_at(&initial_checkpoint).unwrap(), &journal.recovery).unwrap();
+    let earlier = JournalEvidence { state: &initial, ..checked };
+    let before = test.view();
+    let shorter = view::fixture_model_window(test.terms.chain_id, test.anchor, &test.windows[..1]);
+    assert!(compare_short_admission(earlier, earlier, &before, &shorter).unwrap().is_none());
+    let lost = compare_short_admission(earlier, checked, &before, &shorter).unwrap().unwrap();
+    assert_eq!(lost.recorded_receipt, [8; 32]);
+    assert_eq!(lost.kind, ShortAdmissionKind::Original);
+    assert!(!lost.previously_admitted);
+    assert_eq!(lost.previous_placement, AccountMembership::Included { momentum: test.windows[1].0 });
+    assert_eq!(lost.current_placement, AccountMembership::Unobserved);
+    assert_eq!(lost.acknowledgment, test.windows[0].0);
+    assert!(lost.acknowledgment_in_previous && lost.acknowledgment_in_current);
+
+    let mut fork = test.windows[..2].to_vec();
+    fork[0].0.hash = [41; 32];
+    fork[1].0.hash = [42; 32];
+    let replacement = fork[1].2.iter_mut().find(|header| header.hash == lost.block_hash).unwrap();
+    replacement.hash = [43; 32];
+    let after = view::fixture_model_window(test.terms.chain_id, test.anchor, &fork);
+    let replaced = compare_short_admission(checked, checked, &before, &after).unwrap().unwrap();
+    assert!(replaced.previously_admitted);
+    assert_eq!(replaced.current_placement, AccountMembership::DifferentBlock { momentum: fork[1].0, block_hash: [43; 32] });
+    assert!(replaced.acknowledgment_in_previous && !replaced.acknowledgment_in_current);
+    assert_eq!(replaced.recorded_receipt, lost.recorded_receipt);
+    assert_eq!(replaced.block_hash, lost.block_hash);
+    assert_eq!(journal.status().unwrap(), Status::LongOriginalRetained);
+}
+
+#[test]
 fn funding_sequence_uses_the_signed_short_create_and_loses_an_unobserved_long_receive() {
     use resolution::{Evidence, FundingSequence, FundingSequenceRelation};
 

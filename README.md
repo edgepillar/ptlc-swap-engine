@@ -1510,6 +1510,15 @@ and `history`. Set `schema` to `ptlc-nom-capture-comparison-v1` and supply:
   when the caller omits this field. For a v1 manifest, this field selects the
   replay context, with the current tail as the default. Both captures must match
   the candidates in their selected journal states.
+- Optional `policy.include_short_admission` to review the short send retained in
+  the held journal. The report identifies its recorded receipt digest and
+  block hash, whether the earlier journal checkpoint already contained the
+  admission, and the exact send and acknowledgment placement in each view.
+
+The short admission stays retained when its block is unobserved or a different
+block occupies its account position. The recorded receipt digest identifies
+the journal entry. External receipt availability and public disclosure require
+separate evidence. This review uses the retained journal and view snapshots.
 
 The command holds both shared read locks, requires the current capture at the
 selected tail and replays the previous capture at its earlier checkpoint.
@@ -1526,6 +1535,9 @@ journal checkpoint came from the manifest or the caller. The manifest digest
 binds the recorded bytes. Capture time and source authority require separate
 evidence, as do freshness, canonicality and finality. Action permission is
 always `none`.
+
+When the short admission review is requested, the same comparison receipt and
+input inventory cover it.
 
 To retain the comparison for independent replay, preserve the receipt bytes
 and both selected manifests, view snapshots, RPC exchanges and journal.

@@ -531,6 +531,17 @@ fn recovers_from_the_exact_rpc_capture_before_receive() {
 
     let mut journal = RecoveryJournal::open(&path, &terms).unwrap();
     assert_eq!(journal.recover_from_rpc(select()).unwrap(), fixtures.completion);
+    let ack = &block["momentumAcknowledged"];
+    let anchor = view::MomentumId { height: ack["height"].as_u64().unwrap(), hash: fixed_hex(&ack["hash"]) };
+    let view = view::fixture_model_window(terms.chain_id, anchor, &[]);
+    let evidence = journal.evidence();
+    let admission = exchange::resolution::review::compare_short_admission(evidence, evidence, &view, &view)
+        .unwrap().unwrap();
+    assert_eq!(admission.kind, exchange::resolution::review::ShortAdmissionKind::RpcBody);
+    assert_eq!(admission.block_hash, fixtures.short.block_hash);
+    assert_eq!(admission.recorded_receipt, select().receipt_digest);
+    assert!(admission.previously_admitted && admission.acknowledgment_in_current);
+    assert_eq!(admission.current_placement, view::AccountMembership::Unobserved);
     let mut reformatted = SHORT_RPC.to_vec();
     reformatted.push(b' ');
     assert!(matches!(journal.recover_from_rpc(rpc_observation(&reformatted, fixtures.short.block_hash)),

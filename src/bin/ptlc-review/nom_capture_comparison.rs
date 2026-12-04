@@ -2,7 +2,8 @@ use std::{collections::BTreeSet, path::Path};
 
 use ptlc_swap_engine::{Error as JournalError, PreparedTerms, archive::{ExchangeArchive, FileFingerprint},
     exchange::{CaptureArchive, CaptureError, RetainedResolution,
-    resolution::{LegResolution, Resolution, review::{CaptureSelection, PriorTransferPlacement}}},
+    resolution::{LegResolution, Resolution,
+        review::{CaptureReviewOptions, CaptureSelection, PriorTransferPlacement, RetainedShortAdmission, ShortAdmissionKind}}},
     view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ struct Policy {
     producer_selection: Hex<32>,
     expected_head: Hex<32>,
     previous_journal_checkpoint: Option<Hex<32>>,
+    #[serde(default)]
+    include_short_admission: bool,
 }
 
 #[derive(Deserialize)]
@@ -66,11 +69,12 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
         expected_head: inputs.policy.expected_head.0,
     };
     let previous_journal = inputs.policy.previous_journal_checkpoint.map(|value| value.0);
-    let compared = match previous_journal {
-        Some(checkpoint) => captures.compare_resolution_captures_at(&rpc, &journal, &history, selection,
-            &checkpoint, &inputs.funding, &inputs.assets),
-        None => captures.compare_resolution_captures(&rpc, &journal, &history, selection, &inputs.funding, &inputs.assets),
-    }.map_err(|error| match error {
+    let options = CaptureReviewOptions {
+        previous_journal_checkpoint: previous_journal,
+        include_short_admission: inputs.policy.include_short_admission,
+    };
+    let compared = captures.compare_resolution_captures_with_options(&rpc, &journal, &history, selection,
+        options, &inputs.funding, &inputs.assets).map_err(|error| match error {
             CaptureError::Journal(JournalError::JournalCheckpointMissing) => "previous_journal_checkpoint",
             _ => report::error(error),
         })?;
@@ -103,6 +107,10 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
             "selection":if recorded.is_some() { "manifest_checkpoint" } else { "caller_selected_prefix" },
         });
     }
+    if options.include_short_admission {
+        result["short_admission"] = compared.short_admission.map_or_else(
+            || json!({"status":"not_admitted","action_permission":"none"}), short_admission);
+    }
     if !include_inventory {
         return Ok(result);
     }
@@ -134,6 +142,28 @@ fn evaluate(path: &Path, include_inventory: bool) -> Result<Value, &'static str>
 
 fn fingerprint(value: FileFingerprint) -> Value {
     json!({"sha256":hex(&value.sha256),"bytes":value.bytes})
+}
+
+fn short_admission(value: RetainedShortAdmission) -> Value {
+    let kind = match value.kind {
+        ShortAdmissionKind::Original => "original",
+        ShortAdmissionKind::RpcBody => "rpc_body",
+    };
+    json!({
+        "status":"retained",
+        "kind":kind,
+        "recorded_receipt_digest":hex(&value.recorded_receipt),
+        "block_hash":hex(&value.block_hash),
+        "previously_admitted":value.previously_admitted,
+        "previous_placement":membership_status(value.previous_placement),
+        "current_placement":membership_status(value.current_placement),
+        "acknowledgment":{
+            "momentum":momentum(value.acknowledgment),
+            "in_previous_view":value.acknowledgment_in_previous,
+            "in_current_view":value.acknowledgment_in_current,
+        },
+        "action_permission":"none",
+    })
 }
 
 fn capture(retained: &RetainedResolution) -> Value {

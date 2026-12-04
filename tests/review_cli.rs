@@ -2061,6 +2061,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["previous_journal"], json!({"checkpoint":hex(&journal_checkpoint),
         "phase":"handoff_outcome_unknown","selection":"manifest_checkpoint"}));
     assert_eq!(report["current"]["capture_journal_checkpoint"], hex(&journal_checkpoint));
+    assert!(report.get("short_admission").is_none());
     assert_eq!(report["canonicality"], "not_established");
     assert_eq!(report["finality"], "not_established");
     assert_eq!(report["action_permission"], "none");
@@ -2086,6 +2087,7 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&[9; 32]));
     refuse(&changed, "previous_journal_checkpoint");
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&old_journal));
+    changed["policy"]["include_short_admission"] = json!(true);
     let historical = compare(&changed);
     assert!(historical.status.success(), "{}", String::from_utf8_lossy(&historical.stderr));
     let report: Value = serde_json::from_slice(&historical.stdout).unwrap();
@@ -2093,9 +2095,16 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert!(report["previous"].get("capture_journal_checkpoint").is_none());
     assert_eq!(report["previous_journal"], json!({"checkpoint":hex(&old_journal),"phase":"empty","selection":"caller_selected_prefix"}));
     assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
+    assert_eq!(report["short_admission"]["status"], "retained");
+    assert_eq!(report["short_admission"]["recorded_receipt_digest"], hex(&[8; 32]));
+    assert_eq!(report["short_admission"]["block_hash"], vector["short"]["unlock_hash"]);
+    assert_eq!(report["short_admission"]["previously_admitted"], false);
+    assert_eq!(report["short_admission"]["previous_placement"]["status"], "outside_selected_view");
+    assert_eq!(report["short_admission"]["current_placement"]["status"], "outside_selected_view");
 
     changed = config.clone();
     changed["capture_manifest"]["previous"] = json!(hex(&before_long_capture.digest));
+    changed["policy"]["include_short_admission"] = json!(true);
     let automatic = compare(&changed);
     assert!(automatic.status.success(), "{}", String::from_utf8_lossy(&automatic.stderr));
     changed["policy"]["previous_journal_checkpoint"] = json!(hex(&old_journal));
@@ -2115,6 +2124,9 @@ fn same_source_capture_comparison_replays_each_checkpoint_without_advancing_cust
     assert_eq!(report["journal_phase"], "handoff_outcome_unknown");
     assert_eq!(report["current"]["capture_manifest"], hex(&current.digest));
     assert_eq!(report["action_permission"], "none");
+    assert_eq!(report["short_admission"]["kind"], "original");
+    assert_eq!(report["short_admission"]["previously_admitted"], true);
+    assert_eq!(report["short_admission"]["action_permission"], "none");
     check_capture_comparison_receipt(&root, &changed, &report, &config,
         [previous_head.snapshot, current_head.snapshot, intermediate.snapshot], expected_rpc);
 
