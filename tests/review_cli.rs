@@ -377,7 +377,18 @@ fn serve_observation_with_auth(
     listener: &TcpListener, exchanges: impl IntoIterator<Item = (Value, Vec<u8>)>,
     expected_auth: Option<&str>, status: &str,
 ) {
-    for (expected, reply) in exchanges {
+    let responses = exchanges.into_iter().map(|(request, reply)| {
+        let length = reply.len();
+        (request, reply, length)
+    });
+    serve_observation_responses(listener, responses, expected_auth, status);
+}
+
+fn serve_observation_responses(
+    listener: &TcpListener, exchanges: impl IntoIterator<Item = (Value, Vec<u8>, usize)>,
+    expected_auth: Option<&str>, status: &str,
+) {
+    for (expected, reply, advertised_length) in exchanges {
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut stream = loop {
             match listener.accept() {
@@ -424,7 +435,7 @@ fn serve_observation_with_auth(
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
         drop(input);
         write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            reply.len()).unwrap();
+            advertised_length).unwrap();
         stream.write_all(&reply).unwrap();
     }
 }
@@ -888,6 +899,125 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert!(report.status.success(), "{}", String::from_utf8_lossy(&report.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&report.stdout).unwrap()["head"]["digest"], result["checkpoint"]);
     assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
+fn collection_restarts_after_a_partial_http_reply_and_changed_signed_frontier() {
+    let root = directory();
+    let input = root.join("interrupted observation.json");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let source_id = LoopbackHttpSource::source_identifier(endpoint, [12; 32]).unwrap();
+    let (mut review_config, prior) = configure_archives(&root, ArchiveSetup::Observe(source_id));
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let entries = signed_entries(&signed);
+    let mut config = observation_config(&review_config, prior, endpoint, &entries[1]);
+    let short = &vector["short"]["create"];
+    let long = &vector["long"]["create"];
+    config["policy"]["long"] = json!({"create":long["hash"]});
+    let anchor = review_config["history"]["anchor"]["height"].as_u64().unwrap();
+    let collect_responses = || {
+        let mut replies = Vec::from(observation_replies(&entries, anchor, short));
+        replies.insert(3, (json!({"jsonrpc":"2.0","id":95,"method":"ledger.getAccountBlockByHash",
+            "params":[long["hash"]]}), reply(95, long.clone())));
+        replies.into_iter().map(|(request, reply)| {
+            let length = reply.len();
+            (request, reply, length)
+        }).collect::<Vec<_>>()
+    };
+    let run = |listener: TcpListener, config: &Value, responses| {
+        fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+        let server = thread::spawn(move || {
+            serve_observation_responses(&listener, responses, None, "200 OK");
+            listener
+        });
+        let outcome = observe("--collect", &input);
+        (server.join().unwrap(), outcome)
+    };
+    let refuse = |output: Output, code| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-observation-error-v1","code":code}));
+    };
+    let confirm_incomplete = || {
+        let progress = observe("--collection-progress", &input);
+        assert!(progress.status.success());
+        let progress: Value = serde_json::from_slice(&progress.stdout).unwrap();
+        assert_eq!(progress["status"], "incomplete");
+        assert_eq!(progress["action_permission"], "none");
+        assert!(progress.get("capture_manifest").is_none());
+        let refused = Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--finish-attempt").arg(&input).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(serde_json::from_slice::<Value>(&refused.stderr).unwrap()["code"], "collection_attempt_incomplete");
+    };
+    let history_log = root.join("views/views-v1.log");
+    let prior_log = fs::read(&history_log).unwrap();
+    let journal_log = root.join("journal/nom-recovery-v1.log");
+    let prior_journal = fs::read(&journal_log).unwrap();
+    let _read_only = ReadOnlyStores::protect_selected(&root, &["journal"]);
+
+    config["policy"]["collection_attempt"] = json!(hex(&[41; 32]));
+    let mut cut = collect_responses();
+    cut.truncate(4);
+    // Send valid JSON and close before the advertised HTTP body is complete.
+    cut[3].2 += 1;
+    let (listener, outcome) = run(listener, &config, cut);
+    refuse(outcome, "rpc_reply_incomplete");
+    confirm_incomplete();
+    assert_eq!(fs::read(&history_log).unwrap(), prior_log);
+    let partial = retained_files(&root);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 1);
+    let mut rpc_files = fs::read_dir(root.join("rpc")).unwrap();
+    let retained_short = rpc_files.next().unwrap().unwrap().path();
+    assert!(rpc_files.next().is_none());
+    let digest = bytes(&json!(retained_short.file_stem().unwrap().to_str().unwrap()));
+    let stored = ExchangeArchive::open(&root.join("rpc")).unwrap().load(&digest).unwrap();
+    assert_eq!(stored.reply, reply(94, short.clone()));
+
+    config["policy"]["collection_attempt"] = json!(hex(&[42; 32]));
+    let mut changed = collect_responses();
+    let closing = reply(93, entries[0].clone());
+    changed[4].2 = closing.len();
+    changed[4].1 = closing;
+    let (listener, outcome) = run(listener, &config, changed);
+    refuse(outcome, "frontier_changed");
+    confirm_incomplete();
+    assert_eq!(retained_files(&root).iter().filter(|(path, _)| path.starts_with(root.join("views"))).count(), 2);
+    assert_eq!(fs::read(&history_log).unwrap(), prior_log);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 2);
+    for (path, original) in &partial {
+        assert_eq!(fs::read(path).unwrap(), *original);
+    }
+    let after_change = retained_files(&root);
+
+    config["policy"]["collection_attempt"] = json!(hex(&[43; 32]));
+    let (listener, outcome) = run(listener, &config, collect_responses());
+    assert!(outcome.status.success(), "{}", String::from_utf8_lossy(&outcome.stderr));
+    let collected: Value = serde_json::from_slice(&outcome.stdout).unwrap();
+    assert_eq!(collected["tip"], config["policy"]["expected_tip"]);
+    let committed_log = fs::read(&history_log).unwrap();
+    assert!(committed_log.starts_with(&prior_log));
+    assert_eq!(committed_log.len(), prior_log.len() + 64);
+    assert_eq!(fs::read(&journal_log).unwrap(), prior_journal);
+    assert_eq!(fs::read_dir(root.join("captures")).unwrap().count(), 4);
+    assert_eq!(fs::read_dir(root.join("rpc")).unwrap().count(), 2);
+    for (path, original) in after_change {
+        if path != history_log {
+            assert_eq!(fs::read(path).unwrap(), original);
+        }
+    }
+    review_config["capture_manifest"] = collected["capture_manifest"].clone();
+    review_config["policy"]["expected_head"] = collected["checkpoint"].clone();
+    fs::write(&input, serde_json::to_vec(&review_config).unwrap()).unwrap();
+    let verified = review(&input);
+    assert!(verified.status.success(), "{}", String::from_utf8_lossy(&verified.stderr));
+    let reviewed: Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(reviewed["head"]["digest"], collected["checkpoint"]);
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
 }
 
 #[test]

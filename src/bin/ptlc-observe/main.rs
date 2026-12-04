@@ -1,8 +1,8 @@
 use std::{env, io::{self, Write}, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, archive::ExchangeArchive,
+use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, account_rpc, archive::ExchangeArchive,
     exchange::{CaptureArchive, CaptureError, Collection, CollectionError},
-    local_http::LoopbackHttpSource, view, view_history::{self, ViewHistory}};
+    local_http::LoopbackHttpSource, scan::ScanError, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -49,6 +49,9 @@ fn observation_failure(error: CollectionError) -> Failure {
         CollectionError::ProducerSelectionRequired => "producer_selection",
         CollectionError::UnexpectedTip(_) => "unexpected_tip",
         CollectionError::View(view::Error::ChangedFrontier) => "frontier_changed",
+        CollectionError::View(view::Error::Rpc(ScanError::Read(error)))
+        | CollectionError::Account { error: account_rpc::Error::Read(error), .. }
+            if error.kind() == io::ErrorKind::UnexpectedEof => "rpc_reply_incomplete",
         CollectionError::View(_) => "rpc_view",
         CollectionError::MissingBlock(_) => "missing_block",
         CollectionError::Account { .. } => "rpc_account",

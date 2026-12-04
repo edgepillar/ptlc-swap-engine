@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{Hash, archive::{ExchangeArchive, PrivateDirectory}, scan::{MAX_REPLY_BYTES, ObservationSource, Receipt, validate_read}};
 
 const STATUS_BYTES: usize = 4;
+const CURL_PARTIAL_TRANSFER: i32 = 18;
 const COOKIE_USER: &[u8] = b"__cookie__:";
 const COOKIE_SIZE: usize = COOKIE_USER.len() + 64;
 
@@ -161,7 +162,11 @@ pub(crate) fn post_json(
             return Err(error);
         }
     };
-    if !child.wait()?.success() || !bytes.ends_with(b"\n200") {
+    let status = child.wait()?;
+    if status.code() == Some(CURL_PARTIAL_TRANSFER) {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "local RPC reply was incomplete"));
+    }
+    if !status.success() || !bytes.ends_with(b"\n200") {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "local RPC transfer did not return HTTP 200"));
     }
     bytes.truncate(bytes.len() - STATUS_BYTES);

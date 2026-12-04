@@ -1613,6 +1613,13 @@ same committed checkpoint reuses it when the evidence still matches.
 These calls supply no fresh RPC observation. Atomic node snapshots and live
 finality require independent evidence.
 
+An incomplete HTTP body stops collection with `rpc_reply_incomplete`. This
+also applies when the bytes received so far parse as JSON. Earlier complete
+account exchanges remain available in the RPC archive. A fresh collection
+uses a new attempt identifier and repeats the opening frontier, account
+reads and closing frontier. A changed signed frontier refuses the new
+checkpoint. [curl transfer exit codes](https://everything.curl.dev/cmdline/exitcode.html).
+
 ### Complete a retained collection from the command line
 
 `ptlc-recover` uses the same `directories`, `history`, `agreement` and
