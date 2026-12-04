@@ -271,10 +271,13 @@ nonce for a separate `alice_pre_signature_nonce` comparison.
 
 Set `observed_claim.verify_adaptor_completion` to `true` to require the
 verified Alice pre-signature and check the completed signature against the
-same full compressed adaptor point. The report distinguishes
-`verified_for_selected_point` from a valid claim with a `different_nonce`.
-It contains only the outcome. The check leaves claim inclusion, the NoM
-receive outcome and action authority to their separate checks.
+same full compressed adaptor point. This is a public signature check with
+exact nonce binding. The report uses `verified_for_selected_point` for a
+match and `different_nonce` for an otherwise valid claim with a different
+nonce. Claim inclusion, the NoM receive outcome and action authority have
+their own checks. Nine native claim tests and three offline CLI scenarios
+passed with the public completion verifier.
+[Native claim verification](evidence/bitcoin-public-completion-native.json).
 
 Set `observed_claim.verify_completion_placement` along with
 `verify_adaptor_completion` to check this completion against the complete

@@ -4,7 +4,7 @@ use bitcoin::{
     Txid, Witness, Wtxid, consensus::serialize,
     secp256k1::{Message, Secp256k1, XOnlyPublicKey, schnorr::Signature},
 };
-use ptlc_crypto_core::{AdaptorPoint, CompletionSecret, PRESIGNATURE_BYTES, PreSignature, VerificationKey};
+use ptlc_crypto_core::{AdaptorPoint, PRESIGNATURE_BYTES, PreSignature, VerificationKey};
 use sha2::{Digest, Sha256};
 
 use super::{claim_template::{MAX_TEMPLATE_BYTES, MatchedClaim}, spend_capture};
@@ -85,7 +85,7 @@ pub fn review(
     review_with_completion(claim, capture, block, None).map(|(review, _)| review)
 }
 
-/// Also verify an explicitly selected adaptor relationship without returning its scalar.
+/// Also verify an explicitly selected adaptor relationship using public data.
 pub fn review_with_completion(
     claim: &MatchedClaim<'_>, capture: Capture<'_>, block: Option<BlockCapture<'_>>, pin: Option<CompletionPin<'_>>,
 ) -> Result<(Review, Option<Completion>), Error> {
@@ -116,13 +116,11 @@ fn check_completion(claim: &MatchedClaim<'_>, signature: &[u8; 64], pin: Complet
     let key = VerificationKey::from_bytes(claim.funding.alice_xonly).map_err(|_| Error::AdaptorPreSignature)?;
     let sighash = claim.report().sighash;
     let verified = pre.verify(&key, &point, &sighash).map_err(|_| Error::AdaptorPreSignature)?;
-    let mut confirmed = match verified.extract(signature) {
-        Ok(scalar) => scalar,
-        Err(ptlc_crypto_core::Error::NonceMismatch) => return Ok(Completion::DifferentNonce),
-        Err(_) => return Err(Error::AdaptorCompletion),
-    };
-    drop(CompletionSecret::from_mut_bytes(&mut confirmed).map_err(|_| Error::AdaptorCompletion)?);
-    Ok(Completion::Matched)
+    match verified.verify_completion(signature) {
+        Ok(()) => Ok(Completion::Matched),
+        Err(ptlc_crypto_core::Error::NonceMismatch) => Ok(Completion::DifferentNonce),
+        Err(_) => Err(Error::AdaptorCompletion),
+    }
 }
 
 fn check_witness<'a>(claim: &MatchedClaim<'_>, witness: &'a Witness) -> Result<&'a [u8; 64], Error> {
