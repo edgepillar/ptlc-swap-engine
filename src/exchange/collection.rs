@@ -3,7 +3,8 @@
 use sha2::{Digest, Sha256};
 
 use crate::{Hash, RecoveryJournal, ReviewJournal, account_rpc, archive::ExchangeArchive, funding, payout, scan::ObservationSource,
-    view::{self, MomentumId, Transcript}, view_history::{self, Checkpoint, PendingAppend, ReviewHistory, ViewHistory}};
+    view::{self, MomentumId, Transcript},
+    view_history::{self, Checkpoint, HistoryRecovery, PendingAppend, RecoveredHistory, RecoveryTarget, ReviewHistory, ViewHistory}};
 
 use super::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence,
     RetainedResolution, RpcLegEvidence, capture::collection_attempt::AttemptError};
@@ -179,6 +180,20 @@ impl CaptureArchive {
     ) -> Result<Option<RecoveryPreview>, CollectionError> {
         self.verify_attempt(rpc_archive, journal.journal(), history.history(), id, plan, funding, assets)
             .map(|verified| verified.map(|verified| verified.preview))
+    }
+
+    /// Copy a torn history and the verified pending snapshot for one sealed collection attempt.
+    pub fn recover_attempt_history(
+        &self, rpc_archive: &ExchangeArchive, journal: &ReviewJournal<'_>, source: &HistoryRecovery,
+        id: Hash, plan: &CollectionPlan, funding: &funding::Opening, assets: &payout::Opening, target: RecoveryTarget<'_>,
+    ) -> Result<RecoveredHistory, CollectionError> {
+        source.check_target(&target).map_err(CollectionError::History)?;
+        let verified = self.verify_attempt(rpc_archive, journal.journal(), source.history(), id, plan, funding, assets)?
+            .ok_or(CollectionError::Attempt(AttemptError::Incomplete))?;
+        if verified.preview.already_recorded {
+            return Err(CollectionError::History(view_history::Error::RecoveryTail));
+        }
+        source.recover_attempt_copy(target, verified.preview.retained.checkpoint).map_err(CollectionError::History)
     }
 
     fn verify_attempt(

@@ -1,7 +1,8 @@
 use std::{env, io::{self, Write}, path::Path, process::ExitCode};
 
 use ptlc_swap_engine::{PreparedTerms, archive::ExchangeArchive,
-    exchange::{CaptureArchive, CaptureError, Collection, CollectionError, RetainedResolution}, view_history::{self, ViewHistory}};
+    exchange::{CaptureArchive, CaptureError, Collection, CollectionError, RetainedResolution},
+    view_history::{self, Checkpoint, HistoryRecovery, RecoveryTarget, TailInspection, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,6 +37,17 @@ fn recovery_error(error: CollectionError) -> &'static str {
         CollectionError::Evidence(CaptureError::Resolution(_)) => "resolution_evidence",
         CollectionError::Attempt(error) => collection_config::attempt_error(error),
         _ => "capture_manifest",
+    }
+}
+
+fn copy_error(error: view_history::Error) -> &'static str {
+    match error {
+        view_history::Error::RecoveryLogDigest => "history_log_digest_mismatch",
+        view_history::Error::RecoveryTail => "history_prefix_or_attempt_mismatch",
+        view_history::Error::NoIncompleteRecord => "history_no_incomplete_record",
+        view_history::Error::RecoveryDestination => "history_recovery_destination",
+        view_history::Error::RecoveryDestinationExists => "history_recovery_destination_exists",
+        error => history_error(error),
     }
 }
 
@@ -113,16 +125,91 @@ fn finish_attempt(path: &Path) -> Result<Value, &'static str> {
     Ok(reported)
 }
 
+fn history_source(inputs: &config::Inputs<collection_config::Policy, Option<config::Hex<32>>>)
+    -> Result<HistoryRecovery, &'static str>
+{
+    if inputs.policy.transport.source_id()? != inputs.anchor.source_id {
+        return Err("source_selection");
+    }
+    let producers = inputs.producer_pins(inputs.policy.producer_selection.0)?;
+    let required = inputs.policy.required_checkpoint.map(|value| value.0);
+    HistoryRecovery::open(&inputs.directories.view_history, inputs.anchor, producers, required).map_err(copy_error)
+}
+
+fn checkpoint_record(checkpoint: Checkpoint) -> Value {
+    json!({
+        "checkpoint":config::hex(&checkpoint.digest),"snapshot":config::hex(&checkpoint.snapshot),
+        "tip":{"height":checkpoint.tip.height,"hash":config::hex(&checkpoint.tip.hash)},
+    })
+}
+
+fn history_report(inspection: TailInspection) -> Value {
+    json!({
+        "schema":"ptlc-nom-history-inspection-v1",
+        "status":if inspection.trailing_bytes == 0 { "complete" } else { "incomplete_tail" },
+        "source_log_sha256":config::hex(&inspection.log_sha256),
+        "verified_prefix":{"tail":config::hex(&inspection.verified_tail),"head":inspection.head.map(checkpoint_record),
+            "records":inspection.records,"bytes":inspection.verified_bytes},
+        "trailing_bytes":inspection.trailing_bytes,"action_permission":"none",
+    })
+}
+
+fn inspect_history(path: &Path) -> Result<Value, &'static str> {
+    let inputs = collection_config::parse(&config::read_config_bytes(path)?)?;
+    Ok(history_report(history_source(&inputs)?.inspect()))
+}
+
+fn recover_history_copy(path: &Path, target: RecoveryTarget<'_>) -> Result<Value, &'static str> {
+    let inputs = collection_config::parse(&config::read_config_bytes(path)?)?;
+    let source = history_source(&inputs)?;
+    let copied = if let Some(id) = inputs.policy.collection_attempt {
+        let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
+        let journal = inputs.open_journal(&terms).map_err(config::journal_error)?;
+        let captures = CaptureArchive::open(&inputs.directories.captures).map_err(|_| "capture_archive")?;
+        let rpc = ExchangeArchive::open(&inputs.directories.rpc).map_err(|_| "rpc_archive")?;
+        captures.recover_attempt_history(&rpc, &journal, &source, id.0, &inputs.policy.plan(),
+            &inputs.funding, &inputs.assets, target).map_err(|error| match error {
+                CollectionError::History(error) => copy_error(error),
+                error => recovery_error(error),
+            })?
+    } else {
+        source.recover_copy(target).map_err(copy_error)?
+    };
+    let mut result = history_report(copied.source);
+    result["schema"] = json!("ptlc-nom-history-recovery-copy-v1");
+    result["status"] = json!("copied");
+    result["copy_log_sha256"] = json!(config::hex(&copied.copy_log_sha256));
+    result["pending_checkpoint"] = json!(copied.pending.map(checkpoint_record));
+    Ok(result)
+}
+
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let outcome = match (args.next(), args.next(), args.next()) {
-        (Some(flag), None, None) if flag == "--help" => {
-            let _ = writeln!(io::stdout().lock(), "Usage: ptlc-recover --check RECOVERY_CONFIG.json\n       ptlc-recover --finish RECOVERY_CONFIG.json\n       ptlc-recover --finish-attempt OBSERVATION_CONFIG.json");
+    let outcome = match (args.next(), args.next(), args.next(), args.next(), args.next()) {
+        (Some(flag), None, None, None, None) if flag == "--help" => {
+            let _ = writeln!(io::stdout().lock(), concat!(
+                "Usage: ptlc-recover --check RECOVERY_CONFIG.json\n",
+                "       ptlc-recover --finish RECOVERY_CONFIG.json\n",
+                "       ptlc-recover --finish-attempt OBSERVATION_CONFIG.json\n",
+                "       ptlc-recover --inspect-history OBSERVATION_CONFIG.json\n",
+                "       ptlc-recover --recover-history-copy OBSERVATION_CONFIG.json NEW_DIR LOG_SHA256 EXPECTED_TAIL"
+            ));
             return ExitCode::SUCCESS;
         }
-        (Some(flag), Some(path), None) if flag == "--check" => run(Action::Check, Path::new(&path)),
-        (Some(flag), Some(path), None) if flag == "--finish" => run(Action::Finish, Path::new(&path)),
-        (Some(flag), Some(path), None) if flag == "--finish-attempt" => finish_attempt(Path::new(&path)),
+        (Some(flag), Some(path), None, None, None) if flag == "--check" => run(Action::Check, Path::new(&path)),
+        (Some(flag), Some(path), None, None, None) if flag == "--finish" => run(Action::Finish, Path::new(&path)),
+        (Some(flag), Some(path), None, None, None) if flag == "--finish-attempt" => finish_attempt(Path::new(&path)),
+        (Some(flag), Some(path), None, None, None) if flag == "--inspect-history" => inspect_history(Path::new(&path)),
+        (Some(flag), Some(path), Some(destination), Some(log), Some(tail))
+            if flag == "--recover-history-copy" && args.next().is_none() =>
+        {
+            match (log.to_str().and_then(config::Hex::<32>::parse), tail.to_str().and_then(config::Hex::<32>::parse)) {
+                (Some(log), Some(tail)) => recover_history_copy(Path::new(&path), RecoveryTarget {
+                    directory: Path::new(&destination), log_sha256: log.0, expected_tail: tail.0,
+                }),
+                _ => Err("history_recovery_pins"),
+            }
+        }
         _ => Err("usage"),
     };
     match outcome {

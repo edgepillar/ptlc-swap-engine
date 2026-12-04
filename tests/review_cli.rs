@@ -743,19 +743,68 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
 
     let history = root.join("views");
     let restored = root.join("restored-views");
-    private_directory(&restored);
+    let torn_source = root.join("torn-views");
+    private_directory(&torn_source);
     let log = history.join("views-v1.log");
     let baseline = &before.iter().find(|(path, _)| *path == log).unwrap().1;
     let committed_log = fs::read(&log).unwrap();
+    let torn_log = &committed_log[..baseline.len() + 17];
     let snapshot = format!("{}.nview", result["snapshot"].as_str().unwrap());
-    for (name, bytes) in [("views-v1.log", baseline.clone()), (&snapshot, fs::read(history.join(&snapshot)).unwrap())] {
-        let path = restored.join(name);
+    let expected_snapshot = fs::read(history.join(&snapshot)).unwrap();
+    for (name, bytes) in [("views-v1.log", torn_log), (&snapshot, expected_snapshot.as_slice())] {
+        let path = torn_source.join(name);
         fs::write(&path, bytes).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
     let mut restored_config = config.clone();
-    restored_config["directories"]["view_history"] = json!(restored);
+    restored_config["directories"]["view_history"] = json!(torn_source);
     restored_config["policy"]["transport"]["curl"] = json!("unused-curl");
+    fs::write(&input, serde_json::to_vec(&restored_config).unwrap()).unwrap();
+    let blocked = finish_attempt();
+    assert_eq!(serde_json::from_slice::<Value>(&blocked.stderr).unwrap()["code"], "view_history");
+    let inspected = Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--inspect-history").arg(&input).output().unwrap();
+    assert!(inspected.status.success());
+    let inspected: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let source_digest = hex(&Sha256::digest(torn_log));
+    let prefix_digest = hex(&Sha256::digest(baseline));
+    assert_eq!(inspected["status"], "incomplete_tail");
+    assert_eq!(inspected["source_log_sha256"], source_digest);
+    assert_eq!(inspected["verified_prefix"]["tail"], prefix_digest);
+    assert_eq!(inspected["verified_prefix"]["bytes"], baseline.len());
+    assert_eq!(inspected["trailing_bytes"], 17);
+    assert_eq!(inspected["verified_prefix"]["head"], Value::Null);
+    let copy_history = |target: &Path, digest: &str, tail: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ptlc-recover")).arg("--recover-history-copy").arg(&input)
+            .arg(target).arg(digest).arg(tail).output().unwrap()
+    };
+    let refuse_copy = |output: Output, code: &str| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap()["code"], code);
+    };
+    refuse_copy(copy_history(&restored, &hex(&[0; 32]), &prefix_digest), "history_log_digest_mismatch");
+    refuse_copy(copy_history(&restored, &source_digest, &hex(&[0; 32])), "history_prefix_or_attempt_mismatch");
+    refuse_copy(copy_history(&torn_source.join("nested"), &source_digest, &prefix_digest), "history_recovery_destination");
+    let mut different_tail = torn_log.to_vec();
+    different_tail[baseline.len()] ^= 1;
+    let source_log = torn_source.join("views-v1.log");
+    fs::write(&source_log, &different_tail).unwrap();
+    refuse_copy(copy_history(&restored, &hex(&Sha256::digest(&different_tail)), &prefix_digest),
+        "history_prefix_or_attempt_mismatch");
+    assert!(!restored.exists());
+    assert_eq!(fs::read(&source_log).unwrap(), different_tail);
+    fs::write(&source_log, torn_log).unwrap();
+    let copied = copy_history(&restored, &source_digest, &prefix_digest);
+    assert!(copied.status.success(), "{}", String::from_utf8_lossy(&copied.stderr));
+    assert!(!String::from_utf8_lossy(&copied.stdout).contains(root.to_str().unwrap()));
+    let copied: Value = serde_json::from_slice(&copied.stdout).unwrap();
+    assert_eq!(copied["copy_log_sha256"], prefix_digest);
+    assert_eq!(copied["pending_checkpoint"]["checkpoint"], result["checkpoint"]);
+    assert_eq!(fs::read(restored.join("views-v1.log")).unwrap(), *baseline);
+    assert_eq!(fs::read(restored.join(&snapshot)).unwrap(), expected_snapshot);
+    refuse_copy(copy_history(&restored, &source_digest, &prefix_digest), "history_recovery_destination_exists");
+    assert_eq!(fs::read(&source_log).unwrap(), torn_log);
+    restored_config["directories"]["view_history"] = json!(restored);
     fs::write(&input, serde_json::to_vec(&restored_config).unwrap()).unwrap();
     let resumed = finish_attempt();
     assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
@@ -766,6 +815,7 @@ fn observation_command_collects_exact_loopback_reads_for_offline_review() {
     assert_eq!(resumed["checkpoint"], result["checkpoint"]);
     assert_eq!(resumed["action_permission"], "none");
     assert_eq!(fs::read(restored.join("views-v1.log")).unwrap(), committed_log);
+    assert_eq!(fs::read(&source_log).unwrap(), torn_log);
     let again = finish_attempt();
     assert!(again.status.success());
     assert_eq!(serde_json::from_slice::<Value>(&again.stdout).unwrap()["action"], "already_recorded");

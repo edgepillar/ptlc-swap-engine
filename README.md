@@ -1619,7 +1619,7 @@ ptlc-observe --collection-progress OBSERVATION_CONFIG.json
 ptlc-recover --finish-attempt OBSERVATION_CONFIG.json
 ```
 
-This command opens the journal and history read-only and verifies the
+`--collection-progress` opens the journal and history read-only and verifies the
 recorded references with the original plan, producer pins and agreement.
 It reports `append_checkpoint` or `already_recorded` when the retained
 evidence supports that disposition at the current history head.
@@ -1630,6 +1630,29 @@ one pending local checkpoint or reporting `already_recorded`. Both
 commands read local files. An incomplete attempt gives no recovery
 reference. Each identifier is single-use within its archive, including
 after an interrupted write or a failed RPC read.
+
+If a history record was only partially written, inspect the original
+read-only and copy its verified prefix to a new private directory.
+
+```sh
+ptlc-recover --inspect-history OBSERVATION_CONFIG.json
+ptlc-recover --recover-history-copy OBSERVATION_CONFIG.json NEW_DIR LOG_SHA256 EXPECTED_TAIL
+```
+
+The copy requires the exact source log digest and the selected verified
+tail. The inspection reports these as `source_log_sha256` and
+`verified_prefix.tail`. The log digest includes the incomplete bytes.
+For an interrupted first record, the verified tail is the hash of the
+producer-pinned history header.
+The source log stays intact. Every complete record and signed snapshot
+must verify, and the destination must be new.
+
+With `policy.collection_attempt` set, recovery also verifies the sealed
+attempt and requires the incomplete bytes to match the start of that
+attempt's expected checkpoint record. The copy carries its pending
+snapshot without recording the checkpoint. Point the original observation
+configuration's `directories.view_history` at the copy and use
+`--finish-attempt` to verify and commit the checkpoint there.
 
 ### Inspect a short witness
 

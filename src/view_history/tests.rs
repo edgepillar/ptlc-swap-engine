@@ -211,6 +211,49 @@ fn refuses_a_torn_checkpoint_without_truncating_it() {
     let raw = fs::read(&log).unwrap();
     assert!(matches!(ViewHistory::open(&path, pin, Some(checkpoint.digest)), Err(Error::InvalidHistory)));
     assert_eq!(fs::read(log).unwrap(), raw);
+
+    let source = directory();
+    let producer_pins = ProducerPins::new(pin.selection(FIRST_ID), &signed_view_producers()).unwrap();
+    let mut owner = ViewHistory::create_pinned(&source, pin, producer_pins.clone()).unwrap();
+    let first = owner.append(FIRST_ID, &transcript(&vectors, "signed_first")).unwrap();
+    let log = source.join(LOG_NAME);
+    let prefix = fs::read(&log).unwrap();
+    let second = owner.append(FIRST_ID, &transcript(&vectors, "signed_extension")).unwrap();
+    drop(owner);
+    let complete = fs::read(&log).unwrap();
+    let recovered = directory().join("recovered-view");
+    {
+        let full = HistoryRecovery::open(&source, pin, producer_pins.clone(), Some(second.digest)).unwrap();
+        let inspected = full.inspect();
+        assert_eq!(inspected.trailing_bytes, 0);
+        assert!(matches!(full.recover_copy(RecoveryTarget { directory: &recovered, log_sha256: inspected.log_sha256,
+            expected_tail: second.digest }), Err(Error::NoIncompleteRecord)));
+    }
+    assert!(!recovered.exists());
+    let torn = &complete[..prefix.len() + 19];
+    fs::write(&log, torn).unwrap();
+    assert!(matches!(HistoryRecovery::open(&source, pin, producer_pins.clone(), Some(second.digest)),
+        Err(Error::MissingCheckpoint)));
+    {
+        let checked = HistoryRecovery::open(&source, pin, producer_pins.clone(), Some(first.digest)).unwrap();
+        let inspected = checked.inspect();
+        assert_eq!(inspected.head, Some(first));
+        assert_eq!(inspected.records, 1);
+        assert_eq!(inspected.trailing_bytes, 19);
+        let copied = checked.recover_copy(RecoveryTarget { directory: &recovered, log_sha256: inspected.log_sha256,
+            expected_tail: first.digest }).unwrap();
+        assert!(copied.pending.is_none());
+        assert_eq!(fs::read(recovered.join(LOG_NAME)).unwrap(), prefix);
+        assert_eq!(fs::read_dir(&recovered).unwrap().count(), 2);
+        assert_eq!(ViewHistory::open_pinned_for_review(&recovered, pin, producer_pins.clone(), Some(first.digest))
+            .unwrap().checked_view(&first.digest).unwrap().0, first);
+        assert_eq!(fs::read(&log).unwrap(), torn);
+    }
+    let mut invalid = torn.to_vec();
+    invalid[prefix.len() - 1] ^= 1;
+    fs::write(&log, &invalid).unwrap();
+    assert!(matches!(HistoryRecovery::open(&source, pin, producer_pins, Some(first.digest)), Err(Error::InvalidHistory)));
+    assert_eq!(fs::read(&log).unwrap(), invalid);
 }
 
 #[test]

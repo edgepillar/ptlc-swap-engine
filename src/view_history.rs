@@ -15,6 +15,9 @@ const RECORD: usize = 64;
 const MAX_RECORDS: usize = 128;
 const MAX_SNAPSHOT: usize = 8 + 3 * 4 + 3 * MAX_REPLY_BYTES;
 
+mod recovery;
+pub use recovery::{HistoryRecovery, RecoveredHistory, RecoveryTarget, TailInspection};
+
 /// Identifies the observed source and the independently selected common anchor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AnchorPin {
@@ -62,6 +65,11 @@ pub enum Error {
     CheckpointOrder,
     Capacity,
     WriteOutcomeUnknown,
+    RecoveryLogDigest,
+    RecoveryTail,
+    NoIncompleteRecord,
+    RecoveryDestination,
+    RecoveryDestinationExists,
     View(crate::view::Error),
     Storage(io::Error),
 }
@@ -118,6 +126,13 @@ fn checkpoint_digest(previous: &Hash, snapshot: &Hash) -> Hash {
     hash.update(previous);
     hash.update(snapshot);
     hash.finalize().into()
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OpenMode {
+    Writer,
+    Reader,
+    InspectTail,
 }
 
 /// Exclusive owner of one bounded, append-only history in a private directory.
@@ -271,13 +286,20 @@ impl ViewHistory {
     fn open_using(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>,
         producers: Option<ProducerPins>, read_only: bool) -> Result<Self, Error>
     {
+        let mode = if read_only { OpenMode::Reader } else { OpenMode::Writer };
+        Self::read_using(directory, pin, required_checkpoint, producers, mode).map(|(history, _)| history)
+    }
+
+    fn read_using(directory: &Path, pin: AnchorPin, required_checkpoint: Option<Hash>,
+        producers: Option<ProducerPins>, mode: OpenMode) -> Result<(Self, Vec<u8>), Error>
+    {
         let header = pin.header(producers.as_ref())?;
         let directory = PrivateDirectory::open(directory)?;
         let path = directory.path(LOG_NAME);
-        let log = if read_only { directory.open_read(&path)? } else { directory.open_file(&path, false)? };
+        let log = if mode == OpenMode::Writer { directory.open_file(&path, false)? } else { directory.open_read(&path)? };
         let bytes = directory.read_file(&path, &log, header.len() + MAX_RECORDS * RECORD)?;
         let records = bytes.strip_prefix(header.as_slice()).ok_or(Error::InvalidHistory)?;
-        if records.len() % RECORD != 0 {
+        if records.len() % RECORD != 0 && mode != OpenMode::InspectTail {
             return Err(Error::InvalidHistory);
         }
         let mut history = Self { directory, path, log, pin, producers, log_size: bytes.len(), checkpoints: Vec::with_capacity(records.len() / RECORD),
@@ -301,12 +323,12 @@ impl ViewHistory {
         if !found {
             return Err(Error::MissingCheckpoint);
         }
-        if !read_only {
+        if mode == OpenMode::Writer {
             history.log.sync_all()?;
             history.directory.sync()?;
         }
         history.check()?;
-        Ok(history)
+        Ok((history, bytes))
     }
 
     fn check(&self) -> Result<(), Error> {
