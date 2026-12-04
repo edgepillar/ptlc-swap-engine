@@ -16,6 +16,8 @@ have separate checks.
 | Retained sends and sender account progress | `9d0582992c8d7584f7d23771b550adad2976e7a9` | 11 selected native cases |
 | Shared-clock comparison receipt | `7849834ca16d260c0b00a424136fd5ff0f4562eb` | 8 selected native cases |
 | Retained short receive rejection across captures | `24eb9757f71c71a360f02731fb652f554be845da` | 10 selected native cases |
+| Replay an earlier rejection across two omitted receives | `398955bdc27a5ea558581db4f36a0202bc5c620e` | 11 selected macOS ARM64 cases |
+| Apply the earlier rejection in the selected head review | `270998532f32fbbf267b9b058bda75e3e36273ac` | 12 selected macOS ARM64 cases |
 
 The [v2 subject manifest](qualification/nom-early-handoff-review-v2.json)
 pins the engine and core trees, each original report and the locked workspace.
@@ -26,6 +28,15 @@ retained the original Cargo metadata from its first build attempt. The
 [v1 subject](qualification/nom-early-handoff-review-v1.json) preserves the
 earlier four-report selection.
 Coverage is given per run because the selections overlap.
+
+The [v3 subject manifest](qualification/nom-early-handoff-review-v3.json)
+extends v2 with the two retained-rejection review revisions. The comparison
+and head review both accept an independently selected earlier rejection
+capture. Each places that evidence against the selected short Unlock context
+and binds its source and placement in the receipt. Positive rejection and
+rollback cases use modeled momentum membership. A complete matching signed
+window for the rejection remains open.
+[Signed rejection fixture request](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7411489663).
 
 ## Verify the retained evidence
 
@@ -59,11 +70,32 @@ registry files and 20 vendor archives, and nine refusal checks. The
 [v1 check record](evidence/nom-early-handoff-review-check.json) retains the
 earlier verification.
 
+Run the v3 checker with the same engine and core Git objects. Add the
+original stream roots for the base and follow-on macOS commands and the
+Linux baseline when available.
+
+```sh
+python3 -B qualification/verify_nom_early_handoff_v3.py \
+  --engine "$ENGINE_REPO" --core "$CORE_REPO" \
+  --object-root "$MACOS_ORIGINAL_OBJECTS" \
+  --linux-object-root "$LINUX_ORIGINAL_OBJECTS"
+```
+
+Repeat `--object-root` when the macOS streams span multiple stores. Omit a
+root option when those streams are unavailable. The check then reports
+`NOT_SUPPLIED` for that stream scope. `--dependency-inputs` accepts the
+same pinned archive layout as v2. The Linux success streams belong to
+the earlier v2 subject. The separate native Linux checker also verifies
+that run's retained failure streams.
+[v3 check record](evidence/nom-early-handoff-review-v3-check.json).
+
 ## Reproduce the terminal selection
 
 Assemble the locked workspace on `aarch64-apple-darwin` with Rust 1.100.0.
-Use the selected engine and core objects and the three Cargo files linked
-in the subject manifest. Run the terminal selection from the workspace root.
+Use the v2 engine and core objects and the three Cargo files linked in its
+subject manifest. Run the v2 terminal selection from the workspace root.
+For a v3 follow-on revision, select its exact engine commit and use the test
+names from that revision's native report in the corresponding harness.
 
 ```sh
 export CARGO_INCREMENTAL=0
