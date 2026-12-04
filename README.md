@@ -1908,6 +1908,7 @@ The two captures' own outcome fields keep their original meaning. The
 comparison receipt binds the source and both projections, and the
 inventory includes the source manifest and its RPC receipts.
 [macOS retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native.json).
+[Linux retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native-linux-arm64.json).
 
 The result describes the retained windows. It identifies whether the earlier
 journal checkpoint came from the manifest or the caller. The manifest digest

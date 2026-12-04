@@ -37,6 +37,7 @@ ENGINE_AND_CORE_STAGES = {
 RECEIPT_SCOPES = (
     "handoff-receipt-link", "handoff-receipt-policy", "handoff-receipt-replay", "handoff-outcome", "handoff-preflight",
     "handoff-selection-record", "handoff-selection-inspection", "recorded-handoff-comparison",
+    "retained-handoff-outcome",
 )
 
 
@@ -342,6 +343,7 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
         "handoff-selection-record": "handoff-preflight",
         "handoff-selection-inspection": "handoff-selection-record",
         "recorded-handoff-comparison": "handoff-selection-inspection",
+        "retained-handoff-outcome": "recorded-handoff-comparison",
     }[scope]
     selected = json.loads(read_evidence(f"nom-{scope}-native-linux-arm64.json"))
     require(selected["schema"] == f"ptlc-nom-{scope}-native-linux-arm64-v1"
@@ -464,6 +466,8 @@ if __name__ == "__main__":
                            const="handoff-selection-inspection", help="Verify offline handoff inspection test streams")
     selection.add_argument("--recorded-handoff-comparison", dest="handoff_scope", action="store_const",
                            const="recorded-handoff-comparison", help="Verify recorded handoff comparison test streams")
+    selection.add_argument("--retained-handoff-outcome", dest="handoff_scope", action="store_const",
+                           const="retained-handoff-outcome", help="Verify retained handoff outcome test streams")
     args = parser.parse_args()
     if args.source_only is not None and args.handoff_scope not in RECEIPT_SCOPES:
         parser.error("--source-only requires a handoff receipt selection")

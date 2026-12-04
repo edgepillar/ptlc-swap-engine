@@ -580,13 +580,26 @@ exact send, contract receive, payout child and signed recipient receive
 where available in each later view. Receive placement alone supplies
 no current execution or action authority.
 
-The macOS ARM64 run passed 35 selected cases. The model uses retained
+Engine `3278cdb2aaae88a77ff28b22b967cad349f8000c` and core
+`f2df2a5832f2d3bae7f7fcd723899518e05037a5` passed 35 selected cases on
+macOS ARM64 and 60 on the offline Linux ARM64 guest. The model uses retained
 synthetic account blocks with modeled momentum windows. It compares
 omitted payout evidence after a rollback and omitted method-error
 evidence after replacement. The receipt test binds the source and the
 two placements. The CLI refuses a source without a verified outcome,
 an out-of-order source, and a source selection without handoff pins.
 [macOS retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native.json).
+[Linux retained handoff outcome evidence](evidence/nom-retained-handoff-outcome-native-linux-arm64.json).
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --retained-handoff-outcome \
+  --core "$CORE_REPO" --object-root "$LINUX_DEPTH_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The checker matches the original native streams and verifies the source
+projection. With Git objects alone, `--source-only "$EVIDENCE_REVISION"`
+verifies the source inventory and reports the recorded counts.
 
 ## External review of the frozen reference
 
