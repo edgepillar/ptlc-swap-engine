@@ -168,6 +168,34 @@ The checker validates the original streams, source and lock pins, guest
 stages, Cargo graph, harness membership, and prior failure outcomes. An
 independent rerun and live-chain behavior remain separate evidence requirements.
 
+### Follow-up Linux ARM64 verification
+
+The follow-up selection compiles engine `f688e18` and core `71edd1c` inside
+the isolated Linux ARM64 guest. It combines the sender position and short
+send re-inclusion selections from their macOS reports. All 16 selected tests
+passed, including the receipt checks, retained rejection and re-inclusion
+at the short expiry. The guest tested modeled branch placement around
+retained signed blocks.
+
+The selected source layer contains 148 files from the pinned Git trees
+and workspace manifests. The guest checks their digests before building.
+The original boot capsule and separate compressed source layer reproduce
+the exact boot image digest. The first attempt reached compilation and
+timed out after 19 minutes. The successful attempt uses the same capsule
+and source layer with a longer deadline. Both attempts retain their
+original streams.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py \
+  --core "$CORE_REPO" --object-root "$ORIGINAL_OBJECTS"
+```
+
+The checker binds the selected Git objects, Cargo graph, exact tests and
+original output to the follow-up record. Supply the original objects for
+the base capsule, source layer, source inventory and both runs. Keep the
+raw streams and guest data in private custody.
+[Follow-up Linux verification record](evidence/nom-handoff-follow-up-native-linux-arm64.json).
+
 ## Questions for independent review
 
 - Can the caller establish the current approved view, producer selection
