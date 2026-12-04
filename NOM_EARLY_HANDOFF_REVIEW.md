@@ -504,6 +504,24 @@ the exact source projection. With Git objects alone,
 `--source-only "$EVIDENCE_REVISION"` verifies the inventory and reports
 the evidence's test counts.
 
+### Inspect the journal after a lost recording response
+
+The offline inspection checks the exact receipt digest, the pre-write
+checkpoint and the retained long original under a shared journal lock.
+It distinguishes a matched complete frame, a journal that ends at the
+pinned pre-write checkpoint, and a verified prefix with trailing bytes.
+The report carries the inspected file digest and grants no action permission.
+An older restored copy can end at the same pre-write checkpoint. An
+independently retained newer checkpoint is still required when available.
+
+The macOS ARM64 run passed 31 selected cases. The CLI test models a lost
+write reply by inspecting the synthetic journal using only the original
+pins and receipt. It covers absence, a complete match, an exclusively held
+journal, a frame missing its last byte, a newer independent checkpoint,
+a different selected digest, a legacy frame and a corrupt complete frame.
+The configured capture and view archives are unavailable in that case.
+[macOS inspection evidence](evidence/nom-handoff-selection-inspection-native.json).
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference

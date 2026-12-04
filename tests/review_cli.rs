@@ -3143,16 +3143,13 @@ fn handoff_receipt_link_checks_the_original_even_if_its_digest_was_recorded() {
     assert_eq!(retained_files(&root), archived);
 }
 
-#[test]
-fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
-    let root = directory();
-    let input = root.join("preflight review.json");
-    let saved = root.join("preflight receipt.json");
-    let pins = root.join("independent preflight pins.json");
-    let (mut config, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+fn configure_handoff_review(root: &Path, input: &Path, saved: &Path, pins: &Path)
+    -> (Value, Value, ptlc_swap_engine::LongOriginalReview)
+{
+    let (mut config, _) = configure_archives(root, ArchiveSetup::RetainedLongOriginal);
     let write = |path: &Path, config: &Value| fs::write(path, serde_json::to_vec(config).unwrap()).unwrap();
-    write(&input, &config);
-    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    write(input, &config);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(input, "ptlc-nom-resolution-review-v1").unwrap();
     let terms = PreparedTerms::new(&inputs.terms).unwrap();
     let original = inputs.open_journal(&terms).unwrap().review_long_original().unwrap().unwrap();
     config["required_journal_checkpoint"] = json!(hex(&original.checkpoint));
@@ -3162,10 +3159,10 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
     });
     config["policy"]["long_confirmation_after_short_seconds"] = json!(5);
     config["policy"]["minimum_short_send_successors"] = json!(1);
-    write(&input, &config);
-    let output = make_receipt(&input);
+    write(input, &config);
+    let output = make_receipt(input);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    fs::write(&saved, &output.stdout).unwrap();
+    fs::write(saved, &output.stdout).unwrap();
     let document: Value = serde_json::from_slice(&output.stdout).unwrap();
     let selected = json!({
         "schema":"ptlc-nom-handoff-preflight-pins-v1", "receipt_digest":document["digest"],
@@ -3175,7 +3172,18 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
         "maximum_age_seconds":config["policy"]["maximum_age_seconds"], "minimum_successors":config["policy"]["minimum_successors"],
         "minimum_short_send_successors":1, "long_confirmation_seconds":5,
     });
-    write(&pins, &selected);
+    write(pins, &selected);
+    (config, selected, original)
+}
+
+#[test]
+fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
+    let root = directory();
+    let input = root.join("preflight review.json");
+    let saved = root.join("preflight receipt.json");
+    let pins = root.join("independent preflight pins.json");
+    let (config, selected, original) = configure_handoff_review(&root, &input, &saved, &pins);
+    let write = |path: &Path, config: &Value| fs::write(path, serde_json::to_vec(config).unwrap()).unwrap();
     let preflight = || Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
         .arg("--preflight-handoff").arg(&input).arg(&saved).arg(&pins).output().unwrap();
     let record = || Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
@@ -3201,7 +3209,7 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["status"], "incomplete");
-        assert_eq!(result["receipt_digest"], document["digest"]);
+        assert_eq!(result["receipt_digest"], selected["receipt_digest"]);
         assert_eq!(result["action_permission"], "none");
         assert!(result["selection"].is_null());
         for (field, changed) in [
@@ -3228,10 +3236,12 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
 
     expect_record_error("handoff_preflight_not_ready");
     assert_eq!(retained_files(&root), archived);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
     let mut journal = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
     journal.prepare_selected_handoff(ptlc_swap_engine::HandoffSelection {
         reviewed_checkpoint: original.checkpoint, original_digest: original.original_digest,
-        block_hash: original.block_hash, review_receipt_digest: bytes(&document["digest"]),
+        block_hash: original.block_hash, review_receipt_digest: bytes(&selected["receipt_digest"]),
     }).unwrap();
     drop(journal);
     let archived = retained_files(&root);
@@ -3239,6 +3249,101 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
     expect_error("long_journal_checkpoint_mismatch");
     expect_record_error("long_journal_checkpoint_mismatch");
     assert_eq!(retained_files(&root), archived);
+}
+
+#[test]
+fn handoff_selection_inspection_distinguishes_a_lost_reply_from_a_torn_frame() {
+    let root = directory();
+    let input = root.join("inspection review.json");
+    let saved = root.join("inspection receipt.json");
+    let pins = root.join("independent inspection pins.json");
+    let (mut config, selected, original) = configure_handoff_review(&root, &input, &saved, &pins);
+    let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let selection = ptlc_swap_engine::HandoffSelection {
+        reviewed_checkpoint: original.checkpoint, original_digest: original.original_digest,
+        block_hash: original.block_hash, review_receipt_digest: bytes(&selected["receipt_digest"]),
+    };
+    for store in ["view_history", "captures", "rpc"] {
+        config["directories"][store] = json!(root.join(format!("unavailable {store}")));
+    }
+    let write = |config: &Value| fs::write(&input, serde_json::to_vec(config).unwrap()).unwrap();
+    write(&config);
+    let log = inputs.directories.journal.join("nom-recovery-v1.log");
+    let inspect = || Command::new(env!("CARGO_BIN_EXE_ptlc-review"))
+        .arg("--inspect-handoff-selection").arg(&input).arg(&saved).arg(&pins).output().unwrap();
+    let inspect_state = |status: &str| {
+        let archived = retained_files(&root);
+        let _read_only = ReadOnlyStores::protect(&root);
+        let output = inspect();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["schema"], "ptlc-nom-handoff-selection-inspection-v1");
+        assert_eq!(result["status"], status);
+        assert_eq!(result["scope"], "local_recovery_journal");
+        assert_eq!(result["transport_outcome"], "not_established");
+        assert_eq!(result["action_permission"], "none");
+        assert_eq!(result["expected_selection"]["review_receipt_digest"], selected["receipt_digest"]);
+        assert_eq!(retained_files(&root), archived);
+        result
+    };
+    let expect_error = |code| {
+        let output = inspect();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-handoff-selection-inspection-error-v1", "code":code}));
+    };
+    let prefix = fs::read(&log).unwrap();
+    let absent = inspect_state("record_absent");
+    assert_eq!(absent["verified_prefix"]["checkpoint"], hex(&original.checkpoint));
+    assert_eq!(absent["verified_prefix"]["phase"], "long_original_retained");
+    assert_eq!(absent["trailing_bytes"], 0);
+
+    let mut writer = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    expect_error("recovery_journal");
+    writer.prepare_selected_handoff(selection).unwrap();
+    let checkpoint = writer.checkpoint().unwrap();
+    drop(writer);
+    let complete = fs::read(&log).unwrap();
+    let matched = inspect_state("recorded_match");
+    assert_eq!(matched["verified_prefix"]["checkpoint"], hex(&checkpoint));
+    assert_eq!(matched["verified_prefix"]["phase"], "handoff_outcome_unknown");
+    assert_eq!(matched["trailing_bytes"], 0);
+
+    let partial = &complete[..complete.len() - 1];
+    fs::write(&log, partial).unwrap();
+    let torn = inspect_state("incomplete_tail");
+    assert_eq!(torn["verified_prefix"], absent["verified_prefix"]);
+    assert_eq!(torn["trailing_bytes"], partial.len() - prefix.len());
+    assert_eq!(torn["journal_sha256"], hex(&Sha256::digest(partial)));
+    config["required_journal_checkpoint"] = json!(hex(&checkpoint));
+    write(&config);
+    expect_error("required_journal_checkpoint");
+    config["required_journal_checkpoint"] = json!(hex(&selection.reviewed_checkpoint));
+    write(&config);
+
+    fs::write(&log, &prefix).unwrap();
+    let mut writer = RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap();
+    writer.prepare_selected_handoff(ptlc_swap_engine::HandoffSelection {
+        review_receipt_digest: [9; 32], ..selection
+    }).unwrap();
+    drop(writer);
+    let conflicting = fs::read(&log).unwrap();
+    expect_error("handoff_selection_mismatch");
+    assert_eq!(fs::read(&log).unwrap(), conflicting);
+
+    fs::write(&log, &prefix).unwrap();
+    RecoveryJournal::open(&inputs.directories.journal, &terms).unwrap().prepare_handoff().unwrap();
+    let legacy = fs::read(&log).unwrap();
+    expect_error("handoff_selection_mismatch");
+    assert_eq!(fs::read(&log).unwrap(), legacy);
+
+    let mut corrupt = complete;
+    *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&log, &corrupt).unwrap();
+    expect_error("recovery_journal");
+    assert_eq!(fs::read(&log).unwrap(), corrupt);
 }
 
 #[test]

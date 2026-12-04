@@ -452,6 +452,14 @@ pub struct HandoffSelection {
     pub review_receipt_digest: Hash,
 }
 
+/// State of an exact selection in an inspected local journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HandoffInspection {
+    RecordAbsent,
+    RecordedMatch,
+    IncompleteTail,
+}
+
 impl<'a> ReviewJournal<'a> {
     pub fn status(&self) -> Result<Status, Error> {
         self.0.status()
@@ -561,14 +569,47 @@ impl<'a> RecoveryJournal<'a> {
     }
 
     /// Inspect a journal under a shared lock, allowing an incomplete final frame.
-    pub fn inspect(directory: &Path, terms: &PreparedTerms, required: Option<Hash>) -> Result<JournalInspection, Error> {
+    pub fn inspect(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>) -> Result<JournalInspection, Error> {
+        Self::open_inspected_prefix(directory, terms, required).map(|(_, inspection)| inspection)
+    }
+
+    /// Inspect the exact retained original and selected frame using the pre-write checkpoint.
+    /// A partial frame contributes no selection, even if part of it resembles the requested record.
+    pub fn inspect_selected_handoff(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>,
+        selection: HandoffSelection) -> Result<(JournalInspection, HandoffInspection), Error>
+    {
+        if selection.review_receipt_digest == [0; 32] {
+            return Err(Error::Observation);
+        }
+        let (journal, inspection) = Self::open_inspected_prefix(directory, terms, required)?;
+        journal.log.require_checkpoint(Some(selection.reviewed_checkpoint))?;
+        let original = journal.state.long.as_ref().ok_or(Error::OutOfOrder)?;
+        if original.original_digest != selection.original_digest || original.block_hash != selection.block_hash {
+            return Err(Error::DifferentOriginal);
+        }
+        let state = match journal.state.handoff {
+            None if inspection.verified_checkpoint == selection.reviewed_checkpoint => {
+                if inspection.trailing_bytes == 0 { HandoffInspection::RecordAbsent }
+                else { HandoffInspection::IncompleteTail }
+            }
+            Some(HandoffRecord::Selected(_)) if inspection.trailing_bytes == 0
+                && journal.selected_handoff()? == Some(selection) => HandoffInspection::RecordedMatch,
+            _ => return Err(Error::Observation),
+        };
+        Ok((inspection, state))
+    }
+
+    fn open_inspected_prefix(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>)
+        -> Result<(Self, JournalInspection), Error>
+    {
         let recovery = terms.recovery()?;
         let (log, records, tail) = log::Log::read_prefix(directory, &terms.binding, true)?;
         log.require_checkpoint(required)?;
         let state = State::replay(records, &recovery)?;
         let (verified_checkpoint, journal_sha256) = log.checkpoint_with_digest()?;
-        Ok(JournalInspection { journal_sha256, verified_checkpoint, verified_phase: state.status(),
-            verified_bytes: tail.start, trailing_bytes: tail.len() })
+        let inspection = JournalInspection { journal_sha256, verified_checkpoint, verified_phase: state.status(),
+            verified_bytes: tail.start, trailing_bytes: tail.len() };
+        Ok((Self { log, terms, recovery, state }, inspection))
     }
 
     fn open_using(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>, read_only: bool) -> Result<Self, Error> {

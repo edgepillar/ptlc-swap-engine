@@ -2,11 +2,19 @@
 
 use std::{num::NonZeroU64, path::Path};
 
-use ptlc_swap_engine::{Error, HandoffSelection, PreparedTerms, RecoveryJournal, view_history::ViewHistory};
+use ptlc_swap_engine::{Error, HandoffInspection, HandoffSelection, PreparedTerms, RecoveryJournal, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Limits, config::{self, Hex, InputError, Inputs, hex}, evaluate, receipt};
+use super::{Limits, check_handoff_receipt_context, config::{self, Hex, InputError, Inputs, hex},
+    evaluate, observation_report::journal_phase, receipt};
+
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Check,
+    Record,
+    Inspect,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +46,7 @@ impl Pins {
         Ok(pins)
     }
 
-    fn check_config(&self, inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms) -> Result<(), &'static str> {
+    fn check_config(&self, inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms) -> Result<HandoffSelection, &'static str> {
         let policy = &inputs.policy;
         let original = policy.retained_long_original.as_ref().ok_or("handoff_candidate_required")?;
         if !original.include_handoff_candidate {
@@ -57,29 +65,61 @@ impl Pins {
         {
             return Err("preflight_pins_mismatch");
         }
-        Ok(())
+        Ok(HandoffSelection {
+            reviewed_checkpoint: self.journal_checkpoint.0, original_digest: original.original_sha256.0,
+            block_hash: original.block_hash.0, review_receipt_digest: self.receipt_digest.0,
+        })
     }
 }
 
-pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, record: bool)
+pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mode: Mode)
     -> Result<Value, &'static str>
 {
     let pins = Pins::read(pins_path)?;
     let inputs = config::read::<Limits, Hex<32>>(config_path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
-    pins.check_config(&inputs, &terms)?;
+    let expected = pins.check_config(&inputs, &terms)?;
     let saved = receipt::read_canonical_nom(receipt_path)?;
     if saved.digest != pins.receipt_digest.0 {
         return Err("preflight_receipt_digest_mismatch");
+    }
+    if matches!(mode, Mode::Inspect) {
+        check_handoff_receipt_context(&inputs, &expected, &saved)?;
+        return inspect_selection(&inputs, &terms, &pins, expected);
     }
     let replayed = receipt::build(evaluate(&inputs, &terms, None, false)?);
     receipt::verify(&saved.bytes(), &replayed)?;
     let report = &replayed.document["payload"]["report"];
     let (preflight, selection) = result(&report["retained_long_original"], &pins)?;
-    if !record {
+    if matches!(mode, Mode::Check) {
         return Ok(preflight);
     }
     record_selection(&inputs, &terms, &pins, selection.ok_or("handoff_preflight_not_ready")?)
+}
+
+fn inspect_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pins: &Pins, selection: HandoffSelection)
+    -> Result<Value, &'static str>
+{
+    inputs.producer_pins(pins.producer_selection.0)?;
+    let (inspection, state) = RecoveryJournal::inspect_selected_handoff(&inputs.directories.journal, terms,
+        inputs.required_journal_checkpoint, selection).map_err(|error| match error {
+            Error::Observation | Error::OutOfOrder | Error::DifferentOriginal => "handoff_selection_mismatch",
+            other => config::journal_error(other),
+        })?;
+    let status = match state {
+        HandoffInspection::RecordAbsent => "record_absent",
+        HandoffInspection::RecordedMatch => "recorded_match",
+        HandoffInspection::IncompleteTail => "incomplete_tail",
+    };
+    Ok(json!({
+        "schema":"ptlc-nom-handoff-selection-inspection-v1", "status":status,
+        "scope":"local_recovery_journal", "reviewed_head":hex(&pins.view_head.0),
+        "expected_selection":selection_report(&selection),
+        "verified_prefix":{"checkpoint":hex(&inspection.verified_checkpoint),
+            "phase":journal_phase(inspection.verified_phase), "bytes":inspection.verified_bytes},
+        "journal_sha256":hex(&inspection.journal_sha256), "trailing_bytes":inspection.trailing_bytes,
+        "transport_outcome":"not_established", "action_permission":"none",
+    }))
 }
 
 fn record_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pins: &Pins, selection: HandoffSelection)

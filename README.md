@@ -1679,12 +1679,38 @@ The command does not return the original or contact a node.
 
 Repeating a preflight after that write cannot record another handoff using
 the old receipt. If the command is interrupted or reports
-`handoff_record_state_unconfirmed`, inspect the retained journal before any
-new attempt. Use `--check-handoff-receipt` or `--replay-handoff-receipt` for
-the retained handoff record. The input reference time belongs to the selected
+`handoff_record_state_unconfirmed`, inspect the retained selection before any
+new attempt. The input reference time belongs to the selected
 offline review. Account-pool frontier, current chain selection, finality and
 transport authority require separate evidence.
 [macOS recording evidence](evidence/nom-handoff-selection-record-native.json).
+
+### Inspect a selection after a lost command reply
+
+Use the original configuration, receipt and pre-write pins:
+
+```sh
+ptlc-review --inspect-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json
+```
+
+The inspection reads the journal under a shared lock and checks the receipt
+against the saved pins, agreement and retained original. It works with the
+journal and the saved inputs alone. The verified prefix, whole-file digest
+and trailing byte count describe the opened journal at inspection time.
+
+| Status | Evidence |
+| --- | --- |
+| `recorded_match` | A complete selected frame names the exact receipt and follows the pinned pre-write checkpoint. Its phase is `handoff_outcome_unknown`. |
+| `record_absent` | This journal ends at the pinned pre-write checkpoint. A restored copy can also yield this result. |
+| `incomplete_tail` | The pre-write prefix verifies and trailing bytes remain. Preserve them and use the journal inspection procedure before considering recovery. |
+
+The command refuses a different selected receipt, a legacy frame or a
+corrupt complete frame. It checks any independent checkpoint supplied in
+the configuration, including a newer checkpoint retained by a separate
+observer. A matching frame can be passed to `--check-handoff-receipt` or
+`--replay-handoff-receipt` using the reported verified checkpoint. Transport
+outcome remains unestablished and the inspection grants no action permission.
+[macOS inspection evidence](evidence/nom-handoff-selection-inspection-native.json).
 
 ### Check a receipt selected for a recorded handoff
 

@@ -1,6 +1,6 @@
 use std::{env, io::{self, Write}, num::NonZeroU64, path::{Path, PathBuf}, process::ExitCode};
 
-use ptlc_swap_engine::{LongOriginalReview, PreparedTerms, ReviewJournal, archive::ExchangeArchive, exchange::CaptureArchive,
+use ptlc_swap_engine::{HandoffSelection, LongOriginalReview, PreparedTerms, ReviewJournal, archive::ExchangeArchive, exchange::CaptureArchive,
     funding::{self, entry}, payout,
     exchange::resolution::review::Policy, view::{self, View}, view_history::ViewHistory};
 use serde::Deserialize;
@@ -352,6 +352,7 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--replay-handoff-receipt" => "ptlc-nom-handoff-receipt-replay-error-v1",
         Some(arg) if arg == "--preflight-handoff" => "ptlc-nom-handoff-preflight-error-v1",
         Some(arg) if arg == "--record-handoff-selection" => "ptlc-nom-handoff-selection-record-error-v1",
+        Some(arg) if arg == "--inspect-handoff-selection" => "ptlc-nom-handoff-selection-inspection-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -379,6 +380,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --replay-handoff-receipt REVIEW_CONFIG.json RECEIPT.json CURRENT_JOURNAL_CHECKPOINT\n",
                 "       ptlc-review --preflight-handoff REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
                 "       ptlc-review --record-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
+                "       ptlc-review --inspect-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --capture-comparison-inventory CAPTURE_COMPARISON_CONFIG.json\n",
@@ -418,9 +420,11 @@ fn main() -> ExitCode {
                     flag == "--replay-handoff-receipt"))
         }
         (Some(flag), Some(path), Some(receipt), Some(pins), None)
-            if flag == "--preflight-handoff" || flag == "--record-handoff-selection" => {
-            handoff_preflight::run(Path::new(&path), Path::new(&receipt), Path::new(&pins),
-                flag == "--record-handoff-selection")
+            if flag == "--preflight-handoff" || flag == "--record-handoff-selection" || flag == "--inspect-handoff-selection" => {
+            let mode = if flag == "--record-handoff-selection" { handoff_preflight::Mode::Record }
+                else if flag == "--inspect-handoff-selection" { handoff_preflight::Mode::Inspect }
+                else { handoff_preflight::Mode::Check };
+            handoff_preflight::run(Path::new(&path), Path::new(&receipt), Path::new(&pins), mode)
         }
         (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
             compare(Path::new(&left), Path::new(&right))
@@ -488,7 +492,7 @@ fn main() -> ExitCode {
         }
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--check-handoff-receipt" && path != "--replay-handoff-receipt" && path != "--preflight-handoff"
-            && path != "--record-handoff-selection"
+            && path != "--record-handoff-selection" && path != "--inspect-handoff-selection"
             && path != "--compare" && path != "--compare-captures" && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"
             && path != "--verify-capture-comparison-receipt" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"
@@ -531,6 +535,28 @@ fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail:
     }
     let selected = journal.selected_handoff().map_err(config::journal_error)?.ok_or("handoff_selection_unavailable")?;
     let receipt = receipt::read_canonical_nom(receipt_path)?;
+    check_handoff_receipt_context(&inputs, &selected, &receipt)?;
+    let (schema, status) = if replay {
+        let historical = journal.before_selected_handoff(inputs.required_journal_checkpoint).map_err(config::journal_error)?;
+        let recomputed = receipt::build(evaluate(&inputs, &terms, Some(historical), false)?);
+        receipt::verify(&receipt.bytes(), &recomputed)?;
+        ("ptlc-nom-handoff-receipt-replay-v1", "replayed_match")
+    } else {
+        ("ptlc-nom-handoff-receipt-link-v1", "recorded_match")
+    };
+    Ok(json!({
+        "schema":schema, "status":status,
+        "journal_checkpoint":config::hex(&tail), "journal_phase":"handoff_outcome_unknown",
+        "reviewed_checkpoint":config::hex(&selected.reviewed_checkpoint),
+        "receipt_digest":config::hex(&receipt.digest), "original_sha256":config::hex(&selected.original_digest),
+        "block_hash":config::hex(&selected.block_hash), "reviewed_head":receipt.document["payload"]["report"]["head"]["digest"],
+        "action_permission":"none",
+    }))
+}
+
+fn check_handoff_receipt_context(inputs: &config::Inputs<Limits, config::Hex<32>>, selected: &HandoffSelection,
+    receipt: &receipt::Receipt) -> Result<(), &'static str>
+{
     if receipt.digest != selected.review_receipt_digest {
         return Err("handoff_receipt_digest_mismatch");
     }
@@ -559,20 +585,5 @@ fn check_handoff_receipt(config_path: &Path, receipt_path: &Path, required_tail:
     {
         return Err("handoff_receipt_context");
     }
-    let (schema, status) = if replay {
-        let historical = journal.before_selected_handoff(inputs.required_journal_checkpoint).map_err(config::journal_error)?;
-        let recomputed = receipt::build(evaluate(&inputs, &terms, Some(historical), false)?);
-        receipt::verify(&receipt.bytes(), &recomputed)?;
-        ("ptlc-nom-handoff-receipt-replay-v1", "replayed_match")
-    } else {
-        ("ptlc-nom-handoff-receipt-link-v1", "recorded_match")
-    };
-    Ok(json!({
-        "schema":schema, "status":status,
-        "journal_checkpoint":config::hex(&tail), "journal_phase":"handoff_outcome_unknown",
-        "reviewed_checkpoint":config::hex(&selected.reviewed_checkpoint),
-        "receipt_digest":config::hex(&receipt.digest), "original_sha256":config::hex(&selected.original_digest),
-        "block_hash":config::hex(&selected.block_hash), "reviewed_head":report["head"]["digest"],
-        "action_permission":"none",
-    }))
+    Ok(())
 }
