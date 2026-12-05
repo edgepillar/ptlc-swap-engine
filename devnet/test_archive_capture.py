@@ -1,0 +1,55 @@
+import json
+import unittest
+from unittest.mock import Mock
+
+from capture_page import capture, checked_request, check_page
+from runner import Docker, Refused
+
+
+ANCHOR = "1" * 64
+GENESIS = "2" * 64
+IMAGE = "sha256:" + "3" * 64
+REQUEST = b'{"jsonrpc": "2.0", "id": 17, "method": "ledger.getMomentumsByHeight", "params": [12, 1]}\n'
+REPLY = json.dumps({"jsonrpc": "2.0", "id": 17, "result": {
+    "count": 40, "list": [{"height": 12, "previousHash": ANCHOR, "hash": "4" * 64}],
+}}, indent=2).encode("ascii") + b"\n"
+
+
+class ArchiveCaptureTests(unittest.TestCase):
+    def test_capture_retains_request_and_reply_bytes(self):
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = [GENESIS, ANCHOR]
+        docker.rpc_bytes.return_value = REPLY
+        self.assertEqual(capture(docker, "rpc", IMAGE, GENESIS, ANCHOR, REQUEST), REPLY)
+        docker.verify_internal_network.assert_called_once_with()
+        docker.verify_running_roles.assert_called_once_with(IMAGE, ("rpc",))
+        docker.rpc_bytes.assert_called_once_with("rpc", REQUEST.decode("ascii"))
+
+    def test_capture_refuses_a_changed_anchor_before_sending_the_page_request(self):
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = [GENESIS, "f" * 64]
+        with self.assertRaisesRegex(Refused, "anchor differs"):
+            capture(docker, "rpc", IMAGE, GENESIS, ANCHOR, REQUEST)
+        docker.rpc_bytes.assert_not_called()
+
+    def test_request_only_allows_an_unambiguous_bounded_momentum_read(self):
+        for payload in (
+            REQUEST.replace(b"ledger.getMomentumsByHeight", b"ledger.getFrontierMomentum"),
+            REQUEST.replace(b'"id": 17', b'"id": 18, "id": 17'),
+            REQUEST.replace(b"[12, 1]", b"[12, 65]"),
+        ):
+            with self.subTest(payload=payload), self.assertRaises(Refused):
+                checked_request(payload)
+
+    def test_page_refuses_wrong_id_truncation_and_another_branch(self):
+        for packet in (
+            REPLY.replace(b'"id": 17', b'"id": 18'),
+            b'{"jsonrpc":"2.0","id":17,"result":{"count":40,"list":[]}}',
+            REPLY.replace(ANCHOR.encode("ascii"), b"5" * 64),
+        ):
+            with self.subTest(packet=packet), self.assertRaises(Refused):
+                check_page(packet, 17, 12, 1, ANCHOR)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -92,6 +92,29 @@ momentum changes during the read reports `FRONTIER_CHANGED`. Treat a
 `REPORTED_ACTIVE` result as RPC telemetry at the sampled frontier.
 The report grants no authority to start a swap.
 
+## Capture a signed momentum page
+
+Use `capture_page.py` with an exact JSON-RPC
+`ledger.getMomentumsByHeight` request for up to 64 successors of a
+selected anchor. It checks the isolated local role, image, genesis and
+anchor. It forwards the request bytes as supplied and retains the reply
+bytes on stdout after checking the envelope, interval and predecessor
+links. Capture stdout through the approved task store and keep the
+original request beside its evidence reference.
+
+```sh
+python3 -B devnet/capture_page.py --project ptlc-rc3-local-libp2p \
+  --transport libp2p --socket "$DOCKER_SOCKET" --role rpc \
+  --image-id "$IMAGE_ID" --genesis-momentum "$GENESIS_MOMENTUM" \
+  --anchor-hash "$ANCHOR_HASH" --request "$ARCHIVE_REQUEST"
+```
+
+Use the [Rust archive reader](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay)
+to recompute the momentum hashes and check the signatures against the
+selected producer pins. A separate local role can supply a comparison
+page for the same interval. Authority and finality require their own
+evidence.
+
 ## Direct libp2p comparison
 
 `--transport libp2p` selects the local comparison profile. It keeps the
@@ -202,6 +225,19 @@ pillars also reported PTLC absent in the height-266 sample.
 [RC3 stock genesis](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/docker/devnet/genesis.json).
 [RC3 PTLC spork ID](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/types/spork.go#L11-L12).
 [Local PTLC state observation](../evidence/rc3-local-ptlc-state.json).
+
+### Original signed momentum capture
+
+The local pillar and RPC roles returned matching signed successors for
+heights 12 through 36 after the previously recorded height-11 anchor. The
+Rust archive reader verified the exact RPC request and reply, all 25
+momentum hashes and signatures, and the end hash. The page contained
+19 version-1 and six version-2 momentums. All 25 had empty account-block
+content. The synthetic account header used for the membership check
+returned `outside_selected_view` through both selected prefixes. The
+pillar reply supplied the local comparison pins. The report keeps
+canonicality and finality open.
+[Original local archive qualification](../evidence/rc3-local-signed-momentum-archive.json).
 
 The retained RC3 native Go test run records the delayed-receive regression
 passing under the offline mock ledger. It confirms delayed execution

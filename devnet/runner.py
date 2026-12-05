@@ -140,12 +140,15 @@ class Docker:
 
     def request(self, role, method, params):
         payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-        raw = self.compose("exec", "-T", "--interactive=false", role, "wget", "-qO-", "-T", "4", "--post-data", payload,
-                           "--header", "Content-Type: application/json", "http://127.0.0.1:35997", timeout=10)
-        reply = json.loads(raw)
+        reply = json.loads(self.rpc_bytes(role, payload))
         require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0" and type(reply.get("id")) is int and reply["id"] == 1
                 and reply.get("error") is None and "result" in reply, "Unexpected local RPC reply")
         return reply["result"]
+
+    def rpc_bytes(self, role, payload):
+        return self.compose("exec", "-T", "--interactive=false", role, "wget", "-qO-", "-T", "4",
+                            "--post-data", payload, "--header", "Content-Type: application/json",
+                            "http://127.0.0.1:35997", timeout=10)
 
     def start_roles(self, image_id, roles=()):
         options = ("--no-recreate", "--no-deps", *roles) if roles else ()
@@ -257,13 +260,16 @@ class Docker:
             checkpoint, heights = self.wait_for_shared_momentum(roles, selected=checkpoint)
         return {"common_momentum": checkpoint, "frontier_heights": heights}
 
-    def observe_progress(self, image_id, genesis, checkpoint_hash):
-        self.verify_image(image_id)
+    def verify_internal_network(self):
         network_name = self.project + "_devnet"
         (network,) = json.loads(self.call("network", "inspect", network_name))
         labels = network["Labels"] or {}
         require(network["Internal"] is True and labels.get("com.docker.compose.project") == self.project,
                 "Running devnet network differs from the isolated plan")
+
+    def observe_progress(self, image_id, genesis, checkpoint_hash):
+        self.verify_image(image_id)
+        self.verify_internal_network()
         self.verify_running_roles(image_id, ROLES)
         for role in ROLES:
             require(self.momentum_hash(role, 1) == genesis, "Local devnet genesis differs")

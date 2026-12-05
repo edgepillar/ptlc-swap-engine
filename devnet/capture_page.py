@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Capture one exact historical momentum page from an isolated local RC3 role."""
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from runner import Docker, NETWORK_PREFIX, PROJECT, ROLES, SHA256, Refused, require
+
+
+MAX_REQUEST_BYTES = 4096
+MAX_MOMENTUMS = 64
+MAX_U64 = (1 << 64) - 1
+
+
+def unique_object(items):
+    result = dict(items)
+    require(len(result) == len(items), "Duplicate JSON object field")
+    return result
+
+
+def checked_request(raw):
+    require(0 < len(raw) <= MAX_REQUEST_BYTES, "Historical request exceeds the read bound")
+    request = json.loads(raw.decode("ascii"), object_pairs_hook=unique_object)
+    require(isinstance(request, dict) and request.keys() == {"jsonrpc", "id", "method", "params"},
+            "Unexpected historical request fields")
+    require(request["jsonrpc"] == "2.0" and request["method"] == "ledger.getMomentumsByHeight",
+            "Expected a historical momentum request")
+    request_id = request["id"]
+    require(type(request_id) is int and 1 <= request_id <= MAX_U64 - 2, "Invalid historical request ID")
+    params = request["params"]
+    require(isinstance(params, list) and len(params) == 2, "Invalid historical request params")
+    start, count = params
+    require(type(start) is int and type(count) is int and 2 <= start <= MAX_U64
+            and 1 <= count <= MAX_MOMENTUMS and start + count - 1 <= MAX_U64,
+            "Historical request interval exceeds the read scope")
+    return request_id, start, count
+
+
+def check_page(raw, request_id, start, count, anchor_hash):
+    reply = json.loads(raw, object_pairs_hook=unique_object)
+    require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0" and type(reply.get("id")) is int
+            and reply["id"] == request_id and reply.get("error") is None and isinstance(reply.get("result"), dict),
+            "Historical reply does not match the request")
+    result = reply["result"]
+    rows = result["list"]
+    require(type(result["count"]) is int and start + count - 1 <= result["count"] <= MAX_U64
+            and isinstance(rows, list) and len(rows) == count, "Historical reply does not cover the selected interval")
+    previous = anchor_hash
+    for offset, row in enumerate(rows):
+        require(isinstance(row, dict) and type(row.get("height")) is int and row["height"] == start + offset
+                and row.get("previousHash") == previous, "Historical reply does not extend the selected anchor")
+        previous = row["hash"]
+        require(isinstance(previous, str) and SHA256.fullmatch(previous) and previous != "0" * 64,
+                "Historical reply has an invalid momentum identifier")
+
+
+def capture(docker, role, image_id, genesis, anchor_hash, request):
+    request_id, start, count = checked_request(request)
+    docker.inspect_model()
+    docker.verify_image(image_id)
+    docker.verify_internal_network()
+    docker.verify_running_roles(image_id, (role,))
+    require(docker.momentum_hash(role, 1) == genesis, "Local devnet genesis differs")
+    require(docker.momentum_hash(role, start - 1) == anchor_hash, "Local historical anchor differs")
+    raw = docker.rpc_bytes(role, request.decode("ascii"))
+    check_page(raw, request_id, start, count, anchor_hash)
+    return raw
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--socket", type=Path, required=True)
+    parser.add_argument("--transport", choices=NETWORK_PREFIX, default="stock")
+    parser.add_argument("--role", choices=ROLES, required=True)
+    parser.add_argument("--image-id", required=True)
+    parser.add_argument("--genesis-momentum", required=True)
+    parser.add_argument("--anchor-hash", required=True)
+    parser.add_argument("--request", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        require(PROJECT.fullmatch(args.project), "Use the selected ptlc-rc3 project name")
+        require(args.image_id.startswith("sha256:") and SHA256.fullmatch(args.image_id[7:]),
+                "Pass the selected local image ID")
+        require(all(SHA256.fullmatch(value) and value != "0" * 64
+                    for value in (args.genesis_momentum, args.anchor_hash)),
+                "Pass the selected genesis and archive anchor hashes")
+        require(args.request.is_file(), "Historical request file unavailable")
+        with args.request.open("rb") as stream:
+            request = stream.read(MAX_REQUEST_BYTES + 1)
+        docker = Docker(args.project, args.socket, transport=args.transport)
+        raw = capture(docker, args.role, args.image_id, args.genesis_momentum, args.anchor_hash, request)
+    except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
+        parser.exit(1, (str(error) if isinstance(error, Refused) else "Historical request or reply unavailable") + "\n")
+    sys.stdout.buffer.write(raw)
+
+
+if __name__ == "__main__":
+    main()
