@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from prepare_archive_review import prepare
-from runner import Refused
+from runner import ROLES, Refused
 
 
 CHAIN = 69
@@ -109,6 +109,81 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         self.second["corroborating_exchange"]["source_id"] = "8" * 64
         self.plan["pages"][1] = self.retain("another-second.json", self.second)
         with self.assertRaisesRegex(Refused, "lacks the required corroborating source"):
+            prepare(self.plan)
+
+    def candidate_capture_plans(self):
+        peer_source = "7" * 64
+        candidate = {"image_id": "sha256:" + "8" * 64, "compose_plan_sha256": "9" * 64}
+        observation = self.retain("observation.json", {
+            **candidate, "schema": "ptlc-rc3-candidate-observation-v1", "chain_id": CHAIN,
+            "runtime": "READ_ONLY_OBSERVED", "genesis_momentum": ANCHOR["hash"], "action_permission": "none",
+            "roles": dict.fromkeys(ROLES, "running"),
+            "reported_ptlc_spork": {role: {"frontier": END, "status": "REPORTED_ACTIVE", "activated": True,
+                                          "enforcement_height": 2} for role in ROLES},
+        })
+        observation.update(candidate)
+        self.plan.update(required_corroborating_source=peer_source, candidate_observation=observation)
+        primary_pages, peer_pages = [], []
+        for page, request_id in ((self.first, 9), (self.second, 10)):
+            anchor, end = page["history"]["anchor"], page["end"]
+            peer = self.page(request_id, anchor, end)
+            page["corroborating_exchange"] = {
+                **{key: peer[key] for key in ("request_id", "request", "reply", "exchange_sha256")},
+                "source_id": peer_source,
+            }
+            for planned, exchange in ((primary_pages, page), (peer_pages, peer)):
+                planned.append({"anchor": anchor, "end": end, "request_id": exchange["request_id"],
+                                "request": Path(exchange["request"]).read_text(encoding="ascii"),
+                                "request_sha256": exchange["exchange_sha256"]["request"]})
+        self.plan["pages"] = [self.retain("paired-first.json", self.first), self.retain("paired-second.json", self.second)]
+        selection = {"schema": "ptlc-rc3-archive-capture-plan-v1", "scope": "local_candidate_boundary_samples",
+                     "action_permission": "none", "chain_id": CHAIN, "genesis_momentum": ANCHOR["hash"],
+                     "anchor": ANCHOR, "end": END, "observation_sha256": observation["sha256"],
+                     "image_id": observation["image_id"], "compose_plan_sha256": observation["compose_plan_sha256"]}
+        primary = {**selection, "role": "rpc", "source_id": SOURCE, "pages": primary_pages}
+        peer = {**selection, "role": "observer", "source_id": peer_source, "pages": peer_pages}
+        self.plan["candidate_capture_plans"] = {"primary": self.retain("primary-capture-plan.json", primary),
+                                                "corroborating": self.retain("peer-capture-plan.json", peer)}
+        return peer
+
+    def test_binds_two_candidate_capture_roles_to_the_same_observation_and_every_exchange(self):
+        self.candidate_capture_plans()
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["candidate_observation"], self.plan["candidate_observation"])
+        self.assertEqual(prepared["required_corroborating_source"], self.plan["required_corroborating_source"])
+        self.assertEqual(prepared["corroborating_exchange"], self.first["corroborating_exchange"])
+        self.assertEqual(prepared["continuation_pages"], self.plan["pages"][1:])
+        self.assertNotIn("candidate_capture_plans", prepared)
+
+    def test_refuses_substitution_of_observation_or_capture_role(self):
+        peer = self.candidate_capture_plans()
+        selected = self.plan["candidate_observation"]
+        self.plan["candidate_observation"] = {
+            **selected, **self.retain("other-observation.json", {"schema": "other"}),
+        }
+        with self.assertRaisesRegex(Refused, "selected candidate observation"):
+            prepare(self.plan)
+        self.plan["candidate_observation"] = selected
+        peer["role"] = "rpc"
+        self.plan["candidate_capture_plans"]["corroborating"] = self.retain("reused-role.json", peer)
+        with self.assertRaisesRegex(Refused, "distinct roles"):
+            prepare(self.plan)
+
+    def test_refuses_incomplete_plan_or_unplanned_continuation_exchange(self):
+        peer = self.candidate_capture_plans()
+        peer_pages = peer["pages"]
+        peer["pages"] = peer_pages[:1]
+        self.plan["candidate_capture_plans"]["corroborating"] = self.retain("truncated.json", peer)
+        with self.assertRaisesRegex(Refused, "cover every archive page"):
+            prepare(self.plan)
+        peer["pages"] = peer_pages
+        peer_pages[1]["request"] += " "
+        self.plan["candidate_capture_plans"]["corroborating"] = self.retain("replaced-request.json", peer)
+        with self.assertRaisesRegex(Refused, "Retained exchange differs"):
+            prepare(self.plan)
+        peer_pages[1]["request_id"] = 7
+        self.plan["candidate_capture_plans"]["corroborating"] = self.retain("reused-id.json", peer)
+        with self.assertRaisesRegex(Refused, "request IDs must be distinct"):
             prepare(self.plan)
 
 

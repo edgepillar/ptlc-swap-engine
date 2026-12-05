@@ -10,14 +10,16 @@ from pathlib import Path
 
 from capture_page import MAX_REQUEST_BYTES, MAX_U64, check_page, checked_request, unique_object
 from prepare_genesis import MAX_GENESIS_BYTES
-from runner import SHA256, Refused, require
+from runner import ROLES, SHA256, Refused, require
 
 
 MAX_CONFIG_BYTES = 32 * 1024
 MAX_REPLY_BYTES = 512 * 1024
 MAX_ARCHIVE_PAGES = 16
+MAX_OBSERVATION_BYTES = 128 * 1024
 REVIEW_FIELDS = {"genesis_producers", "point_lock_credit", "short_handoff", "signed_account_send"}
 REVIEW_OPTIONS = REVIEW_FIELDS | {"required_corroborating_source", "candidate_observation"}
+PLAN_OPTIONS = REVIEW_OPTIONS | {"candidate_capture_plans"}
 PAGE_FIELDS = {"schema", "chain_id", "history", "end", "request_id", "request", "reply",
                "exchange_sha256", "producer_selection"}
 
@@ -103,8 +105,58 @@ def check_manifest(reference, plan, boundary):
     return page
 
 
+def read_candidate_capture_plan(reference, plan, observation, source_id):
+    capture = json.loads(read_pinned(reference, MAX_CONFIG_BYTES).decode("utf-8"), object_pairs_hook=unique_object)
+    require(isinstance(capture, dict) and capture["schema"] == "ptlc-rc3-archive-capture-plan-v1"
+            and capture["scope"] == "local_candidate_boundary_samples" and capture["action_permission"] == "none"
+            and capture["source_id"] == source_id and capture["role"] in ROLES
+            and type(capture["chain_id"]) is int and capture["chain_id"] == plan["chain_id"]
+            and capture["anchor"] == plan["anchor"] and capture["end"] == plan["end"]
+            and capture["genesis_momentum"] == plan["anchor"]["hash"]
+            and capture["image_id"] == observation["image_id"]
+            and capture.get("compose_plan_sha256") == observation["compose_plan_sha256"]
+            and capture.get("observation_sha256") == observation["sha256"],
+            "Capture plan differs from the selected candidate observation or archive")
+    pages = capture["pages"]
+    require(isinstance(pages, list) and len(pages) == len(plan["pages"]),
+            "Capture plan does not cover every archive page")
+    for page in pages:
+        check_keys(page, {"anchor", "end", "request_id", "request", "request_sha256"})
+        check_number(page["request_id"])
+    return capture
+
+
+def candidate_capture_pages(plan):
+    references = plan["candidate_capture_plans"]
+    check_keys(references, {"primary", "corroborating"})
+    require(plan["anchor"]["height"] == 1 and all(key in plan for key in
+            ("genesis_producers", "candidate_observation", "required_corroborating_source")),
+            "Candidate capture plans require a genesis anchor, observation and selected second source")
+    observation = plan["candidate_observation"]
+    check_keys(observation, {"path", "sha256", "image_id", "compose_plan_sha256"})
+    check_hash(observation["compose_plan_sha256"])
+    read_pinned({"path": observation["path"], "sha256": observation["sha256"]}, MAX_OBSERVATION_BYTES)
+    primary = read_candidate_capture_plan(references["primary"], plan, observation, plan["source_id"])
+    peer = read_candidate_capture_plan(references["corroborating"], plan, observation,
+                                       plan["required_corroborating_source"])
+    require(primary["role"] != peer["role"], "Candidate plans require distinct roles")
+    ids = {page["request_id"] for capture in (primary, peer) for page in capture["pages"]}
+    require(len(ids) == 2 * len(plan["pages"]), "Candidate archive request IDs must be distinct")
+    return list(zip(primary["pages"], peer["pages"]))
+
+
+def check_candidate_exchanges(page, plans):
+    for exchange, selected in zip((page, page["corroborating_exchange"]), plans):
+        require(selected["anchor"] == page["history"]["anchor"] and selected["end"] == page["end"]
+                and selected["request_id"] == exchange["request_id"]
+                and selected["request_sha256"] == exchange["exchange_sha256"]["request"]
+                and isinstance(selected["request"], str)
+                and hashlib.sha256(selected["request"].encode("ascii")).hexdigest() == selected["request_sha256"],
+                "Retained exchange differs from its candidate capture plan")
+
+
 def prepare(plan):
-    check_keys(plan, {"schema", "chain_id", "source_id", "anchor", "earlier", "end", "pages", "headers"}, REVIEW_OPTIONS)
+    check_keys(plan, {"schema", "chain_id", "source_id", "anchor", "earlier", "end", "pages", "headers"}, PLAN_OPTIONS)
     require(plan["schema"] == "ptlc-nom-archive-review-plan-v1", "Invalid archive review plan schema")
     check_number(plan["chain_id"])
     check_hash(plan["source_id"])
@@ -126,11 +178,17 @@ def prepare(plan):
     if "genesis_producers" in plan:
         read_pinned(plan["genesis_producers"], MAX_GENESIS_BYTES)
 
-    first = check_manifest(pages[0], plan, plan["anchor"])
-    boundary = first["end"]
-    for page in pages[1:]:
-        boundary = check_manifest(page, plan, boundary)["end"]
+    bindings = candidate_capture_pages(plan) if "candidate_capture_plans" in plan else None
+    checked = []
+    boundary = plan["anchor"]
+    for index, reference in enumerate(pages):
+        page = check_manifest(reference, plan, boundary)
+        if bindings is not None:
+            check_candidate_exchanges(page, bindings[index])
+        checked.append(page)
+        boundary = page["end"]
     require(boundary == plan["end"], "Archive pages do not cover the selected end")
+    first = checked[0]
     review = {**first, **{key: plan[key] for key in {"headers", "earlier", "end"}.union(REVIEW_OPTIONS) if key in plan}}
     review["schema"] = "ptlc-nom-momentum-archive-v1"
     if len(pages) > 1:

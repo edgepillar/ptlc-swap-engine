@@ -355,13 +355,25 @@ as well. Supply `genesis_producers` or the optional historical
 account and handoff inputs as described in the Rust review guide.
 
 The preparer checks the page references, original RPC digests,
-request scope and the exact momentum links and end hashes.
-It emits the review config on stdout. Retain that output in the
-approved task store. Relative paths are interpreted from the shared
-working directory of both commands. The Rust reader checks momentum
-hashes, producer signatures and the selected review conditions.
+request scope and the exact momentum links and end hashes. It emits
+the review config on stdout. Retain that output in the approved task
+store. Relative paths are interpreted from the shared working
+directory of both commands. The Rust reader checks momentum hashes,
+producer signatures and the selected review conditions.
 [Rust review input fields](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay).
 [Preparation and native readback of five original pages](../evidence/rc3-prepared-archive-review.json).
+
+For an observation-driven two-role capture, supply
+`candidate_capture_plans` with `primary` and `corroborating`
+references, each containing `path` and `sha256`. Use the
+observation-derived plans, the same pinned `candidate_observation`,
+the genesis producer input, and the two selected source IDs in
+`source_id` and `required_corroborating_source`. The preparer requires
+different roles and request IDs, the same observation digest and
+candidate configuration in both plans, and the exact planned request
+for both exchanges on every page. These preparation fields do not
+change the Rust review config.
+[Paired candidate preparation and stock compatibility qualification](../evidence/rc3-candidate-archive-review-handoff.json).
 
 ## Capture an account block by hash
 

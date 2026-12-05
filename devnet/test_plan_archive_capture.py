@@ -79,6 +79,7 @@ class PlanArchiveCaptureTests(unittest.TestCase):
                      for role, request_id in (("rpc", 1), ("observer", 17))]
         self.assertEqual([plan["end"] for plan in plans], [momentum(130)] * 2)
         self.assertEqual([plan["observation_sha256"] for plan in plans], [observation["sha256"]] * 2)
+        self.assertEqual([plan["compose_plan_sha256"] for plan in plans], [config["compose_plan_sha256"]] * 2)
         self.assertNotEqual(plans[0]["source_id"], plans[1]["source_id"])
         self.assertEqual([page["end"] for page in plans[0]["pages"]], [momentum(h) for h in (65, 129, 130)])
         heights = (1, 130, 28, 65, 129, 1, 28, 65, 129, 130)

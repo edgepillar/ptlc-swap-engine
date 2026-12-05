@@ -11,13 +11,12 @@ from capture_candidate_page import capture_source_id, verify_capture_source
 from capture_page import MAX_MOMENTUMS, MAX_U64, checked_request, unique_object
 from observe_candidate import STAGED, read_staged
 from plan_candidate import CANDIDATE
-from prepare_archive_review import MAX_ARCHIVE_PAGES, check_momentum, read_pinned
+from prepare_archive_review import MAX_ARCHIVE_PAGES, MAX_OBSERVATION_BYTES, check_momentum, read_pinned
 from prepare_genesis import QUALIFICATION, read_record
 from runner import Docker, ROLES, Refused, require
 from stage_candidate import PREFLIGHT, read_plan
 
 
-MAX_OBSERVATION_BYTES = 128 * 1024
 STABLE_STATUSES = {"ABSENT", "INACTIVE", "SCHEDULED", "REPORTED_ACTIVE"}
 
 
@@ -108,6 +107,7 @@ def plan_candidate(docker, plan, image, genesis, staged, expected_config, role, 
               "anchor": anchor, "end": end, "pages": pages, "action_permission": "none"}
     if observation is not None:
         result["observation_sha256"] = observation["sha256"]
+        result["compose_plan_sha256"] = plan["compose_plan_sha256"]
     return result
 
 
