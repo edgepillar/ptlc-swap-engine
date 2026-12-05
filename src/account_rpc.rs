@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{Hash, archive::ExchangeArchive, rpc::{RpcBlock, RpcError}, scan::{self, MAX_REPLY_BYTES, ObservationSource, Receipt, ScanError}};
 
+mod submission;
+pub use submission::{SubmissionError, SubmissionExchange};
+
 #[derive(Clone, Copy)]
 pub struct Selection {
     pub source_id: Hash,

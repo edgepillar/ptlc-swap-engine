@@ -10,11 +10,14 @@ use serde_json::{Value, json};
 use super::{Limits, check_handoff_receipt_context, config::{self, Hex, InputError, Inputs, Momentum, hex},
     evaluate, observation_report::journal_phase, receipt, report};
 
+mod submission;
+
 #[derive(Clone, Copy)]
-pub(super) enum Mode {
+pub(super) enum Mode<'a> {
     Check,
     Record,
     Inspect,
+    Submission(&'a Path),
 }
 
 #[derive(Deserialize)]
@@ -118,7 +121,7 @@ impl Pins {
     }
 }
 
-pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mode: Mode)
+pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mode: Mode<'_>)
     -> Result<Value, &'static str>
 {
     let pins = Pins::read(pins_path)?;
@@ -134,13 +137,19 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
     if saved.digest != pins.receipt_digest.0 {
         return Err("preflight_receipt_digest_mismatch");
     }
-    if matches!(mode, Mode::Inspect) {
+    if matches!(mode, Mode::Inspect | Mode::Submission(_)) {
         check_handoff_receipt_context(&inputs, &expected, &saved)?;
         let confirmation = pins.short_confirmation.as_ref().map(|pin|
             pin.check(&saved.document["payload"]["report"], inputs.funding.short.expires_at)).transpose()?;
         let mut inspected = inspect_selection(&inputs, &terms, &pins, expected)?;
         if let Some(checked) = confirmation {
             inspected["short_confirmation"] = checked;
+        }
+        if let Mode::Submission(path) = mode {
+            if inspected["status"] != "recorded_match" {
+                return Err("handoff_submission_record_required");
+            }
+            return submission::check(path, inputs.terms.chain_id, &expected, &inspected["verified_prefix"]["checkpoint"]);
         }
         return Ok(inspected);
     }

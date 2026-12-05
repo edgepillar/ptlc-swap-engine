@@ -506,6 +506,14 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     assert_eq!(preflight["status"], "checks_passed_in_selected_view");
     assert_eq!(preflight["selection"]["original_digest"], hex(&original.original_digest));
     assert_eq!(preflight["action_permission"], "none");
+    let mut submission = rpc(101, "ledger.publishRawTransaction", json!([long_unlock]), Value::Null);
+    submission["schema"] = json!("ptlc-nom-handoff-submission-exchange-v1");
+    let submission_path = root.join("submission.json");
+    fs::write(&submission_path, serde_json::to_vec(&submission).unwrap()).unwrap();
+    let check_submission = || Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--check-handoff-submission")
+        .arg(&input).arg(&receipt_path).arg(&pins_path).arg(&submission_path).output().unwrap();
+    observe_error(check_submission(), "handoff_submission_record_required");
+
     let recorded = completed(&run("--record-handoff-selection"));
     assert_eq!(recorded["status"], "handoff_outcome_unknown");
     assert_eq!(recorded["selection"], preflight["selection"]);
@@ -516,6 +524,13 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     assert_eq!(retained.original_digest, original.original_digest);
     assert!(journal.selected_handoff().unwrap().is_some());
     drop(journal);
+    let archived = retained_files(&root);
+    let accepted = completed(&check_submission());
+    assert_eq!(accepted["rpc_outcome"], "reported_accepted");
+    assert_eq!(accepted["journal_checkpoint"], recorded["journal_checkpoint"]);
+    assert_eq!(accepted["block_hash"], long_unlock["hash"]);
+    assert_eq!(accepted["action_permission"], "none");
+    assert_eq!(retained_files(&root), archived);
     fs::remove_dir_all(root).unwrap();
 }
 

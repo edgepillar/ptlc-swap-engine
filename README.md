@@ -1814,6 +1814,24 @@ unestablished and the inspection grants no action permission.
 [macOS inspection evidence](evidence/nom-handoff-selection-inspection-native.json).
 [Linux inspection evidence](evidence/nom-handoff-selection-inspection-native-linux-arm64.json).
 
+### Check a retained handoff submission exchange
+
+```sh
+ptlc-review --check-handoff-submission REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json EXCHANGE.json
+```
+
+Use the original review inputs and a JSON object with schema
+`ptlc-nom-handoff-submission-exchange-v1`. Supply `request` and `reply`
+objects with `path` and `sha256` fields for the exact captured bytes.
+
+The command requires a complete recorded selection. It authenticates
+the user send in the single `ledger.publishRawTransaction` request
+against the selected block hash and chain. A matching JSON-RPC 2.0
+reply with an explicit null result reports `reported_accepted` and
+binds both capture digests to the journal checkpoint. The review opens
+its inputs read-only and reports `action_permission: "none"`. Signed
+archive evidence separately establishes inclusion and contract execution.
+
 ### Check a receipt selected for a recorded handoff
 
 Use the original review configuration, the saved review receipt and an
