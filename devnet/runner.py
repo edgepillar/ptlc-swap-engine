@@ -19,6 +19,8 @@ RELAYS = ("observer", "rpc")
 SEQUENTIAL_GROUPS = ((PILLARS[0],), RELAYS, (PILLARS[1],), (PILLARS[2],))
 PROJECT = re.compile(r"ptlc-rc3-[a-z0-9][a-z0-9-]{0,30}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
+PTLC_SPORK = "e59f1e97f1096a18c2bc8421345b2633b11b839adb153e96dc65034c95f83f8d"
+SPORK_PAGE_SIZE = 50
 NETWORK_PREFIX = {"stock": "172.30.0.", "libp2p": "192.168.243."}
 LIBP2P_CONFIG = "/root/.znn/ptlc-libp2p.json"
 LIBP2P_STARTUP = r"""set -eu
@@ -61,6 +63,26 @@ def model(transport="stock"):
                             "mem_limit": "512m", "security_opt": ["no-new-privileges:true"]})
     return {"services": services, "networks": {"devnet": {"internal": True, "driver": "bridge",
             "ipam": {"config": [{"subnet": f"{prefix}0/24"}]}}}}
+
+
+def reported_ptlc_state(page, frontier_height):
+    count = page["count"]
+    rows = page["list"]
+    require(type(count) is int and 0 <= count <= SPORK_PAGE_SIZE
+            and isinstance(rows, list) and len(rows) == count, "Spork inventory is incomplete")
+    ids = [row["id"] for row in rows]
+    require(all(isinstance(value, str) and SHA256.fullmatch(value) for value in ids)
+            and len(set(ids)) == count, "Spork inventory has invalid or duplicate IDs")
+    if PTLC_SPORK not in ids:
+        return {"status": "ABSENT", "entry_count": count}
+    row = rows[ids.index(PTLC_SPORK)]
+    activated = row["activated"]
+    height = row["enforcementHeight"]
+    require(type(activated) is bool and type(height) is int and height >= 0, "PTLC spork fields are invalid")
+    status = "INACTIVE"
+    if activated:
+        status = "REPORTED_ACTIVE" if frontier_height > 1 and frontier_height >= height else "SCHEDULED"
+    return {"status": status, "entry_count": count, "activated": activated, "enforcement_height": height}
 
 
 class Docker:
@@ -154,6 +176,22 @@ class Docker:
         height = frontier["height"]
         require(type(height) is int and height >= 1, "Unexpected local frontier height")
         return height
+
+    def frontier_id(self, role):
+        row = self.request(role, "ledger.getFrontierMomentum", [])
+        height = row["height"]
+        value = row["hash"]
+        require(type(height) is int and height >= 1 and isinstance(value, str)
+                and SHA256.fullmatch(value) and value != "0" * 64, "Unexpected local frontier momentum")
+        return {"height": height, "hash": value}
+
+    def observe_ptlc_state(self, role):
+        before = self.frontier_id(role)
+        page = self.request(role, "embedded.spork.getAll", [0, SPORK_PAGE_SIZE])
+        after = self.frontier_id(role)
+        if after != before:
+            return {"status": "FRONTIER_CHANGED", "before": before, "after": after}
+        return {"frontier": before, **reported_ptlc_state(page, before["height"])}
 
     def momentum_hash(self, role, height):
         (row,) = self.request(role, "ledger.getMomentumsByHeight", [height, 1])["list"]
@@ -253,6 +291,7 @@ def main():
     parser.add_argument("--image-id")
     parser.add_argument("--genesis-momentum")
     parser.add_argument("--checkpoint-hash", help="Pinned height-2 hash from staged startup")
+    parser.add_argument("--ptlc-state", action="store_true", help="Read the reported PTLC spork state on each role")
     parser.add_argument("--transport", choices=NETWORK_PREFIX, default="stock")
     startup_order = parser.add_mutually_exclusive_group()
     startup_order.add_argument("--staged", action="store_true", help="Start relays after the pillars agree on momentum 2")
@@ -262,6 +301,7 @@ def main():
         require(PROJECT.fullmatch(args.project), "Use a fresh ptlc-rc3 project name")
         require(args.mode != "observe" or not (args.staged or args.sequential), "Observation does not start containers")
         require(args.mode == "observe" or args.checkpoint_hash is None, "Use the checkpoint hash for observation")
+        require(not args.ptlc_state or args.mode == "observe", "Use the PTLC state check for observation")
         docker = Docker(args.project, args.socket if args.mode != "plan" else None, transport=args.transport)
         docker.inspect_model()
         report = {"source_revision": REVISION, "source_tree": TREE, "runtime": "NOT_RUN",
@@ -279,6 +319,8 @@ def main():
                 require(args.checkpoint_hash and SHA256.fullmatch(args.checkpoint_hash)
                         and args.checkpoint_hash != "0" * 64, "Pass the pinned staged checkpoint hash")
                 report.update(docker.observe_progress(args.image_id, args.genesis_momentum, args.checkpoint_hash))
+                if args.ptlc_state:
+                    report["reported_ptlc_spork"] = {role: docker.observe_ptlc_state(role) for role in ROLES}
             elif args.staged or args.sequential:
                 report.update(docker.launch_staged(args.image_id, args.genesis_momentum, sequential=args.sequential))
                 report["runtime"] = "POST_GENESIS_AGREEMENT"

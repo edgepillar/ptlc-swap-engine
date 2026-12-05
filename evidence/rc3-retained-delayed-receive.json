@@ -1,0 +1,34 @@
+{
+  "application_core": "NO_GO",
+  "devnet_swap_scenarios": "NOT_RUN",
+  "evidence_origin": "retained_original_native_run",
+  "native_test_rerun": false,
+  "observed_test_actions": [
+    "run",
+    "pass"
+  ],
+  "original_suite": {
+    "acceptance_receipt_sha256": "a01beb30891159b903ba1e51b76fa9fe707ac42975ee75387a5990baaa46213c",
+    "actual_exit": 0,
+    "command_receipt_sha256": "31d83604d31b8e2f2f00815d6faa27a9c89f320682b42aa457197de97c1ab395",
+    "go_version": "go1.27.4 darwin/arm64",
+    "inputs_receipt_sha256": "fe503008436ab4b144483bc71605ba46f3be3722e722e35a0abebce7efab1d60",
+    "output_complete": true,
+    "package_passes": 3,
+    "scope": "offline_synthetic",
+    "stdout_bytes": 42760,
+    "stdout_sha256": "eef886ebe1b1baa261520831e8e47ac764ca79506d747acfe33b9f1f6b77d813",
+    "test_passes": 29
+  },
+  "schema": "ptlc-rc3-retained-delayed-receive-v1",
+  "selected_package": "github.com/zenon-network/go-zenon/zenon/mock",
+  "selected_test": "TestPtlcDelayedReceiveKeepsTheConfirmingMomentum",
+  "selected_test_source": {
+    "path": "zenon/mock/ptlc_delayed_receive_test.go",
+    "sha256": "b6494b06629398ef3be653541ba334e78161206e579e13bfd408a8aff1849b2f"
+  },
+  "source_archive_sha256": "31a5d17e077e984a3fc81be63ffbef49e9b71d51618453a90fbb8fafe3ccafda",
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "source_verified_before_and_after_original_run": true
+}

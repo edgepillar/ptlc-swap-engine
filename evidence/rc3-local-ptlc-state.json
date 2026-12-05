@@ -1,0 +1,117 @@
+{
+  "application_core": "NO_GO",
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stdout_sha256": "6d8d24aec5c0fb8650f0e56597494e740e0c1023658f9fd96dc906c42b954748"
+  },
+  "ptlc_spork_id": "e59f1e97f1096a18c2bc8421345b2633b11b839adb153e96dc65034c95f83f8d",
+  "runner_sha256": "770053c314ba827ae881a276f4ae51831a27a51799b8a9c7fe5626848b931b44",
+  "schema": "ptlc-rc3-local-contract-observation-v1",
+  "scope": "local_read_only",
+  "sequential_devnet": {
+    "checkpoint": {
+      "hash": "8727cd12d16c44d8911b1195fa2ea007be745e6fe2b4917ca29bee63e511a048",
+      "height": 2
+    },
+    "common_momentum": {
+      "hash": "df292766387e7bb3748259c6791d18f94f52f0a18a1f680eebba526044289aef",
+      "height": 11
+    },
+    "frontier_heights": {
+      "observer": 11,
+      "pillar": 11,
+      "pillar2": 11,
+      "pillar3": 11,
+      "rpc": 11
+    },
+    "genesis_momentum": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+    "host_ports": 0,
+    "image_id": "sha256:3d16837708ac189e55409431914048f3ec258043aee3bf0e105d0cd4398ea039",
+    "observed_height": 11,
+    "reported_ptlc_spork": {
+      "observer": {
+        "entry_count": 5,
+        "frontier": {
+          "hash": "aec5929f5e9d4537c7451a4e6da75afd473ac81e9f6422411204fbdbc4f6b3e2",
+          "height": 12
+        },
+        "status": "ABSENT"
+      },
+      "pillar": {
+        "entry_count": 5,
+        "frontier": {
+          "hash": "df292766387e7bb3748259c6791d18f94f52f0a18a1f680eebba526044289aef",
+          "height": 11
+        },
+        "status": "ABSENT"
+      },
+      "pillar2": {
+        "entry_count": 5,
+        "frontier": {
+          "hash": "aec5929f5e9d4537c7451a4e6da75afd473ac81e9f6422411204fbdbc4f6b3e2",
+          "height": 12
+        },
+        "status": "ABSENT"
+      },
+      "pillar3": {
+        "entry_count": 5,
+        "frontier": {
+          "hash": "aec5929f5e9d4537c7451a4e6da75afd473ac81e9f6422411204fbdbc4f6b3e2",
+          "height": 12
+        },
+        "status": "ABSENT"
+      },
+      "rpc": {
+        "entry_count": 5,
+        "frontier": {
+          "hash": "aec5929f5e9d4537c7451a4e6da75afd473ac81e9f6422411204fbdbc4f6b3e2",
+          "height": 12
+        },
+        "status": "ABSENT"
+      }
+    },
+    "roles": [
+      "pillar",
+      "rpc",
+      "pillar2",
+      "pillar3",
+      "observer"
+    ],
+    "runtime": "SHARED_PROGRESS_OBSERVED",
+    "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+    "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+    "transport": "libp2p"
+  },
+  "sequential_report_sha256": "512f4fb30ff5be1c63d58ea2f7744785bafbf5099afa6a1939926011a1557572",
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "stock_pillars": {
+    "pillar": {
+      "entry_count": 5,
+      "frontier": {
+        "hash": "0adc13c037eb167249fb59704538fa8cb621101fd7519ad3fccc87f830191995",
+        "height": 266
+      },
+      "status": "ABSENT"
+    },
+    "pillar2": {
+      "entry_count": 5,
+      "frontier": {
+        "hash": "0adc13c037eb167249fb59704538fa8cb621101fd7519ad3fccc87f830191995",
+        "height": 266
+      },
+      "status": "ABSENT"
+    },
+    "pillar3": {
+      "entry_count": 5,
+      "frontier": {
+        "hash": "0adc13c037eb167249fb59704538fa8cb621101fd7519ad3fccc87f830191995",
+        "height": 266
+      },
+      "status": "ABSENT"
+    }
+  },
+  "swap_scenarios": "NOT_RUN"
+}

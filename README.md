@@ -30,7 +30,8 @@ settlement evidence.
 [Offline regression evidence](evidence/nom-send-confirmed-early-handoff-native.json).
 [Exact short send and branch replacement regression](evidence/nom-exact-short-handoff-native.json).
 [Early handoff review and reproduction packet](NOM_EARLY_HANDOFF_REVIEW.md).
-[Pinned delayed-receive regression](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/zenon/mock/ptlc_delayed_receive_test.go#L54-L123).
+[Pinned RC3 delayed-receive regression](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/zenon/mock/ptlc_delayed_receive_test.go#L54-L128).
+[Retained native RC3 result](evidence/rc3-retained-delayed-receive.json).
 
 The [NoM recovery delta review](NOM_RECOVERY_DELTA_REVIEW.md) gives the selected
 source, native evidence and reproduction procedure for the later observation

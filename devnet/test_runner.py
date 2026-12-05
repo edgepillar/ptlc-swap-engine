@@ -9,7 +9,8 @@ from unittest.mock import patch
 from import_image import check_node_elf
 from runner import (
     Docker, LIBP2P_CONFIG, LIBP2P_CONFIG_SHA256, PILLARS, RELAYS,
-    REVISION, ROLES, SEQUENTIAL_GROUPS, TREE, Refused, main, model,
+    PTLC_SPORK, REVISION, ROLES, SEQUENTIAL_GROUPS, SPORK_PAGE_SIZE, TREE,
+    Refused, main, model, reported_ptlc_state,
 )
 
 
@@ -69,8 +70,12 @@ class SimulatedDocker(Docker):
         self.probes.append((role, method, params))
         if method == "ledger.getFrontierMomentum" and params == []:
             if self.fault in {"progress", "later_split"}:
-                return {"height": 8 if role in RELAYS else 9}
-            return {"height": 2}
+                return {"height": 8 if role in RELAYS else 9, "hash": "b" * 64}
+            if self.fault == "frontier_changes" and len(self.probes) > 1:
+                return {"height": 3, "hash": "b" * 64}
+            return {"height": 2, "hash": "a" * 64}
+        if method == "embedded.spork.getAll" and params == [0, SPORK_PAGE_SIZE]:
+            return {"count": 1, "list": [{"id": "3" * 64}]}
         if method == "ledger.getMomentumsByHeight" and params == [1, 1]:
             return {"list": [{"height": 1, "hash": "6" * 64 if self.fault == "genesis" else GENESIS}]}
         if method == "ledger.getMomentumsByHeight" and params == [2, 1]:
@@ -186,14 +191,49 @@ class RunnerTests(unittest.TestCase):
         args = [
             "runner.py", "observe", "--project", PROJECT, "--socket", str(selected_socket),
             "--image-id", IMAGE_ID, "--genesis-momentum", GENESIS, "--checkpoint-hash", "a" * 64,
+            "--ptlc-state",
         ]
         docker = SimulatedDocker("progress")
         with patch("sys.argv", args), patch("runner.Docker", return_value=docker) as factory:
             with redirect_stdout(io.StringIO()) as output:
                 main()
         factory.assert_called_once_with(PROJECT, selected_socket, transport="stock")
-        self.assertEqual(json.loads(output.getvalue())["runtime"], "SHARED_PROGRESS_OBSERVED")
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["runtime"], "SHARED_PROGRESS_OBSERVED")
+        self.assertEqual(set(report["reported_ptlc_spork"]), set(ROLES))
+        for role in ROLES:
+            self.assertEqual(report["reported_ptlc_spork"][role]["status"], "ABSENT")
         self.assertFalse(docker.started)
+
+    def test_spork_report_distinguishes_absent_inactive_and_enforcement_height(self):
+        self.assertEqual(reported_ptlc_state({"count": 0, "list": []}, 2)["status"], "ABSENT")
+        for activated, frontier, enforcement, expected in (
+            (False, 4, 2, "INACTIVE"),
+            (True, 1, 0, "SCHEDULED"),
+            (True, 3, 4, "SCHEDULED"),
+            (True, 4, 4, "REPORTED_ACTIVE"),
+        ):
+            with self.subTest(activated=activated, frontier=frontier):
+                row = {"id": PTLC_SPORK, "activated": activated, "enforcementHeight": enforcement}
+                self.assertEqual(reported_ptlc_state({"count": 1, "list": [row]}, frontier)["status"], expected)
+
+    def test_spork_report_refuses_incomplete_or_ambiguous_pages(self):
+        row = {"id": PTLC_SPORK, "activated": True, "enforcementHeight": 2}
+        for page, reason in (
+            ({"count": 2, "list": [row]}, "incomplete"),
+            ({"count": 2, "list": [row, row]}, "duplicate IDs"),
+            ({"count": 1, "list": [{**row, "activated": 1}]}, "fields are invalid"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(Refused, reason):
+                    reported_ptlc_state(page, 2)
+
+    def test_spork_report_marks_a_moving_frontier_as_unresolved(self):
+        result = SimulatedDocker("frontier_changes").observe_ptlc_state("pillar")
+        self.assertEqual(result["status"], "FRONTIER_CHANGED")
+        self.assertEqual(result["before"]["height"], 2)
+        self.assertEqual(result["after"]["height"], 3)
+        self.assertNotIn("entry_count", result)
 
     def test_libp2p_profile_uses_an_internal_network_and_checks_active_configs(self):
         docker = SimulatedDocker()

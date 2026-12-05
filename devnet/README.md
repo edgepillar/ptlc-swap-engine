@@ -84,6 +84,14 @@ two roles reported different hashes at the sampled height. Read the
 successfully. A shared height only records an observation of local chain
 progress.
 
+Add `--ptlc-state` to read the reported PTLC spork state on each role.
+The check matches the RC3 spork ID in a complete inventory from
+`embedded.spork.getAll` and records the momentum before and after that
+read. An incomplete or ambiguous inventory is refused. A role whose
+momentum changes during the read reports `FRONTIER_CHANGED`. Treat a
+`REPORTED_ACTIVE` result as RPC telemetry at the sampled frontier.
+The report grants no authority to start a swap.
+
 ## Direct libp2p comparison
 
 `--transport libp2p` selects the local comparison profile. It keeps the
@@ -185,3 +193,17 @@ all five roles still shared that checkpoint and remained at height 2.
 [Single-pillar bootstrap](../evidence/rc3-libp2p-single-pillar-bootstrap.json).
 [Sequential joins](../evidence/rc3-libp2p-sequential-pillar-join.json).
 [Sequential CLI observation](../evidence/rc3-libp2p-sequential-follow-up.json).
+
+The pinned stock genesis omits the PTLC spork. This is a separate
+prerequisite for a PTLC scenario on the devnet. In a later read-only
+check all five sequential roles reported one exact hash at height 11.
+Each role's complete spork inventory omitted PTLC. All three stock
+pillars also reported PTLC absent in the height-266 sample.
+[RC3 stock genesis](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/docker/devnet/genesis.json).
+[RC3 PTLC spork ID](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/types/spork.go#L11-L12).
+[Local PTLC state observation](../evidence/rc3-local-ptlc-state.json).
+
+The retained RC3 native Go test run records the delayed-receive regression
+passing under the offline mock ledger. It confirms delayed execution
+preserves the Unlock send's confirming momentum in that test.
+[Retained native result](../evidence/rc3-retained-delayed-receive.json).
