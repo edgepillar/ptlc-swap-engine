@@ -1,0 +1,54 @@
+{
+  "application_core": "NO_GO",
+  "coverage": {
+    "early_long_window": "FITS_WITHOUT_RECEIVE_MEMBERSHIP",
+    "journal_checkpoint": "UNCHANGED_BY_HISTORICAL_REVIEW",
+    "late_receive_placement": "E_LONG_PLUS_FOUR",
+    "rejected_receive": "SEPARATE_METHOD_ERROR_POLICY",
+    "short_send_confirmation": "E_SHORT_MINUS_ONE",
+    "successful_receive": "ORIGINAL_SHORT_CONFIRMATION_RETAINED"
+  },
+  "live_ptlc_scenarios": "NOT_ESTABLISHED",
+  "native_engine_library": {
+    "boundary_case": "exchange::tests::signed_archive_checks_early_handoff_before_late_success_or_rejection",
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 39546,
+        "sha256": "a553f2998218a4281cce3c4d0db4fc699de401b44e9b196ad7eb74d5b4b1de97"
+      },
+      "stdout": {
+        "bytes": 19458,
+        "sha256": "a4a8a7098f4c8b906810788703bd4341eb2f05dff7b24e35f6ef5f3fa60ad8b9"
+      }
+    },
+    "ignored": 1,
+    "passed": 175
+  },
+  "schema": "ptlc-signed-handoff-boundaries-v1",
+  "scope": "synthetic_signed_momentum_intervals_and_account_verified_short_unlock",
+  "source_pins": {
+    "core_projection_sha256": "5eceb950460a6ac8ab08ed0d9812b1500d1e59718c14bca545b30e463e77e717",
+    "core_revision": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "dependency_graph": {
+      "dependency_count": 153,
+      "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+      "package_count": 81
+    },
+    "driver_sha256": "4ec6f0736ef6365120cc41fd42cb0a590c4114e9e7f947cb2198e9fe6f4421d2",
+    "engine_changed_files": {
+      "src/exchange/tests.rs": "7f151e800949511acb8d66bba42456707677c1256ac629972fccb281995bb86a"
+    },
+    "engine_parent": "9167b548729520324d2fc8fe041e49eb54dab25a",
+    "engine_projection_files": 122,
+    "engine_projection_sha256": "188fa242f0cdf076447f0302310dada1c28a2384d32c0b0ccd67c8f105137a78",
+    "required_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+    "target": "aarch64-apple-darwin",
+    "toolchain_sha256": {
+      "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+      "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+      "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+    }
+  }
+}

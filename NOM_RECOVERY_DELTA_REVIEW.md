@@ -303,6 +303,16 @@ assessed at its own clock. The ending window has expired. The modeled
 method error remains a separate outcome.
 [Native two-prefix timing qualification](evidence/rc3-two-prefix-handoff.json).
 
+A native regression also uses a synthetic account-signed `ProxyUnlock`
+and cryptographically verified momentum pages. The send is included one
+second before the short expiry. The two separate signed suffixes include
+the successful receive or method error four seconds after the long expiry.
+Both preserve the same earlier recovery window. The successful receive
+retains the original send confirmation, and the method error requires
+the separate rejection policy. Historical review preserves the journal
+checkpoint.
+[Signed synthetic handoff boundaries](evidence/rc3-signed-handoff-boundaries.json).
+
 The locked Rust workspace at `75bfd1c10e2538618c01f4b4e67dcba8fb21cb75`
 passed 293 tests across 20 harnesses on ARM64 macOS. The default suite
 ignored one case that requires custody

@@ -175,6 +175,139 @@ impl Scenario {
 }
 
 #[test]
+fn signed_archive_checks_early_handoff_before_late_success_or_rejection() {
+    use std::num::NonZeroU64;
+
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::Sha256;
+    use sha3::{Digest, Sha3_256};
+
+    use crate::{RpcObservation, tests::momentum::{id, momentum_at},
+        view::{ProducerPin, ProducerPins, Selection as ArchiveSelection}};
+    use super::resolution::{self, review::{self, CaptureTimingPolicy, EarlyLongWindow}};
+
+    let test = scenario();
+    // Deterministic keys used only by this synthetic archive and account capture.
+    let producer = SigningKey::from_bytes(&Sha256::digest(b"synthetic NoM handoff momentum producer").into());
+    let submitter = SigningKey::from_bytes(&Sha256::digest(b"synthetic NoM handoff proxy submitter").into());
+    let public = submitter.verifying_key().to_bytes();
+    let mut sender = [0; 20];
+    sender[1..].copy_from_slice(&Sha3_256::digest(public)[..19]);
+    let short_end = test.funding.short.expires_at;
+    let long_end = test.funding.long.expires_at;
+    let sign_momentum = |previous, headers: &[AccountHeader], timestamp| {
+        let mut row = momentum_at(previous, headers, timestamp);
+        let selected = id(&row);
+        row["publicKey"] = json!(STANDARD.encode(producer.verifying_key().to_bytes()));
+        row["signature"] = json!(STANDARD.encode(producer.sign(&selected.hash).to_bytes()));
+        row
+    };
+
+    let create = serde_json::from_slice(&test.short.create).unwrap();
+    let first = sign_momentum(test.anchor, &[rpc_header(&create)], short_end - 2);
+    let mut created = serde_json::from_slice(&test.short.create_receive).unwrap();
+    let contract_start = AccountHeader { address: rpc_header(&created).address, height: 0, hash: [0; 32] };
+    let funded = rehash(&mut created, id(&first), contract_start, &[]);
+
+    // Reuse the public completion from the retained synthetic direct Unlock.
+    // Only its outer account authorization and call wrapper change.
+    let mut direct_selector_and_entry = vec![0xd3, 0x37, 0x91, 0xd3];
+    direct_selector_and_entry.extend_from_slice(&test.terms.short.entry_id);
+    let original = &test.short.unlock.original;
+    let start = original.windows(direct_selector_and_entry.len())
+        .position(|window| window == direct_selector_and_entry).unwrap();
+    let direct = &original[start..start + 164];
+    let abi_word = |value: u8| {
+        let mut word = [0; 32];
+        word[31] = value;
+        word
+    };
+    assert_eq!(direct[36..68], abi_word(64));
+    assert_eq!(direct[68..100], abi_word(64));
+    let mut proxy_data = vec![0x8b, 0xff, 0xc2, 0x16];
+    proxy_data.extend_from_slice(&test.terms.short.entry_id);
+    proxy_data.extend_from_slice(&[0; 12]);
+    proxy_data.extend_from_slice(&test.terms.short.recipient);
+    proxy_data.extend_from_slice(&abi_word(96));
+    proxy_data.extend_from_slice(&abi_word(64));
+    proxy_data.extend_from_slice(&direct[100..]);
+
+    let mut proxy = create.clone();
+    proxy["address"] = json!(bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("z").unwrap(), &sender).unwrap());
+    proxy["amount"] = json!("0");
+    proxy["tokenStandard"] = created["tokenStandard"].clone();
+    proxy["data"] = json!(STANDARD.encode(proxy_data));
+    proxy["publicKey"] = json!(STANDARD.encode(public));
+    let proxy_header = rehash(&mut proxy, id(&first), AccountHeader { address: sender, height: 0, hash: [0; 32] }, &[]);
+    proxy["signature"] = json!(STANDARD.encode(submitter.sign(&proxy_header.hash).to_bytes()));
+    let proxy_bytes = wire(&proxy);
+    let directory = directory();
+    let mut journal = RecoveryJournal::create(&directory, &test.terms).unwrap();
+    assert_eq!(journal.recover_from_rpc(RpcObservation { block_json: &proxy_bytes,
+        capture_digest: Sha256::digest(&proxy_bytes).into(), block_hash: proxy_header.hash, receipt_digest: [9; 32],
+    }).unwrap(), test.expected_long);
+    let checkpoint = journal.checkpoint().unwrap();
+    drop(journal);
+    let reader = RecoveryJournal::open_for_review_with_checkpoint(&directory, &test.terms, Some(checkpoint)).unwrap();
+
+    let second = sign_momentum(id(&first), &[funded, proxy_header], short_end - 1);
+    let mut success = test.short.unlock_receive.clone();
+    success["fromBlockHash"] = json!(hex(&proxy_header.hash));
+    let child = rehash(&mut success["descendantBlocks"][0], id(&second), funded, &[]);
+    let paid = rehash(&mut success, id(&second), child, &[child.hash]);
+    let mut rejected = success.clone();
+    rejected["data"] = json!(STANDARD.encode(2u64.to_be_bytes()));
+    rejected["descendantBlocks"] = json!([]);
+    let rejected_header = rehash(&mut rejected, id(&second), funded, &[]);
+    let late_timestamp = long_end + 4;
+    let selection = ArchiveSelection { source_id: [7; 32], chain_id: test.terms.chain_id,
+        anchor: test.anchor, first_request_id: 17 };
+    let request = wire(&json!({"jsonrpc":"2.0", "id":17, "method":"ledger.getMomentumsByHeight",
+        "params":[test.anchor.height + 1, 3]}));
+    let earlier_policy = CaptureTimingPolicy { reference_time: NonZeroU64::new(short_end - 1).unwrap(),
+        maximum_age_seconds: 0, long_confirmation_seconds: NonZeroU64::new(5).unwrap() };
+
+    for (receive, header, execution) in [(success, paid, payout::ContractExecution::Success),
+        (rejected, rejected_header, payout::ContractExecution::MethodError)]
+    {
+        let third = sign_momentum(id(&second), &[header], late_timestamp);
+        let end = id(&third);
+        let pins = [&first, &second, &third].map(|row| ProducerPin {
+            momentum: id(row), public_key: producer.verifying_key().to_bytes(),
+        });
+        let producers = ProducerPins::new(selection, &pins).unwrap();
+        let page = wire(&json!({"jsonrpc":"2.0", "id":17, "result":{"count":end.height, "list":[first, second, third]}}));
+        let archive = view::verify_pinned_archive_exchange(selection, end, &request, &page, &producers).unwrap();
+        let create_receive = wire(&created);
+        let receive_bytes = wire(&receive);
+        let evidence = resolution::Evidence { unlock: LegEvidence { create: &test.short.create,
+            create_receive: Some(&create_receive), unlock_receive: Some(&receive_bytes), recipient_receive: None }, reclaim: None };
+        let early = review::archived_short_handoff(&archive, id(&second), &reader,
+            &test.funding, &test.assets, evidence, earlier_policy).unwrap();
+        assert!(early.receive.is_none());
+        assert_eq!(early.confirmation.unwrap().block_hash, proxy_header.hash);
+        assert!(matches!(early.timing.window, Some(EarlyLongWindow::Confirmed { short_send_timestamp, long_confirmation, .. })
+            if short_send_timestamp == short_end - 1 && long_confirmation.fits()));
+        let late_policy = CaptureTimingPolicy { reference_time: NonZeroU64::new(late_timestamp).unwrap(), ..earlier_policy };
+        let late = review::archived_short_handoff(&archive, end, &reader, &test.funding, &test.assets, evidence, late_policy).unwrap();
+        assert_eq!(late.receive, Some(review::ArchivedShortReceive { header, included_at: end, timestamp: late_timestamp, execution }));
+        match execution {
+            payout::ContractExecution::Success => {
+                assert_eq!(late.confirmation, early.confirmation);
+                assert!(matches!(late.timing.window, Some(EarlyLongWindow::Confirmed { long_confirmation, .. })
+                    if !long_confirmation.fits()));
+            }
+            payout::ContractExecution::MethodError => {
+                assert_eq!(late.timing.window, Some(EarlyLongWindow::ShortReceiveRejected));
+            }
+        }
+    }
+    assert_eq!(reader.checkpoint().unwrap(), checkpoint);
+    drop(reader);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn long_account_context_checks_exact_predecessor_and_acknowledgment_across_a_fork() {
     use crate::view::{AccountMembership, MembershipChange};
 
