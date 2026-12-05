@@ -352,6 +352,28 @@ payout needs a separate account receive for liquid credit. Early long
 release on an authenticated short Unlock remains to be exercised.
 [Short-leg reclaim evidence](../evidence/rc3-v1a-short-reclaim.json).
 
+### Prepare a follow-up pair on the funded chain
+
+Set `AccountHead` with the observed hash and height for each leg in a
+follow-up `PTLC_V1A_CREATE_PLAN`. Both heads must be past genesis and
+must belong to the same selected fixture. The original first-send plan
+continues to use `GenesisAccountBlock` for each leg. The native overlay
+refuses mixed plan forms and builds each successor from its own head.
+
+Use the selection schema `ptlc-rc3-v1a-followup-create-submission-selection-v1`
+with the same digest-bound references as the first pair. The runner
+compares each signed successor with the current predecessor reported
+by both roles. Use a fresh private journal for the new pair, retaining
+the previous pair's journal and all of its outcomes.
+
+The follow-up pair extended account heads at heights 2 and 3. Both
+roles placed the new Creates in momentum 183 and their contract receives
+in momentum 184. The archive reader checked 56 signed successors from
+the prior selected momentum 128 and reproduced both placements for
+each leg. The native adaptor fixture prepared fresh entry-bound terms
+and the short completion for this pair.
+[Follow-up funding evidence](../evidence/rc3-v1a-followup-funding.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"math/big"
 	"os"
 	"testing"
@@ -22,6 +23,7 @@ const v1aFundedGenesisMomentum = "2cf76f45fc51ca7cbdfaf3841d4b426928da43e9e2fc5f
 
 type v1aCreateLeg struct {
 	GenesisAccountBlock types.Hash
+	AccountHead         *types.HashHeight
 	PointLock           [32]byte
 	ExpiresAt           int64
 	AvailablePlasma     uint64
@@ -38,6 +40,17 @@ type v1aCreatePlan struct {
 	Short           v1aCreateLeg
 }
 
+func (leg v1aCreateLeg) selectedHead() (types.HashHeight, error) {
+	if leg.AccountHead == nil && !leg.GenesisAccountBlock.IsZero() {
+		return types.HashHeight{Height: 1, Hash: leg.GenesisAccountBlock}, nil
+	}
+	if leg.AccountHead != nil && leg.GenesisAccountBlock.IsZero() &&
+		leg.AccountHead.Height >= 2 && leg.AccountHead.Height < math.MaxUint64 && !leg.AccountHead.Hash.IsZero() {
+		return *leg.AccountHead, nil
+	}
+	return types.HashHeight{}, errors.New("expected one selected fixture account head")
+}
+
 // prepareV1aCreatePair builds two ordinary user sends using the pinned
 // RC3 ABI. The inputs select the independently observed account heads,
 // momentum and fused-only quotes. This helper has no network transport.
@@ -49,14 +62,24 @@ func prepareV1aCreatePair(plan v1aCreatePlan) ([2]*nom.AccountBlock, error) {
 		return result, errors.New("funded candidate identity or acknowledgment differs")
 	}
 	if plan.Short.ExpiresAt <= plan.AcknowledgedAt || plan.Long.ExpiresAt <= plan.Short.ExpiresAt ||
-		plan.Long.ExpiresAt-plan.AcknowledgedAt > 3600 || plan.Long.PointLock == plan.Short.PointLock ||
-		plan.Long.GenesisAccountBlock == plan.Short.GenesisAccountBlock {
+		plan.Long.ExpiresAt-plan.AcknowledgedAt > 3600 || plan.Long.PointLock == plan.Short.PointLock {
 		return result, errors.New("fixed-recipient pair inputs differ")
 	}
+	longHead, err := plan.Long.selectedHead()
+	if err != nil {
+		return result, err
+	}
+	shortHead, err := plan.Short.selectedHead()
+	if err != nil {
+		return result, err
+	}
+	if longHead.Hash == shortHead.Hash || (longHead.Height == 1) != (shortHead.Height == 1) {
+		return result, errors.New("expected distinct account heads in the same fixture phase")
+	}
+	heads := [2]types.HashHeight{longHead, shortHead}
 	for i, leg := range []v1aCreateLeg{plan.Long, plan.Short} {
-		if leg.GenesisAccountBlock.IsZero() || leg.RequiredFusedPlasma == 0 ||
-			leg.RequiredDifficulty != 0 || leg.RequiredFusedPlasma > leg.AvailablePlasma {
-			return [2]*nom.AccountBlock{}, errors.New("first send requires an account head and a fused-only quote")
+		if leg.RequiredFusedPlasma == 0 || leg.RequiredDifficulty != 0 || leg.RequiredFusedPlasma > leg.AvailablePlasma {
+			return [2]*nom.AccountBlock{}, errors.New("fixture send requires a fused-only quote")
 		}
 		role, peer, token := "alice", "bob", types.ZnnTokenStandard
 		if i == 1 {
@@ -69,7 +92,7 @@ func prepareV1aCreatePair(plan v1aCreatePlan) ([2]*nom.AccountBlock, error) {
 		}
 		block := &nom.AccountBlock{
 			Version: 1, ChainIdentifier: plan.ChainIdentifier, BlockType: nom.BlockTypeUserSend,
-			PreviousHash: leg.GenesisAccountBlock, Height: 2, MomentumAcknowledged: plan.Acknowledged,
+			PreviousHash: heads[i].Hash, Height: heads[i].Height + 1, MomentumAcknowledged: plan.Acknowledged,
 			Address: v1aFixtureAddress(role), ToAddress: types.PtlcContract, TokenStandard: token,
 			Amount: big.NewInt(100_000_000), Data: wire, FusedPlasma: leg.RequiredFusedPlasma,
 		}
@@ -126,7 +149,7 @@ func TestPtlcV1aPreparedCreates(t *testing.T) {
 		if param.Destination != pair[1-i].Address || param.ExpirationTime != leg.ExpiresAt ||
 			!bytes.Equal(param.PointLock, leg.PointLock[:]) || block.Hash != block.ComputeHash() ||
 			block.TokenStandard != tokens[i] || block.Amount.Cmp(big.NewInt(100_000_000)) != 0 ||
-			block.PreviousHash != leg.GenesisAccountBlock || block.FusedPlasma != leg.RequiredFusedPlasma ||
+			block.Height != 2 || block.PreviousHash != leg.GenesisAccountBlock || block.FusedPlasma != leg.RequiredFusedPlasma ||
 			types.PubKeyToAddress(block.PublicKey) != block.Address ||
 			!ed25519.Verify(block.PublicKey, block.Hash[:], block.Signature) {
 			t.Fatal("the prepared create does not bind the selected leg")
@@ -146,8 +169,39 @@ func TestPtlcV1aPreparedCreates(t *testing.T) {
 			t.Fatal("the fixture signer accepted an unqualified pair")
 		}
 	}
+	verifyV1aFollowupHeads(t, plan)
 	if path := os.Getenv("PTLC_V1A_CREATE_PLAN"); path != "" {
 		v1aEmitSelectedCreates(t, path)
+	}
+}
+
+func verifyV1aFollowupHeads(t *testing.T, plan v1aCreatePlan) {
+	t.Helper()
+	longHead := types.HashHeight{Height: 2, Hash: types.NewHash([]byte("fixture Alice successor"))}
+	shortHead := types.HashHeight{Height: 3, Hash: types.NewHash([]byte("fixture Bob successor"))}
+	plan.Long.GenesisAccountBlock, plan.Long.AccountHead = types.ZeroHash, &longHead
+	mixed := plan
+	plan.Short.GenesisAccountBlock, plan.Short.AccountHead = types.ZeroHash, &shortHead
+	pair, err := prepareV1aCreatePair(plan)
+	if err != nil || pair[0].Height != 3 || pair[1].Height != 4 ||
+		pair[0].PreviousHash != longHead.Hash || pair[1].PreviousHash != shortHead.Hash {
+		t.Fatal("the next fixture pair does not extend the selected account heads")
+	}
+	if _, err := prepareV1aCreatePair(mixed); err == nil {
+		t.Fatal("the fixture signer accepted mixed first and follow-up heads")
+	}
+	for _, bad := range []v1aCreateLeg{
+		{GenesisAccountBlock: longHead.Hash, AccountHead: &longHead},
+		{AccountHead: &types.HashHeight{Height: math.MaxUint64, Hash: longHead.Hash}},
+		{AccountHead: &shortHead},
+	} {
+		bad.PointLock, bad.ExpiresAt = plan.Long.PointLock, plan.Long.ExpiresAt
+		bad.AvailablePlasma, bad.RequiredFusedPlasma = 100_000, 95_000
+		changed := plan
+		changed.Long = bad
+		if _, err := prepareV1aCreatePair(changed); err == nil {
+			t.Fatal("the fixture signer accepted an ambiguous or invalid follow-up head")
+		}
 	}
 }
 

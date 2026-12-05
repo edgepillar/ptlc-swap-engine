@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Submit the selected first Creates once on the funded RC3 fixture."""
+"""Submit one selected Create pair on the funded RC3 fixture."""
 
 import argparse
 import base64
@@ -45,13 +45,14 @@ def address_bytes(address):
     return result
 
 
-def validate_pair(pair, actors):
+def validate_pair(pair, actors, followup=False):
     require(isinstance(pair, list) and len(pair) == len(actors) == 2 and actors[0] != actors[1],
-            "Expected two distinct fixture accounts and their first Creates")
+            "Expected two distinct fixture accounts and their Creates")
     expiries, points = [], []
     for i, block in enumerate(pair):
-        require(block["chainIdentifier"] == CHAIN_ID and block["version"] == 1
-                and block["blockType"] == 2 and block["height"] == 2
+        height = block["height"]
+        require(type(height) is int and (3 <= height < 2**64 if followup else height == 2)
+                and block["chainIdentifier"] == CHAIN_ID and block["version"] == 1 and block["blockType"] == 2
                 and block["address"] == actors[i] and block["toAddress"] == PTLC_CONTRACT
                 and block["amount"] == "100000000" and block["tokenStandard"] == TOKENS[i]
                 and block["difficulty"] == 0 and type(block["fusedPlasma"]) is int
@@ -59,7 +60,7 @@ def validate_pair(pair, actors):
                 and block["nonce"] == "0000000000000000" and block["fromBlockHash"] == "0" * 64
                 and all(SHA256.fullmatch(block[key]) and block[key] != "0" * 64
                         for key in ("hash", "previousHash")),
-                "Create is outside the first funded fixture profile")
+                "Create is outside the selected funded fixture profile")
         data = base64.b64decode(block["data"], validate=True)
         require(len(data) == 196 and data[:4] == bytes.fromhex("22cec8ee")
                 and int.from_bytes(data[36:68], "big") == 1
@@ -102,7 +103,7 @@ def verify_inputs(docker, targets, pair, agreement):
         for block in pair:
             head = docker.request(target, "ledger.getFrontierAccountBlock", [block["address"]])
             require(head is not None and head["chainIdentifier"] == CHAIN_ID
-                    and head["hash"] == block["previousHash"] and head["height"] == 1
+                    and head["hash"] == block["previousHash"] and head["height"] == block["height"] - 1
                     and head["address"] == block["address"],
                     "Fixture account head changed")
             pending = docker.request(target, "ledger.getUnconfirmedBlocksByAddress", [block["address"], 0, 1])
@@ -133,7 +134,7 @@ def retain(directory, name, raw):
 
 
 def submit_pair(docker, target, pair, directory):
-    # Use one fixed journal per funded chain run. Keep it on every failure
+    # Use one fixed journal per selected pair. Keep it on every failure
     # path, including a disconnect after the node took the first request.
     retain(directory, "pair-intent.json", encode({
         "chain_id": CHAIN_ID, "genesis": GENESIS_MOMENTUM,
@@ -157,7 +158,9 @@ def submit_pair(docker, target, pair, directory):
 
 def run(args):
     inputs = decode(read_pinned({"path": args.selection, "sha256": args.selection_sha256}, MAX_JSON))
-    require(inputs["schema"] == "ptlc-rc3-v1a-create-submission-selection-v1", "Unexpected selection schema")
+    schema = inputs["schema"]
+    followup = schema == "ptlc-rc3-v1a-followup-create-submission-selection-v1"
+    require(followup or schema == "ptlc-rc3-v1a-create-submission-selection-v1", "Unexpected selection schema")
     staging = decode(read_pinned(inputs["staging"], MAX_JSON))
     runtime = decode(read_pinned(inputs["runtime_pins"], MAX_JSON))
     pair = decode(read_pinned(inputs["signed_pair"], MAX_JSON))
@@ -169,7 +172,7 @@ def run(args):
             and inputs["funded_genesis"]["sha256"] == GENESIS_SHA256 and genesis["ChainIdentifier"] == CHAIN_ID,
             "Selection does not match the funded RC3 runtime")
     actors = [block["Address"] for block in genesis["GenesisBlocks"]["Blocks"][-2:]]
-    agreement = validate_pair(pair, actors)
+    agreement = validate_pair(pair, actors, followup=followup)
     docker = Docker(PROJECT, args.socket, transport="libp2p", plan=plan["compose_model"])
     known = verified_staged_roles(docker, plan, image, genesis_ctx, staged)
     targets = []

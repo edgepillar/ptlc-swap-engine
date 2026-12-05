@@ -86,6 +86,34 @@ class CreatePreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "acknowledgment changed"):
             verify_inputs(docker, ("rpc", "observer"), pair, agreement)
 
+    def test_followup_requires_two_live_selected_account_heads(self):
+        pair = create_pair()
+        pair[0]["height"], pair[1]["height"] = 3, 4
+        agreement = validate_pair(pair, ACTORS, followup=True)
+        with self.assertRaisesRegex(Refused, "selected funded fixture profile"):
+            validate_pair(pair, ACTORS)
+        block = pair[1]
+        docker = Mock()
+
+        def request(target, method, params):
+            if method == "ledger.getFrontierMomentum":
+                return {"chainIdentifier": CHAIN_ID, "height": 3, "hash": ACK["hash"], "timestamp": 1000}
+            if method == "ledger.getFrontierAccountBlock":
+                selected = next(row for row in pair if row["address"] == params[0])
+                return {"chainIdentifier": CHAIN_ID, "height": selected["height"] - 1,
+                        "hash": selected["previousHash"], "address": selected["address"]}
+            if method == "ledger.getUnconfirmedBlocksByAddress":
+                return {"count": 0, "list": []}
+            self.assertEqual(method, "embedded.plasma.getRequiredPoWForAccountBlock")
+            return {"requiredDifficulty": 0, "requiredFusedPlasma": 100, "availablePlasma": 150}
+
+        docker.request.side_effect = request
+        docker.momentum_hash.return_value = ACK["hash"]
+        self.assertEqual(verify_inputs(docker, ("rpc", "observer"), pair, agreement), 3)
+        block["height"] = 2
+        with self.assertRaisesRegex(Refused, "selected funded fixture profile"):
+            validate_pair(pair, ACTORS, followup=True)
+
 
 class CreateSubmissionJournalTests(unittest.TestCase):
     def setUp(self):

@@ -1,0 +1,46 @@
+{
+  "adaptor_terms": {
+    "complete_long": false,
+    "complete_short": true,
+    "core_revision": "b5746aecfa46585f75bf2b1e19021f4c248d6bdd",
+    "sha256": "28073c9347087701d14dc435a313a41b5e650d5ae1fb54951fd36e29e7601c82"
+  },
+  "application_core": "NO_GO",
+  "chain_id": 69138002,
+  "create_broadcasts": 2,
+  "create_momentum": {
+    "hash": "343ec4dc563e17c69dbb318e35282627ece75ed005335c6f8ca9b0f63405f22a",
+    "height": 183
+  },
+  "funding_observation_sha256": "4d371681d7a9a1ae750c28860dee028848414a6ab351a7c514a413c06c6a9db3",
+  "legs": {
+    "long": {
+      "create_hash": "bba4776090b1d444ba10b543eae73feeac24d415516605df9a7b7c063fc9e43d",
+      "expiry": 1796474220,
+      "predecessor_height": 2,
+      "receive_hash": "07f1632196022eea8458f0c47d2bd55d4c8a3459ab2ef1019b1ab525462bd9e5"
+    },
+    "short": {
+      "create_hash": "ca1baddb593d9790f4f97732bb937f711fbc4b198adc3c3eb21eab25a3c1a087",
+      "expiry": 1796472970,
+      "predecessor_height": 3,
+      "receive_hash": "226b624747fc72fcd8494cb5203d3488995485322b3062847fd093cb4d77f673"
+    }
+  },
+  "native_create_test": "PASS",
+  "observed_roles": ["rpc", "observer"],
+  "prepared_pair_sha256": "64505e7e6d90789bda63642f20d38dacce48118d3381bd184630cdc30d083af8",
+  "python_tests_passed": 92,
+  "receive_momentum": {
+    "hash": "cc0faac4a653da07b9682beee6d2c080d3dbef5dc8eb9ab194ab4a0fe58cda4a",
+    "height": 184
+  },
+  "schema": "ptlc-rc3-v1a-followup-funding-v1",
+  "signed_archive": {
+    "anchor_height": 128,
+    "receipt_sha256": "d3dd96d378d05944bcf8da14f9d72d739de9b936a641806ff1c61d82fa44c31b",
+    "replay": "PASS",
+    "successors_corroborated": 56
+  },
+  "unlock_broadcasts_at_capture": 0
+}
