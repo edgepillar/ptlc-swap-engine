@@ -291,6 +291,13 @@ PTLC-specific delayed or rejected receive remains unverified on this
 devnet.
 [Original receive qualification](../evidence/rc3-local-signed-contract-receive.json).
 
+The status reader rechecked both original stock RC3 pairs. Each
+receive committed success, and the signed momentum timestamps were
+20 seconds apart. Changing the receive status while retaining the
+selected hash and signed page caused the reader to refuse the capture.
+A separate synthetic PTLC test exercises a confirmed method error.
+[Status and signed timestamp qualification](../evidence/rc3-local-verified-receive-status.json).
+
 The retained RC3 native Go test run records the delayed-receive regression
 passing under the offline mock ledger. It confirms delayed execution
 preserves the Unlock send's confirming momentum in that test.

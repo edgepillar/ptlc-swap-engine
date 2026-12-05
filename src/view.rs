@@ -418,6 +418,7 @@ pub enum ArchivedAccountSendError {
     ReceiveLink,
     ReceiveContext,
     ReceiveMembership,
+    ReceiveExecutionStatus,
 }
 
 pub struct ArchivedAccountSend {
@@ -432,7 +433,10 @@ pub struct ArchivedAccountSend {
 pub struct ArchivedContractReceive {
     pub header: AccountHeader,
     pub execution_context: MomentumId,
+    pub execution_context_timestamp: u64,
     pub included_at: MomentumId,
+    pub included_at_timestamp: u64,
+    pub execution: payout::ContractExecution,
     pub capture_digest: Hash,
 }
 
@@ -498,8 +502,9 @@ impl PinnedArchive {
     }
 
     /// Verify the paired contract receive's header, inclusion and execution context.
-    /// The receive hash commits to the ordered descendant identifiers. Contract
-    /// execution results and descendant payloads are outside this review.
+    /// The receive hash commits to the reported execution status and ordered
+    /// descendant identifiers. The reader checks neither descendant payloads
+    /// nor the contract state transition.
     pub fn review_account_pair(
         &self, earlier: MomentumId, end: MomentumId,
         send: AccountSendExchange<'_>, receive: AccountBlockExchange<'_>,
@@ -519,7 +524,8 @@ impl PinnedArchive {
             rpc::RpcBlock::parse(child.get().as_bytes())?.advertised_hash()
         }).collect::<Result<Vec<_>, _>>().map_err(|_| Failure::ReceiveProfile)?;
         let fields = wire.fields(&data, &descendants).map_err(|_| Failure::ReceiveProfile)?;
-        payout::receive_fields(&fields, self.selection.chain_id, 5).map_err(|_| Failure::ReceiveProfile)?;
+        payout::receive_fields(&fields, self.selection.chain_id, payout::CONTRACT_RECEIVE)
+            .map_err(|_| Failure::ReceiveProfile)?;
         let header = payout::header(&wire, &fields).map_err(|_| Failure::ReceiveProfile)?;
         if header.hash != receive.block_hash || fields.sender[0] != 1
             || fields.sender != destination || fields.from_block_hash != send.header.hash
@@ -538,9 +544,17 @@ impl PinnedArchive {
         if included_at.height <= confirmed_send.height {
             return Err(Failure::ReceiveMembership);
         }
-        Ok((send, ArchivedContractReceive {
-            header, execution_context, included_at, capture_digest: Sha256::digest(capture).into(),
-        }))
+        let timestamp = |momentum| {
+            self.prefix(momentum).map_err(Failure::Archive)?.last().map(|row| row.timestamp)
+                .ok_or(Failure::ReceiveMembership)
+        };
+        let receipt = ArchivedContractReceive {
+            header, execution_context, execution_context_timestamp: timestamp(execution_context)?,
+            included_at, included_at_timestamp: timestamp(included_at)?,
+            execution: payout::ContractExecution::from_data(&data).map_err(|_| Failure::ReceiveExecutionStatus)?,
+            capture_digest: Sha256::digest(capture).into(),
+        };
+        Ok((send, receipt))
     }
 
     pub(crate) fn historical_prefix(&self, end: MomentumId) -> Result<View, Error> {

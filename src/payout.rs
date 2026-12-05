@@ -7,7 +7,7 @@ use crate::{Hash, JournalEvidence, RecoveryJournal, rpc::{RpcBlock, RpcError}, v
 
 const USER_RECEIVE: u64 = 3;
 const CONTRACT_SEND: u64 = 4;
-const CONTRACT_RECEIVE: u64 = 5;
+pub(crate) const CONTRACT_RECEIVE: u64 = 5;
 
 #[derive(Clone, Copy)]
 pub struct Asset {
@@ -56,6 +56,22 @@ pub enum Error {
     Descendants,
     Payout,
     Confirmation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContractExecution {
+    Success,
+    MethodError,
+}
+
+impl ContractExecution {
+    pub(crate) fn from_data(data: &[u8]) -> Result<Self, Error> {
+        match data {
+            [0, 0, 0, 0, 0, 0, 0, 1] => Ok(Self::Success),
+            [0, 0, 0, 0, 0, 0, 0, 2] => Ok(Self::MethodError),
+            _ => Err(Error::ExecutionStatus),
+        }
+    }
 }
 
 impl From<RpcError> for Error {
@@ -212,13 +228,13 @@ fn verify_parent(
     let data = wire.data()?;
     let fields = wire.fields(&data, &[])?;
     let execution_context = acknowledgement(&fields);
-    let child = match data.as_slice() {
-        [0, 0, 0, 0, 0, 0, 0, 1] => {
+    let child = match ContractExecution::from_data(&data)? {
+        ContractExecution::Success => {
             let [child] = wire.descendant_blocks.as_slice() else { return Err(Error::Descendants); };
             Some(verify_child(child.get().as_bytes(), chain_id, recipient, asset, execution_context)?)
         }
-        [0, 0, 0, 0, 0, 0, 0, 2] if wire.descendant_blocks.is_empty() => None,
-        _ => return Err(Error::ExecutionStatus),
+        ContractExecution::MethodError if wire.descendant_blocks.is_empty() => None,
+        ContractExecution::MethodError => return Err(Error::ExecutionStatus),
     };
     let hashes: Vec<Hash> = child.iter().map(|child| child.header.hash).collect();
     let fields = AccountBlock { descendant_hashes: &hashes, ..fields };

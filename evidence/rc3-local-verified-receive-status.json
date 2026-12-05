@@ -1,0 +1,104 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "archive_origin": "REUSED_ORIGINAL_ACCOUNT_AND_MOMENTUM_REPLIES",
+  "canonicality": "NOT_ESTABLISHED",
+  "finality": "NOT_ESTABLISHED",
+  "native_suite": {
+    "archive_cli_tests_passed": 1,
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 76942,
+        "sha256": "e829aa370c122d212bc926cdb14d9bd21fd298ddcef97f722f180e05e86cde61"
+      },
+      "stdout": {
+        "bytes": 3265,
+        "sha256": "b261874aa62d510388639a70ada0f94972acfe73bcc81a04fcce82523cc39c44"
+      }
+    },
+    "payout_tests_passed": 7
+  },
+  "original_pair_checks": [
+    {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 2372,
+        "sha256": "21466b54e909967e2494348c718ce020700a1031492fd1ea02707311108462d2"
+      }
+    },
+    {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 2372,
+        "sha256": "b8d8af4c3e9b9b2b71893f8bc7a5e8f1ef84334640b886ba791e39d5d8959086"
+      }
+    }
+  ],
+  "ptlc_specific_live_receive": "NOT_ESTABLISHED",
+  "schema": "ptlc-local-rc3-receive-status-v1",
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_selection": {
+    "candidate_files": 122,
+    "core_head": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "dependency_graph": {
+      "dependency_count": 153,
+      "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+      "package_count": 81
+    },
+    "engine_base": "00ca99182499d353e9bbadcda2909e4f47682cf5",
+    "engine_projection_sha256": "88f7c83ad7b58cf097542209d64ab83dd5204481bef0d9fbf3e940454bee50fb",
+    "required_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+    "toolchain": {
+      "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+      "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+      "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+    }
+  },
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "status_integrity_control": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 82,
+        "sha256": "2094334370426e5fca4ca8f98e46e3a59f0e2ec3801f07d8c0188f61a9cb3ae1"
+      },
+      "stdout": {
+        "bytes": 73,
+        "sha256": "605594dbabec43d21652803fcb3dbe46e501c68d49ec2eb852223455275b8b86"
+      }
+    },
+    "expected_refusal": {
+      "code": "contract_receive_profile",
+      "inner_exit": 1,
+      "stdout_bytes": 0
+    }
+  },
+  "target": "aarch64-apple-darwin",
+  "verified_pairs": [
+    {
+      "context_height": 301,
+      "execution_status": "success",
+      "inclusion_height": 302,
+      "signed_timestamp_gap_seconds": 20
+    },
+    {
+      "context_height": 301,
+      "execution_status": "success",
+      "inclusion_height": 302,
+      "signed_timestamp_gap_seconds": 20
+    }
+  ]
+}

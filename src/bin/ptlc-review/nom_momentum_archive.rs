@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, bitcoin::nom_point_lock::{Capture, MAX_CAPTURE_BYTES, Terms, unlock::Method},
     exchange::{LegEvidence, resolution::{Evidence, review::{ArchivedShortHandoffError, CaptureTimingPolicy, archived_short_handoff}}},
     funding::Deposit,
-    payout::{Asset, archive as credit}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
+    payout::{Asset, ContractExecution, archive as credit}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
     view::{self, AccountBlockExchange, AccountHeader, ArchivedAccountSendError, MomentumId, PinnedArchive, Selection}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -68,6 +68,7 @@ fn account_review_error(error: ArchivedAccountSendError) -> &'static str {
         ArchivedAccountSendError::ReceiveLink => "contract_receive_link",
         ArchivedAccountSendError::ReceiveContext => "contract_receive_context",
         ArchivedAccountSendError::ReceiveMembership => "contract_receive_membership",
+        ArchivedAccountSendError::ReceiveExecutionStatus => "contract_receive_execution_status",
     }
 }
 
@@ -86,7 +87,12 @@ impl SignedAccountSend {
             }).map_err(account_review_error)?;
             (reviewed, Some(json!({
                 "account":{"address":hex(&result.header.address),"height":result.header.height,"hash":hex(&result.header.hash)},
-                "execution_context":momentum(result.execution_context), "included_at":momentum(result.included_at),
+                "execution_context":momentum(result.execution_context), "execution_context_timestamp":result.execution_context_timestamp,
+                "included_at":momentum(result.included_at), "included_at_timestamp":result.included_at_timestamp,
+                "execution_status":match result.execution {
+                    ContractExecution::Success => "success",
+                    ContractExecution::MethodError => "method_error",
+                },
                 "request_sha256":hex(&Sha256::digest(&request)), "reply_sha256":hex(&receive.reply_sha256.0),
                 "capture_sha256":hex(&result.capture_digest),
             })))

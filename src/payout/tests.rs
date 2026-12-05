@@ -213,3 +213,12 @@ fn reports_a_confirmed_method_error_without_a_payout() {
         Observation::MethodErrorInView { parent: head(&parent), included_at: id(&second) });
     assert_eq!(journal.status().unwrap(), Status::LongCompletionRetained);
 }
+
+#[test]
+fn contract_execution_requires_the_exact_rc3_status_encoding() {
+    assert_eq!(ContractExecution::from_data(&1u64.to_be_bytes()).unwrap(), ContractExecution::Success);
+    assert_eq!(ContractExecution::from_data(&2u64.to_be_bytes()).unwrap(), ContractExecution::MethodError);
+    for malformed in [&0u64.to_be_bytes()[..], &3u64.to_be_bytes(), &[2], &[0, 0, 0, 0, 0, 0, 0, 2, 0]] {
+        assert!(matches!(ContractExecution::from_data(malformed), Err(Error::ExecutionStatus)));
+    }
+}

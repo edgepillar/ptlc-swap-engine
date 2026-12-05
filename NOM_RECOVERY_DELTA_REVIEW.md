@@ -249,8 +249,12 @@ destination. The reader recomputes the receive hash, including the ordered
 descendant identifiers, and checks the exact receive header in the signed
 archive. The reported `execution_context` must equal the momentum that
 confirmed the send. The separate `included_at` momentum must be later.
-The report makes no determination about the contract's execution result,
-descendant payloads or settlement.
+Both timestamps come from the verified momentum records. The
+`execution_status` reads the eight-byte result committed by the receive
+hash, with either `success` or `method_error`. Unrecognized encodings
+are refused. The status gives no detailed error reason and the command
+leaves descendant payloads, contract state changes and settlement unverified.
+[Pinned RC3 receive generation](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/vm.go#L408-L530).
 
 The macOS ARM64 qualification passed three selected tests, including the
 CLI replay of the signed synthetic archive. It exercised a historical reply
