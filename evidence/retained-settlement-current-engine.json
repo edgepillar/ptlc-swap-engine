@@ -1,0 +1,66 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "build_profile": "portable_locked_workspace",
+  "crypto_core_revision": "8f75d9ee1b69cd48b478d46ed21eadedf1652bc6",
+  "engine_cargo_lock_sha256": "b1cdabb1c7e24f7f5f7264adb8628cd369d88b3686587744ff27400fe245f082",
+  "engine_revision": "95ace07f625384c1f4d85472b9ede96965b6c3e6",
+  "native_reader_sha256": "19d9d06b6fa2fbf66a88cd78f79b3e6648f544f29f302ada9257a7ef0a79fd28",
+  "schema": "ptlc-retained-settlement-current-engine-v1",
+  "scope": "offline replay of isolated devnet and regtest archives",
+  "v1a": {
+    "credit_height": 388,
+    "earlier_height": 387,
+    "legacy_receipt_relocation_control": "receipt_mismatch",
+    "long_credit": {
+      "amount_base_units": "100000000",
+      "token": "ZNN"
+    },
+    "older_checkpoint_control": "settlement_journal_checkpoint",
+    "original_evidence_sha256": "414d18e2bf13a3c8cd39bfeb8614c5a43dd6a63a0e5aa91bb1bc26b1e19840d5",
+    "portable_package": {
+      "fresh_root_receipts": "BYTE_IDENTICAL",
+      "manifest_sha256": "42b497884e3a39e86a8323b411649e1f84664b9f24e5ab5b750888021a69bb46",
+      "member_count": 57,
+      "roles": {
+        "observer": {
+          "original_receipt_sha256": "4c418f02fdfe37c838a99f60e9f4c49c8fbe185255eb5c308487d9a72feb842d",
+          "portable_receipt_sha256": "98d7e8adfc3f4bc8a7e412baad3613201c163c4cefb191cc5b8d61d165bcbdb9",
+          "rebound_manifest_count": 4
+        },
+        "rpc": {
+          "original_receipt_sha256": "447490e913cca8e282b363f9e7d1950322644e638f6d156707a3e2baa7373b04",
+          "portable_receipt_sha256": "bd6378cec180ceedfbf148affb7a317f8885d2ab9a87d426e546c2cbbe4fdd33",
+          "rebound_manifest_count": 4
+        }
+      }
+    },
+    "short_credit": {
+      "amount_base_units": "100000000",
+      "token": "QSR"
+    },
+    "verified_successors_per_role": 260
+  },
+  "v1b": {
+    "bitcoin_claim": {
+      "amount_sat": 999000,
+      "original_qualification_sha256": "a477b143c56ee740df16a0e95f5923316e2b136a47ca0ed399d1e320fd87ec6d",
+      "report": "MATCHES_RETAINED_REPORT",
+      "txid": "f0b952f5296bc021ad53d2fcc11db94bd1c47f2a188fef03b5a6ffc55d081fcb"
+    },
+    "joint_claim_and_nom_credit_current_reader": "NOT_RUN",
+    "paired_refund": {
+      "original_evidence_sha256": "a0463bec937e38fba44c9270bb3a4c42c22925f7eb8ef20a4da8c33e40d69416",
+      "roles": {
+        "observer": {
+          "proof_sha256": "9ded74608e7bca01628cb64ea977cfbb16a34b565e34f0c8b0ffb4d3179084e2",
+          "report": "BYTE_IDENTICAL"
+        },
+        "rpc": {
+          "proof_sha256": "ab4b684d6770c1cda6c33b251b341c23cee109f100f23ee6ce06a96065d7805d",
+          "report": "BYTE_IDENTICAL"
+        }
+      }
+    }
+  }
+}

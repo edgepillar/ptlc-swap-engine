@@ -446,6 +446,27 @@ the original signed account exchanges and later historical lookups for
 the momentum pages and the long contract receives.
 [Native v1a settlement replay](../evidence/rc3-v1a-fixed-recipient-settlement-replay.json).
 
+### Replay a v1a archive from a new directory
+
+Keep the signed captures, journal, continuation manifests and top-level
+configuration in one private archive layout. Set every input path relative
+to the archive root, including the paths inside continuation manifests.
+Hash the exact manifest bytes after setting those paths. Preserve the
+manifest and receipt bytes when materializing the archive at a new root.
+
+Run the reader from that root with the corresponding configuration and
+receipt.
+
+```sh
+ptlc-review --verify-nom-momentum-archive-receipt config-observer.json receipt-observer.json
+```
+
+For a legacy selection with absolute paths, retain the original receipt
+and configuration. Changing paths inside a continuation manifest changes
+its digest. Verify the raw input digests at the new locations, issue a
+receipt for the new layout, and account for the changed manifest digests
+when comparing reports. The review's `action_permission` is `none`.
+
 ### Observe the live v1a receive boundaries
 
 Two distinct fixed-recipient BIP340 pairs ran on the isolated RC3 devnet.

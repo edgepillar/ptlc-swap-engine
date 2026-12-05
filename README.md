@@ -28,6 +28,11 @@ journal gives no authority to the receipt digest by itself.
   signed NoM views and the retained Bitcoin regtest blocks.
   [Paired refund evidence](evidence/bitcoin-v1b-paired-refund-local.json).
 
+The current engine replayed the retained v1a credits, the standalone
+v1b Bitcoin claim and both local views of the v1b paired refund. The v1a
+relative-path package produced identical receipts after rematerialization.
+[Current engine replay evidence](evidence/retained-settlement-current-engine.json).
+
 Application and core integration remain NO-GO. Independent review remains open.
 
 ## Fixed-recipient long handoff timing
