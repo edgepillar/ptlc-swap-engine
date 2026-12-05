@@ -11,6 +11,7 @@ class ObserveCandidateTests(unittest.TestCase):
         self.docker.project = "ptlc-rc3-candidate-test"
         self.plan = {
             "image_id": "sha256:" + "1" * 64,
+            "candidate_chain_id": 619,
             "compose_plan_sha256": "2" * 64,
             "genesis_momentum": "3" * 64,
             "compose_model": model("libp2p"),
@@ -59,6 +60,7 @@ class ObserveCandidateTests(unittest.TestCase):
         }
         report = self.observe()
         self.assertEqual(report["runtime"], "READ_ONLY_OBSERVED")
+        self.assertEqual(report["chain_id"], self.plan["candidate_chain_id"])
         self.assertEqual(report["shared_reported_ptlc_spork"]["status"], "REPORTED_ACTIVE")
         self.assertEqual(report["reported_ptlc_spork"].keys(), ROLES.keys())
         self.assertEqual(report["action_permission"], "none")

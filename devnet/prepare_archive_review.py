@@ -17,7 +17,7 @@ MAX_CONFIG_BYTES = 32 * 1024
 MAX_REPLY_BYTES = 512 * 1024
 MAX_ARCHIVE_PAGES = 16
 REVIEW_FIELDS = {"genesis_producers", "point_lock_credit", "short_handoff", "signed_account_send"}
-REVIEW_OPTIONS = REVIEW_FIELDS | {"required_corroborating_source"}
+REVIEW_OPTIONS = REVIEW_FIELDS | {"required_corroborating_source", "candidate_observation"}
 PAGE_FIELDS = {"schema", "chain_id", "history", "end", "request_id", "request", "reply",
                "exchange_sha256", "producer_selection"}
 

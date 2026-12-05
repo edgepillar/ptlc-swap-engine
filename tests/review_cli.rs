@@ -209,6 +209,55 @@ fn genesis_prefix_review_checks_the_signed_page_without_account_headers() {
         assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap(),
             json!({"schema":"ptlc-nom-momentum-archive-error-v1", "code":code}));
     };
+    let observation_path = root.join("candidate-observation.json");
+    let image_id = format!("sha256:{}", hex(&[0x31; 32]));
+    let compose_digest = hex(&[0x32; 32]);
+    let role_names = ["pillar", "rpc", "pillar2", "pillar3", "observer"];
+    let roles = role_names.iter().map(|name| (name.to_string(), json!("running"))).collect::<serde_json::Map<_,_>>();
+    let reported_ptlc_spork = role_names.iter().map(|name| (name.to_string(), json!({
+        "frontier":id(end), "status":"REPORTED_ACTIVE", "activated":true, "enforcement_height":2,
+    }))).collect::<serde_json::Map<_,_>>();
+    let mut observation = json!({"schema":"ptlc-rc3-candidate-observation-v1","runtime":"READ_ONLY_OBSERVED",
+        "action_permission":"none","image_id":image_id,"compose_plan_sha256":compose_digest,
+        "chain_id":selection.chain_id,"genesis_momentum":hex(&anchor.hash),"roles":roles,
+        "reported_ptlc_spork":reported_ptlc_spork});
+    let pin_observation = |value: &Value| {
+        let bytes = serde_json::to_vec(value).unwrap();
+        fs::write(&observation_path, &bytes).unwrap();
+        json!({"path":observation_path,"sha256":hex(&Sha256::digest(bytes)),
+            "image_id":image_id,"compose_plan_sha256":compose_digest})
+    };
+    let mut candidate = config.clone();
+    candidate["candidate_observation"] = pin_observation(&observation);
+    let verified = run(&candidate);
+    assert!(verified.status.success(), "{}", String::from_utf8_lossy(&verified.stderr));
+    let verified: Value = serde_json::from_slice(&verified.stdout).unwrap();
+    let state = &verified["candidate_observation"];
+    assert_eq!(state["roles"]["rpc"]["frontier"], id(end));
+    assert_eq!(state["all_roles_reported_active"], true);
+    assert_eq!(state["shared_enforcement_height"], 2);
+    assert_eq!(verified["finality"], "not_established");
+
+    candidate["candidate_observation"]["sha256"] = json!(hex(&[0x55; 32]));
+    refused(&candidate, "candidate_observation_digest");
+    observation["reported_ptlc_spork"]["rpc"]["frontier"]["hash"] = json!(hex(&[0x56; 32]));
+    candidate["candidate_observation"] = pin_observation(&observation);
+    refused(&candidate, "candidate_observation_frontier");
+    observation["reported_ptlc_spork"]["rpc"]["frontier"] = id(anchor);
+    candidate["candidate_observation"] = pin_observation(&observation);
+    refused(&candidate, "candidate_observation_status");
+    observation["reported_ptlc_spork"]["rpc"]["status"] = json!("SCHEDULED");
+    candidate["candidate_observation"] = pin_observation(&observation);
+    let earlier = run(&candidate);
+    assert!(earlier.status.success(), "{}", String::from_utf8_lossy(&earlier.stderr));
+    let earlier: Value = serde_json::from_slice(&earlier.stdout).unwrap();
+    assert_eq!(earlier["candidate_observation"]["roles"]["rpc"]["frontier"], id(anchor));
+    assert_eq!(earlier["candidate_observation"]["all_roles_reported_active"], false);
+    observation["runtime"] = json!("NOT_STARTED");
+    observation.as_object_mut().unwrap().remove("reported_ptlc_spork");
+    candidate["candidate_observation"] = pin_observation(&observation);
+    refused(&candidate, "candidate_observation_scope");
+
     let peer_request_path = root.join("peer-request.json");
     let peer_reply_path = root.join("peer-reply.json");
     let peer_request = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":10,

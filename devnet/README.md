@@ -188,6 +188,19 @@ The actual staged observation returned
 `NOT_STARTED`.
 [Candidate observer qualification](../evidence/rc3-read-only-candidate-observer.json).
 
+To match running telemetry to signed history, supply an optional
+`candidate_observation` in the archive review plan or config. Its
+`path` and `sha256` identify the retained observer output. Its
+`image_id` and `compose_plan_sha256` select the expected candidate.
+Use a height-1 archive anchor and the pinned genesis producer input.
+The native reader checks the chain, genesis, scope and each role's
+exact reported frontier against verified momentum IDs. The frontiers
+can differ across roles when each sample belongs to the signed archive.
+It reports whether all five roles observed the PTLC spork as active at
+the same enforcement height. The result describes the reports from
+those sampled frontiers. Source authority and finality remain separate.
+[Candidate observation binding and staged inspection](../evidence/rc3-candidate-telemetry-archive-binding.json).
+
 The `plan` mode of `devnet/start_candidate.py` checks the same receipts
 before presenting the startup order. Startup uses the exact staged
 container IDs in four groups. The first pillar selects momentum 2.

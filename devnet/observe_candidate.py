@@ -52,7 +52,8 @@ def observe_candidate(docker, plan, image, genesis, staged, expected_config):
     containers = verified_staged_roles(docker, plan, image, genesis, staged)
     states = {role: container["State"]["Status"] for role, container in containers.items()}
     report = {"schema": "ptlc-rc3-candidate-observation-v1", "roles": states,
-              "image_id": plan["image_id"], "genesis_momentum": plan["genesis_momentum"],
+              "image_id": plan["image_id"], "chain_id": plan["candidate_chain_id"],
+              "genesis_momentum": plan["genesis_momentum"],
               "compose_plan_sha256": plan["compose_plan_sha256"], "action_permission": "none"}
     if all(never_started(container) for container in containers.values()):
         return {**report, "runtime": "NOT_STARTED"}

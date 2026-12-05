@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 
 use super::{config::{self, Agreement, Hex, History, Momentum, hex}, observation_report::{membership_status, momentum}, report};
 
+mod candidate_observation;
+use candidate_observation::CandidateObservation;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -32,6 +35,7 @@ struct Config {
     end: Momentum,
     headers: Vec<Header>,
     genesis_producers: Option<CapturePin>,
+    candidate_observation: Option<CandidateObservation>,
     point_lock_credit: Option<PointLockCredit>,
     short_handoff: Option<ShortHandoff>,
     signed_account_send: Option<SignedAccountSend>,
@@ -589,6 +593,12 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     if let Some(source) = required_source {
         result["corroboration_coverage"] = json!({"source_id":hex(&source), "verified_pages":page_count,
             "verified_successors":end.height - selection.anchor.height});
+    }
+    if let Some(observation) = inputs.candidate_observation {
+        if genesis.is_none() || selection.anchor.height != 1 {
+            return Err("candidate_observation_genesis");
+        }
+        result["candidate_observation"] = observation.review(selection, &archive)?;
     }
     if let Some(credit) = inputs.point_lock_credit {
         result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;
