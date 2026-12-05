@@ -303,6 +303,13 @@ match the same selected page. The resulting manifest retains both
 exchanges for the Rust reader to verify separately.
 [Two retained exchanges on one page of the signed archive](../evidence/rc3-prepared-corroborating-capture.json).
 
+A second pinned stock RC3 role returned matching signed records for all
+five pages from the genesis anchor through momentum 300. The native
+reader verified all 299 successors against the same selected producer
+keys and retained the two exchange references for every page. Both
+roles belong to the same isolated local devnet.
+[Complete two-role stock archive qualification](../evidence/rc3-complete-corroborated-stock-archive.json).
+
 ## Prepare the archive review input
 
 Use `prepare_archive_review.py REVIEW_PLAN.json` to assemble retained
