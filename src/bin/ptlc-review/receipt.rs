@@ -30,6 +30,13 @@ pub(super) const NOM_CAPTURE_COMPARISON: Format = Format {
     max_bytes: 16 * 1024,
 };
 
+pub(super) const NOM_MOMENTUM_ARCHIVE: Format = Format {
+    schema: "ptlc-nom-momentum-archive-receipt-v1",
+    verification_schema: "ptlc-nom-momentum-archive-receipt-check-v1",
+    domain: b"Zenon/PTLC/NoM/momentum-archive-receipt/v1\0",
+    max_bytes: 128 * 1024,
+};
+
 pub(super) const BITCOIN_PROOF: Format = Format {
     schema: "ptlc-bitcoin-funding-proof-receipt-v1",
     verification_schema: "ptlc-bitcoin-funding-proof-receipt-check-v1",

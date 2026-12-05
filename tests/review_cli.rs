@@ -593,6 +593,53 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert_eq!(from_rpc["earlier_prefix"]["timing_policy"]["reference_time"], rows[0]["timestamp"]);
     assert!(from_rpc["earlier_prefix"]["short_receive"].is_null());
     assert_eq!(from_rpc["earlier_prefix"]["action_permission"], "none");
+
+    {
+        let _read_only = ReadOnlyStores::protect(&root);
+        let receipt_path = root.join("archive-receipt.json");
+        let executable = env!("CARGO_BIN_EXE_ptlc-review");
+        let issued = Command::new(executable).arg("--nom-momentum-archive-receipt").arg(&path).output().unwrap();
+        assert!(issued.status.success(), "{}", String::from_utf8_lossy(&issued.stderr));
+        assert!(!std::str::from_utf8(&issued.stdout).unwrap().contains(root.to_str().unwrap()));
+        let receipt: Value = serde_json::from_slice(&issued.stdout).unwrap();
+        assert_eq!(receipt["schema"], "ptlc-nom-momentum-archive-receipt-v1");
+        assert_eq!(receipt["payload"]["report"], body);
+        let mut digest = Sha256::new();
+        digest.update(b"Zenon/PTLC/NoM/momentum-archive-receipt/v1\0");
+        digest.update(receipt["payload"].to_string());
+        assert_eq!(receipt["digest"], hex(&digest.finalize()));
+        fs::write(&receipt_path, &issued.stdout).unwrap();
+
+        let verify = || Command::new(executable).arg("--verify-nom-momentum-archive-receipt")
+            .arg(&path).arg(&receipt_path).output().unwrap();
+        let checked = verify();
+        assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+        assert_eq!(serde_json::from_slice::<Value>(&checked.stdout).unwrap(), json!({
+            "schema":"ptlc-nom-momentum-archive-receipt-check-v1", "receipt_digest":receipt["digest"],
+            "verified":true, "action_permission":"none",
+        }));
+        let expect_refusal = |code| {
+            let output = verify();
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+                json!({"schema":"ptlc-nom-momentum-archive-receipt-error-v1", "code":code}));
+        };
+        let mut changed_policy = original_handoff.clone();
+        changed_policy["short_handoff"]["timing_policy"]["long_confirmation_seconds"] = json!(4);
+        assert!(run(&changed_policy, &request).status.success());
+        expect_refusal("receipt_mismatch");
+        assert!(run(&original_handoff, &request).status.success());
+
+        let mut noncanonical = issued.stdout;
+        noncanonical.push(b'\n');
+        fs::write(&receipt_path, noncanonical).unwrap();
+        expect_refusal("receipt_mismatch");
+        fs::write(&receipt_path, vec![0u8; 128 * 1024 + 1]).unwrap();
+        expect_refusal("receipt_size");
+        assert_eq!(retained_files(&root), retained);
+    }
+
     let mut wrong_short_hash = selected_short_hash;
     wrong_short_hash[0] ^= 1;
     let mut wrong_short = original_handoff.clone();

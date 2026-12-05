@@ -13,7 +13,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{config::{self, Agreement, Hex, History, Momentum, hex}, observation_report::{membership_status, momentum}, report};
+use super::{config::{self, Agreement, Hex, History, Momentum, hex}, observation_report::{membership_status, momentum},
+    receipt::{self, NOM_MOMENTUM_ARCHIVE}, report};
 
 mod candidate_observation;
 use candidate_observation::CandidateObservation;
@@ -655,4 +656,19 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         result["signed_account_send"] = account.review(&archive, earlier, end)?;
     }
     Ok(result)
+}
+
+pub(super) fn issue_receipt(path: &Path) -> Result<Value, &'static str> {
+    Ok(review_receipt(path)?.document)
+}
+
+pub(super) fn verify_receipt(path: &Path, saved: &Path) -> Result<Value, &'static str> {
+    let recorded = NOM_MOMENTUM_ARCHIVE.read(saved)?;
+    let mut checked = receipt::verify(&recorded, &review_receipt(path)?)?;
+    checked["action_permission"] = json!("none");
+    Ok(checked)
+}
+
+fn review_receipt(path: &Path) -> Result<receipt::Receipt, &'static str> {
+    NOM_MOMENTUM_ARCHIVE.issue_bounded(json!({"report":review(path)?}))
 }

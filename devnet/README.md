@@ -374,6 +374,21 @@ producer signatures and the selected review conditions.
 [Rust review input fields](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay).
 [Preparation and native readback of five original pages](../evidence/rc3-prepared-archive-review.json).
 
+### Reproduce a signed archive review
+
+```sh
+ptlc-review --nom-momentum-archive-receipt ARCHIVE_CONFIG.json
+ptlc-review --verify-nom-momentum-archive-receipt ARCHIVE_CONFIG.json RECEIPT.json
+```
+
+Retain the first command's output and the selected archive inputs. The receipt
+binds the report to its selected prefixes, original exchanges and optional
+handoff timing and journal evidence. The verification command runs the archive
+review again and checks the exact receipt bytes. A successful match reports the
+receipt digest and `action_permission: "none"`. Keep the original preparation
+plan and capture receipts alongside the native receipt to replay source and
+exchange selection during preparation.
+
 For an observation-driven two-role capture, supply
 `candidate_capture_plans` with `primary` and `corroborating`
 references, each containing `path` and `sha256`. Use the
