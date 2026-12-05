@@ -85,6 +85,21 @@ def reported_ptlc_state(page, frontier_height):
     return {"status": status, "entry_count": count, "activated": activated, "enforcement_height": height}
 
 
+def shared_ptlc_state(observations):
+    samples = [observations[role] for role in ROLES]
+    if any(sample["status"] == "FRONTIER_CHANGED" for sample in samples):
+        return {"status": "UNRESOLVED", "reason": "frontier_changed"}
+    first = samples[0]
+    if any(sample["frontier"] != first["frontier"] for sample in samples[1:]):
+        return {"status": "UNRESOLVED", "reason": "different_frontiers"}
+    report = {"frontier": first["frontier"]}
+    fields = ("status", "activated", "enforcement_height")
+    selected = tuple(first.get(field) for field in fields)
+    if any(tuple(sample.get(field) for field in fields) != selected for sample in samples[1:]):
+        return {**report, "status": "UNRESOLVED", "reason": "spork_disagreement"}
+    return {**report, **{field: first[field] for field in fields if field in first}}
+
+
 class Docker:
     def __init__(self, project, socket=None, *, transport="stock"):
         self.command = ["docker"]
@@ -326,7 +341,9 @@ def main():
                         and args.checkpoint_hash != "0" * 64, "Pass the pinned staged checkpoint hash")
                 report.update(docker.observe_progress(args.image_id, args.genesis_momentum, args.checkpoint_hash))
                 if args.ptlc_state:
-                    report["reported_ptlc_spork"] = {role: docker.observe_ptlc_state(role) for role in ROLES}
+                    samples = {role: docker.observe_ptlc_state(role) for role in ROLES}
+                    report["reported_ptlc_spork"] = samples
+                    report["shared_reported_ptlc_spork"] = shared_ptlc_state(samples)
             elif args.staged or args.sequential:
                 report.update(docker.launch_staged(args.image_id, args.genesis_momentum, sequential=args.sequential))
                 report["runtime"] = "POST_GENESIS_AGREEMENT"

@@ -10,7 +10,7 @@ from import_image import check_node_elf
 from runner import (
     Docker, LIBP2P_CONFIG, LIBP2P_CONFIG_SHA256, PILLARS, RELAYS,
     PTLC_SPORK, REVISION, ROLES, SEQUENTIAL_GROUPS, SPORK_PAGE_SIZE, TREE,
-    Refused, main, model, reported_ptlc_state,
+    Refused, main, model, reported_ptlc_state, shared_ptlc_state,
 )
 
 
@@ -203,7 +203,26 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(set(report["reported_ptlc_spork"]), set(ROLES))
         for role in ROLES:
             self.assertEqual(report["reported_ptlc_spork"][role]["status"], "ABSENT")
+        self.assertEqual(report["shared_reported_ptlc_spork"],
+                         {"status": "UNRESOLVED", "reason": "different_frontiers"})
         self.assertFalse(docker.started)
+
+    def test_shared_spork_report_requires_one_frontier_and_matching_status(self):
+        frontier = {"height": 8, "hash": "a" * 64}
+        active = {"frontier": frontier, "status": "REPORTED_ACTIVE", "activated": True,
+                  "enforcement_height": 4}
+        absent = {"frontier": frontier, "status": "ABSENT"}
+        samples = dict.fromkeys(ROLES, active)
+        self.assertEqual(shared_ptlc_state(samples), active)
+        for last, reason in (
+            ({"status": "FRONTIER_CHANGED"}, "frontier_changed"),
+            ({**active, "frontier": {"height": 8, "hash": "b" * 64}}, "different_frontiers"),
+            ({**active, "enforcement_height": 5}, "spork_disagreement"),
+            (absent, "spork_disagreement"),
+        ):
+            with self.subTest(reason=reason, last=last):
+                self.assertEqual(shared_ptlc_state({**samples, "observer": last})["reason"], reason)
+        self.assertEqual(shared_ptlc_state(dict.fromkeys(ROLES, absent)), absent)
 
     def test_spork_report_distinguishes_absent_inactive_and_enforcement_height(self):
         self.assertEqual(reported_ptlc_state({"count": 0, "list": []}, 2)["status"], "ABSENT")

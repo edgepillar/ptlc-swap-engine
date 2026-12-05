@@ -90,6 +90,10 @@ The check matches the RC3 spork ID in a complete inventory from
 read. An incomplete or ambiguous inventory is refused. A role whose
 momentum changes during the read reports `FRONTIER_CHANGED`. Treat a
 `REPORTED_ACTIVE` result as RPC telemetry at the sampled frontier.
+The `shared_reported_ptlc_spork` result requires all five roles to report
+the same exact frontier and PTLC status. A moving frontier, different
+frontiers, or inconsistent activation and enforcement fields produce
+`UNRESOLVED` with a reason. The individual reports remain available.
 The report grants no authority to start a swap.
 
 ## Capture a signed momentum page
@@ -252,6 +256,14 @@ pillars also reported PTLC absent in the height-266 sample.
 [RC3 PTLC spork ID](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/types/spork.go#L11-L12).
 [Local PTLC state observation](../evidence/rc3-local-ptlc-state.json).
 
+The libp2p profile reported `ABSENT` on all five roles at the same
+frontier at height 347. The stock observation command timed out.
+Its follow-up diagnostic found two roles below the selected checkpoint
+height and different checkpoint hashes on the three pillars. All five
+individual stock reads reported `ABSENT` at their respective frontiers.
+The shared stock result therefore remains `UNRESOLVED`.
+[Shared state and stock diagnostic](../evidence/rc3-local-shared-ptlc-state.json).
+
 ### Original signed momentum capture
 
 The local pillar and RPC roles returned matching signed successors for
@@ -297,6 +309,11 @@ receive committed success, and the signed momentum timestamps were
 selected hash and signed page caused the reader to refuse the capture.
 A separate synthetic PTLC test exercises a confirmed method error.
 [Status and signed timestamp qualification](../evidence/rc3-local-verified-receive-status.json).
+
+Eleven additional archived account headers in the same height range
+returned seven type-5 receives and four type-4 sends. The seven receive
+replies all reported success. This bounded search found no original
+method-error candidate for paired native verification.
 
 The retained RC3 native Go test run records the delayed-receive regression
 passing under the offline mock ledger. It confirms delayed execution
