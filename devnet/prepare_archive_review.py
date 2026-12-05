@@ -8,7 +8,9 @@ import os
 import stat
 from pathlib import Path
 
-from capture_page import MAX_REQUEST_BYTES, MAX_U64, check_page, checked_request, unique_object
+from capture_page import (
+    MAX_REQUEST_BYTES, MAX_U64, check_page, checked_account_request, checked_request, checked_result, unique_object,
+)
 from prepare_genesis import MAX_GENESIS_BYTES
 from runner import ROLES, SHA256, Refused, require
 
@@ -19,7 +21,7 @@ MAX_ARCHIVE_PAGES = 16
 MAX_OBSERVATION_BYTES = 128 * 1024
 REVIEW_FIELDS = {"genesis_producers", "point_lock_credit", "short_handoff", "signed_account_send"}
 REVIEW_OPTIONS = REVIEW_FIELDS | {"required_corroborating_source", "candidate_observation"}
-PLAN_OPTIONS = REVIEW_OPTIONS | {"candidate_capture_plans"}
+PLAN_OPTIONS = REVIEW_OPTIONS | {"candidate_capture_plans", "account_exchanges"}
 PAGE_FIELDS = {"schema", "chain_id", "history", "end", "request_id", "request", "reply",
                "exchange_sha256", "producer_selection"}
 
@@ -159,6 +161,29 @@ def check_candidate_exchanges(page, plans):
                 "Retained exchange differs from its candidate capture plan")
 
 
+def read_account_exchange(exchange):
+    check_keys(exchange, {"block_hash", "request", "reply"})
+    check_hash(exchange["block_hash"])
+    request = read_pinned(exchange["request"], MAX_REQUEST_BYTES)
+    request_id, requested_block = checked_account_request(request)
+    require(requested_block == exchange["block_hash"], "Account request differs from the selected block")
+    reply = read_pinned(exchange["reply"], MAX_REPLY_BYTES)
+    require(checked_result(reply, request_id).get("hash") == requested_block,
+            "Account reply differs from the selected block")
+    return {"block_hash": requested_block, "request": exchange["request"]["path"],
+            "reply": exchange["reply"]["path"], "reply_sha256": exchange["reply"]["sha256"]}
+
+
+def prepare_account_exchanges(exchanges):
+    check_keys(exchanges, {"send"}, {"contract_receive"})
+    send = read_account_exchange(exchanges["send"])
+    if "contract_receive" in exchanges:
+        receive = read_account_exchange(exchanges["contract_receive"])
+        require(receive["block_hash"] != send["block_hash"], "Account send and contract receive require distinct blocks")
+        send["contract_receive"] = receive
+    return send
+
+
 def prepare(plan):
     check_keys(plan, {"schema", "chain_id", "source_id", "anchor", "earlier", "end", "pages", "headers"}, PLAN_OPTIONS)
     require(plan["schema"] == "ptlc-nom-archive-review-plan-v1", "Invalid archive review plan schema")
@@ -173,7 +198,9 @@ def prepare(plan):
     require(plan["anchor"]["height"] <= plan["earlier"]["height"] < plan["end"]["height"],
             "Archive review prefixes are not ordered")
     require(isinstance(plan["headers"], list), "Invalid archive header selection")
-    if not plan["headers"] and not any(key in plan for key in REVIEW_FIELDS - {"genesis_producers"}):
+    if not plan["headers"] and not any(
+        key in plan for key in (REVIEW_FIELDS - {"genesis_producers"}) | {"account_exchanges"}
+    ):
         require("genesis_producers" in plan and plan["anchor"]["height"] == 1
                 and plan["earlier"] == plan["anchor"], "Header-free review requires a pinned genesis prefix")
     pages = plan["pages"]
@@ -194,6 +221,9 @@ def prepare(plan):
     require(boundary == plan["end"], "Archive pages do not cover the selected end")
     first = checked[0]
     review = {**first, **{key: plan[key] for key in {"headers", "earlier", "end"}.union(REVIEW_OPTIONS) if key in plan}}
+    if "account_exchanges" in plan:
+        require("signed_account_send" not in plan, "Select one input for the signed account send")
+        review["signed_account_send"] = prepare_account_exchanges(plan["account_exchanges"])
     review["schema"] = "ptlc-nom-momentum-archive-v1"
     if len(pages) > 1:
         review["first_page_end"] = first["end"]

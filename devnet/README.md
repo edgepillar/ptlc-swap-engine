@@ -424,10 +424,16 @@ account capture before RPC. Running candidate capture was simulated.
 
 With the request and reply digests retained, use the
 [signed archive reader](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay)
-to verify the account block's membership. Capture a paired contract
-receive by its hash in a separate request and pass both exchanges to
-the reader to check the send link and execution context.
-[Capture and verification of a second stock RC3 send/receive pair](../evidence/rc3-local-account-capture-tool.json).
+to verify the account block's membership. In an archive review plan,
+set `account_exchanges.send` and optionally
+`account_exchanges.contract_receive`. Each object has a separately
+selected `block_hash` and a `request` and `reply` with their original
+`path` and `sha256` references. The preparer checks the digests and
+exact RPC selections and emits the existing `signed_account_send`
+config. The native reader checks the signature, archive placement,
+send link and execution context. Use either the exchange refs or the
+existing direct `signed_account_send` config in one review plan.
+[Native readback from the retained stock RC3 account exchanges](../evidence/rc3-pinned-account-exchange-intake.json).
 
 ## Direct libp2p comparison
 

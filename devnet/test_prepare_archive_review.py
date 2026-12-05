@@ -199,6 +199,52 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "requires its original producer genesis"):
             prepare(self.plan)
 
+    def account_exchange(self, label, block_hash, request_id, *, reply_id=None):
+        request = self.retain(f"{label}-request.json", {
+            "jsonrpc": "2.0", "id": request_id, "method": "ledger.getAccountBlockByHash", "params": [block_hash],
+        })
+        reply = self.retain(f"{label}-reply.json", {
+            "jsonrpc": "2.0", "id": request_id if reply_id is None else reply_id, "result": {"hash": block_hash},
+        })
+        return {"block_hash": block_hash, "request": request, "reply": reply}
+
+    def test_checks_originals_and_prepares_existing_native_send_and_receive_inputs(self):
+        send = self.account_exchange("send", "8" * 64, 17)
+        receive = self.account_exchange("receive", "9" * 64, 17)
+        self.plan["account_exchanges"] = {"send": send, "contract_receive": receive}
+        prepared = json.loads(prepare(self.plan))
+
+        def native(rpc):
+            return {"block_hash": rpc["block_hash"], "request": rpc["request"]["path"],
+                    "reply": rpc["reply"]["path"], "reply_sha256": rpc["reply"]["sha256"]}
+
+        self.assertEqual(prepared["signed_account_send"], {**native(send), "contract_receive": native(receive)})
+        self.assertNotIn("account_exchanges", prepared)
+        self.plan["account_exchanges"].pop("contract_receive")
+        self.assertEqual(json.loads(prepare(self.plan))["signed_account_send"], native(send))
+
+    def test_refuses_a_changed_original_or_an_exchange_for_a_different_block(self):
+        exchange = self.account_exchange("send", "8" * 64, 17)
+        self.plan["account_exchanges"] = {"send": {**exchange, "block_hash": "9" * 64}}
+        with self.assertRaisesRegex(Refused, "Account request differs"):
+            prepare(self.plan)
+        self.plan["account_exchanges"]["send"] = self.account_exchange("mismatch", "8" * 64, 17, reply_id=18)
+        with self.assertRaisesRegex(Refused, "reply does not match the request"):
+            prepare(self.plan)
+        self.plan["account_exchanges"]["send"] = exchange
+        Path(exchange["request"]["path"]).write_bytes(b"{}")
+        with self.assertRaisesRegex(Refused, "input digest differs"):
+            prepare(self.plan)
+
+    def test_refuses_duplicate_block_and_conflicting_native_account_input(self):
+        send = self.account_exchange("send", "8" * 64, 17)
+        self.plan["account_exchanges"] = {"send": send, "contract_receive": send}
+        with self.assertRaisesRegex(Refused, "require distinct blocks"):
+            prepare(self.plan)
+        self.plan["signed_account_send"] = {}
+        with self.assertRaisesRegex(Refused, "Select one input"):
+            prepare(self.plan)
+
 
 if __name__ == "__main__":
     unittest.main()
