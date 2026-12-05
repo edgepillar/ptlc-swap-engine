@@ -246,6 +246,33 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     handoff["short_handoff"]["create"]["sha256"] = json!(hex(&[0; 32]));
     refused(&handoff, &request, "short_handoff_capture_digest");
     assert_eq!(retained_files(&root), retained);
+
+    let account_request_path = root.join("account-request.json");
+    let account_reply_path = root.join("account-reply.json");
+    let account = &vector["short"]["create"];
+    let selected = &account["hash"];
+    let account_reply = reply(67, account.clone());
+    let body = json!({"jsonrpc":"2.0","id":67,"method":"ledger.getAccountBlockByHash","params":[selected]});
+    fs::write(&account_request_path, serde_json::to_vec(&body).unwrap()).unwrap();
+    fs::write(&account_reply_path, &account_reply).unwrap();
+    let mut account_review = config.clone();
+    account_review["headers"] = json!([]);
+    account_review["signed_account_send"] = json!({
+        "block_hash":selected, "reply_sha256":hex(&Sha256::digest(&account_reply)),
+        "request":account_request_path, "reply":account_reply_path,
+    });
+    let checked = run(&account_review, &request);
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    let body: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let account = &body["signed_account_send"];
+    assert_eq!(&account["account"]["hash"], selected);
+    assert_eq!(account["through_earlier"]["status"], "outside_selected_view");
+    assert_eq!(account["through_end"]["status"], "outside_selected_view");
+    account_review["signed_account_send"]["block_hash"] = json!(hex(&[0x11; 32]));
+    refused(&account_review, &request, "account_exchange_binding");
+    account_review["signed_account_send"]["block_hash"] = selected.clone();
+    account_review["signed_account_send"]["reply_sha256"] = json!(hex(&[0x22; 32]));
+    refused(&account_review, &request, "account_reply_digest");
     fs::remove_dir_all(root).unwrap();
 }
 

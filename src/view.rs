@@ -9,7 +9,7 @@ use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 
 use crate::{Error as JournalError, Hash, JournalEvidence, RecoveryJournal, ShortEvidence, rpc,
-    scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, check_momentum_page_request, checked_result}};
+    scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, check_momentum_page_request, checked_by_hash_result, checked_result}};
 
 /// Maximum number of successors beyond the selected anchor.
 pub const MAX_WINDOW: u64 = 64;
@@ -383,6 +383,32 @@ pub struct PinnedArchive {
     successors: Vec<CheckedMomentum>,
 }
 
+pub struct AccountSendExchange<'a> {
+    pub block_hash: Hash,
+    pub reply_digest: Hash,
+    pub request: &'a [u8],
+    pub reply: &'a [u8],
+}
+
+#[derive(Debug)]
+pub enum ArchivedAccountSendError {
+    ReplyDigest,
+    Exchange(ScanError),
+    Send(JournalError),
+    Chain,
+    Archive(Error),
+    Acknowledgment,
+}
+
+pub struct ArchivedAccountSend {
+    pub header: AccountHeader,
+    pub acknowledged: MomentumId,
+    pub acknowledgment_in_archive: bool,
+    pub capture_digest: Hash,
+    pub earlier: AccountMembership,
+    pub end: AccountMembership,
+}
+
 impl PinnedArchive {
     /// Check whether an exact identifier is the anchor or a verified archive record.
     pub fn contains_momentum(&self, id: MomentumId) -> bool {
@@ -402,6 +428,46 @@ impl PinnedArchive {
     /// The caller selects the exact prefix end, including its hash.
     pub fn membership_through(&self, end: MomentumId, header: &AccountHeader) -> Result<AccountMembership, Error> {
         checked_membership(self.prefix(end)?, header)
+    }
+
+    /// Verify one signed user send and locate its exact header in two archive prefixes.
+    pub fn review_account_send(
+        &self, earlier: MomentumId, end: MomentumId, exchange: AccountSendExchange<'_>,
+    ) -> Result<ArchivedAccountSend, ArchivedAccountSendError> {
+        use ArchivedAccountSendError as Failure;
+
+        if exchange.reply.len() > MAX_REPLY_BYTES {
+            return Err(Failure::Exchange(ScanError::ReplySize));
+        }
+        if <Hash>::from(Sha256::digest(exchange.reply)) != exchange.reply_digest {
+            return Err(Failure::ReplyDigest);
+        }
+        let result = checked_by_hash_result(exchange.request, exchange.reply, exchange.block_hash)
+            .map_err(Failure::Exchange)?;
+        let capture = result.get().as_bytes();
+        let capture_digest = Sha256::digest(capture).into();
+        let (header, acknowledged, chain_id) = rpc::with_verified_chain(capture, &capture_digest, &exchange.block_hash,
+            |send, chain_id| {
+                let (address, height) = send.account_position();
+                let (hash, acknowledged_height) = send.acknowledgement();
+                Ok((AccountHeader { address, height, hash: *send.block_hash() },
+                    MomentumId { height: acknowledged_height, hash }, chain_id))
+            }).map_err(Failure::Send)?;
+        if chain_id != self.selection.chain_id {
+            return Err(Failure::Chain);
+        }
+        if earlier.height >= end.height {
+            return Err(Failure::Archive(Error::UnavailableWindow));
+        }
+        let acknowledgment_in_archive = self.contains_momentum(acknowledged);
+        let earlier = self.membership_through(earlier, &header).map_err(Failure::Archive)?;
+        let end = self.membership_through(end, &header).map_err(Failure::Archive)?;
+        if let AccountMembership::Included { momentum } = end {
+            if !acknowledgment_in_archive || acknowledged.height >= momentum.height {
+                return Err(Failure::Acknowledgment);
+            }
+        }
+        Ok(ArchivedAccountSend { header, acknowledged, acknowledgment_in_archive, capture_digest, earlier, end })
     }
 
     pub(crate) fn historical_prefix(&self, end: MomentumId) -> Result<View, Error> {

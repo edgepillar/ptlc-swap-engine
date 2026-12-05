@@ -166,6 +166,15 @@ pub(crate) fn with_verified<T>(
     selected_hash: &Hash,
     use_send: impl FnOnce(&VerifiedUserSend<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
+    with_verified_chain(capture, capture_digest, selected_hash, |send, _| use_send(send))
+}
+
+pub(crate) fn with_verified_chain<T>(
+    capture: &[u8],
+    capture_digest: &Hash,
+    selected_hash: &Hash,
+    use_send: impl FnOnce(&VerifiedUserSend<'_>, u64) -> Result<T, Error>,
+) -> Result<T, Error> {
     if capture.is_empty() || capture.len() > MAX_CAPTURE_BYTES {
         return Err(Error::Rpc(RpcError::Size));
     }
@@ -183,5 +192,5 @@ pub(crate) fn with_verified<T>(
     let key = key.try_into().map_err(|_| RpcError::Encoding)?;
     let signature = signature.try_into().map_err(|_| RpcError::Encoding)?;
     let verified = send.verify(selected_hash, &block.advertised_hash()?, &key, &signature).map_err(RpcError::Send)?;
-    use_send(&verified)
+    use_send(&verified, send.chain_id)
 }

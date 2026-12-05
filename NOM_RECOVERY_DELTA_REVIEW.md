@@ -231,6 +231,17 @@ placement leaves account-block authenticity, the payout link and the
 provenance of the capture to their separate checks. The review command
 performs offline reads and grants no action permission.
 
+The optional `signed_account_send` object selects a user send for signature
+and membership verification. Supply its `block_hash`, the independently
+retained `reply_sha256`, and the paths `request` and `reply` for the exact
+`ledger.getAccountBlockByHash` exchange. The command derives the account
+header from the verified block and places it through both prefixes. An
+included send requires its signed acknowledgment to belong to the archive
+and precede the including momentum. The report links the request, reply
+and exact account object by digest. The `headers` array can be empty when
+this object is supplied.
+[Native verification with an original local RC3 user send](evidence/rc3-local-signed-account-inclusion.json).
+
 The macOS ARM64 qualification passed three selected tests, including the
 CLI replay of the signed synthetic archive. It exercised a historical reply
 whose reported frontier was higher than the selected end and refused

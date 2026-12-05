@@ -239,6 +239,20 @@ pillar reply supplied the local comparison pins. The report keeps
 canonicality and finality open.
 [Original local archive qualification](../evidence/rc3-local-signed-momentum-archive.json).
 
+### Original account send inclusion
+
+The stock devnet later returned matching signed pages for heights 301
+through 305 from two pillar roles. The reader authenticated one original
+user send from the first momentum. Its signed acknowledgment matched the
+selected height-300 anchor. The header was outside the prefix through
+300 and included at 301 in the prefix ending at 305.
+
+The first account capture command failed while importing the local
+runner. The retry reused the two completed momentum replies. It retained
+the original account request and reply, and the Rust verifier bound the
+authenticated account object to the signed archive.
+[Original account inclusion qualification](../evidence/rc3-local-signed-account-inclusion.json).
+
 The retained RC3 native Go test run records the delayed-receive regression
 passing under the offline mock ledger. It confirms delayed execution
 preserves the Unlock send's confirming momentum in that test.
