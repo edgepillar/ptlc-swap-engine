@@ -1,0 +1,177 @@
+//! Admit one account-verified short disclosure from the funded local RC3 fixture.
+#![forbid(unsafe_code)]
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, RpcObservation,
+    view::{AccountBlockExchange, AccountMembership, MomentumId, ProducerPin, ProducerPins,
+        Selection, verify_pinned_archive_exchange}};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{env, error::Error, fs::File, io::Read, path::Path, process::ExitCode};
+
+#[path = "common/config.rs"]
+mod config;
+
+const CHAIN: u64 = 69138002;
+const GENESIS: &str = "2cf76f45fc51ca7cbdfaf3841d4b426928da43e9e2fc5f5fa58435455b8a6d3b";
+const GENESIS_SHA256: &str = "8dea336234e306f27d956a3e44ef25d0737d725f8b346a37d77c8b8844b453e0";
+
+type Failure = Box<dyn Error>;
+
+fn hex(raw: &[u8]) -> String {
+    raw.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn digest(raw: &[u8]) -> [u8; 32] {
+    Sha256::digest(raw).into()
+}
+
+fn bytes<const N: usize>(value: &Value) -> Result<[u8; N], Failure> {
+    let text = value.as_str().ok_or("hex string")?;
+    if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("canonical hex".into());
+    }
+    let mut result = [0; N];
+    for (i, byte) in result.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16)?;
+    }
+    Ok(result)
+}
+
+fn read(path: &Path, limit: usize) -> Result<Vec<u8>, Failure> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || !(1..=limit as u64).contains(&meta.len()) {
+        return Err("input file bound".into());
+    }
+    let mut result = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut result)?;
+    if result.len() as u64 != meta.len() {
+        return Err("input length changed".into());
+    }
+    Ok(result)
+}
+
+fn pinned(value: &Value, limit: usize) -> Result<Vec<u8>, Failure> {
+    let raw = read(Path::new(value["path"].as_str().ok_or("input path")?), limit)?;
+    if digest(&raw) != bytes::<32>(&value["sha256"])? {
+        return Err("input digest mismatch".into());
+    }
+    Ok(raw)
+}
+
+fn momentum(value: &Value) -> Result<MomentumId, Failure> {
+    Ok(MomentumId { height: value["height"].as_u64().ok_or("momentum height")?, hash: bytes(&value["hash"])? })
+}
+
+fn admit(plan: &Value, journal_path: &Path) -> Result<Value, Failure> {
+    let genesis = pinned(&plan["genesis"], 1 << 20)?;
+    let genesis_pin = digest(&genesis);
+    if hex(&genesis_pin) != GENESIS_SHA256 { return Err("unexpected fixture genesis".into()); }
+    let terms_raw = pinned(&plan["terms"], 8192)?;
+    let terms: Value = serde_json::from_slice(&terms_raw)?;
+    if terms["chain_id"].as_u64() != Some(CHAIN) || terms["genesis"].as_str() != Some(GENESIS) {
+        return Err("unexpected fixture terms".into());
+    }
+    let agreement: config::Agreement = serde_json::from_value(plan["agreement"].clone())?;
+    let (selected_terms, funding, _) = agreement.terms_and_openings();
+    let agreement_digest = selected_terms.agreement_digest;
+    if selected_terms.chain_id != CHAIN || selected_terms.adaptor != bytes::<33>(&terms["adaptor"])? {
+        return Err("agreement differs from the fixture terms".into());
+    }
+    for (name, selected) in [("short", &selected_terms.short), ("long", &selected_terms.long)] {
+        let term = &terms[name];
+        if selected.entry_id != bytes::<32>(&term["entry_id"])? || selected.recipient != bytes::<20>(&term["recipient"])? ||
+            selected.entry_key != bytes::<32>(&term["entry_key"])? || selected.pre_signature != bytes::<65>(&term["pre_signature"])? {
+            return Err("agreement leg differs from the fixture terms".into());
+        }
+    }
+    let anchor = momentum(&plan["anchor"])?;
+    let earlier = momentum(&plan["earlier"])?;
+    let end = momentum(&plan["end"])?;
+    if earlier.height.checked_add(1) != Some(end.height) { return Err("expected adjacent send prefixes".into()); }
+    let short_expiry = funding.short.expires_at;
+    let long_expiry = funding.long.expires_at;
+    let account_request = pinned(&plan["account"]["request"], 4096)?;
+    let account_reply = pinned(&plan["account"]["reply"], 16 << 10)?;
+    let block_hash = bytes(&plan["account"]["block_hash"])?;
+    let exchange = || AccountBlockExchange { block_hash, reply_digest: digest(&account_reply),
+        request: &account_request, reply: &account_reply };
+    let sources = [bytes::<32>(&plan["primary"]["source_id"])?, bytes(&plan["observer"]["source_id"])?];
+    if sources[0] == sources[1] { return Err("expected independent fixture roles".into()); }
+    let mut admitted = None;
+    for (name, source_id) in ["primary", "observer"].into_iter().zip(sources) {
+        let input = &plan[name];
+        let request = pinned(&input["request"], 4096)?;
+        let reply = pinned(&input["reply"], 128 << 10)?;
+        let selected: Value = serde_json::from_slice(&reply)?;
+        let rows = selected["result"]["list"].as_array().ok_or("momentum rows")?;
+        let mut pins = Vec::with_capacity(rows.len());
+        for row in rows {
+            let key = STANDARD.decode(row["publicKey"].as_str().ok_or("producer key")?)?;
+            pins.push(ProducerPin { momentum: momentum(row)?, public_key: key.try_into().map_err(|_| "producer length")? });
+        }
+        let selection = Selection { source_id, chain_id: CHAIN, anchor,
+            first_request_id: input["request_id"].as_u64().ok_or("request ID")? };
+        let producers = ProducerPins::new(selection, &pins).map_err(|_| "producer selection")?;
+        producers.verify_genesis_producers(&genesis, genesis_pin).map_err(|_| "genesis producer membership")?;
+        let archive = verify_pinned_archive_exchange(selection, end, &request, &reply, &producers)
+            .map_err(|_| "signed momentum archive")?;
+        let checked = archive.review_account_send(earlier, end, exchange()).map_err(|_| "signed short account send")?;
+        let timestamp = rows.last().and_then(|row| row["timestamp"].as_u64()).ok_or("confirmed timestamp")?;
+        if checked.header.address != selected_terms.short.recipient || !checked.acknowledgment_in_archive ||
+            checked.earlier != AccountMembership::Unobserved ||
+            checked.end != (AccountMembership::Included { momentum: end }) ||
+            !(0 < timestamp && timestamp < short_expiry && short_expiry < long_expiry) {
+            return Err("short send outside the fixture recovery window".into());
+        }
+        let result = (timestamp, checked.capture_digest);
+        if admitted.replace(result).is_some_and(|first| first != result) {
+            return Err("fixture role disagreement".into());
+        }
+    }
+    let (timestamp, capture_digest) = admitted.ok_or("missing short admission")?;
+    let capture = exchange().selected_object().map_err(|_| "original account result")?;
+    let receipt = pinned(&plan["receipt"], 32 << 10)?;
+    let receipt_digest = digest(&receipt);
+    let receipt: Value = serde_json::from_slice(&receipt)?;
+    let report = &receipt["payload"]["report"];
+    let send = &report["signed_account_send"];
+    if report["chain_id"].as_u64() != Some(CHAIN) || momentum(&report["end"])? != end ||
+        momentum(&report["earlier"])? != earlier || bytes::<32>(&report["source_id"])? != sources[0] ||
+        bytes::<32>(&report["corroborating_exchange"]["source_id"])? != sources[1] ||
+        bytes::<32>(&send["account"]["hash"])? != block_hash || bytes::<32>(&send["capture_sha256"])? != capture_digest ||
+        bytes::<32>(&send["request_sha256"])? != digest(&account_request) ||
+        bytes::<32>(&send["reply_sha256"])? != digest(&account_reply) {
+        return Err("archive receipt does not bind the selected account exchange".into());
+    }
+    let prepared = PreparedTerms::new(&selected_terms).map_err(|_| "recovery terms")?;
+    let mut journal = RecoveryJournal::create(journal_path, &prepared).map_err(|_| "new fixture journal")?;
+    let signature = journal.recover_from_rpc(RpcObservation { block_json: capture.get().as_bytes(), capture_digest,
+        block_hash, receipt_digest }).map_err(|_| "durable short recovery")?;
+    let checkpoint = journal.checkpoint().map_err(|_| "recovery checkpoint")?;
+    drop(journal);
+    let journal = RecoveryJournal::open_with_checkpoint(journal_path, &prepared, Some(checkpoint))
+        .map_err(|_| "reopen fixture journal")?;
+    if journal.retained_completion().map_err(|_| "retained completion")? != Some(signature) {
+        return Err("reopened completion differs".into());
+    }
+    Ok(json!({"schema":"ptlc-rc3-v1a-admitted-short-v1", "short_send_timestamp":timestamp,
+        "short_send_hash":hex(&block_hash), "short_momentum":hex(&end.hash), "short_momentum_height":end.height,
+        "capture_sha256":hex(&capture_digest), "archive_receipt_sha256":hex(&receipt_digest),
+        "checkpoint":hex(&checkpoint), "agreement_digest":hex(&agreement_digest),
+        "long_completion":hex(&signature)}))
+}
+
+fn main() -> ExitCode {
+    let paths = env::args_os().skip(1).collect::<Vec<_>>();
+    let run = || -> Result<Value, Failure> {
+        let [plan, journal] = paths.as_slice() else { return Err("expected plan and new journal directory".into()); };
+        let raw = read(Path::new(plan), 16 << 10)?;
+        admit(&serde_json::from_slice(&raw)?, Path::new(journal))
+    };
+    match run() {
+        Ok(value) => { println!("{value}"); ExitCode::SUCCESS }
+        Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+    }
+}

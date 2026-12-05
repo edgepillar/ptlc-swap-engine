@@ -374,6 +374,29 @@ each leg. The native adaptor fixture prepared fresh entry-bound terms
 and the short completion for this pair.
 [Follow-up funding evidence](../evidence/rc3-v1a-followup-funding.json).
 
+### Admit the short send from a signed historical view
+
+Stage the [short admission overlay](v1a_short_admission.rs.txt) as a
+local binary under `src/bin` in a managed copy of this engine. It takes
+a digest-bound input plan and a new private journal directory. The plan
+selects the funded fixture genesis, the native adaptor terms, the full
+economic agreement, two original momentum exchanges, the exact short
+account exchange and its replayed archive receipt. The overlay verifies
+the producer keys against the selected genesis, authenticates and places
+the account send in each signed view, and checks its timestamp against
+the strict short expiry. It then records the short original through the
+recovery journal and reopens the exact checkpoint to verify the retained
+long completion.
+
+The follow-up short send was included at momentum 241, 1,520 seconds
+before short expiry. The prefix through 241 excludes the contract
+receive and supports a 60-second long confirmation budget. The later
+prefix through 242 records a successful short contract receive. The
+native timing receipt replayed against 114 signed successors with two
+local sources. The exact-expiry control refused admission before a
+journal was created.
+[Signed early recovery evidence](../evidence/rc3-v1a-signed-short-admission.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval
