@@ -1,0 +1,93 @@
+import base64
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from plan_archive_capture import plan_pages
+from prepare_archive_page import prepare
+from runner import Refused
+
+
+SOURCE = "a" * 64
+CHAIN = 619
+
+
+def point(height):
+    return {"height": height, "hash": f"{height:064x}"}
+
+
+class PrepareArchivePageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        anchor, end = point(1), point(3)
+        pages = plan_pages(lambda height: point(height)["hash"], anchor, end, 18)
+        self.plan = {"schema": "ptlc-rc3-archive-capture-plan-v1", "action_permission": "none",
+                     "source_id": SOURCE, "chain_id": CHAIN, "pages": pages}
+        self.request = pages[0]["request"].encode("ascii")
+        self.producers = {"schema": "ptlc-nom-archive-producer-pins-v1", "source_id": SOURCE, "chain_id": CHAIN,
+                          "anchor": anchor, "end": end, "producers": [
+                              {"momentum": point(height), "public_key": f"{height:02x}" * 32}
+                              for height in (3, 2)
+                          ]}
+        self.rows = [
+            {**point(height), "previousHash": point(height - 1)["hash"], "chainIdentifier": CHAIN,
+             "publicKey": base64.b64encode(bytes([height]) * 32).decode("ascii")} for height in (2, 3)
+        ]
+        self.inputs = {"schema": "ptlc-nom-archive-page-input-v1", "page": 1,
+                       "capture_plan": self.retain("plan.json", self.plan),
+                       "request": self.retain("request.json", self.request),
+                       "reply": self.retain("reply.json", self.reply()),
+                       "producers": self.retain("producers.json", self.producers)}
+
+    def retain(self, name, value):
+        path = self.root / name
+        payload = value if isinstance(value, bytes) else json.dumps(value, sort_keys=True).encode("ascii")
+        path.write_bytes(payload)
+        return {"path": str(path), "sha256": hashlib.sha256(payload).hexdigest()}
+
+    def reply(self):
+        return {"jsonrpc": "2.0", "id": 18, "result": {"count": 9, "list": self.rows}}
+
+    def test_emits_the_exact_rpc_digests_and_orders_selected_producers(self):
+        result = json.loads(prepare(self.inputs))
+        self.assertEqual(result["schema"], "ptlc-nom-momentum-page-v1")
+        self.assertEqual(result["request_id"], 18)
+        self.assertEqual(result["history"]["producers"], list(reversed(self.producers["producers"])))
+        self.assertEqual(result["exchange_sha256"], {key: self.inputs[key]["sha256"] for key in ("request", "reply")})
+        self.assertEqual(result["end"], point(3))
+        self.producers["producers"].reverse()
+        self.inputs["producers"] = self.retain("ordered-producers.json", self.producers)
+        self.assertEqual(json.loads(prepare(self.inputs)), result)
+
+    def test_refuses_equivalent_request_bytes_outside_the_plan(self):
+        self.inputs["request"] = self.retain("another-request.json", self.request + b"\n")
+        with self.assertRaisesRegex(Refused, "request differs from the capture plan"):
+            prepare(self.inputs)
+
+    def test_refuses_reply_digest_or_endpoint_changes(self):
+        old = self.inputs["reply"]
+        self.inputs["reply"] = {**old, "sha256": "b" * 64}
+        with self.assertRaisesRegex(Refused, "input digest differs"):
+            prepare(self.inputs)
+        self.rows[1]["hash"] = "c" * 64
+        self.inputs["reply"] = self.retain("different-end.json", self.reply())
+        with self.assertRaisesRegex(Refused, "reply end differs"):
+            prepare(self.inputs)
+
+    def test_refuses_rpc_key_disagreement_and_wrong_selection_source(self):
+        self.rows[1]["publicKey"] = base64.b64encode(b"b" * 32).decode("ascii")
+        self.inputs["reply"] = self.retain("other-producer.json", self.reply())
+        with self.assertRaisesRegex(Refused, "record differs from the selected producer"):
+            prepare(self.inputs)
+        self.producers["source_id"] = "d" * 64
+        self.inputs["producers"] = self.retain("other-producer-scope.json", self.producers)
+        with self.assertRaisesRegex(Refused, "selection differs from the planned page"):
+            prepare(self.inputs)
+
+
+if __name__ == "__main__":
+    unittest.main()

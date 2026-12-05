@@ -35,13 +35,9 @@ def capture_source_id(plan, target):
                           + bytes.fromhex(target)).hexdigest()
 
 
-def capture_planned_page(docker, plan, image, genesis, staged, expected_config, role, sampled, page_number):
+def selected_capture_page(sampled, page_number):
     require(sampled["schema"] == "ptlc-rc3-archive-capture-plan-v1"
-            and sampled["scope"] == "local_candidate_boundary_samples"
-            and sampled["action_permission"] == "none"
-            and sampled["role"] == role and sampled["chain_id"] == plan["candidate_chain_id"]
-            and sampled["image_id"] == plan["image_id"] and sampled["genesis_momentum"] == plan["genesis_momentum"],
-            "Archive capture plan differs from the selected candidate")
+            and sampled["action_permission"] == "none", "Invalid archive capture plan")
     pages = sampled["pages"]
     require(isinstance(pages, list) and len(pages) <= MAX_ARCHIVE_PAGES
             and type(page_number) is int and 1 <= page_number <= len(pages), "Archive capture page is unavailable")
@@ -55,6 +51,15 @@ def capture_planned_page(docker, plan, image, genesis, staged, expected_config, 
             and selection == (page["request_id"], anchor["height"] + 1, end["height"] - anchor["height"])
             and hashlib.sha256(request).hexdigest() == page["request_sha256"],
             "Archive capture request differs from the selected page")
+    return anchor, end, request, selection
+
+
+def capture_planned_page(docker, plan, image, genesis, staged, expected_config, role, sampled, page_number):
+    require(sampled["scope"] == "local_candidate_boundary_samples"
+            and sampled["role"] == role and sampled["chain_id"] == plan["candidate_chain_id"]
+            and sampled["image_id"] == plan["image_id"] and sampled["genesis_momentum"] == plan["genesis_momentum"],
+            "Archive capture plan differs from the selected candidate")
+    anchor, end, request, selection = selected_capture_page(sampled, page_number)
     target = verify_capture_source(docker, plan, image, genesis, staged, expected_config, role)
     require(capture_source_id(plan, target) == sampled["source_id"], "Archive capture source differs")
     return capture_momentum_reply(docker, target, anchor["hash"], request, selection, end["hash"])

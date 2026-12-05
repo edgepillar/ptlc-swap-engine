@@ -272,6 +272,30 @@ The plan and capture supply inputs to the signed archive reader.
 Producer signatures and sequence membership are checked by that reader.
 [Stock boundary sampling and planned-capture qualification](../evidence/rc3-archive-capture-plan.json).
 
+## Prepare a page manifest from the original capture
+
+Use `prepare_archive_page.py PAGE_INPUT.json` to bind a captured
+page to its plan and producer selection. The input uses schema
+`ptlc-nom-archive-page-input-v1`. It supplies the one-based `page`
+number and four objects with `path` and `sha256` fields.
+
+| Object | Retained input |
+| --- | --- |
+| `capture_plan` | The plan containing the selected page |
+| `request` | The exact JSON-RPC request bytes from the plan |
+| `reply` | The original captured reply |
+| `producers` | An independently selected producer record |
+
+The producer record uses schema `ptlc-nom-archive-producer-pins-v1`.
+It contains the planned `chain_id`, `source_id`, `anchor`, and `end`,
+plus one `producers` entry per requested momentum. Each entry supplies
+the `momentum` ID and the expected lowercase hexadecimal `public_key`.
+The tool checks these keys against the returned records and computes
+the Rust reader's producer selection digest. The reader checks the
+momentum hashes, signatures and genesis producer declarations.
+Retain the emitted page manifest in the approved task store.
+[Five page manifests and native archive verification](../evidence/rc3-prepared-archive-page.json).
+
 ## Prepare the archive review input
 
 Use `prepare_archive_review.py REVIEW_PLAN.json` to assemble retained
