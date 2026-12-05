@@ -232,10 +232,12 @@ def check_account_capture_receipts(plan, exchanges):
 
 
 def bind_short_handoff(review, exchanges, send_hash):
-    require("contract_receive_page" in exchanges, "Short handoff binding requires a PTLC receive page")
+    receive = exchanges.get("contract_receive")
+    if receive is not None:
+        require("contract_receive_page" in exchanges, "Short handoff binding requires a PTLC receive page for a receive")
     handoff = review.get("short_handoff")
     require(isinstance(handoff, dict), "Short handoff binding requires a short handoff input")
-    linked = {"expected_short_block_hash": send_hash, "unlock_receive": exchanges["contract_receive"]}
+    linked = {"expected_short_block_hash": send_hash, "unlock_receive": receive}
     require(all(handoff.get(key) in (None, value) for key, value in linked.items()),
             "Short handoff input differs from the selected PTLC receive or send")
     review["short_handoff"] = {**handoff, **linked}

@@ -351,6 +351,28 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Invalid short handoff binding option"):
             prepare(self.plan)
 
+    def test_binds_the_short_send_when_no_receive_was_selected(self):
+        self.candidate_capture_plans()
+        send = self.account_exchange("send", "8" * 64, 50)
+        receipt = {"schema": "ptlc-rc3-account-capture-receipt-v1", "action_permission": "none",
+                   "archive_plan_sha256": self.plan["candidate_capture_plans"]["primary"]["sha256"],
+                   "source_id": SOURCE, "archive_end": END,
+                   "exchange_sha256": {stream: send[stream]["sha256"] for stream in ("request", "reply")}}
+        handoff = {"journal": "synthetic-journal"}
+        self.plan["short_handoff"] = handoff
+        self.plan["account_exchanges"] = {"send": send, "bind_short_handoff": True,
+                                          "capture_receipts": {"send": self.retain("send-capture.json", receipt)}}
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["short_handoff"], {**handoff, "expected_short_block_hash": send["block_hash"],
+                                                    "unlock_receive": None})
+        self.assertEqual(prepared["signed_account_send"]["block_hash"], send["block_hash"])
+        self.assertNotIn("contract_receive", prepared["signed_account_send"])
+        self.assertEqual(handoff, {"journal": "synthetic-journal"})
+
+        self.plan["short_handoff"] = {**handoff, "unlock_receive": {"path": "selected-receive.json", "sha256": "9" * 64}}
+        with self.assertRaisesRegex(Refused, "differs from the selected PTLC receive or send"):
+            prepare(self.plan)
+
     def test_binds_each_retained_account_exchange_to_the_selected_primary_plan(self):
         self.candidate_capture_plans()
         send = self.account_exchange("send", "8" * 64, 50)

@@ -500,6 +500,17 @@ evidence scoped to the selected account interval.
 [Pinned RPC](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L219-L255),
 [pinned contract address](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/types/address.go#L81-L83).
 
+### Review the short send before selecting a receive
+
+Supply `account_exchanges.send` and set `account_exchanges.bind_short_handoff`
+to `true` alongside `short_handoff`. When using capture receipts, supply the
+receipt for `send`. The preparer pins the expected short send hash and leaves
+`unlock_receive` null. The signed archive reader checks the short send
+against the recovery journal and evaluates confirmation and timing in the
+selected archive. A null receive records the evidence selected for this
+review. Any later receive can be supplied for its own placement and execution
+checks.
+
 ### Select and verify the receive for a short Unlock
 
 Use `prepare_ptlc_receive_request.py RECEIVE_SELECTION.json` to prepare the
@@ -515,10 +526,11 @@ preparation, supply the same page object as `account_exchanges.contract_receive_
 alongside the pinned send and by-hash contract receive exchanges. Preparation
 checks that both replies select the same receive and link it to the same send.
 Set `account_exchanges.bind_short_handoff` to `true` alongside `short_handoff`
-to carry the original by-hash exchange into the timing review. Preparation
-requires the discovery page and refuses a conflicting receive or send already
-set on the handoff. The signed archive reader also checks that the selected
-send is the one retained in the recovery journal at the requested checkpoint.
+to carry the original by-hash receive into the timing review. When a receive
+is selected, preparation requires the discovery page and refuses a conflicting
+receive or send already set on the handoff. The signed archive reader also
+checks that the selected send is the one retained in the recovery journal at
+the requested checkpoint.
 The signed archive reader verifies placement and execution using the original
 by-hash reply and the selected signed momentum window.
 [Contract receive fields](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/account_block.go#L136-L163).
