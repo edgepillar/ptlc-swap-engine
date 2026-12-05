@@ -397,6 +397,32 @@ local sources. The exact-expiry control refused admission before a
 journal was created.
 [Signed early recovery evidence](../evidence/rc3-v1a-signed-short-admission.json).
 
+### Record the long handoff and credit both recipients
+
+The same overlay accepts `--record-fixture-handoff PLAN JOURNAL HISTORY`.
+It checks the existing admission checkpoint against a replayed timing
+receipt, verifies signed pages from that receipt to two fresh live views,
+and checks the remaining long confirmation window. The timing receipt
+can end at the short send without a contract receive. An included
+receive error requires a separate decision. The overlay records the
+exact long original and reopens the journal at `OUTCOME_UNKNOWN` before
+the controller discloses the selected block. A stale live view fails
+before the journal advances.
+
+The funded fixture used the receipt through momentum 241 for the long
+handoff. It recorded the handoff at live momentum 353. The long send was
+confirmed at 357 and its contract receive at 358. The short contract
+receive occurred at 242. A separate fixture with a longer receive delay
+remains open.
+
+Use `Operation: "receive-payout"` and the selected contract send as
+`Payout` in the native action plan to prepare each recipient's explicit
+account receive. The overlay checks the payout hash and fixture asset and
+binds the recipient, predecessor and source payout. The two explicit
+receives were confirmed at momentum 388. Both roles reported the 1 ZNN
+and 1 QSR credits in the intended recipients' liquid balances.
+[Live v1a settlement evidence](../evidence/rc3-v1a-live-settlement.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

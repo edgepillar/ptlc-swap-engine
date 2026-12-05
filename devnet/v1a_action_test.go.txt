@@ -27,6 +27,7 @@ type v1aActionPlan struct {
 	AccountHead         types.HashHeight
 	Operation           string
 	Entry               *definition.PtlcInfo
+	Payout              *nom.AccountBlock
 	Completion          []byte
 	AvailablePlasma     uint64
 	RequiredFusedPlasma uint64
@@ -44,8 +45,11 @@ func prepareV1aAction(plan v1aActionPlan) (*nom.AccountBlock, error) {
 		plan.AvailablePlasma < plan.RequiredFusedPlasma {
 		return nil, errors.New("funded fixture head or fused-only quote differs")
 	}
+	if plan.Operation == "receive-payout" {
+		return prepareV1aPayoutReceive(plan)
+	}
 	entry := plan.Entry
-	if entry == nil || entry.Id.IsZero() || entry.PointType != definition.PointTypeBIP340 ||
+	if plan.Payout != nil || entry == nil || entry.Id.IsZero() || entry.PointType != definition.PointTypeBIP340 ||
 		entry.Amount == nil || entry.Amount.Cmp(big.NewInt(100_000_000)) != 0 || entry.ExpirationTime <= 0 {
 		return nil, errors.New("unexpected fixture entry")
 	}
@@ -105,12 +109,43 @@ func prepareV1aAction(plan v1aActionPlan) (*nom.AccountBlock, error) {
 	if err := validate(block); err != nil {
 		return nil, err
 	}
+	signV1aAction(block, actor)
+	return block, nil
+}
+
+func prepareV1aPayoutReceive(plan v1aActionPlan) (*nom.AccountBlock, error) {
+	payout := plan.Payout
+	if plan.Entry != nil || len(plan.Completion) != 0 || payout == nil ||
+		payout.ChainIdentifier != v1aChainID || payout.Address != types.PtlcContract ||
+		payout.BlockType != nom.BlockTypeContractSend || payout.Hash.IsZero() ||
+		payout.Amount == nil || payout.Amount.Cmp(big.NewInt(100_000_000)) != 0 ||
+		len(payout.Data) != 0 || payout.Hash != payout.ComputeHash() {
+		return nil, errors.New("unexpected fixture payout")
+	}
+	role := "alice"
+	switch {
+	case payout.ToAddress == v1aFixtureAddress("alice") && payout.TokenStandard == types.QsrTokenStandard:
+	case payout.ToAddress == v1aFixtureAddress("bob") && payout.TokenStandard == types.ZnnTokenStandard:
+		role = "bob"
+	default:
+		return nil, errors.New("payout is outside the selected fixture settlement")
+	}
+	receive := &nom.AccountBlock{
+		Version: 1, ChainIdentifier: v1aChainID, BlockType: nom.BlockTypeUserReceive,
+		PreviousHash: plan.AccountHead.Hash, Height: plan.AccountHead.Height + 1,
+		MomentumAcknowledged: plan.Acknowledged, Address: payout.ToAddress,
+		Amount: new(big.Int), FromBlockHash: payout.Hash, FusedPlasma: plan.RequiredFusedPlasma,
+	}
+	signV1aAction(receive, role)
+	return receive, nil
+}
+
+func signV1aAction(block *nom.AccountBlock, actor string) {
 	key := v1aFixtureKey(actor)
 	block.PublicKey = key.Public().(ed25519.PublicKey)
 	block.Hash = block.ComputeHash()
 	block.Signature = ed25519.Sign(key, block.Hash[:])
 	clear(key)
-	return block, nil
 }
 
 func TestPtlcV1aPreparedActions(t *testing.T) {
@@ -169,8 +204,33 @@ func TestPtlcV1aPreparedActions(t *testing.T) {
 		!ed25519.Verify(reclaim.PublicKey, reclaim.Hash[:], reclaim.Signature) {
 		t.Fatal("the expired fixture did not yield an owner-signed reclaim")
 	}
+	checkV1aPayoutReceive(t, plan)
 	if path := os.Getenv("PTLC_V1A_ACTION_PLAN"); path != "" {
 		v1aEmitAction(t, path)
+	}
+}
+
+func checkV1aPayoutReceive(t *testing.T, plan v1aActionPlan) {
+	t.Helper()
+	payout := &nom.AccountBlock{
+		Version: 1, ChainIdentifier: v1aChainID, BlockType: nom.BlockTypeContractSend,
+		Address: types.PtlcContract, ToAddress: v1aFixtureAddress("bob"), Height: 8,
+		TokenStandard: types.ZnnTokenStandard, Amount: big.NewInt(100_000_000),
+		MomentumAcknowledged: plan.Acknowledged,
+	}
+	payout.Hash = payout.ComputeHash()
+	plan.Operation, plan.Entry, plan.Payout = "receive-payout", nil, payout
+	receive, err := prepareV1aAction(plan)
+	if err != nil || receive.FromBlockHash != payout.Hash || receive.Address != payout.ToAddress ||
+		receive.BlockType != nom.BlockTypeUserReceive || receive.ToAddress != types.ZeroAddress ||
+		receive.Amount.Sign() != 0 || receive.TokenStandard != types.ZeroTokenStandard ||
+		!ed25519.Verify(receive.PublicKey, receive.Hash[:], receive.Signature) {
+		t.Fatal("the fixture payout did not yield a canonical recipient receive")
+	}
+	payout.TokenStandard = types.QsrTokenStandard
+	payout.Hash = payout.ComputeHash()
+	if _, err := prepareV1aAction(plan); err == nil {
+		t.Fatal("the fixture receive accepted a different payout profile")
 	}
 }
 
