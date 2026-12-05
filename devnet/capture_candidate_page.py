@@ -13,7 +13,8 @@ from capture_page import (MAX_REQUEST_BYTES, capture_account_reply, capture_mome
                           checked_account_selection, checked_ptlc_account_page, checked_request, unique_object)
 from observe_candidate import STAGED, read_staged, verified_staged_roles, verify_role_config
 from plan_candidate import CANDIDATE
-from prepare_archive_review import MAX_ARCHIVE_PAGES, MAX_CONFIG_BYTES, check_hash, check_momentum, read_pinned
+from prepare_archive_review import (ACCOUNT_CAPTURE_RECEIPT_SCHEMA, MAX_ARCHIVE_PAGES, MAX_CONFIG_BYTES,
+                                    check_hash, check_momentum, read_pinned)
 from prepare_genesis import QUALIFICATION, read_record
 from runner import Docker, ROLES, SHA256, Refused, require
 from stage_candidate import PREFLIGHT, read_plan
@@ -109,6 +110,13 @@ def capture(docker, plan, image, genesis, staged, expected_config, role, anchor_
     return capture_momentum_reply(docker, target, anchor_hash, request, selection, end_hash)
 
 
+def account_capture_receipt(sampled, plan_digest, request, reply):
+    return {"schema": ACCOUNT_CAPTURE_RECEIPT_SCHEMA, "action_permission": "none",
+            "archive_plan_sha256": plan_digest, "source_id": sampled["source_id"], "archive_end": sampled["end"],
+            "exchange_sha256": {"request": hashlib.sha256(request).hexdigest(),
+                                "reply": hashlib.sha256(reply).hexdigest()}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", required=True, type=Path)
@@ -127,9 +135,14 @@ def main():
     parser.add_argument("--account-archive-plan", type=Path,
                         help="Bind a direct account read to an observation-derived archive plan and end")
     parser.add_argument("--account-archive-plan-sha256")
+    parser.add_argument("--emit-account-receipt", action="store_true",
+                        help="Write the plan and original exchange digests to stderr on success")
     parser.add_argument("--page", type=int, help="Select a one-based page number from the capture plan")
     args = parser.parse_args()
+    receipt = None
     try:
+        require(not args.emit_account_receipt or args.account_archive_plan is not None,
+                "An account capture receipt requires the observation-derived archive plan")
         preflight = read_record(PREFLIGHT)
         plan = read_plan(args.plan, preflight)
         staged = read_staged(args.staged, read_record(STAGED), plan)
@@ -162,9 +175,14 @@ def main():
                           account_anchor_height=args.account_anchor_height,
                           account_previous_hash=args.account_previous_hash, end_hash=args.end_hash,
                           account_archive_plan=account_archive_plan)
+            if args.emit_account_receipt:
+                receipt = account_capture_receipt(account_archive_plan, args.account_archive_plan_sha256, request, raw)
     except (Refused, TypeError, KeyError, ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.exit(1, (str(error) if isinstance(error, Refused) else "Candidate archive capture unavailable") + "\n")
     sys.stdout.buffer.write(raw)
+    if receipt is not None:
+        sys.stdout.buffer.flush()
+        print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), file=sys.stderr)
 
 
 if __name__ == "__main__":

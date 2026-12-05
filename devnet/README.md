@@ -432,6 +432,15 @@ This also applies to PTLC contract account pages. Keep the original plan
 alongside the retained exchanges. Signed placement is checked during archive
 review.
 
+Add `--emit-account-receipt` to retain the primary plan digest, source ID,
+archive end, and both original exchange digests. The reply remains on stdout
+and the receipt is one JSON line on stderr. Use both streams from the same
+successful, complete capture. Supply `account_exchanges.capture_receipts` in
+the archive review plan, with one `path` and `sha256` reference per selected
+`send`, `contract_receive_page` and `contract_receive`. The preparer checks
+every receipt against `candidate_capture_plans.primary` and the supplied
+request and reply. The receipts carry no action permission.
+
 With the request and reply digests retained, use the
 [signed archive reader](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay)
 to verify the account block's membership. In an archive review plan,

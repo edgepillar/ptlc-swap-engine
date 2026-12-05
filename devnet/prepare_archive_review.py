@@ -20,6 +20,7 @@ MAX_CONFIG_BYTES = 32 * 1024
 MAX_REPLY_BYTES = 512 * 1024
 MAX_ARCHIVE_PAGES = 16
 MAX_OBSERVATION_BYTES = 128 * 1024
+ACCOUNT_CAPTURE_RECEIPT_SCHEMA = "ptlc-rc3-account-capture-receipt-v1"
 REVIEW_FIELDS = {"genesis_producers", "point_lock_credit", "short_handoff", "signed_account_send"}
 REVIEW_OPTIONS = REVIEW_FIELDS | {"required_corroborating_source", "candidate_observation"}
 PLAN_OPTIONS = REVIEW_OPTIONS | {"candidate_capture_plans", "account_exchanges"}
@@ -196,7 +197,7 @@ def read_account_exchange(exchange, *, linked_send=None):
 
 
 def prepare_account_exchanges(exchanges):
-    check_keys(exchanges, {"send"}, {"contract_receive", "contract_receive_page", "bind_short_handoff"})
+    check_keys(exchanges, {"send"}, {"contract_receive", "contract_receive_page", "bind_short_handoff", "capture_receipts"})
     require(type(exchanges.get("bind_short_handoff", False)) is bool, "Invalid short handoff binding option")
     send = read_account_exchange(exchanges["send"])
     linked_send = None
@@ -211,6 +212,23 @@ def prepare_account_exchanges(exchanges):
         require(receive["block_hash"] != send["block_hash"], "Account send and contract receive require distinct blocks")
         send["contract_receive"] = receive
     return send
+
+
+def check_account_capture_receipts(plan, exchanges):
+    require("candidate_capture_plans" in plan, "Account capture receipts require the paired archive capture plans")
+    references = exchanges["capture_receipts"]
+    selected = {"send", "contract_receive", "contract_receive_page"}.intersection(exchanges)
+    check_keys(references, selected)
+    context = {"schema": ACCOUNT_CAPTURE_RECEIPT_SCHEMA, "action_permission": "none",
+               "archive_plan_sha256": plan["candidate_capture_plans"]["primary"]["sha256"],
+               "source_id": plan["source_id"], "archive_end": plan["end"]}
+    for name, reference in references.items():
+        raw = read_pinned(reference, MAX_REQUEST_BYTES)
+        receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+        expected = {**context, "exchange_sha256": {stream: exchanges[name][stream]["sha256"]
+                                                   for stream in ("request", "reply")}}
+        require(receipt == expected and type(receipt["archive_end"]["height"]) is int,
+                "Account capture receipt differs from the primary archive plan or original exchange")
 
 
 def bind_short_handoff(review, exchanges, send_hash):
@@ -264,6 +282,8 @@ def prepare(plan):
         require("signed_account_send" not in plan, "Select one input for the signed account send")
         exchanges = plan["account_exchanges"]
         account = prepare_account_exchanges(exchanges)
+        if "capture_receipts" in exchanges:
+            check_account_capture_receipts(plan, exchanges)
         review["signed_account_send"] = account
         if exchanges.get("bind_short_handoff", False):
             bind_short_handoff(review, exchanges, account["block_hash"])

@@ -351,6 +351,42 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Invalid short handoff binding option"):
             prepare(self.plan)
 
+    def test_binds_each_retained_account_exchange_to_the_selected_primary_plan(self):
+        self.candidate_capture_plans()
+        send = self.account_exchange("send", "8" * 64, 50)
+        page = self.contract_page("d" * 64, send["block_hash"])
+        fields = {"address": PTLC_CONTRACT, "blockType": 5, "fromBlockHash": send["block_hash"]}
+        receive = self.account_exchange("receive", page["end_hash"], 52, fields=fields)
+        inputs = {"send": send, "contract_receive_page": page, "contract_receive": receive}
+        expected = {"schema": "ptlc-rc3-account-capture-receipt-v1", "action_permission": "none",
+                    "archive_plan_sha256": self.plan["candidate_capture_plans"]["primary"]["sha256"],
+                    "source_id": SOURCE, "archive_end": END}
+        receipts = {key: {**expected, "exchange_sha256": {s: value[s]["sha256"] for s in ("request", "reply")}}
+                    for key, value in inputs.items()}
+        verified = {key: self.retain(f"receipt-{key}.json", value) for key, value in receipts.items()}
+        self.plan["short_handoff"] = {"journal": "synthetic-journal"}
+        self.plan["account_exchanges"] = {**inputs, "bind_short_handoff": True, "capture_receipts": dict(verified)}
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["short_handoff"]["unlock_receive"], receive)
+        self.assertNotIn("capture_receipts", prepared)
+
+        original = receipts["contract_receive"]
+        for field, value in (("source_id", "7" * 64), ("archive_end", FIRST_END),
+                             ("archive_plan_sha256", self.plan["candidate_capture_plans"]["corroborating"]["sha256"]),
+                             ("exchange_sha256", receipts["contract_receive_page"]["exchange_sha256"])):
+            with self.subTest(field=field):
+                self.plan["account_exchanges"]["capture_receipts"]["contract_receive"] = self.retain(
+                    "different-receipt.json", {**original, field: value})
+                with self.assertRaisesRegex(Refused, "differs from the primary archive plan or original exchange"):
+                    prepare(self.plan)
+        self.plan["account_exchanges"]["capture_receipts"] = {"send": verified["send"]}
+        with self.assertRaisesRegex(Refused, "Unexpected archive plan or manifest fields"):
+            prepare(self.plan)
+        self.plan["account_exchanges"]["capture_receipts"] = verified
+        self.plan.pop("candidate_capture_plans")
+        with self.assertRaisesRegex(Refused, "require the paired archive capture plans"):
+            prepare(self.plan)
+
 
 if __name__ == "__main__":
     unittest.main()
