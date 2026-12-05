@@ -17,6 +17,7 @@ permissions:
 
 env:
   SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+  CRYPTO_CORE_SHA: 8f75d9ee1b69cd48b478d46ed21eadedf1652bc6
 
 jobs:
   rust-and-python:
@@ -32,7 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: edgepillar/ptlc-crypto-core
-          ref: b5746aecfa46585f75bf2b1e19021f4c248d6bdd
+          ref: ${{ env.CRYPTO_CORE_SHA }}
           path: ptlc-crypto-core
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -43,11 +44,13 @@ jobs:
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git -C ../ptlc-crypto-core rev-parse HEAD)" = b5746aecfa46585f75bf2b1e19021f4c248d6bdd
+          test "$(git -C ../ptlc-crypto-core rev-parse HEAD)" = "$CRYPTO_CORE_SHA"
           rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 fetch
+          cargo +1.100.0 fetch --locked
+          git diff --exit-code -- Cargo.lock
           sha256sum Cargo.lock
           printf 'Source commit: `%s`\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Crypto core commit: `%s`\n' "$CRYPTO_CORE_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Run offline regressions
         working-directory: ptlc-swap-engine
         run: |

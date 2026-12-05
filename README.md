@@ -2483,9 +2483,11 @@ lexically before those checks. The caller controls the ancestor paths.
 
 ## Offline tests
 
-Use the sibling `ptlc-crypto-core` revision pinned in the
-[recovery review](NOM_RECOVERY_REVIEW.md#source-selection), with its dependency
-sources available locally. Set `TMPDIR` to a
+Use [the CI-pinned sibling `ptlc-crypto-core` revision](https://github.com/edgepillar/ptlc-crypto-core/tree/8f75d9ee1b69cd48b478d46ed21eadedf1652bc6)
+with its dependency sources available locally. The tracked `Cargo.lock`
+holds the dependency resolution from the [previous main qualification](https://github.com/edgepillar/ptlc-swap-engine/actions/runs/47543294302).
+Use the source and workspace pins in the [recovery review](NOM_RECOVERY_REVIEW.md#source-selection)
+when reproducing its historical results. Set `TMPDIR` to a
 dedicated scratch directory. The tests use the core's synthetic account-block
 fixtures and local JSON projections of the same signed fields. The recovery
 journal tests kill a child holding the journal lock after each durable
@@ -2498,7 +2500,7 @@ The HTTP tests also require curl and use synthetic replies over an ephemeral
 loopback listener. Set `PTLC_TEST_CURL` to select a trusted executable explicitly.
 
 ```sh
-cargo test --offline --release
+cargo test --locked --offline --release
 ```
 
 [Native recovery journal verification](evidence/nom-recovery-journal.json).
