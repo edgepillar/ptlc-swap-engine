@@ -35,6 +35,9 @@ jobs:
           ref: b5746aecfa46585f75bf2b1e19021f4c248d6bdd
           path: ptlc-crypto-core
           persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.11.14'
       - name: Bind and fetch build inputs
         working-directory: ptlc-swap-engine
         run: |
