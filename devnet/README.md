@@ -24,16 +24,24 @@ checkpoint even when all five roles agree on a replacement.
 ## Account fixtures on pinned upstream revisions
 
 The [offline qualification workflow](../.github/workflows/qualification.yml)
-runs the same four synthetic account tests on RC3 and a pinned go-zenon
-`dev` revision. Each job verifies its upstream commit and Go version
-before staging the account fixtures. The tests cover v1a Unlock, Reclaim
-and payout receipt, along with v1b Create, Unlock, Reclaim and refund credit.
+runs the same account and codec tests on RC3 and a pinned go-zenon `dev`
+revision. Each job verifies its upstream commit and Go version before
+staging the fixtures. Four account tests cover v1a Unlock, Reclaim and
+payout receipt, along with v1b Create, Unlock, Reclaim and refund credit.
 
 The local `dev` run verified the stock source tree and passed the four
 selected tests on Go 1.27.4 for macOS ARM64. The fixture results qualify
 account-block construction and selected validation checks. Live protocol
 execution and independent review have separate evidence requirements.
 [Pinned dev fixture evidence](../evidence/stock-dev-account-fixtures.json).
+
+The codec test uses the [published Rust original-byte corpus](https://github.com/edgepillar/ptlc-crypto-core/blob/8f75d9ee1b69cd48b478d46ed21eadedf1652bc6/tests/nom_original_v1.json)
+at the engine's pinned core revision. Go verifies the block hashes and
+account signatures of the 12 selected originals. Re-serialization keeps
+eight byte sequences and produces canonical bytes for four accepted
+protobuf variants. Rust's existing original-byte tests verify the SHA-256
+of each supplied encoding separately from its block hash.
+[Go and Rust codec evidence](../evidence/nom-original-codec-parity.json).
 
 ## Run the isolated RC3 smoke test
 

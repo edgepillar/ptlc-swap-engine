@@ -93,6 +93,14 @@ jobs:
           ref: ${{ env.GO_ZENON_SHA }}
           path: go-zenon
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: edgepillar/ptlc-crypto-core
+          ref: ${{ env.CRYPTO_CORE_SHA }}
+          path: ptlc-crypto-core
+          sparse-checkout: tests/nom_original_v1.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.FIXTURE_GO_VERSION }}
@@ -103,12 +111,16 @@ jobs:
           [[ "$GO_ZENON_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
+          test "$(git -C ptlc-crypto-core rev-parse HEAD)" = "$CRYPTO_CORE_SHA"
           test "$(go env GOVERSION)" = "go$FIXTURE_GO_VERSION"
           printf 'go-zenon commit: %s\nGo version: %s\n' "$GO_ZENON_SHA" "$(go env GOVERSION)"
-          for file in genesis_candidate v1a_genesis v1a_create v1a_action v1b_nom_actions; do
+          printf 'NoM fixture core commit: %s\n' "$CRYPTO_CORE_SHA"
+          for file in genesis_candidate v1a_genesis v1a_create v1a_action v1b_nom_actions nom_original_codec; do
             install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
               "go-zenon/chain/genesis/research_ptlc_${file}_test.go"
           done
+          install -m 0644 ptlc-crypto-core/tests/nom_original_v1.json \
+            go-zenon/chain/genesis/research_ptlc_nom_original_v1.json
       - name: Fetch module inputs
         working-directory: go-zenon
         run: |
@@ -118,4 +130,4 @@ jobs:
         working-directory: go-zenon
         run: |
           GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 \
-            -run '^TestPtlc(V1aPreparedActions|V1bPreparedNom(Actions|Reclaim|RefundCredit))$' ./chain/genesis
+            -run '^TestPtlc(NomOriginalCodecParity|V1aPreparedActions|V1bPreparedNom(Actions|Reclaim|RefundCredit))$' ./chain/genesis

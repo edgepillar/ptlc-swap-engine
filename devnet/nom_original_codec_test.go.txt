@@ -1,0 +1,110 @@
+package genesis
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"testing"
+
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/types"
+)
+
+//go:embed research_ptlc_nom_original_v1.json
+var ptlcOriginalVectors []byte
+
+func TestPtlcNomOriginalCodecParity(t *testing.T) {
+	const fixtureDigest = "edcc3975e31a9bf51950de5ba969e41e5c1bb8dab34e2b7a6e4079640024c813"
+	digest := sha256.Sum256(ptlcOriginalVectors)
+	if hex.EncodeToString(digest[:]) != fixtureDigest {
+		t.Fatal("NoM original fixture digest changed")
+	}
+	var fixture struct {
+		Schema string `json:"schema"`
+		Cases  []struct {
+			ID         string `json:"id"`
+			Kind       string `json:"kind"`
+			Leg        string `json:"leg"`
+			Expected   string `json:"expected"`
+			WireHex    string `json:"wire_hex"`
+			WireDigest string `json:"wire_sha256"`
+			BlockHash  string `json:"block_hash"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(ptlcOriginalVectors, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.Schema != "ptlc-crypto-core-nom-original-v1" {
+		t.Fatal("unexpected NoM original fixture schema")
+	}
+
+	canonical := make(map[string]string)
+	for _, row := range fixture.Cases {
+		if row.Expected == "valid" && row.Kind == "original" {
+			canonical[row.Leg] = row.WireHex
+		}
+	}
+	if len(canonical) != 2 {
+		t.Fatal("expected a canonical original for each leg")
+	}
+
+	checked, normalized := 0, 0
+	for _, row := range fixture.Cases {
+		if row.Expected != "valid" {
+			continue
+		}
+		checked++
+		t.Run(row.ID, func(t *testing.T) {
+			wire, err := hex.DecodeString(row.WireHex)
+			if err != nil || len(wire) == 0 || len(wire) > 8192 {
+				t.Fatal("invalid original fixture bytes")
+			}
+			digest := sha256.Sum256(wire)
+			if hex.EncodeToString(digest[:]) != row.WireDigest {
+				t.Fatal("original byte digest changed")
+			}
+			hash, err := types.HexToHash(row.BlockHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, err := nom.DeserializeAccountBlock(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if block.Version != 1 || block.BlockType != nom.BlockTypeUserSend ||
+				block.Hash != hash || block.ComputeHash() != hash {
+				t.Fatal("Go decoded a different user-send block hash")
+			}
+			if len(block.PublicKey) != ed25519.PublicKeySize ||
+				types.PubKeyToAddress(block.PublicKey) != block.Address ||
+				!ed25519.Verify(block.PublicKey, hash[:], block.Signature) {
+				t.Fatal("Go could not verify the selected account signature")
+			}
+			serialized, err := block.Serialize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := row.WireHex
+			switch row.Kind {
+			case "duplicate-protobuf-version", "unknown-protobuf-field":
+				want = canonical[row.Leg]
+				if want == "" || want == row.WireHex {
+					t.Fatal("expected distinct original and canonical encodings")
+				}
+				normalized++
+			case "original", "changed-base-plasma", "changed-changes-hash", "changed-total-plasma":
+			default:
+				t.Fatalf("unexpected encoding kind %q", row.Kind)
+			}
+			if hex.EncodeToString(serialized) != want {
+				t.Fatal("Go serialized an unexpected byte sequence")
+			}
+		})
+	}
+	if checked != 12 || normalized != 4 {
+		t.Fatalf("checked %d originals and %d normalizations, want 12 and 4", checked, normalized)
+	}
+	t.Logf("Verified %d selected originals and %d protobuf normalizations", checked, normalized)
+}
