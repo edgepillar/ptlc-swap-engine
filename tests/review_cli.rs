@@ -15,6 +15,9 @@ use sha2::{Digest, Sha256};
 #[path = "../src/bin/common/config.rs"]
 mod cli_config;
 
+#[path = "support/signed_handoff.rs"]
+mod signed_handoff;
+
 fn private_directory(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }

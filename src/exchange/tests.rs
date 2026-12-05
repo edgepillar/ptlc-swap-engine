@@ -9,6 +9,9 @@ use crate::{LegTerms, PreparedTerms, Selection, ShortObservation, Status, Stored
 mod capture;
 mod collection;
 
+#[path = "../../tests/support/fixed_recipient_proxy.rs"]
+mod fixed_recipient_proxy;
+
 fn text(value: &Value) -> &str {
     value.as_str().unwrap()
 }
@@ -211,26 +214,9 @@ fn signed_archive_checks_early_handoff_across_a_long_receive_gap() {
 
     // Reuse the public completion from the retained synthetic direct Unlock.
     // Only its outer account authorization and call wrapper change.
-    let mut direct_selector_and_entry = vec![0xd3, 0x37, 0x91, 0xd3];
-    direct_selector_and_entry.extend_from_slice(&test.terms.short.entry_id);
-    let original = &test.short.unlock.original;
-    let start = original.windows(direct_selector_and_entry.len())
-        .position(|window| window == direct_selector_and_entry).unwrap();
-    let direct = &original[start..start + 164];
-    let abi_word = |value: u8| {
-        let mut word = [0; 32];
-        word[31] = value;
-        word
-    };
-    assert_eq!(direct[36..68], abi_word(64));
-    assert_eq!(direct[68..100], abi_word(64));
-    let mut proxy_data = vec![0x8b, 0xff, 0xc2, 0x16];
-    proxy_data.extend_from_slice(&test.terms.short.entry_id);
-    proxy_data.extend_from_slice(&[0; 12]);
-    proxy_data.extend_from_slice(&test.terms.short.recipient);
-    proxy_data.extend_from_slice(&abi_word(96));
-    proxy_data.extend_from_slice(&abi_word(64));
-    proxy_data.extend_from_slice(&direct[100..]);
+    let proxy_data = fixed_recipient_proxy::fixed_recipient_proxy_data(
+        &test.short.unlock.original, &test.terms.short.entry_id, &test.terms.short.recipient,
+    );
 
     let mut proxy = create.clone();
     proxy["address"] = json!(bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("z").unwrap(), &sender).unwrap());

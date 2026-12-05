@@ -57,6 +57,15 @@ digest refusal. An original signed NoM devnet window for the short
 handoff remains outstanding.
 [Native archive handoff verification](evidence/nom-archived-short-handoff-native.json).
 
+The native archive receipt regression uses a synthetic fixed-recipient
+`ProxyUnlock` with a signed send-confirming momentum at `E_short - 1`.
+It replays two later prefixes at `E_long + 4`, one with a successful
+contract receive and one with a method error. Each receipt preserves the
+earlier timing result and reports the later execution under its own
+policy. The replay checks the selected account capture receipts and
+leaves the recovery journal unchanged.
+[Native CLI regression](tests/support/signed_handoff.rs).
+
 ## Pinned offline evidence
 
 | Review item | Selected revision | Original local coverage |
