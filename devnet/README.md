@@ -96,6 +96,29 @@ frontiers, or inconsistent activation and enforcement fields produce
 `UNRESOLVED` with a reason. The individual reports remain available.
 The report grants no authority to start a swap.
 
+## Qualify an isolated PTLC genesis candidate
+
+RC3 materializes `SporkConfig.Sporks` into the spork contract's initial
+state. The stock fixture uses chain identifier 69 and does not seed the
+PTLC spork. An isolated candidate uses synthetic chain identifier
+69138001 and seeds the existing RC3 PTLC identifier with enforcement
+height 2. RC3 excludes height 1 when it evaluates spork enforcement.
+[Genesis spork materialization](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/genesis/account_block.go#L161-L169).
+[Enforcement predicate](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/momentum/embedded.go#L152-L172).
+
+In a private managed copy of the pinned source, stage the
+[genesis test overlay](genesis_candidate_test.go.txt) as
+`chain/genesis/research_ptlc_genesis_test.go` and run the native
+`TestPtlcDevnetGenesisCandidate` test. The test uses the RC3 JSON loader
+for both stock and candidate inputs. Its unseeded control uses the same
+chain identifier as the candidate to check that seeding changes the
+genesis hash. The test also checks the stored spork record and its
+enforcement predicate on an in-memory ledger at heights 1 and 2. The
+height-2 record is modeled. The resulting evidence concerns genesis
+materialization and enforcement logic. Starting an isolated chain and
+collecting actual delayed or rejected PTLC receives have separate gates.
+[Native genesis candidate qualification](../evidence/rc3-native-ptlc-genesis-candidate.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC

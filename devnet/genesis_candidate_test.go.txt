@@ -1,0 +1,153 @@
+package genesis_test
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/zenon-network/go-zenon/chain/genesis"
+	"github.com/zenon-network/go-zenon/chain/momentum"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/chain/store"
+	"github.com/zenon-network/go-zenon/common/db"
+	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+)
+
+func TestPtlcDevnetGenesisCandidate(t *testing.T) {
+	const (
+		stockChainID     = 69
+		candidateChainID = 69138001
+		enforcement      = 2
+	)
+	stockPath := filepath.Join("..", "..", "docker", "devnet", "genesis.json")
+	raw, err := os.ReadFile(stockPath)
+	if err != nil {
+		t.Fatal("stock genesis unavailable")
+	}
+	if digest := sha256.Sum256(raw); hex.EncodeToString(digest[:]) !=
+		"48d4d8638423ba08e8f2b5ee30be30169fe641f61c690bf29c215ca68a4933d5" {
+		t.Fatal("stock genesis digest differs")
+	}
+
+	load := func(path string) store.Genesis {
+		t.Helper()
+		input, err := genesis.ReadGenesisConfigFromFile(path)
+		if err != nil || input == nil || input.GetGenesisMomentum().Height != 1 {
+			t.Fatal("native RC3 genesis loading failed")
+		}
+		return input
+	}
+	stock := load(stockPath)
+	if stock.ChainIdentifier() != stockChainID ||
+		stock.GetGenesisMomentum().Hash.String() != "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d" {
+		t.Fatal("native stock genesis identity differs")
+	}
+
+	var config map[string]json.RawMessage
+	var sporks genesis.SporkConfig
+	if json.Unmarshal(raw, &config) != nil || json.Unmarshal(config["SporkConfig"], &sporks) != nil {
+		t.Fatal("stock spork configuration cannot be decoded")
+	}
+	for _, entry := range sporks.Sporks {
+		if entry == nil || entry.Id == types.PtlcSpork.SporkId {
+			t.Fatal("stock spork set differs")
+		}
+	}
+	config["ChainIdentifier"] = json.RawMessage(strconv.FormatUint(candidateChainID, 10))
+	encode := func(value any) []byte {
+		t.Helper()
+		wire, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal("genesis candidate cannot be encoded")
+		}
+		return wire
+	}
+	stage := func(wire []byte) store.Genesis {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "genesis.json")
+		if os.WriteFile(file, wire, 0o600) != nil {
+			t.Fatal("test genesis cannot be staged")
+		}
+		return load(file)
+	}
+	control := stage(encode(config))
+	sporks.Sporks = append(sporks.Sporks, &definition.Spork{
+		Id:                types.PtlcSpork.SporkId,
+		Name:              "PTLC local fixture",
+		Description:       "Isolated RC3 genesis qualification",
+		Activated:         true,
+		EnforcementHeight: enforcement,
+	})
+	config["SporkConfig"] = encode(sporks)
+	wire := encode(config)
+	candidate := stage(wire)
+	if candidate.ChainIdentifier() != candidateChainID ||
+		control.ChainIdentifier() != candidateChainID ||
+		candidate.GetGenesisMomentum().Hash == control.GetGenesisMomentum().Hash ||
+		candidate.GetGenesisMomentum().Hash == stock.GetGenesisMomentum().Hash {
+		t.Fatal("candidate does not define a distinct genesis")
+	}
+	checkPtlcGenesisState(t, stock, 0)
+	checkPtlcGenesisState(t, control, 0)
+	checkPtlcGenesisState(t, candidate, enforcement)
+	t.Logf("candidate_chain=%d genesis_sha256=%x momentum=%s enforcement=%d",
+		candidate.ChainIdentifier(), sha256.Sum256(wire), candidate.GetGenesisMomentum().Hash, enforcement)
+}
+
+// Check the ledger predicate with in-memory frontier records. The height-two
+// record is a modeled read context for the predicate.
+func checkPtlcGenesisState(t *testing.T, input store.Genesis, enforcement uint64) {
+	t.Helper()
+	ledger := db.NewMemDBManager(db.NewMemDB())
+	t.Cleanup(func() {
+		if ledger.Stop() != nil {
+			t.Error("test ledger could not close")
+		}
+	})
+	if ledger.Add(input.GetGenesisTransaction()) != nil {
+		t.Fatal("genesis transaction cannot be applied to the in-memory ledger")
+	}
+	state := momentum.NewStore(input, ledger.Frontier())
+	active, err := state.IsSporkActive(types.PtlcSpork)
+	if err != nil || active {
+		t.Fatal("PTLC must remain inactive at genesis")
+	}
+	sporks, err := state.GetAllDefinedSporks()
+	if err != nil {
+		t.Fatal("cannot read materialized spork state")
+	}
+	var count int
+	for _, entry := range sporks {
+		if entry.Id == types.PtlcSpork.SporkId {
+			count++
+			if !entry.Activated || entry.EnforcementHeight != enforcement {
+				t.Fatal("materialized PTLC spork state differs")
+			}
+		}
+	}
+	if (enforcement == 0 && count != 0) || (enforcement != 0 && count != 1) {
+		t.Fatal("materialized PTLC spork count differs")
+	}
+	first := input.GetGenesisMomentum()
+	next := &nom.Momentum{
+		Version:         first.Version,
+		ChainIdentifier: first.ChainIdentifier,
+		Height:          first.Height + 1,
+		PreviousHash:    first.Hash,
+		TimestampUnix:   first.TimestampUnix + 10,
+	}
+	next.EnsureCache()
+	next.Hash = next.ComputeHash()
+	if ledger.Add(&nom.MomentumTransaction{Momentum: next, Changes: db.NewPatch()}) != nil {
+		t.Fatal("modeled frontier could not be added to the in-memory ledger")
+	}
+	active, err = momentum.NewStore(input, ledger.Frontier()).IsSporkActive(types.PtlcSpork)
+	if err != nil || active != (enforcement == next.Height) {
+		t.Fatal("PTLC enforcement at the modeled frontier differs")
+	}
+}

@@ -1,0 +1,63 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "candidate_chain_id": 69138001,
+  "candidate_genesis_momentum": "1da6b012bd4b365a0e78f7bbe3e7bae1e50bf4ce93c4f80e0c38451fab5dd2e9",
+  "candidate_genesis_sha256": "cfb19d9312fc7a7166b6a11edd025f2f957c4b1344b58c536f5918fca364c041",
+  "checks": {
+    "candidate_active_at_modeled_height_two": true,
+    "candidate_genesis_differs_from_same_chain_unseeded_control": true,
+    "candidate_inactive_at_height_one": true,
+    "stock_inactive_at_heights_one_and_two": true,
+    "unseeded_control_inactive_at_heights_one_and_two": true
+  },
+  "enforcement_height": 2,
+  "go_manifest_sha256": {
+    "go.mod": "d7236f557a84f8b81e555e9a0e2e3253df09a56603ea241c191cb8883383e1c7",
+    "go.sum": "ab370c6e6453903a8f12fc6ddf025613161ed53406f056ee738abc7ca012a32f"
+  },
+  "go_version": "go1.25.14 darwin/arm64",
+  "initial_setup_failure": {
+    "command": {
+      "actual_exit": 1,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 1422,
+        "sha256": "0cfce652f6ec8ac6ea36f8310dfbdd1410c62d00d1ca39636c02bba3dea29102"
+      },
+      "stdout": {
+        "bytes": 1508,
+        "sha256": "4143b8a239f9d4de23561c9010b40a91069d1891d634647b15820804d8a78f6e"
+      }
+    },
+    "missing_local_proxy_dependency": "github.com/btcsuite/btcd/chaincfg/chainhash@v1.0.1"
+  },
+  "live_node_startup": "NOT_RUN",
+  "live_ptlc_scenarios": "NOT_ESTABLISHED",
+  "schema": "ptlc-rc3-native-genesis-candidate-v1",
+  "scope": "offline_native_genesis_loader_and_in_memory_enforcement_predicate",
+  "source_pins": {
+    "go_sha256": "55770db639faa42f3ebc998ac583b008f7ff2b4bbb9dbb8a76511a9a6ffa4a19",
+    "overlay_sha256": "12adac94b013803397e2d403a41321beb7e9c19b4b94d0eb87954ce203b0d5f4",
+    "source_archive_sha256": "31a5d17e077e984a3fc81be63ffbef49e9b71d51618453a90fbb8fafe3ccafda"
+  },
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "stock_chain_id": 69,
+  "stock_genesis_momentum": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+  "stock_genesis_sha256": "48d4d8638423ba08e8f2b5ee30be30169fe641f61c690bf29c215ca68a4933d5",
+  "target": "darwin-arm64",
+  "test": "TestPtlcDevnetGenesisCandidate",
+  "test_command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 1422,
+      "sha256": "0d54e654fbf1e58c20c8fe32385f0d545412cf21a50a3a5c9004c0e752c41273"
+    },
+    "stdout": {
+      "bytes": 15348,
+      "sha256": "9ee804c2d2d819b668c15d3addfed59f856fbb1ca9d53feef84e35354566060f"
+    }
+  }
+}
