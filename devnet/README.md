@@ -187,6 +187,17 @@ has simulated coverage. The actual staged observation returned
 `NOT_STARTED`.
 [Candidate observer qualification](../evidence/rc3-read-only-candidate-observer.json).
 
+The `plan` mode of `devnet/start_candidate.py` checks the same receipts
+before presenting the startup order. Startup uses the exact staged
+container IDs in four groups. The first pillar selects momentum 2.
+Each subsequent group must match that momentum and the selected
+genesis and configuration before the next group starts. A mismatch
+holds the remaining roles. The native Docker preflight verified the
+five created roles. Group startup and the mismatch path were
+exercised through simulated Docker calls.
+[Docker container start](https://docs.docker.com/reference/cli/docker/container/start/).
+[Pinned startup qualification](../evidence/rc3-candidate-pinned-startup-plan.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC

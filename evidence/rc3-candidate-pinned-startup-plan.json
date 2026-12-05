@@ -1,0 +1,77 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "compose_plan_sha256": "40797fe19accea8970b34d20747e960d0f59418791fc668b0c7e99e7a4324bed",
+  "created_roles": 5,
+  "genesis_momentum": "1da6b012bd4b365a0e78f7bbe3e7bae1e50bf4ce93c4f80e0c38451fab5dd2e9",
+  "image_id": "sha256:3583dfde2c43640e75bf124e430879d43ffd3086b1b13b1f3b3338b6505f27bb",
+  "live_startup": "NOT_RUN",
+  "offline_suite": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 3847,
+        "sha256": "64d84e1eed49e16a661b5e661271c2874c0978d94e3205be319ebd85991230fc"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "passed": 37
+  },
+  "ptlc_live_scenarios": "NOT_ESTABLISHED",
+  "runtime": "NOT_STARTED",
+  "schema": "ptlc-rc3-candidate-startup-v1",
+  "scope": "read_only_startup_plan_and_simulated_sequential_start",
+  "source_pins": {
+    "devnet/observe_candidate.py": "f3b9b49b4931a431740c700f6dbef1b3ee8f1b7529cf131ea5262ef42b418d48",
+    "devnet/runner.py": "cef84ec370d7011c9393f87855f0802aea2dfd0becf81e3dc5d2b60a4985d959",
+    "devnet/stage_candidate.py": "d8a1f0696d739f599bb93871cb104006ba52743440b908de53e74e42fe52ae1c",
+    "devnet/start_candidate.py": "b2c08d052b43572cc0606bf37ffb709ef110cc7caf1a2ba5953307e76ae50944",
+    "devnet/test_start_candidate.py": "1b262a04a60faba846e631f4a1062f526fbe3b1de8c3872fb7ee90d64348aa41",
+    "evidence/rc3-candidate-compose-preflight.json": "f92b1bb2f5c77de247f18f0a3a2d8ed6cc3eab167d27c72e9a2b3155802b9229",
+    "evidence/rc3-staged-local-ptlc-candidate.json": "e599234fa4fe24880079562742b345ba77ccc2ac54e7a4dda2d2bb14357c351d"
+  },
+  "started_roles": 0,
+  "startup_order": [
+    [
+      "pillar"
+    ],
+    [
+      "observer",
+      "rpc"
+    ],
+    [
+      "pillar2"
+    ],
+    [
+      "pillar3"
+    ]
+  ],
+  "startup_preflight": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 443,
+      "sha256": "416b9dc5b17a3e3ff07a8762eeb61cddf855d1d72e011073b2e9217963d61124"
+    }
+  },
+  "unstarted_role_postcheck": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 486,
+      "sha256": "941958b84b24cdc28eecd41548d37f9e1b82c1069c9d4a33e89059d059d67889"
+    }
+  }
+}

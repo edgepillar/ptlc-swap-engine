@@ -32,17 +32,26 @@ def read_staged(path, record, plan):
     return staged
 
 
-def observe_candidate(docker, plan, image, genesis, staged, expected_config):
+def verified_staged_roles(docker, plan, image, genesis, staged):
     network_id, containers = candidate_resources(docker, plan, image, genesis)
     require(network_id == staged["network_id"], "Candidate network identity changed after staging")
     network_name = docker.project + "_devnet"
-    states = {}
     for role, container in containers.items():
         require(container["Id"] == staged["roles"][role]["container_id"], "Candidate role identity changed after staging")
         verify_container_settings(container, docker.project, role, network_name,
                                   plan["compose_model"]["services"][role], plan["image_id"])
-        states[role] = container["State"]["Status"]
+    return containers
 
+
+def verify_role_config(docker, role, expected):
+    config = docker.compose("exec", "-T", "--interactive=false", role, "/usr/bin/busybox",
+                            "sha256sum", LIBP2P_CONFIG).decode("ascii").split()
+    require(config == [expected, LIBP2P_CONFIG], "Running candidate role configuration differs")
+
+
+def observe_candidate(docker, plan, image, genesis, staged, expected_config):
+    containers = verified_staged_roles(docker, plan, image, genesis, staged)
+    states = {role: container["State"]["Status"] for role, container in containers.items()}
     report = {"schema": "ptlc-rc3-candidate-observation-v1", "roles": states,
               "image_id": plan["image_id"], "genesis_momentum": plan["genesis_momentum"],
               "compose_plan_sha256": plan["compose_plan_sha256"], "action_permission": "none"}
@@ -53,9 +62,7 @@ def observe_candidate(docker, plan, image, genesis, staged, expected_config):
         return {**report, "runtime": "INCOMPLETE", "reason": "not_all_roles_running"}
 
     for role in containers:
-        config = docker.compose("exec", "-T", "--interactive=false", role, "/usr/bin/busybox",
-                                "sha256sum", LIBP2P_CONFIG).decode("ascii").split()
-        require(config == [expected_config[role], LIBP2P_CONFIG], "Running candidate role configuration differs")
+        verify_role_config(docker, role, expected_config[role])
         require(docker.momentum_hash(role, 1) == plan["genesis_momentum"], "Running candidate genesis differs")
     samples = {role: docker.observe_ptlc_state(role) for role in containers}
     return {**report, "runtime": "READ_ONLY_OBSERVED", "reported_ptlc_spork": samples,
