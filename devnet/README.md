@@ -296,6 +296,13 @@ momentum hashes, signatures and genesis producer declarations.
 Retain the emitted page manifest in the approved task store.
 [Five page manifests and native archive verification](../evidence/rc3-prepared-archive-page.json).
 
+For a second source, add `corroborating_capture` with its own
+`capture_plan`, `page`, `request` and `reply`. Its source and RPC ID must
+be distinct. Its chain, anchor, end and reported producer keys must
+match the same selected page. The resulting manifest retains both
+exchanges for the Rust reader to verify separately.
+[Two retained exchanges on one page of the signed archive](../evidence/rc3-prepared-corroborating-capture.json).
+
 ## Prepare the archive review input
 
 Use `prepare_archive_review.py REVIEW_PLAN.json` to assemble retained

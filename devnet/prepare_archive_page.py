@@ -15,6 +15,9 @@ from prepare_archive_review import (
 from runner import Refused, require
 
 
+CAPTURE_FIELDS = {"capture_plan", "page", "request", "reply"}
+
+
 def load_json(body):
     return json.loads(body.decode("utf-8"), object_pairs_hook=unique_object)
 
@@ -34,30 +37,32 @@ def producer_selection(sampled, anchor, producers):
     return digest.hexdigest()
 
 
-def check_producers(selected, sampled, anchor, end, rows):
+def selected_producers(selected, sampled, anchor, end):
     check_keys(selected, {"schema", "chain_id", "source_id", "anchor", "end", "producers"})
     require(selected["schema"] == "ptlc-nom-archive-producer-pins-v1"
             and type(selected["chain_id"]) is int and selected["chain_id"] == sampled["chain_id"]
             and selected["source_id"] == sampled["source_id"] and selected["anchor"] == anchor
             and selected["end"] == end, "Producer selection differs from the planned page")
     producers = selected["producers"]
-    require(isinstance(producers, list) and len(producers) == len(rows), "Producer selection does not cover the page")
+    require(isinstance(producers, list) and len(producers) == end["height"] - anchor["height"],
+            "Producer selection does not cover the page")
     for producer in producers:
         check_keys(producer, {"momentum", "public_key"})
         check_momentum(producer["momentum"])
         check_hash(producer["public_key"])
-    ordered = sorted(producers, key=lambda producer: producer["momentum"]["height"])
-    for selected_producer, row in zip(ordered, rows):
+    return sorted(producers, key=lambda producer: producer["momentum"]["height"])
+
+
+def check_records(producers, chain_id, rows):
+    require(len(producers) == len(rows), "Producer selection does not cover the page")
+    for selected_producer, row in zip(producers, rows):
         require(selected_producer["momentum"] == {"height": row["height"], "hash": row["hash"]}
-                and type(row["chainIdentifier"]) is int and row["chainIdentifier"] == sampled["chain_id"]
+                and type(row["chainIdentifier"]) is int and row["chainIdentifier"] == chain_id
                 and base64.b64decode(row["publicKey"], validate=True).hex() == selected_producer["public_key"],
                 "Archive record differs from the selected producer")
-    return ordered
 
 
-def prepare(inputs):
-    check_keys(inputs, {"schema", "capture_plan", "page", "request", "reply", "producers"})
-    require(inputs["schema"] == "ptlc-nom-archive-page-input-v1", "Invalid archive page input schema")
+def read_capture(inputs):
     sampled = load_json(read_pinned(inputs["capture_plan"], MAX_CONFIG_BYTES))
     anchor, end, request, (request_id, start, count) = selected_capture_page(sampled, inputs["page"])
     check_hash(sampled["source_id"])
@@ -67,14 +72,33 @@ def prepare(inputs):
     reply = read_pinned(inputs["reply"], MAX_REPLY_BYTES)
     require(check_page(reply, request_id, start, count, anchor["hash"]) == end["hash"],
             "Retained reply end differs from the capture plan")
-    selected = load_json(read_pinned(inputs["producers"], MAX_CONFIG_BYTES))
-    records = checked_result(reply, request_id)["list"]
-    producers = check_producers(selected, sampled, anchor, end, records)
-    manifest = {"schema": "ptlc-nom-momentum-page-v1", "chain_id": sampled["chain_id"], "end": end,
-                "history": {"source_id": sampled["source_id"], "anchor": anchor, "producers": producers},
-                "producer_selection": producer_selection(sampled, anchor, producers),
-                "request_id": request_id, "request": inputs["request"]["path"], "reply": inputs["reply"]["path"],
+    exchange = {"source_id": sampled["source_id"], "request_id": request_id,
+                "request": inputs["request"]["path"], "reply": inputs["reply"]["path"],
                 "exchange_sha256": {"request": inputs["request"]["sha256"], "reply": inputs["reply"]["sha256"]}}
+    return sampled, anchor, end, exchange, checked_result(reply, request_id)["list"]
+
+
+def prepare(inputs):
+    check_keys(inputs, CAPTURE_FIELDS | {"schema", "producers"}, {"corroborating_capture"})
+    require(inputs["schema"] == "ptlc-nom-archive-page-input-v1", "Invalid archive page input schema")
+    sampled, anchor, end, exchange, rows = read_capture(inputs)
+    selected = load_json(read_pinned(inputs["producers"], MAX_CONFIG_BYTES))
+    producers = selected_producers(selected, sampled, anchor, end)
+    check_records(producers, sampled["chain_id"], rows)
+    source_id = exchange.pop("source_id")
+    manifest = {**exchange, "schema": "ptlc-nom-momentum-page-v1", "chain_id": sampled["chain_id"], "end": end,
+                "history": {"source_id": source_id, "anchor": anchor, "producers": producers},
+                "producer_selection": producer_selection(sampled, anchor, producers)}
+    if "corroborating_capture" in inputs:
+        corroborating = inputs["corroborating_capture"]
+        check_keys(corroborating, CAPTURE_FIELDS)
+        peer, peer_anchor, peer_end, peer_exchange, peer_rows = read_capture(corroborating)
+        require(peer["chain_id"] == sampled["chain_id"] and peer_anchor == anchor and peer_end == end,
+                "Corroborating capture selects a different page")
+        require(peer_exchange["source_id"] != source_id and peer_exchange["request_id"] != exchange["request_id"],
+                "Archive corroboration requires a distinct source and request")
+        check_records(producers, sampled["chain_id"], peer_rows)
+        manifest["corroborating_exchange"] = peer_exchange
     encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
     require(len(encoded) <= MAX_CONFIG_BYTES, "Prepared page exceeds the reader input bound")
     return encoded
