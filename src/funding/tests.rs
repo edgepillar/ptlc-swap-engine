@@ -110,6 +110,23 @@ fn disclosure_timing_refuses_unbound_terms_zero_delays_and_overflow() {
     assert_eq!(test.funding.disclosure_timing(&test.terms, &test.assets, 899, budget), Err(TimingError::Agreement));
 }
 
+#[test]
+fn send_confirmed_disclosure_timing_checks_both_expiries_without_a_receive_budget() {
+    let test = inputs();
+    let assess = |reference_time, long_confirmation_seconds| test.funding.send_confirmed_disclosure_timing(
+        &test.terms, &test.assets, reference_time,
+        SendConfirmedDisclosureBudget { short_confirmation_seconds: 100, long_confirmation_seconds },
+    ).unwrap();
+    let valid = assess(899, 1000);
+    assert_eq!(valid.short, ConfirmationWindow { bound: 999, expires_at: 1000 });
+    assert_eq!(valid.long, ConfirmationWindow { bound: 1999, expires_at: 2000 });
+    assert!(valid.short.fits() && valid.long.fits());
+    let long_at_expiry = assess(899, 1001);
+    assert!(long_at_expiry.short.fits() && !long_at_expiry.long.fits());
+    let short_at_expiry = assess(900, 900);
+    assert!(!short_at_expiry.short.fits() && short_at_expiry.long.fits());
+}
+
 fn encoded_address(address: &[u8; 20]) -> String {
     bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("z").unwrap(), address).unwrap()
 }

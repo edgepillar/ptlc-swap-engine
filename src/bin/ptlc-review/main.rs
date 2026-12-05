@@ -46,6 +46,7 @@ struct Limits {
     maximum_age_seconds: u64,
     minimum_successors: u64,
     disclosure_budget: Option<funding::DisclosureBudget>,
+    send_confirmed_disclosure_budget: Option<funding::SendConfirmedDisclosureBudget>,
     long_confirmation_after_short_seconds: Option<NonZeroU64>,
     minimum_short_send_successors: Option<u64>,
     #[serde(default)]
@@ -200,14 +201,20 @@ fn evaluate<'terms>(
         let replay = &evaluated.reconciliation;
         report["credit_evidence"] = report::credit_evidence(&replay.previous, &replay.current);
     }
+    let timing_error = |error| match error {
+        funding::TimingError::Agreement => "timing_agreement",
+        funding::TimingError::Policy => "timing_policy",
+        funding::TimingError::Overflow => "timing_overflow",
+    };
     if let Some(budget) = limits.disclosure_budget {
         let timing = inputs.funding.disclosure_timing(terms, &inputs.assets, policy.reference_time, budget)
-            .map_err(|error| match error {
-                funding::TimingError::Agreement => "timing_agreement",
-                funding::TimingError::Policy => "timing_policy",
-                funding::TimingError::Overflow => "timing_overflow",
-            })?;
+            .map_err(timing_error)?;
         report["disclosure_timing"] = report::disclosure_timing(budget, timing);
+    }
+    if let Some(budget) = limits.send_confirmed_disclosure_budget {
+        let timing = inputs.funding.send_confirmed_disclosure_timing(terms, &inputs.assets, policy.reference_time, budget)
+            .map_err(timing_error)?;
+        report["send_confirmed_disclosure_timing"] = report::send_confirmed_disclosure_timing(budget, timing);
     }
     if limits.include_funding_sequence {
         report["funding_sequence"] = report::funding_sequence(&evaluated.reconciliation);

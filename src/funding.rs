@@ -56,7 +56,7 @@ impl Opening {
             && assets.matches(terms.agreement_digest)
     }
 
-    /// Compare caller-selected delay bounds for a prospective disclosure path.
+    /// Compare delay bounds for a prospective path through the short contract receive.
     ///
     /// The reference time and delay bounds are assumptions supplied by the caller.
     /// A positive margin conveys no admission, settlement, or action authority.
@@ -67,17 +67,46 @@ impl Opening {
         reference_time: u64,
         budget: DisclosureBudget,
     ) -> Result<DisclosureTiming, TimingError> {
+        self.disclosure_timing_with_observation(terms, assets, reference_time,
+            SendConfirmedDisclosureBudget {
+                short_confirmation_seconds: budget.short_confirmation_seconds,
+                long_confirmation_seconds: budget.long_confirmation_seconds,
+            }, Some(budget.short_execution_observation_seconds))
+    }
+
+    /// Compare prospective bounds for a long handoff after the verified short send.
+    ///
+    /// The short budget covers obtaining and verifying the selected confirmation.
+    /// A positive margin conveys no admission, settlement, or action authority.
+    pub fn send_confirmed_disclosure_timing(
+        &self,
+        terms: &PreparedTerms,
+        assets: &AssetOpening,
+        reference_time: u64,
+        budget: SendConfirmedDisclosureBudget,
+    ) -> Result<DisclosureTiming, TimingError> {
+        self.disclosure_timing_with_observation(terms, assets, reference_time, budget, None)
+    }
+
+    fn disclosure_timing_with_observation(
+        &self,
+        terms: &PreparedTerms,
+        assets: &AssetOpening,
+        reference_time: u64,
+        budget: SendConfirmedDisclosureBudget,
+        observation_seconds: Option<u64>,
+    ) -> Result<DisclosureTiming, TimingError> {
         if !self.is_bound_to(terms, assets) {
             return Err(TimingError::Agreement);
         }
-        if [reference_time, budget.short_confirmation_seconds, budget.short_execution_observation_seconds,
-            budget.long_confirmation_seconds].contains(&0)
+        if [reference_time, budget.short_confirmation_seconds, budget.long_confirmation_seconds].contains(&0)
+            || observation_seconds == Some(0)
         {
             return Err(TimingError::Policy);
         }
         let short_bound = reference_time.checked_add(budget.short_confirmation_seconds)
             .ok_or(TimingError::Overflow)?;
-        let long_bound = short_bound.checked_add(budget.short_execution_observation_seconds)
+        let long_bound = short_bound.checked_add(observation_seconds.unwrap_or(0))
             .and_then(|time| time.checked_add(budget.long_confirmation_seconds))
             .ok_or(TimingError::Overflow)?;
         Ok(DisclosureTiming {
@@ -92,6 +121,13 @@ impl Opening {
 pub struct DisclosureBudget {
     pub short_confirmation_seconds: u64,
     pub short_execution_observation_seconds: u64,
+    pub long_confirmation_seconds: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendConfirmedDisclosureBudget {
+    pub short_confirmation_seconds: u64,
     pub long_confirmation_seconds: u64,
 }
 

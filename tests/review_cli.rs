@@ -3324,6 +3324,7 @@ fn offline_disclosure_timing_is_bound_into_the_review_receipt() {
     assert!(prior.status.success());
     let prior: Value = serde_json::from_slice(&prior.stdout).unwrap();
     assert!(prior.get("disclosure_timing").is_none());
+    assert!(prior.get("send_confirmed_disclosure_timing").is_none());
 
     let reference_time = config["policy"]["reference_time"].as_u64().unwrap();
     let short_expiry = config["agreement"]["short"]["expires_at"].as_u64().unwrap();
@@ -3332,6 +3333,9 @@ fn offline_disclosure_timing_is_bound_into_the_review_receipt() {
     config["policy"]["disclosure_budget"] = json!({
         "short_confirmation_seconds":2, "short_execution_observation_seconds":observation,
         "long_confirmation_seconds":3,
+    });
+    config["policy"]["send_confirmed_disclosure_budget"] = json!({
+        "short_confirmation_seconds":2, "long_confirmation_seconds":3,
     });
     write(&config);
     let output = make_receipt(&input);
@@ -3343,12 +3347,22 @@ fn offline_disclosure_timing_is_bound_into_the_review_receipt() {
         "short":{"confirmation_bound":reference_time + 2,"expires_at":short_expiry,"fits":true},
         "long":{"confirmation_bound":long_expiry,"expires_at":long_expiry,"fits":false},
     }));
+    assert_eq!(document["payload"]["report"]["send_confirmed_disclosure_timing"], json!({
+        "short_confirmation_seconds":2, "long_confirmation_seconds":3, "action_permission":"none",
+        "short":{"confirmation_bound":reference_time + 2,"expires_at":short_expiry,"fits":true},
+        "long":{"confirmation_bound":reference_time + 5,"expires_at":long_expiry,"fits":true},
+    }));
     fs::write(&receipt, output.stdout).unwrap();
     assert!(verify_receipt(&input, &receipt).status.success());
 
     // The receipt binds each supplied assumption even when both bounds stay equal.
     config["policy"]["disclosure_budget"]["short_execution_observation_seconds"] = json!(observation - 1);
     config["policy"]["disclosure_budget"]["long_confirmation_seconds"] = json!(4);
+    write(&config);
+    assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
+    config["policy"]["disclosure_budget"]["short_execution_observation_seconds"] = json!(observation);
+    config["policy"]["disclosure_budget"]["long_confirmation_seconds"] = json!(3);
+    config["policy"]["send_confirmed_disclosure_budget"]["long_confirmation_seconds"] = json!(4);
     write(&config);
     assert_error(verify_receipt(&input, &receipt), "receipt_mismatch");
     assert_eq!(retained_files(&root), original_archives);
@@ -3368,7 +3382,16 @@ fn disclosure_timing_refuses_invalid_bounds_and_a_stale_view() {
     config["policy"]["disclosure_budget"]["short_execution_observation_seconds"] = json!(u64::MAX);
     write(&config);
     assert_error(review(&input), "timing_overflow");
-    config["policy"]["disclosure_budget"]["short_execution_observation_seconds"] = json!(1);
+    config["policy"].as_object_mut().unwrap().remove("disclosure_budget");
+    config["policy"]["send_confirmed_disclosure_budget"] = json!({
+        "short_confirmation_seconds":1, "long_confirmation_seconds":0,
+    });
+    write(&config);
+    assert_error(review(&input), "timing_policy");
+    config["policy"]["send_confirmed_disclosure_budget"]["long_confirmation_seconds"] = json!(u64::MAX);
+    write(&config);
+    assert_error(review(&input), "timing_overflow");
+    config["policy"]["send_confirmed_disclosure_budget"]["long_confirmation_seconds"] = json!(1);
     config["policy"]["reference_time"] = json!(707);
     write(&config);
     assert_error(review(&input), "stale_tip");

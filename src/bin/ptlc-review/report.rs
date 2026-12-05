@@ -437,6 +437,17 @@ pub(super) fn disclosure_timing(budget: funding::DisclosureBudget, timing: fundi
     })
 }
 
+pub(super) fn send_confirmed_disclosure_timing(
+    budget: funding::SendConfirmedDisclosureBudget, timing: funding::DisclosureTiming,
+) -> Value {
+    json!({
+        "short_confirmation_seconds":budget.short_confirmation_seconds,
+        "long_confirmation_seconds":budget.long_confirmation_seconds,
+        "short":window(timing.short), "long":window(timing.long),
+        "action_permission":"none",
+    })
+}
+
 pub(super) fn after_short_claim(budget: NonZeroU64, timing: Option<AfterShortClaim>) -> Value {
     let observed = timing.map(|timing| json!({
         "short_receive_hash":hex(&timing.short_receive_hash),

@@ -1311,6 +1311,22 @@ two confirmation bounds and expirations, and `action_permission: "none"`.
 Receipts bind this report to the selected agreement, view, and reference time.
 The policy relies on separately justified delay bounds and clock assumptions.
 
+Set `policy.send_confirmed_disclosure_budget` to estimate the early path.
+Supply `short_confirmation_seconds` for short preparation through
+verification of the short send's confirming momentum, and
+`long_confirmation_seconds` for long preparation through long confirmation.
+Both must be positive. The short confirmation bound starts at the checked
+reference time. The long bound adds the long budget to that short bound.
+Both bounds must fall strictly before their respective expirations.
+
+Both budget objects may be supplied together. The receipt binds the early
+bounds and assumptions under `send_confirmed_disclosure_timing`, with
+`action_permission: "none"`. This is a prospective estimate. At handoff,
+verify the actual short send and its witness and check the live timing,
+entry, and authority requirements. A known receive rejection follows its
+separate policy.
+[Native timing and receipt verification](evidence/nom-send-confirmed-disclosure-timing.json).
+
 #### Check the long confirmation window and short settlement
 
 Set `policy.long_confirmation_after_short_seconds` to a positive integer

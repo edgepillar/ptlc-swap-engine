@@ -1,0 +1,48 @@
+{
+  "application_core": "NO_GO",
+  "base_revision": "22193439f7d3a2baeb501623c340db005c6049b0",
+  "core_revision": "520d3819cf090c20556cde085b23596365c1d981",
+  "funding_library": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 33164,
+        "sha256": "b36499295c280e87d8d53f53d9f54faf9bcbba89d1eecb95fa9e769fb152f5dd"
+      },
+      "stdout": {
+        "bytes": 1139,
+        "sha256": "633d6bb34bfe8149b4ccd6bd57172e1289baba7b4bf5dea79b54f263f6c65b20"
+      }
+    },
+    "passed": 11
+  },
+  "live_ptlc_scenarios": "NOT_ESTABLISHED",
+  "review_cli": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 41489,
+        "sha256": "6fbe394c0f7a861efb70405cbbeb5534cef54acf05870c0dfbd727d6c694eac7"
+      },
+      "stdout": {
+        "bytes": 7318,
+        "sha256": "3d0d3eb258ecac9f8abb54031bb802aba5a04cf92e0e36898edebb3d38154f88"
+      }
+    },
+    "passed": 59,
+    "ptlc_review_sha256": "b13f668a4f0a3449d8f663805bfd84248ec04f8792d369ed15baf67aa47bb86a"
+  },
+  "schema": "ptlc-send-confirmed-disclosure-timing-qualification-v1",
+  "scope": "prospective_timing_and_receipt_binding_with_synthetic_offline_evidence",
+  "source_sha256": {
+    "src/bin/ptlc-review/main.rs": "75446e07e1df8224ba092679daab50fb3ec9881ce8d9bbcf23136ad4f88139d7",
+    "src/bin/ptlc-review/report.rs": "ecf9d503a6c46312a9b37e8bf3854cbe771f135076d0b555129f0c18b6527b24",
+    "src/funding.rs": "73d3e1a09aaf37a6c0774d7932d45917a20a5585b7ada4b4d3dbdfdad21be9e6",
+    "src/funding/tests.rs": "8daf418ce6c6d7238fdd4f189946462b44015496e719dc26d727dca994eacbf7",
+    "tests/review_cli.rs": "9e432871ba302b07e2a1144d164c92ee6ebefaeab6cee5be1cd79285705407f8"
+  },
+  "target": "aarch64-apple-darwin",
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}
