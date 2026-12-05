@@ -389,6 +389,13 @@ receipt digest and `action_permission: "none"`. Keep the original preparation
 plan and capture receipts alongside the native receipt to replay source and
 exchange selection during preparation.
 
+The native commands reproduced two retained stock RC3 reports byte for byte.
+The first covers five pages and 299 signed successors corroborated by two
+roles of one local devnet. The second covers an embedded-contract send and
+its receive, using the original by-hash request and reply pairs. Receipt
+verification passed for both archives.
+[Retained RC3 receipt qualification](../evidence/rc3-retained-archive-receipt.json).
+
 For an observation-driven two-role capture, supply
 `candidate_capture_plans` with `primary` and `corroborating`
 references, each containing `path` and `sha256`. Use the
