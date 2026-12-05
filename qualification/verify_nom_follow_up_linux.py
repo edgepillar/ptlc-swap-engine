@@ -320,8 +320,8 @@ def check_handoff_receipt_macos(object_roots, engine, revision, report, *, scope
 def check_selected_handoff(object_roots, engine, core, *, scope="selected-handoff", evidence_revision=None):
     receipt_scope = scope in RECEIPT_SCOPES
     if evidence_revision is not None:
-        require(receipt_scope and not object_roots and GIT_ID.fullmatch(evidence_revision),
-                "Source-only verification needs an exact receipt evidence revision")
+        require(receipt_scope and GIT_ID.fullmatch(evidence_revision),
+                "Pinned verification needs an exact receipt evidence revision")
 
     def read_evidence(name):
         path = f"evidence/{name}"
@@ -396,6 +396,8 @@ def check_selected_handoff(object_roots, engine, core, *, scope="selected-handof
                 "Evidence revision does not contain the tested engine revision")
         require(read_blob(engine, engine_revision, f"evidence/{mac_name}") == mac_raw,
                 "macOS evidence differs from the tested source revision")
+
+    if evidence_revision is not None and not object_roots:
         expected = workspace_files(engine, core, revisions)
         manifest = source_inventory(expected)
         require(len(manifest) == selected["source_manifest_bytes"]

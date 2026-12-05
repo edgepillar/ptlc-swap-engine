@@ -635,6 +635,29 @@ The checker matches the original native streams and verifies the source
 projection. With Git objects alone, `--source-only "$EVIDENCE_REVISION"`
 verifies the source inventory and reports the recorded counts.
 
+## Receipt chain verification
+
+The [pinned receipt chain](qualification/nom-handoff-receipt-chain-v1.json)
+binds the ten macOS and Linux report pairs from saved receipt linking
+through retained outcome reconciliation. The short-send depth report is
+the initial digest link. Each pair is checked at its evidence commit and
+at the terminal engine revision `8131fb8dbbc4f57bdb2217e52b236476cf44a31c`.
+The checker verifies the ancestry, engine and core tree pins, test inputs,
+and the digest link to each preceding Linux report.
+
+```sh
+python3 -B qualification/verify_nom_handoff_receipt_chain.py --core "$CORE_REPO"
+```
+
+This mode reads pinned Git objects and reports both original-stream fields
+as `NOT_SUPPLIED`. To verify archived streams, repeat `--object-root` for
+the retained object directories. This also checks the recorded failed
+attempt streams where present. A missing or mismatched required object
+fails the archive check. The short-send depth anchor is checked as a
+report digest link. Test counts are per receipt and overlap across runs.
+The output includes the manifest SHA-256 for matching a review to the
+selected evidence. Independent review of the engine remains open.
+
 ## External review of the frozen reference
 
 `mrstockholmz` reported source review and execution at frozen reference
