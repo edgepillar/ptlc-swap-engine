@@ -8,7 +8,7 @@ use serde_json::{Value, json, value::RawValue};
 use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 
-use crate::{Error as JournalError, Hash, JournalEvidence, RecoveryJournal, ShortEvidence, rpc,
+use crate::{Error as JournalError, Hash, JournalEvidence, RecoveryJournal, ShortEvidence, payout, rpc,
     scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, check_momentum_page_request, checked_by_hash_result, checked_result}};
 
 /// Maximum number of successors beyond the selected anchor.
@@ -383,11 +383,27 @@ pub struct PinnedArchive {
     successors: Vec<CheckedMomentum>,
 }
 
-pub struct AccountSendExchange<'a> {
+pub struct AccountBlockExchange<'a> {
     pub block_hash: Hash,
     pub reply_digest: Hash,
     pub request: &'a [u8],
     pub reply: &'a [u8],
+}
+
+pub use AccountBlockExchange as AccountSendExchange;
+
+impl AccountBlockExchange<'_> {
+    fn checked_result(&self) -> Result<Box<RawValue>, ArchivedAccountSendError> {
+        use ArchivedAccountSendError as Failure;
+
+        if self.reply.len() > MAX_REPLY_BYTES {
+            return Err(Failure::Exchange(ScanError::ReplySize));
+        }
+        if <Hash>::from(Sha256::digest(self.reply)) != self.reply_digest {
+            return Err(Failure::ReplyDigest);
+        }
+        checked_by_hash_result(self.request, self.reply, self.block_hash).map_err(Failure::Exchange)
+    }
 }
 
 #[derive(Debug)]
@@ -398,6 +414,10 @@ pub enum ArchivedAccountSendError {
     Chain,
     Archive(Error),
     Acknowledgment,
+    ReceiveProfile,
+    ReceiveLink,
+    ReceiveContext,
+    ReceiveMembership,
 }
 
 pub struct ArchivedAccountSend {
@@ -407,6 +427,13 @@ pub struct ArchivedAccountSend {
     pub capture_digest: Hash,
     pub earlier: AccountMembership,
     pub end: AccountMembership,
+}
+
+pub struct ArchivedContractReceive {
+    pub header: AccountHeader,
+    pub execution_context: MomentumId,
+    pub included_at: MomentumId,
+    pub capture_digest: Hash,
 }
 
 impl PinnedArchive {
@@ -434,24 +461,23 @@ impl PinnedArchive {
     pub fn review_account_send(
         &self, earlier: MomentumId, end: MomentumId, exchange: AccountSendExchange<'_>,
     ) -> Result<ArchivedAccountSend, ArchivedAccountSendError> {
+        self.check_account_send(earlier, end, exchange).map(|(send, _)| send)
+    }
+
+    fn check_account_send(
+        &self, earlier: MomentumId, end: MomentumId, exchange: AccountSendExchange<'_>,
+    ) -> Result<(ArchivedAccountSend, [u8; 20]), ArchivedAccountSendError> {
         use ArchivedAccountSendError as Failure;
 
-        if exchange.reply.len() > MAX_REPLY_BYTES {
-            return Err(Failure::Exchange(ScanError::ReplySize));
-        }
-        if <Hash>::from(Sha256::digest(exchange.reply)) != exchange.reply_digest {
-            return Err(Failure::ReplyDigest);
-        }
-        let result = checked_by_hash_result(exchange.request, exchange.reply, exchange.block_hash)
-            .map_err(Failure::Exchange)?;
+        let result = exchange.checked_result()?;
         let capture = result.get().as_bytes();
         let capture_digest = Sha256::digest(capture).into();
-        let (header, acknowledged, chain_id) = rpc::with_verified_chain(capture, &capture_digest, &exchange.block_hash,
-            |send, chain_id| {
+        let (header, acknowledged, chain_id, destination) = rpc::with_verified_fields(capture, &capture_digest, &exchange.block_hash,
+            |send, fields| {
                 let (address, height) = send.account_position();
                 let (hash, acknowledged_height) = send.acknowledgement();
                 Ok((AccountHeader { address, height, hash: *send.block_hash() },
-                    MomentumId { height: acknowledged_height, hash }, chain_id))
+                    MomentumId { height: acknowledged_height, hash }, fields.chain_id, fields.destination))
             }).map_err(Failure::Send)?;
         if chain_id != self.selection.chain_id {
             return Err(Failure::Chain);
@@ -467,7 +493,54 @@ impl PinnedArchive {
                 return Err(Failure::Acknowledgment);
             }
         }
-        Ok(ArchivedAccountSend { header, acknowledged, acknowledgment_in_archive, capture_digest, earlier, end })
+        let send = ArchivedAccountSend { header, acknowledged, acknowledgment_in_archive, capture_digest, earlier, end };
+        Ok((send, destination))
+    }
+
+    /// Verify the paired contract receive's header, inclusion and execution context.
+    /// The receive hash commits to the ordered descendant identifiers. Contract
+    /// execution results and descendant payloads are outside this review.
+    pub fn review_account_pair(
+        &self, earlier: MomentumId, end: MomentumId,
+        send: AccountSendExchange<'_>, receive: AccountBlockExchange<'_>,
+    ) -> Result<(ArchivedAccountSend, ArchivedContractReceive), ArchivedAccountSendError> {
+        use ArchivedAccountSendError as Failure;
+
+        let (send, destination) = self.check_account_send(earlier, end, send)?;
+        let AccountMembership::Included { momentum: confirmed_send } = send.end else {
+            return Err(Failure::ReceiveMembership);
+        };
+        let result = receive.checked_result()?;
+        let capture = result.get().as_bytes();
+        let wire = rpc::RpcBlock::parse(capture).map_err(|_| Failure::ReceiveProfile)?;
+        payout::empty_authorization(&wire).map_err(|_| Failure::ReceiveProfile)?;
+        let data = wire.data().map_err(|_| Failure::ReceiveProfile)?;
+        let descendants = wire.descendant_blocks.iter().map(|child| {
+            rpc::RpcBlock::parse(child.get().as_bytes())?.advertised_hash()
+        }).collect::<Result<Vec<_>, _>>().map_err(|_| Failure::ReceiveProfile)?;
+        let fields = wire.fields(&data, &descendants).map_err(|_| Failure::ReceiveProfile)?;
+        payout::receive_fields(&fields, self.selection.chain_id, 5).map_err(|_| Failure::ReceiveProfile)?;
+        let header = payout::header(&wire, &fields).map_err(|_| Failure::ReceiveProfile)?;
+        if header.hash != receive.block_hash || fields.sender[0] != 1
+            || fields.sender != destination || fields.from_block_hash != send.header.hash
+        {
+            return Err(Failure::ReceiveLink);
+        }
+        let execution_context = payout::acknowledgement(&fields);
+        if execution_context != confirmed_send {
+            return Err(Failure::ReceiveContext);
+        }
+        let AccountMembership::Included { momentum: included_at } =
+            self.membership_through(end, &header).map_err(Failure::Archive)?
+        else {
+            return Err(Failure::ReceiveMembership);
+        };
+        if included_at.height <= confirmed_send.height {
+            return Err(Failure::ReceiveMembership);
+        }
+        Ok((send, ArchivedContractReceive {
+            header, execution_context, included_at, capture_digest: Sha256::digest(capture).into(),
+        }))
     }
 
     pub(crate) fn historical_prefix(&self, end: MomentumId) -> Result<View, Error> {

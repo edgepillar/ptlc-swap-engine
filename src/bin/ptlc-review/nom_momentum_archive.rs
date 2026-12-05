@@ -4,7 +4,7 @@ use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, bitcoin::nom_point_lock::
     exchange::{LegEvidence, resolution::{Evidence, review::{ArchivedShortHandoffError, CaptureTimingPolicy, archived_short_handoff}}},
     funding::Deposit,
     payout::{Asset, archive as credit}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
-    view::{self, AccountHeader, AccountSendExchange, ArchivedAccountSendError, MomentumId, PinnedArchive, Selection}};
+    view::{self, AccountBlockExchange, AccountHeader, ArchivedAccountSendError, MomentumId, PinnedArchive, Selection}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -44,30 +44,67 @@ struct SignedAccountSend {
     reply_sha256: Hex<32>,
     request: PathBuf,
     reply: PathBuf,
+    contract_receive: Option<ContractReceive>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContractReceive {
+    block_hash: Hex<32>,
+    reply_sha256: Hex<32>,
+    request: PathBuf,
+    reply: PathBuf,
+}
+
+fn account_review_error(error: ArchivedAccountSendError) -> &'static str {
+    match error {
+        ArchivedAccountSendError::ReplyDigest => "account_reply_digest",
+        ArchivedAccountSendError::Exchange(_) => "account_exchange_binding",
+        ArchivedAccountSendError::Send(_) => "account_signature",
+        ArchivedAccountSendError::Chain => "account_chain",
+        ArchivedAccountSendError::Archive(_) => "archive_membership",
+        ArchivedAccountSendError::Acknowledgment => "account_acknowledgment",
+        ArchivedAccountSendError::ReceiveProfile => "contract_receive_profile",
+        ArchivedAccountSendError::ReceiveLink => "contract_receive_link",
+        ArchivedAccountSendError::ReceiveContext => "contract_receive_context",
+        ArchivedAccountSendError::ReceiveMembership => "contract_receive_membership",
+    }
 }
 
 impl SignedAccountSend {
     fn review(&self, archive: &PinnedArchive, earlier: MomentumId, end: MomentumId) -> Result<Value, &'static str> {
         let request = config::read_bounded(&self.request, MAX_REQUEST_BYTES).map_err(|_| "account_request_read")?;
         let reply = config::read_bounded(&self.reply, MAX_REPLY_BYTES).map_err(|_| "account_reply_read")?;
-        let reviewed = archive.review_account_send(earlier, end, AccountSendExchange {
+        let send = AccountBlockExchange {
             block_hash: self.block_hash.0, reply_digest: self.reply_sha256.0, request: &request, reply: &reply,
-        }).map_err(|error| match error {
-            ArchivedAccountSendError::ReplyDigest => "account_reply_digest",
-            ArchivedAccountSendError::Exchange(_) => "account_exchange_binding",
-            ArchivedAccountSendError::Send(_) => "account_signature",
-            ArchivedAccountSendError::Chain => "account_chain",
-            ArchivedAccountSendError::Archive(_) => "archive_membership",
-            ArchivedAccountSendError::Acknowledgment => "account_acknowledgment",
-        })?;
-        Ok(json!({
+        };
+        let (reviewed, contract_receive) = if let Some(receive) = &self.contract_receive {
+            let request = config::read_bounded(&receive.request, MAX_REQUEST_BYTES).map_err(|_| "contract_receive_request_read")?;
+            let reply = config::read_bounded(&receive.reply, MAX_REPLY_BYTES).map_err(|_| "contract_receive_reply_read")?;
+            let (reviewed, result) = archive.review_account_pair(earlier, end, send, AccountBlockExchange {
+                block_hash: receive.block_hash.0, reply_digest: receive.reply_sha256.0, request: &request, reply: &reply,
+            }).map_err(account_review_error)?;
+            (reviewed, Some(json!({
+                "account":{"address":hex(&result.header.address),"height":result.header.height,"hash":hex(&result.header.hash)},
+                "execution_context":momentum(result.execution_context), "included_at":momentum(result.included_at),
+                "request_sha256":hex(&Sha256::digest(&request)), "reply_sha256":hex(&receive.reply_sha256.0),
+                "capture_sha256":hex(&result.capture_digest),
+            })))
+        } else {
+            (archive.review_account_send(earlier, end, send).map_err(account_review_error)?, None)
+        };
+        let mut report = json!({
             "account":{"address":hex(&reviewed.header.address),"height":reviewed.header.height,"hash":hex(&reviewed.header.hash)},
             "acknowledged":momentum(reviewed.acknowledged), "acknowledgment_in_archive":reviewed.acknowledgment_in_archive,
             "request_sha256":hex(&Sha256::digest(&request)), "reply_sha256":hex(&self.reply_sha256.0),
             "capture_sha256":hex(&reviewed.capture_digest),
             "through_earlier":membership_status(reviewed.earlier), "through_end":membership_status(reviewed.end),
             "action_permission":"none",
-        }))
+        });
+        if let Some(receive) = contract_receive {
+            report["contract_receive"] = receive;
+        }
+        Ok(report)
     }
 }
 

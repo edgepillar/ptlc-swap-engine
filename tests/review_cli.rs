@@ -268,11 +268,18 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert_eq!(&account["account"]["hash"], selected);
     assert_eq!(account["through_earlier"]["status"], "outside_selected_view");
     assert_eq!(account["through_end"]["status"], "outside_selected_view");
+    assert!(account.get("contract_receive").is_none());
     account_review["signed_account_send"]["block_hash"] = json!(hex(&[0x11; 32]));
     refused(&account_review, &request, "account_exchange_binding");
     account_review["signed_account_send"]["block_hash"] = selected.clone();
     account_review["signed_account_send"]["reply_sha256"] = json!(hex(&[0x22; 32]));
     refused(&account_review, &request, "account_reply_digest");
+    account_review["signed_account_send"]["reply_sha256"] = json!(hex(&Sha256::digest(&account_reply)));
+    account_review["signed_account_send"]["contract_receive"] = json!({
+        "block_hash":selected, "reply_sha256":hex(&Sha256::digest(&account_reply)),
+        "request":account_request_path, "reply":account_reply_path,
+    });
+    refused(&account_review, &request, "contract_receive_membership");
     fs::remove_dir_all(root).unwrap();
 }
 

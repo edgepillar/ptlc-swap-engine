@@ -145,7 +145,7 @@ impl CheckedPayout {
     }
 }
 
-fn header(wire: &RpcBlock, fields: &AccountBlock<'_>) -> Result<AccountHeader, Error> {
+pub(crate) fn header(wire: &RpcBlock, fields: &AccountBlock<'_>) -> Result<AccountHeader, Error> {
     let hash = fields.computed_hash();
     if hash != wire.advertised_hash()? || hash == [0; 32] {
         return Err(Error::Hash);
@@ -153,11 +153,11 @@ fn header(wire: &RpcBlock, fields: &AccountBlock<'_>) -> Result<AccountHeader, E
     Ok(AccountHeader { address: fields.sender, height: fields.height, hash })
 }
 
-fn acknowledgement(fields: &AccountBlock<'_>) -> MomentumId {
+pub(crate) fn acknowledgement(fields: &AccountBlock<'_>) -> MomentumId {
     MomentumId { height: fields.momentum_height, hash: fields.momentum_hash }
 }
 
-fn empty_authorization(wire: &RpcBlock) -> Result<(), Error> {
+pub(crate) fn empty_authorization(wire: &RpcBlock) -> Result<(), Error> {
     let (key, signature) = wire.authorization()?;
     if !key.is_empty() || !signature.is_empty() {
         return Err(Error::Authorization);
@@ -165,7 +165,7 @@ fn empty_authorization(wire: &RpcBlock) -> Result<(), Error> {
     Ok(())
 }
 
-fn receive_fields(fields: &AccountBlock<'_>, chain_id: u64, kind: u64) -> Result<(), Error> {
+pub(crate) fn receive_fields(fields: &AccountBlock<'_>, chain_id: u64, kind: u64) -> Result<(), Error> {
     if fields.version != 1 || fields.chain_id != chain_id || fields.block_type != kind
         || fields.height == 0 || fields.amount != [0; 32] || fields.token != [0; 10]
         || fields.destination != [0; 20]

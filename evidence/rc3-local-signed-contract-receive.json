@@ -1,0 +1,70 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "archive_origin": "REUSED_ORIGINAL_SIGNED_PAGE",
+  "archived_send_inclusion_height": 301,
+  "block_type": 5,
+  "candidate_files": 122,
+  "canonicality": "NOT_ESTABLISHED",
+  "capture": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 2255,
+      "sha256": "d9dce53c21db36dc26b3346b07726cf055119858f27ce5d14959e0dd29464df4"
+    }
+  },
+  "core_head": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+  "descendant_count": 0,
+  "engine_base": "2a2136ebd6b90912b043c92a7cf79cff3d296f67",
+  "engine_projection_sha256": "94d2418068de1a8f02fef66c5e72e041e1f4220fa650ec93cb0e50e79898b25c",
+  "finality": "NOT_ESTABLISHED",
+  "native_review": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 2267,
+      "sha256": "ea40ca29b81e135122fcc9e01701909d9d0c20133a20ebdc0738ed8603229b13"
+    }
+  },
+  "native_test": {
+    "case": "momentum_archive_review_binds_exchange_and_exact_prefix_membership",
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 42854,
+        "sha256": "f072fc57e2208166560621e175ca86df43060b109150cab05dbd4f2efd7e2e59"
+      },
+      "stdout": {
+        "bytes": 2484,
+        "sha256": "13666afd3defd20cec5e9404bfcc8b63f32277af64996c91a10c608ccdc08186"
+      }
+    },
+    "passed": 1
+  },
+  "original_receive_capture_sha256": "9429d0730e50014859ec7cb57d8177b5130a56ea236eb729663c7a34286c9aa5",
+  "original_receive_request_sha256": "a77e40f29b8a28c76bf4310a034acd5fa79b538ea780d5b8eecf8261710f626b",
+  "original_send_reply_sha256": "34c7ada1ba5efc4a73ef3afbf9470a6512fec20b0a7ec6d909b62f2b65159624",
+  "ptlc_swap_scenarios": "NOT_ESTABLISHED",
+  "receive_execution_context_height": 301,
+  "receive_inclusion_height": 302,
+  "schema": "ptlc-local-rc3-signed-contract-receive-v1",
+  "scope": "local_stock_rc3_embedded_contract_receive",
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "target": "aarch64-apple-darwin",
+  "toolchain_sha256": {
+    "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+    "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+    "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+  }
+}

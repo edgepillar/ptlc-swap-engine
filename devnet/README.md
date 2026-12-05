@@ -253,6 +253,18 @@ the original account request and reply, and the Rust verifier bound the
 authenticated account object to the signed archive.
 [Original account inclusion qualification](../evidence/rc3-local-signed-account-inclusion.json).
 
+### Original contract receive context
+
+The reader reused the signed page and account send above. A new read-only
+query returned the paired type-5 receive from an embedded contract on the
+stock local devnet. The reader checked its link to the signed send, the
+recomputed receive hash and membership in the signed page. The receive
+used momentum 301 as its execution context and was included at momentum
+302. The archive contained an ordinary embedded-contract call. A
+PTLC-specific delayed or rejected receive remains unverified on this
+devnet.
+[Original receive qualification](../evidence/rc3-local-signed-contract-receive.json).
+
 The retained RC3 native Go test run records the delayed-receive regression
 passing under the offline mock ledger. It confirms delayed execution
 preserves the Unlock send's confirming momentum in that test.
