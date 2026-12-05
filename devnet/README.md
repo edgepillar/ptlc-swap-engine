@@ -222,11 +222,11 @@ page for the same interval. Authority and finality require their own
 evidence.
 
 For the PTLC candidate, use `capture_candidate_page.py` with the retained
-Compose and staging receipts and the same exact page request. The
-capture checks the selected role identity, running configuration,
-genesis and requested historical anchor before the read. An actual check
-of the created candidate role refused the capture before issuing an RPC.
-The running path has simulated coverage.
+Compose and staging receipts and the same exact page request. The capture
+checks the selected role identity and uses its full staged container ID
+for the running configuration, genesis, historical anchor and page reads.
+An actual check of the created candidate role refused the capture before
+issuing an RPC. The running path has simulated coverage.
 
 ## Capture an account block by hash
 
@@ -246,6 +246,23 @@ python3 -B devnet/capture_page.py --project ptlc-rc3-stock \
   --account-anchor-height "$ANCHOR_HEIGHT" --anchor-hash "$ANCHOR_HASH" \
   --request "$ACCOUNT_REQUEST"
 ```
+
+On the PTLC candidate the same option selects a by-hash account read.
+Use the selected archive anchor for each capture, whether the request
+names the short Unlock send or its contract receive. Each result has
+its own original request and reply.
+
+```sh
+python3 -B devnet/capture_candidate_page.py --plan "$CANDIDATE_PLAN" \
+  --staged "$STAGED_IDENTITIES" --socket "$DOCKER_SOCKET" --role rpc \
+  --account-anchor-height "$ANCHOR_HEIGHT" --anchor-hash "$ANCHOR_HASH" \
+  --request "$ACCOUNT_REQUEST"
+```
+
+The offline suite checks exact container routing and refusal on a
+changed archive anchor. The created candidate refused the actual
+account capture before RPC. Running candidate capture was simulated.
+[Candidate account capture qualification](../evidence/rc3-candidate-account-capture.json).
 
 With the request and reply digests retained, use the
 [signed archive reader](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay)

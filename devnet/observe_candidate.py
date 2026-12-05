@@ -43,9 +43,8 @@ def verified_staged_roles(docker, plan, image, genesis, staged):
     return containers
 
 
-def verify_role_config(docker, role, expected):
-    config = docker.compose("exec", "-T", "--interactive=false", role, "/usr/bin/busybox",
-                            "sha256sum", LIBP2P_CONFIG).decode("ascii").split()
+def verify_role_config(docker, target, expected):
+    config = docker.exec_read(target, "/usr/bin/busybox", "sha256sum", LIBP2P_CONFIG).decode("ascii").split()
     require(config == [expected, LIBP2P_CONFIG], "Running candidate role configuration differs")
 
 

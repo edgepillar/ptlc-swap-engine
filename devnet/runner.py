@@ -166,9 +166,15 @@ class Docker:
         return reply["result"]
 
     def rpc_bytes(self, role, payload):
-        return self.compose("exec", "-T", "--interactive=false", role, "wget", "-qO-", "-T", "4",
+        return self.exec_read(role, "wget", "-qO-", "-T", "4",
                             "--post-data", payload, "--header", "Content-Type: application/json",
                             "http://127.0.0.1:35997", timeout=10)
+
+    def exec_read(self, target, *args, timeout=25):
+        if target in ROLES:
+            return self.compose("exec", "-T", "--interactive=false", target, *args, timeout=timeout)
+        require(SHA256.fullmatch(target), "Expected a full local container ID")
+        return self.call("container", "exec", target, *args, timeout=timeout)
 
     def start_roles(self, image_id, roles=()):
         options = ("--no-recreate", "--no-deps", *roles) if roles else ()

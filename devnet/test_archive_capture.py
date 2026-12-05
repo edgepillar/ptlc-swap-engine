@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from capture_candidate_page import capture as candidate_capture
 from capture_page import capture, capture_account, checked_account_request, checked_request, check_page
@@ -10,6 +10,7 @@ from runner import Docker, Refused
 ANCHOR = "1" * 64
 GENESIS = "2" * 64
 IMAGE = "sha256:" + "3" * 64
+CONTAINER = "b" * 64
 REQUEST = b'{"jsonrpc": "2.0", "id": 17, "method": "ledger.getMomentumsByHeight", "params": [12, 1]}\n'
 REPLY = json.dumps({"jsonrpc": "2.0", "id": 17, "result": {
     "count": 40, "list": [{"height": 12, "previousHash": ANCHOR, "hash": "4" * 64}],
@@ -92,7 +93,7 @@ class ArchiveCaptureTests(unittest.TestCase):
         docker = Mock(spec=Docker)
         docker.momentum_hash.side_effect = [GENESIS, ANCHOR]
         docker.rpc_bytes.return_value = REPLY
-        role = {"State": {"Status": "created", "Running": False}}
+        role = {"Id": CONTAINER, "State": {"Status": "created", "Running": False}}
         with patch("capture_candidate_page.verified_staged_roles", return_value={"pillar": role}):
             with patch("capture_candidate_page.verify_role_config") as verify_config:
                 args = (docker, {"genesis_momentum": GENESIS}, {}, {}, {}, {"pillar": "6" * 64},
@@ -102,8 +103,67 @@ class ArchiveCaptureTests(unittest.TestCase):
                 docker.rpc_bytes.assert_not_called()
                 role["State"] = {"Status": "running", "Running": True}
                 self.assertEqual(candidate_capture(*args), REPLY)
-                verify_config.assert_called_once_with(docker, "pillar", "6" * 64)
-                docker.rpc_bytes.assert_called_once_with("pillar", REQUEST.decode("ascii"))
+                verify_config.assert_called_once_with(docker, CONTAINER, "6" * 64)
+                docker.rpc_bytes.assert_called_once_with(CONTAINER, REQUEST.decode("ascii"))
+                self.assertEqual(docker.momentum_hash.call_args_list,
+                                 [call(CONTAINER, 1), call(CONTAINER, 11)])
+
+    def test_candidate_account_capture_pins_the_container_and_rechecks_the_anchor(self):
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = [GENESIS, ANCHOR, ANCHOR]
+        docker.rpc_bytes.return_value = ACCOUNT_REPLY
+        role = {"Id": CONTAINER, "State": {"Status": "running", "Running": True}}
+        with patch("capture_candidate_page.verified_staged_roles", return_value={"pillar": role}):
+            with patch("capture_candidate_page.verify_role_config") as verify_config:
+                raw = candidate_capture(docker, {"genesis_momentum": GENESIS}, {}, {}, {},
+                                        {"pillar": "6" * 64}, "pillar", ANCHOR, ACCOUNT_REQUEST,
+                                        account_anchor_height=11)
+        self.assertEqual(raw, ACCOUNT_REPLY)
+        verify_config.assert_called_once_with(docker, CONTAINER, "6" * 64)
+        docker.rpc_bytes.assert_called_once_with(CONTAINER, ACCOUNT_REQUEST.decode("ascii"))
+        self.assertEqual(docker.momentum_hash.call_args_list,
+                         [call(CONTAINER, 1), call(CONTAINER, 11), call(CONTAINER, 11)])
+
+    def test_candidate_account_capture_refuses_changed_anchors_and_wrong_genesis(self):
+        role = {"Id": CONTAINER, "State": {"Status": "running", "Running": True}}
+        for hashes, queries, reason in (
+            (["7" * 64], 0, "genesis differs"),
+            ([GENESIS, "7" * 64], 0, "anchor differs"),
+            ([GENESIS, ANCHOR, "7" * 64], 1, "anchor changed"),
+        ):
+            with self.subTest(reason=reason):
+                docker = Mock(spec=Docker)
+                docker.momentum_hash.side_effect = hashes
+                docker.rpc_bytes.return_value = ACCOUNT_REPLY
+                with patch("capture_candidate_page.verified_staged_roles", return_value={"pillar": role}):
+                    with patch("capture_candidate_page.verify_role_config"), self.assertRaisesRegex(Refused, reason):
+                        candidate_capture(docker, {"genesis_momentum": GENESIS}, {}, {}, {},
+                                          {"pillar": "6" * 64}, "pillar", ANCHOR, ACCOUNT_REQUEST,
+                                          account_anchor_height=11)
+                self.assertEqual(docker.rpc_bytes.call_count, queries)
+
+    def test_invalid_candidate_account_selections_are_refused_before_inspection(self):
+        for height, request in ((False, ACCOUNT_REQUEST), (0, ACCOUNT_REQUEST), (11, REQUEST)):
+            with self.subTest(height=height, request=request):
+                docker = Mock(spec=Docker)
+                with patch("capture_candidate_page.verified_staged_roles") as inspect:
+                    with self.assertRaises(Refused):
+                        candidate_capture(docker, {}, {}, {}, {}, {}, "pillar", ANCHOR, request,
+                                          account_anchor_height=height)
+                    inspect.assert_not_called()
+
+    def test_exact_container_rpc_does_not_resolve_a_compose_role(self):
+        docker = Docker("ptlc-rc3-test")
+        with patch.object(docker, "compose") as compose, patch.object(docker, "call") as run:
+            run.return_value = ACCOUNT_REPLY
+            self.assertEqual(docker.rpc_bytes(CONTAINER, ACCOUNT_REQUEST.decode("ascii")), ACCOUNT_REPLY)
+            with self.assertRaisesRegex(Refused, "full local container ID"):
+                docker.rpc_bytes(CONTAINER[:12], ACCOUNT_REQUEST.decode("ascii"))
+        compose.assert_not_called()
+        run.assert_called_once_with(
+            "container", "exec", CONTAINER, "wget", "-qO-", "-T", "4",
+            "--post-data", ACCOUNT_REQUEST.decode("ascii"), "--header", "Content-Type: application/json",
+            "http://127.0.0.1:35997", timeout=10)
 
 
 if __name__ == "__main__":

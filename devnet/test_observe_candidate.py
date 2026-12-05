@@ -34,7 +34,7 @@ class ObserveCandidateTests(unittest.TestCase):
         self.assertEqual(self.observe()["runtime"], "NOT_STARTED")
         self.containers["pillar"]["State"] = {"Status": "running", "Running": True}
         self.assertEqual(self.observe()["runtime"], "INCOMPLETE")
-        self.docker.compose.assert_not_called()
+        self.docker.exec_read.assert_not_called()
         self.docker.observe_ptlc_state.assert_not_called()
 
     def test_observation_refuses_replaced_roles_before_rpc(self):
@@ -46,11 +46,11 @@ class ObserveCandidateTests(unittest.TestCase):
     def test_running_observation_requires_config_and_genesis_checks(self):
         for row in self.containers.values():
             row["State"] = {"Status": "running", "Running": True}
-        self.docker.compose.return_value = b"6" * 64 + b"  /root/.znn/ptlc-libp2p.json\n"
+        self.docker.exec_read.return_value = b"6" * 64 + b"  /root/.znn/ptlc-libp2p.json\n"
         with self.assertRaisesRegex(Refused, "configuration differs"):
             self.observe()
         self.docker.observe_ptlc_state.assert_not_called()
-        self.docker.compose.return_value = b"5" * 64 + b"  /root/.znn/ptlc-libp2p.json\n"
+        self.docker.exec_read.return_value = b"5" * 64 + b"  /root/.znn/ptlc-libp2p.json\n"
         self.docker.momentum_hash.return_value = self.plan["genesis_momentum"]
         self.docker.observe_ptlc_state.return_value = {
             "frontier": {"height": 2, "hash": "7" * 64}, "status": "REPORTED_ACTIVE",

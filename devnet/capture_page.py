@@ -90,13 +90,22 @@ def capture(docker, role, image_id, genesis, anchor_hash, request):
 
 
 def capture_account(docker, role, image_id, genesis, anchor_height, anchor_hash, request):
-    require(type(anchor_height) is int and 1 <= anchor_height <= MAX_U64, "Invalid local archive anchor height")
-    request_id, block_hash = checked_account_request(request)
+    selection = checked_account_selection(anchor_height, request)
     verify_source(docker, role, image_id, genesis)
-    require(docker.momentum_hash(role, anchor_height) == anchor_hash, "Local historical anchor differs")
-    raw = docker.rpc_bytes(role, request.decode("ascii"))
+    return capture_account_reply(docker, role, anchor_height, anchor_hash, request, selection)
+
+
+def checked_account_selection(anchor_height, request):
+    require(type(anchor_height) is int and 1 <= anchor_height <= MAX_U64, "Invalid local archive anchor height")
+    return checked_account_request(request)
+
+
+def capture_account_reply(docker, target, anchor_height, anchor_hash, request, selection):
+    request_id, block_hash = selection
+    require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor differs")
+    raw = docker.rpc_bytes(target, request.decode("ascii"))
     require(checked_result(raw, request_id).get("hash") == block_hash, "Account reply does not match the selected hash")
-    require(docker.momentum_hash(role, anchor_height) == anchor_hash, "Local historical anchor changed")
+    require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor changed")
     return raw
 
 
