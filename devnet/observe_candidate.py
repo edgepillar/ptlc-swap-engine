@@ -60,10 +60,11 @@ def observe_candidate(docker, plan, image, genesis, staged, expected_config):
                for role, container in containers.items()):
         return {**report, "runtime": "INCOMPLETE", "reason": "not_all_roles_running"}
 
-    for role in containers:
-        verify_role_config(docker, role, expected_config[role])
-        require(docker.momentum_hash(role, 1) == plan["genesis_momentum"], "Running candidate genesis differs")
-    samples = {role: docker.observe_ptlc_state(role) for role in containers}
+    targets = {role: container["Id"] for role, container in containers.items()}
+    for role, target in targets.items():
+        verify_role_config(docker, target, expected_config[role])
+        require(docker.momentum_hash(target, 1) == plan["genesis_momentum"], "Running candidate genesis differs")
+    samples = {role: docker.observe_ptlc_state(target) for role, target in targets.items()}
     return {**report, "runtime": "READ_ONLY_OBSERVED", "reported_ptlc_spork": samples,
             "shared_reported_ptlc_spork": shared_ptlc_state(samples)}
 

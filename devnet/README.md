@@ -181,22 +181,26 @@ Use `devnet/observe_candidate.py --plan "$PTLC_COMPOSE_RECEIPT"` with
 It verifies the exact staged bridge and role identities first. A
 created project reports `NOT_STARTED` without any RPC. A partly
 running project reports `INCOMPLETE`. With all five roles running,
-the observer checks each generated configuration and genesis before
-collecting PTLC telemetry at the sampled frontiers. The running path
-has simulated coverage. The actual staged observation returned
+the observer uses the full staged container IDs to check each
+generated configuration and genesis before collecting PTLC telemetry
+at the sampled frontiers. The running path has simulated coverage.
+The actual staged observation returned
 `NOT_STARTED`.
 [Candidate observer qualification](../evidence/rc3-read-only-candidate-observer.json).
 
 The `plan` mode of `devnet/start_candidate.py` checks the same receipts
 before presenting the startup order. Startup uses the exact staged
 container IDs in four groups. The first pillar selects momentum 2.
-Each subsequent group must match that momentum and the selected
-genesis and configuration before the next group starts. A mismatch
-holds the remaining roles. The native Docker preflight verified the
-five created roles. Group startup and the mismatch path were
-exercised through simulated Docker calls.
+Readiness, configuration and checkpoint reads use the same exact
+container IDs. Before a new batch starts, each active role must still
+match the selected momentum. Each newly started group must also
+match that momentum and the selected genesis and configuration.
+A mismatch holds the remaining roles. The native Docker preflight
+verified the five created roles. Group startup and the mismatch path
+were exercised through simulated Docker calls.
 [Docker container start](https://docs.docker.com/reference/cli/docker/container/start/).
 [Pinned startup qualification](../evidence/rc3-candidate-pinned-startup-plan.json).
+[Exact container readiness and checkpoint qualification](../evidence/rc3-candidate-pinned-readiness.json).
 
 ## Capture a signed momentum page
 

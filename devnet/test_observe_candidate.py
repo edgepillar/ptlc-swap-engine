@@ -1,8 +1,8 @@
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from observe_candidate import observe_candidate
-from runner import Docker, ROLES, Refused, model
+from runner import Docker, LIBP2P_CONFIG, ROLES, Refused, model
 
 
 class ObserveCandidateTests(unittest.TestCase):
@@ -46,11 +46,12 @@ class ObserveCandidateTests(unittest.TestCase):
     def test_running_observation_requires_config_and_genesis_checks(self):
         for row in self.containers.values():
             row["State"] = {"Status": "running", "Running": True}
-        self.docker.exec_read.return_value = b"6" * 64 + b"  /root/.znn/ptlc-libp2p.json\n"
+        self.docker.exec_read.return_value = f'{"6" * 64}  {LIBP2P_CONFIG}\n'.encode("ascii")
         with self.assertRaisesRegex(Refused, "configuration differs"):
             self.observe()
         self.docker.observe_ptlc_state.assert_not_called()
-        self.docker.exec_read.return_value = b"5" * 64 + b"  /root/.znn/ptlc-libp2p.json\n"
+        self.docker.exec_read.reset_mock()
+        self.docker.exec_read.return_value = f'{"5" * 64}  {LIBP2P_CONFIG}\n'.encode("ascii")
         self.docker.momentum_hash.return_value = self.plan["genesis_momentum"]
         self.docker.observe_ptlc_state.return_value = {
             "frontier": {"height": 2, "hash": "7" * 64}, "status": "REPORTED_ACTIVE",
@@ -59,7 +60,13 @@ class ObserveCandidateTests(unittest.TestCase):
         report = self.observe()
         self.assertEqual(report["runtime"], "READ_ONLY_OBSERVED")
         self.assertEqual(report["shared_reported_ptlc_spork"]["status"], "REPORTED_ACTIVE")
+        self.assertEqual(report["reported_ptlc_spork"].keys(), ROLES.keys())
         self.assertEqual(report["action_permission"], "none")
+        targets = [self.containers[role]["Id"] for role in ROLES]
+        self.assertEqual(self.docker.exec_read.call_args_list,
+                         [call(target, "/usr/bin/busybox", "sha256sum", LIBP2P_CONFIG) for target in targets])
+        self.assertEqual(self.docker.momentum_hash.call_args_list, [call(target, 1) for target in targets])
+        self.assertEqual(self.docker.observe_ptlc_state.call_args_list, [call(target) for target in targets])
 
 
 if __name__ == "__main__":
