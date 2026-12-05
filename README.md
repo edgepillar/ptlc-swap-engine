@@ -1694,6 +1694,16 @@ the new journal checkpoint and the selected identifiers. The journal records
 `handoff_outcome_unknown` and the command reports `action_permission: "none"`.
 The command does not return the original or contact a node.
 
+Provide `record_reference_time` in the pin file to check a separately
+selected clock reading for the attempted recording. Use Unix seconds and
+select a reading at or after the receipt's `reference_time`. Both preflight
+and recording then apply the selected maximum view age and require
+`record_reference_time + long_confirmation_seconds < E_long`. Recording
+checks these bounds under the journal and view history locks before appending.
+A successful report includes the checked values in `record_timing`.
+This option uses the caller's clock reading and the same confirmation budget
+bound by the receipt.
+
 Repeating a preflight after that write cannot record another handoff using
 the old receipt. If the command is interrupted or reports
 `handoff_record_state_unconfirmed`, inspect the retained selection before any
