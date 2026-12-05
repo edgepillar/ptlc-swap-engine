@@ -541,6 +541,13 @@ Each selected outcome met a minimum of one successor. Omitting the NoM
 recipient receive left the paired condition unmet even with zero minima.
 [Combined archived v1b settlement](../evidence/bitcoin-v1b-archived-settlement.json).
 
+The current reader reproduced the joint verdict in both roles and verified
+each new receipt. Later read-only queries to the same isolated chain
+supplied the bridge page and the successor of the recipient credit. The
+retained signed pages and Bitcoin archive supplied the rest of the replay.
+The missing-credit control kept the joint condition unmet.
+[Current joint replay evidence](../evidence/bitcoin-v1b-current-engine-joint-replay.json).
+
 A separate regtest branch restored the same funding prefix. It refused
 the refund with next block height 144, accepted it with next height 145,
 and confirmed the refund in block 145. Native replay checked the exact

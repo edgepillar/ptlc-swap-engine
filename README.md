@@ -18,6 +18,7 @@ journal gives no authority to the receipt digest by itself.
   send-confirming momentum when the contract received it after the long
   expiry. A separate expired send reached a method error and left the
   funded entry available. [Live receive evidence](evidence/rc3-v1a-live-receive-boundaries.json).
+  [Native receive replay](evidence/rc3-v1a-native-account-receive-replay.json).
 - **v1b NoM to Bitcoin.** The RC3 devnet confirmed the NoM disclosure and
   QSR credit. The same disclosure produced the confirmed Bitcoin claim on
   regtest. A separate Bitcoin branch confirmed the refund after its locktime.
@@ -32,6 +33,10 @@ The current engine replayed the retained v1a credits, the standalone
 v1b Bitcoin claim and both local views of the v1b paired refund. The v1a
 relative-path package produced identical receipts after rematerialization.
 [Current engine replay evidence](evidence/retained-settlement-current-engine.json).
+
+The current reader also verified the combined v1b Bitcoin claim and NoM
+recipient credit in both selected archive views.
+[Current joint replay evidence](evidence/bitcoin-v1b-current-engine-joint-replay.json).
 
 Application and core integration remain NO-GO. Independent review remains open.
 
