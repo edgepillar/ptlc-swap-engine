@@ -127,6 +127,18 @@ candidate configuration and emits bytes only if their digest matches
 the native result. The emitted configuration is a private devnet input.
 [Byte-exact preparation record](../evidence/rc3-private-genesis-preparation.json).
 
+Use `devnet/prepare_genesis.py --layer-from "$PTLC_GENESIS"` under the
+same task store to package the retained genesis. The uncompressed tar
+changes only `devnet/genesis.json`. Its SHA-256 is the layer DiffID. The
+qualification places that DiffID after the pinned stock image's DiffIDs
+and calculates the expected derived ChainID. A derived image needs an
+image manifest and configuration bound to the same layer sequence.
+The RC3 entrypoint copies the layer's genesis when it first seeds a
+role's data directory, so the candidate belongs to a fresh project.
+[OCI layer and ChainID definitions](https://github.com/opencontainers/image-spec/blob/v1.1.1/config.md#layer-diffid).
+[Pinned RC3 entrypoint](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/docker/devnet/entrypoint.sh#L13-L18).
+[Private layer verification](../evidence/rc3-private-genesis-layer.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC
