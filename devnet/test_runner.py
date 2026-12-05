@@ -7,7 +7,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from import_image import check_node_elf
-from runner import Docker, PILLARS, RELAYS, REVISION, ROLES, TREE, Refused, main, model
+from runner import (
+    Docker, LIBP2P_CONFIG, LIBP2P_CONFIG_SHA256, PILLARS, RELAYS,
+    REVISION, ROLES, TREE, Refused, main, model,
+)
 
 
 PROJECT = "ptlc-rc3-test"
@@ -23,6 +26,7 @@ class SimulatedDocker(Docker):
         self.started = False
         self.probes = []
         self.events = []
+        self.transport = "stock"
 
     def call(self, *args, **kwargs):
         if args[:2] == ("image", "inspect"):
@@ -43,13 +47,19 @@ class SimulatedDocker(Docker):
 
     def compose(self, *args, **kwargs):
         if args == ("config", "--format", "json"):
-            return json.dumps({"name": PROJECT, **model()}).encode()
+            return json.dumps({"name": PROJECT, **model(self.transport)}).encode()
         if args[:5] == ("up", "--detach", "--no-build", "--pull", "never"):
             self.started = True
             if len(args) > 5 and args[5:7] != ("--no-recreate", "--no-deps"):
                 raise AssertionError("Unexpected staged startup options")
             self.events.append(("start", args[7:] or tuple(ROLES)))
             return b""
+        if args[:3] == ("exec", "-T", "--interactive=false"):
+            role = args[3]
+            if args[4:] != ("/usr/bin/busybox", "sha256sum", LIBP2P_CONFIG):
+                raise AssertionError("Unexpected configuration check")
+            digest = "0" * 64 if self.fault == "config_digest" else LIBP2P_CONFIG_SHA256[role]
+            return f"{digest}  {LIBP2P_CONFIG}\n".encode("ascii")
         if args[:2] != ("ps", "--quiet"):
             raise AssertionError("Unexpected Compose command")
         self.role = args[2]
@@ -160,9 +170,23 @@ class RunnerTests(unittest.TestCase):
         with patch("sys.argv", args), patch("runner.Docker", return_value=docker) as factory:
             with redirect_stdout(io.StringIO()) as output:
                 main()
-        factory.assert_called_once_with(PROJECT, selected_socket)
+        factory.assert_called_once_with(PROJECT, selected_socket, transport="stock")
         self.assertEqual(json.loads(output.getvalue())["runtime"], "SHARED_PROGRESS_OBSERVED")
         self.assertFalse(docker.started)
+
+    def test_libp2p_profile_uses_an_internal_network_and_checks_active_configs(self):
+        docker = SimulatedDocker()
+        docker.transport = "libp2p"
+        docker.inspect_model()
+        plan = model("libp2p")
+        self.assertNotEqual(plan["networks"], model()["networks"])
+        self.assertEqual(docker.launch(IMAGE_ID, GENESIS), {role: 2 for role in ROLES})
+
+        docker = SimulatedDocker("config_digest")
+        docker.transport = "libp2p"
+        with self.assertRaisesRegex(Refused, "Active transport config differs"):
+            docker.launch(IMAGE_ID, GENESIS)
+        self.assertFalse(docker.probes)
 
     def test_refusals_preserve_existing_resources_and_precede_ready(self):
         for fault, message, started, probes in (

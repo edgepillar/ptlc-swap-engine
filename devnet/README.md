@@ -84,6 +84,24 @@ two roles reported different hashes at the sampled height. Read the
 successfully. A shared height only records an observation of local chain
 progress.
 
+## Direct libp2p comparison
+
+`--transport libp2p` selects the local comparison profile. It keeps the
+same image, role identities and genesis. Its entrypoint selects the
+RC3 libp2p backend and remaps the seed addresses onto a separate internal
+bridge. The runner checks the exact generated config digest for every
+running role. Use a fresh project name and a daemon where the comparison
+subnet is available. Pass the same transport when observing the project.
+The default transport uses the stock configuration.
+
+```sh
+python3 -B devnet/runner.py plan --project ptlc-rc3-local-libp2p \
+  --transport libp2p
+python3 -B devnet/runner.py start --project ptlc-rc3-local-libp2p \
+  --transport libp2p --socket "$DOCKER_SOCKET" \
+  --image-id "$IMAGE_ID" --genesis-momentum "$GENESIS_MOMENTUM"
+```
+
 ## Recorded local run
 
 The Linux ARM64 CGO build used the pinned RC3 source archive and the module
@@ -140,3 +158,15 @@ network after the three pillars agreed on a momentum. It reported the stock
 genesis and stayed at height 1 within the observation window. Catch-up for
 this role remains unestablished.
 [Cold sync observation](../evidence/rc3-stock-cold-sync.json).
+
+The first direct libp2p comparison stopped before node startup. The minimal
+image provided the BusyBox `sed` applet but no standalone `sed` command.
+The next run used the explicit applet and matched all five config digests
+and the stock genesis. Its shared-momentum check timed out with
+disagreement at height 2. A follow-up confirmed direct libp2p startup
+for all five roles. Each relay reported all three pillars as peers.
+All five frontiers were at height 2, with three different hashes at
+that height.
+[Original comparison attempt](../evidence/rc3-libp2p-readiness.json).
+[Configured comparison attempt](../evidence/rc3-libp2p-configured-readiness.json).
+[Read-only comparison follow-up](../evidence/rc3-libp2p-follow-up.json).

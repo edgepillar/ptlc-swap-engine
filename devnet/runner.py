@@ -18,6 +18,18 @@ PILLARS = ("pillar", "pillar2", "pillar3")
 RELAYS = ("observer", "rpc")
 PROJECT = re.compile(r"ptlc-rc3-[a-z0-9][a-z0-9-]{0,30}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
+NETWORK_PREFIX = {"stock": "172.30.0.", "libp2p": "192.168.243."}
+LIBP2P_CONFIG = "/root/.znn/ptlc-libp2p.json"
+LIBP2P_STARTUP = r"""set -eu
+/usr/bin/busybox sed -e 's/172\.30\.0\./192.168.243./g' -e 's/"Net": {/"Net": {\n    "P2PBackend": "libp2p",/' "/devnet/$$ZNND_ROLE/config.json" > /root/.znn/ptlc-libp2p.json
+exec /entrypoint.sh --config /root/.znn/ptlc-libp2p.json"""
+LIBP2P_CONFIG_SHA256 = {
+    "pillar": "a5ab70bb16d37c63a135a33fc6ca0789b18fff1489fe1193d4f02eefa5c901ad",
+    "rpc": "22b704ab91a1fb9800e551e52f757bd55e89b6e60709f1913fd7d63abcf1f7b4",
+    "pillar2": "325183eec0ba145c0dedda6492eb5a9af1abc2150a362539b004f2b263f19aab",
+    "pillar3": "081d930a10dfc975be6f260c3874ca377cf1ae677f1ad5d67ad3e46e7a7baf8c",
+    "observer": "3c6b7cb5d40446b5c4d3fdfab4c78f25a3b990e501f725acefab83cd1dfb95f9",
+}
 
 
 class Refused(Exception):
@@ -29,7 +41,8 @@ def require(condition, message):
         raise Refused(message)
 
 
-def model():
+def model(transport="stock"):
+    prefix = NETWORK_PREFIX[transport]
     services = {
         role: {
             "image": IMAGE,
@@ -37,21 +50,26 @@ def model():
             "restart": "no",
             "environment": {"ZNND_ROLE": role},
             "tmpfs": ["/root/.znn:rw,nosuid,size=256m"],
-            "networks": {"devnet": {"ipv4_address": f"172.30.0.{address}"}},
+            "networks": {"devnet": {"ipv4_address": f"{prefix}{address}"}},
         }
         for role, address in ROLES.items()
     }
+    if transport == "libp2p":
+        for service in services.values():
+            service.update({"entrypoint": ["/bin/sh", "-c", LIBP2P_STARTUP],
+                            "mem_limit": "512m", "security_opt": ["no-new-privileges:true"]})
     return {"services": services, "networks": {"devnet": {"internal": True, "driver": "bridge",
-            "ipam": {"config": [{"subnet": "172.30.0.0/24"}]}}}}
+            "ipam": {"config": [{"subnet": f"{prefix}0/24"}]}}}}
 
 
 class Docker:
-    def __init__(self, project, socket=None):
+    def __init__(self, project, socket=None, *, transport="stock"):
         self.command = ["docker"]
         if socket is not None:
             require(socket.is_absolute() and socket.is_socket(), "Local Docker socket unavailable")
             self.command.extend(["--host", f"unix://{socket}"])
         self.project = project
+        self.transport = transport
         self.environment = {key: value for key, value in os.environ.items()
                             if not key.startswith(("DOCKER_", "COMPOSE_"))}
 
@@ -63,21 +81,26 @@ class Docker:
         return result.stdout
 
     def compose(self, *args, timeout=25):
-        payload = json.dumps(model()).encode("ascii")
+        payload = json.dumps(model(self.transport)).encode("ascii")
         return self.call("compose", "--env-file", os.devnull, "--project-name", self.project,
                          "--file", "-", *args, payload=payload, timeout=timeout)
 
     def inspect_model(self):
         effective = json.loads(self.compose("config", "--format", "json"))
+        expected = model(self.transport)
         require(effective["name"] == self.project and effective["services"].keys() == ROLES.keys(),
                 "Compose project or roles differ")
-        require(effective["networks"]["devnet"]["internal"] is True and len(effective["networks"]) == 1,
+        network = effective["networks"]["devnet"]
+        require(network["internal"] is True and len(effective["networks"]) == 1
+                and network["ipam"] == expected["networks"]["devnet"]["ipam"],
                 "Compose network is not isolated")
         for role, service in effective["services"].items():
+            proposed = expected["services"][role]
             require(service["image"] == IMAGE and service["pull_policy"] == "never"
                     and service["environment"] == {"ZNND_ROLE": role}
                     and service["tmpfs"] == ["/root/.znn:rw,nosuid,size=256m"]
-                    and service["networks"] == {"devnet": {"ipv4_address": f"172.30.0.{ROLES[role]}"}}
+                    and service["networks"] == proposed["networks"]
+                    and service.get("entrypoint") == proposed.get("entrypoint")
                     and not any(service.get(field) for field in ("build", "ports", "volumes", "privileged", "network_mode")),
                     "Compose service differs from the isolated plan")
 
@@ -119,6 +142,11 @@ class Docker:
                     and not actual["HostConfig"]["PortBindings"] and not actual["HostConfig"]["Privileged"]
                     and set(actual["NetworkSettings"]["Networks"]) == {self.project + "_devnet"},
                     "Started container isolation differs")
+        if self.transport == "libp2p":
+            for role in roles:
+                content = self.compose("exec", "-T", "--interactive=false", role, "/usr/bin/busybox",
+                                       "sha256sum", LIBP2P_CONFIG).decode("ascii").split()
+                require(content == [LIBP2P_CONFIG_SHA256[role], LIBP2P_CONFIG], "Active transport config differs")
 
     def frontier_height(self, role):
         frontier = self.request(role, "ledger.getFrontierMomentum", [])
@@ -222,16 +250,19 @@ def main():
     parser.add_argument("--image-id")
     parser.add_argument("--genesis-momentum")
     parser.add_argument("--checkpoint-hash", help="Pinned height-2 hash from staged startup")
+    parser.add_argument("--transport", choices=NETWORK_PREFIX, default="stock")
     parser.add_argument("--staged", action="store_true", help="Start relays after the pillars agree on momentum 2")
     args = parser.parse_args()
     try:
         require(PROJECT.fullmatch(args.project), "Use a fresh ptlc-rc3 project name")
         require(args.mode != "observe" or not args.staged, "Observation does not start containers")
         require(args.mode == "observe" or args.checkpoint_hash is None, "Use the checkpoint hash for observation")
-        docker = Docker(args.project, args.socket if args.mode != "plan" else None)
+        docker = Docker(args.project, args.socket if args.mode != "plan" else None, transport=args.transport)
         docker.inspect_model()
         report = {"source_revision": REVISION, "source_tree": TREE, "runtime": "NOT_RUN",
                   "roles": list(ROLES), "host_ports": 0}
+        if args.transport != "stock":
+            report["transport"] = args.transport
         if args.mode != "plan":
             require(args.image_id and args.image_id.startswith("sha256:") and SHA256.fullmatch(args.image_id[7:]),
                     "Pass the selected local image ID")

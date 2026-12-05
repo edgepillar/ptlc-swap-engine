@@ -1,0 +1,69 @@
+{
+  "application_core": "NO_GO",
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true
+  },
+  "image_id": "sha256:3d16837708ac189e55409431914048f3ec258043aee3bf0e105d0cd4398ea039",
+  "outcome": "POST_GENESIS_AGREEMENT_NOT_ESTABLISHED",
+  "readiness_report_sha256": "379811671c33aae3eb7c4d642b71e7f129000ef2ea76e216ab9c9f79bd88622b",
+  "roles": {
+    "observer": {
+      "frontier_height": 2,
+      "height_2_hash": "c2c8aed94d4965ad23394db162f170a98d8952d5fd17fb6a9f403b8fef37b16f",
+      "peers": [
+        "pillar",
+        "pillar2",
+        "pillar3"
+      ],
+      "startup_transport": "libp2p"
+    },
+    "pillar": {
+      "frontier_height": 2,
+      "height_2_hash": "c2c8aed94d4965ad23394db162f170a98d8952d5fd17fb6a9f403b8fef37b16f",
+      "peers": [
+        "observer",
+        "pillar2",
+        "pillar3",
+        "rpc"
+      ],
+      "startup_transport": "libp2p"
+    },
+    "pillar2": {
+      "frontier_height": 2,
+      "height_2_hash": "1c61dfc1118ece28f2c7891d271351023bb3d462cca61511fce7705742412e5c",
+      "peers": [
+        "observer",
+        "pillar",
+        "pillar3",
+        "rpc"
+      ],
+      "startup_transport": "libp2p"
+    },
+    "pillar3": {
+      "frontier_height": 2,
+      "height_2_hash": "4a1f5709d775058bd5a9dddab7d27b88cdae7f6813f1ce52133cc9068705bfe7",
+      "peers": [
+        "observer",
+        "pillar",
+        "pillar2",
+        "rpc"
+      ],
+      "startup_transport": "libp2p"
+    },
+    "rpc": {
+      "frontier_height": 2,
+      "height_2_hash": "c2c8aed94d4965ad23394db162f170a98d8952d5fd17fb6a9f403b8fef37b16f",
+      "peers": [
+        "pillar",
+        "pillar2",
+        "pillar3"
+      ],
+      "startup_transport": "libp2p"
+    }
+  },
+  "runner_sha256": "aa123b27ed380f0fe3ef79ef6047c6ba316e54b7d206864c0708d83839e053ea",
+  "schema": "ptlc-rc3-libp2p-follow-up-v1",
+  "scope": "local_read_only",
+  "swap_scenarios": "NOT_RUN"
+}
