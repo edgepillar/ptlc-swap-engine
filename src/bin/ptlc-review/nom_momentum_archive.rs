@@ -4,7 +4,8 @@ use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, bitcoin::nom_point_lock::
     exchange::{LegEvidence, resolution::{Evidence, review::{ArchivedShortHandoffError, CaptureTimingPolicy, archived_short_handoff}}},
     funding::Deposit,
     payout::{Asset, ContractExecution, archive as credit}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
-    view::{self, AccountBlockExchange, AccountHeader, ArchivedAccountSendError, MomentumId, PinnedArchive, Selection}};
+    view::{self, AccountBlockExchange, AccountHeader, ArchivedAccountSendError, MomentumId, PinnedArchive,
+        ProducerPin, ProducerPins, Relation, Selection}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -22,6 +23,7 @@ struct Config {
     request: PathBuf,
     reply: PathBuf,
     exchange_sha256: Option<ExchangeDigests>,
+    corroborating_exchange: Option<CorroboratingExchange>,
     earlier: Momentum,
     end: Momentum,
     headers: Vec<Header>,
@@ -36,6 +38,71 @@ struct Config {
 struct ExchangeDigests {
     request: Hex<32>,
     reply: Hex<32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CorroboratingExchange {
+    source_id: Hex<32>,
+    request_id: u64,
+    request: PathBuf,
+    reply: PathBuf,
+    exchange_sha256: ExchangeDigests,
+}
+
+struct ArchiveExchange {
+    request: Vec<u8>,
+    reply: Vec<u8>,
+    request_sha256: [u8; 32],
+    reply_sha256: [u8; 32],
+}
+
+impl ArchiveExchange {
+    fn read(request: &Path, reply: &Path, expected: Option<&ExchangeDigests>) -> Result<Self, &'static str> {
+        let request = config::read_bounded(request, MAX_REQUEST_BYTES).map_err(|_| "archive_request_read")?;
+        let reply = config::read_bounded(reply, MAX_REPLY_BYTES).map_err(|_| "archive_reply_read")?;
+        let request_sha256 = Sha256::digest(&request).into();
+        let reply_sha256 = Sha256::digest(&reply).into();
+        if let Some(expected) = expected {
+            if expected.request.0 != request_sha256 || expected.reply.0 != reply_sha256 {
+                return Err("archive_exchange_digest");
+            }
+        }
+        Ok(Self { request, reply, request_sha256, reply_sha256 })
+    }
+
+    fn verify(&self, selection: Selection, end: MomentumId, producers: &ProducerPins)
+        -> Result<PinnedArchive, &'static str>
+    {
+        view::verify_pinned_archive_exchange(selection, end, &self.request, &self.reply, producers)
+            .map_err(|error| match error {
+                view::Error::Rpc(ScanError::ReplyBinding) => "archive_exchange_binding",
+                _ => "archive_window",
+            })
+    }
+}
+
+impl CorroboratingExchange {
+    fn verify(&self, primary: Selection, end: MomentumId, pins: &[ProducerPin], archive: &PinnedArchive)
+        -> Result<Value, &'static str>
+    {
+        if self.source_id.0 == primary.source_id || self.request_id == primary.first_request_id {
+            return Err("corroborating_exchange_selection");
+        }
+        let selection = Selection { source_id: self.source_id.0, first_request_id: self.request_id, ..primary };
+        let producers = ProducerPins::new(selection, pins).map_err(|_| "corroborating_exchange_selection")?;
+        let exchange = ArchiveExchange::read(&self.request, &self.reply, Some(&self.exchange_sha256))
+            .map_err(|_| "corroborating_exchange_read_or_digest")?;
+        let peer = exchange.verify(selection, end, &producers).map_err(|_| "corroborating_archive")?;
+        let compared = archive.compare_identifiers(&peer).map_err(|_| "corroborating_archive")?;
+        if compared.relation != Relation::Same || compared.common_tip != end {
+            return Err("corroborating_archive");
+        }
+        Ok(json!({"status":"matching_signed_prefix", "source_id":hex(&selection.source_id),
+            "source_identity":"operator_selected", "request_id":selection.first_request_id,
+            "request_sha256":hex(&exchange.request_sha256), "reply_sha256":hex(&exchange.reply_sha256),
+            "producer_selection":hex(&producers.digest()), "common_tip":momentum(compared.common_tip)}))
+    }
 }
 
 #[derive(Deserialize)]
@@ -293,20 +360,11 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
         anchor: anchor.anchor, first_request_id: inputs.request_id };
-    let request = config::read_bounded(&inputs.request, MAX_REQUEST_BYTES).map_err(|_| "archive_request_read")?;
-    let reply = config::read_bounded(&inputs.reply, MAX_REPLY_BYTES).map_err(|_| "archive_reply_read")?;
-    let request_digest: [u8; 32] = Sha256::digest(&request).into();
-    let reply_digest: [u8; 32] = Sha256::digest(&reply).into();
-    if let Some(expected) = &inputs.exchange_sha256 {
-        if expected.request.0 != request_digest || expected.reply.0 != reply_digest {
-            return Err("archive_exchange_digest");
-        }
+    if inputs.corroborating_exchange.is_some() && inputs.exchange_sha256.is_none() {
+        return Err("corroborating_exchange_selection");
     }
-    let archive = view::verify_pinned_archive_exchange(selection, end, &request, &reply, &producers)
-        .map_err(|error| match error {
-            view::Error::Rpc(ScanError::ReplyBinding) => "archive_exchange_binding",
-            _ => "archive_window",
-        })?;
+    let exchange = ArchiveExchange::read(&inputs.request, &inputs.reply, inputs.exchange_sha256.as_ref())?;
+    let archive = exchange.verify(selection, end, &producers)?;
     let membership = inputs.headers.into_iter().map(|item| {
         let header = AccountHeader { address: item.address.0, height: item.height, hash: item.hash.0 };
         let at = |tip| archive.membership_through(tip, &header)
@@ -319,7 +377,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         "schema":"ptlc-nom-momentum-archive-report-v1", "scope":scope,
         "chain_id":selection.chain_id, "source_id":hex(&selection.source_id),
         "producer_selection":hex(&producers.digest()), "request_id":selection.first_request_id,
-        "request_sha256":hex(&request_digest), "reply_sha256":hex(&reply_digest),
+        "request_sha256":hex(&exchange.request_sha256), "reply_sha256":hex(&exchange.reply_sha256),
         "anchor":momentum(selection.anchor), "earlier":momentum(earlier), "end":momentum(end),
         "membership":membership, "canonicality":"not_established",
         "finality":"not_established", "action_permission":"none",
@@ -335,6 +393,9 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
             "genesis_sha256":hex(&pin.sha256.0), "declared_producers":reviewed.declared_producers,
             "selected_producers":reviewed.selected_producers, "momentum_pins":reviewed.momentum_pins,
         });
+    }
+    if let Some(peer) = inputs.corroborating_exchange {
+        result["corroborating_exchange"] = peer.verify(selection, end, &pins, &archive)?;
     }
     if let Some(credit) = inputs.point_lock_credit {
         result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;

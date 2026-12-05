@@ -209,6 +209,40 @@ fn genesis_prefix_review_checks_the_signed_page_without_account_headers() {
         assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap(),
             json!({"schema":"ptlc-nom-momentum-archive-error-v1", "code":code}));
     };
+    let peer_request_path = root.join("peer-request.json");
+    let peer_reply_path = root.join("peer-reply.json");
+    let peer_request = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":10,
+        "method":"ledger.getMomentumsByHeight", "params":[2, 1]})).unwrap();
+    let primary_result: Value = serde_json::from_slice(&original).unwrap();
+    let peer_reply = reply(10, json!({"count":6, "list":primary_result["result"]["list"]}));
+    fs::write(&peer_request_path, &peer_request).unwrap();
+    fs::write(&peer_reply_path, &peer_reply).unwrap();
+    let mut two_sources = config.clone();
+    two_sources["corroborating_exchange"] = json!({
+        "source_id":hex(&[9; 32]), "request_id":10, "request":peer_request_path, "reply":peer_reply_path,
+        "exchange_sha256":{"request":hex(&Sha256::digest(&peer_request)), "reply":hex(&Sha256::digest(&peer_reply))},
+    });
+    let result = run(&two_sources);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["corroborating_exchange"]["status"], "matching_signed_prefix");
+    assert_eq!(report["corroborating_exchange"]["request_id"], 10);
+    assert_eq!(report["corroborating_exchange"]["reply_sha256"], hex(&Sha256::digest(&peer_reply)));
+    assert_eq!(report["corroborating_exchange"]["common_tip"], id(end));
+    assert_eq!(report["finality"], "not_established");
+    for (name, value) in [("source_id", json!(hex(&selection.source_id))), ("request_id", json!(9))] {
+        let mut repeated = two_sources.clone();
+        repeated["corroborating_exchange"][name] = value;
+        refused(&repeated, "corroborating_exchange_selection");
+    }
+    let mut wrong_digest = two_sources.clone();
+    wrong_digest["corroborating_exchange"]["exchange_sha256"]["reply"] = json!(hex(&[5; 32]));
+    refused(&wrong_digest, "corroborating_exchange_read_or_digest");
+    let wrong_id = reply(11, json!({"count":6, "list":primary_result["result"]["list"]}));
+    fs::write(peer_reply_path, &wrong_id).unwrap();
+    two_sources["corroborating_exchange"]["exchange_sha256"]["reply"] = json!(hex(&Sha256::digest(&wrong_id)));
+    refused(&two_sources, "corroborating_archive");
+
     for field in ["genesis_producers", "exchange_sha256"] {
         let mut incomplete = config.clone();
         incomplete.as_object_mut().unwrap().remove(field);

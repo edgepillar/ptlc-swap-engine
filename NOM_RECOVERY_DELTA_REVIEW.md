@@ -261,6 +261,18 @@ file supplies the chain identifier and eligible producer addresses.
 Producer scheduling, canonicality and finality remain separate checks.
 [Native qualification using the original stock RC3 prefix](evidence/rc3-native-genesis-prefix-review.json).
 
+To corroborate the signed interval, add `corroborating_exchange` with a
+distinct operator-selected `source_id` and `request_id`. Set its `request`
+and `reply` paths and `exchange_sha256` digests to the separately retained
+RPC exchange. The primary exchange also needs `exchange_sha256`. The
+reader checks both originals against the same chain, anchor, end and
+expected producer keys, then compares the verified momentum IDs in order.
+A changing query-time frontier count is permitted if the returned page
+covers the requested interval. The comparison reports
+`matching_signed_prefix` and the common tip. Account exchanges, source
+authentication, canonicality and finality require their own evidence.
+[Two local stock roles checked against one signed interval](evidence/rc3-corroborated-genesis-prefix-review.json).
+
 The locked Rust workspace at `75bfd1c10e2538618c01f4b4e67dcba8fb21cb75`
 passed 293 tests across 20 harnesses on ARM64 macOS. The default suite
 ignored one case that requires custody

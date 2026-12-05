@@ -505,6 +505,17 @@ pub struct ArchivedContractReceive {
 }
 
 impl PinnedArchive {
+    /// Compare checked momentum identifiers across sources with the same chain and anchor.
+    /// The caller establishes source identity and authority separately.
+    pub fn compare_identifiers(&self, other: &Self) -> Result<BranchComparison, Error> {
+        if self.selection.chain_id != other.selection.chain_id || self.selection.anchor != other.selection.anchor {
+            return Err(Error::DifferentAnchor);
+        }
+        Ok(compare_momentum_sequences(self.selection.anchor,
+            self.successors.iter().map(|momentum| momentum.id),
+            other.successors.iter().map(|momentum| momentum.id)))
+    }
+
     /// Check whether an exact identifier is the anchor or a verified archive record.
     pub fn contains_momentum(&self, id: MomentumId) -> bool {
         self.prefix(id).is_ok()
