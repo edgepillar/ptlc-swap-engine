@@ -1,0 +1,210 @@
+package genesis_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"math/big"
+	"os"
+	"testing"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+	"github.com/zenon-network/go-zenon/vm/embedded/implementation"
+)
+
+type v1aActionPlan struct {
+	ChainIdentifier     uint64
+	GenesisMomentum     types.Hash
+	Acknowledged        types.HashHeight
+	AcknowledgedAt      int64
+	AccountHead         types.HashHeight
+	Operation           string
+	Entry               *definition.PtlcInfo
+	Completion          []byte
+	AvailablePlasma     uint64
+	RequiredFusedPlasma uint64
+	RequiredDifficulty  uint64
+}
+
+// Prepare one zero-amount fixture send from a caller-selected entry, account
+// head and momentum. Inclusion and release policy belong to the live caller.
+func prepareV1aAction(plan v1aActionPlan) (*nom.AccountBlock, error) {
+	if plan.ChainIdentifier != v1aChainID || plan.GenesisMomentum.String() != v1aFundedGenesisMomentum ||
+		plan.Acknowledged.Height <= 2 || plan.Acknowledged.Hash.IsZero() ||
+		plan.Acknowledged.Hash == plan.GenesisMomentum || plan.AcknowledgedAt <= 0 ||
+		plan.AccountHead.Height < 2 || plan.AccountHead.Height == math.MaxUint64 || plan.AccountHead.Hash.IsZero() ||
+		plan.RequiredDifficulty != 0 || plan.RequiredFusedPlasma == 0 ||
+		plan.AvailablePlasma < plan.RequiredFusedPlasma {
+		return nil, errors.New("funded fixture head or fused-only quote differs")
+	}
+	entry := plan.Entry
+	if entry == nil || entry.Id.IsZero() || entry.PointType != definition.PointTypeBIP340 ||
+		entry.Amount == nil || entry.Amount.Cmp(big.NewInt(100_000_000)) != 0 || entry.ExpirationTime <= 0 {
+		return nil, errors.New("unexpected fixture entry")
+	}
+	alice, bob := v1aFixtureAddress("alice"), v1aFixtureAddress("bob")
+	if !((entry.TimeLocked == alice && entry.Destination == bob && entry.TokenStandard == types.ZnnTokenStandard) ||
+		(entry.TimeLocked == bob && entry.Destination == alice && entry.TokenStandard == types.QsrTokenStandard)) {
+		return nil, errors.New("entry is outside the two fixture roles")
+	}
+	public, err := schnorr.ParsePubKey(entry.PointLock)
+	if err != nil {
+		return nil, err
+	}
+
+	var sender types.Address
+	var data []byte
+	var validate func(*nom.AccountBlock) error
+	switch plan.Operation {
+	case "unlock":
+		if plan.AcknowledgedAt >= entry.ExpirationTime {
+			return nil, errors.New("fixture unlock has reached expiry")
+		}
+		sig, err := schnorr.ParseSignature(plan.Completion)
+		message := definition.GetPtlcUnlockMessage(v1aChainID, entry.PointType, entry.Id, entry.Destination)
+		if err != nil || !sig.Verify(message, public) {
+			return nil, errors.New("completion does not verify for the selected entry")
+		}
+		sender = entry.Destination
+		data, err = definition.ABIPtlc.PackMethod(definition.UnlockPtlcMethodName, entry.Id, plan.Completion)
+		validate = (&implementation.UnlockPtlcMethod{MethodName: definition.UnlockPtlcMethodName}).ValidateSendBlock
+		if err != nil {
+			return nil, err
+		}
+	case "reclaim":
+		if plan.AcknowledgedAt < entry.ExpirationTime || len(plan.Completion) != 0 {
+			return nil, errors.New("fixture reclaim requires expiry and no completion")
+		}
+		sender = entry.TimeLocked
+		data, err = definition.ABIPtlc.PackMethod(definition.ReclaimPtlcMethodName, entry.Id)
+		validate = (&implementation.ReclaimPtlcMethod{MethodName: definition.ReclaimPtlcMethodName}).ValidateSendBlock
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("unexpected fixture operation")
+	}
+
+	actor := "alice"
+	if sender == bob {
+		actor = "bob"
+	}
+	block := &nom.AccountBlock{
+		Version: 1, ChainIdentifier: v1aChainID, BlockType: nom.BlockTypeUserSend,
+		PreviousHash: plan.AccountHead.Hash, Height: plan.AccountHead.Height + 1,
+		MomentumAcknowledged: plan.Acknowledged, Address: sender, ToAddress: types.PtlcContract,
+		Amount: new(big.Int), Data: data, FusedPlasma: plan.RequiredFusedPlasma,
+	}
+	if err := validate(block); err != nil {
+		return nil, err
+	}
+	key := v1aFixtureKey(actor)
+	block.PublicKey = key.Public().(ed25519.PublicKey)
+	block.Hash = block.ComputeHash()
+	block.Signature = ed25519.Sign(key, block.Hash[:])
+	clear(key)
+	return block, nil
+}
+
+func TestPtlcV1aPreparedActions(t *testing.T) {
+	genesis, err := types.HexToHash(v1aFundedGenesisMomentum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scalar [32]byte
+	scalar[31] = 2
+	key, public := btcec.PrivKeyFromBytes(scalar[:])
+	defer key.Zero()
+	entry := &definition.PtlcInfo{
+		Id: types.NewHash([]byte("fixture short entry")), TimeLocked: v1aFixtureAddress("bob"),
+		Destination: v1aFixtureAddress("alice"), TokenStandard: types.QsrTokenStandard,
+		Amount: big.NewInt(100_000_000), ExpirationTime: 1040, PointType: definition.PointTypeBIP340,
+		PointLock: schnorr.SerializePubKey(public),
+	}
+	message := definition.GetPtlcUnlockMessage(v1aChainID, entry.PointType, entry.Id, entry.Destination)
+	completion, err := schnorr.Sign(key, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := v1aActionPlan{
+		ChainIdentifier: v1aChainID, GenesisMomentum: genesis,
+		Acknowledged:   types.HashHeight{Height: 3, Hash: types.NewHash([]byte("fixture momentum"))},
+		AcknowledgedAt: 1039,
+		AccountHead:    types.HashHeight{Height: 2, Hash: types.NewHash([]byte("fixture account head"))},
+		Operation:      "unlock", Entry: entry, Completion: completion.Serialize(),
+		AvailablePlasma: 100000, RequiredFusedPlasma: 95000,
+	}
+	unlock, err := prepareV1aAction(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unlock.Address != entry.Destination || unlock.Height != plan.AccountHead.Height+1 ||
+		unlock.PreviousHash != plan.AccountHead.Hash || types.PubKeyToAddress(unlock.PublicKey) != unlock.Address ||
+		!ed25519.Verify(unlock.PublicKey, unlock.Hash[:], unlock.Signature) {
+		t.Fatal("the unlock does not bind the selected recipient and account head")
+	}
+	for _, mutate := range []func(*v1aActionPlan){
+		func(p *v1aActionPlan) { p.ChainIdentifier = 1 },
+		func(p *v1aActionPlan) { p.AcknowledgedAt = entry.ExpirationTime },
+		func(p *v1aActionPlan) { p.RequiredDifficulty = 1 },
+		func(p *v1aActionPlan) { p.Completion = bytes.Repeat([]byte{1}, 64) },
+		func(p *v1aActionPlan) { p.Operation, p.Completion = "reclaim", nil },
+	} {
+		bad := plan
+		mutate(&bad)
+		if block, err := prepareV1aAction(bad); err == nil || block != nil {
+			t.Fatal("the action signer accepted a changed fixture plan")
+		}
+	}
+	plan.Operation, plan.AcknowledgedAt, plan.Completion = "reclaim", entry.ExpirationTime, nil
+	reclaim, err := prepareV1aAction(plan)
+	if err != nil || reclaim.Address != entry.TimeLocked ||
+		!ed25519.Verify(reclaim.PublicKey, reclaim.Hash[:], reclaim.Signature) {
+		t.Fatal("the expired fixture did not yield an owner-signed reclaim")
+	}
+	if path := os.Getenv("PTLC_V1A_ACTION_PLAN"); path != "" {
+		v1aEmitAction(t, path)
+	}
+}
+
+func v1aEmitAction(t *testing.T, path string) {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal("the action plan is unavailable")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 8192 {
+		t.Fatal("the action plan exceeds its file profile")
+	}
+	decoder := json.NewDecoder(io.LimitReader(file, 8193))
+	decoder.DisallowUnknownFields()
+	var plan v1aActionPlan
+	if err := decoder.Decode(&plan); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		t.Fatal("the action plan does not match its format")
+	}
+	block, err := prepareV1aAction(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := block.Serialize()
+	if err != nil {
+		t.Fatal("the exact action bytes could not be encoded")
+	}
+	wire, err := json.Marshal(struct {
+		Block    *nom.AccountBlock
+		Original []byte
+	}{Block: block, Original: original})
+	if err != nil {
+		t.Fatal("the action envelope could not be encoded")
+	}
+	t.Logf("prepared_v1a_action=%s", wire)
+}

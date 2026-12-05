@@ -330,6 +330,28 @@ the public pre-signatures and the short completion for those two
 entries. Long completion still requires an admitted short disclosure.
 [First live funding evidence](../evidence/rc3-v1a-first-live-funding.json).
 
+### Prepare fixture actions and observe an expired short-leg reclaim
+
+Stage the [action overlay](v1a_action_test.go.txt) alongside the three
+genesis and Create overlays in the same pinned RC3 package. Run
+`TestPtlcV1aPreparedActions` to check the fixed-recipient Unlock and
+the creator-only Reclaim. The Unlock requires a valid BIP-340 completion
+for the selected entry and recipient. The Reclaim requires a selected
+momentum timestamp at or after expiry. Both require the funded fixture
+identity, the selected account head and a fused-only plasma quote.
+`PTLC_V1A_ACTION_PLAN` selects a bounded plan for native preparation.
+It emits the account-block JSON and its exact serialized bytes.
+
+The first short leg expired before an Unlock was submitted. The local
+qualification synced an `OUTCOME_UNKNOWN` intent and retained the exact
+native block and RPC request before its one Reclaim submission. Both
+roles placed the send at momentum 127 and its successful contract
+receive at 128. They found the 1 QSR payout in Bob's unreceived blocks
+and returned the RC3 missing-entry error for the reclaimed lock. The
+payout needs a separate account receive for liquid credit. Early long
+release on an authenticated short Unlock remains to be exercised.
+[Short-leg reclaim evidence](../evidence/rc3-v1a-short-reclaim.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval
