@@ -248,6 +248,14 @@ chain identifier. The reader refused that candidate genesis for the
 stock archive. A signed page from the candidate remains an open input.
 [Native genesis producer verification](evidence/rc3-genesis-producer-archive.json).
 
+The current locked Rust workspace passed 293 tests across 20 harnesses
+on ARM64 macOS. The default suite ignored one case that requires custody
+of a pinned synthetic devnet capture. That case passed separately using
+the same compiled engine test harness and the retained signed account
+blocks with modeled momentum placement. Live PTLC recovery on the
+isolated RC3 candidate remains unverified.
+[Source pins and offline regression results](evidence/current-offline-native-workspace.json).
+
 The optional `signed_account_send` object selects a user send for signature
 and membership verification. Supply its `block_hash`, the independently
 retained `reply_sha256`, and the paths `request` and `reply` for the exact
