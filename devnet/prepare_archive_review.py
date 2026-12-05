@@ -77,13 +77,17 @@ def check_exchange(exchange, anchor, end):
 
 def check_manifest(reference, plan, boundary):
     page = json.loads(read_pinned(reference, MAX_CONFIG_BYTES).decode("utf-8"), object_pairs_hook=unique_object)
-    check_keys(page, PAGE_FIELDS, {"corroborating_exchange"})
+    check_keys(page, PAGE_FIELDS, {"corroborating_exchange", "producer_genesis_sha256"})
     require(page["schema"] == "ptlc-nom-momentum-page-v1", "Invalid archive page schema")
     history = page["history"]
     check_keys(history, {"source_id", "anchor", "producers"})
     check_momentum(history["anchor"])
     check_momentum(page["end"])
     check_hash(page["producer_selection"])
+    if "producer_genesis_sha256" in page:
+        check_hash(page["producer_genesis_sha256"])
+        require(page["producer_genesis_sha256"] == plan.get("genesis_producers", {}).get("sha256"),
+                "Archive page requires its original producer genesis")
     require(type(page["chain_id"]) is int and page["chain_id"] == plan["chain_id"]
             and history["source_id"] == plan["source_id"] and history["anchor"] == boundary,
             "Archive page source, chain or anchor differs")

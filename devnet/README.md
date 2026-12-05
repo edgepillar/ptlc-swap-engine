@@ -321,6 +321,17 @@ momentum hashes, signatures and genesis producer declarations.
 Retain the emitted page manifest in the approved task store.
 [Five page manifests and native archive verification](../evidence/rc3-prepared-archive-page.json).
 
+For a genesis-bound capture, supply a pinned `genesis_producers`
+reference in place of `producers`. The preparer derives candidate
+key pins from the captured records and records the chosen genesis
+digest in the page manifest. Supply the same `genesis_producers`
+reference to the archive review. Both preparation and native review
+reject a different genesis selection. The native reader checks each
+momentum signature and that each signing key maps to a producing
+address declared in that genesis. Producer scheduling remains
+outside this check.
+[Native genesis binding on two retained RC3 roles](../evidence/rc3-genesis-bound-archive-pins.json).
+
 For a second source, add `corroborating_capture` with its own
 `capture_plan`, `page`, `request` and `reply`. Its source and RPC ID must
 be distinct. Its chain, anchor, end and reported producer keys must

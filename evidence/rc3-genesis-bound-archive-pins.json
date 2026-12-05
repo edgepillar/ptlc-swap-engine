@@ -1,0 +1,70 @@
+{
+  "application_core": "NO_GO",
+  "base_revision": "05b5560798db210e2b412d25056a55ca0b149f09",
+  "candidate_runtime": "NOT_STARTED",
+  "live_ptlc_scenarios": "NOT_ESTABLISHED",
+  "native_review_cli": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 42854,
+        "sha256": "758ed5ee8869e61ab9956904c54262d93709c607859484bbd78bd2588c0c26f9"
+      },
+      "stdout": {
+        "bytes": 7318,
+        "sha256": "32769f07af6831e3719db20f031fc9f1f62663608d26d8dc30a3ae27c10eedbe"
+      }
+    },
+    "passed": 59,
+    "ptlc_review_sha256": "ffae82496c4c81e7e09595c1101f73fdc0aadac070691566f92729216c802921"
+  },
+  "offline_devnet": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 7984,
+        "sha256": "43a3734cfa00f4924b9f97dda05521275b313a0d0cca95c9c8041e3dab7a1533"
+      },
+      "stdout": {
+        "bytes": 3,
+        "sha256": "826b6832e45ba17d625debc95ae8554e148550b00c05b47fa8f7be1c555bc83c"
+      }
+    },
+    "passed": 71
+  },
+  "schema": "ptlc-rc3-genesis-bound-archive-pins-qualification-v1",
+  "source_sha256": {
+    "devnet/prepare_archive_page.py": "75b0a7049f9137c61ee23eae58307c9c9305bd9d680941d4e581e80e8c61503b",
+    "devnet/prepare_archive_review.py": "8d544a45d11978ce839f93bd9bf8780719c466211046b895d783a19106e26cf7",
+    "devnet/test_prepare_archive_page.py": "dd5d30d15ef612b82e8270f018d0d71afee8893a5ddd3bf96c5c374bda4cfaca",
+    "devnet/test_prepare_archive_review.py": "1b5530d025118e018c456612e837d1f5f31271e2a219d263235bfff24788cdd8",
+    "src/bin/ptlc-review/nom_momentum_archive.rs": "d30735ca8576f9ff637622e4767aa8598c5ba174fc86fe28f90ba9c4d3b26c48",
+    "tests/review_cli.rs": "f3d6c0a6de0e7f614b354769707f33964c69e28ce988bd2ca0e155de18990813"
+  },
+  "stock_rc3": {
+    "canonicality": "not_established",
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 7008,
+        "sha256": "32ec0fd78373e8c19bad44a469c8c5b48e6ad2f770431cafbe43e3d14dfaaaa5"
+      }
+    },
+    "corroboration_coverage": {
+      "source_id": "5ba4107a732c2c13acfb6861c1b2d745b586038631d39a3b19d8dd098ad5fd61",
+      "verified_pages": 5,
+      "verified_successors": 299
+    },
+    "finality": "not_established",
+    "genesis_sha256": "48d4d8638423ba08e8f2b5ee30be30169fe641f61c690bf29c215ca68a4933d5",
+    "review_config_sha256": "bbc0e56b74d460ce822c6e22e9278700a8785eee19facdab3660e9d6a16443b4",
+    "scope": "native_genesis_binding_of_two_retained_stock_rc3_roles"
+  }
+}

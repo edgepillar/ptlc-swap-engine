@@ -122,6 +122,27 @@ class PrepareArchivePageTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "record differs from the selected producer"):
             prepare(self.inputs)
 
+    def test_derives_provisional_pins_from_the_capture_and_records_the_original_genesis(self):
+        self.inputs["corroborating_capture"] = self.corroborating()
+        expected = json.loads(prepare(self.inputs))
+        self.inputs.pop("producers")
+        genesis = self.retain("genesis.json", {"ChainIdentifier": CHAIN})
+        self.inputs["genesis_producers"] = genesis
+        self.assertEqual(json.loads(prepare(self.inputs)), {**expected, "producer_genesis_sha256": genesis["sha256"]})
+
+    def test_refuses_mixed_or_wrong_chain_genesis_and_malformed_candidate_keys(self):
+        self.inputs["genesis_producers"] = self.retain("genesis.json", {"ChainIdentifier": CHAIN + 1})
+        with self.assertRaisesRegex(Refused, "either producer pins or a pinned producer genesis"):
+            prepare(self.inputs)
+        self.inputs.pop("producers")
+        with self.assertRaisesRegex(Refused, "Producer genesis differs"):
+            prepare(self.inputs)
+        self.inputs["genesis_producers"] = self.retain("genesis.json", {"ChainIdentifier": CHAIN})
+        self.rows[1]["publicKey"] = "AQ=="
+        self.inputs["reply"] = self.retain("invalid-key.json", self.reply())
+        with self.assertRaisesRegex(Refused, "Invalid archive identity or digest"):
+            prepare(self.inputs)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -186,6 +186,19 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "request IDs must be distinct"):
             prepare(self.plan)
 
+    def test_binds_first_and_continuation_candidate_keys_to_the_same_genesis_pin(self):
+        digest = self.plan["genesis_producers"]["sha256"]
+        self.first["producer_genesis_sha256"] = digest
+        self.second["producer_genesis_sha256"] = digest
+        self.plan["pages"] = [self.retain("bound-first.json", self.first), self.retain("bound-second.json", self.second)]
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["producer_genesis_sha256"], digest)
+        self.assertEqual(prepared["continuation_pages"], self.plan["pages"][1:])
+        self.second["producer_genesis_sha256"] = "f" * 64
+        self.plan["pages"][1] = self.retain("other-genesis.json", self.second)
+        with self.assertRaisesRegex(Refused, "requires its original producer genesis"):
+            prepare(self.plan)
+
 
 if __name__ == "__main__":
     unittest.main()

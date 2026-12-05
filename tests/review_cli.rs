@@ -209,6 +209,15 @@ fn genesis_prefix_review_checks_the_signed_page_without_account_headers() {
         assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap(),
             json!({"schema":"ptlc-nom-momentum-archive-error-v1", "code":code}));
     };
+    let mut bound = config.clone();
+    bound["producer_genesis_sha256"] = bound["genesis_producers"]["sha256"].clone();
+    assert!(run(&bound).status.success());
+    let mut wrong_genesis = bound.clone();
+    wrong_genesis["producer_genesis_sha256"] = json!(hex(&[0x41; 32]));
+    refused(&wrong_genesis, "archive_producer_genesis_binding");
+    bound.as_object_mut().unwrap().remove("genesis_producers");
+    refused(&bound, "archive_producer_genesis_binding");
+
     let observation_path = root.join("candidate-observation.json");
     let image_id = format!("sha256:{}", hex(&[0x31; 32]));
     let compose_digest = hex(&[0x32; 32]);
@@ -459,6 +468,19 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     let mut changed_manifest = paged.clone();
     changed_manifest["continuation_pages"][0]["sha256"] = json!(hex(&[7; 32]));
     refused(&changed_manifest, &first_request, "archive_page_manifest_digest");
+
+    let mut bound_pages = paged.clone();
+    let mut bound_page = page.clone();
+    genesis["PillarConfig"]["Pillars"] = json!(
+        addresses.iter().map(|address| json!({"BlockProducingAddress":address})).collect::<Vec<_>>());
+    save_genesis(&genesis, &mut bound_pages);
+    bound_page["producer_genesis_sha256"] = bound_pages["genesis_producers"]["sha256"].clone();
+    bound_pages["continuation_pages"] = json!([pin_manifest(&bound_page)]);
+    assert!(run(&bound_pages, &first_request).status.success());
+    bound_page["producer_genesis_sha256"] = json!(hex(&[0x42; 32]));
+    bound_pages["continuation_pages"] = json!([pin_manifest(&bound_page)]);
+    refused(&bound_pages, &first_request, "archive_producer_genesis_binding");
+    pin_manifest(&page);
 
     let peer_source = hex(&[0x7a; 32]);
     let peer_exchange = |request_id, before: MomentumId, after: MomentumId, entries: &[Value]| {

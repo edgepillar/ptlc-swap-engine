@@ -22,6 +22,7 @@ struct Config {
     chain_id: u64,
     history: History,
     producer_selection: Hex<32>,
+    producer_genesis_sha256: Option<Hex<32>>,
     request_id: u64,
     request: PathBuf,
     reply: PathBuf,
@@ -70,6 +71,7 @@ struct ContinuationPage {
     reply: PathBuf,
     exchange_sha256: ExchangeDigests,
     producer_selection: Hex<32>,
+    producer_genesis_sha256: Option<Hex<32>>,
     corroborating_exchange: Option<CorroboratingExchange>,
 }
 
@@ -148,6 +150,13 @@ fn genesis_producers(producers: &ProducerPins, genesis: &[u8], digest: [u8; 32])
         "selected_producers":reviewed.selected_producers, "momentum_pins":reviewed.momentum_pins}))
 }
 
+fn check_producer_genesis(required: Option<Hex<32>>, selected: Option<[u8; 32]>) -> Result<(), &'static str> {
+    if required.is_some_and(|required| required.0 == [0; 32] || Some(required.0) != selected) {
+        return Err("archive_producer_genesis_binding");
+    }
+    Ok(())
+}
+
 fn page_report(selection: Selection, end: MomentumId, exchange: &ArchiveExchange, producers: &ProducerPins)
     -> Value
 {
@@ -168,6 +177,7 @@ fn append_continuation(
     if page.schema != "ptlc-nom-momentum-page-v1" {
         return Err("archive_page_manifest_schema");
     }
+    check_producer_genesis(page.producer_genesis_sha256, genesis.map(|(_, digest)| digest))?;
     let (anchor, pins) = page.history.selection(page.chain_id);
     let end: MomentumId = page.end.into();
     if anchor.chain_id != primary.chain_id || anchor.source_id != primary.source_id
@@ -519,6 +529,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         return Err("archive_page_selection");
     }
     let (anchor, pins) = inputs.history.selection(inputs.chain_id);
+    check_producer_genesis(inputs.producer_genesis_sha256, inputs.genesis_producers.as_ref().map(|pin| pin.sha256.0))?;
     let required_source = inputs.required_corroborating_source.map(|source| source.0);
     if required_source.is_some_and(|source| source == [0; 32] || source == anchor.source_id) {
         return Err("corroborating_exchange_selection");

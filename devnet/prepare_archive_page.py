@@ -10,7 +10,8 @@ from pathlib import Path
 from capture_candidate_page import selected_capture_page
 from capture_page import MAX_REQUEST_BYTES, check_page, checked_result, unique_object
 from prepare_archive_review import (
-    MAX_CONFIG_BYTES, MAX_REPLY_BYTES, check_hash, check_keys, check_momentum, check_number, read_file, read_pinned,
+    MAX_CONFIG_BYTES, MAX_GENESIS_BYTES, MAX_REPLY_BYTES, check_hash, check_keys, check_momentum, check_number,
+    read_file, read_pinned,
 )
 from runner import Refused, require
 
@@ -62,6 +63,24 @@ def check_records(producers, chain_id, rows):
                 "Archive record differs from the selected producer")
 
 
+def genesis_bound_pins(reference, chain_id, rows):
+    genesis = load_json(read_pinned(reference, MAX_GENESIS_BYTES))
+    require(isinstance(genesis, dict) and type(genesis.get("ChainIdentifier")) is int
+            and genesis["ChainIdentifier"] == chain_id, "Producer genesis differs from the capture chain")
+    # These are candidate keys. The native reader verifies signatures and their genesis addresses.
+    producers = []
+    for row in rows:
+        point = {"height": row["height"], "hash": row["hash"]}
+        check_momentum(point)
+        public_key = base64.b64decode(row["publicKey"], validate=True)
+        require(base64.b64encode(public_key).decode("ascii") == row["publicKey"],
+                "Archive producer key encoding is not canonical")
+        key = public_key.hex()
+        check_hash(key)
+        producers.append({"momentum": point, "public_key": key})
+    return producers
+
+
 def read_capture(inputs):
     sampled = load_json(read_pinned(inputs["capture_plan"], MAX_CONFIG_BYTES))
     anchor, end, request, (request_id, start, count) = selected_capture_page(sampled, inputs["page"])
@@ -79,16 +98,24 @@ def read_capture(inputs):
 
 
 def prepare(inputs):
-    check_keys(inputs, CAPTURE_FIELDS | {"schema", "producers"}, {"corroborating_capture"})
+    check_keys(inputs, CAPTURE_FIELDS | {"schema"}, {"producers", "genesis_producers", "corroborating_capture"})
     require(inputs["schema"] == "ptlc-nom-archive-page-input-v1", "Invalid archive page input schema")
+    require(("producers" in inputs) != ("genesis_producers" in inputs),
+            "Select either producer pins or a pinned producer genesis")
     sampled, anchor, end, exchange, rows = read_capture(inputs)
-    selected = load_json(read_pinned(inputs["producers"], MAX_CONFIG_BYTES))
-    producers = selected_producers(selected, sampled, anchor, end)
+    genesis = inputs.get("genesis_producers")
+    if "genesis_producers" in inputs:
+        producers = genesis_bound_pins(genesis, sampled["chain_id"], rows)
+    else:
+        selected = load_json(read_pinned(inputs["producers"], MAX_CONFIG_BYTES))
+        producers = selected_producers(selected, sampled, anchor, end)
     check_records(producers, sampled["chain_id"], rows)
     source_id = exchange.pop("source_id")
     manifest = {**exchange, "schema": "ptlc-nom-momentum-page-v1", "chain_id": sampled["chain_id"], "end": end,
                 "history": {"source_id": source_id, "anchor": anchor, "producers": producers},
                 "producer_selection": producer_selection(sampled, anchor, producers)}
+    if genesis is not None:
+        manifest["producer_genesis_sha256"] = genesis["sha256"]
     if "corroborating_capture" in inputs:
         corroborating = inputs["corroborating_capture"]
         check_keys(corroborating, CAPTURE_FIELDS)
