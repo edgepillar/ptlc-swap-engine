@@ -342,8 +342,15 @@ pub(super) struct EntryHandoffChecks {
     report: Value,
 }
 
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReclaimLockProfile {
+    Rc3PlainCreate,
+}
+
 pub(super) fn entry_handoff_checks(
     review: &Review, storage: &StorageReview, expires_at: u64, confirmation_budget: NonZeroU64,
+    reclaim_lock_profile: Option<ReclaimLockProfile>,
 ) -> Result<EntryHandoffChecks, &'static str> {
     let head = review.reconciliation.head.tip;
     let facts = storage.at(head).ok_or("entry_handoff_head")?;
@@ -358,7 +365,10 @@ pub(super) fn entry_handoff_checks(
     let resolved = long.is_some_and(|leg| matches!(leg.resolution, Resolution::Claimed(_) | Resolution::Reclaimed(_)));
     let current = current_entry_check(facts.entry, resolved);
     let write = funding_write_check(at_receive, accepted_at, storage.expected_entry_sha256());
-    let reclaim = reclaim_policy_check(facts.reclaim_lock);
+    let plain_create_receive = accepted_at.filter(|_| {
+        current.check.status == Observed && write.check.status == Observed && facts.entry == at_receive
+    });
+    let reclaim = reclaim_policy_check(facts.reclaim_lock, reclaim_lock_profile, plain_create_receive);
     let deadline = entry_deadline(expires_at, review.tip_timestamp, review.policy.reference_time, confirmation_budget);
     Ok(EntryHandoffChecks {
         required: [current.check, write.check, reclaim.check, deadline.check],
@@ -394,14 +404,32 @@ fn funding_write_check(at_receive: Fact, accepted_at: Option<MomentumId>, expect
     EntryCheck { check, context: json!({"create_receive":accepted_at.map(momentum)}) }
 }
 
-fn reclaim_policy_check(fact: Fact) -> EntryCheck {
+fn reclaim_policy_check(
+    fact: Fact, profile: Option<ReclaimLockProfile>, plain_create_receive: Option<MomentumId>,
+) -> EntryCheck {
+    let mut context = json!({"evidence":storage_fact(fact)});
+    if let Some(ReclaimLockProfile::Rc3PlainCreate) = profile {
+        context["profile"] = json!(ReclaimLockProfile::Rc3PlainCreate);
+        context["profile_source_revision"] = json!("d44923bb3407adb8fe7649d33e6b4e47af861cd7");
+        // RC3 stores a companion key only for CreateWithReclaimLock, which
+        // has distinct calldata and therefore a distinct entry ID. A verified
+        // plain Create with its original signed entry write establishes the
+        // initial policy; the complete signed window covers subsequent writes.
+        if let (Fact::Unobserved, Some(receive)) = (fact, plain_create_receive) {
+            context["plain_create_receive"] = momentum(receive);
+            return EntryCheck {
+                check: check(Observed, "long_reclaim_lock_absent_by_rc3_plain_create_rule"),
+                context,
+            };
+        }
+    }
     let check = match fact {
         Fact::Unobserved => check(Unknown, "long_reclaim_lock_unobserved"),
         Fact::Known { basis: Basis::AnchorSnapshot, .. } => check(Unknown, "long_reclaim_lock_snapshot_authority_unverified"),
         Fact::Known { value_sha256: None, .. } => check(Observed, "long_reclaim_lock_absent_in_signed_view"),
         Fact::Known { value_sha256: Some(_), .. } => check(Conflict, "unexpected_long_reclaim_lock_in_view"),
     };
-    EntryCheck { check, context: json!({"evidence":storage_fact(fact)}) }
+    EntryCheck { check, context }
 }
 
 fn entry_deadline(expires_at: u64, tip_time: u64, reference_time: u64, budget: NonZeroU64) -> EntryCheck {
@@ -841,7 +869,7 @@ mod tests {
         let anchor = Fact::Known { basis: Basis::AnchorSnapshot, momentum: included_at, value_sha256: Some([9; 32]) };
         let entry = [current_entry_check(written, false).check,
             funding_write_check(written, Some(included_at), [9; 32]).check,
-            reclaim_policy_check(deleted).check, entry_deadline(110, 104, 104, NonZeroU64::MIN).check];
+            reclaim_policy_check(deleted, None, None).check, entry_deadline(110, 104, 104, NonZeroU64::MIN).check];
         assert_eq!(selected_view_candidate(status, clear, sender, Some(entry), None)["status"],
             "checks_passed_in_selected_view");
         for (fact, expected) in [(deleted, "conflict"), (anchor, "incomplete")] {
@@ -976,9 +1004,22 @@ mod tests {
         assert_eq!(funding_write_check(written, None, [4; 32]).check.status, Unknown);
         assert_eq!(funding_write_check(snapshot, Some(receive), [4; 32]).check.reason, "long_entry_write_unobserved");
         assert_eq!(funding_write_check(deleted, Some(other), [4; 32]).check.status, Unknown);
-        assert_eq!(reclaim_policy_check(written).check.reason, "unexpected_long_reclaim_lock_in_view");
-        assert_eq!(reclaim_policy_check(deleted).check.status, Observed);
-        assert_eq!(reclaim_policy_check(snapshot).check.status, Unknown);
+        assert_eq!(reclaim_policy_check(written, None, None).check.reason, "unexpected_long_reclaim_lock_in_view");
+        assert_eq!(reclaim_policy_check(deleted, None, None).check.status, Observed);
+        assert_eq!(reclaim_policy_check(snapshot, None, None).check.status, Unknown);
+
+        let profile = Some(ReclaimLockProfile::Rc3PlainCreate);
+        let reason = |fact, profile, accepted| reclaim_policy_check(fact, profile, accepted).check.reason;
+        assert_eq!(reason(Fact::Unobserved, None, Some(receive)), "long_reclaim_lock_unobserved");
+        assert_eq!(reason(Fact::Unobserved, profile, None), "long_reclaim_lock_unobserved");
+        let known = reclaim_policy_check(Fact::Unobserved, profile, Some(receive));
+        assert_eq!(known.check.status, Observed);
+        assert_eq!(known.check.reason, "long_reclaim_lock_absent_by_rc3_plain_create_rule");
+        assert_eq!(known.context["evidence"], json!({"status":"unobserved"}));
+        assert_eq!(known.context["plain_create_receive"], momentum(receive));
+        assert_eq!(reason(written, profile, Some(receive)), "unexpected_long_reclaim_lock_in_view");
+        assert_eq!(reason(deleted, profile, Some(receive)), "long_reclaim_lock_absent_in_signed_view");
+        assert_eq!(reason(snapshot, profile, Some(receive)), "long_reclaim_lock_snapshot_authority_unverified");
     }
 
     #[test]

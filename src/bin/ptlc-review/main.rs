@@ -84,6 +84,7 @@ struct LongOriginalPins {
     entry_patch_snapshot: Option<entry_patch::SnapshotPin>,
     #[serde(default)]
     include_reclaim_lock: bool,
+    reclaim_lock_profile: Option<report::ReclaimLockProfile>,
 }
 
 #[derive(Deserialize)]
@@ -127,8 +128,12 @@ impl EntryCaptureFiles {
 
 impl LongOriginalPins {
     fn select(&self, journal: &ReviewJournal<'_>) -> Result<LongOriginalReview, &'static str> {
+        if self.reclaim_lock_profile.is_some() && !(self.include_entry_handoff_checks || self.include_handoff_candidate) {
+            return Err("reclaim_lock_profile_requires_entry_handoff_checks");
+        }
         if self.entry_patch_window.is_none()
-            && (self.entry_patch_snapshot.is_some() || self.include_reclaim_lock || self.include_entry_handoff_checks)
+            && (self.entry_patch_snapshot.is_some() || self.include_reclaim_lock
+                || self.include_entry_handoff_checks || self.reclaim_lock_profile.is_some())
         {
             return Err("entry_patch_window_required");
         }
@@ -289,7 +294,8 @@ fn evaluate<'terms>(
             if pins.include_entry_handoff_checks || pins.include_handoff_candidate {
                 let budget = limits.long_confirmation_after_short_seconds.ok_or("long_confirmation_budget_required")?;
                 entry_checks = Some(report::entry_handoff_checks(
-                    &evaluated, &reviewed.storage, inputs.funding.long.expires_at, budget)?);
+                    &evaluated, &reviewed.storage, inputs.funding.long.expires_at, budget, pins.reclaim_lock_profile,
+                )?);
             }
             long_report["entry_patch_window"] = reviewed.report;
             entry_storage = Some(reviewed.storage);

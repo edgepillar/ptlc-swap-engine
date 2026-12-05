@@ -3,14 +3,16 @@ use std::{fs, path::Path, process::{Command, Output}};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bitcoin::secp256k1::{Keypair, Message, PublicKey, Scalar, Secp256k1, SecretKey};
 use ed25519_dalek::{Signer, SigningKey};
-use ptlc_crypto_core::{PreSignature, nom_send::AccountBlock, nom_unlock::FixedUnlock};
+use ptlc_crypto_core::{AdaptorPoint, CompletionSecret, PreSignature, nom_send::AccountBlock, nom_unlock::FixedUnlock,
+    signing::SigningKey as PtlcSigningKey};
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, RpcObservation,
-    view::{AccountHeader, MomentumId, ProducerPin, ProducerPins, Selection}};
+    archive::ExchangeArchive, exchange::{CaptureArchive, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RpcLegEvidence},
+    scan::Receipt, view::{AccountHeader, MomentumId, ProducerPin, ProducerPins, Selection}, view_history::ViewHistory};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sha3::Sha3_256;
 
-use super::{ArchiveSetup, bytes, cli_config, configure_archives, directory, hex, retained_files};
+use super::{ArchiveSetup, bytes, cli_config, configure_archives, directory, hex, retained_files, transcript};
 
 #[path = "fixed_recipient_proxy.rs"]
 mod fixed_recipient_proxy;
@@ -65,9 +67,14 @@ fn account_address(key: &SigningKey) -> [u8; 20] {
 }
 
 fn sign_first_send(block: &mut Value, acknowledged: MomentumId, key: &SigningKey) -> AccountHeader {
-    let sender = account_address(key);
-    block["address"] = json!(address(&sender));
-    let header = place(block, AccountHeader { address: sender, height: 0, hash: [0; 32] }, acknowledged, &[]);
+    let previous = AccountHeader { address: account_address(key), height: 0, hash: [0; 32] };
+    sign_send_after(block, previous, acknowledged, key)
+}
+
+fn sign_send_after(block: &mut Value, previous: AccountHeader, acknowledged: MomentumId, key: &SigningKey) -> AccountHeader {
+    assert_eq!(previous.address, account_address(key));
+    block["address"] = json!(address(&previous.address));
+    let header = place(block, previous, acknowledged, &[]);
     block["publicKey"] = json!(STANDARD.encode(key.verifying_key().as_bytes()));
     block["signature"] = json!(STANDARD.encode(key.sign(&header.hash).to_bytes()));
     header
@@ -140,6 +147,12 @@ fn direct_fixture(fixture: &Value, agreement: &mut Value) -> ShortSendFixture {
 fn signed_momentum(chain: u64, previous: MomentumId, timestamp: u64, headers: &[AccountHeader], key: &SigningKey)
     -> Value
 {
+    signed_momentum_with_changes(chain, previous, timestamp, headers, key, [0; 32])
+}
+
+fn signed_momentum_with_changes(chain: u64, previous: MomentumId, timestamp: u64, headers: &[AccountHeader],
+    key: &SigningKey, changes_hash: [u8; 32]) -> Value
+{
     let height = previous.height + 1;
     let mut contents = Sha3_256::new();
     let mut entries = Vec::new();
@@ -157,11 +170,11 @@ fn signed_momentum(chain: u64, previous: MomentumId, timestamp: u64, headers: &[
     digest.update(timestamp.to_be_bytes());
     digest.update(Sha3_256::digest([]));
     digest.update(contents.finalize());
-    digest.update([0; 32]);
+    digest.update(changes_hash);
     let hash: [u8; 32] = digest.finalize().into();
     json!({"version":1, "chainIdentifier":chain, "height":height, "hash":hex(&hash),
         "previousHash":hex(&previous.hash), "timestamp":timestamp, "data":"", "content":entries,
-        "changesHash":hex(&[0; 32]), "publicKey":STANDARD.encode(key.verifying_key().to_bytes()),
+        "changesHash":hex(&changes_hash), "publicKey":STANDARD.encode(key.verifying_key().to_bytes()),
         "signature":STANDARD.encode(key.sign(&hash).to_bytes())})
 }
 
@@ -194,6 +207,277 @@ fn signed_account(rpc: &Value) -> Value {
 fn completed(result: &Output) -> Value {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     serde_json::from_slice(&result.stdout).unwrap()
+}
+
+fn funded_leg(template: &Value, terms: &mut Value, chain: u64, anchor: MomentumId, funder: &SigningKey,
+    recipient: [u8; 20], signing: &PtlcSigningKey, adaptor: &AdaptorPoint, secret: &CompletionSecret)
+    -> (Value, [u8; 64])
+{
+    let key = signing.verification_key();
+    let mut create = template["create"].clone();
+    let mut data = STANDARD.decode(create["data"].as_str().unwrap()).unwrap();
+    data[112..132].copy_from_slice(&recipient);
+    data[164..196].copy_from_slice(&key.to_bytes());
+    create["data"] = json!(STANDARD.encode(data));
+    let entry = sign_first_send(&mut create, anchor, funder);
+    let context = FixedUnlock::new(chain, entry.hash, recipient).unwrap();
+    let pre = signing.pre_sign(adaptor, context.message(), &[0x32; 32]).unwrap();
+    let completion = pre.verify(&key, adaptor, context.message()).unwrap().complete(secret).unwrap();
+    terms["entry_id"] = json!(hex(&entry.hash));
+    terms["entry_key"] = json!(hex(&key.to_bytes()));
+    terms["recipient"] = json!(hex(&recipient));
+    terms["funder"] = json!(hex(&entry.address));
+    terms["pre_signature"] = json!(hex(&pre.to_bytes()));
+    (create, completion)
+}
+
+fn retain_account(rpc: &ExchangeArchive, source: [u8; 32], id: u64, account: &Value) -> [u8; 32] {
+    let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":"ledger.getAccountBlockByHash",
+        "params":[account["hash"]]})).unwrap();
+    let reply = super::reply(id, account.clone());
+    let receipt = Receipt {
+        source_id: source, block_hash: bytes(&account["hash"]), request_digest: Sha256::digest(&request).into(),
+        reply_digest: Sha256::digest(&reply).into(), capture_digest: Sha256::digest(serde_json::to_vec(account).unwrap()).into(),
+    };
+    rpc.retain(&receipt, &request, &reply).unwrap();
+    receipt.digest()
+}
+
+fn varint(output: &mut Vec<u8>, mut value: u64) {
+    while value >= 128 {
+        output.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    output.push(value as u8);
+}
+
+fn length_value(output: &mut Vec<u8>, value: &[u8]) {
+    varint(output, value.len() as u64);
+    output.extend_from_slice(value);
+}
+
+fn original_unlock(block: &Value) -> Vec<u8> {
+    let field = |output: &mut Vec<u8>, tag: u64, data: &[u8]| {
+        varint(output, tag << 3 | 2);
+        length_value(output, data);
+    };
+    let wrapped = |data: &[u8]| {
+        let mut output = Vec::new();
+        field(&mut output, 1, data);
+        output
+    };
+    let numeric = |output: &mut Vec<u8>, tag: u64, value| {
+        varint(output, tag << 3);
+        varint(output, value);
+    };
+    let mut output = Vec::new();
+    for (tag, name) in [(1, "version"), (2, "chainIdentifier"), (3, "blockType"), (6, "height"),
+        (15, "fusedPlasma"), (17, "difficulty")] {
+        numeric(&mut output, tag, block[name].as_u64().unwrap());
+    }
+    for (tag, name) in [(4, "hash"), (5, "previousHash"), (12, "fromBlockHash")] {
+        field(&mut output, tag, &wrapped(&bytes::<32>(&block[name])));
+    }
+    field(&mut output, 21, &wrapped(&[0; 32]));
+    let acknowledged = point(&block["momentumAcknowledged"]);
+    let mut momentum = Vec::new();
+    field(&mut momentum, 1, &wrapped(&acknowledged.hash));
+    numeric(&mut momentum, 2, acknowledged.height);
+    field(&mut output, 7, &momentum);
+    field(&mut output, 8, &wrapped(&bech::<20>(&block["address"])));
+    field(&mut output, 9, &wrapped(&bech::<20>(&block["toAddress"])));
+    assert_eq!(block["amount"], "0");
+    field(&mut output, 11, &bech::<10>(&block["tokenStandard"]));
+    field(&mut output, 18, &bytes::<8>(&block["nonce"]));
+    for (tag, name) in [(14, "data"), (22, "publicKey"), (23, "signature")] {
+        field(&mut output, tag, &STANDARD.decode(block[name].as_str().unwrap()).unwrap());
+    }
+    output
+}
+
+fn plain_entry_patch(create: &Value, amount: &[u8; 32]) -> Vec<u8> {
+    let mut key = vec![3];
+    key.extend_from_slice(&bech::<20>(&create["toAddress"]));
+    key.extend_from_slice(&[4, 1]);
+    key.extend_from_slice(&bytes::<32>(&create["hash"]));
+    let create_data = STANDARD.decode(create["data"].as_str().unwrap()).unwrap();
+    let mut value = vec![0; 64];
+    value[12..32].copy_from_slice(&bech::<20>(&create["address"]));
+    value[54..64].copy_from_slice(&bech::<10>(&create["tokenStandard"]));
+    value.extend_from_slice(amount);
+    value.extend_from_slice(&create_data[4..68]);
+    let mut offset = [0; 32];
+    offset[31] = 224;
+    value.extend_from_slice(&offset);
+    value.extend_from_slice(&create_data[100..196]);
+    let mut patch = vec![1];
+    length_value(&mut patch, &key);
+    length_value(&mut patch, &value);
+    patch
+}
+
+#[test]
+fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
+    let root = directory();
+    let input = root.join("review.json");
+    let receipt_path = root.join("receipt.json");
+    let pins_path = root.join("preflight-pins.json");
+    let source = [7; 32];
+    let (mut config, _) = configure_archives(&root, ArchiveSetup::Uninitialized(source));
+    let fixture: Value = serde_json::from_slice(include_bytes!("../../fixtures/nom_exchange_v1.json")).unwrap();
+    let chain = fixture["chain_id"].as_u64().unwrap();
+    let anchor = point(&fixture["long"]["create"]["momentumAcknowledged"]);
+
+    // These keys and momentums exist only in this offline fixture.
+    let alice = SigningKey::from_bytes(&[0x6c; 32]);
+    let bob = SigningKey::from_bytes(&[0x6d; 32]);
+    let producer = SigningKey::from_bytes(&[0x6a; 32]);
+    let mut scalar = [0x73; 32];
+    let adaptor_bytes = PublicKey::from_secret_key(&Secp256k1::new(), &SecretKey::from_slice(&scalar).unwrap()).serialize();
+    let adaptor = AdaptorPoint::from_bytes(adaptor_bytes).unwrap();
+    let secret = CompletionSecret::from_mut_bytes(&mut scalar).unwrap();
+    config["agreement"]["adaptor"] = json!(hex(&adaptor_bytes));
+    let (long, long_completion) = funded_leg(&fixture["long"], &mut config["agreement"]["long"],
+        chain, anchor, &alice, account_address(&bob), &PtlcSigningKey::from_mut_bytes(&mut [0x72; 32]).unwrap(),
+        &adaptor, &secret);
+    let signed = |previous, timestamp, headers: &[AccountHeader], patch: &[u8]| {
+        signed_momentum_with_changes(chain, previous, timestamp, headers, &producer, Sha3_256::digest(patch).into())
+    };
+    let long_send = signed(anchor, 970, &[header(&long)], &[]);
+    let mut long_receive = fixture["long"]["create_receive"].clone();
+    long_receive["fromBlockHash"] = long["hash"].clone();
+    let contract_zero = AccountHeader { address: header(&long_receive).address, height: 0, hash: [0; 32] };
+    let long_funded = place(&mut long_receive, contract_zero, point(&long_send), &[]);
+    let patch = plain_entry_patch(&long, &bytes(&config["agreement"]["long"]["amount"]));
+    let long_accepted = signed(point(&long_send), 972, &[long_funded], &patch);
+    let (short, short_completion) = funded_leg(&fixture["short"], &mut config["agreement"]["short"],
+        chain, point(&long_accepted), &bob, account_address(&alice),
+        &PtlcSigningKey::from_mut_bytes(&mut [0x71; 32]).unwrap(), &adaptor, &secret);
+    let short_send = signed(point(&long_accepted), 974, &[header(&short)], &[]);
+    let mut short_receive = fixture["short"]["create_receive"].clone();
+    short_receive["fromBlockHash"] = short["hash"].clone();
+    let short_funded = place(&mut short_receive, long_funded, point(&short_send), &[]);
+    let short_accepted = signed(point(&short_send), 976, &[short_funded], &[]);
+
+    let unlock = |create: &Value, previous, entry: &Value, key: &SigningKey, completion: [u8; 64]| {
+        let mut data = vec![0; 164];
+        data[..4].copy_from_slice(&[0xd3, 0x37, 0x91, 0xd3]);
+        data[4..36].copy_from_slice(&bytes::<32>(&entry["hash"]));
+        data[67] = 64;
+        data[99] = 64;
+        data[100..].copy_from_slice(&completion);
+        let mut block = create.clone();
+        block["amount"] = json!("0");
+        block["tokenStandard"] = long_receive["tokenStandard"].clone();
+        block["data"] = json!(STANDARD.encode(data));
+        sign_send_after(&mut block, previous, point(&short_accepted), key);
+        block
+    };
+    let short_unlock = unlock(&long, header(&long), &short, &alice, short_completion);
+    let long_unlock = unlock(&short, header(&short), &long, &bob, long_completion);
+    let short_confirmed = signed(point(&short_accepted), 978, &[header(&short_unlock)], &[]);
+    let tip = signed(point(&short_confirmed), 980, &[], &[]);
+    let confirmation = point(&short_confirmed);
+    let rows = [long_send, long_accepted, short_send, short_accepted, short_confirmed, tip];
+    let producer_pins: Vec<_> = rows.iter().map(|row| json!({"momentum":position(point(row)),
+        "public_key":hex(&producer.verifying_key().to_bytes())})).collect();
+    config["history"] = json!({"source_id":hex(&source), "anchor":position(anchor), "producers":producer_pins});
+    let inputs = cli_config::parse::<Value, Value>(&serde_json::to_vec(&config).unwrap(),
+        "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let mut journal = RecoveryJournal::create(&inputs.directories.journal, &terms).unwrap();
+    let short_json = serde_json::to_vec(&short_unlock).unwrap();
+    let recovered = journal.recover_from_rpc(RpcObservation { block_json: &short_json,
+        block_hash: header(&short_unlock).hash, capture_digest: Sha256::digest(&short_json).into(), receipt_digest: [9; 32],
+    }).unwrap();
+    assert_eq!(recovered, long_completion);
+    let long_original = original_unlock(&long_unlock);
+    journal.retain_long(ptlc_swap_engine::Selection { original: &long_original,
+        original_digest: Sha256::digest(&long_original).into(), block_hash: header(&long_unlock).hash }).unwrap();
+    let producers = inputs.computed_producer_pins().unwrap();
+    let selection = producers.digest();
+    let mut history = ViewHistory::create_pinned(&inputs.directories.view_history, inputs.anchor, producers).unwrap();
+    let baseline = history.append(91, &transcript(&rows[..4])).unwrap();
+    let rpc = ExchangeArchive::open(&inputs.directories.rpc).unwrap();
+    let captures = CaptureArchive::open(&inputs.directories.captures).unwrap();
+    let evidence = |id, create, receive| ResolutionRpcLegEvidence {
+        unlock: RpcLegEvidence { create: retain_account(&rpc, source, id, create),
+            create_receive: Some(retain_account(&rpc, source, id + 1, receive)), unlock_receive: None,
+            recipient_receive: None },
+        reclaim: None,
+    };
+    let capture = captures.retain_resolution_at(&rpc, &journal, &history, &baseline.digest, &inputs.funding, &inputs.assets,
+        ResolutionRpcEvidence { short: Some(evidence(51, &short, &short_receive)),
+            long: Some(evidence(53, &long, &long_receive)) }).unwrap();
+    let head = history.append(91, &transcript(&rows)).unwrap();
+    drop(history);
+    drop(journal);
+    let original = inputs.open_journal(&terms).unwrap().review_long_original().unwrap().unwrap();
+
+    let patches: Vec<_> = rows.iter().enumerate().map(|(index, row)| {
+        let raw = if index == 1 { patch.as_slice() } else { &[] };
+        let path = root.join(format!("patch-{index}.bin"));
+        fs::write(&path, raw).unwrap();
+        json!({"height":row["height"], "hash":row["hash"], "path":path, "sha256":hex(&Sha256::digest(raw))})
+    }).collect();
+    config["capture_manifest"] = json!(hex(&capture.digest));
+    config["policy"] = json!({"expected_head":hex(&head.digest), "producer_selection":hex(&selection),
+        "reference_time":980, "maximum_age_seconds":4, "minimum_successors":2,
+        "minimum_short_send_successors":1, "long_confirmation_after_short_seconds":5,
+        "retained_long_original":{"journal_checkpoint":hex(&original.checkpoint), "original_sha256":hex(&original.original_digest),
+            "block_hash":hex(&original.block_hash), "include_handoff_candidate":true, "entry_patch_window":patches}});
+    let write_config = |value: &Value| fs::write(&input, serde_json::to_vec(value).unwrap()).unwrap();
+    write_config(&config);
+    let default = completed(&super::review(&input));
+    let checks = |report: &Value| report["retained_long_original"]["handoff_checks"].clone();
+    assert_eq!(checks(&default)["selected_view_candidate"]["status"], "incomplete");
+    assert_eq!(checks(&default)["entry"]["reclaim_policy"]["reason"], "long_reclaim_lock_unobserved");
+
+    config["policy"]["retained_long_original"]["reclaim_lock_profile"] = json!("rc3_plain_create");
+    let mut without_checks = config.clone();
+    without_checks["policy"]["retained_long_original"]["include_handoff_candidate"] = json!(false);
+    write_config(&without_checks);
+    super::assert_error(super::review(&input), "reclaim_lock_profile_requires_entry_handoff_checks");
+    let mut without_patches = config.clone();
+    without_patches["policy"]["retained_long_original"]["entry_patch_window"] = Value::Null;
+    write_config(&without_patches);
+    super::assert_error(super::review(&input), "entry_patch_window_required");
+    write_config(&config);
+    let issued = super::make_receipt(&input);
+    let document = completed(&issued);
+    let report = &document["payload"]["report"];
+    let checked = checks(report);
+    assert_eq!(report["short"]["resolution"], "unresolved");
+    assert_eq!(report["long"]["funding"], "accepted_in_view");
+    assert_eq!(checked["selected_view_candidate"]["status"], "checks_passed_in_selected_view");
+    assert_eq!(checked["entry"]["reclaim_policy"]["reason"], "long_reclaim_lock_absent_by_rc3_plain_create_rule");
+    assert_eq!(checked["entry"]["reclaim_policy"]["evidence"], json!({"status":"unobserved"}));
+    fs::write(&receipt_path, issued.stdout).unwrap();
+    let pins = json!({"schema":"ptlc-nom-handoff-preflight-pins-v1", "receipt_digest":document["digest"],
+        "journal_checkpoint":hex(&original.checkpoint), "terms_binding":hex(&terms.binding_digest()),
+        "capture_manifest":config["capture_manifest"], "view_head":hex(&head.digest), "producer_selection":hex(&selection),
+        "reference_time":980, "maximum_age_seconds":4, "minimum_successors":2,
+        "minimum_short_send_successors":1, "long_confirmation_seconds":5, "record_reference_time":980,
+        "short_confirmation":{"short_block_hash":short_unlock["hash"], "short_included_at":position(confirmation),
+            "short_send_timestamp":978}});
+    fs::write(&pins_path, serde_json::to_vec(&pins).unwrap()).unwrap();
+    let run = |mode| Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg(mode)
+        .arg(&input).arg(&receipt_path).arg(&pins_path).output().unwrap();
+    let preflight = completed(&run("--preflight-handoff"));
+    assert_eq!(preflight["status"], "checks_passed_in_selected_view");
+    assert_eq!(preflight["selection"]["original_digest"], hex(&original.original_digest));
+    assert_eq!(preflight["action_permission"], "none");
+    let recorded = completed(&run("--record-handoff-selection"));
+    assert_eq!(recorded["status"], "handoff_outcome_unknown");
+    assert_eq!(recorded["selection"], preflight["selection"]);
+    assert_eq!(recorded["action_permission"], "none");
+    let journal = inputs.open_journal(&terms).unwrap();
+    let retained = journal.review_long_original().unwrap().unwrap();
+    assert_eq!(retained.status, ptlc_swap_engine::Status::HandoffOutcomeUnknown);
+    assert_eq!(retained.original_digest, original.original_digest);
+    assert!(journal.selected_handoff().unwrap().is_some());
+    drop(journal);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

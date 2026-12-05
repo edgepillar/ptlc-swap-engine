@@ -1560,6 +1560,21 @@ own evidence requirements. The result carries `action_permission: "none"`.
 [Pinned account hash fields](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/account_block.go#L241-L280).
 [Pinned Unlock expiry comparison](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L413-L424).
 
+Set `policy.retained_long_original.reclaim_lock_profile` to
+`"rc3_plain_create"` when the selected chain is independently qualified
+to use the pinned RC3 rules. Supply a complete signed patch window and
+enable the entry handoff checks or the handoff candidate. A verified plain
+Create receive must include the exact entry write, and that write must
+remain current in the selected view. Under these conditions RC3 establishes
+the initial absence of a companion key, and replay must observe no writes
+to that key to use the inference. The receipt identifies the source
+revision and verified receive while retaining the raw unobserved status.
+A signed write remains a conflict, a signed deletion proves absence,
+and an anchor snapshot remains conditional. With no profile selected, a
+key with no observed operation remains unknown.
+[RC3 plain Create](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L313-L345).
+[RC3 CreateWithReclaimLock](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/vm/embedded/implementation/ptlc.go#L650-L688).
+
 For a retained RC3 `embedded.ptlc.getById` exchange, set
 `policy.retained_long_original.frontier_entry_capture` with the input paths
 `request` and `reply` and their `request_sha256` and `reply_sha256` pins.
