@@ -248,8 +248,22 @@ chain identifier. The reader refused that candidate genesis for the
 stock archive. A signed page from the candidate remains an open input.
 [Native genesis producer verification](evidence/rc3-genesis-producer-archive.json).
 
-The current locked Rust workspace passed 293 tests across 20 harnesses
-on ARM64 macOS. The default suite ignored one case that requires custody
+To review the first signed page after genesis without any account
+observations, set `headers` to an empty array and use the height-1
+genesis momentum ID for both `history.anchor` and `earlier`. Supply
+`genesis_producers` and `exchange_sha256`. The latter contains `request`
+and `reply` with the independently retained SHA-256 digests for the exact
+JSON-RPC bodies. Supply the expected page end and producer selection
+through the same fields as a membership review. The verifier reports
+`signed_genesis_prefix` and an empty membership array when all checks pass.
+The selected height-1 hash anchors the signed prefix. The pinned genesis
+file supplies the chain identifier and eligible producer addresses.
+Producer scheduling, canonicality and finality remain separate checks.
+[Native qualification using the original stock RC3 prefix](evidence/rc3-native-genesis-prefix-review.json).
+
+The locked Rust workspace at `75bfd1c10e2538618c01f4b4e67dcba8fb21cb75`
+passed 293 tests across 20 harnesses on ARM64 macOS. The default suite
+ignored one case that requires custody
 of a pinned synthetic devnet capture. That case passed separately using
 the same compiled engine test harness and the retained signed account
 blocks with modeled momentum placement. Live PTLC recovery on the

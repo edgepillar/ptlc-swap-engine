@@ -21,6 +21,7 @@ struct Config {
     request_id: u64,
     request: PathBuf,
     reply: PathBuf,
+    exchange_sha256: Option<ExchangeDigests>,
     earlier: Momentum,
     end: Momentum,
     headers: Vec<Header>,
@@ -28,6 +29,13 @@ struct Config {
     point_lock_credit: Option<PointLockCredit>,
     short_handoff: Option<ShortHandoff>,
     signed_account_send: Option<SignedAccountSend>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExchangeDigests {
+    request: Hex<32>,
+    reply: Hex<32>,
 }
 
 #[derive(Deserialize)]
@@ -270,13 +278,15 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     let earlier: MomentumId = inputs.earlier.into();
     let end: MomentumId = inputs.end.into();
-    if earlier.height >= end.height
-        || (inputs.headers.is_empty() && inputs.point_lock_credit.is_none() && inputs.short_handoff.is_none()
-            && inputs.signed_account_send.is_none())
+    let (anchor, pins) = inputs.history.selection(inputs.chain_id);
+    let genesis_prefix = inputs.headers.is_empty() && inputs.point_lock_credit.is_none()
+        && inputs.short_handoff.is_none() && inputs.signed_account_send.is_none();
+    if earlier.height >= end.height || (genesis_prefix &&
+        (anchor.anchor.height != 1 || earlier != anchor.anchor ||
+         inputs.genesis_producers.is_none() || inputs.exchange_sha256.is_none()))
     {
         return Err("archive_selection");
     }
-    let (anchor, pins) = inputs.history.selection(inputs.chain_id);
     let producers = config::computed_producer_pins(anchor, &pins)?;
     if producers.digest() != inputs.producer_selection.0 {
         return Err("producer_selection");
@@ -285,6 +295,13 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         anchor: anchor.anchor, first_request_id: inputs.request_id };
     let request = config::read_bounded(&inputs.request, MAX_REQUEST_BYTES).map_err(|_| "archive_request_read")?;
     let reply = config::read_bounded(&inputs.reply, MAX_REPLY_BYTES).map_err(|_| "archive_reply_read")?;
+    let request_digest: [u8; 32] = Sha256::digest(&request).into();
+    let reply_digest: [u8; 32] = Sha256::digest(&reply).into();
+    if let Some(expected) = &inputs.exchange_sha256 {
+        if expected.request.0 != request_digest || expected.reply.0 != reply_digest {
+            return Err("archive_exchange_digest");
+        }
+    }
     let archive = view::verify_pinned_archive_exchange(selection, end, &request, &reply, &producers)
         .map_err(|error| match error {
             view::Error::Rpc(ScanError::ReplyBinding) => "archive_exchange_binding",
@@ -297,11 +314,12 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         Ok(json!({"address":hex(&header.address), "height":header.height, "hash":hex(&header.hash),
             "through_earlier":at(earlier)?, "through_end":at(end)?}))
     }).collect::<Result<Vec<_>, &'static str>>()?;
+    let scope = if genesis_prefix { "signed_genesis_prefix" } else { "signed_historical_membership" };
     let mut result = json!({
-        "schema":"ptlc-nom-momentum-archive-report-v1", "scope":"signed_historical_membership",
+        "schema":"ptlc-nom-momentum-archive-report-v1", "scope":scope,
         "chain_id":selection.chain_id, "source_id":hex(&selection.source_id),
         "producer_selection":hex(&producers.digest()), "request_id":selection.first_request_id,
-        "request_sha256":hex(&Sha256::digest(&request)), "reply_sha256":hex(&Sha256::digest(&reply)),
+        "request_sha256":hex(&request_digest), "reply_sha256":hex(&reply_digest),
         "anchor":momentum(selection.anchor), "earlier":momentum(earlier), "end":momentum(end),
         "membership":membership, "canonicality":"not_established",
         "finality":"not_established", "action_permission":"none",

@@ -135,6 +135,95 @@ fn reply(id: u64, result: Value) -> Vec<u8> {
 }
 
 #[test]
+fn genesis_prefix_review_checks_the_signed_page_without_account_headers() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha3::Sha3_256;
+
+    let root = directory();
+    let config_path = root.join("archive.json");
+    let request_path = root.join("request.json");
+    let reply_path = root.join("reply.json");
+    let genesis_path = root.join("genesis.json");
+    let anchor = MomentumId { height: 1, hash: [6; 32] };
+    let selection = Selection { source_id: [7; 32], chain_id: 619, anchor, first_request_id: 9 };
+    let key = SigningKey::from_bytes(&[8; 32]);
+    let public_key = key.verifying_key().to_bytes();
+    let timestamp = 1_000_u64;
+    let changes = [0; 32];
+    let mut digest = Sha3_256::new();
+    digest.update(1_u64.to_be_bytes());
+    digest.update(selection.chain_id.to_be_bytes());
+    digest.update(anchor.hash);
+    digest.update(2_u64.to_be_bytes());
+    digest.update(timestamp.to_be_bytes());
+    digest.update(Sha3_256::digest([]));
+    digest.update(Sha3_256::digest([]));
+    digest.update(changes);
+    let end = MomentumId { height: 2, hash: digest.finalize().into() };
+    let row = json!({"version":1, "chainIdentifier":selection.chain_id, "height":end.height,
+        "hash":hex(&end.hash), "previousHash":hex(&anchor.hash), "timestamp":timestamp,
+        "changesHash":hex(&changes), "data":"", "content":[],
+        "publicKey":STANDARD.encode(public_key), "signature":STANDARD.encode(key.sign(&end.hash).to_bytes())});
+    let request = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":9,
+        "method":"ledger.getMomentumsByHeight", "params":[2, 1]})).unwrap();
+    let original = reply(9, json!({"count":4, "list":[row]}));
+    let mut address = [0; 20];
+    address[1..].copy_from_slice(&Sha3_256::digest(public_key)[..19]);
+    let encoded_address = bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("z").unwrap(), &address).unwrap();
+    let genesis = serde_json::to_vec(&json!({"ChainIdentifier":selection.chain_id, "PillarConfig":{
+        "Pillars":[{"BlockProducingAddress":encoded_address}]
+    }})).unwrap();
+    fs::write(&request_path, &request).unwrap();
+    fs::write(&reply_path, &original).unwrap();
+    fs::write(&genesis_path, &genesis).unwrap();
+
+    let pin = ProducerPin { momentum: end, public_key };
+    let id = |point: MomentumId| json!({"height":point.height, "hash":hex(&point.hash)});
+    let config = json!({
+        "schema":"ptlc-nom-momentum-archive-v1", "chain_id":selection.chain_id,
+        "history":{"source_id":hex(&selection.source_id), "anchor":id(anchor),
+            "producers":[{"momentum":id(end), "public_key":hex(&public_key)}]},
+        "producer_selection":hex(&ProducerPins::new(selection, &[pin]).unwrap().digest()),
+        "request_id":9, "request":request_path, "reply":reply_path, "earlier":id(anchor), "end":id(end),
+        "headers":[], "genesis_producers":{"path":genesis_path, "sha256":hex(&Sha256::digest(&genesis))},
+        "exchange_sha256":{"request":hex(&Sha256::digest(&request)), "reply":hex(&Sha256::digest(&original))}
+    });
+    let run = |config: &Value| {
+        fs::write(&config_path, serde_json::to_vec(config).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--nom-momentum-archive").arg(&config_path)
+            .output().unwrap()
+    };
+    let result = run(&config);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["scope"], "signed_genesis_prefix");
+    assert_eq!(report["membership"], json!([]));
+    assert_eq!(report["end"], id(end));
+    assert_eq!(report["genesis_producers"]["selected_producers"], 1);
+    assert_eq!(report["action_permission"], "none");
+
+    let refused = |input: &Value, code| {
+        let result = run(input);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-momentum-archive-error-v1", "code":code}));
+    };
+    for field in ["genesis_producers", "exchange_sha256"] {
+        let mut incomplete = config.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        refused(&incomplete, "archive_selection");
+    }
+    let mut later = config.clone();
+    later["earlier"]["hash"] = json!(hex(&[4; 32]));
+    refused(&later, "archive_selection");
+    let mut padded = original;
+    padded.push(b'\n');
+    fs::write(reply_path, padded).unwrap();
+    refused(&config, "archive_exchange_digest");
+}
+
+#[test]
 fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     let root = directory();
     let path = root.join("archive.json");
