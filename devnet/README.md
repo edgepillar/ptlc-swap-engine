@@ -207,10 +207,13 @@ were exercised through simulated Docker calls.
 Use `capture_page.py` with an exact JSON-RPC
 `ledger.getMomentumsByHeight` request for up to 64 successors of a
 selected anchor. It checks the isolated local role, image, genesis and
-anchor. It forwards the request bytes as supplied and retains the reply
-bytes on stdout after checking the envelope, interval and predecessor
-links. Capture stdout through the approved task store and keep the
-original request beside its evidence reference.
+anchor. It reads the historical anchor and page end before and after
+the query. The returned page must match both selected hashes. Add
+`--end-hash` when the last momentum was selected independently.
+The command forwards the request bytes as supplied and emits the
+original reply on stdout after these checks. Capture stdout through
+the approved task store and keep the original request beside its
+evidence reference.
 
 ```sh
 python3 -B devnet/capture_page.py --project ptlc-rc3-local-libp2p \
@@ -228,9 +231,17 @@ evidence.
 For the PTLC candidate, use `capture_candidate_page.py` with the retained
 Compose and staging receipts and the same exact page request. The capture
 checks the selected role identity and uses its full staged container ID
-for the running configuration, genesis, historical anchor and page reads.
+for the running configuration, genesis, anchor, page end and page reads.
+For the first page, use the genesis hash as the anchor and start at
+height 2. A single-successor page can pin its end to the height-2
+checkpoint from startup.
 An actual check of the created candidate role refused the capture before
 issuing an RPC. The running path has simulated coverage.
+
+A read-only capture through the updated stock RC3 path matched all 64
+records of the previously verified genesis-linked page. The comparison
+excluded the query-time frontier count.
+[Endpoint pin and stock page qualification](../evidence/rc3-stable-momentum-page.json).
 
 ## Capture an account block by hash
 

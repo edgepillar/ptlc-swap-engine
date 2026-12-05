@@ -10,10 +10,11 @@ from runner import Docker, Refused
 ANCHOR = "1" * 64
 GENESIS = "2" * 64
 IMAGE = "sha256:" + "3" * 64
+END = "4" * 64
 CONTAINER = "b" * 64
 REQUEST = b'{"jsonrpc": "2.0", "id": 17, "method": "ledger.getMomentumsByHeight", "params": [12, 1]}\n'
 REPLY = json.dumps({"jsonrpc": "2.0", "id": 17, "result": {
-    "count": 40, "list": [{"height": 12, "previousHash": ANCHOR, "hash": "4" * 64}],
+    "count": 40, "list": [{"height": 12, "previousHash": ANCHOR, "hash": END}],
 }}, indent=2).encode("ascii") + b"\n"
 ACCOUNT_HASH = "5" * 64
 ACCOUNT_REQUEST = json.dumps({"jsonrpc": "2.0", "id": 18, "method": "ledger.getAccountBlockByHash",
@@ -25,12 +26,14 @@ ACCOUNT_REPLY = json.dumps({"jsonrpc": "2.0", "id": 18,
 class ArchiveCaptureTests(unittest.TestCase):
     def test_capture_retains_request_and_reply_bytes(self):
         docker = Mock(spec=Docker)
-        docker.momentum_hash.side_effect = [GENESIS, ANCHOR]
+        docker.momentum_hash.side_effect = [GENESIS, ANCHOR, END, ANCHOR, END]
         docker.rpc_bytes.return_value = REPLY
         self.assertEqual(capture(docker, "rpc", IMAGE, GENESIS, ANCHOR, REQUEST), REPLY)
         docker.verify_internal_network.assert_called_once_with()
         docker.verify_running_roles.assert_called_once_with(IMAGE, ("rpc",))
         docker.rpc_bytes.assert_called_once_with("rpc", REQUEST.decode("ascii"))
+        self.assertEqual(docker.momentum_hash.call_args_list,
+                         [call("rpc", height) for height in (1, 11, 12, 11, 12)])
 
     def test_capture_refuses_a_changed_anchor_before_sending_the_page_request(self):
         docker = Mock(spec=Docker)
@@ -38,6 +41,23 @@ class ArchiveCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "anchor differs"):
             capture(docker, "rpc", IMAGE, GENESIS, ANCHOR, REQUEST)
         docker.rpc_bytes.assert_not_called()
+
+    def test_capture_refuses_end_pin_mismatch_and_changes_during_the_read(self):
+        changed = "7" * 64
+        for hashes, reply, queries, reason in (
+            ([GENESIS, ANCHOR, changed], REPLY, 0, "historical end differs"),
+            ([GENESIS, ANCHOR, END], REPLY.replace(END.encode("ascii"), changed.encode("ascii")),
+             1, "reply does not match the selected end"),
+            ([GENESIS, ANCHOR, END, changed], REPLY, 1, "historical anchor changed"),
+            ([GENESIS, ANCHOR, END, ANCHOR, changed], REPLY, 1, "historical end changed"),
+        ):
+            with self.subTest(reason=reason):
+                docker = Mock(spec=Docker)
+                docker.momentum_hash.side_effect = hashes
+                docker.rpc_bytes.return_value = reply
+                with self.assertRaisesRegex(Refused, reason):
+                    capture(docker, "rpc", IMAGE, GENESIS, ANCHOR, REQUEST, end_hash=END)
+                self.assertEqual(docker.rpc_bytes.call_count, queries)
 
     def test_request_only_allows_an_unambiguous_bounded_momentum_read(self):
         for payload in (
@@ -91,7 +111,7 @@ class ArchiveCaptureTests(unittest.TestCase):
 
     def test_candidate_capture_checks_the_running_role_and_selected_anchor(self):
         docker = Mock(spec=Docker)
-        docker.momentum_hash.side_effect = [GENESIS, ANCHOR]
+        docker.momentum_hash.side_effect = [GENESIS, ANCHOR, END, ANCHOR, END]
         docker.rpc_bytes.return_value = REPLY
         role = {"Id": CONTAINER, "State": {"Status": "created", "Running": False}}
         with patch("capture_candidate_page.verified_staged_roles", return_value={"pillar": role}):
@@ -102,11 +122,11 @@ class ArchiveCaptureTests(unittest.TestCase):
                     candidate_capture(*args)
                 docker.rpc_bytes.assert_not_called()
                 role["State"] = {"Status": "running", "Running": True}
-                self.assertEqual(candidate_capture(*args), REPLY)
+                self.assertEqual(candidate_capture(*args, end_hash=END), REPLY)
                 verify_config.assert_called_once_with(docker, CONTAINER, "6" * 64)
                 docker.rpc_bytes.assert_called_once_with(CONTAINER, REQUEST.decode("ascii"))
                 self.assertEqual(docker.momentum_hash.call_args_list,
-                                 [call(CONTAINER, 1), call(CONTAINER, 11)])
+                                 [call(CONTAINER, height) for height in (1, 11, 12, 11, 12)])
 
     def test_candidate_account_capture_pins_the_container_and_rechecks_the_anchor(self):
         docker = Mock(spec=Docker)
@@ -151,6 +171,13 @@ class ArchiveCaptureTests(unittest.TestCase):
                         candidate_capture(docker, {}, {}, {}, {}, {}, "pillar", ANCHOR, request,
                                           account_anchor_height=height)
                     inspect.assert_not_called()
+
+    def test_candidate_account_capture_refuses_a_page_end_before_inspection(self):
+        with patch("capture_candidate_page.verified_staged_roles") as inspect:
+            with self.assertRaisesRegex(Refused, "no page end"):
+                candidate_capture(Mock(spec=Docker), {}, {}, {}, {}, {}, "pillar", ANCHOR,
+                                  ACCOUNT_REQUEST, account_anchor_height=11, end_hash=END)
+        inspect.assert_not_called()
 
     def test_exact_container_rpc_does_not_resolve_a_compose_role(self):
         docker = Docker("ptlc-rc3-test")

@@ -70,6 +70,7 @@ def check_page(raw, request_id, start, count, anchor_hash):
         previous = row["hash"]
         require(isinstance(previous, str) and SHA256.fullmatch(previous) and previous != "0" * 64,
                 "Historical reply has an invalid momentum identifier")
+    return previous
 
 
 def verify_source(docker, role, image_id, genesis):
@@ -80,12 +81,26 @@ def verify_source(docker, role, image_id, genesis):
     require(docker.momentum_hash(role, 1) == genesis, "Local devnet genesis differs")
 
 
-def capture(docker, role, image_id, genesis, anchor_hash, request):
-    request_id, start, count = checked_request(request)
+def capture(docker, role, image_id, genesis, anchor_hash, request, *, end_hash=None):
+    selection = checked_request(request)
     verify_source(docker, role, image_id, genesis)
-    require(docker.momentum_hash(role, start - 1) == anchor_hash, "Local historical anchor differs")
-    raw = docker.rpc_bytes(role, request.decode("ascii"))
-    check_page(raw, request_id, start, count, anchor_hash)
+    return capture_momentum_reply(docker, role, anchor_hash, request, selection, end_hash)
+
+
+def capture_momentum_reply(docker, target, anchor_hash, request, selection, end_hash):
+    require(end_hash is None or (SHA256.fullmatch(end_hash) and end_hash != "0" * 64),
+            "Invalid selected archive end hash")
+    request_id, start, count = selection
+    anchor_height = start - 1
+    end_height = start + count - 1
+    require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor differs")
+    selected_end = docker.momentum_hash(target, end_height)
+    require(end_hash is None or selected_end == end_hash, "Local historical end differs")
+    raw = docker.rpc_bytes(target, request.decode("ascii"))
+    require(check_page(raw, request_id, start, count, anchor_hash) == selected_end,
+            "Historical reply does not match the selected end")
+    require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor changed")
+    require(docker.momentum_hash(target, end_height) == selected_end, "Local historical end changed")
     return raw
 
 
@@ -118,6 +133,7 @@ def main():
     parser.add_argument("--image-id", required=True)
     parser.add_argument("--genesis-momentum", required=True)
     parser.add_argument("--anchor-hash", required=True)
+    parser.add_argument("--end-hash", help="Pin the last momentum of a page to a separately selected hash")
     parser.add_argument("--account-anchor-height", type=int,
                         help="Select account-by-hash capture and pin the archive anchor height")
     parser.add_argument("--request", type=Path, required=True)
@@ -134,8 +150,10 @@ def main():
             request = stream.read(MAX_REQUEST_BYTES + 1)
         docker = Docker(args.project, args.socket, transport=args.transport)
         if args.account_anchor_height is None:
-            raw = capture(docker, args.role, args.image_id, args.genesis_momentum, args.anchor_hash, request)
+            raw = capture(docker, args.role, args.image_id, args.genesis_momentum, args.anchor_hash, request,
+                          end_hash=args.end_hash)
         else:
+            require(args.end_hash is None, "An account-by-hash capture has no page end")
             raw = capture_account(docker, args.role, args.image_id, args.genesis_momentum,
                                   args.account_anchor_height, args.anchor_hash, request)
     except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
