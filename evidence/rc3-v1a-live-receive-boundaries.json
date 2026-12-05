@@ -1,0 +1,127 @@
+{
+  "application_core": "NO_GO",
+  "chain_id": 69138002,
+  "delayed_receive": {
+    "contract_acknowledgement": {
+      "hash": "78d90edde68739e65fd670781b29f6e8cf483b25cb09b4f62a39e954dbe39450",
+      "height": 1580
+    },
+    "contract_receive": {
+      "hash": "815858a2c9606c412908752e51f877fd9f274699c030cfdd54f2ab2d0955d0ce",
+      "height": 1581,
+      "timestamp": 1796485350
+    },
+    "contract_receive_hash": "d0e84243edc58ff4543494a266bcc184491fc1b43f4a62133a9e729b2489585b",
+    "long_create_hash": "b25d7a3feaf1de002f9feba95083cc639ffb75c017cb82216f95d0d30b74b372",
+    "long_expiry": 1796485347,
+    "outcome": "SUCCESS",
+    "payout": {
+      "payout_amount_base_units": "100000000",
+      "payout_hash": "901d0377191d21a063147351b555a610eb260f9b164a012f5e6cbec060c0db20",
+      "payout_token": "QSR"
+    },
+    "short_create_hash": "5759a36018a5a53bccf2a2164525a24c088229ab27432400482804b26cd3d18c",
+    "short_expiry": 1796485344,
+    "signed_windows": {
+      "observer": {
+        "capture_sha256": {
+          "after": "4dc812ac8ab37c3570b8966170ca840f0b2bf73e6c1db814fbf0c05a32b89708",
+          "before": "b2aece8baa9fae3080ac036b3838963c7edaf87d3f0392870c9e5d4871e29c8c",
+          "momentums": "7638a6190eeee145b8fb46741145a43c768279fddc4ee0e8a40e7ea40787407f"
+        },
+        "checkpoint": "48051a1a6d9011f42b86950007562d439e0d32ec01585d5f7246f2131db68b36",
+        "producer_selection": "356da46a1eadaa8e5d60bebfd6e2c2e7b3804e3231e8b477556dcbc6bcad4336",
+        "receipt_sha256": "6646089de3f3cec190edbaf298aaf231186f8cf2ba626a877a8d4e15bb8f0b9b",
+        "signed_successors": 14,
+        "tip": {
+          "hash": "04a50bf41bf821bfb8e3672ad266363463b4bc1aaf89321ee6065e7a92cb2c5a",
+          "height": 1586
+        }
+      },
+      "rpc": {
+        "capture_sha256": {
+          "after": "4116790f8cab93214803d91c48fd5505ab5600bed810e4679be0894806b71048",
+          "before": "9c8910c0ecba5645e27fa96f4c2829bfa729fdec5c25042ed5f166be1203f6b6",
+          "momentums": "48d3e6ff8d19d96a8d9da497d5aba1f9edc0db0bc692015418ba4056bd8b24dc"
+        },
+        "checkpoint": "ffd6c7e82549df88dfd6765e27d4d60a309ab6edb2d34d7c2d5802f15016d21e",
+        "producer_selection": "fac35f6010f832d3c142721a3edcc2f7f2e66007f6ae46d824e67b4e198923ca",
+        "receipt_sha256": "3772acdb96e346221f4015bca4d0779638a549f110dcb7fd67498a6d874c65dd",
+        "signed_successors": 13,
+        "tip": {
+          "hash": "25e71bfd2bdaa2345ab00133df2ebf2f776c0cfb5a1ba635845ed1f19246160c",
+          "height": 1585
+        }
+      }
+    },
+    "unlock_hash": "48cb63c4bbec6b85207a32afb34e3f2f91df14a65a254757697239d5d2dc7ec5",
+    "unlock_send": {
+      "hash": "78d90edde68739e65fd670781b29f6e8cf483b25cb09b4f62a39e954dbe39450",
+      "height": 1580,
+      "timestamp": 1796485340
+    }
+  },
+  "engine_ci_run": 47534374767,
+  "engine_revision": "a941ad65abdba8bbf0cc50c2c9e7af72372037d2",
+  "expired_send_rejection": {
+    "contract_acknowledgement": {
+      "hash": "8286491fc13e5a730e22ec9ce09c171981c37acac99200f0fe3c8676895f208c",
+      "height": 1598
+    },
+    "contract_receive": {
+      "hash": "acf245ea8109e0b54628c8a757c0ead3259b4f3394e16a08215cbdda99bfac9b",
+      "height": 1599,
+      "timestamp": 1796485530
+    },
+    "contract_receive_hash": "4754e5b1bfc16dd9379471a26e37968306be75b52fa9760b569861169258734b",
+    "long_create_hash": "92b10db1b35f57565bcd8eb8e664236f38255094a8241b780b7f665f35d4f760",
+    "long_expiry": 1796485564,
+    "method_error": true,
+    "outcome": "METHOD_ERROR",
+    "payout_count": 0,
+    "short_create_hash": "e3925c77ca469d708357101eb7bd5c182ecdf4ab88a894b826cfe42ec8aca048",
+    "short_entry_preserved": true,
+    "short_expiry": 1796485504,
+    "signed_windows": {
+      "observer": {
+        "capture_sha256": {
+          "after": "3638b13afd503a80272627d55273079d4b7eb5b9bd72ab8c942cd9759f7ba181",
+          "before": "63860ad822c15f76f2b357e861d85b9741020ffbf5c587d8ae739cb4d446edbe",
+          "momentums": "97fa2b004487cdade95e8b476bcab4bdf743faf73047d17f7c984f10225c8e7e"
+        },
+        "checkpoint": "3eb364631eb7acc5835e7a5ee0b6bf7f89548bea10524570b1d6239ce57e9294",
+        "producer_selection": "6925bb3e3f9b4950f0ff865c9fa5bc762aea7b414d2340ae5f13316b35a63f91",
+        "receipt_sha256": "74edfa56e27e4897e1b0b0fd0ab1382adbe9b871d6f8e0d4431179dce7262f82",
+        "signed_successors": 15,
+        "tip": {
+          "hash": "50a3914715e355ac556c0d86c1054c0979e7d6d78cc5fb61ad4adcddda2fca18",
+          "height": 1603
+        }
+      },
+      "rpc": {
+        "capture_sha256": {
+          "after": "227f1577b64ceb7175633eb9a1c132696706fef6c0c487b7d7ff21bae8cc5502",
+          "before": "8e60fb8b39bca4d995fd92fc89d378bd8a114368e7a7825eddc302d6c47ab8a2",
+          "momentums": "4d882d0d013980868f17dbfdc97edc2ef662efc829e7137600a0831016519372"
+        },
+        "checkpoint": "f15d46b41c253b12a2bd356ab625121130f79de5a41aa2da791c1bd05708b127",
+        "producer_selection": "423ab547a4bd4f112414903dbf03083f17bc1ce1129b469de095b3bd728b3679",
+        "receipt_sha256": "e7e0f0f48e4b8ad1b01c1d89958935bf83103e284941d750cc5bcbfb4f467b1d",
+        "signed_successors": 15,
+        "tip": {
+          "hash": "50a3914715e355ac556c0d86c1054c0979e7d6d78cc5fb61ad4adcddda2fca18",
+          "height": 1603
+        }
+      }
+    },
+    "unlock_hash": "d0171e7328c81b5959ffd57b4e2e53293d1e1f231e7ffc3ff702ee8ceaae2069",
+    "unlock_send": {
+      "hash": "8286491fc13e5a730e22ec9ce09c171981c37acac99200f0fe3c8676895f208c",
+      "height": 1598,
+      "timestamp": 1796485520
+    }
+  },
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "schema": "ptlc-rc3-v1a-live-receive-boundaries-v1",
+  "scope": "isolated_rc3_devnet_fixed_recipient_bip340_unlock"
+}

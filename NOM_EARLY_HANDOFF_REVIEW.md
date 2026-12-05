@@ -775,9 +775,11 @@ implementation review uses the pinned engine evidence in this packet.
 
 The branch-replacement and higher-account-position tests use modeled
 momentums around retained synthetic account blocks. The receipt tests use
-retained producer-pinned views. Collect the original signed delayed and
-rejected receive windows from the isolated RC3 candidate for the
-fixed-recipient signature-lock profile.
+retained producer-pinned views. The isolated RC3 candidate now supplies
+signed delayed and rejected receive windows for the fixed-recipient
+signature-lock profile. The delayed receive paid after long expiry.
+The expired send produced a method error with zero payouts.
+[Live v1a receive evidence](evidence/rc3-v1a-live-receive-boundaries.json).
 Upstream's `PT-8` exercises a fixed destination with a secp256k1 scalar
 lock. It checks both payout via `ProxyUnlock` and direct Unlock calls
 that reach a failed contract receive. The current recovery profile uses
@@ -790,6 +792,6 @@ artifacts for this fixture.
 [Pinned upstream end-to-end case](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/test/e2e/ptlc_test.go#L194-L208).
 [Upstream test run](https://github.com/zenon-network/go-zenon/actions/runs/46614224368).
 
-Account-pool frontier, live execution, operator authority, canonicality,
+Account-pool frontier, mainnet execution, operator authority, canonicality,
 finality and independent assessment remain open. Application and core
 remain **NO-GO**.

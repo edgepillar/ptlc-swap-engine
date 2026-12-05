@@ -423,6 +423,25 @@ receives were confirmed at momentum 388. Both roles reported the 1 ZNN
 and 1 QSR credits in the intended recipients' liquid balances.
 [Live v1a settlement evidence](../evidence/rc3-v1a-live-settlement.json).
 
+### Observe the live v1a receive boundaries
+
+Two distinct fixed-recipient BIP340 pairs ran on the isolated RC3 devnet.
+The delayed case confirmed the short Unlock before its deadline. Its
+contract receive kept the send-confirming acknowledgment, executed after
+the long deadline and produced a 1 QSR payout for the fixed recipient.
+
+The rejection case confirmed a short Unlock after the short deadline.
+The contract receive recorded a method error, emitted zero payouts and
+left the expired entry in storage. The selected evidence records the
+execution status and placement. A separate VM replay can qualify the
+specific error reason.
+
+The two local roles supplied the original exchanges and signed momentum
+windows for each case. Native replay verified the producer signatures.
+The placement checks matched the send and receive hashes to those windows.
+These cases qualify the contract receive boundary on the isolated
+chain. [Live v1a receive evidence](../evidence/rc3-v1a-live-receive-boundaries.json).
+
 ## Bitcoin regtest funding for v1b
 
 The v1b fixture uses Bitcoin Core 30.5 for ARM64 macOS. The local runner

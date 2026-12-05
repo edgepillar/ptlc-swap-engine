@@ -14,6 +14,10 @@ journal gives no authority to the receipt digest by itself.
   authenticated short-send receipt which excluded the contract receive.
   In the observed chain the short receive completed before the long send.
   [Settlement evidence](evidence/rc3-v1a-live-settlement.json).
+- **v1a receive boundaries.** An accepted short Unlock retained its
+  send-confirming momentum when the contract received it after the long
+  expiry. A separate expired send reached a method error and left the
+  funded entry available. [Live receive evidence](evidence/rc3-v1a-live-receive-boundaries.json).
 - **v1b NoM to Bitcoin.** The RC3 devnet confirmed the NoM disclosure and
   QSR credit. The same disclosure produced the confirmed Bitcoin claim on
   regtest. A separate Bitcoin branch confirmed the refund after its locktime.
