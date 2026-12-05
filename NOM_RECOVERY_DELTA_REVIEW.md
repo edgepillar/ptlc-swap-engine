@@ -297,6 +297,16 @@ prefix. The report includes the earlier assessment under
 `earlier_prefix`. Where a receive is included, `short_receive` records
 its hash, confirming momentum, timestamp and execution status.
 
+When the earlier confirmation supports a long confirmation bound strictly
+before its expiry and the same short send has a later verified receive,
+the report includes `short_receive_after_early_window`. It binds the exact
+send, the earlier tip, the long bound and the later receive on the same
+checked archive. `receive_after_long_expiry` uses a strict comparison.
+A method error retains the send confirmation and still selects the
+separate rejection policy. The transition reports evidence with
+`action_permission: "none"`.
+[Native verification across the signed receive transition](evidence/nom-short-receive-after-early-window.json).
+
 The modeled success case preserves the short send's original timestamp
 when the receive appears after the long expiry. The earlier window is
 assessed at its own clock. The ending window has expired. The modeled

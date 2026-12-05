@@ -313,9 +313,23 @@ fn signed_archive_checks_early_handoff_across_a_long_receive_gap() {
         let late_policy = CaptureTimingPolicy { reference_time: NonZeroU64::new(late_timestamp).unwrap(), ..earlier_policy };
         let late = review::archived_short_handoff(&archive, end, &reader, &test.funding, &test.assets, evidence, late_policy).unwrap();
         assert_eq!(late.receive, Some(review::ArchivedShortReceive { header, included_at: end, timestamp: late_timestamp, execution }));
+        assert_eq!(late.confirmation, early.confirmation);
+        let transition = early.receive_after_early_window(&late, &archive).unwrap();
+        assert_eq!(transition.confirmation, early.confirmation.unwrap());
+        assert_eq!(transition.early_long_window.bound, short_end + 4);
+        assert_eq!(transition.early_long_window.expires_at, long_end);
+        assert_eq!(transition.receive, late.receive.unwrap());
+        assert!(late.receive_after_early_window(&late, &archive).is_none());
+        assert!(early.receive_after_early_window(&late, &verify_page(selection, first_page)).is_none());
+        let exact_expiry = CaptureTimingPolicy {
+            long_confirmation_seconds: NonZeroU64::new(long_end - (short_end - 1)).unwrap(),
+            ..earlier_policy
+        };
+        let no_margin = review::archived_short_handoff(&archive, id(&second), &reader,
+            &test.funding, &test.assets, evidence, exact_expiry).unwrap();
+        assert!(no_margin.receive_after_early_window(&late, &archive).is_none());
         match execution {
             payout::ContractExecution::Success => {
-                assert_eq!(late.confirmation, early.confirmation);
                 assert!(matches!(late.timing.window, Some(EarlyLongWindow::Confirmed { long_confirmation, .. })
                     if !long_confirmation.fits()));
             }

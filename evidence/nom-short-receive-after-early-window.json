@@ -1,0 +1,48 @@
+{
+  "application_core": "NO_GO",
+  "base_revision": "608e2797021f320e1f4329179b800c1484f8f0c8",
+  "core_revision": "520d3819cf090c20556cde085b23596365c1d981",
+  "exchange_library": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 33164,
+        "sha256": "952715600b4e89548699fa8146554ec1d3aacf1812e05397100be29791535112"
+      },
+      "stdout": {
+        "bytes": 6575,
+        "sha256": "2752e638bca03fe7dffd61ad0bee9e3b2d7b40051e66884e5022a10cd8778d2f"
+      }
+    },
+    "passed": 61
+  },
+  "live_ptlc_scenarios": "NOT_ESTABLISHED",
+  "receive_gap_momentums": 101,
+  "review_cli": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 41489,
+        "sha256": "5dca1360f50698ade4b625b48fa19b79420ee2ade39921a907bfeb708a131a0d"
+      },
+      "stdout": {
+        "bytes": 7318,
+        "sha256": "fd567eb6d739228f8389ebf0078beb75a3d511e5675b692c0f5d36afc884f428"
+      }
+    },
+    "passed": 59,
+    "ptlc_review_sha256": "c34776bf7480a8589c3d24d968078e1c9a227839d7fe566b75654cbdd3bcfb5f"
+  },
+  "schema": "ptlc-short-receive-after-early-window-qualification-v1",
+  "scope": "synthetic_signed_momentum_and_account_evidence",
+  "signed_transition_case": "exchange::tests::signed_archive_checks_early_handoff_across_a_long_receive_gap",
+  "source_sha256": {
+    "src/bin/ptlc-review/nom_momentum_archive.rs": "26d38c88d5bf5d363b3bb19273b3e9dfbd97cf573f1f1c340bfbc5713f5ad714",
+    "src/exchange/resolution/review.rs": "0ac8ed8e00e4a445817499d8091085db94a40ec87ef0192010c670d88ba71604",
+    "src/exchange/tests.rs": "52cea405061f747742eefb53b37eee1093e78b055ec23ce5a155107d17802aef"
+  },
+  "target": "aarch64-apple-darwin",
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}

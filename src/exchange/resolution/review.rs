@@ -122,6 +122,31 @@ pub struct ArchivedShortReceive {
     pub execution: payout::ContractExecution,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArchivedReceiveTransition {
+    pub confirmation: ShortSendConfirmation,
+    pub early_long_window: funding::ConfirmationWindow,
+    pub receive: ArchivedShortReceive,
+}
+
+impl ArchivedShortHandoff {
+    /// Compare two checked prefixes from the same signed archive.
+    pub fn receive_after_early_window(&self, ending: &Self, archive: &PinnedArchive)
+        -> Option<ArchivedReceiveTransition>
+    {
+        let confirmation = self.confirmation?;
+        let receive = ending.receive?;
+        let EarlyLongWindow::Confirmed { long_confirmation, .. } = self.timing.window? else { return None; };
+        if !long_confirmation.fits() || self.receive.is_some() || ending.confirmation != Some(confirmation)
+            || receive.included_at.height <= self.observation.tip.height || receive.timestamp <= self.timing.tip_timestamp
+            || !archive.contains_momentum(self.observation.tip) || !archive.contains_momentum(ending.observation.tip)
+        {
+            return None;
+        }
+        Some(ArchivedReceiveTransition { confirmation, early_long_window: long_confirmation, receive })
+    }
+}
+
 /// Evaluate a retained short Unlock in one exact historical prefix.
 /// The result applies to the archived view and the caller's selected clock.
 pub fn archived_short_handoff(
@@ -133,8 +158,14 @@ pub fn archived_short_handoff(
         .map_err(ArchivedShortHandoffError::Resolution)?;
     let timing = capture_handoff_timing(&view, &observation, funding, policy, None)
         .map_err(ArchivedShortHandoffError::Timing)?;
-    let confirmation = short_send(&view, observation.short, funding.short.expires_at)
-        .map_err(ArchivedShortHandoffError::Timing)?.confirmation();
+    let confirmation = match observation.short.map(|leg| leg.unlock.unlock) {
+        Some(Progress::Payout { unlock_hash, unlock_included_at: Some(included_at),
+            observation: payout::Observation::MethodErrorInView { .. } }) =>
+            Some(confirmation_at(&view, unlock_hash, included_at, funding.short.expires_at)
+                .map_err(ArchivedShortHandoffError::Timing)?),
+        _ => short_send(&view, observation.short, funding.short.expires_at)
+            .map_err(ArchivedShortHandoffError::Timing)?.confirmation(),
+    };
     let receive = match observation.short.map(|leg| leg.unlock.unlock) {
         Some(Progress::Payout { observation: payout::Observation::MethodErrorInView { parent, included_at }, .. }) =>
             Some((parent, included_at, payout::ContractExecution::MethodError)),
@@ -604,6 +635,13 @@ fn short_claim(
         reference_time, long_expires_at }))
 }
 
+fn confirmation_at(view: &View, block_hash: Hash, included_at: MomentumId, expires_at: u64)
+    -> Result<ShortSendConfirmation, Error>
+{
+    let timestamp = view.momentum_timestamp(included_at).ok_or(Error::ConfirmationOutsideView(included_at))?;
+    Ok(ShortSendConfirmation { block_hash, included_at, timestamp, expires_at })
+}
+
 fn short_send(view: &View, short: Option<LegResolution>, expires_at: u64) -> Result<ShortSend, Error> {
     let Some(short) = short else { return Ok(ShortSend::Unobserved); };
     if matches!(short.resolution, Resolution::Reclaimed(_)) {
@@ -619,13 +657,9 @@ fn short_send(view: &View, short: Option<LegResolution>, expires_at: u64) -> Res
     if receive_included_at.height > included_at.height {
         return Ok(ShortSend::FundingAfterSend);
     }
-    let timestamp = view.momentum_timestamp(included_at)
-        .ok_or(Error::ConfirmationOutsideView(included_at))?;
+    let confirmation = confirmation_at(view, unlock_hash, included_at, expires_at)?;
     let successors = view.tip().height.checked_sub(included_at.height).ok_or(Error::ConfirmationOutsideView(included_at))?;
-    Ok(ShortSend::Confirmed {
-        confirmation: ShortSendConfirmation { block_hash: unlock_hash, included_at, timestamp, expires_at },
-        successors,
-    })
+    Ok(ShortSend::Confirmed { confirmation, successors })
 }
 
 fn observed_depth(included_at: MomentumId, successors: u64, minimum: u64) -> Depth {

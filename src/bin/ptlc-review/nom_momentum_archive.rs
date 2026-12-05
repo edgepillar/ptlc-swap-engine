@@ -1,7 +1,10 @@
 use std::{num::NonZeroU64, path::{Path, PathBuf}};
 
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, bitcoin::nom_point_lock::{Capture, MAX_CAPTURE_BYTES, Terms, unlock::Method},
-    exchange::{LegEvidence, resolution::{Evidence, review::{ArchivedShortHandoffError, CaptureTimingPolicy, archived_short_handoff}}},
+    exchange::{LegEvidence, resolution::{Evidence, review::{
+        ArchivedShortHandoff, ArchivedShortHandoffError, ArchivedShortReceive, CaptureTimingPolicy,
+        archived_short_handoff,
+    }}},
     funding::Deposit,
     payout::{Asset, ContractExecution, archive as credit}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
     view::{self, AccountBlockExchange, AccountHeader, ArchivedAccountSendError, MomentumId, PinnedArchive,
@@ -396,6 +399,31 @@ impl CapturePin {
     }
 }
 
+fn short_receive_report(receive: ArchivedShortReceive) -> Value {
+    json!({"block_hash":hex(&receive.header.hash), "included_at":momentum(receive.included_at),
+        "timestamp":receive.timestamp, "execution_status":match receive.execution {
+            ContractExecution::Success => "success",
+            ContractExecution::MethodError => "method_error",
+        }})
+}
+
+fn short_handoff_prefix(tip: MomentumId, policy: CaptureTimingPolicy, reviewed: &ArchivedShortHandoff) -> Value {
+    let timing = reviewed.timing;
+    json!({
+        "tip":momentum(tip), "tip_timestamp":timing.tip_timestamp, "age_seconds":timing.age_seconds,
+        "funding":reviewed.observation.short.map(|leg| report::funding_status(leg.unlock.funding)),
+        "resolution":reviewed.observation.short.map(report::resolution),
+        "short_confirmation":report::short_send_confirmation(reviewed.confirmation),
+        "short_receive":reviewed.receive.map(short_receive_report),
+        "timing_policy":{"reference_time":policy.reference_time.get(),
+            "maximum_age_seconds":policy.maximum_age_seconds,
+            "long_confirmation_seconds":policy.long_confirmation_seconds.get()},
+        "long_confirmation_after_verified_send":timing.window.map(|window|
+            report::after_short_send(policy.long_confirmation_seconds, window)),
+        "action_permission":"none",
+    })
+}
+
 impl ShortHandoff {
     fn review(&self, archive: &PinnedArchive, chain_id: u64, earlier: MomentumId, end: MomentumId)
         -> Result<Value, &'static str>
@@ -421,36 +449,30 @@ impl ShortHandoff {
                 unlock_receive: unlock_receive.as_ref().map(|capture| capture.bytes.as_slice()), recipient_receive: None },
             reclaim: None,
         };
-        let review_prefix = |tip, policy: CaptureTimingPolicy| -> Result<Value, &'static str> {
-            let reviewed = archived_short_handoff(archive, tip, &journal, &funding, &assets, evidence, policy)
+        let review_prefix = |tip, policy: CaptureTimingPolicy| {
+            archived_short_handoff(archive, tip, &journal, &funding, &assets, evidence, policy)
                 .map_err(|error| match error {
                     ArchivedShortHandoffError::Archive(_) => "short_handoff_archive",
                     ArchivedShortHandoffError::Resolution(_) => "short_handoff_resolution",
                     ArchivedShortHandoffError::Timing(_) => "short_handoff_timing",
-                })?;
-            let timing = reviewed.timing;
-            Ok(json!({
-                "tip":momentum(tip), "tip_timestamp":timing.tip_timestamp, "age_seconds":timing.age_seconds,
-                "funding":reviewed.observation.short.map(|leg| report::funding_status(leg.unlock.funding)),
-                "resolution":reviewed.observation.short.map(report::resolution),
-                "short_confirmation":report::short_send_confirmation(reviewed.confirmation),
-                "short_receive":reviewed.receive.map(|receive| json!({"block_hash":hex(&receive.header.hash),
-                    "included_at":momentum(receive.included_at), "timestamp":receive.timestamp,
-                    "execution_status":match receive.execution {
-                        ContractExecution::Success => "success",
-                        ContractExecution::MethodError => "method_error",
-                    }})),
-                "timing_policy":{"reference_time":policy.reference_time.get(),
-                    "maximum_age_seconds":policy.maximum_age_seconds,
-                    "long_confirmation_seconds":policy.long_confirmation_seconds.get()},
-                "long_confirmation_after_verified_send":timing.window.map(|window|
-                    report::after_short_send(policy.long_confirmation_seconds, window)),
-                "action_permission":"none",
-            }))
+                })
         };
-        let mut result = review_prefix(end, self.timing_policy)?;
+        let ending = review_prefix(end, self.timing_policy)?;
+        let mut result = short_handoff_prefix(end, self.timing_policy, &ending);
         if let Some(reference_time) = self.earlier_reference_time {
-            result["earlier_prefix"] = review_prefix(earlier, CaptureTimingPolicy { reference_time, ..self.timing_policy })?;
+            let policy = CaptureTimingPolicy { reference_time, ..self.timing_policy };
+            let previous = review_prefix(earlier, policy)?;
+            result["earlier_prefix"] = short_handoff_prefix(earlier, policy, &previous);
+            if let Some(transition) = previous.receive_after_early_window(&ending, archive) {
+                let long = transition.early_long_window;
+                result["short_receive_after_early_window"] = json!({
+                    "short_confirmation":report::short_send_confirmation(Some(transition.confirmation)),
+                    "earlier_tip":momentum(earlier), "long_confirmation_bound":long.bound,
+                    "long_expires_at":long.expires_at, "receive":short_receive_report(transition.receive),
+                    "receive_after_long_expiry":transition.receive.timestamp > long.expires_at,
+                    "action_permission":"none",
+                });
+            }
         }
         result["scope"] = json!("historical_fixed_recipient_short_handoff");
         result["journal_checkpoint"] = json!(hex(&self.journal_checkpoint.0));
