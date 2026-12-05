@@ -1186,9 +1186,9 @@ query returned the paired type-5 receive from an embedded contract on the
 stock local devnet. The reader checked its link to the signed send, the
 recomputed receive hash and membership in the signed page. The receive
 used momentum 301 as its execution context and was included at momentum
-302. The archive contained an ordinary embedded-contract call. A
-PTLC-specific delayed or rejected receive remains unverified on this
-devnet.
+302. This capture covers an ordinary embedded-contract call. The later
+[v1a receive boundary fixtures](#observe-the-live-v1a-receive-boundaries)
+cover delayed success and expired-send rejection on the isolated RC3 devnet.
 [Original receive qualification](../evidence/rc3-local-signed-contract-receive.json).
 
 The status reader rechecked both original stock RC3 pairs. Each
