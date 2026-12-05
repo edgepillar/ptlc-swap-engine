@@ -1,8 +1,9 @@
 use std::{fs, path::Path, process::{Command, Output}};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use bitcoin::secp256k1::{Keypair, Message, PublicKey, Scalar, Secp256k1, SecretKey};
 use ed25519_dalek::{Signer, SigningKey};
-use ptlc_crypto_core::nom_send::AccountBlock;
+use ptlc_crypto_core::{PreSignature, nom_send::AccountBlock, nom_unlock::FixedUnlock};
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, RpcObservation,
     view::{AccountHeader, MomentumId, ProducerPin, ProducerPins, Selection}};
 use serde_json::{Value, json};
@@ -55,6 +56,85 @@ fn place(block: &mut Value, previous: AccountHeader, acknowledged: MomentumId, c
     block["momentumAcknowledged"] = position(acknowledged);
     block["hash"] = json!(hex(&placed.hash));
     placed
+}
+
+fn account_address(key: &SigningKey) -> [u8; 20] {
+    let mut address = [0; 20];
+    address[1..].copy_from_slice(&Sha3_256::digest(key.verifying_key().as_bytes())[..19]);
+    address
+}
+
+fn sign_first_send(block: &mut Value, acknowledged: MomentumId, key: &SigningKey) -> AccountHeader {
+    let sender = account_address(key);
+    block["address"] = json!(address(&sender));
+    let header = place(block, AccountHeader { address: sender, height: 0, hash: [0; 32] }, acknowledged, &[]);
+    block["publicKey"] = json!(STANDARD.encode(key.verifying_key().as_bytes()));
+    block["signature"] = json!(STANDARD.encode(key.sign(&header.hash).to_bytes()));
+    header
+}
+
+struct ShortSendFixture {
+    create: Value,
+    unlock_data: Vec<u8>,
+    unlock_key: SigningKey,
+    long_completion: [u8; 64],
+}
+
+fn proxy_fixture(fixture: &Value) -> ShortSendFixture {
+    let leg = &fixture["short"];
+    let original = STANDARD.decode(leg["unlock_original"].as_str().unwrap()).unwrap();
+    ShortSendFixture {
+        create: leg["create"].clone(),
+        unlock_data: fixed_recipient_proxy_data(&original, &bytes(&leg["entry_id"]), &bytes(&leg["recipient"])),
+        unlock_key: SigningKey::from_bytes(&[0x6b; 32]),
+        long_completion: bytes(&fixture["expected_long_completion"]),
+    }
+}
+
+fn direct_fixture(fixture: &Value, agreement: &mut Value) -> ShortSendFixture {
+    // All keys are deterministic fixture inputs. The pre-signatures are made
+    // by subtracting a known adaptor from ordinary fixture signatures.
+    let funder = SigningKey::from_bytes(&[0x6c; 32]);
+    let unlock_key = SigningKey::from_bytes(&[0x6d; 32]);
+    let recipient = account_address(&unlock_key);
+    let secp = Secp256k1::new();
+    let witness = SecretKey::from_slice(&[0x73; 32]).unwrap();
+    let adaptor = PublicKey::from_secret_key(&secp, &witness);
+    let tweak = Scalar::from(witness.negate());
+    let short_key = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&[0x71; 32]).unwrap());
+    let long_key = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&[0x72; 32]).unwrap());
+    let mut create = fixture["short"]["create"].clone();
+    let mut create_data = STANDARD.decode(create["data"].as_str().unwrap()).unwrap();
+    create_data[112..132].copy_from_slice(&recipient);
+    create_data[164..196].copy_from_slice(&short_key.x_only_public_key().0.serialize());
+    create["data"] = json!(STANDARD.encode(create_data));
+    let anchor = point(&create["momentumAcknowledged"]);
+    let entry = sign_first_send(&mut create, anchor, &funder).hash;
+    let chain = agreement["chain_id"].as_u64().unwrap();
+    agreement["adaptor"] = json!(hex(&adaptor.serialize()));
+    agreement["short"]["entry_id"] = json!(hex(&entry));
+    agreement["short"]["recipient"] = json!(hex(&recipient));
+    agreement["short"]["funder"] = json!(hex(&account_address(&funder)));
+
+    let build = |leg: &mut Value, key: &Keypair| -> [u8; 64] {
+        let message = FixedUnlock::new(chain, bytes(&leg["entry_id"]), bytes(&leg["recipient"])).unwrap();
+        let signed = secp.sign_schnorr_no_aux_rand(&Message::from_digest(*message.message()), key);
+        let completion = signed.serialize();
+        let scalar = SecretKey::from_slice(&completion[32..]).unwrap().add_tweak(&tweak).unwrap();
+        let pre = PreSignature::from_parts(completion[..32].try_into().unwrap(), scalar.secret_bytes(), false).unwrap();
+        leg["entry_key"] = json!(hex(&key.x_only_public_key().0.serialize()));
+        leg["pre_signature"] = json!(hex(&pre.to_bytes()));
+        completion
+    };
+    let short_completion = build(&mut agreement["short"], &short_key);
+    let long_completion = build(&mut agreement["long"], &long_key);
+    let mut unlock_data = vec![0; 164];
+    unlock_data[..4].copy_from_slice(&[0xd3, 0x37, 0x91, 0xd3]);
+    unlock_data[4..36].copy_from_slice(&entry);
+    unlock_data[67] = 64;
+    unlock_data[99] = 64;
+    unlock_data[100..].copy_from_slice(&short_completion);
+    ShortSendFixture { create, unlock_data, unlock_key, long_completion }
 }
 
 fn signed_momentum(chain: u64, previous: MomentumId, timestamp: u64, headers: &[AccountHeader], key: &SigningKey)
@@ -118,6 +198,15 @@ fn completed(result: &Output) -> Value {
 
 #[test]
 fn signed_short_handoff_cli_replays_late_success_and_rejection() {
+    replay_short_handoff(|fixture, _| proxy_fixture(fixture));
+}
+
+#[test]
+fn direct_unlock_cli_replays_late_success_and_rejection() {
+    replay_short_handoff(direct_fixture);
+}
+
+fn replay_short_handoff(build: impl FnOnce(&Value, &mut Value) -> ShortSendFixture) {
     let root = directory();
     let selection_file = root.join("archive-review.json");
     let saved = root.join("archive-receipt.json");
@@ -131,43 +220,35 @@ fn signed_short_handoff_cli_replays_late_success_and_rejection() {
     let receive_time = long_expiry + 4;
     let chain = fixture["chain_id"].as_u64().unwrap();
     let source = [7; 32];
-    let (reference, _) = configure_archives(&root, ArchiveSetup::Uninitialized(source));
+    let (mut reference, _) = configure_archives(&root, ArchiveSetup::Uninitialized(source));
+    let selected = build(&fixture, &mut reference["agreement"]);
     let config = cli_config::parse::<Value, Value>(&serde_json::to_vec(&reference).unwrap(),
         "ptlc-nom-resolution-review-v1").unwrap();
     let terms = PreparedTerms::new(&config.terms).unwrap();
 
-    // The producer and proxy sender exist only for this synthetic fixture.
+    // The producer exists only for this synthetic fixture.
     let producer = SigningKey::from_bytes(&[0x6a; 32]);
-    let submitter = SigningKey::from_bytes(&[0x6b; 32]);
-    let public_key = submitter.verifying_key().to_bytes();
-    let mut sender = [0; 20];
-    sender[1..].copy_from_slice(&Sha3_256::digest(public_key)[..19]);
     let keys = producer.verifying_key().to_bytes();
-    let create = &leg["create"];
+    let create = &selected.create;
     let anchor = point(&create["momentumAcknowledged"]);
     let funded_send = signed_momentum(chain, anchor, send_time - 1, &[header(create)], &producer);
     let create_confirmed_at = point(&funded_send);
     let mut funding_receive = leg["create_receive"].clone();
+    funding_receive["fromBlockHash"] = create["hash"].clone();
     let contract_zero = AccountHeader { address: header(&funding_receive).address, height: 0, hash: [0; 32] };
     let funded = place(&mut funding_receive, contract_zero, create_confirmed_at, &[]);
 
-    let original = STANDARD.decode(leg["unlock_original"].as_str().unwrap()).unwrap();
-    let data = fixed_recipient_proxy_data(&original, &bytes(&leg["entry_id"]), &bytes(&leg["recipient"]));
     let mut unlock = create.clone();
-    unlock["address"] = json!(address(&sender));
     unlock["amount"] = json!("0");
     unlock["tokenStandard"] = funding_receive["tokenStandard"].clone();
-    unlock["data"] = json!(STANDARD.encode(data));
-    let unlock_header = place(&mut unlock, AccountHeader { address: sender, height: 0, hash: [0; 32] },
-        create_confirmed_at, &[]);
-    unlock["publicKey"] = json!(STANDARD.encode(public_key));
-    unlock["signature"] = json!(STANDARD.encode(submitter.sign(&unlock_header.hash).to_bytes()));
+    unlock["data"] = json!(STANDARD.encode(&selected.unlock_data));
+    let unlock_header = sign_first_send(&mut unlock, create_confirmed_at, &selected.unlock_key);
     let body = serde_json::to_vec(&unlock).unwrap();
     let mut journal = RecoveryJournal::create(&config.directories.journal, &terms).unwrap();
     let completion = journal.recover_from_rpc(RpcObservation { block_json: &body,
         capture_digest: Sha256::digest(body.as_slice()).into(), block_hash: unlock_header.hash, receipt_digest: [9; 32],
     }).unwrap();
-    assert_eq!(completion, bytes(&fixture["expected_long_completion"]));
+    assert_eq!(completion, selected.long_completion);
     let checkpoint = journal.checkpoint().unwrap();
     drop(journal);
     let journal_before = retained_files(&root);
@@ -184,6 +265,7 @@ fn signed_short_handoff_cli_replays_late_success_and_rejection() {
         let mut receive = leg["unlock_receive"].clone();
         receive["fromBlockHash"] = unlock["hash"].clone();
         let placed = if execution == "success" {
+            receive["descendantBlocks"][0]["toAddress"] = json!(address(&bytes(&reference["agreement"]["short"]["recipient"])));
             let child = place(&mut receive["descendantBlocks"][0], funded, earlier, &[]);
             place(&mut receive, child, earlier, &[child.hash])
         } else {
