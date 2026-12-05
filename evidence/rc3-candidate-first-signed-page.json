@@ -9,6 +9,18 @@
   "engine_revision": "90b7dbfd682e968bf262c526c0c25dbbcb99fe95",
   "genesis_declared_producers": 3,
   "genesis_selected_producers": 1,
+  "later_shared_progress": {
+    "corroborated_pages": 1,
+    "corroborated_successors": 63,
+    "genesis_selected_producers": 3,
+    "momentum": {
+      "hash": "b35fea68c6a3836d215f9eb3069f060d589e1077c653dddbfc8d8fdadbb02c92",
+      "height": 64
+    },
+    "native_receipt_replay": "PASS",
+    "native_receipt_sha256": "8566b30948fb639d19d45824f2132473334c69a561efb4bbb5daceaf1a9afc63",
+    "verified_running_roles": 5
+  },
   "momentum": {
     "hash": "d07e70d655270390cccd6bf5c585717724ba1cc29a14226ff3c6c84970d198c7",
     "height": 2

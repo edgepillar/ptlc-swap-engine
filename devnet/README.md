@@ -254,9 +254,11 @@ and reported PTLC enforcement at that height. The `rpc` and `observer`
 roles returned the same signed successor in separate JSON-RPC exchanges.
 The native archive reader checked the producer key against the selected
 genesis, verified the signature and both exchanges, and reproduced the
-receipt. A later sample found all five frontiers still at height 2. Each
-role reported four connected peers. The timed swap scenarios still need
-shared progress beyond that checkpoint.
+receipt. A follow-up sample initially found all five frontiers at height 2
+with four peers per role. A subsequent check found the same height-64
+momentum on all five roles. The same two capture roles corroborated 63
+signed successors from three genesis-declared producers, and the native
+reader reproduced the receipt. The live timed swap scenarios remain pending.
 [First signed candidate page](../evidence/rc3-candidate-first-signed-page.json).
 
 A read-only capture through the updated stock RC3 path matched all 64
