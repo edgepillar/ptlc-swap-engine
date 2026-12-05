@@ -418,6 +418,8 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
             hex(&Sha256::digest(account.as_bytes())))
     };
     let mut original_handoff = handoff.clone();
+    original_handoff["earlier"] = id(pins[0].momentum);
+    original_handoff["short_handoff"]["earlier_reference_time"] = rows[0]["timestamp"].clone();
     let mut object_digests = serde_json::Map::new();
     for (id, name) in [(68, "create"), (69, "create_receive"), (70, "unlock_receive")] {
         let block = &vector["short"][name];
@@ -432,6 +434,14 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert_eq!(from_rpc["capture_sha256"], Value::Object(object_digests));
     assert_eq!(from_rpc["long_confirmation_after_verified_send"], historical["long_confirmation_after_verified_send"]);
     assert_eq!(from_rpc["journal_checkpoint"], historical["journal_checkpoint"]);
+    assert_eq!(from_rpc["tip"], id(end));
+    assert_eq!(from_rpc["earlier_prefix"]["tip"], id(pins[0].momentum));
+    assert_eq!(from_rpc["earlier_prefix"]["timing_policy"]["reference_time"], rows[0]["timestamp"]);
+    assert!(from_rpc["earlier_prefix"]["short_receive"].is_null());
+    assert_eq!(from_rpc["earlier_prefix"]["action_permission"], "none");
+    let mut reversed = original_handoff.clone();
+    reversed["short_handoff"]["earlier_reference_time"] = json!(rows.last().unwrap()["timestamp"].as_u64().unwrap() + 1);
+    refused(&reversed, &request, "short_handoff_reference_order");
     for name in ["create", "create_receive", "unlock_receive"] {
         let input = &original_handoff["short_handoff"][name];
         let selected = &from_rpc["account_rpc_exchanges"][name];

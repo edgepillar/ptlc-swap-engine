@@ -296,6 +296,7 @@ fn archived_short_handoff_keeps_send_timing_separate_from_receive_and_freshness(
     let selected = archived_short_handoff(&archive, *short_momentum, &journal, &test.funding, &test.assets, no_receive, policy).unwrap();
     assert_eq!(selected.observation.short.unwrap().resolution, Resolution::Unresolved);
     assert_eq!(selected.confirmation.unwrap().block_hash, short_hash);
+    assert_eq!(selected.receive, None);
     assert_eq!(selected.timing.window, Some(EarlyLongWindow::Confirmed {
         short_block_hash: short_hash, short_included_at: *short_momentum, short_send_timestamp: *short_timestamp,
         long_confirmation: funding::ConfirmationWindow { bound: long_expiry - 1, expires_at: long_expiry },
@@ -309,6 +310,28 @@ fn archived_short_handoff_keeps_send_timing_separate_from_receive_and_freshness(
     assert!(matches!(archived_short_handoff(&archive, wrong, &journal, &test.funding, &test.assets, no_receive, policy),
         Err(ArchivedShortHandoffError::Archive(view::Error::UnavailableWindow))));
 
+    let mut delayed_rows = test.windows[..3].to_vec();
+    let late_timestamp = long_expiry + 4;
+    delayed_rows[2].1 = late_timestamp;
+    let late_tip = delayed_rows[2].0;
+    let delayed = fixture_model_archive(test.terms.chain_id, test.anchor, &delayed_rows);
+    let receive_bytes = serde_json::to_vec(&test.short.unlock_receive).unwrap();
+    let same_evidence = Evidence { unlock: test.short.proof(&receive_bytes), reclaim: None };
+    let before_receive = archived_short_handoff(&delayed, *short_momentum, &journal, &test.funding,
+        &test.assets, same_evidence, policy).unwrap();
+    assert_eq!(before_receive.receive, None);
+    assert_eq!(before_receive.timing.window, selected.timing.window);
+    let late_policy = CaptureTimingPolicy { reference_time: NonZeroU64::new(late_timestamp).unwrap(), ..policy };
+    let after_receive = archived_short_handoff(&delayed, late_tip, &journal, &test.funding,
+        &test.assets, same_evidence, late_policy).unwrap();
+    assert_eq!(after_receive.confirmation, before_receive.confirmation);
+    assert!(matches!(after_receive.observation.short.unwrap().resolution, Resolution::Claimed(_)));
+    assert!(matches!(after_receive.receive, Some(ArchivedShortReceive {
+        included_at, timestamp, execution: payout::ContractExecution::Success, ..
+    }) if included_at == late_tip && timestamp == late_timestamp));
+    assert!(matches!(after_receive.timing.window, Some(EarlyLongWindow::Confirmed { long_confirmation, .. })
+        if !long_confirmation.fits()));
+
     let (rejected_header, rejected_capture) = test.short_method_error();
     let next = test.windows[2].0;
     let rejected = fixture_model_archive(test.terms.chain_id, test.anchor,
@@ -316,6 +339,8 @@ fn archived_short_handoff_keeps_send_timing_separate_from_receive_and_freshness(
     let rejected = archived_short_handoff(&rejected, next, &journal, &test.funding, &test.assets,
         Evidence { unlock: test.short.proof(&rejected_capture), reclaim: None }, policy).unwrap();
     assert_eq!(rejected.timing.window, Some(EarlyLongWindow::ShortReceiveRejected));
+    assert_eq!(rejected.receive, Some(ArchivedShortReceive { header: rejected_header, included_at: next,
+        timestamp: short_timestamp + 1, execution: payout::ContractExecution::MethodError }));
     assert_eq!(journal.checkpoint().unwrap(), checkpoint);
     drop(journal);
     std::fs::remove_dir_all(directory).unwrap();

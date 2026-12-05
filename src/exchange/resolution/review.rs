@@ -110,7 +110,16 @@ pub enum ArchivedShortHandoffError {
 pub struct ArchivedShortHandoff {
     pub observation: super::Observation,
     pub confirmation: Option<ShortSendConfirmation>,
+    pub receive: Option<ArchivedShortReceive>,
     pub timing: CaptureHandoffTiming,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArchivedShortReceive {
+    pub header: AccountHeader,
+    pub included_at: MomentumId,
+    pub timestamp: u64,
+    pub execution: payout::ContractExecution,
 }
 
 /// Evaluate a retained short Unlock in one exact historical prefix.
@@ -126,7 +135,18 @@ pub fn archived_short_handoff(
         .map_err(ArchivedShortHandoffError::Timing)?;
     let confirmation = short_send(&view, observation.short, funding.short.expires_at)
         .map_err(ArchivedShortHandoffError::Timing)?.confirmation();
-    Ok(ArchivedShortHandoff { observation, confirmation, timing })
+    let receive = match observation.short.map(|leg| leg.unlock.unlock) {
+        Some(Progress::Payout { observation: payout::Observation::MethodErrorInView { parent, included_at }, .. }) =>
+            Some((parent, included_at, payout::ContractExecution::MethodError)),
+        Some(Progress::Payout { observation, .. }) =>
+            observation.payout().map(|paid| (paid.parent, paid.included_at, payout::ContractExecution::Success)),
+        _ => None,
+    }.map(|(header, included_at, execution)| -> Result<_, ArchivedShortHandoffError> {
+        let timestamp = view.momentum_timestamp(included_at)
+            .ok_or(ArchivedShortHandoffError::Timing(Error::ConfirmationOutsideView(included_at)))?;
+        Ok(ArchivedShortReceive { header, included_at, timestamp, execution })
+    }).transpose()?;
+    Ok(ArchivedShortHandoff { observation, confirmation, receive, timing })
 }
 
 /// Placement of the prior short method error and its execution context.

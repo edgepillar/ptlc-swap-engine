@@ -287,6 +287,22 @@ The journal still supplies the selected short Unlock original. The
 review's funding, inclusion and timing checks continue to apply.
 [Native verification of original account exchange inputs](evidence/rc3-original-account-rpc-handoff.json).
 
+To compare the short send before and after a contract receive, add an
+independently selected `earlier_reference_time` to `short_handoff`. The
+outer `earlier` and `end` select two signed momentums in the same
+archive. Both assessments use the same freshness limit and long
+confirmation budget. The earlier clock must be no later than the
+ending clock. Each assessment uses only the membership in its own
+prefix. The report includes the earlier assessment under
+`earlier_prefix`. Where a receive is included, `short_receive` records
+its hash, confirming momentum, timestamp and execution status.
+
+The modeled success case preserves the short send's original timestamp
+when the receive appears after the long expiry. The earlier window is
+assessed at its own clock. The ending window has expired. The modeled
+method error remains a separate outcome.
+[Native two-prefix timing qualification](evidence/rc3-two-prefix-handoff.json).
+
 The locked Rust workspace at `75bfd1c10e2538618c01f4b4e67dcba8fb21cb75`
 passed 293 tests across 20 harnesses on ARM64 macOS. The default suite
 ignored one case that requires custody

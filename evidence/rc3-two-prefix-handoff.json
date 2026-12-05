@@ -1,0 +1,81 @@
+{
+  "application_core": "NO_GO",
+  "default_suite": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 64122,
+        "sha256": "cbc42738bd6fe9533c8639c72af4a501b88bfc01b70607108c7a4c6d542498c9"
+      },
+      "stdout": {
+        "bytes": 31494,
+        "sha256": "28b51441c68a0b8b6eb90d7c0db33d7037bad62d08387957b1c21061ed030f08"
+      }
+    },
+    "handoff_regression_tests": [
+      "exchange::resolution::review::tests::archived_short_handoff_keeps_send_timing_separate_from_receive_and_freshness",
+      "exchange::resolution::review::tests::delayed_short_receive_and_rollback_preserve_the_retained_long_original",
+      "momentum_archive_review_binds_exchange_and_exact_prefix_membership"
+    ],
+    "harnesses": 20,
+    "ignored": 1,
+    "passed": 294
+  },
+  "distinct_passed": 295,
+  "live_ptlc_scenarios": "NOT_ESTABLISHED",
+  "retained_account_case": {
+    "case": "payout::archive::tests::point_lock_credit_links_signed_account_blocks_across_modeled_archive_prefixes",
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 228,
+        "sha256": "5a2f60f29ba8c72b020bfde161a62d4d250e2d8506b286553a527d26cad2f632"
+      }
+    },
+    "fixture": {
+      "bytes": 115564,
+      "sha256": "34ecd936d81475acf7c19508ff24f77c944b3984983bfbc3fd73b2474d88aad9"
+    },
+    "passed": 1,
+    "reused_test_harness_sha256": "3a57e15e9364b632daddd853e202a223ef7ee3d3c8de9784d03e4d85f0fab171",
+    "scope": "retained_signed_synthetic_account_blocks_with_modeled_momentum_placement"
+  },
+  "schema": "ptlc-handoff-two-historical-prefixes-v1",
+  "source_pins": {
+    "core_projection_sha256": "5eceb950460a6ac8ab08ed0d9812b1500d1e59718c14bca545b30e463e77e717",
+    "core_revision": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "dependency_graph": {
+      "dependency_count": 153,
+      "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+      "package_count": 81
+    },
+    "driver_sha256": "d16769ae55ac056eb72ceed9bab83961febd237c08bed92d1fffe3c739cc8940",
+    "engine_changed_files": {
+      "src/bin/ptlc-review/nom_momentum_archive.rs": "236fbf9ffd53874283be2257a695a2611a28843348cfce64184360fd2689685d",
+      "src/exchange/resolution/review.rs": "2ffb2f3cf6b1d8f05eb999d76779b65118d93bd2488dc38f9d3202b79a587634",
+      "src/exchange/resolution/review/tests.rs": "dcd1dd0353b0df0c1c4a61511179d67e9d1aa56b22b5439236d478ac80239cb7",
+      "tests/review_cli.rs": "616729fa3361e346a40fef9da04222a1597274152bd131908c7da34754424a71"
+    },
+    "engine_parent": "da75fa7da57f384ce40c62fceb756d34807f96fd",
+    "engine_projection_files": 122,
+    "engine_projection_sha256": "b9e02d1b07ad25a857cb6deb503153aade9f213698b10ddbdfb961d97b426a26",
+    "required_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+    "target": "aarch64-apple-darwin",
+    "toolchain_sha256": {
+      "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+      "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+      "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+    }
+  },
+  "two_prefix_coverage": {
+    "cli_pinned_prefix_and_reference_time": "SYNTHETIC_SIGNED_ARCHIVE",
+    "late_successful_receive": "MODELED",
+    "separate_method_error": "MODELED"
+  }
+}

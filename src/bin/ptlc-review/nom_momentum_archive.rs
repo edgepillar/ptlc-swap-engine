@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::{num::NonZeroU64, path::{Path, PathBuf}};
 
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, bitcoin::nom_point_lock::{Capture, MAX_CAPTURE_BYTES, Terms, unlock::Method},
     exchange::{LegEvidence, resolution::{Evidence, review::{ArchivedShortHandoffError, CaptureTimingPolicy, archived_short_handoff}}},
@@ -221,6 +221,7 @@ struct ShortHandoff {
     journal: PathBuf,
     journal_checkpoint: Hex<32>,
     timing_policy: CaptureTimingPolicy,
+    earlier_reference_time: Option<NonZeroU64>,
     create: HandoffCapture,
     create_receive: HandoffCapture,
     unlock_receive: Option<HandoffCapture>,
@@ -297,7 +298,12 @@ impl CapturePin {
 }
 
 impl ShortHandoff {
-    fn review(&self, archive: &PinnedArchive, chain_id: u64, end: MomentumId) -> Result<Value, &'static str> {
+    fn review(&self, archive: &PinnedArchive, chain_id: u64, earlier: MomentumId, end: MomentumId)
+        -> Result<Value, &'static str>
+    {
+        if self.earlier_reference_time.is_some_and(|time| time > self.timing_policy.reference_time) {
+            return Err("short_handoff_reference_order");
+        }
         let (terms, funding, assets) = self.agreement.terms_and_openings();
         if terms.chain_id != chain_id {
             return Err("short_handoff_chain");
@@ -316,30 +322,43 @@ impl ShortHandoff {
                 unlock_receive: unlock_receive.as_ref().map(|capture| capture.bytes.as_slice()), recipient_receive: None },
             reclaim: None,
         };
-        let reviewed = archived_short_handoff(archive, end, &journal, &funding, &assets, evidence, self.timing_policy)
-            .map_err(|error| match error {
-                ArchivedShortHandoffError::Archive(_) => "short_handoff_archive",
-                ArchivedShortHandoffError::Resolution(_) => "short_handoff_resolution",
-                ArchivedShortHandoffError::Timing(_) => "short_handoff_timing",
-            })?;
-        let timing = reviewed.timing;
-        let mut result = json!({
-            "scope":"historical_fixed_recipient_short_handoff",
-            "journal_checkpoint":hex(&self.journal_checkpoint.0),
-            "terms_binding":hex(&prepared.binding_digest()),
-            "capture_sha256":{"create":hex(&create.sha256), "create_receive":hex(&create_receive.sha256),
-                "unlock_receive":unlock_receive.as_ref().map(|capture| hex(&capture.sha256))},
-            "funding":reviewed.observation.short.map(|leg| report::funding_status(leg.unlock.funding)),
-            "resolution":reviewed.observation.short.map(report::resolution),
-            "short_confirmation":report::short_send_confirmation(reviewed.confirmation),
-            "timing_policy":{"reference_time":self.timing_policy.reference_time.get(),
-                "maximum_age_seconds":self.timing_policy.maximum_age_seconds,
-                "long_confirmation_seconds":self.timing_policy.long_confirmation_seconds.get()},
-            "tip_timestamp":timing.tip_timestamp, "age_seconds":timing.age_seconds,
-            "long_confirmation_after_verified_send":timing.window.map(|window|
-                report::after_short_send(self.timing_policy.long_confirmation_seconds, window)),
-            "action_permission":"none",
-        });
+        let review_prefix = |tip, policy: CaptureTimingPolicy| -> Result<Value, &'static str> {
+            let reviewed = archived_short_handoff(archive, tip, &journal, &funding, &assets, evidence, policy)
+                .map_err(|error| match error {
+                    ArchivedShortHandoffError::Archive(_) => "short_handoff_archive",
+                    ArchivedShortHandoffError::Resolution(_) => "short_handoff_resolution",
+                    ArchivedShortHandoffError::Timing(_) => "short_handoff_timing",
+                })?;
+            let timing = reviewed.timing;
+            Ok(json!({
+                "tip":momentum(tip), "tip_timestamp":timing.tip_timestamp, "age_seconds":timing.age_seconds,
+                "funding":reviewed.observation.short.map(|leg| report::funding_status(leg.unlock.funding)),
+                "resolution":reviewed.observation.short.map(report::resolution),
+                "short_confirmation":report::short_send_confirmation(reviewed.confirmation),
+                "short_receive":reviewed.receive.map(|receive| json!({"block_hash":hex(&receive.header.hash),
+                    "included_at":momentum(receive.included_at), "timestamp":receive.timestamp,
+                    "execution_status":match receive.execution {
+                        ContractExecution::Success => "success",
+                        ContractExecution::MethodError => "method_error",
+                    }})),
+                "timing_policy":{"reference_time":policy.reference_time.get(),
+                    "maximum_age_seconds":policy.maximum_age_seconds,
+                    "long_confirmation_seconds":policy.long_confirmation_seconds.get()},
+                "long_confirmation_after_verified_send":timing.window.map(|window|
+                    report::after_short_send(policy.long_confirmation_seconds, window)),
+                "action_permission":"none",
+            }))
+        };
+        let mut result = review_prefix(end, self.timing_policy)?;
+        if let Some(reference_time) = self.earlier_reference_time {
+            result["earlier_prefix"] = review_prefix(earlier, CaptureTimingPolicy { reference_time, ..self.timing_policy })?;
+        }
+        result["scope"] = json!("historical_fixed_recipient_short_handoff");
+        result["journal_checkpoint"] = json!(hex(&self.journal_checkpoint.0));
+        result["terms_binding"] = json!(hex(&prepared.binding_digest()));
+        result["long_expires_at"] = json!(funding.long.expires_at);
+        result["capture_sha256"] = json!({"create":hex(&create.sha256), "create_receive":hex(&create_receive.sha256),
+            "unlock_receive":unlock_receive.as_ref().map(|capture| hex(&capture.sha256))});
         let unlock_exchange = unlock_receive.and_then(|capture| capture.exchange);
         if create.exchange.is_some() || create_receive.exchange.is_some() || unlock_exchange.is_some() {
             result["account_rpc_exchanges"] = json!({"create":create.exchange,
@@ -461,7 +480,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         if !archive.contains_momentum(earlier) {
             return Err("archive_membership");
         }
-        result["short_handoff"] = handoff.review(&archive, selection.chain_id, end)?;
+        result["short_handoff"] = handoff.review(&archive, selection.chain_id, earlier, end)?;
     }
     if let Some(account) = inputs.signed_account_send {
         result["signed_account_send"] = account.review(&archive, earlier, end)?;
