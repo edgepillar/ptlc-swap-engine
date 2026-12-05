@@ -164,6 +164,18 @@ runtime comparison.
 [Docker Compose model resolution](https://docs.docker.com/reference/cli/docker/compose/config/).
 [Candidate Compose preflight](../evidence/rc3-candidate-compose-preflight.json).
 
+The retained preflight report is the input to `stage_candidate.py`.
+The `create` mode rechecks the current image, network inventory and
+Compose model before creating the five roles. The `verify` mode checks
+the existing role IDs, creation state, network assignments, image,
+memory and tmpfs settings, restart policy and port bindings. Both
+modes use the same private report, selected by its SHA-256 and size.
+The qualification found all five roles in `created` state with no
+prior start. The internal bridge and these containers remain staged
+for the candidate.
+[Docker Compose create](https://docs.docker.com/reference/cli/docker/compose/create/).
+[Staged candidate verification](../evidence/rc3-staged-local-ptlc-candidate.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC
