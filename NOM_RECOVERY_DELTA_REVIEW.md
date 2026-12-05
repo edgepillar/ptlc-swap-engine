@@ -313,6 +313,25 @@ the separate rejection policy. Historical review preserves the journal
 checkpoint.
 [Signed synthetic handoff boundaries](evidence/rc3-signed-handoff-boundaries.json).
 
+For a longer historical interval, set `first_page_end` to the first
+page's last momentum. Leave `end` as the overall selected end. Supply
+`exchange_sha256` for the first page and list the remaining manifests
+in `continuation_pages` as objects with `path` and `sha256`.
+Each manifest uses schema `ptlc-nom-momentum-page-v1` and its own
+`chain_id`, `history`, `end`, `request_id`, `request`, `reply`,
+`exchange_sha256` and `producer_selection`. The history anchor must be
+the previous page's exact end and the source and chain must agree
+throughout. Each signed page keeps the 64-successor limit. The reader
+accepts up to 16 pages and requires timestamps to increase across page
+boundaries. When supplied, the genesis producer check applies to every
+page. Each page can carry its own `corroborating_exchange`.
+
+The report retains the custody digests under `pages`. Membership and
+historical handoff timing use the complete verified interval. The
+modeled success and rejection tests place the receive in a separate
+signed page from the timely short send.
+[Original five-page RC3 genesis archive qualification](evidence/rc3-linked-historical-archive-pages.json).
+
 The locked Rust workspace at `75bfd1c10e2538618c01f4b4e67dcba8fb21cb75`
 passed 293 tests across 20 harnesses on ARM64 macOS. The default suite
 ignored one case that requires custody

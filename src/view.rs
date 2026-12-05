@@ -13,6 +13,7 @@ use crate::{Error as JournalError, Hash, JournalEvidence, RecoveryJournal, Short
 
 /// Maximum number of successors beyond the selected anchor.
 pub const MAX_WINDOW: u64 = 64;
+pub const MAX_ARCHIVE_PAGES: usize = 16;
 const MAX_PRODUCER_PINS: usize = 2 * MAX_WINDOW as usize + 1;
 pub const MAX_GENESIS_BYTES: usize = 256 * 1024;
 
@@ -522,6 +523,27 @@ pub struct ArchivedContractReceive {
 }
 
 impl PinnedArchive {
+    /// Append another verified page from the same source at the exact archive tip.
+    /// Each page retains the existing per-request limit.
+    pub fn append_page(&mut self, page: Self) -> Result<(), Error> {
+        if self.selection.source_id != page.selection.source_id {
+            return Err(Error::SourceMismatch);
+        }
+        let tip = self.successors.last().ok_or(Error::UnavailableWindow)?;
+        let first = page.successors.first().ok_or(Error::UnavailableWindow)?;
+        if self.selection.chain_id != page.selection.chain_id || tip.id != page.selection.anchor {
+            return Err(Error::DifferentAnchor);
+        }
+        if first.timestamp <= tip.timestamp {
+            return Err(Error::Parent);
+        }
+        if self.successors.len() + page.successors.len() > MAX_ARCHIVE_PAGES * MAX_WINDOW as usize {
+            return Err(Error::UnavailableWindow);
+        }
+        self.successors.extend(page.successors);
+        Ok(())
+    }
+
     /// Compare checked momentum identifiers across sources with the same chain and anchor.
     /// The caller establishes source identity and authority separately.
     pub fn compare_identifiers(&self, other: &Self) -> Result<BranchComparison, Error> {

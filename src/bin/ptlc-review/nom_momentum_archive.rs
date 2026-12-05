@@ -24,6 +24,9 @@ struct Config {
     reply: PathBuf,
     exchange_sha256: Option<ExchangeDigests>,
     corroborating_exchange: Option<CorroboratingExchange>,
+    first_page_end: Option<Momentum>,
+    #[serde(default)]
+    continuation_pages: Vec<CapturePin>,
     earlier: Momentum,
     end: Momentum,
     headers: Vec<Header>,
@@ -48,6 +51,21 @@ struct CorroboratingExchange {
     request: PathBuf,
     reply: PathBuf,
     exchange_sha256: ExchangeDigests,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContinuationPage {
+    schema: String,
+    chain_id: u64,
+    history: History,
+    end: Momentum,
+    request_id: u64,
+    request: PathBuf,
+    reply: PathBuf,
+    exchange_sha256: ExchangeDigests,
+    producer_selection: Hex<32>,
+    corroborating_exchange: Option<CorroboratingExchange>,
 }
 
 struct ArchiveExchange {
@@ -103,6 +121,62 @@ impl CorroboratingExchange {
             "request_sha256":hex(&exchange.request_sha256), "reply_sha256":hex(&exchange.reply_sha256),
             "producer_selection":hex(&producers.digest()), "common_tip":momentum(compared.common_tip)}))
     }
+}
+
+fn genesis_producers(producers: &ProducerPins, genesis: &[u8], digest: [u8; 32]) -> Result<Value, &'static str> {
+    let reviewed = producers.verify_genesis_producers(genesis, digest).map_err(|error| match error {
+        view::Error::GenesisProducerDigest => "genesis_producer_digest",
+        view::Error::GenesisProducerIdentity => "genesis_producer_identity",
+        _ => "genesis_producer_profile",
+    })?;
+    Ok(json!({"genesis_sha256":hex(&digest), "declared_producers":reviewed.declared_producers,
+        "selected_producers":reviewed.selected_producers, "momentum_pins":reviewed.momentum_pins}))
+}
+
+fn page_report(selection: Selection, end: MomentumId, exchange: &ArchiveExchange, producers: &ProducerPins)
+    -> Value
+{
+    json!({"anchor":momentum(selection.anchor), "end":momentum(end), "request_id":selection.first_request_id,
+        "request_sha256":hex(&exchange.request_sha256), "reply_sha256":hex(&exchange.reply_sha256),
+        "producer_selection":hex(&producers.digest())})
+}
+
+fn append_continuation(
+    archive: &mut PinnedArchive, manifest: CapturePin, primary: Selection, boundary: MomentumId, final_end: MomentumId,
+    genesis: Option<(&[u8], [u8; 32])>,
+) -> Result<(MomentumId, Value), &'static str> {
+    let bytes = config::read_config_bytes(&manifest.path).map_err(|_| "archive_page_manifest_read")?;
+    if <[u8; 32]>::from(Sha256::digest(&bytes)) != manifest.sha256.0 {
+        return Err("archive_page_manifest_digest");
+    }
+    let page: ContinuationPage = serde_json::from_slice(&bytes).map_err(|_| "archive_page_manifest_format")?;
+    if page.schema != "ptlc-nom-momentum-page-v1" {
+        return Err("archive_page_manifest_schema");
+    }
+    let (anchor, pins) = page.history.selection(page.chain_id);
+    let end: MomentumId = page.end.into();
+    if anchor.chain_id != primary.chain_id || anchor.source_id != primary.source_id
+        || anchor.anchor != boundary || end.height > final_end.height
+    {
+        return Err("archive_page_link");
+    }
+    let selection = Selection { anchor: boundary, first_request_id: page.request_id, ..primary };
+    let producers = ProducerPins::new(selection, &pins).map_err(|_| "producer_pins")?;
+    if producers.digest() != page.producer_selection.0 {
+        return Err("producer_selection");
+    }
+    let exchange = ArchiveExchange::read(&page.request, &page.reply, Some(&page.exchange_sha256))?;
+    let checked = exchange.verify(selection, end, &producers)?;
+    let mut report = page_report(selection, end, &exchange, &producers);
+    report["manifest_sha256"] = json!(hex(&manifest.sha256.0));
+    if let Some((bytes, digest)) = genesis {
+        report["genesis_producers"] = genesis_producers(&producers, bytes, digest)?;
+    }
+    if let Some(peer) = page.corroborating_exchange {
+        report["corroborating_exchange"] = peer.verify(selection, end, &pins, &checked)?;
+    }
+    archive.append_page(checked).map_err(|_| "archive_page_link")?;
+    Ok((end, report))
 }
 
 #[derive(Deserialize)]
@@ -421,6 +495,13 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     let earlier: MomentumId = inputs.earlier.into();
     let end: MomentumId = inputs.end.into();
+    let chained = !inputs.continuation_pages.is_empty();
+    let first_end = inputs.first_page_end.map_or(end, MomentumId::from);
+    if chained != inputs.first_page_end.is_some() || inputs.continuation_pages.len() >= view::MAX_ARCHIVE_PAGES
+        || (chained && (first_end.height >= end.height || inputs.exchange_sha256.is_none()))
+    {
+        return Err("archive_page_selection");
+    }
     let (anchor, pins) = inputs.history.selection(inputs.chain_id);
     let genesis_prefix = inputs.headers.is_empty() && inputs.point_lock_credit.is_none()
         && inputs.short_handoff.is_none() && inputs.signed_account_send.is_none();
@@ -440,7 +521,34 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         return Err("corroborating_exchange_selection");
     }
     let exchange = ArchiveExchange::read(&inputs.request, &inputs.reply, inputs.exchange_sha256.as_ref())?;
-    let archive = exchange.verify(selection, end, &producers)?;
+    let mut archive = exchange.verify(selection, first_end, &producers)?;
+    let mut first = page_report(selection, first_end, &exchange, &producers);
+    let genesis = inputs.genesis_producers.as_ref().map(|pin| {
+        config::read_bounded(&pin.path, view::MAX_GENESIS_BYTES)
+            .map(|bytes| (bytes, pin.sha256.0)).map_err(|_| "genesis_producer_read")
+    }).transpose()?;
+    if let Some((bytes, digest)) = &genesis {
+        first["genesis_producers"] = genesis_producers(&producers, bytes, *digest)?;
+    }
+    if let Some(peer) = inputs.corroborating_exchange {
+        first["corroborating_exchange"] = peer.verify(selection, first_end, &pins, &archive)?;
+    }
+    let mut result = if chained {
+        let mut pages = vec![first];
+        let mut boundary = first_end;
+        for manifest in inputs.continuation_pages {
+            let (next, report) = append_continuation(&mut archive, manifest, selection, boundary, end,
+                genesis.as_ref().map(|(bytes, digest)| (bytes.as_slice(), *digest)))?;
+            boundary = next;
+            pages.push(report);
+        }
+        if boundary != end {
+            return Err("archive_page_link");
+        }
+        json!({"pages":pages})
+    } else {
+        first
+    };
     let membership = inputs.headers.into_iter().map(|item| {
         let header = AccountHeader { address: item.address.0, height: item.height, hash: item.hash.0 };
         let at = |tip| archive.membership_through(tip, &header)
@@ -449,30 +557,17 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
             "through_earlier":at(earlier)?, "through_end":at(end)?}))
     }).collect::<Result<Vec<_>, &'static str>>()?;
     let scope = if genesis_prefix { "signed_genesis_prefix" } else { "signed_historical_membership" };
-    let mut result = json!({
-        "schema":"ptlc-nom-momentum-archive-report-v1", "scope":scope,
-        "chain_id":selection.chain_id, "source_id":hex(&selection.source_id),
-        "producer_selection":hex(&producers.digest()), "request_id":selection.first_request_id,
-        "request_sha256":hex(&exchange.request_sha256), "reply_sha256":hex(&exchange.reply_sha256),
-        "anchor":momentum(selection.anchor), "earlier":momentum(earlier), "end":momentum(end),
-        "membership":membership, "canonicality":"not_established",
-        "finality":"not_established", "action_permission":"none",
-    });
-    if let Some(pin) = inputs.genesis_producers {
-        let genesis = config::read_bounded(&pin.path, view::MAX_GENESIS_BYTES).map_err(|_| "genesis_producer_read")?;
-        let reviewed = producers.verify_genesis_producers(&genesis, pin.sha256.0).map_err(|error| match error {
-            view::Error::GenesisProducerDigest => "genesis_producer_digest",
-            view::Error::GenesisProducerIdentity => "genesis_producer_identity",
-            _ => "genesis_producer_profile",
-        })?;
-        result["genesis_producers"] = json!({
-            "genesis_sha256":hex(&pin.sha256.0), "declared_producers":reviewed.declared_producers,
-            "selected_producers":reviewed.selected_producers, "momentum_pins":reviewed.momentum_pins,
-        });
-    }
-    if let Some(peer) = inputs.corroborating_exchange {
-        result["corroborating_exchange"] = peer.verify(selection, end, &pins, &archive)?;
-    }
+    result["schema"] = json!("ptlc-nom-momentum-archive-report-v1");
+    result["scope"] = json!(scope);
+    result["chain_id"] = json!(selection.chain_id);
+    result["source_id"] = json!(hex(&selection.source_id));
+    result["anchor"] = momentum(selection.anchor);
+    result["earlier"] = momentum(earlier);
+    result["end"] = momentum(end);
+    result["membership"] = json!(membership);
+    result["canonicality"] = json!("not_established");
+    result["finality"] = json!("not_established");
+    result["action_permission"] = json!("none");
     if let Some(credit) = inputs.point_lock_credit {
         result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;
     }

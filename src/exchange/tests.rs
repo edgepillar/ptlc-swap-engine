@@ -262,8 +262,19 @@ fn signed_archive_checks_early_handoff_before_late_success_or_rejection() {
     let late_timestamp = long_end + 4;
     let selection = ArchiveSelection { source_id: [7; 32], chain_id: test.terms.chain_id,
         anchor: test.anchor, first_request_id: 17 };
-    let request = wire(&json!({"jsonrpc":"2.0", "id":17, "method":"ledger.getMomentumsByHeight",
-        "params":[test.anchor.height + 1, 3]}));
+    let verify_page = |selected: ArchiveSelection, rows: &[Value]| {
+        let end = id(rows.last().unwrap());
+        let pins: Vec<_> = rows.iter().map(|row| ProducerPin {
+            momentum: id(row), public_key: producer.verifying_key().to_bytes(),
+        }).collect();
+        let producers = ProducerPins::new(selected, &pins).unwrap();
+        let request = wire(&json!({"jsonrpc":"2.0", "id":selected.first_request_id, "method":"ledger.getMomentumsByHeight",
+            "params":[selected.anchor.height + 1, rows.len()]}));
+        let reply = wire(&json!({"jsonrpc":"2.0", "id":selected.first_request_id,
+            "result":{"count":end.height, "list":rows}}));
+        view::verify_pinned_archive_exchange(selected, end, &request, &reply, &producers).unwrap()
+    };
+    let next = ArchiveSelection { anchor: id(&second), first_request_id: 18, ..selection };
     let earlier_policy = CaptureTimingPolicy { reference_time: NonZeroU64::new(short_end - 1).unwrap(),
         maximum_age_seconds: 0, long_confirmation_seconds: NonZeroU64::new(5).unwrap() };
 
@@ -272,12 +283,13 @@ fn signed_archive_checks_early_handoff_before_late_success_or_rejection() {
     {
         let third = sign_momentum(id(&second), &[header], late_timestamp);
         let end = id(&third);
-        let pins = [&first, &second, &third].map(|row| ProducerPin {
-            momentum: id(row), public_key: producer.verifying_key().to_bytes(),
-        });
-        let producers = ProducerPins::new(selection, &pins).unwrap();
-        let page = wire(&json!({"jsonrpc":"2.0", "id":17, "result":{"count":end.height, "list":[first, second, third]}}));
-        let archive = view::verify_pinned_archive_exchange(selection, end, &request, &page, &producers).unwrap();
+        let mut archive = verify_page(selection, &[first.clone(), second.clone()]);
+        let repeated_timestamp = sign_momentum(id(&second), &[header], short_end - 1);
+        assert!(matches!(archive.append_page(verify_page(next, &[repeated_timestamp])), Err(view::Error::Parent)));
+        let other_source = ArchiveSelection { source_id: [8; 32], ..next };
+        let later_rows = [third];
+        assert!(matches!(archive.append_page(verify_page(other_source, &later_rows)), Err(view::Error::SourceMismatch)));
+        archive.append_page(verify_page(next, &later_rows)).unwrap();
         let create_receive = wire(&created);
         let receive_bytes = wire(&receive);
         let evidence = resolution::Evidence { unlock: LegEvidence { create: &test.short.create,

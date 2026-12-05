@@ -366,6 +366,54 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     fs::write(&reply_path, reply(8, json!({"count":end.height,"list":rows}))).unwrap();
     refused(&config, &request, "archive_exchange_binding");
 
+    let first_row = &rows[0];
+    let first_end = pins[0].momentum;
+    let first_request = json!({"jsonrpc":"2.0","id":9,"method":"ledger.getMomentumsByHeight","params":[anchor.height + 1,1]});
+    let first_reply = reply(9, json!({"count":end.height,"list":[first_row]}));
+    fs::write(&reply_path, &first_reply).unwrap();
+    let continuation_request_path = root.join("continuation-request.json");
+    let continuation_reply_path = root.join("continuation-reply.json");
+    let continuation = Selection { anchor: first_end, first_request_id: 11, ..selection };
+    let continuation_request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":11,
+        "method":"ledger.getMomentumsByHeight","params":[first_end.height + 1, end.height - first_end.height]})).unwrap();
+    let continuation_reply = reply(11, json!({"count":end.height,"list":&rows[1..]}));
+    fs::write(&continuation_request_path, &continuation_request).unwrap();
+    fs::write(&continuation_reply_path, &continuation_reply).unwrap();
+    let mut page = json!({"schema":"ptlc-nom-momentum-page-v1","chain_id":chain_id,"end":id(end),
+        "history":{"source_id":hex(&selection.source_id),"anchor":id(first_end),
+            "producers":&config["history"]["producers"].as_array().unwrap()[1..]},
+        "request_id":11,"request":continuation_request_path,"reply":continuation_reply_path,
+        "exchange_sha256":{"request":hex(&Sha256::digest(continuation_request)),
+            "reply":hex(&Sha256::digest(continuation_reply))},
+        "producer_selection":hex(&ProducerPins::new(continuation, &pins[1..]).unwrap().digest())});
+    let manifest_path = root.join("continuation.json");
+    let pin_manifest = |page: &Value| {
+        let bytes = serde_json::to_vec(page).unwrap();
+        fs::write(&manifest_path, &bytes).unwrap();
+        json!({"path":manifest_path,"sha256":hex(&Sha256::digest(&bytes))})
+    };
+    let mut paged = config.clone();
+    paged["first_page_end"] = id(first_end);
+    paged["history"]["producers"] = json!([config["history"]["producers"][0]]);
+    paged["producer_selection"] = json!(hex(&ProducerPins::new(selection, &pins[..1]).unwrap().digest()));
+    paged["exchange_sha256"] = json!({"request":hex(&Sha256::digest(serde_json::to_vec(&first_request).unwrap())),
+        "reply":hex(&Sha256::digest(first_reply))});
+    paged["continuation_pages"] = json!([pin_manifest(&page)]);
+    let joined = run(&paged, &first_request);
+    assert!(joined.status.success(), "{}", String::from_utf8_lossy(&joined.stderr));
+    let joined: Value = serde_json::from_slice(&joined.stdout).unwrap();
+    assert_eq!(joined["membership"], report["membership"]);
+    assert_eq!(joined["pages"][0]["end"], id(first_end));
+    assert_eq!(joined["pages"][1]["anchor"], id(first_end));
+    assert_eq!(joined["pages"][1]["end"], id(end));
+    assert!(joined.get("request_sha256").is_none());
+    let mut changed_manifest = paged.clone();
+    changed_manifest["continuation_pages"][0]["sha256"] = json!(hex(&[7; 32]));
+    refused(&changed_manifest, &first_request, "archive_page_manifest_digest");
+    page["history"]["anchor"]["hash"] = json!(hex(&[8; 32]));
+    paged["continuation_pages"] = json!([pin_manifest(&page)]);
+    refused(&paged, &first_request, "archive_page_link");
+
     fs::write(&reply_path, &wire).unwrap();
     let (resolution, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
     let inputs = cli_config::parse::<Value, Value>(&serde_json::to_vec(&resolution).unwrap(),
