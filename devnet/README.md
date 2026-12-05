@@ -422,6 +422,16 @@ changed archive anchor. The created candidate refused the actual
 account capture before RPC. Running candidate capture was simulated.
 [Candidate account capture qualification](../evidence/rc3-candidate-account-capture.json).
 
+For an observation-driven review, add `--account-archive-plan "$CAPTURE_PLAN"`
+and `--account-archive-plan-sha256 "$CAPTURE_PLAN_SHA256"` to each account
+read. Select the same role as the momentum capture plan and use its `end`
+height and hash for `--account-anchor-height` and `--anchor-hash`. The capture
+checks the plan digest, candidate selection and exact container source before
+reading. It checks the selected momentum before and after the account RPC.
+This also applies to PTLC contract account pages. Keep the original plan
+alongside the retained exchanges. Signed placement is checked during archive
+review.
+
 With the request and reply digests retained, use the
 [signed archive reader](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay)
 to verify the account block's membership. In an archive review plan,

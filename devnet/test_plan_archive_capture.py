@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from capture_candidate_page import capture_planned_page
-from capture_page import MAX_U64, checked_request
+from capture_candidate_page import capture as capture_candidate, capture_planned_page
+from capture_page import MAX_U64, PTLC_CONTRACT, checked_request
 from plan_archive_capture import plan_candidate, plan_pages
 from runner import Docker, ROLES, Refused
 
@@ -85,6 +85,58 @@ class PlanArchiveCaptureTests(unittest.TestCase):
         heights = (1, 130, 28, 65, 129, 1, 28, 65, 129, 130)
         self.assertEqual(docker.momentum_hash.call_args_list,
                          [call(target, h) for target in (CONTAINER, "d" * 64) for h in heights])
+
+    def test_account_reads_use_the_observed_archive_end_and_exact_container(self):
+        config, observation = self.save_observation()
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = lambda target, height: momentum(height)["hash"]
+        with patch("plan_archive_capture.verify_capture_source", return_value=CONTAINER):
+            plan = plan_candidate(docker, config, {}, {}, {}, {}, "rpc", momentum(1), None, 17,
+                                  observation=observation)
+        block = "e" * 64
+
+        def packet(fields):
+            return json.dumps({"jsonrpc": "2.0", "id": 22, **fields}, indent=2).encode("ascii") + b"\n"
+
+        by_hash = packet({"method": "ledger.getAccountBlockByHash", "params": [block]})
+        by_range = packet({"method": "ledger.getAccountBlocksByHeight", "params": [PTLC_CONTRACT, 1, 1]})
+        first = {"address": PTLC_CONTRACT, "height": 1, "hash": block, "previousHash": "0" * 64}
+        cases = ((by_hash, {"hash": block}, {}),
+                 (by_range, {"count": 1, "list": [first]}, {"account_previous_hash": "0" * 64, "end_hash": block}))
+        frontier = plan["end"]
+        running = {"Id": CONTAINER, "State": {"Status": "running", "Running": True}}
+        with patch("capture_candidate_page.verified_staged_roles", return_value={"rpc": running}), \
+                patch("capture_candidate_page.verify_role_config"):
+            for request, result, options in cases:
+                with self.subTest(options=options):
+                    docker.reset_mock()
+                    raw = packet({"result": result})
+                    docker.rpc_bytes.return_value = raw
+                    found = capture_candidate(docker, config, {}, {}, {}, {"rpc": "8" * 64}, "rpc",
+                                              frontier["hash"], request, account_anchor_height=frontier["height"],
+                                              account_archive_plan=plan, **options)
+                    self.assertEqual(found, raw)
+                    docker.rpc_bytes.assert_called_once_with(CONTAINER, request.decode("ascii"))
+                    self.assertEqual(docker.momentum_hash.call_args_list,
+                                     [call(CONTAINER, height) for height in (1, 130, 130)])
+
+            for field, value, error in (("source_id", "9" * 64, "source differs"),
+                                        ("observation_sha256", None, "observation-derived"),
+                                        ("end", momentum(129), "selected archive end"),
+                                        ("role", "observer", "selected candidate")):
+                with self.subTest(field=field):
+                    docker.reset_mock()
+                    with self.assertRaisesRegex(Refused, error):
+                        capture_candidate(docker, config, {}, {}, {}, {}, "rpc", frontier["hash"], by_hash,
+                                          account_anchor_height=frontier["height"],
+                                          account_archive_plan={**plan, field: value})
+                    docker.rpc_bytes.assert_not_called()
+
+            docker.momentum_hash.side_effect = [momentum(1)["hash"], frontier["hash"], momentum(129)["hash"]]
+            docker.rpc_bytes.return_value = packet({"result": {"hash": block}})
+            with self.assertRaisesRegex(Refused, "historical anchor changed"):
+                capture_candidate(docker, config, {}, {}, {}, {"rpc": "8" * 64}, "rpc", frontier["hash"],
+                                  by_hash, account_anchor_height=frontier["height"], account_archive_plan=plan)
 
     def test_refuses_observation_that_cannot_select_history_before_using_docker(self):
         def disagree(observed):
