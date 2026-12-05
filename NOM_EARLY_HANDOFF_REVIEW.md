@@ -139,6 +139,27 @@ the earlier v2 subject. The separate native Linux checker also verifies
 that run's retained failure streams.
 [v3 check record](evidence/nom-early-handoff-review-v3-check.json).
 
+### Phase 1 review delta
+
+The [Phase 1 manifest](qualification/phase-one-review-delta-v1.json) selects
+the current swap engine, crypto core and public specification snapshots.
+It binds the send-only preparation path, the native archive receipt review,
+the C ABI case set, and the Vite and WebKit completion comparison. The
+manifest also checks that the native and Wasm source projections still match
+their tested revisions.
+
+```sh
+python3 -B qualification/verify_phase_one_review.py \
+  --engine "$ENGINE_REPO" --core "$CORE_REPO" --spec "$SPEC_REPO"
+```
+
+Repeat `--object-root` for the retained object directories to check the
+original preparation and native test results, the two stock RC3 archive
+receipt checks, the C ABI refusal result and both WebKit MIME runs. A check
+with Git objects alone reports `NOT_SUPPLIED` for those original results.
+The manifest records runtime PTLC scenarios and independent review as
+`NOT_ESTABLISHED` and application and core use as `NO_GO`.
+
 ## Reproduce the terminal selection
 
 Assemble the locked workspace on `aarch64-apple-darwin` with Rust 1.100.0.
