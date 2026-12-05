@@ -457,6 +457,29 @@ single-window review limit. The original long Unlock acknowledges
 momentum 303, which falls outside the early prefix.
 [Committed patch evidence](../evidence/rc3-committed-momentum-patches.json).
 
+### Collect from a retained RPC transcript
+
+`ptlc-observe --collect` accepts a recorded transport in the existing
+collection configuration. Set `policy.transport` to an object containing
+`source_id` and `transcript`. The source must match `history.source_id`.
+The transcript reference contains a `path` and its `sha256` digest.
+
+The referenced JSON uses schema `ptlc-nom-observation-transcript-v1`
+and contains the same `source_id` and an ordered `reads` array. Each
+read has `request` and `reply` references with `path` and `sha256`.
+Record the exact request bytes used by the collector. The opening
+frontier comes first. Include the momentum page when the tip is above the
+anchor. Include the selected by-hash account reads in collection order,
+then the closing frontier.
+
+The collector verifies the file digests, exact request order, producer
+signatures, and account evidence through the normal collection path.
+An incomplete or extra read prevents advancing the view or capture
+manifest. Valid account exchanges read before a later refusal can remain
+in the RPC archive. The result binds the transcript digest and grants no
+action permission. A recorded observation is evidence for its selected
+frontier. A live handoff still requires current view and timing checks.
+
 ### Record the long handoff and credit both recipients
 
 The same overlay accepts `--record-fixture-handoff PLAN JOURNAL HISTORY`.

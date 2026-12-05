@@ -12,15 +12,46 @@ type Digest = Hex<32>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Transport {
+pub(super) struct LoopbackTransport {
     pub curl: PathBuf,
     pub endpoint: SocketAddr,
     pub operator_source: Digest,
 }
 
-impl Transport {
+impl LoopbackTransport {
     pub(super) fn source_id(&self) -> Result<[u8; 32], &'static str> {
         LoopbackHttpSource::source_identifier(self.endpoint, self.operator_source.0).map_err(|_| "rpc_transport")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FilePin {
+    pub path: PathBuf,
+    pub sha256: Digest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ArchiveTransport {
+    pub source_id: Digest,
+    pub transcript: FilePin,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Transport {
+    Loopback(LoopbackTransport),
+    Archive(ArchiveTransport),
+}
+
+impl Transport {
+    pub(super) fn source_id(&self) -> Result<[u8; 32], &'static str> {
+        match self {
+            Self::Loopback(input) => input.source_id(),
+            Self::Archive(input) if input.source_id.0 != [0; 32] => Ok(input.source_id.0),
+            Self::Archive(_) => Err("source_selection"),
+        }
     }
 }
 

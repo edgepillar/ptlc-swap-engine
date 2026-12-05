@@ -1,8 +1,8 @@
 use std::{env, io::{self, Write}, path::{Path, PathBuf}, process::ExitCode};
 
 use ptlc_swap_engine::{Error, JournalRelation, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, account_rpc, archive::ExchangeArchive,
-    exchange::{CaptureArchive, CaptureError, Collection, CollectionError},
-    local_http::LoopbackHttpSource, scan::ScanError, view, view_history::{self, ViewHistory}};
+    exchange::{CaptureArchive, CaptureError, Collection, CollectionError, CollectionPlan, RetainedResolution},
+    funding, local_http::LoopbackHttpSource, payout, scan::{ObservationSource, ScanError}, view, view_history::{self, ViewHistory}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -13,6 +13,7 @@ mod collection_config;
 #[path = "../common/observation_report.rs"]
 mod observation_report;
 use observation_report::journal_phase;
+mod archived;
 mod find;
 mod setup;
 
@@ -289,19 +290,25 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
         return Ok(report);
     }
     let mut history = ViewHistory::open_pinned(&paths.view_history, inputs.anchor, producers, required).map_err(history_error)?;
-    let source_archive = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
-    let mut source = LoopbackHttpSource::new(&transport.curl, transport.endpoint, transport.operator_source.0, source_archive)
-        .map_err(|_| "rpc_transport")?;
     let mut collection = Collection::with_read_only_journal(&journal, &mut history, &rpc, &captures);
-    let retained = match attempt {
-        Some(id) if inputs.policy.track_attempt_accounts => {
-            collection.observe_attempt_tracking_accounts(&mut source, id, plan, &inputs.funding, &inputs.assets)
+    let retained = match transport {
+        collection_config::Transport::Loopback(transport) => {
+            let source_archive = ExchangeArchive::open(&paths.rpc).map_err(|_| "rpc_archive")?;
+            let mut source = LoopbackHttpSource::new(&transport.curl, transport.endpoint, transport.operator_source.0,
+                source_archive).map_err(|_| "rpc_transport")?;
+            collect(&mut collection, &mut source, plan, attempt, inputs.policy.track_attempt_accounts,
+                &inputs.funding, &inputs.assets)
         }
-        Some(id) => collection.observe_attempt(&mut source, id, plan, &inputs.funding, &inputs.assets),
-        None => collection.observe(&mut source, plan, &inputs.funding, &inputs.assets),
+        collection_config::Transport::Archive(transport) => {
+            let closing_offset = if plan.expected_tip.height == inputs.anchor.anchor.height { 1 } else { 2 };
+            let closing_id = plan.first_request_id.checked_add(closing_offset).ok_or("collection_plan")?;
+            let mut source = archived::Source::new(transport, &rpc, closing_id)?;
+            collect(&mut collection, &mut source, plan, attempt, inputs.policy.track_attempt_accounts,
+                &inputs.funding, &inputs.assets)
+        }
     }.map_err(observation_failure)?;
     let checkpoint = retained.checkpoint;
-    Ok(json!({
+    let mut report = json!({
         "schema":"ptlc-nom-observation-result-v1",
         "source_id":config::hex(&source_id),
         "capture_manifest":config::hex(&retained.digest),
@@ -309,7 +316,23 @@ fn run(action: Action, path: &Path) -> Result<Value, Failure> {
         "checkpoint":config::hex(&checkpoint.digest),
         "snapshot":config::hex(&checkpoint.snapshot),
         "tip":{"height":checkpoint.tip.height,"hash":config::hex(&checkpoint.tip.hash)},
-    }))
+    });
+    if let collection_config::Transport::Archive(input) = transport {
+        report["archived_transcript_sha256"] = json!(config::hex(&input.transcript.sha256.0));
+        report["action_permission"] = json!("none");
+    }
+    Ok(report)
+}
+
+fn collect<S: ObservationSource>(collection: &mut Collection<'_, '_>, source: &mut S, plan: CollectionPlan,
+    attempt: Option<[u8; 32]>, track_accounts: bool, funding: &funding::Opening, assets: &payout::Opening)
+    -> Result<RetainedResolution, CollectionError>
+{
+    match attempt {
+        Some(id) if track_accounts => collection.observe_attempt_tracking_accounts(source, id, plan, funding, assets),
+        Some(id) => collection.observe_attempt(source, id, plan, funding, assets),
+        None => collection.observe(source, plan, funding, assets),
+    }
 }
 
 fn main() -> ExitCode {

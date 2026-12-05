@@ -6,13 +6,12 @@ use ed25519_dalek::{Signer, SigningKey};
 use ptlc_crypto_core::{AdaptorPoint, CompletionSecret, PreSignature, nom_send::AccountBlock, nom_unlock::FixedUnlock,
     signing::SigningKey as PtlcSigningKey};
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, RpcObservation,
-    archive::ExchangeArchive, exchange::{CaptureArchive, ResolutionRpcEvidence, ResolutionRpcLegEvidence, RpcLegEvidence},
-    scan::Receipt, view::{AccountHeader, MomentumId, ProducerPin, ProducerPins, Selection}, view_history::ViewHistory};
+    view::{AccountHeader, MomentumId, ProducerPin, ProducerPins, Selection}, view_history::ViewHistory};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sha3::Sha3_256;
 
-use super::{ArchiveSetup, bytes, cli_config, configure_archives, directory, hex, retained_files, transcript};
+use super::{ArchiveSetup, bytes, cli_config, configure_archives, directory, hex, retained_files};
 
 #[path = "fixed_recipient_proxy.rs"]
 mod fixed_recipient_proxy;
@@ -231,18 +230,6 @@ fn funded_leg(template: &Value, terms: &mut Value, chain: u64, anchor: MomentumI
     (create, completion)
 }
 
-fn retain_account(rpc: &ExchangeArchive, source: [u8; 32], id: u64, account: &Value) -> [u8; 32] {
-    let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":"ledger.getAccountBlockByHash",
-        "params":[account["hash"]]})).unwrap();
-    let reply = super::reply(id, account.clone());
-    let receipt = Receipt {
-        source_id: source, block_hash: bytes(&account["hash"]), request_digest: Sha256::digest(&request).into(),
-        reply_digest: Sha256::digest(&reply).into(), capture_digest: Sha256::digest(serde_json::to_vec(account).unwrap()).into(),
-    };
-    rpc.retain(&receipt, &request, &reply).unwrap();
-    receipt.digest()
-}
-
 fn varint(output: &mut Vec<u8>, mut value: u64) {
     while value >= 128 {
         output.push(value as u8 | 0x80);
@@ -396,23 +383,75 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
         original_digest: Sha256::digest(&long_original).into(), block_hash: header(&long_unlock).hash }).unwrap();
     let producers = inputs.computed_producer_pins().unwrap();
     let selection = producers.digest();
-    let mut history = ViewHistory::create_pinned(&inputs.directories.view_history, inputs.anchor, producers).unwrap();
-    let baseline = history.append(91, &transcript(&rows[..4])).unwrap();
-    let rpc = ExchangeArchive::open(&inputs.directories.rpc).unwrap();
-    let captures = CaptureArchive::open(&inputs.directories.captures).unwrap();
-    let evidence = |id, create, receive| ResolutionRpcLegEvidence {
-        unlock: RpcLegEvidence { create: retain_account(&rpc, source, id, create),
-            create_receive: Some(retain_account(&rpc, source, id + 1, receive)), unlock_receive: None,
-            recipient_receive: None },
-        reclaim: None,
-    };
-    let capture = captures.retain_resolution_at(&rpc, &journal, &history, &baseline.digest, &inputs.funding, &inputs.assets,
-        ResolutionRpcEvidence { short: Some(evidence(51, &short, &short_receive)),
-            long: Some(evidence(53, &long, &long_receive)) }).unwrap();
-    let head = history.append(91, &transcript(&rows)).unwrap();
-    drop(history);
+    drop(ViewHistory::create_pinned(&inputs.directories.view_history, inputs.anchor, producers).unwrap());
     drop(journal);
     let original = inputs.open_journal(&terms).unwrap().review_long_original().unwrap().unwrap();
+
+    let tip = rows.last().unwrap();
+    let rpc = |id, method, params, result| json!({
+        "request":retain(&root, &format!("read-{id}-request.json"),
+            &json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})),
+        "reply":retain(&root, &format!("read-{id}-reply.json"), &json!({"jsonrpc":"2.0", "id":id, "result":result})),
+    });
+    let account = |id, block: &Value| rpc(id, "ledger.getAccountBlockByHash", json!([block["hash"]]), block.clone());
+    let reads = vec![
+        rpc(91, "ledger.getFrontierMomentum", json!([]), tip.clone()),
+        rpc(92, "ledger.getMomentumsByHeight", json!([anchor.height + 1, rows.len()]),
+            json!({"count":tip["height"], "list":rows})),
+        account(94, &short), account(95, &short_receive), account(96, &long), account(97, &long_receive),
+        rpc(93, "ledger.getFrontierMomentum", json!([]), tip.clone()),
+    ];
+    let mut observation = config.clone();
+    observation.as_object_mut().unwrap().remove("capture_manifest");
+    observation["schema"] = json!("ptlc-nom-collection-observation-v1");
+    observation["policy"] = json!({
+        "producer_selection":hex(&selection), "expected_tip":position(point(tip)), "first_request_id":91,
+        "short":{"create":short["hash"], "create_receive":short_receive["hash"]},
+        "long":{"create":long["hash"], "create_receive":long_receive["hash"]},
+        "transport":{"source_id":hex(&source)},
+    });
+    let observation_input = root.join("observation.json");
+    let archive_config = |reads, observation: &mut Value| {
+        let manifest = retain(&root, "recorded-transcript.json", &json!({
+            "schema":"ptlc-nom-observation-transcript-v1", "source_id":hex(&source), "reads":reads,
+        }));
+        observation["policy"]["transport"]["transcript"] = manifest.clone();
+        fs::write(&observation_input, serde_json::to_vec(observation).unwrap()).unwrap();
+        manifest
+    };
+    let collect = || super::observe("--collect", &observation_input);
+    let observe_error = |output: Output, code| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stderr).unwrap()["code"], code);
+    };
+    let before = retained_files(&root);
+    let mut changed = reads.clone();
+    changed[0]["reply"]["sha256"] = json!(hex(&[1; 32]));
+    archive_config(&changed, &mut observation);
+    observe_error(collect(), "archived_digest");
+    assert_eq!(retained_files(&root), before);
+    let mut changed = reads.clone();
+    let different = root.join("reformatted-request.json");
+    let mut request = fs::read(reads[0]["request"]["path"].as_str().unwrap()).unwrap();
+    request.push(b'\n');
+    fs::write(&different, &request).unwrap();
+    changed[0]["request"] = json!({"path":different, "sha256":hex(&Sha256::digest(&request))});
+    archive_config(&changed, &mut observation);
+    observe_error(collect(), "rpc_view");
+    assert_eq!(retained_files(&root), before);
+    let without_rpc = |files: Vec<_>| files.into_iter().filter(|(path, _): &(std::path::PathBuf, Vec<u8>)|
+        !path.starts_with(root.join("rpc"))).collect::<Vec<_>>();
+    let mut extra = reads.clone();
+    extra.push(extra.last().unwrap().clone());
+    archive_config(&extra, &mut observation);
+    observe_error(collect(), "rpc_view");
+    assert_eq!(without_rpc(retained_files(&root)), without_rpc(before));
+    let manifest = archive_config(&reads, &mut observation);
+    let captured = completed(&collect());
+    assert_eq!(captured["archived_transcript_sha256"], manifest["sha256"]);
+    assert_eq!(captured["action_permission"], "none");
+    let head = &captured["checkpoint"];
 
     let patches: Vec<_> = rows.iter().enumerate().map(|(index, row)| {
         let raw = if index == 1 { patch.as_slice() } else { &[] };
@@ -420,8 +459,8 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
         fs::write(&path, raw).unwrap();
         json!({"height":row["height"], "hash":row["hash"], "path":path, "sha256":hex(&Sha256::digest(raw))})
     }).collect();
-    config["capture_manifest"] = json!(hex(&capture.digest));
-    config["policy"] = json!({"expected_head":hex(&head.digest), "producer_selection":hex(&selection),
+    config["capture_manifest"] = captured["capture_manifest"].clone();
+    config["policy"] = json!({"expected_head":head, "producer_selection":hex(&selection),
         "reference_time":980, "maximum_age_seconds":4, "minimum_successors":2,
         "minimum_short_send_successors":1, "long_confirmation_after_short_seconds":5,
         "retained_long_original":{"journal_checkpoint":hex(&original.checkpoint), "original_sha256":hex(&original.original_digest),
@@ -455,7 +494,7 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     fs::write(&receipt_path, issued.stdout).unwrap();
     let pins = json!({"schema":"ptlc-nom-handoff-preflight-pins-v1", "receipt_digest":document["digest"],
         "journal_checkpoint":hex(&original.checkpoint), "terms_binding":hex(&terms.binding_digest()),
-        "capture_manifest":config["capture_manifest"], "view_head":hex(&head.digest), "producer_selection":hex(&selection),
+        "capture_manifest":config["capture_manifest"], "view_head":head, "producer_selection":hex(&selection),
         "reference_time":980, "maximum_age_seconds":4, "minimum_successors":2,
         "minimum_short_send_successors":1, "long_confirmation_seconds":5, "record_reference_time":980,
         "short_confirmation":{"short_block_hash":short_unlock["hash"], "short_included_at":position(confirmation),

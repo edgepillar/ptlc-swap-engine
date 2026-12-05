@@ -7,7 +7,7 @@ use ptlc_swap_engine::{PreparedTerms, Status, archive::ExchangeArchive, local_ht
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Digest, Failure, Retained, collection_config::Transport, config, journal_phase};
+use super::{Digest, Failure, Retained, collection_config::LoopbackTransport, config, journal_phase};
 use super::observation_report::{membership_status, momentum, relation};
 
 #[derive(Deserialize)]
@@ -20,7 +20,7 @@ struct Limits {
     short_scan_attempt: Option<Digest>,
     #[serde(default)]
     require_journal_match: bool,
-    transport: Transport,
+    transport: LoopbackTransport,
     first_request_id: u64,
     known_hashes: Vec<Digest>,
     sender: config::Hex<20>,
