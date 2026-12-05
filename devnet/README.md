@@ -567,6 +567,24 @@ the original signed account exchanges and later historical lookups for
 the momentum pages and the long contract receives.
 [Native v1a settlement replay](../evidence/rc3-v1a-fixed-recipient-settlement-replay.json).
 
+### Verify settlement after an early long submission
+
+A fresh isolated RC3 pair recorded the exact long Unlock at
+`OUTCOME_UNKNOWN` before submitting it once. Both local roles observed
+the short receive pending immediately before and after the long
+submission's RPC acceptance. The short send was included at momentum
+3870 and the long send at 3871. Both contract receives succeeded at 3872.
+
+The explicit recipient receives were confirmed at momentum 3899. Both
+roles observed one ZNN credited for the long leg and one QSR for the short
+leg. Native replay verified 34 signed successors per role and linked the
+two credits to the same recorded handoff. Each replay also placed both
+signed recipient receives outside the earlier payout prefix.
+
+This result covers the fixed-recipient synthetic fixture on the isolated
+chain. Application and core qualification remain `NO_GO`.
+[Early v1a settlement evidence](../evidence/rc3-v1a-early-settlement.json).
+
 ### Replay a v1a archive from a new directory
 
 Keep the signed captures, journal, continuation manifests and top-level

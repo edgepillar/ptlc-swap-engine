@@ -1,0 +1,59 @@
+{
+  "action_permission": "none",
+  "anchor_height": 3865,
+  "application_core": "NO_GO",
+  "contract_outcomes": {
+    "long": {
+      "amount_base_units": "100000000",
+      "execution_status": "success",
+      "native_receipt_sha256": "b0b07617a62c604541f1f0e617e8148a1d539a1132f7bacbee5629e980e74cc1",
+      "receive_height": 3872,
+      "send_height": 3871
+    },
+    "short": {
+      "amount_base_units": "100000000",
+      "execution_status": "success",
+      "native_receipt_sha256": "fb47f193b3b4c52d8361eff9d57666452b601bdf1d70dca3fbb545e230da039c",
+      "receive_height": 3872,
+      "send_height": 3870
+    }
+  },
+  "engine_revision": "dcf62da7a875090b08437851b16556791fbb51e2",
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "liquid_credits": {
+    "height": 3899,
+    "long": {
+      "amount_base_units": "100000000",
+      "token": "ZNN"
+    },
+    "short": {
+      "amount_base_units": "100000000",
+      "token": "QSR"
+    }
+  },
+  "long_submission": {
+    "acceptance_exchange_sha256": "9e2916f42849f56a7d581332b72982d65500d4a23a7b292776e98b7a919273d8",
+    "accepted_ms_from_short_confirmation_momentum_timestamp": 5490,
+    "journal_status_before_submission": "OUTCOME_UNKNOWN",
+    "record_sha256": "4c529d3d672e530b79867df7b69242ada4f1ebf6d2f4d41db0e770f5c1a5eab7",
+    "requests": 1,
+    "rpc_outcome": "accepted",
+    "short_receive_pending_in_both_roles_after_rpc_acceptance": true
+  },
+  "native_settlement_receipts": {
+    "observer": {
+      "credit_height": 3899,
+      "receipt_digest": "d22bd4eddd8f9418a819a389810b3204bfd8cc1a5cf3715d3c3a85be322e8fb9",
+      "receipt_sha256": "9e536180c4fa6261519f95123bee2c43ab3eafcafbf6c9be0935478c8edca499"
+    },
+    "rpc": {
+      "credit_height": 3899,
+      "receipt_digest": "056035d64608cdeb40dae89f3b1dbc17e5d22d9ba9dcd417a8e3bd39dc5e0c71",
+      "receipt_sha256": "06378ab026ef0ddd8071df9eeeed9be38e4fd79d0a0dfa0098cc8f54493a17e8"
+    }
+  },
+  "schema": "ptlc-rc3-v1a-early-settlement-evidence-v1",
+  "scope": "isolated_rc3_devnet_fixed_recipient_bip340",
+  "short_send_confirmation_height": 3870,
+  "signed_successors_verified_per_role": 34
+}
