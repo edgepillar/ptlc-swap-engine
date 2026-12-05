@@ -24,6 +24,7 @@ struct Config {
     earlier: Momentum,
     end: Momentum,
     headers: Vec<Header>,
+    genesis_producers: Option<CapturePin>,
     point_lock_credit: Option<PointLockCredit>,
     short_handoff: Option<ShortHandoff>,
     signed_account_send: Option<SignedAccountSend>,
@@ -305,6 +306,18 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         "membership":membership, "canonicality":"not_established",
         "finality":"not_established", "action_permission":"none",
     });
+    if let Some(pin) = inputs.genesis_producers {
+        let genesis = config::read_bounded(&pin.path, view::MAX_GENESIS_BYTES).map_err(|_| "genesis_producer_read")?;
+        let reviewed = producers.verify_genesis_producers(&genesis, pin.sha256.0).map_err(|error| match error {
+            view::Error::GenesisProducerDigest => "genesis_producer_digest",
+            view::Error::GenesisProducerIdentity => "genesis_producer_identity",
+            _ => "genesis_producer_profile",
+        })?;
+        result["genesis_producers"] = json!({
+            "genesis_sha256":hex(&pin.sha256.0), "declared_producers":reviewed.declared_producers,
+            "selected_producers":reviewed.selected_producers, "momentum_pins":reviewed.momentum_pins,
+        });
+    }
     if let Some(credit) = inputs.point_lock_credit {
         result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;
     }

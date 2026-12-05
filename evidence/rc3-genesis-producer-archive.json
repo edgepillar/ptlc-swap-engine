@@ -1,0 +1,81 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "candidate_chain_id": 69138001,
+  "candidate_genesis_against_stock_archive": {
+    "inner_exit": 1,
+    "refusal": "genesis_producer_profile"
+  },
+  "candidate_genesis_sha256": "cfb19d9312fc7a7166b6a11edd025f2f957c4b1344b58c536f5918fca364c041",
+  "candidate_node_started": false,
+  "candidate_producer_declarations_match_stock": true,
+  "candidate_signed_archive": "NOT_ESTABLISHED",
+  "consensus_schedule": "NOT_ESTABLISHED",
+  "cross_chain_control": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 82,
+      "sha256": "1c68abe30efcd1d9274d598204961a5eb0098ccae13f6a05032ca56512a73efa"
+    },
+    "stdout": {
+      "bytes": 57,
+      "sha256": "383e320959befddad8ff708eef141ebc7ebcf52fc9e83979bdc8672946508e09"
+    }
+  },
+  "genesis_to_archive_anchor_link": "NOT_ESTABLISHED",
+  "original_stock_review": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 2542,
+      "sha256": "7cb183e03d9b87e520ab23166ecb0aac5465e65887d94b79ecab830031d7a0a5"
+    }
+  },
+  "regression": {
+    "case": "momentum_archive_review_binds_exchange_and_exact_prefix_membership",
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 42854,
+        "sha256": "7acb25baf2d815c59da569252538ee7038d343d2a2cf7b8fd8539d4461eefa31"
+      },
+      "stdout": {
+        "bytes": 2484,
+        "sha256": "8b1c212cb077936091a7711e554e441e423494898670368022e3f6fa988180e8"
+      }
+    },
+    "passed": 1
+  },
+  "schema": "ptlc-rc3-genesis-producer-archive-v1",
+  "scope": "pinned_genesis_declarations_and_original_stock_momentum_archive",
+  "source_pins": {
+    "candidate_files": 122,
+    "core_head": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "engine_base": "e7da248931ce551220ce5fb9a09db7def0409c9e",
+    "engine_projection_sha256": "46788d385cf3b737dc8c4b7786424a40b88e390748a02df3379a6d9687a77405",
+    "required_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e",
+    "source_archive_sha256": "31a5d17e077e984a3fc81be63ffbef49e9b71d51618453a90fbb8fafe3ccafda",
+    "toolchain": {
+      "cargo": "ad0566b5b484db86c6787b2c77d96c753c31193b23f36d121a334ecadaf6c788",
+      "rustc": "574f8ce13814c332aa5e63445f68ce7fee7c506f802d6135194731d2ae8370ad",
+      "rustdoc": "66611e63afe09dc839454ba4aebac5491ef8cc80f6f89d2ea1d2e66e35aa663e"
+    }
+  },
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "stock_archive_reply_sha256": "4cba428c76a25e6df8979e2080979194b668d5d04c8834104d486edbd1f010c3",
+  "stock_archive_verified": {
+    "declared_producers": 3,
+    "genesis_sha256": "48d4d8638423ba08e8f2b5ee30be30169fe641f61c690bf29c215ca68a4933d5",
+    "momentum_pins": 5,
+    "selected_producers": 2
+  },
+  "stock_chain_id": 69,
+  "target": "aarch64-apple-darwin"
+}

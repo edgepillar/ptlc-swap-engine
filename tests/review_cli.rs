@@ -180,6 +180,7 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert_eq!(report["membership"][0]["through_earlier"]["status"], "outside_selected_view");
     assert_eq!(report["membership"][0]["through_end"]["momentum"], id(pins[0].momentum));
     assert_eq!(report["action_permission"], "none");
+    assert!(report.get("genesis_producers").is_none());
 
     let refused = |config: &Value, request: &Value, code| {
         let result = run(config, request);
@@ -188,6 +189,42 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
         assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap(),
             json!({"schema":"ptlc-nom-momentum-archive-error-v1","code":code}));
     };
+    let hrp = bech32::Hrp::parse("z").unwrap();
+    let addresses: std::collections::BTreeSet<_> = pins.iter().map(|pin| {
+        let hash = sha3::Sha3_256::digest(pin.public_key);
+        let mut address = [0; 20];
+        address[1..].copy_from_slice(&hash[..19]);
+        bech32::encode::<bech32::Bech32>(hrp, &address).unwrap()
+    }).collect();
+    let genesis_path = root.join("genesis-producers.json");
+    let mut genesis = json!({"ChainIdentifier":chain_id, "PillarConfig":{"Pillars":
+        addresses.iter().map(|address| json!({"BlockProducingAddress":address})).collect::<Vec<_>>() }});
+    let mut with_genesis = config.clone();
+    let save_genesis = |input: &Value, review: &mut Value| {
+        let bytes = serde_json::to_vec(input).unwrap();
+        fs::write(&genesis_path, &bytes).unwrap();
+        review["genesis_producers"] = json!({"path":genesis_path, "sha256":hex(&Sha256::digest(&bytes))});
+    };
+    save_genesis(&genesis, &mut with_genesis);
+    let review = run(&with_genesis, &request);
+    assert!(review.status.success());
+    let output: Value = serde_json::from_slice(&review.stdout).unwrap();
+    assert_eq!(output["genesis_producers"]["declared_producers"], addresses.len());
+    assert_eq!(output["genesis_producers"]["momentum_pins"], pins.len());
+    with_genesis["genesis_producers"]["sha256"] = json!(hex(&[0x55; 32]));
+    refused(&with_genesis, &request, "genesis_producer_digest");
+    genesis["ChainIdentifier"] = json!(chain_id + 1);
+    save_genesis(&genesis, &mut with_genesis);
+    refused(&with_genesis, &request, "genesis_producer_profile");
+    genesis["ChainIdentifier"] = json!(chain_id);
+    let mut other = [0xee; 20];
+    other[0] = 0;
+    genesis["PillarConfig"]["Pillars"] = json!([
+        {"BlockProducingAddress":bech32::encode::<bech32::Bech32>(hrp, &other).unwrap()},
+    ]);
+    save_genesis(&genesis, &mut with_genesis);
+    refused(&with_genesis, &request, "genesis_producer_identity");
+
     for (field, replacement) in [
         ("id", json!(8)), ("method", json!("ledger.getFrontierMomentum")),
         ("params", json!([anchor.height, end.height - anchor.height])),

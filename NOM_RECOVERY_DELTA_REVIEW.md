@@ -231,6 +231,23 @@ placement leaves account-block authenticity, the payout link and the
 provenance of the capture to their separate checks. The review command
 performs offline reads and grants no action permission.
 
+For an isolated devnet with seeded producers, `genesis_producers` accepts
+the exact genesis `path` and independently selected `sha256`. The chain
+identifier must match the archive. Each selected Ed25519 key must derive
+an address listed in `PillarConfig.Pillars` as a block producer. The
+reader still checks each momentum signature against its selected key.
+The report counts the declared addresses, distinct selected producers
+and momentum pins. Slot assignment, later producer enrollment and
+consensus finality require separate evidence.
+[Pinned RC3 address derivation](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/types/address.go#L208-L219).
+
+The original stock RC3 archive at heights 301 through 305 verified five
+momentum pins from two of the three genesis-declared producers. The
+isolated candidate has the same address declarations under a different
+chain identifier. The reader refused that candidate genesis for the
+stock archive. A signed page from the candidate remains an open input.
+[Native genesis producer verification](evidence/rc3-genesis-producer-archive.json).
+
 The optional `signed_account_send` object selects a user send for signature
 and membership verification. Supply its `block_hash`, the independently
 retained `reply_sha256`, and the paths `request` and `reply` for the exact

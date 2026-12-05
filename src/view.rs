@@ -14,6 +14,7 @@ use crate::{Error as JournalError, Hash, JournalEvidence, RecoveryJournal, Short
 /// Maximum number of successors beyond the selected anchor.
 pub const MAX_WINDOW: u64 = 64;
 const MAX_PRODUCER_PINS: usize = 2 * MAX_WINDOW as usize + 1;
+pub const MAX_GENESIS_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MomentumId {
@@ -48,6 +49,31 @@ pub struct Selection {
 pub struct ProducerPin {
     pub momentum: MomentumId,
     pub public_key: [u8; 32],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct GenesisProducerAddress {
+    block_producing_address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct GenesisPillars {
+    pillars: Vec<GenesisProducerAddress>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct GenesisProducerFile {
+    chain_identifier: u64,
+    pillar_config: GenesisPillars,
+}
+
+pub struct GenesisProducerReview {
+    pub declared_producers: usize,
+    pub selected_producers: usize,
+    pub momentum_pins: usize,
 }
 
 /// A bounded producer-key selection for one source, chain and anchor.
@@ -96,6 +122,41 @@ impl ProducerPins {
         self.digest
     }
 
+    /// Bind the selected keys to producing addresses declared by a pinned genesis.
+    /// This check leaves producer scheduling to the caller's consensus evidence.
+    pub fn verify_genesis_producers(&self, raw: &[u8], expected_digest: Hash) -> Result<GenesisProducerReview, Error> {
+        if raw.is_empty() || raw.len() > MAX_GENESIS_BYTES {
+            return Err(Error::GenesisProducerProfile);
+        }
+        if <Hash>::from(Sha256::digest(raw)) != expected_digest {
+            return Err(Error::GenesisProducerDigest);
+        }
+        let genesis: GenesisProducerFile = rpc::decode_object(raw).map_err(|_| Error::GenesisProducerProfile)?;
+        if genesis.chain_identifier != self.selection.chain_id || genesis.pillar_config.pillars.is_empty() {
+            return Err(Error::GenesisProducerProfile);
+        }
+        let mut addresses = std::collections::BTreeSet::new();
+        for pillar in genesis.pillar_config.pillars {
+            let address: [u8; 20] = rpc::as_bech32(&pillar.block_producing_address, "z")
+                .map_err(|_| Error::GenesisProducerProfile)?;
+            if address[0] != 0 || address == [0; 20] || !addresses.insert(address) {
+                return Err(Error::GenesisProducerProfile);
+            }
+        }
+        let mut selected = std::collections::BTreeSet::new();
+        for pin in &self.producers {
+            let hash = Sha3_256::digest(pin.public_key);
+            let mut address = [0; 20];
+            address[1..].copy_from_slice(&hash[..19]);
+            if !addresses.contains(&address) {
+                return Err(Error::GenesisProducerIdentity);
+            }
+            selected.insert(address);
+        }
+        Ok(GenesisProducerReview { declared_producers: addresses.len(), selected_producers: selected.len(),
+            momentum_pins: self.producers.len() })
+    }
+
     pub(crate) fn check_selection(&self, selected: Selection) -> Result<(), Error> {
         if self.selection.source_id != selected.source_id || self.selection.chain_id != selected.chain_id
             || self.selection.anchor != selected.anchor
@@ -139,6 +200,9 @@ pub enum Error {
     ProducerPins,
     MissingProducerPin(MomentumId),
     ProducerKey(MomentumId),
+    GenesisProducerDigest,
+    GenesisProducerProfile,
+    GenesisProducerIdentity,
     Parent,
     DifferentAnchor,
     AmbiguousMembership,
