@@ -454,12 +454,28 @@ python3 -B devnet/capture_candidate_page.py --plan "$CANDIDATE_PLAN" \
 
 The capture retains the original reply after checking the exact interval,
 address, continuous account links, both account boundary hashes, and the
-selected momentum anchor before and after the RPC. Select a contract
-receive whose `fromBlockHash` matches the short Unlock, capture it by hash,
-and use the signed archive reader to verify its inclusion and execution.
-The page is discovery evidence scoped to the selected account interval.
+selected momentum anchor before and after the RPC. The page is discovery
+evidence scoped to the selected account interval.
 [Pinned RPC](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L219-L255),
 [pinned contract address](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/types/address.go#L81-L83).
+
+### Select and verify the receive for a short Unlock
+
+Use `prepare_ptlc_receive_request.py RECEIVE_SELECTION.json` to prepare the
+exact by-hash read. The selection uses schema `ptlc-rc3-receive-request-input-v1`,
+an independently selected `send_hash`, a distinct RPC `request_id`, and a `page`
+object with `previous_hash`, `end_hash`, and pinned `request` and `reply`
+objects. Each pinned object has a `path` and `sha256`.
+
+The helper requires exactly one PTLC contract receive linked by `fromBlockHash`
+to the selected send. Retain its request bytes and collect the by-hash reply
+with `capture_candidate_page.py`. To include the discovery check in archive
+preparation, supply the same page object as `account_exchanges.contract_receive_page`
+alongside the pinned send and by-hash contract receive exchanges. Preparation
+checks that both replies select the same receive and link it to the same send.
+The signed archive reader verifies placement and execution using the original
+by-hash reply and the selected signed momentum window.
+[Contract receive fields](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/account_block.go#L136-L163).
 
 ## Direct libp2p comparison
 

@@ -9,7 +9,8 @@ import stat
 from pathlib import Path
 
 from capture_page import (
-    MAX_REQUEST_BYTES, MAX_U64, check_page, checked_account_request, checked_request, checked_result, unique_object,
+    MAX_PTLC_ACCOUNT_REPLY_BYTES, MAX_REQUEST_BYTES, MAX_U64, PTLC_CONTRACT, check_page, checked_account_request,
+    checked_ptlc_account_page, checked_ptlc_account_reply, checked_request, checked_result, unique_object,
 )
 from prepare_genesis import MAX_GENESIS_BYTES
 from runner import ROLES, SHA256, Refused, require
@@ -161,24 +162,51 @@ def check_candidate_exchanges(page, plans):
                 "Retained exchange differs from its candidate capture plan")
 
 
-def read_account_exchange(exchange):
+def is_ptlc_receive(row, send_hash):
+    return (row.get("address") == PTLC_CONTRACT and type(row.get("blockType")) is int
+            and row["blockType"] == 5 and row.get("fromBlockHash") == send_hash)
+
+
+def select_ptlc_receive(page, send_hash):
+    check_keys(page, {"previous_hash", "end_hash", "request", "reply"})
+    check_hash(send_hash)
+    request = read_pinned(page["request"], MAX_REQUEST_BYTES)
+    selection = checked_ptlc_account_page(request, page["previous_hash"], page["end_hash"])
+    reply = read_pinned(page["reply"], MAX_PTLC_ACCOUNT_REPLY_BYTES)
+    rows = checked_ptlc_account_reply(reply, selection, page["previous_hash"], page["end_hash"])
+    matches = [row["hash"] for row in rows if is_ptlc_receive(row, send_hash)]
+    require(len(matches) == 1, "PTLC page requires exactly one receive for the selected send")
+    require(matches[0] != send_hash, "Account send and contract receive require distinct blocks")
+    return selection[0], matches[0]
+
+
+def read_account_exchange(exchange, *, linked_send=None):
     check_keys(exchange, {"block_hash", "request", "reply"})
     check_hash(exchange["block_hash"])
     request = read_pinned(exchange["request"], MAX_REQUEST_BYTES)
     request_id, requested_block = checked_account_request(request)
     require(requested_block == exchange["block_hash"], "Account request differs from the selected block")
     reply = read_pinned(exchange["reply"], MAX_REPLY_BYTES)
-    require(checked_result(reply, request_id).get("hash") == requested_block,
-            "Account reply differs from the selected block")
+    result = checked_result(reply, request_id)
+    require(result.get("hash") == requested_block, "Account reply differs from the selected block")
+    if linked_send is not None:
+        require(is_ptlc_receive(result, linked_send), "Account reply does not link the selected PTLC receive and send")
     return {"block_hash": requested_block, "request": exchange["request"]["path"],
             "reply": exchange["reply"]["path"], "reply_sha256": exchange["reply"]["sha256"]}
 
 
 def prepare_account_exchanges(exchanges):
-    check_keys(exchanges, {"send"}, {"contract_receive"})
+    check_keys(exchanges, {"send"}, {"contract_receive", "contract_receive_page"})
     send = read_account_exchange(exchanges["send"])
+    linked_send = None
+    if "contract_receive_page" in exchanges:
+        require("contract_receive" in exchanges, "A PTLC receive page requires a by-hash receive exchange")
+        linked_send = send["block_hash"]
+        _, selected = select_ptlc_receive(exchanges["contract_receive_page"], linked_send)
+        require(exchanges["contract_receive"]["block_hash"] == selected,
+                "By-hash receive differs from the selected PTLC page block")
     if "contract_receive" in exchanges:
-        receive = read_account_exchange(exchanges["contract_receive"])
+        receive = read_account_exchange(exchanges["contract_receive"], linked_send=linked_send)
         require(receive["block_hash"] != send["block_hash"], "Account send and contract receive require distinct blocks")
         send["contract_receive"] = receive
     return send

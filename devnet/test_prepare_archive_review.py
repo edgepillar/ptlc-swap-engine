@@ -1,10 +1,14 @@
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from capture_page import PTLC_CONTRACT
 from prepare_archive_review import prepare
+from prepare_ptlc_receive_request import prepare as prepare_receive_request
 from runner import ROLES, Refused
 
 
@@ -199,12 +203,13 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "requires its original producer genesis"):
             prepare(self.plan)
 
-    def account_exchange(self, label, block_hash, request_id, *, reply_id=None):
+    def account_exchange(self, label, block_hash, request_id, *, reply_id=None, fields=None):
         request = self.retain(f"{label}-request.json", {
             "jsonrpc": "2.0", "id": request_id, "method": "ledger.getAccountBlockByHash", "params": [block_hash],
         })
         reply = self.retain(f"{label}-reply.json", {
-            "jsonrpc": "2.0", "id": request_id if reply_id is None else reply_id, "result": {"hash": block_hash},
+            "jsonrpc": "2.0", "id": request_id if reply_id is None else reply_id,
+            "result": {"hash": block_hash, **(fields or {})},
         })
         return {"block_hash": block_hash, "request": request, "reply": reply}
 
@@ -243,6 +248,74 @@ class PrepareArchiveReviewTests(unittest.TestCase):
             prepare(self.plan)
         self.plan["signed_account_send"] = {}
         with self.assertRaisesRegex(Refused, "Select one input"):
+            prepare(self.plan)
+
+    def contract_page(self, first_send, second_send, *, first_type=4, second_type=5):
+        predecessor, first, last = "a" * 64, "b" * 64, "c" * 64
+        rows = [
+            {"address": PTLC_CONTRACT, "height": 9, "previousHash": predecessor, "hash": first,
+             "blockType": first_type, "fromBlockHash": first_send},
+            {"address": PTLC_CONTRACT, "height": 10, "previousHash": first, "hash": last,
+             "blockType": second_type, "fromBlockHash": second_send},
+        ]
+        return {"previous_hash": predecessor, "end_hash": last, "request": self.retain("ptlc-request.json", {
+            "jsonrpc": "2.0", "id": 51, "method": "ledger.getAccountBlocksByHeight", "params": [PTLC_CONTRACT, 9, 2],
+        }), "reply": self.retain("ptlc-reply.json", {
+            "jsonrpc": "2.0", "id": 51, "result": {"count": 10, "list": rows},
+        })}
+
+    def test_prepares_an_exact_by_hash_request_for_the_selected_receive(self):
+        send = "8" * 64
+        page = self.contract_page(send, send)
+        selection = {"schema": "ptlc-rc3-receive-request-input-v1", "page": page,
+                     "send_hash": send, "request_id": 52}
+        expected = {"id": 52, "jsonrpc": "2.0", "method": "ledger.getAccountBlockByHash", "params": [page["end_hash"]]}
+        encoded = json.dumps(expected, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+        config = self.retain("receive-selection.json", selection)
+        script = Path(__file__).with_name("prepare_ptlc_receive_request.py")
+        output = subprocess.run([sys.executable, "-B", str(script), config["path"]], capture_output=True, timeout=5)
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(output.stdout, encoded)
+        with self.assertRaisesRegex(Refused, "distinct request ID"):
+            prepare_receive_request({**selection, "request_id": 51})
+
+    def test_refuses_missing_ambiguous_and_unpinned_ptlc_receive_pages(self):
+        send = "8" * 64
+        selection = {"schema": "ptlc-rc3-receive-request-input-v1", "send_hash": send, "request_id": 52}
+        for first_type, second_type in ((4, 4), (4, 5.0), (5, 5)):
+            with self.subTest(first_type=first_type, second_type=second_type):
+                page = self.contract_page(send, send, first_type=first_type, second_type=second_type)
+                with self.assertRaisesRegex(Refused, "exactly one receive"):
+                    prepare_receive_request({**selection, "page": page})
+        page = self.contract_page("d" * 64, send)
+        with self.assertRaisesRegex(Refused, "selected account end"):
+            prepare_receive_request({**selection, "page": {**page, "end_hash": "d" * 64}})
+        Path(page["reply"]["path"]).write_bytes(b"{}")
+        with self.assertRaisesRegex(Refused, "input digest differs"):
+            prepare_receive_request({**selection, "page": page})
+
+    def test_archive_requires_the_by_hash_receive_to_match_its_discovery_page(self):
+        send = self.account_exchange("send", "8" * 64, 50)
+        page = self.contract_page("d" * 64, send["block_hash"])
+        fields = {"address": PTLC_CONTRACT, "blockType": 5, "fromBlockHash": send["block_hash"]}
+        receive = self.account_exchange("receive", page["end_hash"], 52, fields=fields)
+        self.plan["account_exchanges"] = {"send": send, "contract_receive_page": page, "contract_receive": receive}
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["signed_account_send"]["contract_receive"], {
+            "block_hash": receive["block_hash"], "request": receive["request"]["path"],
+            "reply": receive["reply"]["path"], "reply_sha256": receive["reply"]["sha256"],
+        })
+        self.assertNotIn("account_exchanges", prepared)
+        self.plan["account_exchanges"]["contract_receive"] = self.account_exchange("other", "e" * 64, 53, fields=fields)
+        with self.assertRaisesRegex(Refused, "differs from the selected PTLC page block"):
+            prepare(self.plan)
+        wrong = {**fields, "fromBlockHash": "e" * 64}
+        self.plan["account_exchanges"]["contract_receive"] = self.account_exchange("wrong", receive["block_hash"], 54,
+                                                                                  fields=wrong)
+        with self.assertRaisesRegex(Refused, "does not link the selected PTLC receive and send"):
+            prepare(self.plan)
+        self.plan["account_exchanges"].pop("contract_receive")
+        with self.assertRaisesRegex(Refused, "requires a by-hash receive exchange"):
             prepare(self.plan)
 
 
