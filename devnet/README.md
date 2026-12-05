@@ -139,6 +139,18 @@ role's data directory, so the candidate belongs to a fresh project.
 [Pinned RC3 entrypoint](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/docker/devnet/entrypoint.sh#L13-L18).
 [Private layer verification](../evidence/rc3-private-genesis-layer.json).
 
+Use `devnet/prepare_candidate_image.py --layer "$PTLC_GENESIS_LAYER"`
+to produce the private build context. Its Dockerfile selects the local
+parent by image ID and adds the qualified genesis. The candidate image
+uses the separate tag `ptlc-go-zenon-ptlc:0.0.11-rc3`. The build used
+the local legacy builder with pulling and build networking disabled.
+Docker repacked the added layer, which produced a new DiffID. A
+read-only, network-disabled container in the created state returned the
+exact native-qualified genesis bytes and file mode `0600`. The probe
+was removed after readback without a node process starting.
+[Docker local tar handling](https://docs.docker.com/reference/dockerfile/#adding-local-tar-archives).
+[Derived image qualification](../evidence/rc3-derived-local-ptlc-image.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC

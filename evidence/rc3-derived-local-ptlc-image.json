@@ -1,0 +1,83 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "base_diff_ids": [
+    "sha256:84a71c9bcda508789460090c5f68c9a94cbe720a7804019bc8b28e4c83d123ed"
+  ],
+  "base_image_id": "sha256:3d16837708ac189e55409431914048f3ec258043aee3bf0e105d0cd4398ea039",
+  "build_context": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 20480,
+      "sha256": "f30b57b01bbb21ee0186d6b454b03cbc8a2ac44af7022841d9e4ee27dc02d804"
+    }
+  },
+  "candidate_chain_id": 69138001,
+  "candidate_genesis_momentum": "1da6b012bd4b365a0e78f7bbe3e7bae1e50bf4ce93c4f80e0c38451fab5dd2e9",
+  "genesis_bytes": 4697,
+  "genesis_permissions": "0600",
+  "genesis_sha256": "cfb19d9312fc7a7166b6a11edd025f2f957c4b1344b58c536f5918fca364c041",
+  "image_build": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 209,
+      "sha256": "ec34a09e033b515c85951f12dbaa17dc3090601dd78ed912c6b4548ce882034a"
+    },
+    "stdout": {
+      "bytes": 504,
+      "sha256": "b270758ccdc7c4fd8e8a153646ea204d70871417d5d1898c522083682de6e3a8"
+    }
+  },
+  "image_id": "sha256:3583dfde2c43640e75bf124e430879d43ffd3086b1b13b1f3b3338b6505f27bb",
+  "image_tag": "ptlc-go-zenon-ptlc:0.0.11-rc3",
+  "input_layer_diff_id": "sha256:30613fb308d045efd661dc97c86633c3c63b549049b22ba441f0f8f9cf00783f",
+  "node_startup": "NOT_RUN",
+  "offline_suite": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 2766,
+        "sha256": "1f8927be6a3ac22cd03421dbfbd5e6dfdfe15c969755deb53d0d471579e4622b"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "passed": 27
+  },
+  "probe_removed": true,
+  "probe_started": false,
+  "ptlc_live_scenarios": "NOT_ESTABLISHED",
+  "result_chain_id": "sha256:d0dbc4fcef472b2ad857f951ee4d9a5ad6c11b9b13d00b67bc8f86babad34155",
+  "result_layer_diff_id": "sha256:5e4a04244d94b76be841f4af2d691838cf9de843732c83cb28077982e3bb18ab",
+  "schema": "ptlc-rc3-derived-local-image-v1",
+  "scope": "private_local_image_with_offline_build_and_stopped_readback",
+  "source_pins": {
+    "prepare_candidate_image.py": "f6f91cc9fdc6ba65742b95c2c1409528d9ccb3b63c0288a8296570a04287f699",
+    "rc3-image-version.json": "648662606692f319d6e841f3a69431ff68a3ff6a81bf9f0ad1ab62dff55690ee",
+    "rc3-private-genesis-layer.json": "a43eb28e846c77b8ad6e773a65b355bf76823dfc6a0f3d78373785656d5fb4d5"
+  },
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "stopped_readback": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 1116,
+      "sha256": "cbe5575809fe62e3c5b6a0584cfe8887e1e316169d26c88ca0f9ec43ce1d9cef"
+    }
+  },
+  "tar_layer_diffid_preserved": false
+}
