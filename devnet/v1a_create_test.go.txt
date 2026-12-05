@@ -1,0 +1,180 @@
+package genesis_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
+	"os"
+	"testing"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+	"github.com/zenon-network/go-zenon/vm/embedded/implementation"
+)
+
+const v1aFundedGenesisMomentum = "2cf76f45fc51ca7cbdfaf3841d4b426928da43e9e2fc5f5fa58435455b8a6d3b"
+
+type v1aCreateLeg struct {
+	GenesisAccountBlock types.Hash
+	PointLock           [32]byte
+	ExpiresAt           int64
+	AvailablePlasma     uint64
+	RequiredFusedPlasma uint64
+	RequiredDifficulty  uint64
+}
+
+type v1aCreatePlan struct {
+	ChainIdentifier uint64
+	GenesisMomentum types.Hash
+	Acknowledged    types.HashHeight
+	AcknowledgedAt  int64
+	Long            v1aCreateLeg
+	Short           v1aCreateLeg
+}
+
+// prepareV1aCreatePair builds two ordinary user sends using the pinned
+// RC3 ABI. The inputs select the independently observed account heads,
+// momentum and fused-only quotes. This helper has no network transport.
+func prepareV1aCreatePair(plan v1aCreatePlan) ([2]*nom.AccountBlock, error) {
+	var result [2]*nom.AccountBlock
+	if plan.ChainIdentifier != v1aChainID || plan.GenesisMomentum.String() != v1aFundedGenesisMomentum ||
+		plan.Acknowledged.Height < 2 || plan.Acknowledged.Hash.IsZero() ||
+		plan.Acknowledged.Hash == plan.GenesisMomentum || plan.AcknowledgedAt <= 0 {
+		return result, errors.New("funded candidate identity or acknowledgment differs")
+	}
+	if plan.Short.ExpiresAt <= plan.AcknowledgedAt || plan.Long.ExpiresAt <= plan.Short.ExpiresAt ||
+		plan.Long.ExpiresAt-plan.AcknowledgedAt > 3600 || plan.Long.PointLock == plan.Short.PointLock ||
+		plan.Long.GenesisAccountBlock == plan.Short.GenesisAccountBlock {
+		return result, errors.New("fixed-recipient pair inputs differ")
+	}
+	for i, leg := range []v1aCreateLeg{plan.Long, plan.Short} {
+		if leg.GenesisAccountBlock.IsZero() || leg.RequiredFusedPlasma == 0 ||
+			leg.RequiredDifficulty != 0 || leg.RequiredFusedPlasma > leg.AvailablePlasma {
+			return [2]*nom.AccountBlock{}, errors.New("first send requires an account head and a fused-only quote")
+		}
+		role, peer, token := "alice", "bob", types.ZnnTokenStandard
+		if i == 1 {
+			role, peer, token = "bob", "alice", types.QsrTokenStandard
+		}
+		wire, err := definition.ABIPtlc.PackMethod(definition.CreatePtlcMethodName,
+			leg.ExpiresAt, uint8(definition.PointTypeBIP340), leg.PointLock[:], v1aFixtureAddress(peer))
+		if err != nil {
+			return [2]*nom.AccountBlock{}, err
+		}
+		block := &nom.AccountBlock{
+			Version: 1, ChainIdentifier: plan.ChainIdentifier, BlockType: nom.BlockTypeUserSend,
+			PreviousHash: leg.GenesisAccountBlock, Height: 2, MomentumAcknowledged: plan.Acknowledged,
+			Address: v1aFixtureAddress(role), ToAddress: types.PtlcContract, TokenStandard: token,
+			Amount: big.NewInt(100_000_000), Data: wire, FusedPlasma: leg.RequiredFusedPlasma,
+		}
+		method := implementation.CreatePtlcMethod{MethodName: definition.CreatePtlcMethodName}
+		if err := method.ValidateSendBlock(block); err != nil {
+			return [2]*nom.AccountBlock{}, err
+		}
+		key := v1aFixtureKey(role)
+		block.PublicKey = key.Public().(ed25519.PublicKey)
+		block.Hash = block.ComputeHash()
+		block.Signature = ed25519.Sign(key, block.Hash[:])
+		clear(key)
+		result[i] = block
+	}
+	return result, nil
+}
+
+func TestPtlcV1aPreparedCreates(t *testing.T) {
+	genesisMomentum, err := types.HexToHash(v1aFundedGenesisMomentum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := func(label string) (out [32]byte) {
+		key := types.NewHash([]byte(label))
+		private, public := btcec.PrivKeyFromBytes(key[:])
+		copy(out[:], schnorr.SerializePubKey(public))
+		private.Zero()
+		return out
+	}
+	plan := v1aCreatePlan{
+		ChainIdentifier: v1aChainID, GenesisMomentum: genesisMomentum,
+		Acknowledged:   types.HashHeight{Height: 3, Hash: types.NewHash([]byte("fixture momentum"))},
+		AcknowledgedAt: 1000,
+		Long: v1aCreateLeg{
+			GenesisAccountBlock: types.NewHash([]byte("fixture Alice head")), PointLock: lock("fixture long entry"),
+			ExpiresAt: 1210, AvailablePlasma: 100000, RequiredFusedPlasma: 95000,
+		},
+		Short: v1aCreateLeg{
+			GenesisAccountBlock: types.NewHash([]byte("fixture Bob head")), PointLock: lock("fixture short entry"),
+			ExpiresAt: 1140, AvailablePlasma: 100000, RequiredFusedPlasma: 95000,
+		},
+	}
+	pair, err := prepareV1aCreatePair(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := []types.ZenonTokenStandard{types.ZnnTokenStandard, types.QsrTokenStandard}
+	for i, block := range pair {
+		param := new(definition.CreatePtlcParam)
+		if err := definition.ABIPtlc.UnpackMethod(param, definition.CreatePtlcMethodName, block.Data); err != nil {
+			t.Fatal(err)
+		}
+		leg := []v1aCreateLeg{plan.Long, plan.Short}[i]
+		if param.Destination != pair[1-i].Address || param.ExpirationTime != leg.ExpiresAt ||
+			!bytes.Equal(param.PointLock, leg.PointLock[:]) || block.Hash != block.ComputeHash() ||
+			block.TokenStandard != tokens[i] || block.Amount.Cmp(big.NewInt(100_000_000)) != 0 ||
+			block.PreviousHash != leg.GenesisAccountBlock || block.FusedPlasma != leg.RequiredFusedPlasma ||
+			types.PubKeyToAddress(block.PublicKey) != block.Address ||
+			!ed25519.Verify(block.PublicKey, block.Hash[:], block.Signature) {
+			t.Fatal("the prepared create does not bind the selected leg")
+		}
+	}
+	for _, mutate := range []func(*v1aCreatePlan){
+		func(p *v1aCreatePlan) { p.ChainIdentifier = 1 },
+		func(p *v1aCreatePlan) { p.GenesisMomentum = p.Acknowledged.Hash },
+		func(p *v1aCreatePlan) { p.Long.ExpiresAt = p.Short.ExpiresAt },
+		func(p *v1aCreatePlan) { p.Short.GenesisAccountBlock = types.ZeroHash },
+		func(p *v1aCreatePlan) { p.Short.RequiredFusedPlasma = p.Short.AvailablePlasma + 1 },
+		func(p *v1aCreatePlan) { p.Short.RequiredDifficulty = 1 },
+	} {
+		changed := plan
+		mutate(&changed)
+		if pair, err := prepareV1aCreatePair(changed); err == nil || pair[0] != nil || pair[1] != nil {
+			t.Fatal("the fixture signer accepted an unqualified pair")
+		}
+	}
+	if path := os.Getenv("PTLC_V1A_CREATE_PLAN"); path != "" {
+		v1aEmitSelectedCreates(t, path)
+	}
+}
+
+func v1aEmitSelectedCreates(t *testing.T, path string) {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal("the selected create plan is unavailable")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 8192 {
+		t.Fatal("the selected create plan exceeds its file profile")
+	}
+	decoder := json.NewDecoder(io.LimitReader(file, 8193))
+	decoder.DisallowUnknownFields()
+	var selected v1aCreatePlan
+	if err := decoder.Decode(&selected); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		t.Fatal("the selected create plan does not match its format")
+	}
+	pair, err := prepareV1aCreatePair(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(pair)
+	if err != nil {
+		t.Fatal("the selected pair could not be encoded")
+	}
+	t.Logf("prepared_create_pair=%s", encoded)
+}

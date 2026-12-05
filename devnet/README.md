@@ -266,6 +266,42 @@ records of the previously verified genesis-linked page. The comparison
 excluded the query-time frontier count.
 [Endpoint pin and stock page qualification](../evidence/rc3-stable-momentum-page.json).
 
+## Prepare the funded v1a accounts and first Creates
+
+The [funded genesis overlay](v1a_genesis_test.go.txt) reads the exact
+qualified PTLC candidate genesis and creates a separate chain with
+identifier `69138002`. It redistributes the stock synthetic reserve
+without changing either token supply. The two synthetic accounts each
+receive 20 ZNN, 200 QSR and the RC3 maximum fused QSR allocation. RC3
+loads the resulting genesis, checks the supply and materializes the
+liquid balances and fusion records. The PTLC spork uses enforcement
+height 2.
+
+Stage the funded genesis overlay alongside
+[`genesis_candidate_test.go.txt`](genesis_candidate_test.go.txt) in
+`chain/genesis` of the pinned RC3 source. Select the original candidate
+with `PTLC_V1A_BASE_GENESIS` and run `TestPtlcV1aFundedGenesis`. To retain
+the resulting bytes, set `PTLC_V1A_FUNDED_GENESIS` to a fresh managed task
+path. The output is local test data. Keep the original PTLC candidate
+and its archive available for comparison.
+
+The [first Create overlay](v1a_create_test.go.txt) prepares Alice's long
+leg for Bob and Bob's short leg for Alice. It checks the funded chain
+identity, the selected momentum, the account heads, expiry ordering
+and fused-only plasma quotes. It uses RC3's native Create ABI and
+validates the selected point locks before signing the account-block
+hashes. Run `TestPtlcV1aPreparedCreates` for the native checks. Set
+`PTLC_V1A_CREATE_PLAN` to a retained plan to materialize the two signed
+first sends. Submission requires a fresh check against the candidate's
+current momentum, account heads and plasma quotes.
+
+All five funded roles reached the same height-2 checkpoint. Two roles
+confirmed both genesis accounts and returned matching fused-only quotes.
+The native overlay produced two signed Creates whose calldata matched
+the quoted bytes. The captured plan and signed drafts remain available
+for offline inspection.
+[Funded v1a Create preparation](../evidence/rc3-v1a-funded-create-preparation.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

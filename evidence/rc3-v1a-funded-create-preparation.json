@@ -1,0 +1,28 @@
+{
+  "application_core": "NO_GO",
+  "chain_id": 69138002,
+  "compose_plan_sha256": "b9267129881c34cfdf16840caac848778dd58764124bf6abe80c4545a4abd32d",
+  "create_acknowledgment": {
+    "hash": "bd6a31a1f5ac4b7b95b225c27a7bb4a3f4174f31ec6732e5976511a7fa6863db",
+    "height": 2
+  },
+  "funded_genesis_momentum": "2cf76f45fc51ca7cbdfaf3841d4b426928da43e9e2fc5f5fa58435455b8a6d3b",
+  "funded_genesis_sha256": "8dea336234e306f27d956a3e44ef25d0737d725f8b346a37d77c8b8844b453e0",
+  "funding_readback": {
+    "accounts": 2,
+    "fused_qsr_base_units_per_account": "500000000000",
+    "liquid_qsr_base_units_per_account": "20000000000",
+    "liquid_znn_base_units_per_account": "2000000000",
+    "roles": ["rpc", "observer"]
+  },
+  "native_tests_passed": 2,
+  "paired_live_quote_roles": ["rpc", "observer"],
+  "prepared_create_plan_sha256": "3ee71b6559b40eeb1f836c1ded5a9b99925871eec9816d1456249f8d85e254c7",
+  "prepared_pair_sha256": "36706b73d00c88c28e5319f1575b44f14ae7b5280ed2199ab67ab280e737f677",
+  "reported_ptlc_enforcement_height": 2,
+  "schema": "ptlc-rc3-v1a-funded-create-preparation-v1",
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "swap_execution": "NOT_RUN",
+  "transaction_broadcasts": 0,
+  "verified_running_roles": 5
+}
