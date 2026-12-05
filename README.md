@@ -18,9 +18,13 @@ journal gives no authority to the receipt digest by itself.
   QSR credit. The same disclosure produced the confirmed Bitcoin claim on
   regtest. A separate Bitcoin branch confirmed the refund after its locktime.
   [Settlement and refund evidence](evidence/bitcoin-v1b-local-settlement.json).
+- **v1b paired refund.** A distinct funding output bound the NoM Create to
+  a new Bitcoin pre-signature. Both creators received their refunds on the
+  selected isolated chains. The native reader verified the pair using two
+  signed NoM views and the retained Bitcoin regtest blocks.
+  [Paired refund evidence](evidence/bitcoin-v1b-paired-refund-local.json).
 
-Application and core integration remain NO-GO. A paired NoM reclaim for
-v1b and an independent review remain open.
+Application and core integration remain NO-GO. Independent review remains open.
 
 ## Fixed-recipient long handoff timing
 

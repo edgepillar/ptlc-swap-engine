@@ -1,0 +1,101 @@
+{
+  "adaptor_point": "02e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+  "application_core": "NO_GO",
+  "bitcoin_core_release": "30.5",
+  "bitcoin_funding": {
+    "amount_sat": 1000000,
+    "block_hash": "0b0861b08d0423ee17fbf0b068134ae5d5a0e3cee1b0d28cdee1ddbbab881d61",
+    "height": 102,
+    "successors_before_nom_create": 1,
+    "txid": "8ffe6d2bf075f2323e2a20b73f6972a59da7be3c7e4e4ae66a0314732d188923",
+    "wtxid": "b6fcffd7dc2d2423769ca6993582d6dcf980ce0a0f06194d9b35a404e372e47d"
+  },
+  "bitcoin_refund": {
+    "amount_sat": 999000,
+    "at_next_height_144": "NONFINAL",
+    "at_next_height_145": "ACCEPTED",
+    "block_hash": "7bebba127edb57eeab3be839fbbeee39165d742cc6bc870e1450dde143f93768",
+    "broadcasts": 1,
+    "height": 145,
+    "manifest_sha256": "1b5b3c6b8502367c44a44bb53b71d4ab98b0de46fa05253af4d143a1836c6be7",
+    "tip_hash": "35d7a6ad7ab43012f9cf4306f9d12ca205bffe46eff0a71e6aa1a51252ff858e",
+    "tip_height": 146,
+    "txid": "275870ba80aa6e6eb6d00a569bbdca208c7bb5f2caab0a145219d44e51606ad0",
+    "wtxid": "ec61381e613d1d89d71595a319d5e535c92f4e43055e425d1fa0bf9309cf4c2d"
+  },
+  "canonicality": "NOT_ESTABLISHED",
+  "cross_chain_clock_binding": "NOT_ESTABLISHED",
+  "engine_revision": "a242fd3839e92305240a8d8e884e7189551b2691",
+  "finality": "NOT_ESTABLISHED",
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "native_replay": {
+    "observer": {
+      "bitcoin_refund_successors": 1,
+      "nom_checkpoint": "522b032d1f469f9c8813de8b540da8ccc84cf284b2a993c04860978432d8d444",
+      "nom_credit_successors": 9,
+      "nom_producer_selection": "215ff1cac44651d4d234f3be8b8a48eb08fd79cfaf84d7257f0b7bcb71253b0e",
+      "nom_signed_successors": 41,
+      "paired_status": "refund_conditions_met_on_both_sides",
+      "proof_sha256": "9ded74608e7bca01628cb64ea977cfbb16a34b565e34f0c8b0ffb4d3179084e2"
+    },
+    "rpc": {
+      "bitcoin_refund_successors": 1,
+      "nom_checkpoint": "39d763119bea0daf3ddbf7d4f4a1d62db6049f1bca0d32c58fdf2b3850f1db54",
+      "nom_credit_successors": 9,
+      "nom_producer_selection": "90da1cb5d13224bd5c3d37337647b4419e8945b7c21d57e6c33371baab229f06",
+      "nom_signed_successors": 41,
+      "paired_status": "refund_conditions_met_on_both_sides",
+      "proof_sha256": "ab4b684d6770c1cda6c33b251b341c23cee109f100f23ee6ce06a96065d7805d"
+    }
+  },
+  "nom": {
+    "chain_id": 69138002,
+    "create": {
+      "hash": "51bb2d365c1e762edb340d543e8cb9d4d8e1a818fe883c7a5eac4ee3c9651f23",
+      "receive": {
+        "hash": "2800aedd381eca8e786aeabba8e5b13176dddcec30ee705bb784ba3e8a1a6b72",
+        "height": 1218,
+        "timestamp": 1796481660
+      },
+      "receive_hash": "fec7d295a689bccc08e1b484a3942b869ad80d84cf82b80fa662e984e2498ea4",
+      "send": {
+        "hash": "6b19f7fa01d799fc33a3b3bb87aed09651292fb7fe21f628f75a6f6184b19abd",
+        "height": 1217,
+        "timestamp": 1796481650
+      }
+    },
+    "credit": {
+      "amount_base_units": "100000000",
+      "hash": "ccff0c288d48f5e58dc308856a393eec5a2b0b8f9195e9b6a3d1fd5cbb7f5952",
+      "placement": {
+        "hash": "412c454170a5da51ccdf50f925b32f6427965c7491a172aa7ab86c944fc024ac",
+        "height": 1247,
+        "timestamp": 1796481950
+      },
+      "token": "QSR"
+    },
+    "expiry": 1796481760,
+    "liquid_balance_restored": true,
+    "reclaim": {
+      "hash": "406c7b20d92f46ff7413c5f9a81da1982466f7f433fbabae10ffb5b244b19ab6",
+      "payout_hash": "bd71ce6c8f866843be58852b2eabce68d8471126b9186e02077d1d4356e4c10d",
+      "receive": {
+        "hash": "a7293609399155ed1519b03e0b0be24a5bd92263112349fcab6f699ce996046c",
+        "height": 1231,
+        "timestamp": 1796481790
+      },
+      "receive_hash": "d1eac014c2f3553cb56a537289a5dec21b714aeaa6ae0cb8b4d427073bdc4b16",
+      "send": {
+        "hash": "03025745c57136ef8ac9ab30fd1375da1da7ff576d06cea4a5ae1405e0194c06",
+        "height": 1230,
+        "timestamp": 1796481780
+      }
+    }
+  },
+  "preserved_failures": {
+    "first_native_pair_wrapper": "COMPILE_ARGUMENT_BOUNDS_BEFORE_REPLAY",
+    "nom_credit_wrapper": "EMPTY_DATA_WIRE_PROJECTION_BEFORE_RELEASE"
+  },
+  "schema": "ptlc-v1b-local-paired-refund-v1",
+  "scope": "isolated_rc3_devnet_and_walletless_bitcoin_regtest"
+}

@@ -459,9 +459,7 @@ verified the witness and its adaptor completion through height 105.
 A separate regtest branch restored the same funding prefix. It refused
 the refund with next block height 144, accepted it with next height 145,
 and confirmed the refund in block 145. Native replay checked the exact
-refund witness and its inclusion clock. This branch exercises the
-Bitcoin refund leaf. A paired NoM reclaim and independent application
-qualification remain open.
+Bitcoin refund witness and its inclusion clock.
 [Local v1b settlement and refund evidence](../evidence/bitcoin-v1b-local-settlement.json).
 
 ### Prepare a distinct v1b paired refund fixture
@@ -504,6 +502,16 @@ and receive quote. The preparation test checks the successful contract
 status and the committed 1 QSR payout to Bob, then emits a UserReceive
 referencing that payout. Confirm the UserReceive in a later signed view
 to establish the liquid credit.
+
+The paired run confirmed the distinct Bitcoin funding at height 102
+before the Type-2 NoM Create. NoM accepted the Reclaim after expiry,
+executed its contract receive at momentum 1231 and credited 1 QSR to the
+creator at momentum 1247. Bitcoin Core refused the refund when the next
+block height was 144, accepted it for height 145 and confirmed a
+999,000-satoshi output. Native replay verified the same selected pair
+from the original Bitcoin block archive and each of two signed NoM
+views. Each proof had one Bitcoin refund successor and nine NoM credit
+successors. [Local paired refund evidence](../evidence/bitcoin-v1b-paired-refund-local.json).
 
 ## Plan a longer capture
 
