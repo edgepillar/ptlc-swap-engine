@@ -3971,6 +3971,13 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
     let mut record_pins = selected.clone();
     record_pins["record_reference_time"] = selected["reference_time"].clone();
     write(&pins, &record_pins);
+    expect_record_error("handoff_record_short_confirmation_required");
+    assert_eq!(retained_files(&root), archived);
+    record_pins["short_confirmation"] = json!({
+        "short_block_hash":hex(&[7; 32]), "short_included_at":{"height":82,"hash":hex(&[8; 32])},
+        "short_send_timestamp":705,
+    });
+    write(&pins, &record_pins);
     expect_record_error("handoff_preflight_not_ready");
     write(&pins, &selected);
     assert_eq!(retained_files(&root), archived);
@@ -4050,6 +4057,16 @@ fn handoff_selection_inspection_distinguishes_a_lost_reply_from_a_torn_frame() {
     assert_eq!(matched["verified_prefix"]["checkpoint"], hex(&checkpoint));
     assert_eq!(matched["verified_prefix"]["phase"], "handoff_outcome_unknown");
     assert_eq!(matched["trailing_bytes"], 0);
+
+    let mut claimed = selected.clone();
+    claimed["short_confirmation"] = json!({
+        "short_block_hash":hex(&[7; 32]), "short_included_at":{"height":82,"hash":hex(&[8; 32])},
+        "short_send_timestamp":705,
+    });
+    fs::write(&pins, serde_json::to_vec(&claimed).unwrap()).unwrap();
+    expect_error("handoff_short_confirmation_mismatch");
+    assert_eq!(fs::read(&log).unwrap(), complete);
+    fs::write(&pins, serde_json::to_vec(&selected).unwrap()).unwrap();
 
     let partial = &complete[..complete.len() - 1];
     fs::write(&log, partial).unwrap();

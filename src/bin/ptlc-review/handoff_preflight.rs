@@ -2,12 +2,13 @@
 
 use std::{num::NonZeroU64, path::Path};
 
-use ptlc_swap_engine::{Error, HandoffInspection, HandoffSelection, PreparedTerms, RecoveryJournal, view_history::ViewHistory};
+use ptlc_swap_engine::{Error, HandoffInspection, HandoffSelection, PreparedTerms, RecoveryJournal,
+    exchange::resolution::review::ShortSendConfirmation, view_history::ViewHistory};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Limits, check_handoff_receipt_context, config::{self, Hex, InputError, Inputs, hex},
-    evaluate, observation_report::journal_phase, receipt};
+use super::{Limits, check_handoff_receipt_context, config::{self, Hex, InputError, Inputs, Momentum, hex},
+    evaluate, observation_report::journal_phase, receipt, report};
 
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
@@ -32,6 +33,29 @@ struct Pins {
     minimum_short_send_successors: u64,
     long_confirmation_seconds: NonZeroU64,
     record_reference_time: Option<NonZeroU64>,
+    short_confirmation: Option<ShortConfirmationPin>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShortConfirmationPin {
+    short_block_hash: Hex<32>,
+    short_included_at: Momentum,
+    short_send_timestamp: NonZeroU64,
+}
+
+impl ShortConfirmationPin {
+    fn check(&self, draft: &Value, short_expires_at: u64) -> Result<Value, &'static str> {
+        let timestamp = self.short_send_timestamp.get();
+        let selected = report::short_send_confirmation(Some(ShortSendConfirmation {
+            block_hash: self.short_block_hash.0, included_at: self.short_included_at.into(),
+            timestamp, expires_at: short_expires_at,
+        }));
+        if timestamp >= short_expires_at || draft["long_confirmation_after_verified_send"]["short_confirmation"] != selected {
+            return Err("handoff_short_confirmation_mismatch");
+        }
+        Ok(selected)
+    }
 }
 
 impl Pins {
@@ -98,8 +122,9 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
     -> Result<Value, &'static str>
 {
     let pins = Pins::read(pins_path)?;
-    let record_time = match mode {
-        Mode::Record => Some(pins.record_reference_time.ok_or("handoff_record_time_required")?),
+    let recording = match mode {
+        Mode::Record => Some((pins.record_reference_time.ok_or("handoff_record_time_required")?,
+            pins.short_confirmation.as_ref().ok_or("handoff_record_short_confirmation_required")?)),
         _ => None,
     };
     let inputs = config::read::<Limits, Hex<32>>(config_path, "ptlc-nom-resolution-review-v1")?;
@@ -111,15 +136,25 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
     }
     if matches!(mode, Mode::Inspect) {
         check_handoff_receipt_context(&inputs, &expected, &saved)?;
-        return inspect_selection(&inputs, &terms, &pins, expected);
+        let confirmation = pins.short_confirmation.as_ref().map(|pin|
+            pin.check(&saved.document["payload"]["report"], inputs.funding.short.expires_at)).transpose()?;
+        let mut inspected = inspect_selection(&inputs, &terms, &pins, expected)?;
+        if let Some(checked) = confirmation {
+            inspected["short_confirmation"] = checked;
+        }
+        return Ok(inspected);
     }
     let replayed = receipt::build(evaluate(&inputs, &terms, None, false)?);
     receipt::verify(&saved.bytes(), &replayed)?;
     let report = &replayed.document["payload"]["report"];
     let (mut preflight, selection) = result(&report["retained_long_original"], &pins)?;
-    if let Some(record_time) = record_time {
-        return record_selection(&inputs, &terms, &pins, report,
-            selection.ok_or("handoff_preflight_not_ready")?, record_time);
+    if let Some((record_time, expected_confirmation)) = recording {
+        let selection = selection.ok_or("handoff_preflight_not_ready")?;
+        let confirmation = expected_confirmation.check(report, inputs.funding.short.expires_at)?;
+        return record_selection(&inputs, &terms, &pins, report, selection, record_time, confirmation);
+    }
+    if selection.is_some() && let Some(expected_confirmation) = pins.short_confirmation.as_ref() {
+        preflight["short_confirmation"] = expected_confirmation.check(report, inputs.funding.short.expires_at)?;
     }
     if selection.is_some() && let Some(time) = pins.record_reference_time {
         preflight["record_timing"] = pins.record_timing(time, report, inputs.funding.long.expires_at)?;
@@ -153,7 +188,7 @@ fn inspect_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pi
 }
 
 fn record_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pins: &Pins, report: &Value,
-    selection: HandoffSelection, record_time: NonZeroU64)
+    selection: HandoffSelection, record_time: NonZeroU64, confirmation: Value)
     -> Result<Value, &'static str>
 {
     let producers = inputs.producer_pins(pins.producer_selection.0)?;
@@ -171,7 +206,7 @@ fn record_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pin
         "schema":"ptlc-nom-handoff-selection-record-v1", "status":"handoff_outcome_unknown",
         "scope":"selected_momentum_view", "view_head":hex(&pins.view_head.0),
         "journal_checkpoint":hex(&checkpoint), "selection":selection_report(&selection),
-        "record_timing":timing,
+        "record_timing":timing, "short_confirmation":confirmation,
         "account_pool_frontier":"not_established", "action_permission":"none",
     }))
 }
@@ -230,7 +265,7 @@ mod tests {
             view_head: Hex([5; 32]), producer_selection: Hex([6; 32]), reference_time: NonZeroU64::MIN,
             maximum_age_seconds: 2, minimum_successors: 3, minimum_short_send_successors: 4,
             long_confirmation_seconds: NonZeroU64::MIN,
-            record_reference_time: None,
+            record_reference_time: None, short_confirmation: None,
         }
     }
 
@@ -280,5 +315,28 @@ mod tests {
         assert_eq!(pins.record_timing(time(100), &report, 120), Err("handoff_record_time_precedes_review"));
         assert_eq!(pins.record_timing(time(u64::MAX), &json!({"tip_timestamp":u64::MAX}), u64::MAX),
             Err("handoff_record_timing_overflow"));
+    }
+
+    #[test]
+    fn short_confirmation_pin_checks_the_exact_send_momentum_and_timestamp() {
+        let input = json!({"short_block_hash":hex(&[7; 32]),
+            "short_included_at":{"height":12,"hash":hex(&[8; 32])},"short_send_timestamp":105});
+        let pin: ShortConfirmationPin = serde_json::from_value(input.clone()).unwrap();
+        let mut confirmed = input;
+        confirmed["short_expires_at"] = json!(106);
+        let valid = |confirmation| json!({"long_confirmation_after_verified_send":{"short_confirmation":confirmation}});
+        assert_eq!(pin.check(&valid(confirmed.clone()), 106).unwrap(), confirmed);
+
+        for (field, different) in [("short_block_hash", json!(hex(&[9; 32]))),
+            ("short_included_at", json!({"height":12,"hash":hex(&[9; 32])})),
+            ("short_send_timestamp", json!(104))]
+        {
+            let mut changed = confirmed.clone();
+            changed[field] = different;
+            assert_eq!(pin.check(&valid(changed), 106), Err("handoff_short_confirmation_mismatch"));
+        }
+        assert_eq!(pin.check(&valid(Value::Null), 106), Err("handoff_short_confirmation_mismatch"));
+        confirmed["short_expires_at"] = json!(105);
+        assert_eq!(pin.check(&valid(confirmed), 105), Err("handoff_short_confirmation_mismatch"));
     }
 }

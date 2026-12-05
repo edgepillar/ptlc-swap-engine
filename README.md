@@ -1667,7 +1667,9 @@ Set `terms_binding` from the prepared agreement and independently select
 `reference_time`, `maximum_age_seconds`, `minimum_successors`,
 `minimum_short_send_successors` and `long_confirmation_seconds` as integers.
 The review uses `include_handoff_candidate` and an entry patch window for
-the signed long-entry checks. The reference time comes from the caller.
+the signed long-entry checks. Include `short_confirmation` to check the
+independently selected confirmation when preflight produces a handoff
+selection. The reference time comes from the caller.
 
 The command replays the receipt byte for byte at the exact checked journal
 tail and view head. It returns the four handoff selection identifiers only
@@ -1679,15 +1681,21 @@ The account-pool frontier and authorization require separate evidence.
 
 ### Record a selected handoff in the offline journal
 
-Use the same configuration and receipt. Add the required `record_reference_time`
-to the independently retained pins for this attempt.
+Use the same configuration and receipt. Add `record_reference_time` and
+`short_confirmation` to the independently retained pins for this attempt.
 
 ```sh
 ptlc-review --record-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json
 ```
 
 This command replays the preflight. If it produces a selection, the command
-acquires the exclusive journal lock and the shared view history lock. It
+checks that `short_confirmation` matches the replayed short send. Supply
+`short_block_hash` as lowercase 32-byte hex, `short_included_at` with the
+momentum's `height` and lowercase 32-byte `hash`, and `short_send_timestamp`
+in Unix seconds. The timestamp must be strictly before the agreement's
+`E_short`. The result includes the checked confirmation and its expiry.
+The command then acquires the exclusive journal lock and the shared view
+history lock. It
 rechecks that the receipt's journal checkpoint and its producer-pinned view
 are both still the current tails before syncing the selection. A historical
 view or journal advancement requires a fresh review. The command returns
@@ -1722,7 +1730,9 @@ ptlc-review --inspect-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGH
 
 The inspection reads the journal under a shared lock and checks the receipt
 against the saved pins, agreement and retained original. It works with the
-journal and the saved inputs alone. The verified prefix, whole-file digest
+journal and the saved inputs alone. When `short_confirmation` is supplied,
+inspection checks it against the saved receipt and includes the match in its
+output. The verified prefix, whole-file digest
 and trailing byte count describe the opened journal at inspection time.
 
 | Status | Evidence |
