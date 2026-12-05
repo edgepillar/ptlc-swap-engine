@@ -22,6 +22,7 @@ mod bitcoin_witness_history;
 mod entry_patch;
 mod handoff_preflight;
 mod nom_capture_comparison;
+mod nom_momentum_archive;
 mod receipt;
 mod report;
 
@@ -346,6 +347,7 @@ fn main() -> ExitCode {
     let schema = match first.as_deref() {
         Some(arg) if arg == "--compare-captures" => "ptlc-nom-capture-comparison-error-v1",
         Some(arg) if arg == "--capture-comparison-inventory" => "ptlc-nom-capture-comparison-inventory-error-v1",
+        Some(arg) if arg == "--nom-momentum-archive" => "ptlc-nom-momentum-archive-error-v1",
         Some(arg) if arg == "--capture-comparison-receipt" || arg == "--verify-capture-comparison-receipt" =>
             "ptlc-nom-capture-comparison-receipt-error-v1",
         Some(arg) if arg == "--check-handoff-receipt" => "ptlc-nom-handoff-receipt-link-error-v1",
@@ -383,6 +385,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --inspect-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
+                "       ptlc-review --nom-momentum-archive ARCHIVE_CONFIG.json\n",
                 "       ptlc-review --capture-comparison-inventory CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --capture-comparison-receipt CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --verify-capture-comparison-receipt CAPTURE_COMPARISON_CONFIG.json RECEIPT.json\n",
@@ -430,6 +433,8 @@ fn main() -> ExitCode {
             compare(Path::new(&left), Path::new(&right))
         }
         (Some(flag), Some(path), None, None, None) if flag == "--compare-captures" => nom_capture_comparison::compare(Path::new(&path)),
+        (Some(flag), Some(path), None, None, None) if flag == "--nom-momentum-archive" && args.next().is_none() =>
+            nom_momentum_archive::review(Path::new(&path)),
         (Some(flag), Some(path), None, None, None) if flag == "--capture-comparison-inventory" =>
             nom_capture_comparison::inventory(Path::new(&path)),
         (Some(flag), Some(path), None, None, None) if flag == "--capture-comparison-receipt" =>
@@ -493,7 +498,8 @@ fn main() -> ExitCode {
         (Some(path), None, None, None, None) if path != "--receipt" && path != "--verify-receipt"
             && path != "--check-handoff-receipt" && path != "--replay-handoff-receipt" && path != "--preflight-handoff"
             && path != "--record-handoff-selection" && path != "--inspect-handoff-selection"
-            && path != "--compare" && path != "--compare-captures" && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"
+            && path != "--compare" && path != "--compare-captures" && path != "--nom-momentum-archive"
+            && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"
             && path != "--verify-capture-comparison-receipt" && path != "--bitcoin-funding" && path != "--bitcoin-funding-proof"
             && path != "--bitcoin-regtest-observe" && path != "--bitcoin-regtest-replay"
             && path != "--bitcoin-compare" && path != "--bitcoin-receipt" && path != "--verify-bitcoin-receipt"

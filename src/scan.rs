@@ -17,7 +17,7 @@ const MAX_KNOWN_HASHES: usize = 8;
 const POOL_PAGE_SIZE: u64 = 16;
 const POOL_PAGES: u64 = 4;
 const HISTORY_SIZE: u64 = 64;
-pub(crate) const MAX_REQUEST_BYTES: usize = 4096;
+pub const MAX_REQUEST_BYTES: usize = 4096;
 pub const MAX_REPLY_BYTES: usize = 512 * 1024;
 
 /// An already authenticated, caller-selected observer.
@@ -195,6 +195,19 @@ fn read_request(bytes: &[u8]) -> io::Result<ReadRequest> {
 
 pub(crate) fn validate_read(bytes: &[u8]) -> io::Result<()> {
     read_request(bytes).map(|_| ())
+}
+
+pub(crate) fn check_momentum_page_request(bytes: &[u8], id: u64, start: u64, count: u64) -> Result<(), ScanError> {
+    let request = read_request(bytes).map_err(|_| ScanError::ReplyBinding)?;
+    if request.id != id || !matches!(request.method, ReadMethod::Momentums) {
+        return Err(ScanError::ReplyBinding);
+    }
+    for (value, expected) in request.params.iter().zip([start, count]) {
+        if serde_json::from_str::<u64>(value.get()).ok() != Some(expected) {
+            return Err(ScanError::ReplyBinding);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn checked_by_hash_result(request: &[u8], reply: &[u8], selected: Hash) -> Result<Box<RawValue>, ScanError> {

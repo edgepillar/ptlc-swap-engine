@@ -9,7 +9,7 @@ use sha2::Sha256;
 use sha3::{Digest, Sha3_256};
 
 use crate::{Error as JournalError, Hash, JournalEvidence, RecoveryJournal, ShortEvidence, rpc,
-    scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, checked_result}};
+    scan::{MAX_REPLY_BYTES, ObservationSource, ScanError, check_momentum_page_request, checked_result}};
 
 /// Maximum number of successors beyond the selected anchor.
 pub const MAX_WINDOW: u64 = 64;
@@ -415,6 +415,20 @@ pub fn verify_pinned_archive(
         producers.check_momentum(raw, chain)
     })?;
     Ok(PinnedArchive { anchor: selection.anchor, successors })
+}
+
+/// Check the original request and reply for the exact selected historical interval.
+pub fn verify_pinned_archive_exchange(
+    selection: Selection,
+    end: MomentumId,
+    request: &[u8],
+    reply: &[u8],
+    producers: &ProducerPins,
+) -> Result<PinnedArchive, Error> {
+    let count = width(selection, end)?;
+    let start = selection.anchor.height.checked_add(1).ok_or(Error::Selection)?;
+    check_momentum_page_request(request, selection.first_request_id, start, count).map_err(Error::Rpc)?;
+    verify_pinned_archive(selection, end, reply, producers)
 }
 
 #[cfg(test)]

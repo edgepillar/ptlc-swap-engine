@@ -1,0 +1,115 @@
+{
+  "application_core": "NO_GO",
+  "base_revisions": {
+    "ptlc-crypto-core": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "ptlc-swap-engine": "2d26cf49d838ceb8fc555109584d149099fb8a6b"
+  },
+  "candidate_files_sha256": {
+    "src/bin/ptlc-review/main.rs": "da536b07f327c670024efa3571122814c4086fe8e857f1053afa8b7b31b5ef29",
+    "src/bin/ptlc-review/nom_momentum_archive.rs": "56005bb0b7b962119ecff2dbfdb164984d55901b65dc3edb3126016f56934f28",
+    "src/scan.rs": "d4bc27f1a7f4e440f88da56f8c2cb65a2f3cbf819a4bec916a6d1f9a229930d5",
+    "src/view.rs": "838e07701a9aa6be29dffbf2fa099215461970d1e9ee05ff2056adae245aff16",
+    "tests/review_cli.rs": "ebd3be2c5bfc524c206d4495ab4d4d3599bb8b70b1f2d76fa5a2e390532022fc"
+  },
+  "commands": {
+    "build": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 44711,
+        "sha256": "8d9b0fe7f3ec19b18c73716a7bd10e1fde938191aa18791af92abcd0b008d44d"
+      },
+      "stdout": {
+        "bytes": 124159,
+        "sha256": "4b6e677558f8c7c8dc832f17462233870876d8519b08304347f652cdfa16c28b"
+      }
+    },
+    "metadata": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 398235,
+        "sha256": "710e3d74d5753fb3447cfea60acbfb6125e6901e4721aed9abb12e17ad5ad0da"
+      }
+    },
+    "ptlc_swap_engine": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 305,
+        "sha256": "692f854cb325a2184af64c50ca677525a71cfd99ce516a00309f534c208ce55f"
+      }
+    },
+    "restore": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 84,
+        "sha256": "bf90625bc75fd0b88e7ab8e48661c8787fd28da55a45ecd830492f8646b8533f"
+      }
+    },
+    "review_cli": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 192,
+        "sha256": "cf35086f7bf3efc588ec0c94134b67442577c052fae56711a54c10ea91d718d6"
+      }
+    }
+  },
+  "compiled_harnesses": [
+    "ptlc-review",
+    "ptlc_swap_engine",
+    "review_cli"
+  ],
+  "controller_failure": "Missing report field after command completion",
+  "controller_outcome": "FAILURE_AFTER_TEST_COMMANDS",
+  "dependency_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "independent_review": "NOT_ESTABLISHED",
+  "prior_staging_failure": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 291,
+      "sha256": "a084b13ab104f6df122945698c02ecc9a7907bf61ee69b6cf0095d77678288e4"
+    },
+    "stdout": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "recovered_command_verification": "MATCHED",
+  "schema": "ptlc-nom-momentum-archive-native-v1",
+  "target": "aarch64-apple-darwin",
+  "tests": {
+    "ptlc_swap_engine": [
+      "tests::view_tests::signed_archive_checks_membership_through_an_exact_historical_end",
+      "tests::view_tests::signed_archive_refuses_incomplete_pages_and_unselected_records"
+    ],
+    "review_cli": [
+      "momentum_archive_review_binds_exchange_and_exact_prefix_membership"
+    ]
+  },
+  "toolchain": "Rust and Cargo 1.100.0",
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}

@@ -134,6 +134,80 @@ fn reply(id: u64, result: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"result":result})).unwrap()
 }
 
+#[test]
+fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
+    let root = directory();
+    let path = root.join("archive.json");
+    let request_path = root.join("request.json");
+    let reply_path = root.join("reply.json");
+    let data: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
+    let rows = signed_entries(&data);
+    let chain_id = rows[0]["chainIdentifier"].as_u64().unwrap();
+    let anchor = MomentumId { height: data["signed_anchor"]["height"].as_str().unwrap().parse().unwrap(),
+        hash: bytes(&data["signed_anchor"]["hash_hex"]) };
+    let pins: Vec<_> = rows.iter().map(|row| ProducerPin {
+        momentum: MomentumId { height: row["height"].as_u64().unwrap(), hash: bytes(&row["hash"]) },
+        public_key: STANDARD.decode(row["publicKey"].as_str().unwrap()).unwrap().try_into().unwrap(),
+    }).collect();
+    let selection = Selection { source_id: [7; 32], chain_id, anchor, first_request_id: 9 };
+    let end = pins.last().unwrap().momentum;
+    let id = |point: MomentumId| json!({"height":point.height,"hash":hex(&point.hash)});
+    let entry = &rows[0]["content"][0];
+    let (_, address) = bech32::decode(entry["address"].as_str().unwrap()).unwrap();
+    let config = json!({
+        "schema":"ptlc-nom-momentum-archive-v1", "chain_id":chain_id,
+        "history":{"source_id":hex(&selection.source_id), "anchor":id(anchor),
+            "producers":pins.iter().map(|pin| json!({"momentum":id(pin.momentum),
+                "public_key":hex(&pin.public_key)})).collect::<Vec<_>>()},
+        "producer_selection":hex(&ProducerPins::new(selection, &pins).unwrap().digest()),
+        "request_id":9, "request":request_path, "reply":reply_path, "earlier":id(anchor), "end":id(end),
+        "headers":[{"address":hex(&address), "height":entry["height"], "hash":entry["hash"]}]
+    });
+    let request = json!({"jsonrpc":"2.0","id":9,"method":"ledger.getMomentumsByHeight",
+        "params":[anchor.height + 1, end.height - anchor.height]});
+    let wire = reply(9, json!({"count":end.height + 8,"list":rows}));
+    fs::write(&reply_path, &wire).unwrap();
+    let run = |config: &Value, request: &Value| {
+        fs::write(&path, serde_json::to_vec(config).unwrap()).unwrap();
+        fs::write(&request_path, serde_json::to_vec(request).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--nom-momentum-archive").arg(&path).output().unwrap()
+    };
+    let result = run(&config, &request);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["reply_sha256"], hex(&Sha256::digest(&wire)));
+    assert_eq!(report["request_sha256"], hex(&Sha256::digest(serde_json::to_vec(&request).unwrap())));
+    assert_eq!(report["membership"][0]["through_earlier"]["status"], "outside_selected_view");
+    assert_eq!(report["membership"][0]["through_end"]["momentum"], id(pins[0].momentum));
+    assert_eq!(report["action_permission"], "none");
+
+    let refused = |config: &Value, request: &Value, code| {
+        let result = run(config, request);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(serde_json::from_slice::<Value>(&result.stderr).unwrap(),
+            json!({"schema":"ptlc-nom-momentum-archive-error-v1","code":code}));
+    };
+    for (field, replacement) in [
+        ("id", json!(8)), ("method", json!("ledger.getFrontierMomentum")),
+        ("params", json!([anchor.height, end.height - anchor.height])),
+        ("params", json!([anchor.height + 1, end.height - anchor.height + 1])),
+    ] {
+        let mut wrong = request.clone();
+        wrong[field] = replacement;
+        refused(&config, &wrong, "archive_exchange_binding");
+    }
+    let mut wrong = config.clone();
+    wrong["earlier"]["hash"] = json!(hex(&[0x55; 32]));
+    refused(&wrong, &request, "archive_membership");
+    wrong = config.clone();
+    wrong["producer_selection"] = json!(hex(&[0x66; 32]));
+    refused(&wrong, &request, "producer_selection");
+    fs::write(&reply_path, reply(8, json!({"count":end.height,"list":rows}))).unwrap();
+    refused(&config, &request, "archive_exchange_binding");
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn transcript(rows: &[Value]) -> Transcript {
     let tip = rows.last().unwrap();
     Transcript { frontier_before: reply(91, tip.clone()),

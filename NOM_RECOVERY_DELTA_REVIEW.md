@@ -204,7 +204,43 @@ assesses what the selected source returned in each captured window.
 Producer authority, canonicality, finality, and permission to redistribute
 still require separate evidence. The original signed page is outstanding.
 
-The offline workspace passed 264 tests across 18 harnesses, including both
+#### Check the archived placements without a test overlay
+
+```sh
+ptlc-review --nom-momentum-archive ARCHIVE_CONFIG.json
+```
+
+Use schema `ptlc-nom-momentum-archive-v1`. Select `chain_id`, `request_id`,
+the historical `earlier` and `end` momentum IDs, and `history` with the
+opaque `source_id`, independent `anchor`, and `producers`. Each momentum ID
+has `height` and `hash`. Each producer has a `momentum` ID and a
+`public_key`. Set `producer_selection` to the independently selected
+digest of that key set and anchor. Supply file paths `request` and `reply`
+for the original JSON-RPC bodies. Relative paths resolve from the current
+directory. The `headers` array selects the account blocks to check. Each
+header has `address`, `height`, and `hash`. Use lowercase hex for addresses,
+hashes and public keys.
+
+The command binds the request method, ID, start and count to the selected
+interval, verifies the response and reports the exact byte digests. Each
+header gets a separate placement at the earlier and final prefix. A
+different block at the selected account position is reported separately.
+For row 5, use the independently verified heights 34 and 35 as the two
+prefixes and the authenticated account headers described below. Checking
+placement leaves account-block authenticity, the payout link and the
+provenance of the capture to their separate checks. The review command
+performs offline reads and grants no action permission.
+
+The macOS ARM64 qualification passed three selected tests, including the
+CLI replay of the signed synthetic archive. It exercised a historical reply
+whose reported frontier was higher than the selected end and refused
+changes to the request, reply ID, prefix or producer selection. The initial
+staging attempt failed. A later attempt completed compilation and both test
+commands before its report writer failed. The recorded qualification checks
+the original command output and retains both failure states.
+[Native archive command evidence](evidence/nom-momentum-archive-native.json).
+
+The earlier offline workspace passed 264 tests across 18 harnesses, including both
 signed archive tests and the 262 previously qualified cases. The archive
 tests used the existing signed synthetic momentum fixture. They include a
 later query-time frontier, an incorrect prefix hash, incomplete or reordered
