@@ -778,6 +778,27 @@ placement and paired depth comparisons required the same selected NoM
 archive. Removing the NoM credit left a Bitcoin-only placement in
 each swap. [Archived outcome replay](../evidence/bitcoin-v1b-archived-outcomes.json).
 
+### Replay a competing Bitcoin branch
+
+A fresh Bitcoin Core 30.5 regtest restored the retained 105-block claim
+chain. The node ran with the wallet disabled, P2P inactive and zero peers.
+The reader paired the Bitcoin claim with the retained RC3 recipient
+credit. The selected Bitcoin funding output was spent.
+
+The runner invalidated the claim block at height 104 and mined a competing
+coinbase-only block from height 103. The funding output became visible in
+the confirmed UTXO set. The reader reported `nom_placement_only` and
+kept the first checked Bitcoin witness in the evidence history. Reconsidering
+the claim block restored the original tip and the exact claim placement.
+
+Each transition retained the same NoM archive. Both journal appends
+accepted an exact retry without adding a duplicate checkpoint. After the
+regtest stopped, the history receipt replayed all three proofs and both
+comparisons from the retained captures. No new wallet signing or transaction
+broadcast was used. NoM live reorg and process termination during a swap
+transition remain open.
+[Competing branch evidence](../evidence/bitcoin-v1b-regtest-competing-branch.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval
