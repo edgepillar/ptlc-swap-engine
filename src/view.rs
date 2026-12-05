@@ -168,15 +168,19 @@ impl ProducerPins {
     }
 
     fn check_momentum(&self, raw: &RawValue, chain: u64) -> Result<CheckedMomentum, Error> {
-        let (momentum, public_key) = signed_momentum(raw, chain)?;
-        let id = momentum.id;
+        let momentum = checked_momentum(raw, chain)?;
+        self.check_producer(momentum.id, momentum.producer)?;
+        Ok(momentum)
+    }
+
+    fn check_producer(&self, id: MomentumId, public_key: [u8; 32]) -> Result<(), Error> {
         let key = (id.height, id.hash);
         let index = self.producers.binary_search_by_key(&key, |pin| (pin.momentum.height, pin.momentum.hash))
             .map_err(|_| Error::MissingProducerPin(id))?;
         if self.producers[index].public_key != public_key {
             return Err(Error::ProducerKey(id));
         }
-        Ok(momentum)
+        Ok(())
     }
 }
 
@@ -320,6 +324,7 @@ struct CheckedMomentum {
     previous_hash: Hash,
     timestamp: u64,
     changes_hash: Hash,
+    producer: [u8; 32],
     content: Vec<AccountHeader>,
 }
 
@@ -327,7 +332,7 @@ fn hex_hash(text: &str) -> Result<Hash, Error> {
     rpc::as_hex(text).map_err(|_| Error::Encoding)
 }
 
-fn hash_bound_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMomentum, [u8; 32], [u8; 64]), Error> {
+fn hash_bound_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMomentum, [u8; 64]), Error> {
     let block: WireMomentum = rpc::decode_object(capture.get().as_bytes()).map_err(|_| Error::Encoding)?;
     if block.chain_identifier != chain_id || block.height == 0 || block.timestamp == 0
         || !matches!(block.version, 1 | 2)
@@ -370,20 +375,16 @@ fn hash_bound_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMome
     if <Hash>::from(hash.finalize()) != id.hash {
         return Err(Error::MomentumHash);
     }
-    let key = rpc::fixed64(&block.public_key).map_err(|_| Error::Encoding)?;
+    let producer = rpc::fixed64(&block.public_key).map_err(|_| Error::Encoding)?;
     let sig = rpc::fixed64(&block.signature).map_err(|_| Error::Encoding)?;
-    Ok((CheckedMomentum { id, previous_hash, timestamp: block.timestamp, changes_hash, content: headers }, key, sig))
-}
-
-fn signed_momentum(capture: &RawValue, chain_id: u64) -> Result<(CheckedMomentum, [u8; 32]), Error> {
-    let (momentum, key, sig) = hash_bound_momentum(capture, chain_id)?;
-    let verifier = VerifyingKey::from_bytes(&key).map_err(|_| Error::MomentumSignature)?;
-    verifier.verify_strict(&momentum.id.hash, &Signature::from_bytes(&sig)).map_err(|_| Error::MomentumSignature)?;
-    Ok((momentum, key))
+    Ok((CheckedMomentum { id, previous_hash, timestamp: block.timestamp, changes_hash, producer, content: headers }, sig))
 }
 
 fn checked_momentum(capture: &RawValue, chain_id: u64) -> Result<CheckedMomentum, Error> {
-    signed_momentum(capture, chain_id).map(|(momentum, _)| momentum)
+    let (momentum, sig) = hash_bound_momentum(capture, chain_id)?;
+    let verifier = VerifyingKey::from_bytes(&momentum.producer).map_err(|_| Error::MomentumSignature)?;
+    verifier.verify_strict(&momentum.id.hash, &Signature::from_bytes(&sig)).map_err(|_| Error::MomentumSignature)?;
+    Ok(momentum)
 }
 
 #[derive(Deserialize)]
@@ -569,6 +570,15 @@ impl PinnedArchive {
         Ok(&self.successors[..=last])
     }
 
+    /// Check the original producer pins for every signed successor through a retained prefix.
+    pub fn check_producer_prefix(&self, end: MomentumId, producers: &ProducerPins) -> Result<(), Error> {
+        producers.check_selection(self.selection)?;
+        for momentum in self.prefix(end)? {
+            producers.check_producer(momentum.id, momentum.producer)?;
+        }
+        Ok(())
+    }
+
     /// Report account membership in the archived prefix after the anchor.
     /// The caller selects the exact prefix end, including its hash.
     pub fn membership_through(&self, end: MomentumId, header: &AccountHeader) -> Result<AccountMembership, Error> {
@@ -725,7 +735,7 @@ pub fn verify_pinned_archive_exchange(
 #[cfg(test)]
 pub(crate) fn fixture_hash_window(selection: Selection, transcript: &Transcript) -> Result<View, Error> {
     verify_window(selection, transcript, |capture, chain| {
-        hash_bound_momentum(capture, chain).map(|(momentum, _, _)| momentum)
+        hash_bound_momentum(capture, chain).map(|(momentum, _)| momentum)
     })
 }
 
@@ -741,7 +751,7 @@ pub(crate) fn fixture_model_window(
         assert_eq!(id.height, previous.height + 1);
         assert!(*time > timestamp);
         let checked = CheckedMomentum { id: *id, previous_hash: previous.hash, timestamp: *time,
-            changes_hash: [0; 32], content: headers.clone() };
+            changes_hash: [0; 32], producer: [0; 32], content: headers.clone() };
         previous = *id;
         timestamp = *time;
         checked

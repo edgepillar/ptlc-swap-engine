@@ -51,6 +51,27 @@ fn signed_patch_bytes() -> [Vec<u8>; 2] {
 }
 
 #[test]
+fn archived_extension_checks_the_original_producers_through_the_reviewed_tip() {
+    let data = vectors();
+    let selection = selection(&data["signed_anchor"]);
+    let [first, second] = signed_view_producers();
+    let archive_pins = view::ProducerPins::new(selection, &[first, second]).unwrap();
+    let rows = blocks(&data, "signed_extension");
+    let wire = reply(FIRST_ID, &json!({"count":second.momentum.height,"list":rows}));
+    let archive = view::verify_pinned_archive(selection, second.momentum, &wire, &archive_pins).unwrap();
+
+    let original = view::ProducerPins::new(selection, &[first]).unwrap();
+    assert!(archive.check_producer_prefix(first.momentum, &original).is_ok());
+    assert!(matches!(archive.check_producer_prefix(second.momentum, &original),
+        Err(view::Error::MissingProducerPin(id)) if id == second.momentum));
+
+    let other = ed25519_dalek::SigningKey::from_bytes(&[0x37; 32]).verifying_key().to_bytes();
+    let wrong = view::ProducerPins::new(selection, &[view::ProducerPin { public_key: other, ..first }]).unwrap();
+    assert!(matches!(archive.check_producer_prefix(first.momentum, &wrong),
+        Err(view::Error::ProducerKey(id)) if id == first.momentum));
+}
+
+#[test]
 fn replays_confirmed_storage_operations_from_the_preserved_signed_window() {
     let data = vectors();
     let selected = selection(&data["signed_anchor"]);

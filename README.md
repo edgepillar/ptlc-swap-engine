@@ -1832,6 +1832,27 @@ binds both capture digests to the journal checkpoint. The review opens
 its inputs read-only and reports `action_permission: "none"`. Signed
 archive evidence separately establishes inclusion and contract execution.
 
+### Check the selected handoff in a later signed archive
+
+```sh
+ptlc-review --check-handoff-inclusion REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json ARCHIVE_CONFIG.json
+```
+
+Use the original review inputs and a momentum archive configuration with
+`exchange_sha256` and `signed_account_send`. Select the recorded long block
+and use the reviewed tip as `earlier`. The archive starts at the original
+source's selected anchor and extends past the reviewed tip. The command
+rechecks the original producer pins through that tip, then authenticates
+the account send in the signed archive. Supply `contract_receive` in the
+account selection to check the linked receive and its execution status.
+
+The report binds the exact archive configuration, send placement, journal
+checkpoint and original review receipt. A later prefix can report the send
+included, outside the selected view, or a different block at its account
+position. The review needs only the recorded journal evidence and signed
+archive captures. It opens its inputs read-only and reports
+`action_permission: "none"`.
+
 ### Check a receipt selected for a recorded handoff
 
 Use the original review configuration, the saved review receipt and an

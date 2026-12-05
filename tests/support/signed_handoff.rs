@@ -531,6 +531,46 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     assert_eq!(accepted["block_hash"], long_unlock["hash"]);
     assert_eq!(accepted["action_permission"], "none");
     assert_eq!(retained_files(&root), archived);
+
+    let empty_successor = signed(point(tip), 982, &[], &[]);
+    let included = signed(point(&empty_successor), 984, &[header(&long_unlock)], &[]);
+    let account_exchange = account(102, &long_unlock);
+    let archive_input = root.join("handoff inclusion.json");
+    let make_archive = |id, suffix: &[Value]| {
+        let archive_rows = rows.iter().chain(suffix).cloned().collect::<Vec<_>>();
+        let end = archive_rows.last().unwrap();
+        let producer_keys = archive_rows.iter().map(|row| ProducerPin { momentum: point(row),
+            public_key: producer.verifying_key().to_bytes() }).collect::<Vec<_>>();
+        let pins = ProducerPins::new(Selection { source_id: source, chain_id: chain, anchor, first_request_id: id },
+            &producer_keys).unwrap();
+        let exchange = rpc(id, "ledger.getMomentumsByHeight", json!([anchor.height + 1, archive_rows.len()]),
+            json!({"count":end["height"], "list":archive_rows}));
+        json!({"schema":"ptlc-nom-momentum-archive-v1", "chain_id":chain,
+            "history":{"source_id":hex(&source), "anchor":position(anchor),
+                "producers":producer_keys.iter().map(|pin| json!({"momentum":position(pin.momentum),
+                    "public_key":hex(&pin.public_key)})).collect::<Vec<_>>()},
+            "producer_selection":hex(&pins.digest()), "earlier":position(point(tip)), "end":position(point(end)),
+            "request_id":id, "request":exchange["request"]["path"], "reply":exchange["reply"]["path"],
+            "exchange_sha256":{"request":exchange["request"]["sha256"], "reply":exchange["reply"]["sha256"]}, "headers":[],
+            "signed_account_send":{"block_hash":long_unlock["hash"], "request":account_exchange["request"]["path"],
+                "reply":account_exchange["reply"]["path"], "reply_sha256":account_exchange["reply"]["sha256"]}})
+    };
+    let check_inclusion = |archive: &Value| {
+        fs::write(&archive_input, serde_json::to_vec(archive).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--check-handoff-inclusion")
+            .arg(&input).arg(&receipt_path).arg(&pins_path).arg(&archive_input).output().unwrap()
+    };
+    let unobserved = completed(&check_inclusion(&make_archive(103, &[empty_successor.clone()])));
+    assert_eq!(unobserved["signed_account_send"]["through_end"]["status"], "outside_selected_view");
+    let mut archive = make_archive(104, &[empty_successor, included.clone()]);
+    let confirmed = completed(&check_inclusion(&archive));
+    assert_eq!(confirmed["journal_checkpoint"], accepted["journal_checkpoint"]);
+    assert_eq!(confirmed["review_receipt_digest"], accepted["review_receipt_digest"]);
+    assert_eq!(confirmed["signed_account_send"]["through_end"],
+        json!({"status":"in_selected_view", "momentum":position(point(&included))}));
+    assert_eq!(confirmed["action_permission"], "none");
+    archive["earlier"] = position(confirmation);
+    observe_error(check_inclusion(&archive), "handoff_inclusion_reviewed_tip");
     fs::remove_dir_all(root).unwrap();
 }
 

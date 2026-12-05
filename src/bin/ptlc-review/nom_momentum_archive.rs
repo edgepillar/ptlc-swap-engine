@@ -654,6 +654,38 @@ pub(super) fn verify_settlement_archive(path: &Path, expected_sha256: [u8; 32])
     verified_pages(&inputs, false).map(|(verified, _)| verified)
 }
 
+pub(super) fn check_handoff_inclusion(path: &Path, reviewed_tip: MomentumId, original_producers: &ProducerPins,
+    block_hash: [u8; 32]) -> Result<Value, &'static str>
+{
+    let raw = config::read_config_bytes(path)?;
+    let inputs = read_inputs(&raw)?;
+    if MomentumId::from(inputs.earlier) != reviewed_tip {
+        return Err("handoff_inclusion_reviewed_tip");
+    }
+    if inputs.exchange_sha256.is_none() {
+        return Err("handoff_inclusion_archive_digest_required");
+    }
+    let account = inputs.signed_account_send.as_ref().ok_or("handoff_inclusion_account_required")?;
+    if account.block_hash.0 != block_hash {
+        return Err("handoff_inclusion_block_mismatch");
+    }
+    let (verified, evidence) = verified_pages(&inputs, false)?;
+    verified.archive.check_producer_prefix(reviewed_tip, original_producers)
+        .map_err(|_| "handoff_inclusion_producer_prefix")?;
+    let send = account.review(&verified.archive, reviewed_tip, verified.end)?;
+    if send["through_earlier"]["status"] != "outside_selected_view" {
+        return Err("handoff_inclusion_earlier_conflict");
+    }
+    Ok(json!({
+        "schema":"ptlc-nom-handoff-inclusion-check-v1", "scope":"recorded_handoff_signed_archive",
+        "chain_id":verified.selection.chain_id, "source_id":hex(&verified.selection.source_id),
+        "reviewed_tip":momentum(reviewed_tip), "end":momentum(verified.end),
+        "block_hash":hex(&block_hash), "signed_account_send":send,
+        "archive_config_sha256":hex(&Sha256::digest(&raw)), "archive":evidence,
+        "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
+    }))
+}
+
 pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     let inputs = read_inputs(&config::read_config_bytes(path)?)?;
     let earlier: MomentumId = inputs.earlier.into();

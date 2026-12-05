@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Limits, check_handoff_receipt_context, config::{self, Hex, InputError, Inputs, Momentum, hex},
-    evaluate, observation_report::journal_phase, receipt, report};
+    evaluate, nom_momentum_archive, observation_report::journal_phase, receipt, report};
 
 mod submission;
 
@@ -18,6 +18,7 @@ pub(super) enum Mode<'a> {
     Record,
     Inspect,
     Submission(&'a Path),
+    Inclusion(&'a Path),
 }
 
 #[derive(Deserialize)]
@@ -137,7 +138,7 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
     if saved.digest != pins.receipt_digest.0 {
         return Err("preflight_receipt_digest_mismatch");
     }
-    if matches!(mode, Mode::Inspect | Mode::Submission(_)) {
+    if matches!(mode, Mode::Inspect | Mode::Submission(_) | Mode::Inclusion(_)) {
         check_handoff_receipt_context(&inputs, &expected, &saved)?;
         let confirmation = pins.short_confirmation.as_ref().map(|pin|
             pin.check(&saved.document["payload"]["report"], inputs.funding.short.expires_at)).transpose()?;
@@ -150,6 +151,18 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
                 return Err("handoff_submission_record_required");
             }
             return submission::check(path, inputs.terms.chain_id, &expected, &inspected["verified_prefix"]["checkpoint"]);
+        }
+        if let Mode::Inclusion(path) = mode {
+            if inspected["status"] != "recorded_match" {
+                return Err("handoff_inclusion_record_required");
+            }
+            let reviewed_tip: Momentum = serde_json::from_value(saved.document["payload"]["report"]["head"]["tip"].clone())
+                .map_err(|_| "handoff_inclusion_reviewed_tip")?;
+            let producers = inputs.producer_pins(pins.producer_selection.0)?;
+            let mut outcome = nom_momentum_archive::check_handoff_inclusion(path, reviewed_tip.into(), &producers, expected.block_hash)?;
+            outcome["journal_checkpoint"] = inspected["verified_prefix"]["checkpoint"].clone();
+            outcome["review_receipt_digest"] = json!(hex(&expected.review_receipt_digest));
+            return Ok(outcome);
         }
         return Ok(inspected);
     }
