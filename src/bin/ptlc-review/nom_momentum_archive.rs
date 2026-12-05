@@ -322,6 +322,7 @@ struct ShortHandoff {
     agreement: Agreement,
     journal: PathBuf,
     journal_checkpoint: Hex<32>,
+    expected_short_block_hash: Option<Hex<32>>,
     timing_policy: CaptureTimingPolicy,
     earlier_reference_time: Option<NonZeroU64>,
     create: HandoffCapture,
@@ -444,6 +445,11 @@ impl ShortHandoff {
         if journal.checkpoint().map_err(config::journal_error)? != self.journal_checkpoint.0 {
             return Err("short_handoff_journal_checkpoint");
         }
+        if let Some(expected) = self.expected_short_block_hash.as_ref() {
+            if journal.review_short_block_hash().map_err(config::journal_error)? != Some(expected.0) {
+                return Err("short_handoff_selected_send");
+            }
+        }
         let evidence = Evidence {
             unlock: LegEvidence { create: &create.bytes, create_receive: Some(&create_receive.bytes),
                 unlock_receive: unlock_receive.as_ref().map(|capture| capture.bytes.as_slice()), recipient_receive: None },
@@ -477,6 +483,9 @@ impl ShortHandoff {
         result["scope"] = json!("historical_fixed_recipient_short_handoff");
         result["journal_checkpoint"] = json!(hex(&self.journal_checkpoint.0));
         result["terms_binding"] = json!(hex(&prepared.binding_digest()));
+        if let Some(expected) = self.expected_short_block_hash.as_ref() {
+            result["selected_short_block_hash"] = json!(hex(&expected.0));
+        }
         result["long_expires_at"] = json!(funding.long.expires_at);
         result["capture_sha256"] = json!({"create":hex(&create.sha256), "create_receive":hex(&create_receive.sha256),
             "unlock_receive":unlock_receive.as_ref().map(|capture| hex(&capture.sha256))});

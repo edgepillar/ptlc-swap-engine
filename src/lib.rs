@@ -475,6 +475,15 @@ impl<'a> ReviewJournal<'a> {
         self.0.log.fingerprint()
     }
 
+    /// Read the selected short send hash under the journal lock.
+    pub fn review_short_block_hash(&self) -> Result<Option<Hash>, Error> {
+        self.0.log.check()?;
+        Ok(self.0.state.short.as_ref().map(|(_, short)| match short {
+            ShortEvidence::Original(original) => original.block_hash,
+            ShortEvidence::Rpc { block_hash, .. } => *block_hash,
+        }))
+    }
+
     /// Read the identity of the selected long original under the journal lock.
     pub fn review_long_original(&self) -> Result<Option<LongOriginalReview>, Error> {
         let checkpoint = self.checkpoint()?;

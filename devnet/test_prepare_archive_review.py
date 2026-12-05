@@ -318,6 +318,39 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "requires a by-hash receive exchange"):
             prepare(self.plan)
 
+    def test_binds_the_verified_receive_and_send_to_the_short_handoff(self):
+        send = self.account_exchange("send", "8" * 64, 50)
+        page = self.contract_page("d" * 64, send["block_hash"])
+        fields = {"address": PTLC_CONTRACT, "blockType": 5, "fromBlockHash": send["block_hash"]}
+        receive = self.account_exchange("receive", page["end_hash"], 52, fields=fields)
+        self.plan["account_exchanges"] = {"send": send, "contract_receive_page": page, "contract_receive": receive}
+        handoff = {"journal": "synthetic-journal"}
+        self.plan["short_handoff"] = handoff
+        unbound = json.loads(prepare(self.plan))
+        self.plan["account_exchanges"]["bind_short_handoff"] = True
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["short_handoff"], {
+            **handoff, "expected_short_block_hash": send["block_hash"], "unlock_receive": receive,
+        })
+        self.assertEqual(prepared["signed_account_send"], unbound["signed_account_send"])
+        self.assertEqual(handoff, {"journal": "synthetic-journal"})
+
+        for key, value in (("expected_short_block_hash", "e" * 64), ("unlock_receive", send)):
+            with self.subTest(key=key):
+                self.plan["short_handoff"] = {**handoff, key: value}
+                with self.assertRaisesRegex(Refused, "differs from the selected PTLC receive or send"):
+                    prepare(self.plan)
+        self.plan.pop("short_handoff")
+        with self.assertRaisesRegex(Refused, "requires a short handoff input"):
+            prepare(self.plan)
+        self.plan["short_handoff"] = handoff
+        self.plan["account_exchanges"].pop("contract_receive_page")
+        with self.assertRaisesRegex(Refused, "requires a PTLC receive page"):
+            prepare(self.plan)
+        self.plan["account_exchanges"]["bind_short_handoff"] = 1
+        with self.assertRaisesRegex(Refused, "Invalid short handoff binding option"):
+            prepare(self.plan)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -524,6 +524,7 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     let terms = PreparedTerms::new(&inputs.terms).unwrap();
     let journal = RecoveryJournal::open_for_review(&inputs.directories.journal, &terms).unwrap();
     let checkpoint = journal.checkpoint().unwrap();
+    let selected_short_hash = journal.review_short_block_hash().unwrap().unwrap();
     drop(journal);
     let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
     let capture = |name: &str, value: &Value| {
@@ -571,6 +572,7 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     let mut original_handoff = handoff.clone();
     original_handoff["earlier"] = id(pins[0].momentum);
     original_handoff["short_handoff"]["earlier_reference_time"] = rows[0]["timestamp"].clone();
+    original_handoff["short_handoff"]["expected_short_block_hash"] = json!(hex(&selected_short_hash));
     let mut object_digests = serde_json::Map::new();
     for (id, name) in [(68, "create"), (69, "create_receive"), (70, "unlock_receive")] {
         let block = &vector["short"][name];
@@ -582,6 +584,7 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
     let body: Value = serde_json::from_slice(&checked.stdout).unwrap();
     let from_rpc = &body["short_handoff"];
+    assert_eq!(from_rpc["selected_short_block_hash"], hex(&selected_short_hash));
     assert_eq!(from_rpc["capture_sha256"], Value::Object(object_digests));
     assert_eq!(from_rpc["long_confirmation_after_verified_send"], historical["long_confirmation_after_verified_send"]);
     assert_eq!(from_rpc["journal_checkpoint"], historical["journal_checkpoint"]);
@@ -590,6 +593,11 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert_eq!(from_rpc["earlier_prefix"]["timing_policy"]["reference_time"], rows[0]["timestamp"]);
     assert!(from_rpc["earlier_prefix"]["short_receive"].is_null());
     assert_eq!(from_rpc["earlier_prefix"]["action_permission"], "none");
+    let mut wrong_short_hash = selected_short_hash;
+    wrong_short_hash[0] ^= 1;
+    let mut wrong_short = original_handoff.clone();
+    wrong_short["short_handoff"]["expected_short_block_hash"] = json!(hex(&wrong_short_hash));
+    refused(&wrong_short, &request, "short_handoff_selected_send");
     let mut reversed = original_handoff.clone();
     reversed["short_handoff"]["earlier_reference_time"] = json!(rows.last().unwrap()["timestamp"].as_u64().unwrap() + 1);
     refused(&reversed, &request, "short_handoff_reference_order");

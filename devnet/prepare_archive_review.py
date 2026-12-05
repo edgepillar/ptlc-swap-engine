@@ -196,7 +196,8 @@ def read_account_exchange(exchange, *, linked_send=None):
 
 
 def prepare_account_exchanges(exchanges):
-    check_keys(exchanges, {"send"}, {"contract_receive", "contract_receive_page"})
+    check_keys(exchanges, {"send"}, {"contract_receive", "contract_receive_page", "bind_short_handoff"})
+    require(type(exchanges.get("bind_short_handoff", False)) is bool, "Invalid short handoff binding option")
     send = read_account_exchange(exchanges["send"])
     linked_send = None
     if "contract_receive_page" in exchanges:
@@ -210,6 +211,16 @@ def prepare_account_exchanges(exchanges):
         require(receive["block_hash"] != send["block_hash"], "Account send and contract receive require distinct blocks")
         send["contract_receive"] = receive
     return send
+
+
+def bind_short_handoff(review, exchanges, send_hash):
+    require("contract_receive_page" in exchanges, "Short handoff binding requires a PTLC receive page")
+    handoff = review.get("short_handoff")
+    require(isinstance(handoff, dict), "Short handoff binding requires a short handoff input")
+    linked = {"expected_short_block_hash": send_hash, "unlock_receive": exchanges["contract_receive"]}
+    require(all(handoff.get(key) in (None, value) for key, value in linked.items()),
+            "Short handoff input differs from the selected PTLC receive or send")
+    review["short_handoff"] = {**handoff, **linked}
 
 
 def prepare(plan):
@@ -251,7 +262,11 @@ def prepare(plan):
     review = {**first, **{key: plan[key] for key in {"headers", "earlier", "end"}.union(REVIEW_OPTIONS) if key in plan}}
     if "account_exchanges" in plan:
         require("signed_account_send" not in plan, "Select one input for the signed account send")
-        review["signed_account_send"] = prepare_account_exchanges(plan["account_exchanges"])
+        exchanges = plan["account_exchanges"]
+        account = prepare_account_exchanges(exchanges)
+        review["signed_account_send"] = account
+        if exchanges.get("bind_short_handoff", False):
+            bind_short_handoff(review, exchanges, account["block_hash"])
     review["schema"] = "ptlc-nom-momentum-archive-v1"
     if len(pages) > 1:
         review["first_page_end"] = first["end"]

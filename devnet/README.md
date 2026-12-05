@@ -473,6 +473,11 @@ with `capture_candidate_page.py`. To include the discovery check in archive
 preparation, supply the same page object as `account_exchanges.contract_receive_page`
 alongside the pinned send and by-hash contract receive exchanges. Preparation
 checks that both replies select the same receive and link it to the same send.
+Set `account_exchanges.bind_short_handoff` to `true` alongside `short_handoff`
+to carry the original by-hash exchange into the timing review. Preparation
+requires the discovery page and refuses a conflicting receive or send already
+set on the handoff. The signed archive reader also checks that the selected
+send is the one retained in the recovery journal at the requested checkpoint.
 The signed archive reader verifies placement and execution using the original
 by-hash reply and the selected signed momentum window.
 [Contract receive fields](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/chain/nom/account_block.go#L136-L163).
