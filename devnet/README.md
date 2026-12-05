@@ -249,7 +249,14 @@ For the first page, use the genesis hash as the anchor and start at
 height 2. A single-successor page can pin its end to the height-2
 checkpoint from startup.
 An actual check of the created candidate role refused the capture before
-issuing an RPC. The running path has simulated coverage.
+issuing an RPC. After staged startup, all five roles agreed on momentum 2
+and reported PTLC enforcement at that height. The `rpc` and `observer`
+roles returned the same signed successor in separate JSON-RPC exchanges.
+The native archive reader checked the producer key against the selected
+genesis, verified the signature and both exchanges, and reproduced the
+receipt. This establishes the first signed genesis prefix. Swap execution
+remains pending.
+[First signed candidate page](../evidence/rc3-candidate-first-signed-page.json).
 
 A read-only capture through the updated stock RC3 path matched all 64
 records of the previously verified genesis-linked page. The comparison

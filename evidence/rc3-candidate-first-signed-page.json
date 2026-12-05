@@ -1,0 +1,31 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "archive_scope": "signed_genesis_prefix",
+  "candidate_chain_id": 69138001,
+  "candidate_genesis_sha256": "cfb19d9312fc7a7166b6a11edd025f2f957c4b1344b58c536f5918fca364c041",
+  "corroborated_pages": 1,
+  "corroborated_successors": 1,
+  "engine_revision": "90b7dbfd682e968bf262c526c0c25dbbcb99fe95",
+  "genesis_declared_producers": 3,
+  "genesis_selected_producers": 1,
+  "momentum": {
+    "hash": "d07e70d655270390cccd6bf5c585717724ba1cc29a14226ff3c6c84970d198c7",
+    "height": 2
+  },
+  "native_receipt_replay": "PASS",
+  "native_receipt_sha256": "30313734cbdbc48c1d2499b08a0ea90e0a828c2c70a063762838b5a2ab32f462",
+  "nom_swap_execution": "NOT_RUN",
+  "observation_sha256": "7ad0d46ddc84667a1239964b66ca3f81f51c084ef90fc5e92e4da4bacba7ca98",
+  "read_only_capture_roles": [
+    "rpc",
+    "observer"
+  ],
+  "runtime": "POST_GENESIS_AGREEMENT",
+  "schema": "ptlc-rc3-candidate-first-signed-page-v1",
+  "shared_reported_enforcement_height": 2,
+  "shared_reported_ptlc_status": "REPORTED_ACTIVE",
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "transaction_broadcasts": 0,
+  "verified_running_roles": 5
+}

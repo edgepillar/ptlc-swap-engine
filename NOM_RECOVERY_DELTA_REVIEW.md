@@ -245,8 +245,10 @@ The original stock RC3 archive at heights 301 through 305 verified five
 momentum pins from two of the three genesis-declared producers. The
 isolated candidate has the same address declarations under a different
 chain identifier. The reader refused that candidate genesis for the
-stock archive. A signed page from the candidate remains an open input.
+stock archive. A separate candidate capture verified momentum 2 against
+the candidate genesis and corroborated it through two local roles.
 [Native genesis producer verification](evidence/rc3-genesis-producer-archive.json).
+[First signed candidate page](evidence/rc3-candidate-first-signed-page.json).
 
 To review the first signed page after genesis without any account
 observations, set `headers` to an empty array and use the height-1
