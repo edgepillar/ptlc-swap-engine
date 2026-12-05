@@ -1,0 +1,30 @@
+{
+  "action_permission": "none",
+  "anchor_height": 3803,
+  "application_core": "NO_GO",
+  "committed_state_patches_verified": 6,
+  "durable_record_status": "OUTCOME_UNKNOWN",
+  "early_short_confirmation_height": 3809,
+  "evidence_sha256": {
+    "native-handoff-inspection.json": "83ec00d76e27b46aecb19ca5bfa6c118b323ce585eda03e45bc05cd691ea1e3f",
+    "native-handoff-record.json": "d1b53cb818becc7c7026f990bf07c37817ecb22302131c8d85b8cce1ee1aafb2",
+    "pending-after-record.json": "cf583c8766efb3b0b92c953f1c95f7485d6a3649caef8c47464ec4cceff94a85",
+    "pending-before-record.json": "de8ed52fc39179b81b67d6f534d60a7a8ace158b30224a317ec402ddd65a9d1f"
+  },
+  "funding_exchanges_retained_before_short_send": 8,
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "later_short_contract_receive": {
+    "execution_status": "success",
+    "momentum_height": 3810,
+    "receipt_sha256": "7f174242cebddc5f20e4db8895cbac98ad9deb78a7bf867fa1a5870a0285e835"
+  },
+  "long_acknowledgment_height": 3808,
+  "long_broadcast_count": 0,
+  "long_create_receive_height": 3806,
+  "post_record_observation_complete_ms_from_selected_momentum_timestamp": 6634,
+  "record_complete_ms_from_selected_momentum_timestamp": 6512,
+  "schema": "ptlc-rc3-v1a-live-early-handoff-record-v1",
+  "scope": "isolated_rc3_devnet_fixed_recipient_bip340",
+  "short_receive_pending_in_both_roles_before_and_after_record": true,
+  "source_engine_revision": "53005ebdb80837a42c7e2eac3044f7eb48fab48d"
+}

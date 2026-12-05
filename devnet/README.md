@@ -494,10 +494,29 @@ short contract receives succeeded in the following momentum. In the
 second run, both nodes found the original long Create after its RPC
 reply timed out. The driver continued with that confirmed block.
 
-The results qualify preflight over retained devnet views. Recording
-while the live receive is still pending remains open. The preflight
-receipts grant no action permission.
+These two runs qualify preflight over retained devnet views. Their
+preflight receipts grant no action permission.
 [Pending-receive evidence](../evidence/rc3-v1a-pending-receive-preflight.json).
+
+### Record the selected handoff while the short receive is pending
+
+A later isolated run retained the two funding exchanges for each leg
+from each role before the short Unlock was submitted. The collector
+verified the primary role's original funding exchanges against the
+selected signed view. The archive reader verified the matching signed
+momentum pages from both roles. The long original acknowledged momentum
+3808, and the verified short send was included at 3809. Six committed
+patches linked the long entry to that prefix.
+
+Both roles reported the same tip and a pending short contract receive
+immediately before and after the native journal write. The journal
+reopened at `OUTCOME_UNKNOWN` with the exact recorded selection. The
+native archive reader separately verified the linked short receive's
+successful execution at momentum 3810.
+
+The run exercised local journal recording. Its long broadcast count
+was zero, and application and core qualification remain `NO_GO`.
+[Live early handoff evidence](../evidence/rc3-v1a-live-early-handoff-record.json).
 
 ### Record the long handoff and credit both recipients
 
