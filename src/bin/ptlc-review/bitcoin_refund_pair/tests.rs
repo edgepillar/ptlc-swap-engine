@@ -1,6 +1,6 @@
 use bitcoin::{BlockHash, Txid, Wtxid, hashes::Hash};
 use ptlc_swap_engine::{bitcoin::{RefundLocktime, refund_context::Anchor},
-    payout::ConfirmedPayout, view::{AccountHeader, MomentumId}};
+    payout::ConfirmedPayout, view::{AccountHeader, MomentumId}, view_history::Checkpoint};
 
 use super::*;
 
@@ -22,13 +22,15 @@ fn refund_pair_requires_exact_placements_and_separate_depths() {
     let payout = ConfirmedPayout { parent: account(21, 3), child: account(22, 2), included_at: at(103) };
     let receipt = account(23, 4);
     let included = Observation::RecipientInView { payout, receipt, included_at: at(104) };
-    let build = |policy, refund, status, observed| {
+    let build_in_view = |view, policy, refund, status, observed| {
         let reclaim = SelectedReview { send: account(24, 3), acknowledged: at(101), capture_sha256: [25; 32],
             contract_receive_sha256: Some([26; 32]), funder_receive_sha256: Some([27; 32]),
             progress: Progress::InView { send_included_at: at(102), refund: observed } };
         report(policy, BitcoinEvidence { window, archive_sha256: [28; 32], status, refund },
-            NomEvidence { anchor, checkpoint, producer_selection: [29; 32], reclaim: Some(&reclaim), terms, adaptor_point: [30; 33] })
+            NomEvidence { anchor, view, reclaim: Some(&reclaim), terms, adaptor_point: [30; 33] })
     };
+    let history = NomView::History { checkpoint, producer_selection: [29; 32] };
+    let build = |policy, refund, status, observed| build_in_view(history, policy, refund, status, observed);
     let zero = Policy { minimum_bitcoin_successors: 0, minimum_nom_successors: 0 };
     let two = Policy { minimum_bitcoin_successors: 2, minimum_nom_successors: 2 };
     let checked = Some((spend, clock));
@@ -42,6 +44,17 @@ fn refund_pair_requires_exact_placements_and_separate_depths() {
     assert_eq!(complete["nom"]["successors"], 2);
     assert_eq!(complete["binding"]["nom_entry_id"], hex(&terms.nom_entry_id));
     assert_eq!(complete["action_permission"], "none");
+
+    let archive = NomView::Archive { tip: checkpoint.tip, manifest_sha256: [31; 32] };
+    let archived = build_in_view(archive, two, checked, seen, included);
+    assert_eq!(archived["status"], complete["status"]);
+    assert_eq!(archived["nom"]["receive"], complete["nom"]["receive"]);
+    assert_eq!(archived["nom"]["successors"], 2);
+    assert_eq!(archived["nom"]["archive_manifest_sha256"], hex(&[31; 32]));
+    assert!(archived["nom"].get("checkpoint").is_none());
+    let pending = build_in_view(archive, zero, checked, seen, Observation::PayoutInView(payout));
+    assert_eq!(pending["status"], "refund_conditions_met_only_on_bitcoin");
+    assert_eq!(pending["nom"]["successors"], Value::Null);
 
     for status in ["refund_locked_at_inclusion", "different_witness_for_known_transaction", "conflicting_spend_evidence"] {
         let bitcoin_unverified = build(zero, None, status, included);

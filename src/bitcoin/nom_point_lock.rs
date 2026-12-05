@@ -91,6 +91,13 @@ pub struct ArchivedUnlockReview {
     pub unlock: unlock::SelectedReview,
 }
 
+pub struct ArchivedResolutionReview {
+    pub funding: funding::Observation,
+    pub receive_capture_sha256: Hash,
+    pub unlock: Option<unlock::SelectedReview>,
+    pub reclaim: Option<reclaim::SelectedReview>,
+}
+
 impl MatchedCreate {
     pub fn report(&self) -> Review {
         self.report
@@ -160,11 +167,7 @@ impl MatchedCreate {
                 .map_err(ConfirmationError::EntryPatch)
         }).transpose()?;
         let branch = view.pinned_branch().map_err(|_| ConfirmationError::Selection)?;
-        let unlock = resolution.unlock.map(|evidence| unlock::review_selected(&view, self.terms, observation, evidence))
-            .transpose().map_err(ConfirmationError::Unlock)?;
-        let reclaim = resolution.reclaim.map(|evidence| reclaim::review_selected(&view, self.terms, observation, evidence))
-            .transpose().map_err(ConfirmationError::Reclaim)?;
-        check_resolution(unlock.as_ref().map(|review| review.progress), reclaim.as_ref().map(|review| review.progress))?;
+        let (unlock, reclaim) = self.checked_resolution(&view, observation, resolution)?;
         Ok(ConfirmationReview { checkpoint, tip_timestamp: view.tip_timestamp(), producer_selection,
             observation, receive_capture_sha256, entry_state, branch, unlock, reclaim })
     }
@@ -173,11 +176,32 @@ impl MatchedCreate {
     pub fn review_archived_unlock(
         &self, archive: &PinnedArchive, end: MomentumId, receive: Capture<'_>, evidence: unlock::Evidence<'_>,
     ) -> Result<ArchivedUnlockReview, ConfirmationError> {
+        let review = self.review_archived_resolution(archive, end, receive,
+            ResolutionEvidence { unlock: Some(evidence), reclaim: None })?;
+        Ok(ArchivedUnlockReview { funding: review.funding, receive_capture_sha256: review.receive_capture_sha256,
+            unlock: review.unlock.ok_or(ConfirmationError::Selection)? })
+    }
+
+    /// Review Create acceptance and its selected resolutions in one signed historical prefix.
+    pub fn review_archived_resolution(
+        &self, archive: &PinnedArchive, end: MomentumId, receive: Capture<'_>, resolution: ResolutionEvidence<'_>,
+    ) -> Result<ArchivedResolutionReview, ConfirmationError> {
         let view = archive.historical_prefix(end).map_err(|_| ConfirmationError::Selection)?;
         let receive_capture_sha256 = receive.expected_sha256;
         let (funding, _) = self.checked_funding(&view, Some(receive))?;
-        let unlock = unlock::review_selected(&view, self.terms, funding, evidence).map_err(ConfirmationError::Unlock)?;
-        Ok(ArchivedUnlockReview { funding, receive_capture_sha256, unlock })
+        let (unlock, reclaim) = self.checked_resolution(&view, funding, resolution)?;
+        Ok(ArchivedResolutionReview { funding, receive_capture_sha256, unlock, reclaim })
+    }
+
+    fn checked_resolution(&self, view: &View, funding: funding::Observation, resolution: ResolutionEvidence<'_>)
+        -> Result<(Option<unlock::SelectedReview>, Option<reclaim::SelectedReview>), ConfirmationError>
+    {
+        let unlock = resolution.unlock.map(|evidence| unlock::review_selected(view, self.terms, funding, evidence))
+            .transpose().map_err(ConfirmationError::Unlock)?;
+        let reclaim = resolution.reclaim.map(|evidence| reclaim::review_selected(view, self.terms, funding, evidence))
+            .transpose().map_err(ConfirmationError::Reclaim)?;
+        check_resolution(unlock.as_ref().map(|review| review.progress), reclaim.as_ref().map(|review| review.progress))?;
+        Ok((unlock, reclaim))
     }
 
     fn checked_funding(

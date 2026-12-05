@@ -879,6 +879,14 @@ profile. Supply the complete regtest funding-spend archive and pinned
 NoM Create confirmation. Supply `observed_refund` and `observed_reclaim`
 when their original captures are available.
 
+For a NoM window spanning multiple pages, replace `confirmation` with the
+same `archived_confirmation` selection described for settlement. Include
+the Create acknowledgement and contract receive, then select a window
+through the funder receive and the required successors. Supply
+`observed_reclaim.contract_receive` and `observed_reclaim.funder_receive`.
+The paired refund report and proof receipt bind the selected archive
+manifest SHA-256 and tip.
+
 The Bitcoin refund qualifies only when the verified witness matches the
 sole ordered spend in the selected archive and its lock was satisfied at
 inclusion. The NoM refund qualifies only with the verified funder receive

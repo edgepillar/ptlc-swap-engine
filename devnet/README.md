@@ -763,6 +763,14 @@ from the original Bitcoin block archive and each of two signed NoM
 views. Each proof had one Bitcoin refund successor and nine NoM credit
 successors. [Local paired refund evidence](../evidence/bitcoin-v1b-paired-refund-local.json).
 
+The archive reader replayed the same paired refund using two linked signed
+NoM pages from each role. Each page matched the corresponding momentums
+in the original retained window. The new receipts bind the same Bitcoin
+refund and the same NoM funder receive at momentum 1247 through tip 1256.
+The original history-based report bytes still match. Omitting the funder
+receive leaves the NoM side unestablished even at a zero successor minimum.
+[Paired refund archive replay](../evidence/bitcoin-v1b-paired-refund-archive-replay.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

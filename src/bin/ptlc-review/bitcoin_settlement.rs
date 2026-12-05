@@ -41,7 +41,7 @@ pub(super) enum NomView {
 }
 
 impl NomView {
-    fn tip(self) -> MomentumId {
+    pub(super) fn tip(self) -> MomentumId {
         match self {
             Self::History { checkpoint, .. } => checkpoint.tip,
             Self::Archive { tip, .. } => tip,

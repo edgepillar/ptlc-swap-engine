@@ -4,13 +4,13 @@ use ptlc_swap_engine::{
     bitcoin::{funding_spends::Spend, nom_point_lock::reclaim::SelectedReview, refund_context::{RefundClock, Window}},
     payout::Observation,
     reclaim::Progress,
-    view_history::{AnchorPin, Checkpoint},
+    view_history::AnchorPin,
 };
 use serde_json::{Value, json};
 
 use super::{
     bitcoin_funding::{CrossChainTerms, inclusion_clock_report},
-    bitcoin_settlement::Policy,
+    bitcoin_settlement::{NomView, Policy},
     config::hex,
     observation_report::momentum,
 };
@@ -24,8 +24,7 @@ pub(super) struct BitcoinEvidence {
 
 pub(super) struct NomEvidence<'a> {
     pub anchor: AnchorPin,
-    pub checkpoint: Checkpoint,
-    pub producer_selection: [u8; 32],
+    pub view: NomView,
     pub reclaim: Option<&'a SelectedReview>,
     pub terms: CrossChainTerms,
     pub adaptor_point: [u8; 33],
@@ -43,7 +42,7 @@ pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence, nom: NomEvidence<
         Some(Progress::InView { refund: Observation::RecipientInView { payout, receipt, included_at }, .. }) => {
             let receive = json!({"refund_send_hash":hex(&payout.child.hash),"funder_receive_hash":hex(&receipt.hash),
                 "included_at":momentum(included_at)});
-            ("funder_receive_in_view", Some(receive), nom.checkpoint.tip.height.checked_sub(included_at.height))
+            ("funder_receive_in_view", Some(receive), nom.view.tip().height.checked_sub(included_at.height))
         }
         None => ("reclaim_evidence_not_supplied", None, None),
         Some(Progress::AwaitingFundingAcceptance) => ("funding_not_established", None, None),
@@ -61,16 +60,26 @@ pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence, nom: NomEvidence<
         (false, true) => "refund_conditions_met_only_on_nom",
         (false, false) => "refund_conditions_not_met",
     };
+    let mut nom_report = json!({"status":nom_status,"receive":receive,"tip":momentum(nom.view.tip()),
+        "source_id":hex(&nom.anchor.source_id),"anchor":momentum(nom.anchor.anchor),
+        "successors":nom_successors,"minimum_successors":policy.minimum_nom_successors,"minimum_met":nom_met});
+    match nom.view {
+        NomView::History { checkpoint, producer_selection } => {
+            nom_report["checkpoint"] = json!(hex(&checkpoint.digest));
+            nom_report["snapshot"] = json!(hex(&checkpoint.snapshot));
+            nom_report["producer_selection"] = json!(hex(&producer_selection));
+        }
+        NomView::Archive { manifest_sha256, .. } => {
+            nom_report["archive_manifest_sha256"] = json!(hex(&manifest_sha256));
+        }
+    }
     json!({
         "scope":"caller_selected_bitcoin_regtest_and_nom_views","status":status,
         "binding":nom.terms.binding_report(&nom.adaptor_point),
         "bitcoin":{"status":bitcoin.status,"refund":refund,"archive_sha256":hex(&bitcoin.archive_sha256),
             "headers_sha256":hex(&bitcoin.window.header_bytes_sha256),"successors":bitcoin_successors,
             "minimum_successors":policy.minimum_bitcoin_successors,"minimum_met":bitcoin_met},
-        "nom":{"status":nom_status,"receive":receive,"checkpoint":hex(&nom.checkpoint.digest),"snapshot":hex(&nom.checkpoint.snapshot),
-            "tip":momentum(nom.checkpoint.tip),"source_id":hex(&nom.anchor.source_id),"anchor":momentum(nom.anchor.anchor),
-            "producer_selection":hex(&nom.producer_selection),"successors":nom_successors,
-            "minimum_successors":policy.minimum_nom_successors,"minimum_met":nom_met},
+        "nom":nom_report,
         "cross_chain_clock_binding":"not_established","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
     })

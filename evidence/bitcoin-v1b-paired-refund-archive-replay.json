@@ -1,0 +1,87 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "bitcoin_core_release": "30.5",
+  "canonicality": "not_established",
+  "cross_chain_clock_binding": "not_established",
+  "engine_base_revision": "22de013a2787aefe4d0da4801d92109dbbb075b3",
+  "finality": "not_established",
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "native_replay": {
+    "observer": {
+      "action_permission": "none",
+      "archive_proof_sha256": "451fab2a51397acfa316b5c78a495ec4db74f6c0f0ed7400db6360cbefd153b4",
+      "bitcoin_successors": 1,
+      "manifest_sha256": "3931945cd9b88065d22630e2a17314ca01fc7c04759654bf4f026aa482f166c6",
+      "missing_funder_receive": "funder_receive_not_established",
+      "nom_successors": 9,
+      "original_proof_sha256": "9ded74608e7bca01628cb64ea977cfbb16a34b565e34f0c8b0ffb4d3179084e2",
+      "page_inputs": [
+        {
+          "reply": "c7a09f993cd658fd9969427fbd1d27ae756bfae9cb169990499fe98ddccae717",
+          "request": "f87bd0533cc0ad31ce6c609c9fe7f1fa8f8eadb8056779a4ae9f0b62b1b356f7"
+        },
+        {
+          "reply": "367966ace18f4e0f58994205437fab317a132ad70d7074946bc5d62fce55aa06",
+          "request": "ee1a2ab0592e48d8b9062faaa56b18407fca7233a20c00aef2181f6667da8edb"
+        }
+      ],
+      "proof_receipt_sha256": "8d1074d42b4fc0ece318abfb3b2d16528155b7d146c1c4a722e15feb0cee78ab",
+      "proof_receipt_verification_sha256": "402a6cd3416464a8685a4004c8f246717deaba1535032711f2ae212d8d376b3b",
+      "selected_funder_receive": {
+        "hash": "412c454170a5da51ccdf50f925b32f6427965c7491a172aa7ab86c944fc024ac",
+        "height": 1247
+      },
+      "status": "refund_conditions_met_on_both_sides"
+    },
+    "rpc": {
+      "action_permission": "none",
+      "archive_proof_sha256": "50e74ebcf897dbd922ef7b32fc54e32bed54a1c8d429df58b373c00b92a5cfa1",
+      "bitcoin_successors": 1,
+      "manifest_sha256": "7f1f36629917211f5c62be81f0d391cd0881c3ffd2740e134098865462d7b851",
+      "missing_funder_receive": "funder_receive_not_established",
+      "nom_successors": 9,
+      "original_proof_sha256": "ab4b684d6770c1cda6c33b251b341c23cee109f100f23ee6ce06a96065d7805d",
+      "page_inputs": [
+        {
+          "reply": "a467091dc4981959e48c65e08feeafec99f1c7f9a37805d5156757f13aaa05de",
+          "request": "b7fdf159d6f445138b48aa787411e923da06db64a1e157ed14cbc78af8d9827d"
+        },
+        {
+          "reply": "7cfac62a31bb49b901e84c3096a41cdef8b81a1a77aeba1dcb3efd8ff9037250",
+          "request": "c781cc886c6c580f13fbf3e121c7ea09ade2f370f5ca74bcaff30e3b6d2e61f8"
+        }
+      ],
+      "proof_receipt_sha256": "d181fc66d1fb3466ac7c40f78213dcbc5874f288a0bee57cb7c2b842e5f19871",
+      "proof_receipt_verification_sha256": "49632736fafa93312ba7d07d7cd7cf7423143aad796bfb2599da8d173f9157ae",
+      "selected_funder_receive": {
+        "hash": "412c454170a5da51ccdf50f925b32f6427965c7491a172aa7ab86c944fc024ac",
+        "height": 1247
+      },
+      "status": "refund_conditions_met_on_both_sides"
+    }
+  },
+  "nom_archive": {
+    "anchor_height": 1215,
+    "corroborated_pages_per_source": 2,
+    "page_end_heights": [
+      1235,
+      1256
+    ],
+    "signed_successors": 41
+  },
+  "original_evidence": {
+    "path": "evidence/bitcoin-v1b-paired-refund-local.json",
+    "sha256": "a0463bec937e38fba44c9270bb3a4c42c22925f7eb8ef20a4da8c33e40d69416"
+  },
+  "original_history_reports_byte_identical": true,
+  "qualified_changed_source_sha256": {
+    "src/bin/ptlc-review/bitcoin_funding.rs": "302d78d406e77020cdc2c65a01a27ca21e6d0163f96f844e2485b1af14dc5013",
+    "src/bin/ptlc-review/bitcoin_refund_pair.rs": "e353520037aeb3db1b6043f81dd5d0b7d5451d67f4619b2c8bbb56c148d94ad4",
+    "src/bin/ptlc-review/bitcoin_refund_pair/tests.rs": "8abeb55d7a65fefd00e0657fed05ab87fd5c6d0d5a2e787d594d40048fe309e9",
+    "src/bin/ptlc-review/bitcoin_settlement.rs": "02e74069f32ffc5175387db8494a562097da1a3048307b7ccb59a8bf44430b75",
+    "src/bitcoin/nom_point_lock.rs": "82e144d78c44c02d4f8eac0e560d0a1c3926e65cd2bbceb1cdf0757d9ec980ad"
+  },
+  "schema": "ptlc-bitcoin-v1b-paired-refund-archive-replay-v1",
+  "scope": "original_isolated_rc3_and_bitcoin_core_regtest"
+}
