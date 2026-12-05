@@ -20,6 +20,7 @@ import (
 )
 
 const v1bFixturePoint = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+const v1bRefundFixturePoint = "02e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13"
 
 type v1bActionPlan struct {
 	ChainIdentifier     uint64
@@ -33,16 +34,23 @@ type v1bActionPlan struct {
 	RequiredDifficulty  uint64
 }
 
-func (plan v1bActionPlan) check() error {
+func (plan v1bActionPlan) checkHead() error {
 	if plan.ChainIdentifier != v1aChainID || plan.GenesisMomentum.String() != v1aFundedGenesisMomentum ||
 		plan.Acknowledged.Height <= 2 || plan.Acknowledged.Hash.IsZero() ||
 		plan.Acknowledged.Hash == plan.GenesisMomentum || plan.AcknowledgedAt <= 0 ||
 		plan.AccountHead.Height < 2 || plan.AccountHead.Height == math.MaxUint64 || plan.AccountHead.Hash.IsZero() ||
-		plan.ExpiresAt <= plan.AcknowledgedAt || plan.RequiredDifficulty != 0 ||
+		plan.RequiredDifficulty != 0 ||
 		plan.RequiredFusedPlasma == 0 || plan.RequiredFusedPlasma > plan.AvailablePlasma {
-		return errors.New("unexpected v1b fixture chain, head, expiry or quote")
+		return errors.New("unexpected v1b fixture chain, head or quote")
 	}
 	return nil
+}
+
+func (plan v1bActionPlan) checkBeforeExpiry() error {
+	if plan.AcknowledgedAt >= plan.ExpiresAt {
+		return errors.New("v1b fixture expiry reached")
+	}
+	return plan.checkHead()
 }
 
 func (plan v1bActionPlan) send(role string, data []byte) *nom.AccountBlock {
@@ -57,10 +65,11 @@ func (plan v1bActionPlan) send(role string, data []byte) *nom.AccountBlock {
 
 // prepareV1bNomCreate fixes the NoM recipient and matches the full Bitcoin adaptor point.
 func prepareV1bNomCreate(plan v1bActionPlan, point []byte) (*nom.AccountBlock, error) {
-	if err := plan.check(); err != nil {
+	if err := plan.checkBeforeExpiry(); err != nil {
 		return nil, err
 	}
-	if hex.EncodeToString(point) != v1bFixturePoint {
+	selected := hex.EncodeToString(point)
+	if selected != v1bFixturePoint && selected != v1bRefundFixturePoint {
 		return nil, errors.New("unexpected v1b adaptor point")
 	}
 	data, err := definition.ABIPtlc.PackMethod(definition.CreatePtlcMethodName,
@@ -82,15 +91,11 @@ func prepareV1bNomCreate(plan v1bActionPlan, point []byte) (*nom.AccountBlock, e
 // prepareV1bNomUnlock checks a caller-supplied fixture witness. The caller must
 // check both funded views and the NoM-first disclosure window before use.
 func prepareV1bNomUnlock(plan v1bActionPlan, entry *definition.PtlcInfo, witness []byte) (*nom.AccountBlock, error) {
-	if err := plan.check(); err != nil {
+	if err := plan.checkBeforeExpiry(); err != nil {
 		return nil, err
 	}
-	if entry == nil || entry.Id.IsZero() || entry.PointType != definition.PointTypeSecp256k1Point ||
-		entry.TimeLocked != v1aFixtureAddress("bob") || entry.Destination != v1aFixtureAddress("alice") ||
-		entry.ExpirationTime != plan.ExpiresAt || entry.TokenStandard != types.QsrTokenStandard ||
-		entry.Amount == nil || entry.Amount.Cmp(big.NewInt(100_000_000)) != 0 ||
-		hex.EncodeToString(entry.PointLock) != v1bFixturePoint {
-		return nil, errors.New("unexpected v1b fixture entry")
+	if err := checkV1bNomEntry(plan, entry, v1bFixturePoint); err != nil {
+		return nil, err
 	}
 	var scalar btcec.ModNScalar
 	if len(witness) != 32 || scalar.SetByteSlice(witness) || scalar.IsZero() {
@@ -112,6 +117,42 @@ func prepareV1bNomUnlock(plan v1bActionPlan, entry *definition.PtlcInfo, witness
 		return nil, err
 	}
 	signV1aAction(block, "alice")
+	return block, nil
+}
+
+func checkV1bNomEntry(plan v1bActionPlan, entry *definition.PtlcInfo, point string) error {
+	if entry == nil || entry.Id.IsZero() || entry.PointType != definition.PointTypeSecp256k1Point ||
+		entry.TimeLocked != v1aFixtureAddress("bob") || entry.Destination != v1aFixtureAddress("alice") ||
+		entry.ExpirationTime <= 0 || entry.ExpirationTime != plan.ExpiresAt || entry.TokenStandard != types.QsrTokenStandard ||
+		entry.Amount == nil || entry.Amount.Cmp(big.NewInt(100_000_000)) != 0 ||
+		hex.EncodeToString(entry.PointLock) != point {
+		return errors.New("unexpected v1b fixture entry")
+	}
+	return nil
+}
+
+// prepareV1bNomReclaim is limited to the separate refund fixture. The caller
+// verifies the current entry and the absence of a reclaim lock before release.
+func prepareV1bNomReclaim(plan v1bActionPlan, entry *definition.PtlcInfo) (*nom.AccountBlock, error) {
+	if err := plan.checkHead(); err != nil {
+		return nil, err
+	}
+	if plan.AcknowledgedAt < plan.ExpiresAt {
+		return nil, errors.New("v1b fixture reclaim is before expiry")
+	}
+	if err := checkV1bNomEntry(plan, entry, v1bRefundFixturePoint); err != nil {
+		return nil, err
+	}
+	data, err := definition.ABIPtlc.PackMethod(definition.ReclaimPtlcMethodName, entry.Id)
+	if err != nil {
+		return nil, err
+	}
+	block := plan.send("bob", data)
+	method := implementation.ReclaimPtlcMethod{MethodName: definition.ReclaimPtlcMethodName}
+	if err := method.ValidateSendBlock(block); err != nil {
+		return nil, err
+	}
+	signV1aAction(block, "bob")
 	return block, nil
 }
 
@@ -177,6 +218,68 @@ func TestPtlcV1bPreparedNomActions(t *testing.T) {
 	}
 }
 
+func TestPtlcV1bPreparedNomReclaim(t *testing.T) {
+	genesis, err := types.HexToHash(v1aFundedGenesisMomentum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := hex.DecodeString(v1bRefundFixturePoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := v1bActionPlan{
+		ChainIdentifier: v1aChainID, GenesisMomentum: genesis,
+		Acknowledged:   types.HashHeight{Height: 10, Hash: types.NewHash([]byte("fixture refund view"))},
+		AcknowledgedAt: 1199, AccountHead: types.HashHeight{Height: 2, Hash: types.NewHash([]byte("fixture Bob refund head"))},
+		ExpiresAt: 1200, AvailablePlasma: 100_000, RequiredFusedPlasma: 95_000,
+	}
+	create, err := prepareV1bNomCreate(plan, point)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := &definition.PtlcInfo{Id: create.Hash, TimeLocked: create.Address, Destination: v1aFixtureAddress("alice"),
+		TokenStandard: create.TokenStandard, Amount: create.Amount, ExpirationTime: plan.ExpiresAt,
+		PointType: definition.PointTypeSecp256k1Point, PointLock: point}
+	if block, err := prepareV1bNomReclaim(plan, entry); err == nil || block != nil {
+		t.Fatal("v1b Reclaim was prepared before expiry")
+	}
+	witness := make([]byte, 32)
+	witness[31] = 4
+	key, public := btcec.PrivKeyFromBytes(witness)
+	defer key.Zero()
+	if !bytes.Equal(public.SerializeCompressed(), point) {
+		t.Fatal("the refund fixture point does not match its synthetic witness")
+	}
+	if block, err := prepareV1bNomUnlock(plan, entry, witness); err == nil || block != nil {
+		t.Fatal("the success fixture prepared an Unlock for the refund fixture")
+	}
+	plan.AcknowledgedAt = plan.ExpiresAt
+	plan.AccountHead = types.HashHeight{Height: create.Height, Hash: create.Hash}
+	reclaim, err := prepareV1bNomReclaim(plan, entry)
+	if err != nil || reclaim.Amount.Sign() != 0 || reclaim.Address != create.Address ||
+		reclaim.PreviousHash != create.Hash || !ed25519.Verify(reclaim.PublicKey, reclaim.Hash[:], reclaim.Signature) {
+		t.Fatal("v1b Reclaim was not signed by the selected fixture creator")
+	}
+	var selected types.Hash
+	if err := definition.ABIPtlc.UnpackMethod(&selected, definition.ReclaimPtlcMethodName, reclaim.Data); err != nil || selected != entry.Id {
+		t.Fatal("v1b Reclaim did not select the prepared entry")
+	}
+	for _, corrupt := range []func(*definition.PtlcInfo){
+		func(entry *definition.PtlcInfo) { entry.TimeLocked = entry.Destination },
+		func(entry *definition.PtlcInfo) { entry.TokenStandard = types.ZnnTokenStandard },
+		func(entry *definition.PtlcInfo) { entry.PointLock, _ = hex.DecodeString(v1bFixturePoint) },
+	} {
+		wrong := *entry
+		corrupt(&wrong)
+		if block, err := prepareV1bNomReclaim(plan, &wrong); err == nil || block != nil {
+			t.Fatal("v1b Reclaim accepted a different fixture entry")
+		}
+	}
+	if path := os.Getenv("PTLC_V1B_NOM_RECLAIM_PLAN"); path != "" {
+		v1bEmitNomAction(t, path, "reclaim")
+	}
+}
+
 func v1bEmitNomAction(t *testing.T, path, operation string) {
 	t.Helper()
 	file, err := os.Open(path)
@@ -212,6 +315,11 @@ func v1bEmitNomAction(t *testing.T, path, operation string) {
 			t.Fatal("the v1b Unlock plan includes Create fields")
 		}
 		block, err = prepareV1bNomUnlock(selected.Plan, selected.Entry, selected.Witness)
+	case "reclaim":
+		if len(selected.Point) != 0 || len(selected.Witness) != 0 {
+			t.Fatal("the v1b Reclaim plan includes unrelated fields")
+		}
+		block, err = prepareV1bNomReclaim(selected.Plan, selected.Entry)
 	default:
 		t.Fatal("unsupported fixture action")
 	}

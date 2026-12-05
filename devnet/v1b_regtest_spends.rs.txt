@@ -17,7 +17,13 @@ const AMOUNT: u64 = 1_000_000;
 const FEE: u64 = 1_000;
 const REFUND_HEIGHT: u32 = 144;
 const ADAPTOR: &str = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+const REFUND_ADAPTOR: &str = "02e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13";
 type Failure = Box<dyn Error>;
+
+enum Profile {
+    Settlement([u8; 32]),
+    Refund,
+}
 
 fn hex(raw: &[u8]) -> String {
     raw.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -75,7 +81,7 @@ fn observed_witness(path: &str, expected: [u8; 32], send: &str, entry: &str) -> 
     Ok(reveal.try_into()?)
 }
 
-fn prepare(path: &str, txid: Txid, expected: [u8; 32], mut disclosure: [u8; 32]) -> Result<Value, Failure> {
+fn prepare(path: &str, txid: Txid, expected: [u8; 32], profile: Profile) -> Result<Value, Failure> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || !(1..=4096).contains(&meta.len()) { return Err("fixture funding file size".into()); }
@@ -99,7 +105,11 @@ fn prepare(path: &str, txid: Txid, expected: [u8; 32], mut disclosure: [u8; 32])
     let reviewed = claim_template::match_template(&funded,
         claim_template::Terms { recipient_output_key: bob_key, fee_sat: FEE }, &template).map_err(|_| "fixed claim template")?;
     let message = reviewed.report().sighash;
-    let adaptor_point = bytes(ADAPTOR)?;
+    let adaptor_hex = match &profile {
+        Profile::Settlement(_) => ADAPTOR,
+        Profile::Refund => REFUND_ADAPTOR,
+    };
+    let adaptor_point = bytes(adaptor_hex)?;
     let adaptor = AdaptorPoint::from_bytes(adaptor_point).map_err(|_| "fixture adaptor point")?;
     let key = SigningKey::from_mut_bytes(&mut fixture_key(1)).map_err(|_| "fixture Alice key")?;
     let aux = digest(&[b"Zenon/PTLC/v1b/regtest-fixture-aux/v1\0".as_slice(), &message].concat());
@@ -108,16 +118,21 @@ fn prepare(path: &str, txid: Txid, expected: [u8; 32], mut disclosure: [u8; 32])
     reviewed.verify_alice_pre_signature(adaptor_point, &wire).map_err(|_| "template pre-signature binding")?;
     let verification_key = key.verification_key();
     let checked = pre.verify(&verification_key, &adaptor, &message).map_err(|_| "fixture pre-signature verification")?;
-    let witness = CompletionSecret::from_mut_bytes(&mut disclosure).map_err(|_| "fixture completion witness")?;
-    let alice_signature = checked.complete(&witness).map_err(|_| "fixture claim completion")?;
-    let bob_signature = secp.sign_schnorr_no_aux_rand(&Message::from_digest(message), &bob);
-    claim.input[0].witness = Witness::from_slice(&[bob_signature.as_ref(), alice_signature.as_slice(),
-        terms.script(ScriptPath::Claim), claim_control.as_slice()]);
-    let claim_raw = serialize(&claim);
-    let (claim_check, completion) = claim_witness::review_with_completion(&reviewed,
-        Capture { bytes: &claim_raw, sha256: digest(&claim_raw) }, None,
-        Some(claim_witness::CompletionPin { adaptor_point, wire: &wire })).map_err(|_| "fixture claim witness")?;
-    if completion != Some(claim_witness::Completion::Matched) { return Err("fixture completion mismatch".into()); }
+    let claim_report = if let Profile::Settlement(mut disclosure) = profile {
+        let witness = CompletionSecret::from_mut_bytes(&mut disclosure).map_err(|_| "fixture completion witness")?;
+        let alice_signature = checked.complete(&witness).map_err(|_| "fixture claim completion")?;
+        let bob_signature = secp.sign_schnorr_no_aux_rand(&Message::from_digest(message), &bob);
+        claim.input[0].witness = Witness::from_slice(&[bob_signature.as_ref(), alice_signature.as_slice(),
+            terms.script(ScriptPath::Claim), claim_control.as_slice()]);
+        let claim_raw = serialize(&claim);
+        let (claim_check, completion) = claim_witness::review_with_completion(&reviewed,
+            Capture { bytes: &claim_raw, sha256: digest(&claim_raw) }, None,
+            Some(claim_witness::CompletionPin { adaptor_point, wire: &wire })).map_err(|_| "fixture claim witness")?;
+        if completion != Some(claim_witness::Completion::Matched) { return Err("fixture completion mismatch".into()); }
+        json!({"txid":claim_check.txid.to_string(),"wtxid":claim_check.wtxid.to_string(),"raw":hex(&claim_raw)})
+    } else {
+        Value::Null
+    };
 
     let mut refund = payout(outpoint, alice_key, LockTime::from_height(REFUND_HEIGHT)?, Sequence(0xffff_fffe));
     let refund_leaf = TapLeafHash::from_byte_array(terms.commitment().leaf_hashes()[1]);
@@ -130,8 +145,8 @@ fn prepare(path: &str, txid: Txid, expected: [u8; 32], mut disclosure: [u8; 32])
         Capture { bytes: &refund_raw, sha256: digest(&refund_raw) }, None).map_err(|_| "fixture refund witness")?;
     Ok(json!({"schema":"ptlc-v1b-regtest-spends-v1", "funding_txid":txid.to_string(), "funding_vout":0,
         "refund_height":REFUND_HEIGHT, "fee_sat":FEE, "claim_template":hex(&template),
-        "claim_adaptor_point":ADAPTOR,"claim_pre_signature":hex(&wire),
-        "claim":{"txid":claim_check.txid.to_string(),"wtxid":claim_check.wtxid.to_string(),"raw":hex(&claim_raw)},
+        "claim_adaptor_point":adaptor_hex,"claim_pre_signature":hex(&wire),
+        "claim":claim_report,
         "refund":{"txid":refund_check.txid.to_string(),"wtxid":refund_check.wtxid.to_string(),"raw":hex(&refund_raw)}}))
 }
 
@@ -139,11 +154,14 @@ fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let run = || -> Result<Value, Failure> {
         match args.as_slice() {
-            [file, txid, expected] => prepare(file, txid.parse()?, bytes(expected)?, fixture_key(3)),
+            [file, txid, expected] => prepare(file, txid.parse()?, bytes(expected)?, Profile::Settlement(fixture_key(3))),
+            [file, txid, expected, flag] if flag == "--refund-fixture" => {
+                prepare(file, txid.parse()?, bytes(expected)?, Profile::Refund)
+            }
             // The fixture controller verifies the capture and its signed placement before invoking this mode.
             [file, txid, expected, flag, nom, capture, send, entry] if flag == "--nom-disclosure" => {
                 let witness = observed_witness(nom, bytes(capture)?, send, entry)?;
-                prepare(file, txid.parse()?, bytes(expected)?, witness)
+                prepare(file, txid.parse()?, bytes(expected)?, Profile::Settlement(witness))
             }
             _ => Err("expected a selected fixture funding transaction".into()),
         }

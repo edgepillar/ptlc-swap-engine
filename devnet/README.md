@@ -464,6 +464,24 @@ Bitcoin refund leaf. A paired NoM reclaim and independent application
 qualification remain open.
 [Local v1b settlement and refund evidence](../evidence/bitcoin-v1b-local-settlement.json).
 
+### Prepare a distinct v1b paired refund fixture
+
+The settlement Create uses a point whose witness was disclosed on NoM.
+Select the separate refund fixture point for a new pair. The Bitcoin
+spend overlay accepts `--refund-fixture` after the funding file, txid and
+file digest. It verifies the selected output, emits a pre-signature for
+the refund fixture point, and prepares the Bitcoin refund. Its `claim`
+field is null. The NoM Create plan accepts the same refund fixture point.
+
+`TestPtlcV1bPreparedNomReclaim` exercises the creator's ordinary Reclaim
+for that separate Type-2 entry. `PTLC_V1B_NOM_RECLAIM_PLAN` selects a
+bounded plan with the funded entry, current creator account head,
+acknowledged momentum and exact quoted calldata. Before releasing a
+prepared Reclaim, the caller must verify entry membership and expiry in
+the selected NoM view, verify the absence of a reclaim lock, and record a
+durable unknown outcome for the exact original. A selected payout and
+its creator account receive are separate confirmation checks.
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval
