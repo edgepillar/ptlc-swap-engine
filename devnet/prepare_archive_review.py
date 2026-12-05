@@ -26,6 +26,7 @@ REVIEW_OPTIONS = REVIEW_FIELDS | {"required_corroborating_source", "candidate_ob
 PLAN_OPTIONS = REVIEW_OPTIONS | {"candidate_capture_plans", "account_exchanges"}
 PAGE_FIELDS = {"schema", "chain_id", "history", "end", "request_id", "request", "reply",
                "exchange_sha256", "producer_selection"}
+SHORT_FUNDING_FIELDS = {"short_create", "short_create_receive", "short_create_receive_page"}
 
 
 def check_keys(value, required, optional=()):
@@ -196,19 +197,29 @@ def read_account_exchange(exchange, *, linked_send=None):
             "reply": exchange["reply"]["path"], "reply_sha256": exchange["reply"]["sha256"]}
 
 
+def read_selected_ptlc_receive(page, exchange, send_hash):
+    _, selected = select_ptlc_receive(page, send_hash)
+    require(exchange["block_hash"] == selected, "By-hash receive differs from the selected PTLC page block")
+    return read_account_exchange(exchange, linked_send=send_hash)
+
+
 def prepare_account_exchanges(exchanges):
-    check_keys(exchanges, {"send"}, {"contract_receive", "contract_receive_page", "bind_short_handoff", "capture_receipts"})
+    check_keys(exchanges, {"send"}, SHORT_FUNDING_FIELDS | {
+        "contract_receive", "contract_receive_page", "bind_short_handoff", "capture_receipts",
+    })
     require(type(exchanges.get("bind_short_handoff", False)) is bool, "Invalid short handoff binding option")
+    if SHORT_FUNDING_FIELDS.intersection(exchanges):
+        require(SHORT_FUNDING_FIELDS <= exchanges.keys(), "Short funding requires the Create, receive and discovery page")
+        require(exchanges.get("bind_short_handoff") and "capture_receipts" in exchanges,
+                "Short funding requires handoff binding and account capture receipts")
     send = read_account_exchange(exchanges["send"])
-    linked_send = None
     if "contract_receive_page" in exchanges:
         require("contract_receive" in exchanges, "A PTLC receive page requires a by-hash receive exchange")
-        linked_send = send["block_hash"]
-        _, selected = select_ptlc_receive(exchanges["contract_receive_page"], linked_send)
-        require(exchanges["contract_receive"]["block_hash"] == selected,
-                "By-hash receive differs from the selected PTLC page block")
-    if "contract_receive" in exchanges:
-        receive = read_account_exchange(exchanges["contract_receive"], linked_send=linked_send)
+        send["contract_receive"] = read_selected_ptlc_receive(
+            exchanges["contract_receive_page"], exchanges["contract_receive"], send["block_hash"],
+        )
+    elif "contract_receive" in exchanges:
+        receive = read_account_exchange(exchanges["contract_receive"])
         require(receive["block_hash"] != send["block_hash"], "Account send and contract receive require distinct blocks")
         send["contract_receive"] = receive
     return send
@@ -217,7 +228,7 @@ def prepare_account_exchanges(exchanges):
 def check_account_capture_receipts(plan, exchanges):
     require("candidate_capture_plans" in plan, "Account capture receipts require the paired archive capture plans")
     references = exchanges["capture_receipts"]
-    selected = {"send", "contract_receive", "contract_receive_page"}.intersection(exchanges)
+    selected = (SHORT_FUNDING_FIELDS | {"send", "contract_receive", "contract_receive_page"}).intersection(exchanges)
     check_keys(references, selected)
     context = {"schema": ACCOUNT_CAPTURE_RECEIPT_SCHEMA, "action_permission": "none",
                "archive_plan_sha256": plan["candidate_capture_plans"]["primary"]["sha256"],
@@ -238,6 +249,17 @@ def bind_short_handoff(review, exchanges, send_hash):
     handoff = review.get("short_handoff")
     require(isinstance(handoff, dict), "Short handoff binding requires a short handoff input")
     linked = {"expected_short_block_hash": send_hash, "unlock_receive": receive}
+    if "short_create" in exchanges:
+        create = read_account_exchange(exchanges["short_create"])
+        create_receive = read_selected_ptlc_receive(
+            exchanges["short_create_receive_page"], exchanges["short_create_receive"], create["block_hash"],
+        )
+        block_hashes = {send_hash}
+        if receive is not None:
+            block_hashes.add(receive["block_hash"])
+        require(not block_hashes.intersection((create["block_hash"], create_receive["block_hash"])),
+                "Short funding and Unlock require distinct account blocks")
+        linked.update(create=exchanges["short_create"], create_receive=exchanges["short_create_receive"])
     require(all(handoff.get(key) in (None, value) for key, value in linked.items()),
             "Short handoff input differs from the selected PTLC receive or send")
     review["short_handoff"] = {**handoff, **linked}

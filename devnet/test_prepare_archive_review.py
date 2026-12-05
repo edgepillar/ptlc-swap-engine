@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from capture_candidate_page import account_capture_receipt
 from capture_page import PTLC_CONTRACT
 from prepare_archive_review import prepare
 from prepare_ptlc_receive_request import prepare as prepare_receive_request
@@ -407,6 +408,61 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         self.plan["account_exchanges"]["capture_receipts"] = verified
         self.plan.pop("candidate_capture_plans")
         with self.assertRaisesRegex(Refused, "require the paired archive capture plans"):
+            prepare(self.plan)
+
+    def test_binds_original_short_funding_exchanges_to_the_handoff(self):
+        self.candidate_capture_plans()
+        send = self.account_exchange("unlock", "8" * 64, 50)
+        create = self.account_exchange("create", "9" * 64, 52)
+        page = self.contract_page("d" * 64, create["block_hash"])
+        receive_fields = {"address": PTLC_CONTRACT, "blockType": 5, "fromBlockHash": create["block_hash"]}
+        receive = self.account_exchange("create-receive", page["end_hash"], 53, fields=receive_fields)
+        originals = {
+            "send": send, "short_create": create, "short_create_receive": receive, "short_create_receive_page": page,
+        }
+        selection = {"source_id": SOURCE, "end": END}
+        plan_digest = self.plan["candidate_capture_plans"]["primary"]["sha256"]
+
+        def retain_receipt(name, exchange, *, context=selection):
+            request, reply = (Path(exchange[stream]["path"]).read_bytes() for stream in ("request", "reply"))
+            return self.retain(f"{name}-capture.json", account_capture_receipt(context, plan_digest, request, reply))
+
+        receipts = {name: retain_receipt(name, exchange) for name, exchange in originals.items()}
+        exchanges = {**originals, "bind_short_handoff": True, "capture_receipts": receipts}
+        self.plan["account_exchanges"] = exchanges
+        self.plan["short_handoff"] = {"journal": "synthetic-journal"}
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["short_handoff"], {
+            "journal": "synthetic-journal", "create": create, "create_receive": receive,
+            "expected_short_block_hash": send["block_hash"], "unlock_receive": None,
+        })
+        self.assertEqual(prepared["signed_account_send"]["block_hash"], send["block_hash"])
+
+        self.plan["account_exchanges"] = {key: value for key, value in exchanges.items() if key != "capture_receipts"}
+        with self.assertRaisesRegex(Refused, "Short funding requires handoff binding and account capture receipts"):
+            prepare(self.plan)
+        self.plan["account_exchanges"] = {
+            key: value for key, value in exchanges.items() if key != "short_create_receive_page"
+        }
+        with self.assertRaisesRegex(Refused, "Short funding requires the Create, receive and discovery page"):
+            prepare(self.plan)
+        self.plan["account_exchanges"] = {**exchanges, "capture_receipts": {
+            **receipts, "short_create_receive": retain_receipt("other-tip", receive, context={**selection, "end": FIRST_END}),
+        }}
+        with self.assertRaisesRegex(Refused, "differs from the primary archive plan or original exchange"):
+            prepare(self.plan)
+        self.plan["account_exchanges"] = exchanges
+        self.plan["short_handoff"]["create"] = send
+        with self.assertRaisesRegex(Refused, "differs from the selected PTLC receive or send"):
+            prepare(self.plan)
+        del self.plan["short_handoff"]["create"]
+        wrong = self.account_exchange("wrong-create-receive", page["end_hash"], 53,
+                                      fields={**receive_fields, "fromBlockHash": send["block_hash"]})
+        self.plan["account_exchanges"] = {
+            **exchanges, "short_create_receive": wrong,
+            "capture_receipts": {**receipts, "short_create_receive": retain_receipt("wrong-link", wrong)},
+        }
+        with self.assertRaisesRegex(Refused, "does not link the selected PTLC receive and send"):
             prepare(self.plan)
 
 

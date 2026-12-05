@@ -511,6 +511,17 @@ selected archive. A null receive records the evidence selected for this
 review. Any later receive can be supplied for its own placement and execution
 checks.
 
+For the original short funding exchanges, also supply
+`account_exchanges.short_create`, `account_exchanges.short_create_receive`
+and `account_exchanges.short_create_receive_page`. Select the funding
+receive with the same account page procedure below, using the Create hash
+as `send_hash`. Supply the original request and reply pins and the capture
+receipt for each of these three inputs. The preparer checks their binding
+to the same primary capture plan and selected archive end as the Unlock
+read, then sets `short_handoff.create` and `short_handoff.create_receive`
+to the verified exchanges. The native reader checks the funding method,
+terms, placement and execution against the signed prefix.
+
 ### Select and verify the receive for a short Unlock
 
 Use `prepare_ptlc_receive_request.py RECEIVE_SELECTION.json` to prepare the
