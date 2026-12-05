@@ -423,6 +423,22 @@ receives were confirmed at momentum 388. Both roles reported the 1 ZNN
 and 1 QSR credits in the intended recipients' liquid balances.
 [Live v1a settlement evidence](../evidence/rc3-v1a-live-settlement.json).
 
+## Bitcoin regtest funding for v1b
+
+The v1b fixture uses Bitcoin Core 30.5 for ARM64 macOS. The local runner
+verified the release digest against the signed checksum manifest and
+verified the executable signatures. It started a fresh, wallet-disabled
+regtest with a loopback RPC listener, networking disabled and zero peers.
+
+A walletless fixture spend funded output zero with 1,000,000 satoshis at
+height 102. Its script matches the BIP341 NUMS two-leaf commitment with
+refund lock height 144. After reloading the exact retained blocks in a
+second regtest, Bitcoin Core reproduced and verified the Merkle block.
+The native reader replayed the capture, verified proof of work and
+matched the funded output to the v1b terms. The v1b claim, refund and
+paired NoM leg have separate acceptance checks.
+[Regtest funding evidence](../evidence/bitcoin-v1b-local-regtest-funding.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

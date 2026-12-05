@@ -1,0 +1,32 @@
+{
+  "application_core": "NO_GO",
+  "bitcoin_core": {
+    "archive_sha256": "4c69d3519af2dafe94b695a8c128dd7756a8ded73799fae609085f2e4aeb5a9e",
+    "platform": "arm64-apple-darwin",
+    "selected_valid_checksum_signatures": 4,
+    "version": "30.5"
+  },
+  "bitcoin_native_replay": {
+    "headers_checked": 103,
+    "merkle_block_sha256": "0d6ac5e2ddbc7dcc9621c46c5845070c0f0bc3c93dcffde9e6f0bf64d6137981",
+    "proof_of_work": "PASS",
+    "receipt_sha256": "e8ad5373dd72875eb823fa1fcc2794360c7cb6d0c7f655ec89f29f91c901113b",
+    "retained_manifest_sha256": "daf5a3ee454809df106353ffedd63855a3fd56b3d0e7b67826eee2e5011ffec7",
+    "status": "MATCHED_OUTPOINT"
+  },
+  "chain": "regtest",
+  "funding": {
+    "amount_sat": 1000000,
+    "block_hash": "23692bf1ecb0c99e7e3aa91adab9f3035b6479124c67a4f75e7690bb5194e975",
+    "height": 102,
+    "output_index": 0,
+    "raw_transaction_sha256": "b45cb2b18200799ac6b85f829a5460d3cdf2e43ab36e2451feeeea33317fd4fd",
+    "refund_height": 144,
+    "script_pubkey": "5120a1b3fc86aa5ac6874a94543f03cd4aa9a0add3684f48c06f717172b76b449b14",
+    "txid": "da0d07adfab9591950f4aed4597100ad58c3373e01d8250b72fd3bafd938c816"
+  },
+  "network_active": false,
+  "paired_nom_leg": "NOT_RUN",
+  "peers": 0,
+  "schema": "ptlc-bitcoin-v1b-local-regtest-funding-v1"
+}
