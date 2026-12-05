@@ -240,8 +240,35 @@ commands before its report writer failed. The recorded qualification checks
 the original command output and retains both failure states.
 [Native archive command evidence](evidence/nom-momentum-archive-native.json).
 
-The earlier offline workspace passed 264 tests across 18 harnesses, including both
-signed archive tests and the 262 previously qualified cases. The archive
+Engine `33fec1c25704958728ec557c8646c6382da2be1d` passed the same three
+tests with Rust 1.100.0 in the offline Linux ARM64 guest. The guest checked
+150 pinned workspace files before the locked release build. The retained
+record binds the selected engine and core revisions, boot inputs, and
+original command streams. This run uses the signed synthetic fixture.
+[Linux archive command evidence](evidence/nom-momentum-archive-native-linux-arm64.json).
+
+Use the Linux report's evidence revision to inspect the selected source and
+reported test membership from Git objects. The source-only check reports the
+original Linux streams as `NOT_SUPPLIED`.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --momentum-archive \
+  --core "$CORE_REPO" --source-only "$EVIDENCE_REVISION"
+```
+
+To check the original Linux run, supply the retained object directories for
+the boot capsule and the guest output. The checker compares the tested
+workspace, locked dependency graph, build harnesses and named results with
+the original streams.
+
+```sh
+python3 -B qualification/verify_nom_follow_up_linux.py --momentum-archive \
+  --core "$CORE_REPO" --object-root "$LINUX_ARCHIVE_OBJECTS" \
+  --object-root "$LINUX_BASE_OBJECTS"
+```
+
+The earlier offline workspace passed 264 tests across 18 harnesses, including
+both signed archive tests and the 262 previously qualified cases. The archive
 tests used the existing signed synthetic momentum fixture. They include a
 later query-time frontier, an incorrect prefix hash, incomplete or reordered
 records, a missing producer pin, and an altered signature.

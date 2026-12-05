@@ -1,0 +1,74 @@
+{
+  "application_core": "NO_GO",
+  "boot_assembly_command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 65,
+      "sha256": "6a4910ae4e8260a916436a007dc1b0f7f4166f36e599c3575d434059c3b545b9"
+    }
+  },
+  "boot_media": {
+    "accelerator": "tcg",
+    "base_capsule_sha256": "335e6e2b1aa004ef2e9335fafec60fd6b42e4147f33c14895fcbc447609e9a90",
+    "board": "virt",
+    "cargo_jobs": 4,
+    "cpu": "cortex-a72",
+    "cpu_count": 4,
+    "guest_init_sha256": "b3f5788ee6571a19625b84bfef96cce8745004e198f3bffb0785d6d09f4b3d4e",
+    "initramfs_bytes": 403570652,
+    "initramfs_sha256": "56a7401b93bd60c57476479e301582bce9e7b583b04d2b08a13cce8c54b8bf1d",
+    "kernel_sha256": "4ac63d06e6cf5820905ffa7741292cfbe90fb0cf1edba4c42e871f6daf699437",
+    "ram_mb": 8192,
+    "source_overlay_sha256": "87ed549487c0de03098ccbc2062506c3c8f1cf5466831f9a20f9f536d918f99e"
+  },
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 1031991,
+      "sha256": "5f2737cb7d184839c93897ec65d8356b7d0716fcf75c79aebcbbc166e7c8a3d0"
+    }
+  },
+  "compiled_harnesses": [
+    "ptlc_swap_engine",
+    "review_cli"
+  ],
+  "compiler_host": "aarch64-unknown-linux-musl",
+  "guest": "Linux 6.18.60-0-virt aarch64",
+  "independent_review": "NOT_ESTABLISHED",
+  "kernel_bytes": 10416640,
+  "macos_momentum_archive_record_sha256": "c0d8f3979329622fe28736cd72de3bd2b28f84db2e66aa9951fb1b16322d4e44",
+  "qemu_version": "QEMU emulator version 11.1.1",
+  "rust_version": "1.100.0",
+  "schema": "ptlc-nom-momentum-archive-native-linux-arm64-v1",
+  "source_manifest_bytes": 16833,
+  "source_manifest_sha256": "d2d4e2eabc721bd587e26f478a6d24ae156b29989c6d36fb1da06692f003e95c",
+  "subject_revisions": {
+    "ptlc-crypto-core": "f2df2a5832f2d3bae7f7fcd723899518e05037a5",
+    "ptlc-swap-engine": "33fec1c25704958728ec557c8646c6382da2be1d"
+  },
+  "target_graph": {
+    "dependency_count": 153,
+    "normalized_graph_sha256": "1e8dbac11cdade54b730dc58c3e7a5905178e62463966e960c9fad83e60c0a04",
+    "package_count": 81
+  },
+  "tests": {
+    "ptlc_swap_engine": [
+      "tests::view_tests::signed_archive_checks_membership_through_an_exact_historical_end",
+      "tests::view_tests::signed_archive_refuses_incomplete_pages_and_unselected_records"
+    ],
+    "review_cli": [
+      "momentum_archive_review_binds_exchange_and_exact_prefix_membership"
+    ]
+  },
+  "workspace_lock_sha256": "e8bf91e7d89c4ccb57f6fa2d89d47dca5b397ec70dca3a5794e2d93b938e739e"
+}

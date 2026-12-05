@@ -212,6 +212,70 @@ def check(object_roots, engine, core):
     return verify_archived_run(object_roots, engine, core, selected, older, reinclusion["workspace_lock_sha256"])
 
 
+def check_momentum_archive(object_roots, engine, core, *, evidence_revision=None):
+    path = "evidence/nom-momentum-archive-native.json"
+    linux_path = "evidence/nom-momentum-archive-native-linux-arm64.json"
+    if evidence_revision is None:
+        linux_raw = read_file(engine / linux_path)
+        mac_record = read_file(engine / path)
+    else:
+        require(not object_roots and GIT_ID.fullmatch(evidence_revision), "Invalid momentum archive evidence revision")
+        linux_raw = read_blob(engine, evidence_revision, linux_path)
+        mac_record = read_blob(engine, evidence_revision, path)
+    selected = json.loads(linux_raw)
+    require(selected["schema"] == "ptlc-nom-momentum-archive-native-linux-arm64-v1"
+            and selected["application_core"] == "NO_GO"
+            and selected["independent_review"] == "NOT_ESTABLISHED", "Momentum archive review scope differs")
+    revisions = selected["subject_revisions"]
+    require(set(revisions) == {"ptlc-swap-engine", "ptlc-crypto-core"}
+            and all(GIT_ID.fullmatch(rev) for rev in revisions.values()), "Invalid momentum archive source revisions")
+    revision = revisions["ptlc-swap-engine"]
+    mac_raw = read_blob(engine, revision, path)
+    require(mac_raw == mac_record and sha256(mac_raw) == selected["macos_momentum_archive_record_sha256"],
+            "macOS momentum archive receipt differs")
+    mac = json.loads(mac_raw)
+    require(mac["schema"] == "ptlc-nom-momentum-archive-native-v1"
+            and mac["base_revisions"]["ptlc-crypto-core"] == revisions["ptlc-crypto-core"]
+            and GIT_ID.fullmatch(mac["base_revisions"]["ptlc-swap-engine"]), "Momentum archive source pins differ")
+    base = mac["base_revisions"]["ptlc-swap-engine"]
+    require(git(engine, "rev-parse", revision + "^").decode("ascii").strip() == base,
+            "Momentum archive source parent differs")
+    check_projection(engine, revision, base, mac["candidate_files_sha256"])
+    harnesses = {name: HARNESS_STAGES[name] for name in ("ptlc_swap_engine", "review_cli")}
+    require(selected["tests"] == mac["tests"] and selected["tests"].keys() == harnesses.keys()
+            and selected["compiled_harnesses"] == sorted(harnesses), "Momentum archive test selection differs")
+
+    if evidence_revision is not None:
+        require(git(engine, "merge-base", revision, evidence_revision).decode("ascii").strip() == revision,
+                "Momentum archive evidence does not contain the tested source")
+        expected = workspace_files(engine, core, revisions)
+        manifest = source_inventory(expected)
+        require(len(manifest) == selected["source_manifest_bytes"]
+                and sha256(manifest) == selected["source_manifest_sha256"], "Linux source inventory pin differs")
+        require(sha256(expected["Cargo.lock"]) == selected["workspace_lock_sha256"] == mac["workspace_lock_sha256"],
+                "Linux follow-up lock differs")
+        check_command(selected["command"])
+        check_command(selected["boot_assembly_command"])
+        return {"application_core": "NO_GO", "independent_review": "NOT_ESTABLISHED",
+                "evidence_revision": evidence_revision, "subject_revisions": revisions,
+                "source_inventory": "MATCHED", "source_files": len(expected), "original_linux_streams": "NOT_SUPPLIED",
+                "reported_linux_tests": sum(map(len, selected["tests"].values()))}
+
+    older = json.loads(read_blob(engine, revision, "evidence/nom-early-handoff-native-linux-arm64.json"))
+    media = selected["boot_media"]
+    kernel_size = selected["kernel_bytes"]
+    require(media["kernel_sha256"] == older["guest_kernel_sha256"]
+            and all(HEX_SHA256.fullmatch(media[name]) for name in ("kernel_sha256", "source_overlay_sha256"))
+            and type(kernel_size) is int and 0 < kernel_size < 16 * 1024 * 1024, "Momentum archive boot inputs differ")
+    read_stream(object_roots, {"sha256": media["kernel_sha256"], "bytes": kernel_size})
+    assembly = selected["boot_assembly_command"]
+    check_command(assembly)
+    require(read_stream(object_roots, assembly["stdout"]) == (media["initramfs_sha256"] + "\n").encode("ascii"),
+            "Linux boot assembly output differs")
+    read_stream(object_roots, assembly["stderr"])
+    return verify_archived_run(object_roots, engine, core, selected, older, mac["workspace_lock_sha256"], harnesses)
+
+
 def check_zero_amount(object_roots, engine, core):
     evidence = engine / "evidence"
     selected = json.loads(read_file(evidence / "nom-zero-amount-native-linux-arm64.json"))
@@ -443,6 +507,7 @@ if __name__ == "__main__":
     parser.add_argument("--core", type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--zero-amount", action="store_true", help="Verify the zero-amount recovery selection")
+    selection.add_argument("--momentum-archive", action="store_true", help="Verify the signed momentum archive run")
     selection.add_argument("--selected-handoff", dest="handoff_scope", action="store_const", const="selected-handoff",
                            help="Verify the selected handoff recovery tests")
     selection.add_argument("--handoff-candidate", dest="handoff_scope", action="store_const", const="handoff-candidate",
@@ -474,11 +539,13 @@ if __name__ == "__main__":
     selection.add_argument("--retained-handoff-reconciliation", dest="handoff_scope", action="store_const",
                            const="retained-handoff-reconciliation", help="Verify retained handoff reconciliation test streams")
     args = parser.parse_args()
-    if args.source_only is not None and args.handoff_scope not in RECEIPT_SCOPES:
-        parser.error("--source-only requires a handoff receipt selection")
+    if args.source_only is not None and not (args.momentum_archive or args.handoff_scope in RECEIPT_SCOPES):
+        parser.error("--source-only requires a momentum archive or handoff receipt selection")
     try:
         if args.zero_amount:
             result = check_zero_amount(args.object_root, ENGINE, args.core)
+        elif args.momentum_archive:
+            result = check_momentum_archive(args.object_root, ENGINE, args.core, evidence_revision=args.source_only)
         elif args.handoff_scope:
             result = check_selected_handoff(args.object_root, ENGINE, args.core, scope=args.handoff_scope,
                                             evidence_revision=args.source_only)
