@@ -8,28 +8,20 @@ pub(crate) fn compare(left: &Review, right: &Review) -> Result<Value, &'static s
         return Err("bitcoin_compare_settlement_binding");
     }
     let same_policy = left.policy == right.policy;
-    let same_nom_selection = left.nom.anchor == right.nom.anchor && match (left.nom.view, right.nom.view) {
-        (NomView::History { producer_selection: a, .. }, NomView::History { producer_selection: b, .. }) => a == b,
-        (NomView::Archive { manifest_sha256: a, .. }, NomView::Archive { manifest_sha256: b, .. }) => a == b,
-        _ => false,
-    };
+    let relation = (left.nom.anchor == right.nom.anchor)
+        .then(|| left.nom.view.checkpoint_relation(right.nom.view)).flatten();
+    let same_nom_selection = relation.is_some();
     let (status, condition_relation) = match (same_policy, same_nom_selection) {
         (false, _) => ("policy_changed", None),
         (true, false) => ("nom_selection_changed", None),
         (true, true) => ("compared", Some(condition_relation(left.conditions_met(), right.conditions_met()))),
-    };
-    let nom_checkpoint_relation = match (same_nom_selection, left.nom.view, right.nom.view) {
-        (false, _, _) => "different_selection",
-        (true, NomView::History { checkpoint: a, .. }, NomView::History { checkpoint: b, .. }) =>
-            if a.digest == b.digest { "same_checkpoint" } else { "different_checkpoints" },
-        (true, _, _) => "same_archive_manifest",
     };
     Ok(json!({
         "scope":"caller_selected_bitcoin_regtest_and_nom_view_pairs","status":status,
         "binding":left.binding(),"successor_minima_match":same_policy,
         "condition_relation":condition_relation,
         "bitcoin_placement_relation":completion_placement_relation(left.bitcoin.claim, right.bitcoin.claim),
-        "nom_checkpoint_relation":nom_checkpoint_relation,
+        "nom_checkpoint_relation":relation.unwrap_or("different_selection"),
         "nom_receive_placement_relation":same_nom_selection.then(|| receive_relation(left.nom.receive, right.nom.receive)),
         "left":side(left),"right":side(right),
         "cross_chain_clock_binding":"not_established","canonicality":"not_established","finality":"not_established",

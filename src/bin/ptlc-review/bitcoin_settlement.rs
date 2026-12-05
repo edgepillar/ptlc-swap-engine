@@ -47,6 +47,30 @@ impl NomView {
             Self::Archive { tip, .. } => tip,
         }
     }
+
+    pub(super) fn checkpoint_relation(self, other: Self) -> Option<&'static str> {
+        match (self, other) {
+            (Self::History { checkpoint: a, producer_selection: a_selection },
+                Self::History { checkpoint: b, producer_selection: b_selection }) if a_selection == b_selection =>
+                Some(if a.digest == b.digest { "same_checkpoint" } else { "different_checkpoints" }),
+            (Self::Archive { manifest_sha256: a, .. }, Self::Archive { manifest_sha256: b, .. }) if a == b =>
+                Some("same_archive_manifest"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn attach_binding(self, report: &mut Value) {
+        match self {
+            Self::History { checkpoint, producer_selection } => {
+                report["checkpoint"] = json!(hex(&checkpoint.digest));
+                report["snapshot"] = json!(hex(&checkpoint.snapshot));
+                report["producer_selection"] = json!(hex(&producer_selection));
+            }
+            Self::Archive { manifest_sha256, .. } => {
+                report["archive_manifest_sha256"] = json!(hex(&manifest_sha256));
+            }
+        }
+    }
 }
 
 pub(super) struct Review {

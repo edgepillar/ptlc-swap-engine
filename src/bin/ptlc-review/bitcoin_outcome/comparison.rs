@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{AnchorPin, Checkpoint, CrossChainTerms, NomReceive, Outcome, Policy, Spend, hex, momentum};
+use super::{AnchorPin, CrossChainTerms, NomReceive, NomView, Outcome, Policy, Spend, hex, momentum};
 use crate::bitcoin_comparison::completion_placement_relation;
 
 pub(crate) struct Selection {
@@ -14,8 +14,7 @@ pub(crate) struct Selection {
     pub(super) bitcoin_met: bool,
     pub(super) nom: Option<(Outcome, NomReceive)>,
     pub(super) nom_anchor: AnchorPin,
-    pub(super) nom_checkpoint: Checkpoint,
-    pub(super) nom_producer_selection: [u8; 32],
+    pub(super) nom_view: NomView,
     pub(super) nom_depth: Option<u64>,
     pub(super) nom_met: bool,
 }
@@ -26,20 +25,17 @@ pub(crate) fn compare(left: &Selection, right: &Selection) -> Result<Value, &'st
     }
     let bitcoin_minimum_matches = left.policy.minimum_bitcoin_successors == right.policy.minimum_bitcoin_successors;
     let nom_minimum_matches = left.policy.minimum_nom_successors == right.policy.minimum_nom_successors;
-    let same_nom_selection = left.nom_anchor == right.nom_anchor && left.nom_producer_selection == right.nom_producer_selection;
+    let relation = (left.nom_anchor == right.nom_anchor)
+        .then(|| left.nom_view.checkpoint_relation(right.nom_view)).flatten();
+    let same_nom_selection = relation.is_some();
     let comparable = bitcoin_minimum_matches && nom_minimum_matches && same_nom_selection;
-    let nom_checkpoint_relation = match (same_nom_selection, left.nom_checkpoint.digest == right.nom_checkpoint.digest) {
-        (false, _) => "different_selection",
-        (true, true) => "same_checkpoint",
-        (true, false) => "different_checkpoints",
-    };
     Ok(json!({
         "scope":"caller_selected_bitcoin_regtest_and_nom_view_pairs",
         "status":if comparable { "compared" } else { "partially_compared" },
         "binding":left.terms.binding_report(&left.adaptor_point),
         "bitcoin_minimum_matches":bitcoin_minimum_matches,"nom_minimum_matches":nom_minimum_matches,
         "bitcoin_placement_relation":bitcoin_relation(left.bitcoin, right.bitcoin),
-        "nom_checkpoint_relation":nom_checkpoint_relation,
+        "nom_checkpoint_relation":relation.unwrap_or("different_selection"),
         "nom_placement_relation":same_nom_selection.then(|| nom_relation(left.nom, right.nom)),
         "bitcoin_depth_relation":bitcoin_minimum_matches.then(|| depth_relation(left.bitcoin_met, right.bitcoin_met)),
         "nom_depth_relation":(nom_minimum_matches && same_nom_selection).then(|| depth_relation(left.nom_met, right.nom_met)),
@@ -88,13 +84,14 @@ fn side(view: &Selection) -> Value {
         "outcome":outcome.name(),"send_hash":hex(&receive.send),"receive_hash":hex(&receive.receive),
         "included_at":momentum(receive.included_at),
     }));
-    json!({
+    let mut report = json!({
         "observed_pattern":view.pattern,"paired_depth_met":view.bitcoin_met && view.nom_met,
         "bitcoin":{"placement":bitcoin,"archive_sha256":hex(&view.bitcoin_archive),"successors":view.bitcoin_depth,
             "minimum_successors":view.policy.minimum_bitcoin_successors,"minimum_met":view.bitcoin_met},
-        "nom":{"placement":nom,"checkpoint":hex(&view.nom_checkpoint.digest),"snapshot":hex(&view.nom_checkpoint.snapshot),
-            "source_id":hex(&view.nom_anchor.source_id),"anchor":momentum(view.nom_anchor.anchor),
-            "producer_selection":hex(&view.nom_producer_selection),"successors":view.nom_depth,
+        "nom":{"placement":nom,"source_id":hex(&view.nom_anchor.source_id),"anchor":momentum(view.nom_anchor.anchor),
+            "successors":view.nom_depth,
             "minimum_successors":view.policy.minimum_nom_successors,"minimum_met":view.nom_met},
-    })
+    });
+    view.nom_view.attach_binding(&mut report["nom"]);
+    report
 }

@@ -900,7 +900,9 @@ remain unestablished, and the report authorizes no action.
 ### Identify the observed outcome across both views
 
 Set `cross_chain_outcome` with the same successor minima, complete regtest
-archive and pinned NoM Create confirmation. Supply the available Bitcoin
+archive and pinned NoM Create confirmation. For a signed NoM archive, use
+`archived_confirmation` as described for settlement and refund. The outcome
+report binds the selected manifest SHA-256 and tip. Supply the available Bitcoin
 and NoM observations. A Bitcoin claim counts only with verified adaptor
 completion placement for the selected pre-signature and full point. A
 Bitcoin refund requires the exact locked-path witness and a satisfied lock
@@ -920,10 +922,17 @@ claim template, pre-signature and full point must bind both proofs. The
 comparison distinguishes verified outcomes, exact positions, reinclusions
 and placements present in only one view. It compares each depth result
 when the corresponding minimum matches. A changed NoM anchor, source or
-producer selection prevents NoM placement and depth comparisons. The joint
-depth comparison requires both minima and the NoM selection to match.
+producer selection prevents NoM placement and depth comparisons in histories.
+Archived outcomes require an identical NoM anchor, source and manifest
+digest for those comparisons. A history and an archive support a Bitcoin
+comparison only. The joint depth comparison requires both minima and the
+NoM selection to match.
 Comparison receipts and evidence history replay bind the explicit opt-in to
 both proof receipts. Chain removal requires separate evidence.
+
+The [archived outcome replay](evidence/bitcoin-v1b-archived-outcomes.json)
+records both claims and both refunds for the two retained v1b swaps. It
+also records the comparison receipts and the missing-credit controls.
 
 ## Recovery and handoff
 

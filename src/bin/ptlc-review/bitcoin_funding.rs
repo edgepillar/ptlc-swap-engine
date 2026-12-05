@@ -558,15 +558,12 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                     nom);
             }
             if let Some(options) = input.cross_chain_outcome {
-                let required = "bitcoin_cross_chain_outcome_nom_required";
-                let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or(required)?;
-                let (anchor, confirmed) = nom.confirmed.as_ref().ok_or(required)?;
+                let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).and_then(NomFundingContext::outcome_evidence)
+                    .ok_or("bitcoin_cross_chain_outcome_nom_required")?;
                 let (outcome, comparison) = bitcoin_outcome::review(options,
                     bitcoin_outcome::BitcoinEvidence { window, archive_sha256: archive.archive_sha256,
                         archive_status: archive_outcome(resolved).0, claim: placement.as_ref(), refund },
-                    bitcoin_outcome::NomEvidence { anchor: *anchor, checkpoint: confirmed.checkpoint,
-                        producer_selection: confirmed.producer_selection, unlock: confirmed.unlock.as_ref(),
-                        reclaim: confirmed.reclaim.as_ref(), terms: nom.terms, adaptor_point: nom.adaptor_point })?;
+                    nom)?;
                 document["cross_chain_outcome"] = outcome;
                 cross_chain_outcome = comparison;
             }
@@ -868,29 +865,31 @@ struct ArchivedNomResolution {
 
 impl NomFundingContext {
     fn settlement_evidence(&self) -> Option<bitcoin_settlement::NomEvidence<'_>> {
-        use bitcoin_settlement::NomView;
-        let (anchor, view, unlock) = if let Some(archived) = &self.archived {
-            (archived.anchor, archived.view, archived.unlock.as_ref()?)
-        } else {
-            let (anchor, checked) = self.confirmed.as_ref()?;
-            let view = NomView::History { checkpoint: checked.checkpoint, producer_selection: checked.producer_selection };
-            (*anchor, view, checked.unlock.as_ref()?)
-        };
+        let evidence = self.outcome_evidence()?;
         Some(bitcoin_settlement::NomEvidence {
-            anchor, view, unlock, terms: self.terms, adaptor_point: self.adaptor_point,
+            anchor: evidence.anchor, view: evidence.view, unlock: evidence.unlock?,
+            terms: evidence.terms, adaptor_point: evidence.adaptor_point,
         })
     }
 
     fn refund_evidence(&self) -> Option<bitcoin_refund_pair::NomEvidence<'_>> {
+        let evidence = self.outcome_evidence()?;
+        Some(bitcoin_refund_pair::NomEvidence {
+            anchor: evidence.anchor, view: evidence.view, reclaim: evidence.reclaim,
+            terms: evidence.terms, adaptor_point: evidence.adaptor_point,
+        })
+    }
+
+    fn outcome_evidence(&self) -> Option<bitcoin_outcome::NomEvidence<'_>> {
         use bitcoin_settlement::NomView;
-        let (anchor, view, reclaim) = if let Some(archived) = &self.archived {
-            (archived.anchor, archived.view, archived.reclaim.as_ref())
+        let (anchor, view, unlock, reclaim) = if let Some(archived) = &self.archived {
+            (archived.anchor, archived.view, archived.unlock.as_ref(), archived.reclaim.as_ref())
         } else {
             let (anchor, checked) = self.confirmed.as_ref()?;
             let view = NomView::History { checkpoint: checked.checkpoint, producer_selection: checked.producer_selection };
-            (*anchor, view, checked.reclaim.as_ref())
+            (*anchor, view, checked.unlock.as_ref(), checked.reclaim.as_ref())
         };
-        Some(bitcoin_refund_pair::NomEvidence { anchor, view, reclaim, terms: self.terms, adaptor_point: self.adaptor_point })
+        Some(bitcoin_outcome::NomEvidence { anchor, view, unlock, reclaim, terms: self.terms, adaptor_point: self.adaptor_point })
     }
 }
 

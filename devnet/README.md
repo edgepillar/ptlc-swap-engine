@@ -771,6 +771,13 @@ The original history-based report bytes still match. Omitting the funder
 receive leaves the NoM side unestablished even at a zero successor minimum.
 [Paired refund archive replay](../evidence/bitcoin-v1b-paired-refund-archive-replay.json).
 
+The unified outcome reader verified the original claim and refund receipts
+before classifying the two distinct swaps from both archive sources.
+Comparison retained the Bitcoin placements across both sources. NoM
+placement and paired depth comparisons required the same selected NoM
+archive. Removing the NoM credit left a Bitcoin-only placement in
+each swap. [Archived outcome replay](../evidence/bitcoin-v1b-archived-outcomes.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

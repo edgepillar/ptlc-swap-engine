@@ -5,14 +5,14 @@ use ptlc_swap_engine::{
     payout::Observation,
     reclaim::Progress as ReclaimProgress,
     view::MomentumId,
-    view_history::{AnchorPin, Checkpoint},
+    view_history::AnchorPin,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
     bitcoin_funding::{CompletionPlacement, CrossChainTerms, inclusion_clock_report},
-    bitcoin_settlement::Policy,
+    bitcoin_settlement::{NomView, Policy},
     config::hex,
     observation_report::momentum,
 };
@@ -38,8 +38,7 @@ pub(super) struct BitcoinEvidence<'a> {
 
 pub(super) struct NomEvidence<'a> {
     pub anchor: AnchorPin,
-    pub checkpoint: Checkpoint,
-    pub producer_selection: [u8; 32],
+    pub view: NomView,
     pub unlock: Option<&'a unlock::SelectedReview>,
     pub reclaim: Option<&'a reclaim::SelectedReview>,
     pub terms: CrossChainTerms,
@@ -106,7 +105,7 @@ pub(super) fn review(options: Options, bitcoin: BitcoinEvidence<'_>, nom: NomEvi
         _ => None,
     };
     let nom_outcome = select(claim_credit, refund_credit)?;
-    let nom_depth = nom_outcome.and_then(|(_, receive)| nom.checkpoint.tip.height.checked_sub(receive.included_at.height));
+    let nom_depth = nom_outcome.and_then(|(_, receive)| nom.view.tip().height.checked_sub(receive.included_at.height));
     let nom_met = nom_depth.is_some_and(|depth| depth >= policy.minimum_nom_successors);
     let bitcoin_kind = bitcoin_outcome.map(|(kind, _)| kind);
     let nom_kind = nom_outcome.map(|(kind, _)| kind);
@@ -131,21 +130,20 @@ pub(super) fn review(options: Options, bitcoin: BitcoinEvidence<'_>, nom: NomEvi
         "nom":{"outcome":nom_kind.map(Outcome::name),"placement":nom_outcome.map(|(_, receive)| json!({
                 "send_hash":hex(&receive.send),"receive_hash":hex(&receive.receive),"included_at":momentum(receive.included_at),
             })),
-            "checkpoint":hex(&nom.checkpoint.digest),"snapshot":hex(&nom.checkpoint.snapshot),"tip":momentum(nom.checkpoint.tip),
-            "source_id":hex(&nom.anchor.source_id),"anchor":momentum(nom.anchor.anchor),"producer_selection":hex(&nom.producer_selection),
+            "tip":momentum(nom.view.tip()),"source_id":hex(&nom.anchor.source_id),"anchor":momentum(nom.anchor.anchor),
             "unlock_reviewed":nom.unlock.is_some(),"reclaim_reviewed":nom.reclaim.is_some(),
             "successors":nom_depth,"minimum_successors":policy.minimum_nom_successors,"minimum_met":nom_met},
         "cross_chain_clock_binding":"not_established","canonicality":"not_established","finality":"not_established",
         "action_permission":"none",
     });
+    nom.view.attach_binding(&mut report["nom"]);
     let comparison = options.compare_outcomes.then(|| {
         report["comparison_requested"] = json!(true);
         Selection {
             policy, terms: nom.terms, adaptor_point: nom.adaptor_point, pattern,
             bitcoin: bitcoin_outcome.map(|(kind, (spend, _))| (kind, spend)),
             bitcoin_archive: bitcoin.archive_sha256, bitcoin_depth, bitcoin_met,
-            nom: nom_outcome, nom_anchor: nom.anchor, nom_checkpoint: nom.checkpoint,
-            nom_producer_selection: nom.producer_selection, nom_depth, nom_met,
+            nom: nom_outcome, nom_anchor: nom.anchor, nom_view: nom.view, nom_depth, nom_met,
         }
     });
     Ok((report, comparison))

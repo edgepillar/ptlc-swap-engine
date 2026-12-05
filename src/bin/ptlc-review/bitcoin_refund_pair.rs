@@ -63,16 +63,7 @@ pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence, nom: NomEvidence<
     let mut nom_report = json!({"status":nom_status,"receive":receive,"tip":momentum(nom.view.tip()),
         "source_id":hex(&nom.anchor.source_id),"anchor":momentum(nom.anchor.anchor),
         "successors":nom_successors,"minimum_successors":policy.minimum_nom_successors,"minimum_met":nom_met});
-    match nom.view {
-        NomView::History { checkpoint, producer_selection } => {
-            nom_report["checkpoint"] = json!(hex(&checkpoint.digest));
-            nom_report["snapshot"] = json!(hex(&checkpoint.snapshot));
-            nom_report["producer_selection"] = json!(hex(&producer_selection));
-        }
-        NomView::Archive { manifest_sha256, .. } => {
-            nom_report["archive_manifest_sha256"] = json!(hex(&manifest_sha256));
-        }
-    }
+    nom.view.attach_binding(&mut nom_report);
     json!({
         "scope":"caller_selected_bitcoin_regtest_and_nom_views","status":status,
         "binding":nom.terms.binding_report(&nom.adaptor_point),
