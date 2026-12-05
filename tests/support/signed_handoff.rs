@@ -569,6 +569,9 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     assert_eq!(confirmed["signed_account_send"]["through_end"],
         json!({"status":"in_selected_view", "momentum":position(point(&included))}));
     assert_eq!(confirmed["action_permission"], "none");
+    let missing_settlement = Command::new(env!("CARGO_BIN_EXE_ptlc-review")).arg("--check-handoff-settlement")
+        .arg(&input).arg(&receipt_path).arg(&pins_path).arg(&archive_input).output().unwrap();
+    observe_error(missing_settlement, "handoff_settlement_evidence_required");
     archive["earlier"] = position(confirmation);
     observe_error(check_inclusion(&archive), "handoff_inclusion_reviewed_tip");
     fs::remove_dir_all(root).unwrap();

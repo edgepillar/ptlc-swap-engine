@@ -19,6 +19,7 @@ pub(super) enum Mode<'a> {
     Inspect,
     Submission(&'a Path),
     Inclusion(&'a Path),
+    Settlement(&'a Path),
 }
 
 #[derive(Deserialize)]
@@ -49,13 +50,17 @@ struct ShortConfirmationPin {
 }
 
 impl ShortConfirmationPin {
-    fn check(&self, draft: &Value, short_expires_at: u64) -> Result<Value, &'static str> {
-        let timestamp = self.short_send_timestamp.get();
-        let selected = report::short_send_confirmation(Some(ShortSendConfirmation {
+    fn confirmation(&self, expires_at: u64) -> ShortSendConfirmation {
+        ShortSendConfirmation {
             block_hash: self.short_block_hash.0, included_at: self.short_included_at.into(),
-            timestamp, expires_at: short_expires_at,
-        }));
-        if timestamp >= short_expires_at || draft["long_confirmation_after_verified_send"]["short_confirmation"] != selected {
+            timestamp: self.short_send_timestamp.get(), expires_at,
+        }
+    }
+
+    fn check(&self, draft: &Value, short_expires_at: u64) -> Result<Value, &'static str> {
+        let confirmation = self.confirmation(short_expires_at);
+        let selected = report::short_send_confirmation(Some(confirmation));
+        if confirmation.timestamp >= short_expires_at || draft["long_confirmation_after_verified_send"]["short_confirmation"] != selected {
             return Err("handoff_short_confirmation_mismatch");
         }
         Ok(selected)
@@ -138,7 +143,7 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
     if saved.digest != pins.receipt_digest.0 {
         return Err("preflight_receipt_digest_mismatch");
     }
-    if matches!(mode, Mode::Inspect | Mode::Submission(_) | Mode::Inclusion(_)) {
+    if matches!(mode, Mode::Inspect | Mode::Submission(_) | Mode::Inclusion(_) | Mode::Settlement(_)) {
         check_handoff_receipt_context(&inputs, &expected, &saved)?;
         let confirmation = pins.short_confirmation.as_ref().map(|pin|
             pin.check(&saved.document["payload"]["report"], inputs.funding.short.expires_at)).transpose()?;
@@ -152,15 +157,28 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
             }
             return submission::check(path, inputs.terms.chain_id, &expected, &inspected["verified_prefix"]["checkpoint"]);
         }
-        if let Mode::Inclusion(path) = mode {
+        if let Mode::Inclusion(path) | Mode::Settlement(path) = mode {
+            let settlement = matches!(mode, Mode::Settlement(_));
             if inspected["status"] != "recorded_match" {
-                return Err("handoff_inclusion_record_required");
+                return Err(if settlement { "handoff_settlement_record_required" } else { "handoff_inclusion_record_required" });
             }
             let reviewed_tip: Momentum = serde_json::from_value(saved.document["payload"]["report"]["head"]["tip"].clone())
                 .map_err(|_| "handoff_inclusion_reviewed_tip")?;
             let producers = inputs.producer_pins(pins.producer_selection.0)?;
-            let mut outcome = nom_momentum_archive::check_handoff_inclusion(path, reviewed_tip.into(), &producers, expected.block_hash)?;
-            outcome["journal_checkpoint"] = inspected["verified_prefix"]["checkpoint"].clone();
+            let checkpoint = &inspected["verified_prefix"]["checkpoint"];
+            let mut outcome = if settlement {
+                let journal_checkpoint = checkpoint.as_str().and_then(Hex::<32>::parse)
+                    .ok_or("handoff_settlement_journal_checkpoint")?;
+                let short = pins.short_confirmation.as_ref().ok_or("handoff_settlement_short_confirmation_required")?
+                    .confirmation(inputs.funding.short.expires_at);
+                nom_momentum_archive::check_handoff_settlement(path, &producers, &nom_momentum_archive::RecordedSettlement {
+                    reviewed_tip: reviewed_tip.into(), journal_checkpoint: journal_checkpoint.0,
+                    terms_binding: pins.terms_binding.0, short, long_block_hash: expected.block_hash,
+                })?
+            } else {
+                nom_momentum_archive::check_handoff_inclusion(path, reviewed_tip.into(), &producers, expected.block_hash)?
+            };
+            outcome["journal_checkpoint"] = checkpoint.clone();
             outcome["review_receipt_digest"] = json!(hex(&expected.review_receipt_digest));
             return Ok(outcome);
         }

@@ -372,6 +372,7 @@ fn main() -> ExitCode {
         Some(arg) if arg == "--inspect-handoff-selection" => "ptlc-nom-handoff-selection-inspection-error-v1",
         Some(arg) if arg == "--check-handoff-submission" => "ptlc-nom-handoff-submission-check-error-v1",
         Some(arg) if arg == "--check-handoff-inclusion" => "ptlc-nom-handoff-inclusion-check-error-v1",
+        Some(arg) if arg == "--check-handoff-settlement" => "ptlc-nom-handoff-settlement-check-error-v1",
         Some(arg) if arg == "--bitcoin-funding" => "ptlc-bitcoin-funding-error-v1",
         Some(arg) if arg == "--bitcoin-funding-proof" => "ptlc-bitcoin-funding-proof-error-v1",
         Some(arg) if arg == "--bitcoin-regtest-observe" || arg == "--bitcoin-regtest-replay" =>
@@ -402,6 +403,7 @@ fn main() -> ExitCode {
                 "       ptlc-review --inspect-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json\n",
                 "       ptlc-review --check-handoff-submission REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json EXCHANGE.json\n",
                 "       ptlc-review --check-handoff-inclusion REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json ARCHIVE_CONFIG.json\n",
+                "       ptlc-review --check-handoff-settlement REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json ARCHIVE_CONFIG.json\n",
                 "       ptlc-review --compare LEFT_CONFIG.json RIGHT_CONFIG.json\n",
                 "       ptlc-review --compare-captures CAPTURE_COMPARISON_CONFIG.json\n",
                 "       ptlc-review --nom-momentum-archive ARCHIVE_CONFIG.json\n",
@@ -450,11 +452,16 @@ fn main() -> ExitCode {
                 else { handoff_preflight::Mode::Check };
             handoff_preflight::run(Path::new(&path), Path::new(&receipt), Path::new(&pins), mode)
         }
-        (Some(flag), Some(path), Some(receipt), Some(pins), Some(exchange))
-            if matches!(flag.to_str(), Some("--check-handoff-submission" | "--check-handoff-inclusion")) && args.next().is_none() =>
+        (Some(flag), Some(path), Some(receipt), Some(pins), Some(evidence))
+            if matches!(flag.to_str(), Some("--check-handoff-submission" | "--check-handoff-inclusion" | "--check-handoff-settlement"))
+                && args.next().is_none() =>
         {
-            let mode = if flag == "--check-handoff-submission" { handoff_preflight::Mode::Submission(Path::new(&exchange)) }
-                else { handoff_preflight::Mode::Inclusion(Path::new(&exchange)) };
+            let evidence = Path::new(&evidence);
+            let mode = match flag.to_str() {
+                Some("--check-handoff-submission") => handoff_preflight::Mode::Submission(evidence),
+                Some("--check-handoff-inclusion") => handoff_preflight::Mode::Inclusion(evidence),
+                _ => handoff_preflight::Mode::Settlement(evidence),
+            };
             handoff_preflight::run(Path::new(&path), Path::new(&receipt), Path::new(&pins), mode)
         }
         (Some(flag), Some(left), Some(right), None, None) if flag == "--compare" => {
@@ -532,6 +539,7 @@ fn main() -> ExitCode {
             && path != "--record-handoff-selection" && path != "--inspect-handoff-selection"
             && path != "--check-handoff-submission"
             && path != "--check-handoff-inclusion"
+            && path != "--check-handoff-settlement"
             && path != "--compare" && path != "--compare-captures" && path != "--nom-momentum-archive"
             && path != "--nom-momentum-archive-receipt" && path != "--verify-nom-momentum-archive-receipt"
             && path != "--capture-comparison-inventory" && path != "--capture-comparison-receipt"

@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, path::{Path, PathBuf}};
 
 use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, bitcoin::nom_point_lock::{Capture, MAX_CAPTURE_BYTES, Terms, unlock::Method},
     exchange::{LegEvidence, resolution::{Evidence, review::{
-        ArchivedShortHandoff, ArchivedShortHandoffError, ArchivedShortReceive, CaptureTimingPolicy,
+        ArchivedShortHandoff, ArchivedShortHandoffError, ArchivedShortReceive, CaptureTimingPolicy, ShortSendConfirmation,
         archived_short_handoff,
     }}},
     funding::Deposit,
@@ -682,6 +682,40 @@ pub(super) fn check_handoff_inclusion(path: &Path, reviewed_tip: MomentumId, ori
         "reviewed_tip":momentum(reviewed_tip), "end":momentum(verified.end),
         "block_hash":hex(&block_hash), "signed_account_send":send,
         "archive_config_sha256":hex(&Sha256::digest(&raw)), "archive":evidence,
+        "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
+    }))
+}
+
+pub(super) struct RecordedSettlement {
+    pub reviewed_tip: MomentumId,
+    pub journal_checkpoint: [u8; 32],
+    pub terms_binding: [u8; 32],
+    pub short: ShortSendConfirmation,
+    pub long_block_hash: [u8; 32],
+}
+
+pub(super) fn check_handoff_settlement(path: &Path, original_producers: &ProducerPins, recorded: &RecordedSettlement)
+    -> Result<Value, &'static str>
+{
+    let raw = config::read_config_bytes(path)?;
+    let inputs = read_inputs(&raw)?;
+    let earlier: MomentumId = inputs.earlier.into();
+    if earlier.height < recorded.reviewed_tip.height {
+        return Err("handoff_settlement_reviewed_tip");
+    }
+    if inputs.exchange_sha256.is_none() {
+        return Err("handoff_settlement_archive_digest_required");
+    }
+    let settlement = inputs.fixed_recipient_settlement.as_ref().ok_or("handoff_settlement_evidence_required")?;
+    let (verified, evidence) = verified_pages(&inputs, false)?;
+    verified.archive.check_producer_prefix(recorded.reviewed_tip, original_producers)
+        .map_err(|_| "handoff_settlement_producer_prefix")?;
+    let settled = settlement.review_recorded(&verified.archive, verified.selection.chain_id, earlier, verified.end, recorded)?;
+    Ok(json!({
+        "schema":"ptlc-nom-handoff-settlement-check-v1", "scope":"recorded_handoff_fixed_recipient_settlement",
+        "chain_id":verified.selection.chain_id, "source_id":hex(&verified.selection.source_id),
+        "reviewed_tip":momentum(recorded.reviewed_tip), "earlier":momentum(earlier), "end":momentum(verified.end),
+        "fixed_recipient_settlement":settled, "archive_config_sha256":hex(&Sha256::digest(&raw)), "archive":evidence,
         "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
     }))
 }

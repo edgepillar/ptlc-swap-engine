@@ -1853,6 +1853,25 @@ position. The review needs only the recorded journal evidence and signed
 archive captures. It opens its inputs read-only and reports
 `action_permission: "none"`.
 
+### Check both recipient credits for a recorded handoff
+
+```sh
+ptlc-review --check-handoff-settlement REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json ARCHIVE_CONFIG.json
+```
+
+Use the original review inputs and short confirmation pin. Select a signed
+momentum archive with `exchange_sha256` and `fixed_recipient_settlement`.
+Select both payouts through `earlier` and both recipient credits through
+`end`. Supply the checkpoint of the recorded handoff in the settlement
+configuration.
+
+The command checks that the archive extends the reviewed tip with the
+original producer keys through that tip. It matches the original short
+confirmation, verifies that the recorded long Unlock was included later,
+and links both payout and account receive pairs to the recorded journal
+checkpoint. The report identifies both credit placements in the selected
+signed archive and carries `action_permission: "none"`.
+
 ### Check a receipt selected for a recorded handoff
 
 Use the original review configuration, the saved review receipt and an

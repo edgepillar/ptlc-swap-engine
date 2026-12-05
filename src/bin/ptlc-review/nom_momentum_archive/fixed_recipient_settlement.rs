@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-use super::{Agreement, CheckedHandoffCapture, HandoffCapture, Hex, config, hex, momentum};
+use super::{Agreement, CheckedHandoffCapture, HandoffCapture, Hex, RecordedSettlement, config, hex, momentum};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +110,17 @@ impl CheckedLeg {
 }
 
 impl FixedRecipientSettlement {
+    pub(super) fn review_recorded(&self, archive: &PinnedArchive, chain_id: u64, earlier: MomentumId, end: MomentumId,
+        recorded: &RecordedSettlement) -> Result<Value, &'static str>
+    {
+        if self.journal_checkpoint.0 != recorded.journal_checkpoint {
+            return Err("handoff_settlement_journal_checkpoint");
+        }
+        let settled = self.review(archive, chain_id, earlier, end)?;
+        check_recorded_outcome(&settled, recorded)?;
+        Ok(settled)
+    }
+
     pub(super) fn review(
         &self, archive: &PinnedArchive, chain_id: u64, earlier: MomentumId, end: MomentumId,
     ) -> Result<Value, &'static str> {
@@ -143,5 +154,73 @@ impl FixedRecipientSettlement {
             "long":long.report(before.long.ok_or(missing)?, after.long.ok_or(missing)?)?,
             "action_permission":"none",
         }))
+    }
+}
+
+fn check_recorded_outcome(settled: &Value, recorded: &RecordedSettlement) -> Result<(), &'static str> {
+    if settled["terms_binding"] != hex(&recorded.terms_binding) {
+        return Err("handoff_settlement_terms_binding");
+    }
+    let short = &settled["short"]["unlock"];
+    if recorded.short.included_at.height > recorded.reviewed_tip.height
+        || short["block_hash"] != hex(&recorded.short.block_hash)
+        || short["momentum"] != momentum(recorded.short.included_at)
+    {
+        return Err("handoff_settlement_short_confirmation");
+    }
+    let long = &settled["long"]["unlock"];
+    if long["block_hash"] != hex(&recorded.long_block_hash) {
+        return Err("handoff_settlement_long_block");
+    }
+    if !long["momentum"]["height"].as_u64().is_some_and(|height| height > recorded.reviewed_tip.height) {
+        return Err("handoff_settlement_long_placement");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ptlc_swap_engine::exchange::resolution::review::ShortSendConfirmation;
+
+    use super::*;
+
+    fn recorded_example() -> (RecordedSettlement, Value) {
+        let recorded = RecordedSettlement {
+            reviewed_tip: MomentumId { height: 11, hash: [1; 32] },
+            journal_checkpoint: [2; 32], terms_binding: [3; 32],
+            short: ShortSendConfirmation { block_hash: [4; 32], included_at: MomentumId { height: 10, hash: [5; 32] },
+                timestamp: 900, expires_at: 910 },
+            long_block_hash: [6; 32],
+        };
+        let report = json!({
+            "terms_binding":hex(&recorded.terms_binding),
+            "short":{"unlock":{"block_hash":hex(&recorded.short.block_hash), "momentum":momentum(recorded.short.included_at)}},
+            "long":{"unlock":{"block_hash":hex(&recorded.long_block_hash),
+                "momentum":momentum(MomentumId { height: 12, hash: [7; 32] })}},
+        });
+        (recorded, report)
+    }
+
+    #[test]
+    fn recorded_settlement_binds_both_unlocks_and_the_reviewed_short_position() {
+        let (recorded, report) = recorded_example();
+        assert_eq!(check_recorded_outcome(&report, &recorded), Ok(()));
+        let mut other_short = report.clone();
+        other_short["short"]["unlock"]["momentum"]["hash"] = json!(hex(&[8; 32]));
+        assert_eq!(check_recorded_outcome(&other_short, &recorded), Err("handoff_settlement_short_confirmation"));
+        let mut other_long = report;
+        other_long["long"]["unlock"]["block_hash"] = json!(hex(&[9; 32]));
+        assert_eq!(check_recorded_outcome(&other_long, &recorded), Err("handoff_settlement_long_block"));
+    }
+
+    #[test]
+    fn recorded_settlement_requires_the_prepared_terms_and_a_later_long_inclusion() {
+        let (recorded, report) = recorded_example();
+        let mut other_terms = report.clone();
+        other_terms["terms_binding"] = json!(hex(&[8; 32]));
+        assert_eq!(check_recorded_outcome(&other_terms, &recorded), Err("handoff_settlement_terms_binding"));
+        let mut early = report;
+        early["long"]["unlock"]["momentum"] = momentum(recorded.reviewed_tip);
+        assert_eq!(check_recorded_outcome(&early, &recorded), Err("handoff_settlement_long_placement"));
     }
 }
