@@ -412,8 +412,8 @@ before the journal advances.
 The funded fixture used the receipt through momentum 241 for the long
 handoff. It recorded the handoff at live momentum 353. The long send was
 confirmed at 357 and its contract receive at 358. The short contract
-receive occurred at 242. A separate fixture with a longer receive delay
-remains open.
+receive occurred at 242. The receive boundary fixtures below exercised
+a longer delay.
 
 Use `Operation: "receive-payout"` and the selected contract send as
 `Payout` in the native action plan to prepare each recipient's explicit
@@ -441,6 +441,20 @@ windows for each case. Native replay verified the producer signatures.
 The placement checks matched the send and receive hashes to those windows.
 These cases qualify the contract receive boundary on the isolated
 chain. [Live v1a receive evidence](../evidence/rc3-v1a-live-receive-boundaries.json).
+
+The native archive reader verified twelve receipts across the two local
+roles. For each case and role it authenticated both signed Create blocks
+and classified the linked contract receive for the short Unlock. Both
+roles reported `success` for the delayed receive and `method_error` for
+the expired send. A later historical lookup supplied each full receive
+response. The committed fields and ordered descendant IDs matched the
+receive nested in the original Unlock capture.
+
+The receipts cover signed placement, committed execution status and
+timing. The original observations supply the payout and entry-state
+results. The receipts grant no action permission. Independent review,
+VM state replay and an adaptor transcript for these exact cases remain
+open. [Native v1a receive replay](../evidence/rc3-v1a-native-account-receive-replay.json).
 
 ## Bitcoin regtest funding for v1b
 
