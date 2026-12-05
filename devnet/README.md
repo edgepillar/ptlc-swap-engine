@@ -554,6 +554,25 @@ and confirmed the refund in block 145. Native replay checked the exact
 Bitcoin refund witness and its inclusion clock.
 [Local v1b settlement and refund evidence](../evidence/bitcoin-v1b-local-settlement.json).
 
+### Verify v1b receipts from a fresh archive directory
+
+Retain the Bitcoin observation, the NoM archive manifests and each input
+they reference at their original relative paths. Keep the role-specific
+proof configurations and issued receipts in the archive root. From a
+fresh copy of that root, verify each receipt with its matching proof.
+
+```sh
+ptlc-review --verify-bitcoin-receipt proof-observer.json receipt-observer.json
+ptlc-review --verify-bitcoin-receipt proof-rpc.json receipt-rpc.json
+```
+
+The reader verified both receipts from the new directory and reissued
+them byte for byte. Each proof rejected the other role's receipt with
+`receipt_mismatch`. Removing the recipient credit left the joint condition
+unmet. The original observations and archive package remain in private
+evidence storage.
+[Relocated joint receipt evidence](../evidence/bitcoin-v1b-joint-receipt-relocation.json).
+
 ### Prepare a distinct v1b paired refund fixture
 
 The settlement Create uses a point whose witness was disclosed on NoM.

@@ -1,0 +1,37 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "crypto_core_revision": "8f75d9ee1b69cd48b478d46ed21eadedf1652bc6",
+  "engine_revision": "069c327f8891cec592903c7b6812bb315b36df73",
+  "initial_attempt": "failed_before_reader_start",
+  "missing_recipient_credit": "conditions_not_met",
+  "package": {
+    "directory_scope": "fresh directory on the same volume",
+    "manifest_sha256": "dce7e17582c29a6c3b98f4cbfaa50fa4bf400031faa42ab669f73844b576ed84",
+    "members": 57
+  },
+  "reader_sha256": "19d9d06b6fa2fbf66a88cd78f79b3e6648f544f29f302ada9257a7ef0a79fd28",
+  "reader_source_revision": "95ace07f625384c1f4d85472b9ede96965b6c3e6",
+  "results": {
+    "observer": {
+      "receipt_bytes": "BYTE_IDENTICAL",
+      "receipt_digest": "bfc68ec2ebc50a896d80035439027d7c7b4770aef0d2748efad2ecf885f4f601",
+      "receipt_sha256": "723fddbc87e72d7fe512267dc0f96724d9d0f02a1b16591d3afbf641d57a731a",
+      "wrong_source_actual_exit": 1,
+      "wrong_source_receipt": "receipt_mismatch"
+    },
+    "rpc": {
+      "receipt_bytes": "BYTE_IDENTICAL",
+      "receipt_digest": "174960c7407788c4984fe59e04439efb3c12fd0c98ae178d6594dbf76bf8264b",
+      "receipt_sha256": "3fd2d0abfd2104cd908f0aa1e555bcd2d1f2c73b3760fd771f66f4e5d6f89179",
+      "wrong_source_actual_exit": 1,
+      "wrong_source_receipt": "receipt_mismatch"
+    }
+  },
+  "schema": "ptlc-v1b-joint-receipt-relocation-v1",
+  "scope": "offline replay of selected isolated NoM devnet and Bitcoin regtest archives",
+  "source_replay": {
+    "file": "bitcoin-v1b-current-engine-joint-replay.json",
+    "sha256": "8f1c457d9ef011f971c247df943aed36ad80a972cb05e18efb2589ac4af82d12"
+  }
+}
