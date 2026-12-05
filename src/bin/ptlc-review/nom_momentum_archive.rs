@@ -141,7 +141,7 @@ impl CorroboratingExchange {
 }
 
 fn verify_corroboration(
-    peer: Option<CorroboratingExchange>, required_source: Option<[u8; 32]>, selection: Selection,
+    peer: Option<&CorroboratingExchange>, required_source: Option<[u8; 32]>, selection: Selection,
     end: MomentumId, pins: &[ProducerPin], archive: &PinnedArchive,
 ) -> Result<Option<Value>, &'static str> {
     if required_source.is_some_and(|source| peer.as_ref().map(|peer| peer.source_id.0) != Some(source)) {
@@ -176,7 +176,7 @@ fn page_report(selection: Selection, end: MomentumId, exchange: &ArchiveExchange
 }
 
 fn append_continuation(
-    archive: &mut PinnedArchive, manifest: CapturePin, primary: Selection, boundary: MomentumId, final_end: MomentumId,
+    archive: &mut PinnedArchive, manifest: &CapturePin, primary: Selection, boundary: MomentumId, final_end: MomentumId,
     genesis: Option<(&[u8], [u8; 32])>, required_source: Option<[u8; 32]>,
 ) -> Result<(MomentumId, Value), &'static str> {
     let bytes = config::read_config_bytes(&manifest.path).map_err(|_| "archive_page_manifest_read")?;
@@ -207,7 +207,7 @@ fn append_continuation(
     if let Some((bytes, digest)) = genesis {
         report["genesis_producers"] = genesis_producers(&producers, bytes, digest)?;
     }
-    if let Some(peer) = verify_corroboration(page.corroborating_exchange, required_source, selection, end, &pins, &checked)? {
+    if let Some(peer) = verify_corroboration(page.corroborating_exchange.as_ref(), required_source, selection, end, &pins, &checked)? {
         report["corroborating_exchange"] = peer;
     }
     archive.append_page(checked).map_err(|_| "archive_page_link")?;
@@ -551,11 +551,21 @@ impl PointLockCredit {
     }
 }
 
-pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
-    let inputs: Config = serde_json::from_slice(&config::read_config_bytes(path)?).map_err(|_| "config_format")?;
+fn read_inputs(raw: &[u8]) -> Result<Config, &'static str> {
+    let inputs: Config = serde_json::from_slice(raw).map_err(|_| "config_format")?;
     if inputs.schema != "ptlc-nom-momentum-archive-v1" {
         return Err("config_schema");
     }
+    Ok(inputs)
+}
+
+pub(super) struct VerifiedArchive {
+    pub archive: PinnedArchive,
+    pub selection: Selection,
+    pub end: MomentumId,
+}
+
+fn verified_pages(inputs: &Config, genesis_prefix: bool) -> Result<(VerifiedArchive, Value), &'static str> {
     let earlier: MomentumId = inputs.earlier.into();
     let end: MomentumId = inputs.end.into();
     let page_count = inputs.continuation_pages.len() + 1;
@@ -572,9 +582,6 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     if required_source.is_some_and(|source| source == [0; 32] || source == anchor.source_id) {
         return Err("corroborating_exchange_selection");
     }
-    let genesis_prefix = inputs.headers.is_empty() && inputs.point_lock_credit.is_none()
-        && inputs.fixed_recipient_settlement.is_none() && inputs.short_handoff.is_none()
-        && inputs.signed_account_send.is_none();
     if earlier.height >= end.height || (genesis_prefix &&
         (anchor.anchor.height != 1 || earlier != anchor.anchor ||
          inputs.genesis_producers.is_none() || inputs.exchange_sha256.is_none()))
@@ -600,7 +607,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     if let Some((bytes, digest)) = &genesis {
         first["genesis_producers"] = genesis_producers(&producers, bytes, *digest)?;
     }
-    if let Some(peer) = verify_corroboration(inputs.corroborating_exchange, required_source, selection, first_end,
+    if let Some(peer) = verify_corroboration(inputs.corroborating_exchange.as_ref(), required_source, selection, first_end,
         &pins, &archive)?
     {
         first["corroborating_exchange"] = peer;
@@ -608,7 +615,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     let mut result = if chained {
         let mut pages = vec![first];
         let mut boundary = first_end;
-        for manifest in inputs.continuation_pages {
+        for manifest in &inputs.continuation_pages {
             let (next, report) = append_continuation(&mut archive, manifest, selection, boundary, end,
                 genesis.as_ref().map(|(bytes, digest)| (bytes.as_slice(), *digest)), required_source)?;
             boundary = next;
@@ -621,6 +628,39 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     } else {
         first
     };
+    if let Some(source) = required_source {
+        result["corroboration_coverage"] = json!({"source_id":hex(&source), "verified_pages":page_count,
+            "verified_successors":end.height - selection.anchor.height});
+    }
+    Ok((VerifiedArchive { archive, selection, end }, result))
+}
+
+pub(super) fn verify_settlement_archive(path: &Path, expected_sha256: [u8; 32])
+    -> Result<VerifiedArchive, &'static str>
+{
+    let raw = config::read_config_bytes(path)?;
+    if <[u8; 32]>::from(Sha256::digest(&raw)) != expected_sha256 {
+        return Err("settlement_archive_digest");
+    }
+    let inputs = read_inputs(&raw)?;
+    if inputs.exchange_sha256.is_none() || inputs.producer_genesis_sha256.is_none()
+        || !inputs.headers.is_empty()
+        || inputs.candidate_observation.is_some() || inputs.point_lock_credit.is_some()
+        || inputs.fixed_recipient_settlement.is_some() || inputs.short_handoff.is_some()
+        || inputs.signed_account_send.is_some() || inputs.account_capture_binding.is_some()
+    {
+        return Err("settlement_archive_selection");
+    }
+    verified_pages(&inputs, false).map(|(verified, _)| verified)
+}
+
+pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
+    let inputs = read_inputs(&config::read_config_bytes(path)?)?;
+    let earlier: MomentumId = inputs.earlier.into();
+    let genesis_prefix = inputs.headers.is_empty() && inputs.point_lock_credit.is_none()
+        && inputs.fixed_recipient_settlement.is_none() && inputs.short_handoff.is_none()
+        && inputs.signed_account_send.is_none();
+    let (VerifiedArchive { archive, selection, end }, mut result) = verified_pages(&inputs, genesis_prefix)?;
     let membership = inputs.headers.into_iter().map(|item| {
         let header = AccountHeader { address: item.address.0, height: item.height, hash: item.hash.0 };
         let at = |tip| archive.membership_through(tip, &header)
@@ -640,12 +680,8 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     result["canonicality"] = json!("not_established");
     result["finality"] = json!("not_established");
     result["action_permission"] = json!("none");
-    if let Some(source) = required_source {
-        result["corroboration_coverage"] = json!({"source_id":hex(&source), "verified_pages":page_count,
-            "verified_successors":end.height - selection.anchor.height});
-    }
     if let Some(observation) = inputs.candidate_observation {
-        if genesis.is_none() || selection.anchor.height != 1 {
+        if inputs.genesis_producers.is_none() || selection.anchor.height != 1 {
             return Err("candidate_observation_genesis");
         }
         result["candidate_observation"] = observation.review(selection, &archive)?;

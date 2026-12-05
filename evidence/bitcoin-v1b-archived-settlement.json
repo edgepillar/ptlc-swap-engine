@@ -1,0 +1,166 @@
+{
+  "action_permission": "none",
+  "additional_broadcasts": 0,
+  "application_core": "NO_GO",
+  "bitcoin_claim_amount_sat": 999000,
+  "bitcoin_funding_txid": "da0d07adfab9591950f4aed4597100ad58c3373e01d8250b72fd3bafd938c816",
+  "bitcoin_funding_vout": 0,
+  "bitcoin_original_manifest_sha256": "54430c248a4522e3b33a332c570a052436f771a48995e4f53b3b2cf472c657ce",
+  "engine_base_revision": "28e3a97434430a91249f8cfb7e9ab74596184b55",
+  "engine_source_pins": {
+    "src/bin/common/config.rs": "0c4dbcacf711e251bfda41842866c101668f935dfba113fffd59bd3cb9283e3b",
+    "src/bin/ptlc-review/bitcoin_funding.rs": "954ef6a307ee0a2eebc11bfb75e50a7a257d1f31d9300fb2b6ce51250c1d5436",
+    "src/bin/ptlc-review/bitcoin_settlement.rs": "3715547d54e95cfb5e58e4e71c85a50a1bbb152e8715092e8dd3940c97d6c527",
+    "src/bin/ptlc-review/bitcoin_settlement/comparison.rs": "f943efcfa8d53680d9060c903b1d55f485d98fb5d0d7766473387405ebe5d245",
+    "src/bin/ptlc-review/bitcoin_settlement/tests.rs": "de0f5a99fd3a2b3469a509ee85b8f753d3da6c854afca01a814d0d517c3bfa09",
+    "src/bin/ptlc-review/nom_momentum_archive.rs": "f874174fdacc0a953ac97509a28cb7976e70c92959fc66b21b6666befd5b3d36",
+    "src/bitcoin/nom_point_lock.rs": "a00c4904b6f9f57d06617d36105962d81f1e97f1d26e737b669c76944e060900"
+  },
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "missing_recipient_capture_control": {
+    "nom": "recipient_receive_not_established",
+    "receipt_sha256": "893b5c5f631b50b504a9ca4eb544f25369b1b9583508cdefda25438472ba06bb",
+    "status": "conditions_not_met"
+  },
+  "native_reader_sha256": "60a54f387fa00e2baf3eb352e7b5de90a2d9df639cf734b3fd7d7e0bea5de4ec",
+  "new_capture_scope": "later_historical_momentum_and_contract_receive_lookups",
+  "nom_archive_range": {
+    "anchor": {
+      "hash": "e8f8cd9ce112702c259004131192855115dff35c1b99b38e8179b4f5fbd60256",
+      "height": 528
+    },
+    "successors": 115,
+    "tip": {
+      "hash": "0b8e632d7e141c311d36e78ee184142f30134e480c7364c7954382daa0539167",
+      "height": 643
+    }
+  },
+  "nom_credit_amount_base_units": "100000000",
+  "nom_credit_token": "QSR",
+  "original_live_evidence": {
+    "file": "bitcoin-v1b-local-settlement.json",
+    "sha256": "be412a13aa2e9bad73d172e2feb6c1b79692bd3552b1bc81802936e651c5f81d"
+  },
+  "roles": {
+    "observer": {
+      "joint": {
+        "action_permission": "none",
+        "binding": {
+          "adaptor_point": "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+          "alice_pre_signature_sha256": "08d92da9dc7bf85d5c4ad6c775fa266b1735d02a9c1d83d48f22d40ac2c6cbec",
+          "claim_template_sha256": "e4371123eb7b926368b974e418ba28d0edae251d0c545a4366b41fc210ddc5bf",
+          "nom_chain_id": 69138002,
+          "nom_create_sha256": "edccfd71233217195a9695c52bff4e2f50d5b54be3a6a88d438187075327d48e",
+          "nom_entry_id": "28643f2c315316e08129b391c862d6eda3923b1fa56ddb5a421a83b564c15047"
+        },
+        "bitcoin": {
+          "archive_sha256": "5bbca51823bd2973e6d9468c51ca5d004f4b5495263ab6268fefa7755167dcdf",
+          "claim": {
+            "block_hash": "548ea1367fdbe09a9aaeb454ad0a9e11e9cd9442b4d25138f1c86499d0bb0b7f",
+            "height": 104,
+            "txid": "f0b952f5296bc021ad53d2fcc11db94bd1c47f2a188fef03b5a6ffc55d081fcb",
+            "wtxid": "7cda9666cde576c306172db4fcf08bcf8794915f72570e739aa7c7dcfd707bf0"
+          },
+          "headers_sha256": "01d03f9e380e55b2eb71dcf7c855357e34dbe662abfd7aedaf765b4dcefbea78",
+          "minimum_met": true,
+          "minimum_successors": 1,
+          "status": "verified_in_selected_archive",
+          "successors": 1
+        },
+        "canonicality": "not_established",
+        "cross_chain_clock_binding": "not_established",
+        "finality": "not_established",
+        "nom": {
+          "anchor": {
+            "hash": "e8f8cd9ce112702c259004131192855115dff35c1b99b38e8179b4f5fbd60256",
+            "height": 528
+          },
+          "archive_manifest_sha256": "05e6c58e76a4ca269e78b9137842d17fbdc00c4fd3205891d3c290c320a4b30e",
+          "minimum_met": true,
+          "minimum_successors": 1,
+          "receive": {
+            "included_at": {
+              "hash": "0d6d905408c005b0d657679de38925be92e1b87c791876d361b00cfe42a2a4b4",
+              "height": 642
+            },
+            "payout_hash": "52885be733b8f5a7fe10e920552554da198a270470eefadbcaf8e6a10d5205f2",
+            "recipient_receive_hash": "a9e464920571880bad3f36cfbc333e59e26628f589e0753415265ad3b94f84d3"
+          },
+          "source_id": "780bc33db23b8a5bf9d3c602351b9ed0bed4a733b97db26bcaa366bc756e4db4",
+          "status": "recipient_receive_in_view",
+          "successors": 1,
+          "tip": {
+            "hash": "0b8e632d7e141c311d36e78ee184142f30134e480c7364c7954382daa0539167",
+            "height": 643
+          }
+        },
+        "scope": "caller_selected_bitcoin_regtest_and_nom_views",
+        "status": "conditions_met_in_selected_views"
+      },
+      "receipt_digest": "6c1f49e1e7f2524889b8ff9521cf4146f00e4e0beb57dbaf5b52997b59538f8b",
+      "receipt_sha256": "16efdbfd854ccc04dc187487f5004b787d1efd5c4bfa1adc8c838fb0000465f5",
+      "verification_sha256": "3ba6b8a2540bbc359966ab9e8bd87e7f827b5a1ee4b61e1eb74b9a31a1c58bc7"
+    },
+    "rpc": {
+      "joint": {
+        "action_permission": "none",
+        "binding": {
+          "adaptor_point": "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+          "alice_pre_signature_sha256": "08d92da9dc7bf85d5c4ad6c775fa266b1735d02a9c1d83d48f22d40ac2c6cbec",
+          "claim_template_sha256": "e4371123eb7b926368b974e418ba28d0edae251d0c545a4366b41fc210ddc5bf",
+          "nom_chain_id": 69138002,
+          "nom_create_sha256": "edccfd71233217195a9695c52bff4e2f50d5b54be3a6a88d438187075327d48e",
+          "nom_entry_id": "28643f2c315316e08129b391c862d6eda3923b1fa56ddb5a421a83b564c15047"
+        },
+        "bitcoin": {
+          "archive_sha256": "5bbca51823bd2973e6d9468c51ca5d004f4b5495263ab6268fefa7755167dcdf",
+          "claim": {
+            "block_hash": "548ea1367fdbe09a9aaeb454ad0a9e11e9cd9442b4d25138f1c86499d0bb0b7f",
+            "height": 104,
+            "txid": "f0b952f5296bc021ad53d2fcc11db94bd1c47f2a188fef03b5a6ffc55d081fcb",
+            "wtxid": "7cda9666cde576c306172db4fcf08bcf8794915f72570e739aa7c7dcfd707bf0"
+          },
+          "headers_sha256": "01d03f9e380e55b2eb71dcf7c855357e34dbe662abfd7aedaf765b4dcefbea78",
+          "minimum_met": true,
+          "minimum_successors": 1,
+          "status": "verified_in_selected_archive",
+          "successors": 1
+        },
+        "canonicality": "not_established",
+        "cross_chain_clock_binding": "not_established",
+        "finality": "not_established",
+        "nom": {
+          "anchor": {
+            "hash": "e8f8cd9ce112702c259004131192855115dff35c1b99b38e8179b4f5fbd60256",
+            "height": 528
+          },
+          "archive_manifest_sha256": "3980a1be68483cb55222a8b63b3761ccba34764cb465bb35a887e4e9dab33438",
+          "minimum_met": true,
+          "minimum_successors": 1,
+          "receive": {
+            "included_at": {
+              "hash": "0d6d905408c005b0d657679de38925be92e1b87c791876d361b00cfe42a2a4b4",
+              "height": 642
+            },
+            "payout_hash": "52885be733b8f5a7fe10e920552554da198a270470eefadbcaf8e6a10d5205f2",
+            "recipient_receive_hash": "a9e464920571880bad3f36cfbc333e59e26628f589e0753415265ad3b94f84d3"
+          },
+          "source_id": "121b202369dcdfcceecb292df294016af9b14a89dded99c9ca81943fffbc5d3a",
+          "status": "recipient_receive_in_view",
+          "successors": 1,
+          "tip": {
+            "hash": "0b8e632d7e141c311d36e78ee184142f30134e480c7364c7954382daa0539167",
+            "height": 643
+          }
+        },
+        "scope": "caller_selected_bitcoin_regtest_and_nom_views",
+        "status": "conditions_met_in_selected_views"
+      },
+      "receipt_digest": "c4bedee4dc55914ebb752c86cd60aab8b70af5c1ee03537992696ef1bc69566d",
+      "receipt_sha256": "4fe2a67a88616e129e535635c67768709b69487582cbd08432cbddf3319c7f6a",
+      "verification_sha256": "f00c62bbfbfa9f4d75b72a02917b5b591632f7385ca4ff51075dbb4696640d2e"
+    }
+  },
+  "schema": "ptlc-bitcoin-v1b-archived-settlement-v1",
+  "scope": "isolated_rc3_and_bitcoin_regtest_original_settlement_replay"
+}

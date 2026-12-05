@@ -67,9 +67,9 @@ pub struct History {
 }
 
 impl History {
-    pub fn selection(self, chain_id: u64) -> (AnchorPin, Vec<ProducerPin>) {
+    pub fn selection(&self, chain_id: u64) -> (AnchorPin, Vec<ProducerPin>) {
         let anchor = AnchorPin { source_id: self.source_id.0, chain_id, anchor: self.anchor.into() };
-        let pins = self.producers.into_iter().map(|producer| ProducerPin {
+        let pins = self.producers.iter().map(|producer| ProducerPin {
             momentum: producer.momentum.into(), public_key: producer.public_key.0,
         }).collect();
         (anchor, pins)

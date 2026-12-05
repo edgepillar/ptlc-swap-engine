@@ -512,6 +512,14 @@ recovered the identical claim from the authenticated NoM disclosure.
 Bitcoin Core included the claim at height 104, and the native reader
 verified the witness and its adaptor completion through height 105.
 
+A combined native receipt checked the original Bitcoin claim and the
+NoM recipient receive for the same point-lock terms. Two corroborated NoM
+archive pages covered 115 signed successors from the Create acknowledgment
+through momentum 643. The original Bitcoin archive ended at height 105.
+Each selected outcome met a minimum of one successor. Omitting the NoM
+recipient receive left the paired condition unmet even with zero minima.
+[Combined archived v1b settlement](../evidence/bitcoin-v1b-archived-settlement.json).
+
 A separate regtest branch restored the same funding prefix. It refused
 the refund with next block height 144, accepted it with next height 145,
 and confirmed the refund in block 145. Native replay checked the exact

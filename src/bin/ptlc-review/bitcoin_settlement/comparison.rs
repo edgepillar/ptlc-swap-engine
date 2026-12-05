@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{ReceivePlacement, Review};
+use super::{NomView, ReceivePlacement, Review};
 use crate::{bitcoin_comparison::completion_placement_relation, config::hex, observation_report::momentum};
 
 pub(crate) fn compare(left: &Review, right: &Review) -> Result<Value, &'static str> {
@@ -8,16 +8,21 @@ pub(crate) fn compare(left: &Review, right: &Review) -> Result<Value, &'static s
         return Err("bitcoin_compare_settlement_binding");
     }
     let same_policy = left.policy == right.policy;
-    let same_nom_selection = left.nom.anchor == right.nom.anchor && left.nom.producer_selection == right.nom.producer_selection;
+    let same_nom_selection = left.nom.anchor == right.nom.anchor && match (left.nom.view, right.nom.view) {
+        (NomView::History { producer_selection: a, .. }, NomView::History { producer_selection: b, .. }) => a == b,
+        (NomView::Archive { manifest_sha256: a, .. }, NomView::Archive { manifest_sha256: b, .. }) => a == b,
+        _ => false,
+    };
     let (status, condition_relation) = match (same_policy, same_nom_selection) {
         (false, _) => ("policy_changed", None),
         (true, false) => ("nom_selection_changed", None),
         (true, true) => ("compared", Some(condition_relation(left.conditions_met(), right.conditions_met()))),
     };
-    let nom_checkpoint_relation = match (same_nom_selection, left.nom.checkpoint.digest == right.nom.checkpoint.digest) {
-        (false, _) => "different_selection",
-        (true, true) => "same_checkpoint",
-        (true, false) => "different_checkpoints",
+    let nom_checkpoint_relation = match (same_nom_selection, left.nom.view, right.nom.view) {
+        (false, _, _) => "different_selection",
+        (true, NomView::History { checkpoint: a, .. }, NomView::History { checkpoint: b, .. }) =>
+            if a.digest == b.digest { "same_checkpoint" } else { "different_checkpoints" },
+        (true, _, _) => "same_archive_manifest",
     };
     Ok(json!({
         "scope":"caller_selected_bitcoin_regtest_and_nom_view_pairs","status":status,
@@ -54,9 +59,12 @@ fn receive_relation(left: Option<ReceivePlacement>, right: Option<ReceivePlaceme
 
 fn side(review: &Review) -> Value {
     let nom = &review.nom;
-    json!({
+    let mut report = json!({
         "conditions_met":review.conditions_met(),"bitcoin":review.bitcoin_side(),"nom":review.nom_side(),
         "nom_source_id":hex(&nom.anchor.source_id),"nom_anchor":momentum(nom.anchor.anchor),
-        "nom_producer_selection":hex(&nom.producer_selection),
-    })
+    });
+    if let NomView::History { producer_selection, .. } = nom.view {
+        report["nom_producer_selection"] = json!(hex(&producer_selection));
+    }
+    report
 }

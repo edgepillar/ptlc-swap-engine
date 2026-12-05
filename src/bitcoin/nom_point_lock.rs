@@ -8,7 +8,7 @@ use crate::{
     funding::{self, CreatePoint, CreateSelection, Deposit, entry::state},
     payout::Asset,
     rpc,
-    view::{AccountHeader, MomentumId, PinnedBranch, patch},
+    view::{AccountHeader, MomentumId, PinnedArchive, PinnedBranch, View, patch},
     view_history::{self, Checkpoint, ReviewHistory},
 };
 
@@ -85,6 +85,12 @@ pub struct ResolutionEvidence<'a> {
     pub reclaim: Option<reclaim::Evidence<'a>>,
 }
 
+pub struct ArchivedUnlockReview {
+    pub funding: funding::Observation,
+    pub receive_capture_sha256: Hash,
+    pub unlock: unlock::SelectedReview,
+}
+
 impl MatchedCreate {
     pub fn report(&self) -> Review {
         self.report
@@ -140,17 +146,8 @@ impl MatchedCreate {
             return Err(ConfirmationError::Head);
         }
         let (checkpoint, view) = history.checked_view(&expected_head).map_err(ConfirmationError::History)?;
-        if view.chain_id() != self.terms.chain_id {
-            return Err(ConfirmationError::Selection);
-        }
         let producer_selection = view.producer_selection_digest().ok_or(ConfirmationError::Selection)?;
-        let receive_capture_sha256 = receive.as_ref().map(|capture|
-            checked_digest(capture).map_err(|_| ConfirmationError::ReceiveCapture)
-        ).transpose()?;
-        let observation = funding::check_confirmation(
-            &view, self.terms.chain_id, self.terms.deposit.expires_at, self.report.create, self.report.acknowledged,
-            receive.map(|capture| capture.bytes),
-        ).map_err(ConfirmationError::Funding)?;
+        let (observation, receive_capture_sha256) = self.checked_funding(&view, receive)?;
         let entry_state = entry_patches.map(|patches| {
             let receive = match observation {
                 funding::Observation::AcceptedInView { receive_included_at, .. } => Some(receive_included_at),
@@ -170,6 +167,33 @@ impl MatchedCreate {
         check_resolution(unlock.as_ref().map(|review| review.progress), reclaim.as_ref().map(|review| review.progress))?;
         Ok(ConfirmationReview { checkpoint, tip_timestamp: view.tip_timestamp(), producer_selection,
             observation, receive_capture_sha256, entry_state, branch, unlock, reclaim })
+    }
+
+    /// Check Create acceptance and the matched Unlock in one signed historical prefix.
+    pub fn review_archived_unlock(
+        &self, archive: &PinnedArchive, end: MomentumId, receive: Capture<'_>, evidence: unlock::Evidence<'_>,
+    ) -> Result<ArchivedUnlockReview, ConfirmationError> {
+        let view = archive.historical_prefix(end).map_err(|_| ConfirmationError::Selection)?;
+        let receive_capture_sha256 = receive.expected_sha256;
+        let (funding, _) = self.checked_funding(&view, Some(receive))?;
+        let unlock = unlock::review_selected(&view, self.terms, funding, evidence).map_err(ConfirmationError::Unlock)?;
+        Ok(ArchivedUnlockReview { funding, receive_capture_sha256, unlock })
+    }
+
+    fn checked_funding(
+        &self, view: &View, receive: Option<Capture<'_>>,
+    ) -> Result<(funding::Observation, Option<Hash>), ConfirmationError> {
+        if view.chain_id() != self.terms.chain_id {
+            return Err(ConfirmationError::Selection);
+        }
+        let digest = receive.as_ref().map(|capture|
+            checked_digest(capture).map_err(|_| ConfirmationError::ReceiveCapture)
+        ).transpose()?;
+        let funding = funding::check_confirmation(
+            view, self.terms.chain_id, self.terms.deposit.expires_at, self.report.create, self.report.acknowledged,
+            receive.map(|capture| capture.bytes),
+        ).map_err(ConfirmationError::Funding)?;
+        Ok((funding, digest))
     }
 }
 

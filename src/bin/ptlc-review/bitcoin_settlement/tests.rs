@@ -19,18 +19,24 @@ fn at(height: u64) -> MomentumId {
 }
 
 fn build(placement: &CompletionPlacement, payout: Observation, before_expiry: bool, policy: Policy) -> Review {
+    let checkpoint = Checkpoint { digest: [8; 32], snapshot: [9; 32], tip: at(105), relation_to_previous: None };
+    build_in_view(placement, payout, before_expiry, policy, NomView::History { checkpoint, producer_selection: [24; 32] })
+}
+
+fn build_in_view(
+    placement: &CompletionPlacement, payout: Observation, before_expiry: bool, policy: Policy, view: NomView,
+) -> Review {
     let funding_block = Anchor { height: 1, block_hash: BlockHash::from_byte_array([1; 32]) };
     let bitcoin_tip = Anchor { height: 4, block_hash: BlockHash::from_byte_array([4; 32]) };
     let window = Window { anchor: funding_block, tip: bitcoin_tip, funding_height: 1, next_block_height: 5,
         tip_median_time_past: 123, header_bytes_sha256: [5; 32], regtest_work: None };
-    let checkpoint = Checkpoint { digest: [8; 32], snapshot: [9; 32], tip: at(105), relation_to_previous: None };
     let anchor = AnchorPin { source_id: [10; 32], chain_id: 1, anchor: at(100) };
     let terms = CrossChainTerms { nom_chain_id: 1, nom_entry_id: [11; 32], nom_capture_sha256: [12; 32],
         claim_template_sha256: [13; 32], alice_pre_signature_sha256: [14; 32] };
     let unlock = SelectedReview { progress: Progress::InView { included_at: at(101), confirming_timestamp: 1_002,
         before_expiry, payout }, contract_receive_sha256: Some([25; 32]), recipient_receive_sha256: Some([26; 32]) };
     review(policy, BitcoinEvidence { window, archive_sha256: [31; 32], placement },
-        NomEvidence { anchor, producer_selection: [24; 32], checkpoint, unlock: &unlock, terms, adaptor_point: [32; 33] })
+        NomEvidence { anchor, view, unlock: &unlock, terms, adaptor_point: [32; 33] })
 }
 
 #[test]
@@ -78,7 +84,8 @@ fn cross_chain_settlement_comparison_distinguishes_placement_loss_from_reinclusi
     assert_eq!(same["nom_receive_placement_relation"], "same_position");
 
     let mut pending = build(&placed, Observation::PayoutInView(payout), true, policy);
-    pending.nom.checkpoint.digest = [41; 32];
+    let NomView::History { checkpoint, .. } = &mut pending.nom.view else { unreachable!() };
+    checkpoint.digest = [41; 32];
     let lost = compare(&left, &pending).unwrap();
     assert_eq!(lost["condition_relation"], "met_only_in_left");
     assert_eq!(lost["nom_receive_placement_relation"], "verified_receive_only_in_left");
@@ -111,11 +118,31 @@ fn cross_chain_settlement_comparison_distinguishes_placement_loss_from_reinclusi
     assert_eq!(changed_policy["status"], "policy_changed");
     assert_eq!(changed_policy["condition_relation"], Value::Null);
     changed.policy = policy;
-    changed.nom.producer_selection = [43; 32];
+    let NomView::History { producer_selection, .. } = &mut changed.nom.view else { unreachable!() };
+    *producer_selection = [43; 32];
     let changed_selection = compare(&left, &changed).unwrap();
     assert_eq!(changed_selection["status"], "nom_selection_changed");
     assert_eq!(changed_selection["condition_relation"], Value::Null);
     assert_eq!(changed_selection["nom_receive_placement_relation"], Value::Null);
     changed.terms.nom_capture_sha256 = [44; 32];
     assert_eq!(compare(&left, &changed).unwrap_err(), "bitcoin_compare_settlement_binding");
+}
+
+#[test]
+fn archived_settlement_keeps_its_provenance_and_depth() {
+    let (placed, _, received) = observations();
+    let policy = Policy { minimum_bitcoin_successors: 2, minimum_nom_successors: 2 };
+    let history = build(&placed, received, true, policy);
+    let shallow_view = NomView::Archive { tip: at(104), manifest_sha256: [42; 32] };
+    let shallow = build_in_view(&placed, received, true, policy, shallow_view).report();
+    assert_eq!(shallow["nom"]["successors"], 1);
+    assert_eq!(shallow["status"], "conditions_not_met");
+    let deep_view = NomView::Archive { tip: at(105), manifest_sha256: [43; 32] };
+    let archived = build_in_view(&placed, received, true, policy, deep_view);
+    let complete = archived.report();
+    assert_eq!(complete["status"], "conditions_met_in_selected_views");
+    assert_eq!(complete["nom"]["archive_manifest_sha256"], hex(&[43; 32]));
+    assert!(complete["nom"].get("checkpoint").is_none());
+    assert_eq!(compare(&history, &archived).unwrap()["status"], "nom_selection_changed");
+    assert_eq!(compare(&archived, &archived).unwrap()["nom_checkpoint_relation"], "same_archive_manifest");
 }

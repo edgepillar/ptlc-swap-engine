@@ -28,11 +28,25 @@ pub(super) struct BitcoinEvidence<'a> {
 
 pub(super) struct NomEvidence<'a> {
     pub anchor: AnchorPin,
-    pub producer_selection: [u8; 32],
-    pub checkpoint: Checkpoint,
+    pub view: NomView,
     pub unlock: &'a SelectedReview,
     pub terms: CrossChainTerms,
     pub adaptor_point: [u8; 33],
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum NomView {
+    History { checkpoint: Checkpoint, producer_selection: [u8; 32] },
+    Archive { tip: MomentumId, manifest_sha256: [u8; 32] },
+}
+
+impl NomView {
+    fn tip(self) -> MomentumId {
+        match self {
+            Self::History { checkpoint, .. } => checkpoint.tip,
+            Self::Archive { tip, .. } => tip,
+        }
+    }
 }
 
 pub(super) struct Review {
@@ -53,8 +67,7 @@ struct BitcoinReview {
 
 struct NomReview {
     anchor: AnchorPin,
-    producer_selection: [u8; 32],
-    checkpoint: Checkpoint,
+    view: NomView,
     status: &'static str,
     receive: Option<ReceivePlacement>,
     successors: Option<u64>,
@@ -82,12 +95,12 @@ pub(super) fn review(policy: Policy, bitcoin: BitcoinEvidence<'_>, nom: NomEvide
             ("recipient_receive_not_established", None),
         Progress::InView { .. } => ("contract_receive_not_established", None),
     };
-    let nom_successors = nom_receive.and_then(|receive| nom.checkpoint.tip.height.checked_sub(receive.included_at.height));
+    let nom_successors = nom_receive.and_then(|receive| nom.view.tip().height.checked_sub(receive.included_at.height));
     Review {
         policy, terms: nom.terms, adaptor_point: nom.adaptor_point,
         bitcoin: BitcoinReview { window: bitcoin.window, archive_sha256: bitcoin.archive_sha256,
             status: bitcoin.placement.status, claim: bitcoin.placement.spend, successors: bitcoin_successors },
-        nom: NomReview { anchor: nom.anchor, producer_selection: nom.producer_selection, checkpoint: nom.checkpoint,
+        nom: NomReview { anchor: nom.anchor, view: nom.view,
             status: nom_status, receive: nom_receive, successors: nom_successors },
     }
 }
@@ -123,9 +136,21 @@ impl Review {
         let nom = &self.nom;
         let receive = nom.receive.map(|receive| json!({"payout_hash":hex(&receive.payout_hash),
             "recipient_receive_hash":hex(&receive.receipt_hash),"included_at":momentum(receive.included_at)}));
-        json!({"status":nom.status,"receive":receive,"checkpoint":hex(&nom.checkpoint.digest),
-            "snapshot":hex(&nom.checkpoint.snapshot),"tip":momentum(nom.checkpoint.tip),"successors":nom.successors,
-            "minimum_successors":self.policy.minimum_nom_successors,"minimum_met":self.nom_depth_met()})
+        let mut report = json!({"status":nom.status,"receive":receive,"tip":momentum(nom.view.tip()),
+            "successors":nom.successors,"minimum_successors":self.policy.minimum_nom_successors,
+            "minimum_met":self.nom_depth_met()});
+        match nom.view {
+            NomView::History { checkpoint, .. } => {
+                report["checkpoint"] = json!(hex(&checkpoint.digest));
+                report["snapshot"] = json!(hex(&checkpoint.snapshot));
+            }
+            NomView::Archive { manifest_sha256, .. } => {
+                report["archive_manifest_sha256"] = json!(hex(&manifest_sha256));
+                report["source_id"] = json!(hex(&nom.anchor.source_id));
+                report["anchor"] = momentum(nom.anchor.anchor);
+            }
+        }
+        report
     }
 
     pub(super) fn report(&self) -> Value {

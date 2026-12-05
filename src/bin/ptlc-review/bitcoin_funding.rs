@@ -25,6 +25,7 @@ use super::{
     bitcoin_witness_history::{BitcoinWitness, Evidence as WitnessEvidence, NomWitness},
     config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
     entry_patch::{self, FilePin, PatchWindow},
+    nom_momentum_archive::{VerifiedArchive, verify_settlement_archive},
     observation_report::momentum,
 };
 
@@ -177,6 +178,7 @@ struct NomPointLockInput {
     create_block: PathBuf,
     create_sha256: Hex<32>,
     confirmation: Option<NomConfirmationInput>,
+    archived_confirmation: Option<NomArchiveConfirmationInput>,
     observed_unlock: Option<NomUnlockInput>,
     observed_reclaim: Option<NomReclaimInput>,
 }
@@ -216,6 +218,14 @@ struct NomConfirmationInput {
     expected_head: Hex<32>,
     receive: Option<NomReceiveInput>,
     entry_patch_window: Option<Vec<FilePin>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NomArchiveConfirmationInput {
+    path: PathBuf,
+    sha256: Hex<32>,
+    receive: NomReceiveInput,
 }
 
 #[derive(Deserialize)]
@@ -570,12 +580,9 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
                     archive_completion_report(window, archive, &placement);
                 if let Some(policy) = input.cross_chain_settlement {
                     let nom = claim.nom.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
-                    let (anchor, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
-                    let unlock = confirmed.unlock.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
                     let review = bitcoin_settlement::review(policy,
                         bitcoin_settlement::BitcoinEvidence { window, archive_sha256: archive.archive_sha256, placement: &placement },
-                        bitcoin_settlement::NomEvidence { anchor: *anchor, producer_selection: confirmed.producer_selection,
-                            checkpoint: confirmed.checkpoint, unlock, terms: nom.terms, adaptor_point: nom.adaptor_point });
+                        nom.settlement_evidence().ok_or("bitcoin_cross_chain_settlement_nom_required")?);
                     document["cross_chain_settlement"] = review.report();
                     cross_chain_settlement = Some(review);
                 }
@@ -850,7 +857,30 @@ struct NomFundingContext {
     terms: CrossChainTerms,
     adaptor_point: [u8; 33],
     confirmed: Option<(AnchorPin, nom_point_lock::ConfirmationReview)>,
+    archived: Option<ArchivedNomSettlement>,
     unlock_witness: Option<NomWitness>,
+}
+
+struct ArchivedNomSettlement {
+    anchor: AnchorPin,
+    view: bitcoin_settlement::NomView,
+    unlock: nom_point_lock::unlock::SelectedReview,
+}
+
+impl NomFundingContext {
+    fn settlement_evidence(&self) -> Option<bitcoin_settlement::NomEvidence<'_>> {
+        use bitcoin_settlement::NomView;
+        let (anchor, view, unlock) = if let Some(archived) = &self.archived {
+            (archived.anchor, archived.view, &archived.unlock)
+        } else {
+            let (anchor, checked) = self.confirmed.as_ref()?;
+            let view = NomView::History { checkpoint: checked.checkpoint, producer_selection: checked.producer_selection };
+            (*anchor, view, checked.unlock.as_ref()?)
+        };
+        Some(bitcoin_settlement::NomEvidence {
+            anchor, view, unlock, terms: self.terms, adaptor_point: self.adaptor_point,
+        })
+    }
 }
 
 fn review_claim_template(
@@ -1199,7 +1229,12 @@ fn review_nom_point_lock(
         "acknowledgement":{"height":checked.acknowledged.height,"hash":hex(&checked.acknowledged.hash)},
         "confirmation":"not_established","receive_execution":"not_established",
     });
-    if input.confirmation.is_none() && input.observed_unlock.as_ref().is_some_and(|unlock| unlock.confirmation.is_some()) {
+    if input.confirmation.is_some() && input.archived_confirmation.is_some() {
+        return Err("bitcoin_nom_confirmation_ambiguous");
+    }
+    if input.confirmation.is_none() && input.archived_confirmation.is_none()
+        && input.observed_unlock.as_ref().is_some_and(|unlock| unlock.confirmation.is_some())
+    {
         return Err("bitcoin_nom_unlock_requires_pinned_view");
     }
     if input.confirmation.is_none() && input.observed_reclaim.is_some() {
@@ -1218,7 +1253,9 @@ fn review_nom_point_lock(
         let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input, resolution)?;
         attach_nom_confirmation(&mut document, anchor, &confirmed, window);
         if let Some(unlock) = &confirmed.unlock {
-            attach_unlock_confirmation(&mut document["observed_unlock"], confirmed.checkpoint, unlock);
+            attach_unlock_confirmation(&mut document["observed_unlock"], json!({
+                "checkpoint":hex(&confirmed.checkpoint.digest),"tip":momentum(confirmed.checkpoint.tip),
+            }), unlock);
         }
         if let Some(reclaim) = &confirmed.reclaim {
             document["observed_reclaim"] = nom_reclaim_report(confirmed.checkpoint, reclaim);
@@ -1227,8 +1264,27 @@ fn review_nom_point_lock(
     } else {
         None
     };
+    let archived = input.archived_confirmation.map(|input| -> Result<ArchivedNomSettlement, &'static str> {
+        let unlock = unlock.as_ref().and_then(LoadedNomUnlock::evidence)
+            .ok_or("bitcoin_nom_archive_unlock_required")?;
+        let VerifiedArchive { archive, selection, end } = verify_settlement_archive(&input.path, input.sha256.0)?;
+        let receive = LoadedNomReceive::read(input.receive)?;
+        let checked = matched.review_archived_unlock(&archive, end, receive.capture(), unlock)
+            .map_err(nom_confirmation_error)?;
+        let anchor = AnchorPin { chain_id: selection.chain_id, source_id: selection.source_id, anchor: selection.anchor };
+        let view = bitcoin_settlement::NomView::Archive { tip: end, manifest_sha256: input.sha256.0 };
+        attach_create_confirmation(&mut document, checked.funding, json!({
+            "source_id":hex(&anchor.source_id),"anchor":momentum(anchor.anchor),"tip":momentum(end),
+            "archive_manifest_sha256":hex(&input.sha256.0),
+            "receive_capture_sha256":hex(&checked.receive_capture_sha256),
+        }));
+        attach_unlock_confirmation(&mut document["observed_unlock"], json!({
+            "archive_manifest_sha256":hex(&input.sha256.0),"tip":momentum(end),
+        }), &checked.unlock);
+        Ok(ArchivedNomSettlement { anchor, view, unlock: checked.unlock })
+    }).transpose()?;
     let context = NomFundingContext {
-        expires_at: terms.deposit.expires_at, confirmed, adaptor_point: checked.bitcoin.adaptor_point,
+        expires_at: terms.deposit.expires_at, confirmed, archived, adaptor_point: checked.bitcoin.adaptor_point,
         terms: CrossChainTerms {
             nom_chain_id: terms.chain_id, nom_entry_id: checked.create.hash, nom_capture_sha256: checked.capture_sha256,
             claim_template_sha256: template.report().raw_template_sha256, alice_pre_signature_sha256: checked.bitcoin.wire_sha256,
@@ -1353,16 +1409,15 @@ fn nom_account(account: AccountHeader) -> Value {
     json!({"address":hex(&account.address),"height":account.height,"hash":hex(&account.hash)})
 }
 
-fn attach_unlock_confirmation(document: &mut Value, checkpoint: Checkpoint, checked: &nom_point_lock::unlock::SelectedReview) {
+fn attach_unlock_confirmation(document: &mut Value, mut selected: Value, checked: &nom_point_lock::unlock::SelectedReview) {
     use nom_point_lock::unlock::Progress;
     use payout::Observation::*;
 
-    let mut selected = json!({
-        "checkpoint":hex(&checkpoint.digest),"tip":momentum(checkpoint.tip),
-        "canonicality":"not_established","finality":"not_established","action_permission":"none",
-        "contract_receive_sha256":checked.contract_receive_sha256.map(|digest| hex(&digest)),
-        "recipient_receive_sha256":checked.recipient_receive_sha256.map(|digest| hex(&digest)),
-    });
+    selected["canonicality"] = json!("not_established");
+    selected["finality"] = json!("not_established");
+    selected["action_permission"] = json!("none");
+    selected["contract_receive_sha256"] = json!(checked.contract_receive_sha256.map(|digest| hex(&digest)));
+    selected["recipient_receive_sha256"] = json!(checked.recipient_receive_sha256.map(|digest| hex(&digest)));
     let status = match checked.progress {
         Progress::FundingNotEstablished => "funding_not_established",
         Progress::SendOutsideView => {
@@ -1487,7 +1542,27 @@ struct PatchWindowPin {
 fn attach_nom_confirmation(
     document: &mut Value, anchor: AnchorPin, checked: &nom_point_lock::ConfirmationReview, window: Option<PatchWindowPin>,
 ) {
-    let (status, send, receive, executed) = match checked.observation {
+    attach_create_confirmation(document, checked.observation, json!({
+        "source_id":hex(&anchor.source_id), "anchor":momentum(anchor.anchor),
+        "checkpoint":hex(&checked.checkpoint.digest), "snapshot":hex(&checked.checkpoint.snapshot),
+        "tip":momentum(checked.checkpoint.tip), "producer_selection":hex(&checked.producer_selection),
+        "receive_capture_sha256":checked.receive_capture_sha256.map(|hash| hex(&hash)),
+    }));
+    if let (Some(entry), Some(window)) = (&checked.entry_state, window) {
+        document["selected_view"]["entry_state"] = json!({
+            "scope":"producer_pinned_selected_view",
+            "funding_write":entry.at_receive.map(entry_change)
+                .unwrap_or_else(|| json!({"status":"receive_not_established"})),
+            "at_tip":entry_change(entry.at_tip),
+            "reclaim_lock_at_tip":entry_patch::reclaim_lock_report(&entry.reclaim_lock),
+            "patch_count":window.count, "window_sha256":hex(&window.digest),
+            "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
+        });
+    }
+}
+
+fn attach_create_confirmation(document: &mut Value, observation: Observation, mut selected: Value) {
+    let (status, send, receive, executed) = match observation {
         Observation::SendOutsideView(_) => ("send_outside_view", None, None, false),
         Observation::AwaitingReceive { send_included_at } =>
             ("awaiting_receive", Some(send_included_at), None, false),
@@ -1501,24 +1576,10 @@ fn attach_nom_confirmation(
     };
     document["confirmation"] = json!(if send.is_some() { "send_in_selected_view" } else { "send_outside_view" });
     document["receive_execution"] = json!(if executed { "success_in_selected_view" } else { "not_established" });
-    document["selected_view"] = json!({
-        "status":status, "source_id":hex(&anchor.source_id), "anchor":momentum(anchor.anchor),
-        "checkpoint":hex(&checked.checkpoint.digest), "snapshot":hex(&checked.checkpoint.snapshot),
-        "tip":momentum(checked.checkpoint.tip), "producer_selection":hex(&checked.producer_selection),
-        "send_included_at":send.map(momentum), "receive":receive,
-        "receive_capture_sha256":checked.receive_capture_sha256.map(|hash| hex(&hash)),
-    });
-    if let (Some(entry), Some(window)) = (&checked.entry_state, window) {
-        document["selected_view"]["entry_state"] = json!({
-            "scope":"producer_pinned_selected_view",
-            "funding_write":entry.at_receive.map(entry_change)
-                .unwrap_or_else(|| json!({"status":"receive_not_established"})),
-            "at_tip":entry_change(entry.at_tip),
-            "reclaim_lock_at_tip":entry_patch::reclaim_lock_report(&entry.reclaim_lock),
-            "patch_count":window.count, "window_sha256":hex(&window.digest),
-            "canonicality":"not_established", "finality":"not_established", "action_permission":"none",
-        });
-    }
+    selected["status"] = json!(status);
+    selected["send_included_at"] = json!(send.map(momentum));
+    selected["receive"] = json!(receive);
+    document["selected_view"] = selected;
 }
 
 fn entry_change(change: EntryChange) -> Value {

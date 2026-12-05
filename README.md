@@ -837,6 +837,21 @@ minimum is zero. The report remains scoped to the selected inputs.
 Cross-chain clock binding, canonicality, finality and action authority
 require separate evidence.
 
+For a NoM window spanning multiple pages, supply
+`claim_template.alice_pre_signature.nom_point_lock.archived_confirmation`
+in place of `confirmation`. Its `path` and `sha256` pin the
+`ptlc-nom-momentum-archive-v1` selection with empty `headers`, pinned
+exchanges and the pinned producer genesis. Its `receive` pins the exact
+Create contract receive with `block` and `sha256`. Put the Unlock contract
+receive and recipient receive under `observed_unlock.confirmation`.
+Select an archive that includes the Create acknowledgment and continues
+through the recipient receive and the requested successors.
+
+The proof receipt binds the NoM archive manifest SHA-256, selected
+anchor and tip alongside the Bitcoin spend archive and shared point.
+Archived settlement comparisons require the same archive manifest before
+comparing NoM receive placements or the paired conditions.
+
 When both proofs request settlement review, `--bitcoin-compare` compares
 the selected Bitcoin claim and NoM recipient receive. It requires the same
 Create capture, claim template, pre-signature and full point. It distinguishes
