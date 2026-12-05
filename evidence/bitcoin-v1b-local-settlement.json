@@ -1,0 +1,52 @@
+{
+  "application_core": "NO_GO",
+  "bitcoin_claim": {
+    "amount_sat": 999000,
+    "block_hash": "548ea1367fdbe09a9aaeb454ad0a9e11e9cd9442b4d25138f1c86499d0bb0b7f",
+    "broadcasts": 1,
+    "height": 104,
+    "intent_sha256": "cd9415e7427d76232c0162fd25c4374527092720c3a3dc3b1153d148dce91991",
+    "native_completion": "VERIFIED_FOR_SELECTED_POINT",
+    "native_replay_receipt_sha256": "a477b143c56ee740df16a0e95f5923316e2b136a47ca0ed399d1e320fd87ec6d",
+    "retained_manifest_sha256": "54430c248a4522e3b33a332c570a052436f771a48995e4f53b3b2cf472c657ce",
+    "successors": 1,
+    "txid": "f0b952f5296bc021ad53d2fcc11db94bd1c47f2a188fef03b5a6ffc55d081fcb",
+    "wtxid": "7cda9666cde576c306172db4fcf08bcf8794915f72570e739aa7c7dcfd707bf0"
+  },
+  "bitcoin_funding_txid": "da0d07adfab9591950f4aed4597100ad58c3373e01d8250b72fd3bafd938c816",
+  "bitcoin_refund_branch": {
+    "amount_sat": 999000,
+    "at_next_height_144": "NONFINAL",
+    "at_next_height_145": "ACCEPTED",
+    "block_hash": "24d3d8090a6d44c62a247873d51c14b45a85ebccb23251f6e677535c275dbf70",
+    "broadcasts": 1,
+    "height": 145,
+    "native_replay_receipt_sha256": "eae7d36513bdb3b7a69b203d12de598e635251f08edcc6db8bdd1ae8c16435ca",
+    "retained_manifest_sha256": "9c401c9290b10aa589c8b7f566bd43f8d701e8734124a1eb76fad6d5f364064d",
+    "successors": 1,
+    "txid": "44a4d2b461d379d06795af21610f16510c1809c08687653439088e75deffcacb",
+    "wtxid": "ec9dfab093bbd8a47d12a681bf22e3d89487ed9695d3ed65e26029824280d6ae"
+  },
+  "fixture_source": {
+    "bitcoin_spend_overlay_sha256": "bcd28339a5b396135aa8ff7416548e23703dd1cd1bd407e9c6ddd1d842af4bd0",
+    "nom_action_overlay_sha256": "35e776c42b95d141ba6ca5b4c0ba574eac6424646bfd76c43986d91ca875f5d2"
+  },
+  "nom": {
+    "chain_id": 69138002,
+    "create_hash": "28643f2c315316e08129b391c862d6eda3923b1fa56ddb5a421a83b564c15047",
+    "create_momentum_height": 547,
+    "create_receive_momentum_height": 548,
+    "credit_amount_base_units": "100000000",
+    "credit_momentum_height": 642,
+    "credit_receive_hash": "a9e464920571880bad3f36cfbc333e59e26628f589e0753415265ad3b94f84d3",
+    "credit_receipt_sha256": "50cdbee8b90cf0abf430f85847d99c306e5e37795929bd1aa2c831823ee9fb16",
+    "credit_token": "QSR",
+    "disclosure_receipt_sha256": "f8e6e04eb50c4bf040d5d2d88605b4bf5d2407437f3eb6ac7f3586d33c9dba74",
+    "paired_reclaim": "NOT_RUN",
+    "payout_hash": "52885be733b8f5a7fe10e920552554da198a270470eefadbcaf8e6a10d5205f2",
+    "payout_receive_momentum_height": 584,
+    "unlock_momentum_height": 583,
+    "unlock_send_hash": "4ebbc5cf9ffcf1d71c28a5efd0e92dba5523f6ece6d22648e3b517432aef3885"
+  },
+  "schema": "ptlc-bitcoin-v1b-local-settlement-v1"
+}

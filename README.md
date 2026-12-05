@@ -7,6 +7,21 @@ the agreement, selects the observed original and supplies a digest of its
 admission receipt. Admission can precede contract receive execution. The
 journal gives no authority to the receipt digest by itself.
 
+## Isolated devnet results
+
+- **v1a NoM to NoM.** The RC3 devnet confirmed both fixed-recipient payouts
+  and the corresponding account credits. The early handoff used an
+  authenticated short-send receipt which excluded the contract receive.
+  In the observed chain the short receive completed before the long send.
+  [Settlement evidence](evidence/rc3-v1a-live-settlement.json).
+- **v1b NoM to Bitcoin.** The RC3 devnet confirmed the NoM disclosure and
+  QSR credit. The same disclosure produced the confirmed Bitcoin claim on
+  regtest. A separate Bitcoin branch confirmed the refund after its locktime.
+  [Settlement and refund evidence](evidence/bitcoin-v1b-local-settlement.json).
+
+Application and core integration remain NO-GO. A paired NoM reclaim for
+v1b and an independent review remain open.
+
 ## Fixed-recipient long handoff timing
 
 Bob must have a path to release the retained long original before

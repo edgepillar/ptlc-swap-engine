@@ -1,0 +1,155 @@
+//! Prepare both spends of the public, walletless v1b regtest fixture.
+#![forbid(unsafe_code)]
+
+use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, TapLeafHash, Transaction, TxIn, TxOut, Txid, Witness,
+    absolute::LockTime, consensus::{deserialize, serialize}, hashes::Hash,
+    secp256k1::{Keypair, Message, Secp256k1, SecretKey},
+    sighash::{Prevouts, SighashCache, TapSighashType}, transaction::Version};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ptlc_crypto_core::{AdaptorPoint, CompletionSecret, signing::SigningKey};
+use ptlc_swap_engine::bitcoin::{Contract, ScriptPath, claim_template, claim_witness, funding_proof, refund_witness,
+    spend_capture::Capture};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{env, error::Error, fs::File, io::Read, process::ExitCode};
+
+const AMOUNT: u64 = 1_000_000;
+const FEE: u64 = 1_000;
+const REFUND_HEIGHT: u32 = 144;
+const ADAPTOR: &str = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+type Failure = Box<dyn Error>;
+
+fn hex(raw: &[u8]) -> String {
+    raw.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn bytes<const N: usize>(value: &str) -> Result<[u8; N], Failure> {
+    if value.len() != N * 2 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("canonical fixture hex".into());
+    }
+    let mut raw = [0; N];
+    for (i, byte) in raw.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[2 * i..2 * i + 2], 16)?;
+    }
+    Ok(raw)
+}
+
+fn digest(raw: &[u8]) -> [u8; 32] {
+    Sha256::digest(raw).into()
+}
+
+fn fixture_key(scalar: u8) -> [u8; 32] {
+    // These values belong to the published regtest fixture.
+    let mut result = [0; 32];
+    result[31] = scalar;
+    result
+}
+
+fn payout(outpoint: OutPoint, key: [u8; 32], lock_time: LockTime, sequence: Sequence) -> Transaction {
+    let mut script = vec![0x51, 0x20];
+    script.extend(key);
+    Transaction { version: Version::TWO, lock_time,
+        input: vec![TxIn { previous_output: outpoint, script_sig: ScriptBuf::new(), sequence, witness: Witness::new() }],
+        output: vec![TxOut { value: Amount::from_sat(AMOUNT - FEE), script_pubkey: ScriptBuf::from_bytes(script) }] }
+}
+
+fn observed_witness(path: &str, expected: [u8; 32], send: &str, entry: &str) -> Result<[u8; 32], Failure> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || !(1..=16_384).contains(&meta.len()) { return Err("fixture NoM capture size".into()); }
+    let mut raw = Vec::new();
+    file.take(16_385).read_to_end(&mut raw)?;
+    if digest(&raw) != expected { return Err("selected NoM capture digest".into()); }
+    let block: Value = serde_json::from_slice(&raw)?;
+    if block["chainIdentifier"].as_u64() != Some(69138002) || block["hash"].as_str() != Some(send) {
+        return Err("selected NoM fixture send".into());
+    }
+    let data = STANDARD.decode(block["data"].as_str().ok_or("NoM Unlock data")?)?;
+    let mut prefix = vec![0xd3, 0x37, 0x91, 0xd3];
+    prefix.extend(bytes::<32>(entry)?);
+    prefix.extend([0; 31]);
+    prefix.push(64);
+    prefix.extend([0; 31]);
+    prefix.push(32);
+    let reveal = data.strip_prefix(prefix.as_slice()).ok_or("selected NoM Unlock calldata")?;
+    Ok(reveal.try_into()?)
+}
+
+fn prepare(path: &str, txid: Txid, expected: [u8; 32], mut disclosure: [u8; 32]) -> Result<Value, Failure> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || !(1..=4096).contains(&meta.len()) { return Err("fixture funding file size".into()); }
+    let mut funding = Vec::new();
+    file.take(4097).read_to_end(&mut funding)?;
+    if digest(&funding) != expected { return Err("selected funding digest".into()); }
+    let original: Transaction = deserialize(&funding)?;
+    if original.is_coinbase() { return Err("fixture requires the regular funding transaction".into()); }
+    let secp = Secp256k1::new();
+    let alice = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&fixture_key(1))?);
+    let bob = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&fixture_key(2))?);
+    let alice_key = alice.x_only_public_key().0.serialize();
+    let bob_key = bob.x_only_public_key().0.serialize();
+    let terms = Contract::new(alice_key, bob_key, REFUND_HEIGHT, AMOUNT).map_err(|_| "two-leaf contract")?;
+    let outpoint = OutPoint::new(txid, 0);
+    let funded = funding_proof::match_output(&terms, outpoint, &funding, None).map_err(|_| "fixture funding output")?;
+    let [claim_control, refund_control] = terms.commitment().control_blocks();
+
+    let mut claim = payout(outpoint, bob_key, LockTime::ZERO, Sequence::MAX);
+    let template = serialize(&claim);
+    let reviewed = claim_template::match_template(&funded,
+        claim_template::Terms { recipient_output_key: bob_key, fee_sat: FEE }, &template).map_err(|_| "fixed claim template")?;
+    let message = reviewed.report().sighash;
+    let adaptor_point = bytes(ADAPTOR)?;
+    let adaptor = AdaptorPoint::from_bytes(adaptor_point).map_err(|_| "fixture adaptor point")?;
+    let key = SigningKey::from_mut_bytes(&mut fixture_key(1)).map_err(|_| "fixture Alice key")?;
+    let aux = digest(&[b"Zenon/PTLC/v1b/regtest-fixture-aux/v1\0".as_slice(), &message].concat());
+    let pre = key.pre_sign(&adaptor, &message, &aux).map_err(|_| "fixture pre-signature")?;
+    let wire = pre.to_bytes();
+    reviewed.verify_alice_pre_signature(adaptor_point, &wire).map_err(|_| "template pre-signature binding")?;
+    let verification_key = key.verification_key();
+    let checked = pre.verify(&verification_key, &adaptor, &message).map_err(|_| "fixture pre-signature verification")?;
+    let witness = CompletionSecret::from_mut_bytes(&mut disclosure).map_err(|_| "fixture completion witness")?;
+    let alice_signature = checked.complete(&witness).map_err(|_| "fixture claim completion")?;
+    let bob_signature = secp.sign_schnorr_no_aux_rand(&Message::from_digest(message), &bob);
+    claim.input[0].witness = Witness::from_slice(&[bob_signature.as_ref(), alice_signature.as_slice(),
+        terms.script(ScriptPath::Claim), claim_control.as_slice()]);
+    let claim_raw = serialize(&claim);
+    let (claim_check, completion) = claim_witness::review_with_completion(&reviewed,
+        Capture { bytes: &claim_raw, sha256: digest(&claim_raw) }, None,
+        Some(claim_witness::CompletionPin { adaptor_point, wire: &wire })).map_err(|_| "fixture claim witness")?;
+    if completion != Some(claim_witness::Completion::Matched) { return Err("fixture completion mismatch".into()); }
+
+    let mut refund = payout(outpoint, alice_key, LockTime::from_height(REFUND_HEIGHT)?, Sequence(0xffff_fffe));
+    let refund_leaf = TapLeafHash::from_byte_array(terms.commitment().leaf_hashes()[1]);
+    let sighash = SighashCache::new(&refund).taproot_script_spend_signature_hash(0,
+        &Prevouts::All(&original.output[..1]), refund_leaf, TapSighashType::Default)?;
+    let signature = secp.sign_schnorr_no_aux_rand(&Message::from_digest(sighash.to_byte_array()), &alice);
+    refund.input[0].witness = Witness::from_slice(&[signature.as_ref(), terms.script(ScriptPath::Refund), refund_control.as_slice()]);
+    let refund_raw = serialize(&refund);
+    let refund_check = refund_witness::review(&funded, refund_witness::Terms { recipient_output_key: alice_key, fee_sat: FEE },
+        Capture { bytes: &refund_raw, sha256: digest(&refund_raw) }, None).map_err(|_| "fixture refund witness")?;
+    Ok(json!({"schema":"ptlc-v1b-regtest-spends-v1", "funding_txid":txid.to_string(), "funding_vout":0,
+        "refund_height":REFUND_HEIGHT, "fee_sat":FEE, "claim_template":hex(&template),
+        "claim_adaptor_point":ADAPTOR,"claim_pre_signature":hex(&wire),
+        "claim":{"txid":claim_check.txid.to_string(),"wtxid":claim_check.wtxid.to_string(),"raw":hex(&claim_raw)},
+        "refund":{"txid":refund_check.txid.to_string(),"wtxid":refund_check.wtxid.to_string(),"raw":hex(&refund_raw)}}))
+}
+
+fn main() -> ExitCode {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let run = || -> Result<Value, Failure> {
+        match args.as_slice() {
+            [file, txid, expected] => prepare(file, txid.parse()?, bytes(expected)?, fixture_key(3)),
+            // The fixture controller verifies the capture and its signed placement before invoking this mode.
+            [file, txid, expected, flag, nom, capture, send, entry] if flag == "--nom-disclosure" => {
+                let witness = observed_witness(nom, bytes(capture)?, send, entry)?;
+                prepare(file, txid.parse()?, bytes(expected)?, witness)
+            }
+            _ => Err("expected a selected fixture funding transaction".into()),
+        }
+    };
+    match run() {
+        Ok(value) => { println!("{value}"); ExitCode::SUCCESS }
+        Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+    }
+}

@@ -439,6 +439,31 @@ matched the funded output to the v1b terms. The v1b claim, refund and
 paired NoM leg have separate acceptance checks.
 [Regtest funding evidence](../evidence/bitcoin-v1b-local-regtest-funding.json).
 
+### Exercise v1b settlement and the independent refund branch
+
+The [NoM Type-2 overlay](v1b_nom_actions_test.go.txt) uses the same funded
+RC3 genesis and two synthetic accounts. `TestPtlcV1bPreparedNomActions`
+checks the full compressed point, the fixed recipient, canonical scalar
+encoding and strict Unlock expiry. Optional digest-bound plans selected
+with `PTLC_V1B_NOM_CREATE_PLAN` and `PTLC_V1B_NOM_UNLOCK_PLAN` emit the
+exact signed block and its native serialization.
+
+The NoM-first run matched the Bitcoin pre-signature and the account-signed
+NoM Create to one adaptor point. Two NoM roles verified the Type-2 Unlock
+send at momentum 583, its successful contract receive at 584, and the
+recipient's 1 QSR credit at 642. The [Bitcoin spend overlay](v1b_regtest_spends.rs.txt)
+recovered the identical claim from the authenticated NoM disclosure.
+Bitcoin Core included the claim at height 104, and the native reader
+verified the witness and its adaptor completion through height 105.
+
+A separate regtest branch restored the same funding prefix. It refused
+the refund with next block height 144, accepted it with next height 145,
+and confirmed the refund in block 145. Native replay checked the exact
+refund witness and its inclusion clock. This branch exercises the
+Bitcoin refund leaf. A paired NoM reclaim and independent application
+qualification remain open.
+[Local v1b settlement and refund evidence](../evidence/bitcoin-v1b-local-settlement.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval
