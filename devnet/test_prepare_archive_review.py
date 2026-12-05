@@ -91,6 +91,26 @@ class PrepareArchiveReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "distinct source and request"):
             prepare(self.plan)
 
+    def test_requires_the_same_selected_second_source_for_every_page(self):
+        source = "7" * 64
+        self.plan["required_corroborating_source"] = source
+        with self.assertRaisesRegex(Refused, "lacks the required corroborating source"):
+            prepare(self.plan)
+        for primary, request_id, anchor, end in ((self.first, 9, ANCHOR, FIRST_END), (self.second, 10, FIRST_END, END)):
+            peer = self.page(request_id, anchor, end)
+            primary["corroborating_exchange"] = {
+                **{key: peer[key] for key in ("request_id", "request", "reply", "exchange_sha256")},
+                "source_id": source,
+            }
+        self.plan["pages"] = [self.retain("paired-first.json", self.first), self.retain("paired-second.json", self.second)]
+        prepared = json.loads(prepare(self.plan))
+        self.assertEqual(prepared["required_corroborating_source"], source)
+        self.assertEqual(prepared["continuation_pages"], self.plan["pages"][1:])
+        self.second["corroborating_exchange"]["source_id"] = "8" * 64
+        self.plan["pages"][1] = self.retain("another-second.json", self.second)
+        with self.assertRaisesRegex(Refused, "lacks the required corroborating source"):
+            prepare(self.plan)
+
 
 if __name__ == "__main__":
     unittest.main()

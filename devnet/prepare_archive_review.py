@@ -17,6 +17,7 @@ MAX_CONFIG_BYTES = 32 * 1024
 MAX_REPLY_BYTES = 512 * 1024
 MAX_ARCHIVE_PAGES = 16
 REVIEW_FIELDS = {"genesis_producers", "point_lock_credit", "short_handoff", "signed_account_send"}
+REVIEW_OPTIONS = REVIEW_FIELDS | {"required_corroborating_source"}
 PAGE_FIELDS = {"schema", "chain_id", "history", "end", "request_id", "request", "reply",
                "exchange_sha256", "producer_selection"}
 
@@ -88,6 +89,10 @@ def check_manifest(reference, plan, boundary):
     require(isinstance(history["producers"], list) and 0 < len(history["producers"]) <= 129,
             "Invalid archive producer selection size")
     check_exchange(page, boundary, page["end"])
+    if "required_corroborating_source" in plan:
+        peer = page.get("corroborating_exchange")
+        require(isinstance(peer, dict) and peer.get("source_id") == plan["required_corroborating_source"],
+                "Archive page lacks the required corroborating source")
     if "corroborating_exchange" in page:
         peer = page["corroborating_exchange"]
         check_keys(peer, {"source_id", "request_id", "request", "reply", "exchange_sha256"})
@@ -99,10 +104,14 @@ def check_manifest(reference, plan, boundary):
 
 
 def prepare(plan):
-    check_keys(plan, {"schema", "chain_id", "source_id", "anchor", "earlier", "end", "pages", "headers"}, REVIEW_FIELDS)
+    check_keys(plan, {"schema", "chain_id", "source_id", "anchor", "earlier", "end", "pages", "headers"}, REVIEW_OPTIONS)
     require(plan["schema"] == "ptlc-nom-archive-review-plan-v1", "Invalid archive review plan schema")
     check_number(plan["chain_id"])
     check_hash(plan["source_id"])
+    if "required_corroborating_source" in plan:
+        check_hash(plan["required_corroborating_source"])
+        require(plan["required_corroborating_source"] != plan["source_id"],
+                "Archive corroboration requires a distinct source")
     for name in ("anchor", "earlier", "end"):
         check_momentum(plan[name])
     require(plan["anchor"]["height"] <= plan["earlier"]["height"] < plan["end"]["height"],
@@ -122,7 +131,7 @@ def prepare(plan):
     for page in pages[1:]:
         boundary = check_manifest(page, plan, boundary)["end"]
     require(boundary == plan["end"], "Archive pages do not cover the selected end")
-    review = {**first, **{key: plan[key] for key in {"headers", "earlier", "end"}.union(REVIEW_FIELDS) if key in plan}}
+    review = {**first, **{key: plan[key] for key in {"headers", "earlier", "end"}.union(REVIEW_OPTIONS) if key in plan}}
     review["schema"] = "ptlc-nom-momentum-archive-v1"
     if len(pages) > 1:
         review["first_page_end"] = first["end"]

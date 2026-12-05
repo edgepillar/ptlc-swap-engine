@@ -410,6 +410,38 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     let mut changed_manifest = paged.clone();
     changed_manifest["continuation_pages"][0]["sha256"] = json!(hex(&[7; 32]));
     refused(&changed_manifest, &first_request, "archive_page_manifest_digest");
+
+    let peer_source = hex(&[0x7a; 32]);
+    let peer_exchange = |request_id, before: MomentumId, after: MomentumId, entries: &[Value]| {
+        let request_path = root.join(format!("peer-{request_id}-request.json"));
+        let reply_path = root.join(format!("peer-{request_id}-reply.json"));
+        let request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":request_id,
+            "method":"ledger.getMomentumsByHeight","params":[before.height + 1, after.height - before.height]})).unwrap();
+        let original = reply(request_id, json!({"count":end.height + 7,"list":entries}));
+        fs::write(&request_path, &request).unwrap();
+        fs::write(&reply_path, &original).unwrap();
+        json!({"source_id":peer_source,"request_id":request_id,"request":request_path,"reply":reply_path,
+            "exchange_sha256":{"request":hex(&Sha256::digest(request)),"reply":hex(&Sha256::digest(original))}})
+    };
+    let mut complete = paged.clone();
+    complete["required_corroborating_source"] = json!(peer_source);
+    refused(&complete, &first_request, "corroborating_exchange_coverage");
+    complete["corroborating_exchange"] = peer_exchange(12, anchor, first_end, &rows[..1]);
+    refused(&complete, &first_request, "corroborating_exchange_coverage");
+    page["corroborating_exchange"] = peer_exchange(13, first_end, end, &rows[1..]);
+    page["corroborating_exchange"]["source_id"] = json!(hex(&[0x7b; 32]));
+    complete["continuation_pages"] = json!([pin_manifest(&page)]);
+    refused(&complete, &first_request, "corroborating_exchange_coverage");
+    page["corroborating_exchange"]["source_id"] = json!(peer_source);
+    complete["continuation_pages"] = json!([pin_manifest(&page)]);
+    let accepted = run(&complete, &first_request);
+    assert!(accepted.status.success(), "{}", String::from_utf8_lossy(&accepted.stderr));
+    let verified: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(verified["corroboration_coverage"], json!({"source_id":peer_source,
+        "verified_pages":2,"verified_successors":end.height - anchor.height}));
+    assert_eq!(verified["finality"], "not_established");
+    page.as_object_mut().unwrap().remove("corroborating_exchange");
+
     page["history"]["anchor"]["hash"] = json!(hex(&[8; 32]));
     paged["continuation_pages"] = json!([pin_manifest(&page)]);
     refused(&paged, &first_request, "archive_page_link");

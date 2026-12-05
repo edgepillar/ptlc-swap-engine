@@ -24,6 +24,7 @@ struct Config {
     reply: PathBuf,
     exchange_sha256: Option<ExchangeDigests>,
     corroborating_exchange: Option<CorroboratingExchange>,
+    required_corroborating_source: Option<Hex<32>>,
     first_page_end: Option<Momentum>,
     #[serde(default)]
     continuation_pages: Vec<CapturePin>,
@@ -123,6 +124,16 @@ impl CorroboratingExchange {
     }
 }
 
+fn verify_corroboration(
+    peer: Option<CorroboratingExchange>, required_source: Option<[u8; 32]>, selection: Selection,
+    end: MomentumId, pins: &[ProducerPin], archive: &PinnedArchive,
+) -> Result<Option<Value>, &'static str> {
+    if required_source.is_some_and(|source| peer.as_ref().map(|peer| peer.source_id.0) != Some(source)) {
+        return Err("corroborating_exchange_coverage");
+    }
+    peer.map(|peer| peer.verify(selection, end, pins, archive)).transpose()
+}
+
 fn genesis_producers(producers: &ProducerPins, genesis: &[u8], digest: [u8; 32]) -> Result<Value, &'static str> {
     let reviewed = producers.verify_genesis_producers(genesis, digest).map_err(|error| match error {
         view::Error::GenesisProducerDigest => "genesis_producer_digest",
@@ -143,7 +154,7 @@ fn page_report(selection: Selection, end: MomentumId, exchange: &ArchiveExchange
 
 fn append_continuation(
     archive: &mut PinnedArchive, manifest: CapturePin, primary: Selection, boundary: MomentumId, final_end: MomentumId,
-    genesis: Option<(&[u8], [u8; 32])>,
+    genesis: Option<(&[u8], [u8; 32])>, required_source: Option<[u8; 32]>,
 ) -> Result<(MomentumId, Value), &'static str> {
     let bytes = config::read_config_bytes(&manifest.path).map_err(|_| "archive_page_manifest_read")?;
     if <[u8; 32]>::from(Sha256::digest(&bytes)) != manifest.sha256.0 {
@@ -172,8 +183,8 @@ fn append_continuation(
     if let Some((bytes, digest)) = genesis {
         report["genesis_producers"] = genesis_producers(&producers, bytes, digest)?;
     }
-    if let Some(peer) = page.corroborating_exchange {
-        report["corroborating_exchange"] = peer.verify(selection, end, &pins, &checked)?;
+    if let Some(peer) = verify_corroboration(page.corroborating_exchange, required_source, selection, end, &pins, &checked)? {
+        report["corroborating_exchange"] = peer;
     }
     archive.append_page(checked).map_err(|_| "archive_page_link")?;
     Ok((end, report))
@@ -495,6 +506,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     let earlier: MomentumId = inputs.earlier.into();
     let end: MomentumId = inputs.end.into();
+    let page_count = inputs.continuation_pages.len() + 1;
     let chained = !inputs.continuation_pages.is_empty();
     let first_end = inputs.first_page_end.map_or(end, MomentumId::from);
     if chained != inputs.first_page_end.is_some() || inputs.continuation_pages.len() >= view::MAX_ARCHIVE_PAGES
@@ -503,6 +515,10 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         return Err("archive_page_selection");
     }
     let (anchor, pins) = inputs.history.selection(inputs.chain_id);
+    let required_source = inputs.required_corroborating_source.map(|source| source.0);
+    if required_source.is_some_and(|source| source == [0; 32] || source == anchor.source_id) {
+        return Err("corroborating_exchange_selection");
+    }
     let genesis_prefix = inputs.headers.is_empty() && inputs.point_lock_credit.is_none()
         && inputs.short_handoff.is_none() && inputs.signed_account_send.is_none();
     if earlier.height >= end.height || (genesis_prefix &&
@@ -530,15 +546,17 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     if let Some((bytes, digest)) = &genesis {
         first["genesis_producers"] = genesis_producers(&producers, bytes, *digest)?;
     }
-    if let Some(peer) = inputs.corroborating_exchange {
-        first["corroborating_exchange"] = peer.verify(selection, first_end, &pins, &archive)?;
+    if let Some(peer) = verify_corroboration(inputs.corroborating_exchange, required_source, selection, first_end,
+        &pins, &archive)?
+    {
+        first["corroborating_exchange"] = peer;
     }
     let mut result = if chained {
         let mut pages = vec![first];
         let mut boundary = first_end;
         for manifest in inputs.continuation_pages {
             let (next, report) = append_continuation(&mut archive, manifest, selection, boundary, end,
-                genesis.as_ref().map(|(bytes, digest)| (bytes.as_slice(), *digest)))?;
+                genesis.as_ref().map(|(bytes, digest)| (bytes.as_slice(), *digest)), required_source)?;
             boundary = next;
             pages.push(report);
         }
@@ -568,6 +586,10 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     result["canonicality"] = json!("not_established");
     result["finality"] = json!("not_established");
     result["action_permission"] = json!("none");
+    if let Some(source) = required_source {
+        result["corroboration_coverage"] = json!({"source_id":hex(&source), "verified_pages":page_count,
+            "verified_successors":end.height - selection.anchor.height});
+    }
     if let Some(credit) = inputs.point_lock_credit {
         result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;
     }

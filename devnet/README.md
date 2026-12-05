@@ -310,6 +310,13 @@ keys and retained the two exchange references for every page. Both
 roles belong to the same isolated local devnet.
 [Complete two-role stock archive qualification](../evidence/rc3-complete-corroborated-stock-archive.json).
 
+Set `required_corroborating_source` in the review plan to require one
+selected second source to cover every page. A missing exchange or a
+different second source fails the review. After checking both signed
+intervals on each page, the Rust report gives the verified page and
+successor counts under `corroboration_coverage`.
+[Required-coverage verification on the complete stock archive](../evidence/rc3-required-archive-corroboration.json).
+
 ## Prepare the archive review input
 
 Use `prepare_archive_review.py REVIEW_PLAN.json` to assemble retained
