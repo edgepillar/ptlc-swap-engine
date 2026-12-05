@@ -467,7 +467,22 @@ qualification remain open.
 ### Prepare a distinct v1b paired refund fixture
 
 The settlement Create uses a point whose witness was disclosed on NoM.
-Select the separate refund fixture point for a new pair. The Bitcoin
+Select the separate refund fixture point for a new pair. Restore the
+original Bitcoin archive through height 101 in a separate walletless
+regtest. The Bitcoin spend overlay accepts `--prepare-refund-funding`
+after the original funding file, txid and file digest. It verifies the
+walletless input and the two-leaf output, then prepares a distinct txid
+with the same input and outputs. Verify the selected input is unspent
+in the restored branch, check mempool acceptance, and retain a durable
+intent before submitting the exact transaction there.
+
+For the [retained fixture](../evidence/bitcoin-v1b-local-regtest-funding.json),
+the candidate txid is `8ffe6d2bf075f2323e2a20b73f6972a59da7be3c7e4e4ae66a0314732d188923`.
+Its raw SHA-256 is `49bf578ba7b0b7de53d323dbab98357f86ffac324750ddcd247f292692ff038a`.
+The new sequence keeps the relative locktime disable bit set, and the
+transaction locktime stays zero. [BIP 68](https://bips.dev/68/).
+
+Once the new funding output is confirmed, the Bitcoin
 spend overlay accepts `--refund-fixture` after the funding file, txid and
 file digest. It verifies the selected output, emits a pre-signature for
 the refund fixture point, and prepares the Bitcoin refund. Its `claim`

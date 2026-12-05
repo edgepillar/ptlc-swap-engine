@@ -1,4 +1,4 @@
-//! Prepare both spends of the public, walletless v1b regtest fixture.
+//! Prepare funding and spends for the public, walletless v1b regtest fixture.
 #![forbid(unsafe_code)]
 
 use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, TapLeafHash, Transaction, TxIn, TxOut, Txid, Witness,
@@ -16,6 +16,7 @@ use std::{env, error::Error, fs::File, io::Read, process::ExitCode};
 const AMOUNT: u64 = 1_000_000;
 const FEE: u64 = 1_000;
 const REFUND_HEIGHT: u32 = 144;
+const REFUND_FUNDING_SEQUENCE: Sequence = Sequence(0xffff_fffe);
 const ADAPTOR: &str = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
 const REFUND_ADAPTOR: &str = "02e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13";
 type Failure = Box<dyn Error>;
@@ -51,6 +52,12 @@ fn fixture_key(scalar: u8) -> [u8; 32] {
     result
 }
 
+fn fixture_keypairs(secp: &Secp256k1<bitcoin::secp256k1::All>) -> Result<(Keypair, Keypair), Failure> {
+    let alice = Keypair::from_secret_key(secp, &SecretKey::from_slice(&fixture_key(1))?);
+    let bob = Keypair::from_secret_key(secp, &SecretKey::from_slice(&fixture_key(2))?);
+    Ok((alice, bob))
+}
+
 fn payout(outpoint: OutPoint, key: [u8; 32], lock_time: LockTime, sequence: Sequence) -> Transaction {
     let mut script = vec![0x51, 0x20];
     script.extend(key);
@@ -81,18 +88,64 @@ fn observed_witness(path: &str, expected: [u8; 32], send: &str, entry: &str) -> 
     Ok(reveal.try_into()?)
 }
 
-fn prepare(path: &str, txid: Txid, expected: [u8; 32], profile: Profile) -> Result<Value, Failure> {
+fn read_funding(path: &str, expected: [u8; 32]) -> Result<Vec<u8>, Failure> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || !(1..=4096).contains(&meta.len()) { return Err("fixture funding file size".into()); }
     let mut funding = Vec::new();
     file.take(4097).read_to_end(&mut funding)?;
     if digest(&funding) != expected { return Err("selected funding digest".into()); }
+    Ok(funding)
+}
+
+fn checked_walletless_funding(transaction: &Transaction, sequence: Sequence) -> Result<OutPoint, Failure> {
+    let [input] = transaction.input.as_slice() else { return Err("fixture funding input count".into()); };
+    let [_, change] = transaction.output.as_slice() else { return Err("fixture funding output count".into()); };
+    let spend_script = ScriptBuf::from_bytes(vec![0x51]);
+    let change_script = ScriptBuf::new_p2wsh(&spend_script.wscript_hash());
+    if transaction.version != Version::TWO || transaction.lock_time != LockTime::ZERO
+        || input.previous_output.is_null() || input.previous_output.vout != 0 || !input.script_sig.is_empty()
+        || input.sequence != sequence || input.witness.len() != 1
+        || input.witness.iter().next() != Some(spend_script.as_bytes())
+        || change.script_pubkey != change_script || change.value == Amount::ZERO
+    {
+        return Err("walletless regtest funding fixture shape".into());
+    }
+    Ok(input.previous_output)
+}
+
+fn prepare_refund_funding(path: &str, txid: Txid, expected: [u8; 32]) -> Result<Value, Failure> {
+    let funding = read_funding(path, expected)?;
+    let mut transaction: Transaction = deserialize(&funding)?;
+    let secp = Secp256k1::new();
+    let (alice, bob) = fixture_keypairs(&secp)?;
+    let terms = Contract::new(alice.x_only_public_key().0.serialize(), bob.x_only_public_key().0.serialize(),
+        REFUND_HEIGHT, AMOUNT).map_err(|_| "two-leaf contract")?;
+    funding_proof::match_output(&terms, OutPoint::new(txid, 0), &funding, None)
+        .map_err(|_| "original fixture funding output")?;
+    let prevout = checked_walletless_funding(&transaction, Sequence::MAX)?;
+    // A separate regtest with the old funding block excluded can confirm this alternate txid.
+    transaction.input[0].sequence = REFUND_FUNDING_SEQUENCE;
+    let alternate_txid = transaction.compute_txid();
+    if alternate_txid == txid { return Err("distinct funding txid required".into()); }
+    let raw = serialize(&transaction);
+    funding_proof::match_output(&terms, OutPoint::new(alternate_txid, 0), &raw, None)
+        .map_err(|_| "paired refund fixture funding output")?;
+    Ok(json!({"schema":"ptlc-v1b-regtest-refund-funding-v1", "prior_funding_txid":txid.to_string(),
+        "prior_funding_sha256":hex(&expected), "previous_outpoint":prevout.to_string(),
+        "funding_txid":alternate_txid.to_string(),"funding_wtxid":transaction.compute_wtxid().to_string(),
+        "funding_vout":0,"funding_sha256":hex(&digest(&raw)),"raw":hex(&raw)}))
+}
+
+fn prepare(path: &str, txid: Txid, expected: [u8; 32], profile: Profile) -> Result<Value, Failure> {
+    let funding = read_funding(path, expected)?;
     let original: Transaction = deserialize(&funding)?;
     if original.is_coinbase() { return Err("fixture requires the regular funding transaction".into()); }
+    if matches!(&profile, Profile::Refund) {
+        checked_walletless_funding(&original, REFUND_FUNDING_SEQUENCE)?;
+    }
     let secp = Secp256k1::new();
-    let alice = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&fixture_key(1))?);
-    let bob = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&fixture_key(2))?);
+    let (alice, bob) = fixture_keypairs(&secp)?;
     let alice_key = alice.x_only_public_key().0.serialize();
     let bob_key = bob.x_only_public_key().0.serialize();
     let terms = Contract::new(alice_key, bob_key, REFUND_HEIGHT, AMOUNT).map_err(|_| "two-leaf contract")?;
@@ -155,6 +208,9 @@ fn main() -> ExitCode {
     let run = || -> Result<Value, Failure> {
         match args.as_slice() {
             [file, txid, expected] => prepare(file, txid.parse()?, bytes(expected)?, Profile::Settlement(fixture_key(3))),
+            [file, txid, expected, flag] if flag == "--prepare-refund-funding" => {
+                prepare_refund_funding(file, txid.parse()?, bytes(expected)?)
+            }
             [file, txid, expected, flag] if flag == "--refund-fixture" => {
                 prepare(file, txid.parse()?, bytes(expected)?, Profile::Refund)
             }
