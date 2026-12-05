@@ -221,6 +221,13 @@ selected producer pins. A separate local role can supply a comparison
 page for the same interval. Authority and finality require their own
 evidence.
 
+For the PTLC candidate, use `capture_candidate_page.py` with the retained
+Compose and staging receipts and the same exact page request. The
+capture checks the selected role identity, running configuration,
+genesis and requested historical anchor before the read. An actual check
+of the created candidate role refused the capture before issuing an RPC.
+The running path has simulated coverage.
+
 ## Capture an account block by hash
 
 Use the same runner with an exact JSON-RPC
@@ -392,6 +399,15 @@ runner. The retry reused the two completed momentum replies. It retained
 the original account request and reply, and the Rust verifier bound the
 authenticated account object to the signed archive.
 [Original account inclusion qualification](../evidence/rc3-local-signed-account-inclusion.json).
+
+Five original read-only pages now link the stock genesis to the
+height-300 anchor used by that account archive. The native reader
+verified 299 successors using keys bound to the three genesis-declared
+producers. The previously verified page from heights 301 through 305
+extends the link through height 305. Two local pillar roles reported
+the same height-300 hash.
+Producer scheduling and finality remain open.
+[Genesis-linked stock history](../evidence/rc3-genesis-linked-stock-history.json).
 
 ### Original contract receive context
 

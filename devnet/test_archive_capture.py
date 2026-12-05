@@ -1,7 +1,8 @@
 import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from capture_candidate_page import capture as candidate_capture
 from capture_page import capture, capture_account, checked_account_request, checked_request, check_page
 from runner import Docker, Refused
 
@@ -86,6 +87,23 @@ class ArchiveCaptureTests(unittest.TestCase):
         ):
             with self.subTest(payload=payload), self.assertRaises(Refused):
                 checked_account_request(payload)
+
+    def test_candidate_capture_checks_the_running_role_and_selected_anchor(self):
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = [GENESIS, ANCHOR]
+        docker.rpc_bytes.return_value = REPLY
+        role = {"State": {"Status": "created", "Running": False}}
+        with patch("capture_candidate_page.verified_staged_roles", return_value={"pillar": role}):
+            with patch("capture_candidate_page.verify_role_config") as verify_config:
+                args = (docker, {"genesis_momentum": GENESIS}, {}, {}, {}, {"pillar": "6" * 64},
+                        "pillar", ANCHOR, REQUEST)
+                with self.assertRaisesRegex(Refused, "role is not running"):
+                    candidate_capture(*args)
+                docker.rpc_bytes.assert_not_called()
+                role["State"] = {"Status": "running", "Running": True}
+                self.assertEqual(candidate_capture(*args), REPLY)
+                verify_config.assert_called_once_with(docker, "pillar", "6" * 64)
+                docker.rpc_bytes.assert_called_once_with("pillar", REQUEST.decode("ascii"))
 
 
 if __name__ == "__main__":
