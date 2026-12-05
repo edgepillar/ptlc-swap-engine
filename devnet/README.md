@@ -18,7 +18,8 @@ python3 -B -m unittest discover -s devnet
 The unit tests simulate the Docker responses. They cover rejection of an
 existing project, a mismatched image, a published port and a mismatched
 genesis. They also check that staged startup withholds the relay roles if
-the pillars report different hashes at the checkpoint.
+the pillars fail to converge, and that readiness refuses a changed
+checkpoint even when all five roles agree on a replacement.
 
 For a runtime check, supply an already built local image tagged
 `ptlc-go-zenon:0.0.11-rc3`, its exact image ID, and a separately computed
@@ -57,10 +58,12 @@ and use a fresh project name for a new run.
 
 Add `--staged` to start the three pillars first. The relay roles start once
 the pillars have reported the selected genesis and agree on the exact
-momentum at height 2. The runner returns `POST_GENESIS_AGREEMENT` after all
-five roles report that same height-2 hash. This check measures early catch-up
-in the isolated devnet. Fresh staged and simultaneous runs need separate
-Docker daemons when they use the same stock bridge subnet.
+momentum at height 2. The runner allows up to 150 seconds for the pillars
+to converge at this height. It pins their first shared checkpoint and
+returns `POST_GENESIS_AGREEMENT` after all five roles report that same
+height-2 hash. This check measures early catch-up in the isolated devnet.
+Fresh staged and simultaneous runs need separate Docker daemons when they
+use the same stock bridge subnet.
 
 ## Recorded local run
 
@@ -90,11 +93,19 @@ A fresh staged run on a separate local Docker daemon used the same image
 and root filesystem layers as the stock run. The runner returned exit 1
 when it observed different hashes at height 2. A later observation found
 the same height-2 hash on all three pillars and confirmed that neither
-relay had started. The original staged run remains a failure. Relay
-catch-up in that project remains unestablished.
+relay had started. The original staged run remains a failure.
 [Image transfer](../evidence/rc3-joined-image-transfer.json).
 [Staged run](../evidence/rc3-staged-runtime.json).
 [Staged follow-up](../evidence/rc3-staged-follow-up.json).
+
+In a separate follow-up on that project, the RPC and observer started
+after the pillars agreed and reached the pinned height-2 momentum.
+The three pillar containers were preserved. At the next observation all
+five roles still agreed on height 2. The pillars had reached 22 and both
+relays remained at 2. Shared progress beyond the checkpoint remains
+unestablished.
+[Delayed relay startup](../evidence/rc3-delayed-relay-start.json).
+[Progress observation](../evidence/rc3-relay-progress.json).
 
 The stock non-producing `syncnode` joined the original project's internal
 network after the three pillars agreed on a momentum. It reported the stock

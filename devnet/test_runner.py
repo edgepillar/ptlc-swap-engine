@@ -2,6 +2,7 @@ import io
 import json
 import struct
 import unittest
+from unittest.mock import patch
 
 from import_image import check_node_elf
 from runner import Docker, PILLARS, RELAYS, REVISION, ROLES, TREE, Refused, model
@@ -54,8 +55,14 @@ class SimulatedDocker(Docker):
         if method == "ledger.getMomentumsByHeight" and params == [1, 1]:
             return {"list": [{"height": 1, "hash": "6" * 64 if self.fault == "genesis" else GENESIS}]}
         if method == "ledger.getMomentumsByHeight" and params == [2, 1]:
-            self.events.append(("momentum", role))
-            value = "7" if self.fault == "split" and role == "pillar2" else "a"
+            sample = ("momentum", role)
+            self.events.append(sample)
+            value = "a"
+            if role == "pillar2" and (self.fault == "split"
+                                      or (self.fault == "transient_split" and self.events.count(sample) == 1)):
+                value = "7"
+            if self.fault == "changed_checkpoint" and ("start", RELAYS) in self.events:
+                value = "9"
             return {"list": [{"height": 2, "hash": value * 64}]}
         raise AssertionError("Unexpected local RPC method")
 
@@ -82,10 +89,30 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(docker.events[:5], [
             ("start", PILLARS), *(("momentum", role) for role in PILLARS), ("start", RELAYS),
         ])
-        split = SimulatedDocker("split")
-        with self.assertRaisesRegex(Refused, "disagree on the selected momentum"):
-            split.launch_staged(IMAGE_ID, GENESIS)
-        self.assertNotIn(("start", RELAYS), split.events)
+
+    def test_staging_waits_for_the_initial_split_to_resolve(self):
+        docker = SimulatedDocker("transient_split")
+        with patch("runner.time.sleep"):
+            result = docker.launch_staged(IMAGE_ID, GENESIS)
+        self.assertEqual(result["common_momentum"], {"height": 2, "hash": "a" * 64})
+        samples = [("momentum", role) for role in PILLARS]
+        self.assertEqual(docker.events, [
+            ("start", PILLARS), *samples, *samples, ("start", RELAYS),
+            *(("momentum", role) for role in ROLES),
+        ])
+
+    def test_staging_leaves_relays_down_if_the_split_persists(self):
+        docker = SimulatedDocker("split")
+        with patch("runner.time.monotonic", side_effect=range(0, 1000, 10)), patch("runner.time.sleep"):
+            with self.assertRaisesRegex(Refused, "did not converge on the bootstrap momentum"):
+                docker.launch_staged(IMAGE_ID, GENESIS)
+        self.assertNotIn(("start", RELAYS), docker.events)
+
+    def test_staging_refuses_a_replaced_checkpoint_even_if_all_roles_agree(self):
+        docker = SimulatedDocker("changed_checkpoint")
+        with self.assertRaisesRegex(Refused, "Selected pillar momentum changed"):
+            docker.launch_staged(IMAGE_ID, GENESIS)
+        self.assertIn(("start", RELAYS), docker.events)
 
     def test_refusals_preserve_existing_resources_and_precede_ready(self):
         for fault, message, started, probes in (

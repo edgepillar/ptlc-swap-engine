@@ -152,16 +152,20 @@ class Docker:
 
     def wait_for_shared_momentum(self, roles, selected=None):
         deadline = time.monotonic() + 150
-        height = selected["height"] if selected else 2
+        height = selected["height"] if selected is not None else 2
+        observed_disagreement = False
         while time.monotonic() < deadline:
             heights = {role: self.frontier_height(role) for role in roles}
             if min(heights.values()) >= height:
                 hashes = {self.momentum_hash(role, height) for role in roles}
-                require(len(hashes) == 1, "Local roles disagree on the selected momentum")
-                checkpoint = {"height": height, "hash": hashes.pop()}
-                require(selected is None or checkpoint == selected, "Selected pillar momentum changed")
-                return checkpoint, heights
+                if selected is not None:
+                    require(hashes == {selected["hash"]}, "Selected pillar momentum changed or differs across roles")
+                    return selected, heights
+                if len(hashes) == 1:
+                    return {"height": height, "hash": hashes.pop()}, heights
+                observed_disagreement = True
             time.sleep(2)
+        require(not observed_disagreement, "Local roles did not converge on the bootstrap momentum")
         raise Refused("Post-genesis momentum agreement expired")
 
     def launch(self, image_id, genesis):
