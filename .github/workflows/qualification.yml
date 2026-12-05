@@ -1,0 +1,97 @@
+name: Offline qualification
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA to qualify
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+
+jobs:
+  rust-and-python:
+    name: Rust and Python regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: ptlc-swap-engine
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: edgepillar/ptlc-crypto-core
+          ref: b5746aecfa46585f75bf2b1e19021f4c248d6bdd
+          path: ptlc-crypto-core
+          persist-credentials: false
+      - name: Bind and fetch build inputs
+        working-directory: ptlc-swap-engine
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C ../ptlc-crypto-core rev-parse HEAD)" = b5746aecfa46585f75bf2b1e19021f4c248d6bdd
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 fetch
+          sha256sum Cargo.lock
+          printf 'Source commit: `%s`\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run offline regressions
+        working-directory: ptlc-swap-engine
+        run: |
+          cargo +1.100.0 test --locked --offline
+          python3 -B -m unittest discover -s devnet
+      - name: Retain the resolved Cargo lockfile
+        if: ${{ always() && hashFiles('ptlc-swap-engine/Cargo.lock') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-lock-${{ env.SOURCE_SHA }}
+          path: ptlc-swap-engine/Cargo.lock
+          if-no-files-found: error
+
+  rc3-fixtures:
+    name: RC3 account fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: ptlc-swap-engine
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: zenon-network/go-zenon
+          ref: d44923bb3407adb8fe7649d33e6b4e47af861cd7
+          path: go-zenon
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Stage the local test overlays
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C go-zenon rev-parse HEAD)" = d44923bb3407adb8fe7649d33e6b4e47af861cd7
+          for file in genesis_candidate v1a_genesis v1a_create v1a_action v1b_nom_actions; do
+            install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
+              "go-zenon/chain/genesis/research_ptlc_${file}_test.go"
+          done
+      - name: Fetch module inputs
+        working-directory: go-zenon
+        run: GOWORK=off GOTOOLCHAIN=local go mod download
+      - name: Run offline account fixture tests
+        working-directory: go-zenon
+        run: |
+          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -mod=readonly -count=1 \
+            -run '^TestPtlc(V1aPreparedActions|V1bPreparedNom(Actions|Reclaim|RefundCredit))$' ./chain/genesis
