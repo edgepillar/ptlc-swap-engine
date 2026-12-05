@@ -423,6 +423,29 @@ receives were confirmed at momentum 388. Both roles reported the 1 ZNN
 and 1 QSR credits in the intended recipients' liquid balances.
 [Live v1a settlement evidence](../evidence/rc3-v1a-live-settlement.json).
 
+The momentum archive reader accepts a `fixed_recipient_settlement`
+selection. Use the complete `agreement`, the existing `journal` directory
+and its exact final `journal_checkpoint`. Supply `short` and `long`, each
+with digest-bound `create`, `create_receive`, `unlock_receive` and
+`recipient_receive` captures. These use the same object and by-hash
+exchange forms as [historical short handoff review](../NOM_EARLY_HANDOFF_REVIEW.md#replay-a-historical-short-handoff).
+
+Select `earlier` after both contract payouts and before either recipient
+receive. Select `end` after both credits. The reader checks each signed
+Create, its acceptance, the retained Unlock and its confirming momentum,
+the committed payout and the exact recipient receive in both prefixes.
+The receipt links the two credit transitions to the same read-only
+journal checkpoint and grants no action permission.
+
+The native replay verified 260 signed successors in each local view.
+At momentum 387 both payouts were confirmed and both signed recipient
+receives were outside the prefix. At momentum 388 the same branch contained
+both receives and confirmed the 1 QSR and 1 ZNN credits to the agreed
+recipients. An earlier journal checkpoint was refused. The replay used
+the original signed account exchanges and later historical lookups for
+the momentum pages and the long contract receives.
+[Native v1a settlement replay](../evidence/rc3-v1a-fixed-recipient-settlement-replay.json).
+
 ### Observe the live v1a receive boundaries
 
 Two distinct fixed-recipient BIP340 pairs ran on the isolated RC3 devnet.

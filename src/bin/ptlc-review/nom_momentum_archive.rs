@@ -18,8 +18,10 @@ use super::{config::{self, Agreement, Hex, History, Momentum, hex}, observation_
 
 mod account_capture_binding;
 mod candidate_observation;
+mod fixed_recipient_settlement;
 use account_capture_binding::AccountCaptureBinding;
 use candidate_observation::CandidateObservation;
+use fixed_recipient_settlement::FixedRecipientSettlement;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +46,7 @@ struct Config {
     genesis_producers: Option<CapturePin>,
     candidate_observation: Option<CandidateObservation>,
     point_lock_credit: Option<PointLockCredit>,
+    fixed_recipient_settlement: Option<FixedRecipientSettlement>,
     short_handoff: Option<ShortHandoff>,
     signed_account_send: Option<SignedAccountSend>,
     account_capture_binding: Option<AccountCaptureBinding>,
@@ -570,7 +573,8 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         return Err("corroborating_exchange_selection");
     }
     let genesis_prefix = inputs.headers.is_empty() && inputs.point_lock_credit.is_none()
-        && inputs.short_handoff.is_none() && inputs.signed_account_send.is_none();
+        && inputs.fixed_recipient_settlement.is_none() && inputs.short_handoff.is_none()
+        && inputs.signed_account_send.is_none();
     if earlier.height >= end.height || (genesis_prefix &&
         (anchor.anchor.height != 1 || earlier != anchor.anchor ||
          inputs.genesis_producers.is_none() || inputs.exchange_sha256.is_none()))
@@ -648,6 +652,9 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     if let Some(credit) = inputs.point_lock_credit {
         result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;
+    }
+    if let Some(settlement) = inputs.fixed_recipient_settlement {
+        result["fixed_recipient_settlement"] = settlement.review(&archive, selection.chain_id, earlier, end)?;
     }
     if let Some(handoff) = inputs.short_handoff {
         if !archive.contains_momentum(earlier) {

@@ -1,6 +1,7 @@
 //! Evaluate mutually exclusive consumption paths for each funded entry.
 
-use crate::{Hash, JournalEvidence, RecoveryJournal, funding, payout, reclaim, view::{self, Leg, MomentumId, Relation, View},
+use crate::{Hash, JournalEvidence, RecoveryJournal, ReviewJournal, funding, payout, reclaim,
+    view::{self, Leg, MomentumId, PinnedArchive, Relation, View},
     view_history::{self, Checkpoint, ViewHistory, ViewPair}};
 
 use super::{LegEvidence, LegObservation, Progress, observe_leg};
@@ -191,6 +192,23 @@ pub fn observe(
     long: Option<Evidence<'_>>,
 ) -> Result<Observation, Error> {
     observe_in(journal.evidence(), view, funding, assets, short, long)
+}
+
+#[derive(Debug)]
+pub enum ArchiveError {
+    Prefix(view::Error),
+    Resolution(Error),
+}
+
+/// Observe the retained originals in an exact prefix of a verified signed archive.
+pub fn observe_archived(
+    archive: &PinnedArchive, tip: MomentumId, journal: &ReviewJournal<'_>,
+    funding: &funding::Opening, assets: &payout::Opening,
+    short: Option<Evidence<'_>>, long: Option<Evidence<'_>>,
+) -> Result<Observation, ArchiveError> {
+    let view = archive.historical_prefix(tip).map_err(ArchiveError::Prefix)?;
+    observe_in(journal.journal().evidence(), &view, funding, assets, short, long)
+        .map_err(ArchiveError::Resolution)
 }
 
 pub(super) fn observe_in(
