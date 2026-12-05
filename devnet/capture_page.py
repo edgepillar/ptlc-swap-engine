@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture one exact historical momentum page from an isolated local RC3 role."""
+"""Capture one exact history reply from an isolated local RC3 role."""
 
 import argparse
 import json
@@ -21,16 +21,20 @@ def unique_object(items):
     return result
 
 
-def checked_request(raw):
+def request_params(raw, method):
     require(0 < len(raw) <= MAX_REQUEST_BYTES, "Historical request exceeds the read bound")
     request = json.loads(raw.decode("ascii"), object_pairs_hook=unique_object)
     require(isinstance(request, dict) and request.keys() == {"jsonrpc", "id", "method", "params"},
             "Unexpected historical request fields")
-    require(request["jsonrpc"] == "2.0" and request["method"] == "ledger.getMomentumsByHeight",
-            "Expected a historical momentum request")
+    require(request["jsonrpc"] == "2.0" and request["method"] == method,
+            "Unexpected historical request method")
     request_id = request["id"]
     require(type(request_id) is int and 1 <= request_id <= MAX_U64 - 2, "Invalid historical request ID")
-    params = request["params"]
+    return request_id, request["params"]
+
+
+def checked_request(raw):
+    request_id, params = request_params(raw, "ledger.getMomentumsByHeight")
     require(isinstance(params, list) and len(params) == 2, "Invalid historical request params")
     start, count = params
     require(type(start) is int and type(count) is int and 2 <= start <= MAX_U64
@@ -39,12 +43,23 @@ def checked_request(raw):
     return request_id, start, count
 
 
-def check_page(raw, request_id, start, count, anchor_hash):
+def checked_account_request(raw):
+    request_id, params = request_params(raw, "ledger.getAccountBlockByHash")
+    require(isinstance(params, list) and len(params) == 1 and isinstance(params[0], str)
+            and SHA256.fullmatch(params[0]) and params[0] != "0" * 64, "Invalid account block selection")
+    return request_id, params[0]
+
+
+def checked_result(raw, request_id):
     reply = json.loads(raw, object_pairs_hook=unique_object)
     require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0" and type(reply.get("id")) is int
             and reply["id"] == request_id and reply.get("error") is None and isinstance(reply.get("result"), dict),
             "Historical reply does not match the request")
-    result = reply["result"]
+    return reply["result"]
+
+
+def check_page(raw, request_id, start, count, anchor_hash):
+    result = checked_result(raw, request_id)
     rows = result["list"]
     require(type(result["count"]) is int and start + count - 1 <= result["count"] <= MAX_U64
             and isinstance(rows, list) and len(rows) == count, "Historical reply does not cover the selected interval")
@@ -57,16 +72,31 @@ def check_page(raw, request_id, start, count, anchor_hash):
                 "Historical reply has an invalid momentum identifier")
 
 
-def capture(docker, role, image_id, genesis, anchor_hash, request):
-    request_id, start, count = checked_request(request)
+def verify_source(docker, role, image_id, genesis):
     docker.inspect_model()
     docker.verify_image(image_id)
     docker.verify_internal_network()
     docker.verify_running_roles(image_id, (role,))
     require(docker.momentum_hash(role, 1) == genesis, "Local devnet genesis differs")
+
+
+def capture(docker, role, image_id, genesis, anchor_hash, request):
+    request_id, start, count = checked_request(request)
+    verify_source(docker, role, image_id, genesis)
     require(docker.momentum_hash(role, start - 1) == anchor_hash, "Local historical anchor differs")
     raw = docker.rpc_bytes(role, request.decode("ascii"))
     check_page(raw, request_id, start, count, anchor_hash)
+    return raw
+
+
+def capture_account(docker, role, image_id, genesis, anchor_height, anchor_hash, request):
+    require(type(anchor_height) is int and 1 <= anchor_height <= MAX_U64, "Invalid local archive anchor height")
+    request_id, block_hash = checked_account_request(request)
+    verify_source(docker, role, image_id, genesis)
+    require(docker.momentum_hash(role, anchor_height) == anchor_hash, "Local historical anchor differs")
+    raw = docker.rpc_bytes(role, request.decode("ascii"))
+    require(checked_result(raw, request_id).get("hash") == block_hash, "Account reply does not match the selected hash")
+    require(docker.momentum_hash(role, anchor_height) == anchor_hash, "Local historical anchor changed")
     return raw
 
 
@@ -79,6 +109,8 @@ def main():
     parser.add_argument("--image-id", required=True)
     parser.add_argument("--genesis-momentum", required=True)
     parser.add_argument("--anchor-hash", required=True)
+    parser.add_argument("--account-anchor-height", type=int,
+                        help="Select account-by-hash capture and pin the archive anchor height")
     parser.add_argument("--request", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -92,7 +124,11 @@ def main():
         with args.request.open("rb") as stream:
             request = stream.read(MAX_REQUEST_BYTES + 1)
         docker = Docker(args.project, args.socket, transport=args.transport)
-        raw = capture(docker, args.role, args.image_id, args.genesis_momentum, args.anchor_hash, request)
+        if args.account_anchor_height is None:
+            raw = capture(docker, args.role, args.image_id, args.genesis_momentum, args.anchor_hash, request)
+        else:
+            raw = capture_account(docker, args.role, args.image_id, args.genesis_momentum,
+                                  args.account_anchor_height, args.anchor_hash, request)
     except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
         parser.exit(1, (str(error) if isinstance(error, Refused) else "Historical request or reply unavailable") + "\n")
     sys.stdout.buffer.write(raw)

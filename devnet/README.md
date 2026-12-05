@@ -115,6 +115,32 @@ selected producer pins. A separate local role can supply a comparison
 page for the same interval. Authority and finality require their own
 evidence.
 
+## Capture an account block by hash
+
+Use the same runner with an exact JSON-RPC
+`ledger.getAccountBlockByHash` request containing one nonzero lowercase
+block hash. Supply the anchor height from the signed archive with
+`--account-anchor-height`. The runner checks the local role, image and
+genesis, compares the selected anchor before and after the query, and
+checks the reply ID and selected hash before emitting the original
+reply. A null result fails the capture. Keep the request and reply in
+the approved task store.
+
+```sh
+python3 -B devnet/capture_page.py --project ptlc-rc3-stock \
+  --socket "$DOCKER_SOCKET" --role pillar \
+  --image-id "$IMAGE_ID" --genesis-momentum "$GENESIS_MOMENTUM" \
+  --account-anchor-height "$ANCHOR_HEIGHT" --anchor-hash "$ANCHOR_HASH" \
+  --request "$ACCOUNT_REQUEST"
+```
+
+With the request and reply digests retained, use the
+[signed archive reader](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay)
+to verify the account block's membership. Capture a paired contract
+receive by its hash in a separate request and pass both exchanges to
+the reader to check the send link and execution context.
+[Capture and verification of a second stock RC3 send/receive pair](../evidence/rc3-local-account-capture-tool.json).
+
 ## Direct libp2p comparison
 
 `--transport libp2p` selects the local comparison profile. It keeps the

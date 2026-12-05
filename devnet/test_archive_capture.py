@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from capture_page import capture, checked_request, check_page
+from capture_page import capture, capture_account, checked_account_request, checked_request, check_page
 from runner import Docker, Refused
 
 
@@ -13,6 +13,11 @@ REQUEST = b'{"jsonrpc": "2.0", "id": 17, "method": "ledger.getMomentumsByHeight"
 REPLY = json.dumps({"jsonrpc": "2.0", "id": 17, "result": {
     "count": 40, "list": [{"height": 12, "previousHash": ANCHOR, "hash": "4" * 64}],
 }}, indent=2).encode("ascii") + b"\n"
+ACCOUNT_HASH = "5" * 64
+ACCOUNT_REQUEST = json.dumps({"jsonrpc": "2.0", "id": 18, "method": "ledger.getAccountBlockByHash",
+                              "params": [ACCOUNT_HASH]}, indent=2).encode("ascii") + b"\n"
+ACCOUNT_REPLY = json.dumps({"jsonrpc": "2.0", "id": 18,
+                            "result": {"hash": ACCOUNT_HASH}}, indent=2).encode("ascii") + b"\n"
 
 
 class ArchiveCaptureTests(unittest.TestCase):
@@ -49,6 +54,38 @@ class ArchiveCaptureTests(unittest.TestCase):
         ):
             with self.subTest(packet=packet), self.assertRaises(Refused):
                 check_page(packet, 17, 12, 1, ANCHOR)
+
+    def test_account_capture_retains_exact_bytes_and_rechecks_the_anchor(self):
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = [GENESIS, ANCHOR, ANCHOR]
+        docker.rpc_bytes.return_value = ACCOUNT_REPLY
+        self.assertEqual(capture_account(docker, "rpc", IMAGE, GENESIS, 11, ANCHOR, ACCOUNT_REQUEST),
+                         ACCOUNT_REPLY)
+        docker.rpc_bytes.assert_called_once_with("rpc", ACCOUNT_REQUEST.decode("ascii"))
+        self.assertEqual([args for args, _ in docker.momentum_hash.call_args_list],
+                         [("rpc", 1), ("rpc", 11), ("rpc", 11)])
+
+    def test_account_capture_refuses_another_reply_or_a_changed_anchor(self):
+        for packet, after in (
+            (ACCOUNT_REPLY.replace(ACCOUNT_HASH.encode("ascii"), b"6" * 64), ANCHOR),
+            (ACCOUNT_REPLY.replace(b'"id": 18', b'"id": 17'), ANCHOR),
+            (b'{"jsonrpc":"2.0","id":18,"result":null}', ANCHOR),
+            (ACCOUNT_REPLY, "6" * 64),
+        ):
+            docker = Mock(spec=Docker)
+            docker.momentum_hash.side_effect = [GENESIS, ANCHOR, after]
+            docker.rpc_bytes.return_value = packet
+            with self.subTest(packet=packet, after=after), self.assertRaises(Refused):
+                capture_account(docker, "rpc", IMAGE, GENESIS, 11, ANCHOR, ACCOUNT_REQUEST)
+
+    def test_account_request_has_one_unambiguous_nonzero_hash(self):
+        for payload in (
+            REQUEST,
+            ACCOUNT_REQUEST.replace(b'"id": 18', b'"id": 17, "id": 18'),
+            ACCOUNT_REQUEST.replace(ACCOUNT_HASH.encode("ascii"), b"0" * 64),
+        ):
+            with self.subTest(payload=payload), self.assertRaises(Refused):
+                checked_account_request(payload)
 
 
 if __name__ == "__main__":
