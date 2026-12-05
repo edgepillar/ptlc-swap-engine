@@ -457,6 +457,23 @@ pub struct AccountBlockExchange<'a> {
 pub use AccountBlockExchange as AccountSendExchange;
 
 impl AccountBlockExchange<'_> {
+    /// Return the original JSON object from a digest-bound by-hash exchange.
+    /// The account hash field must match the selection. Signature and membership checks are separate.
+    pub fn selected_object(&self) -> Result<Box<RawValue>, ArchivedAccountSendError> {
+        #[derive(Deserialize)]
+        struct SelectedHash {
+            hash: String,
+        }
+
+        let result = self.checked_result()?;
+        let object: SelectedHash = rpc::decode_object(result.get().as_bytes())
+            .map_err(|_| ArchivedAccountSendError::Exchange(ScanError::ReplyShape))?;
+        if self.block_hash == [0; 32] || rpc::as_hex(&object.hash).ok() != Some(self.block_hash) {
+            return Err(ArchivedAccountSendError::Exchange(ScanError::ReplyBinding));
+        }
+        Ok(result)
+    }
+
     fn checked_result(&self) -> Result<Box<RawValue>, ArchivedAccountSendError> {
         use ArchivedAccountSendError as Failure;
 

@@ -221,9 +221,61 @@ struct ShortHandoff {
     journal: PathBuf,
     journal_checkpoint: Hex<32>,
     timing_policy: CaptureTimingPolicy,
-    create: CapturePin,
-    create_receive: CapturePin,
-    unlock_receive: Option<CapturePin>,
+    create: HandoffCapture,
+    create_receive: HandoffCapture,
+    unlock_receive: Option<HandoffCapture>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HandoffCapture {
+    Object(CapturePin),
+    Exchange(HandoffExchange),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandoffExchange {
+    block_hash: Hex<32>,
+    request: CapturePin,
+    reply: CapturePin,
+}
+
+struct CheckedHandoffCapture {
+    bytes: Vec<u8>,
+    sha256: [u8; 32],
+    exchange: Option<Value>,
+}
+
+impl HandoffCapture {
+    fn read(&self) -> Result<CheckedHandoffCapture, &'static str> {
+        match self {
+            Self::Object(pin) => Ok(CheckedHandoffCapture {
+                bytes: pin.read_handoff_capture(MAX_CAPTURE_BYTES)?, sha256: pin.sha256.0, exchange: None,
+            }),
+            Self::Exchange(input) => {
+                let request = input.request.read_handoff_capture(MAX_REQUEST_BYTES)?;
+                let reply = config::read_bounded(&input.reply.path, MAX_REPLY_BYTES)
+                    .map_err(|_| "short_handoff_capture_read")?;
+                let exchange = AccountBlockExchange {
+                    block_hash: input.block_hash.0, reply_digest: input.reply.sha256.0, request: &request, reply: &reply,
+                };
+                let object = exchange.selected_object().map_err(|error| match error {
+                    ArchivedAccountSendError::ReplyDigest => "short_handoff_capture_digest",
+                    _ => "short_handoff_account_exchange",
+                })?;
+                let bytes = object.get().as_bytes();
+                if bytes.len() > MAX_CAPTURE_BYTES {
+                    return Err("short_handoff_capture_read");
+                }
+                Ok(CheckedHandoffCapture {
+                    bytes: bytes.to_vec(), sha256: Sha256::digest(bytes).into(),
+                    exchange: Some(json!({"block_hash":hex(&input.block_hash.0),
+                        "request_sha256":hex(&input.request.sha256.0), "reply_sha256":hex(&input.reply.sha256.0)})),
+                })
+            }
+        }
+    }
 }
 
 impl CapturePin {
@@ -235,8 +287,8 @@ impl CapturePin {
         Capture { bytes, expected_sha256: self.sha256.0 }
     }
 
-    fn read_handoff_capture(&self) -> Result<Vec<u8>, &'static str> {
-        let bytes = config::read_bounded(&self.path, MAX_CAPTURE_BYTES).map_err(|_| "short_handoff_capture_read")?;
+    fn read_handoff_capture(&self, limit: usize) -> Result<Vec<u8>, &'static str> {
+        let bytes = config::read_bounded(&self.path, limit).map_err(|_| "short_handoff_capture_read")?;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.sha256.0 {
             return Err("short_handoff_capture_digest");
         }
@@ -251,17 +303,17 @@ impl ShortHandoff {
             return Err("short_handoff_chain");
         }
         let prepared = PreparedTerms::new(&terms).map_err(|_| "short_handoff_terms")?;
-        let create = self.create.read_handoff_capture()?;
-        let create_receive = self.create_receive.read_handoff_capture()?;
-        let unlock_receive = self.unlock_receive.as_ref().map(CapturePin::read_handoff_capture).transpose()?;
+        let create = self.create.read()?;
+        let create_receive = self.create_receive.read()?;
+        let unlock_receive = self.unlock_receive.as_ref().map(HandoffCapture::read).transpose()?;
         let journal = RecoveryJournal::open_for_review_with_checkpoint(&self.journal, &prepared, Some(self.journal_checkpoint.0))
             .map_err(config::journal_error)?;
         if journal.checkpoint().map_err(config::journal_error)? != self.journal_checkpoint.0 {
             return Err("short_handoff_journal_checkpoint");
         }
         let evidence = Evidence {
-            unlock: LegEvidence { create: &create, create_receive: Some(&create_receive),
-                unlock_receive: unlock_receive.as_deref(), recipient_receive: None },
+            unlock: LegEvidence { create: &create.bytes, create_receive: Some(&create_receive.bytes),
+                unlock_receive: unlock_receive.as_ref().map(|capture| capture.bytes.as_slice()), recipient_receive: None },
             reclaim: None,
         };
         let reviewed = archived_short_handoff(archive, end, &journal, &funding, &assets, evidence, self.timing_policy)
@@ -271,13 +323,12 @@ impl ShortHandoff {
                 ArchivedShortHandoffError::Timing(_) => "short_handoff_timing",
             })?;
         let timing = reviewed.timing;
-        Ok(json!({
+        let mut result = json!({
             "scope":"historical_fixed_recipient_short_handoff",
             "journal_checkpoint":hex(&self.journal_checkpoint.0),
             "terms_binding":hex(&prepared.binding_digest()),
-            "capture_sha256":{"create":hex(&self.create.sha256.0),
-                "create_receive":hex(&self.create_receive.sha256.0),
-                "unlock_receive":self.unlock_receive.as_ref().map(|pin| hex(&pin.sha256.0))},
+            "capture_sha256":{"create":hex(&create.sha256), "create_receive":hex(&create_receive.sha256),
+                "unlock_receive":unlock_receive.as_ref().map(|capture| hex(&capture.sha256))},
             "funding":reviewed.observation.short.map(|leg| report::funding_status(leg.unlock.funding)),
             "resolution":reviewed.observation.short.map(report::resolution),
             "short_confirmation":report::short_send_confirmation(reviewed.confirmation),
@@ -288,7 +339,13 @@ impl ShortHandoff {
             "long_confirmation_after_verified_send":timing.window.map(|window|
                 report::after_short_send(self.timing_policy.long_confirmation_seconds, window)),
             "action_permission":"none",
-        }))
+        });
+        let unlock_exchange = unlock_receive.and_then(|capture| capture.exchange);
+        if create.exchange.is_some() || create_receive.exchange.is_some() || unlock_exchange.is_some() {
+            result["account_rpc_exchanges"] = json!({"create":create.exchange,
+                "create_receive":create_receive.exchange, "unlock_receive":unlock_exchange});
+        }
+        Ok(result)
     }
 }
 

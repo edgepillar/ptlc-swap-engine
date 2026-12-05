@@ -273,6 +273,20 @@ covers the requested interval. The comparison reports
 authentication, canonicality and finality require their own evidence.
 [Two local stock roles checked against one signed interval](evidence/rc3-corroborated-genesis-prefix-review.json).
 
+For `short_handoff`, the `create`, `create_receive`, and optional
+`unlock_receive` inputs accept an original by-hash RPC exchange.
+Each exchange uses the selected `block_hash` and `request` and `reply`
+objects, each with its own `path` and `sha256`. Keep those files in the
+approved evidence store. The reviewer checks the two retained messages,
+the request and response IDs, and the exact returned account hash. It
+passes the original result bytes to the existing handoff review. The
+report records the two RPC digests and the selected block under
+`account_rpc_exchanges`, and the exact result digest under
+`capture_sha256`. Existing standalone account captures remain accepted.
+The journal still supplies the selected short Unlock original. The
+review's funding, inclusion and timing checks continue to apply.
+[Native verification of original account exchange inputs](evidence/rc3-original-account-rpc-handoff.json).
+
 The locked Rust workspace at `75bfd1c10e2538618c01f4b4e67dcba8fb21cb75`
 passed 293 tests across 20 harnesses on ARM64 macOS. The default suite
 ignored one case that requires custody

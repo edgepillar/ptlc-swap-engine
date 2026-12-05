@@ -403,6 +403,52 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert_eq!(historical["long_confirmation_after_verified_send"]["timing_check"]["reason"],
         "verified_short_send_unobserved");
     assert_eq!(historical["action_permission"], "none");
+
+    let rpc_capture = |name: &str, id: u64, block: &Value, selected: &Value| {
+        let request = root.join(format!("short-{name}-request.json"));
+        let response = root.join(format!("short-{name}-reply.json"));
+        let query = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":id,
+            "method":"ledger.getAccountBlockByHash", "params":[selected]})).unwrap();
+        let account = serde_json::to_string_pretty(block).unwrap();
+        let original = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{account}}}"#);
+        fs::write(&request, &query).unwrap();
+        fs::write(&response, original.as_bytes()).unwrap();
+        (json!({"block_hash":selected, "request":{"path":request,"sha256":hex(&Sha256::digest(&query))},
+            "reply":{"path":response,"sha256":hex(&Sha256::digest(original.as_bytes()))}}),
+            hex(&Sha256::digest(account.as_bytes())))
+    };
+    let mut original_handoff = handoff.clone();
+    let mut object_digests = serde_json::Map::new();
+    for (id, name) in [(68, "create"), (69, "create_receive"), (70, "unlock_receive")] {
+        let block = &vector["short"][name];
+        let (exchange, object_digest) = rpc_capture(name, id, block, &block["hash"]);
+        original_handoff["short_handoff"][name] = exchange;
+        object_digests.insert(name.to_owned(), json!(object_digest));
+    }
+    let checked = run(&original_handoff, &request);
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    let body: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let from_rpc = &body["short_handoff"];
+    assert_eq!(from_rpc["capture_sha256"], Value::Object(object_digests));
+    assert_eq!(from_rpc["long_confirmation_after_verified_send"], historical["long_confirmation_after_verified_send"]);
+    assert_eq!(from_rpc["journal_checkpoint"], historical["journal_checkpoint"]);
+    for name in ["create", "create_receive", "unlock_receive"] {
+        let input = &original_handoff["short_handoff"][name];
+        let selected = &from_rpc["account_rpc_exchanges"][name];
+        assert_eq!(selected["block_hash"], input["block_hash"]);
+        assert_eq!(selected["request_sha256"], input["request"]["sha256"]);
+        assert_eq!(selected["reply_sha256"], input["reply"]["sha256"]);
+    }
+    for message in ["request", "reply"] {
+        let mut tampered = original_handoff.clone();
+        tampered["short_handoff"]["create"][message]["sha256"] = json!(hex(&[0; 32]));
+        refused(&tampered, &request, "short_handoff_capture_digest");
+    }
+    let wrong_result = rpc_capture("mismatched", 71, &vector["short"]["create_receive"],
+        &vector["short"]["create"]["hash"]).0;
+    original_handoff["short_handoff"]["create"] = wrong_result;
+    refused(&original_handoff, &request, "short_handoff_account_exchange");
+
     handoff["short_handoff"]["create"]["sha256"] = json!(hex(&[0; 32]));
     refused(&handoff, &request, "short_handoff_capture_digest");
     assert_eq!(retained_files(&root), retained);
