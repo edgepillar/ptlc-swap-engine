@@ -482,6 +482,14 @@ the selected NoM view, verify the absence of a reclaim lock, and record a
 durable unknown outcome for the exact original. A selected payout and
 its creator account receive are separate confirmation checks.
 
+`PTLC_V1B_NOM_REFUND_CREDIT_PLAN` selects the next step after the Reclaim
+contract receive is verified in the signed view. Supply its exact
+`ReclaimHash` and `ContractReceive` alongside Bob's current account head
+and receive quote. The preparation test checks the successful contract
+status and the committed 1 QSR payout to Bob, then emits a UserReceive
+referencing that payout. Confirm the UserReceive in a later signed view
+to establish the liquid credit.
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

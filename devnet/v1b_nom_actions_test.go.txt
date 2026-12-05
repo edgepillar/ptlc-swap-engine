@@ -156,6 +156,46 @@ func prepareV1bNomReclaim(plan v1bActionPlan, entry *definition.PtlcInfo) (*nom.
 	return block, nil
 }
 
+// prepareV1bNomRefundCredit prepares the creator's receipt for the selected
+// Reclaim payout. The caller verifies both placements in the same signed view.
+func prepareV1bNomRefundCredit(plan v1bActionPlan, reclaimHash types.Hash, receive *nom.AccountBlock) (*nom.AccountBlock, error) {
+	if err := plan.checkHead(); err != nil {
+		return nil, err
+	}
+	if reclaimHash.IsZero() || receive == nil || receive.Version != 1 ||
+		receive.ChainIdentifier != v1aChainID || receive.BlockType != nom.BlockTypeContractReceive ||
+		receive.Address != types.PtlcContract || receive.FromBlockHash != reclaimHash ||
+		receive.Amount == nil || receive.Amount.Sign() != 0 || receive.Difficulty != 0 ||
+		len(receive.PublicKey) != 0 || len(receive.Signature) != 0 ||
+		!bytes.Equal(receive.Data, []byte{0, 0, 0, 0, 0, 0, 0, 1}) ||
+		len(receive.DescendantBlocks) != 1 || receive.DescendantBlocks[0] == nil ||
+		receive.MomentumAcknowledged.Height > plan.Acknowledged.Height {
+		return nil, errors.New("unexpected v1b Reclaim receive")
+	}
+	payout := receive.DescendantBlocks[0]
+	bob := v1aFixtureAddress("bob")
+	if payout.Version != 1 || payout.ChainIdentifier != v1aChainID ||
+		payout.BlockType != nom.BlockTypeContractSend || payout.Address != types.PtlcContract ||
+		payout.ToAddress != bob || payout.Amount == nil || payout.Amount.Cmp(big.NewInt(100_000_000)) != 0 ||
+		payout.TokenStandard != types.QsrTokenStandard || !payout.FromBlockHash.IsZero() ||
+		len(payout.Data) != 0 || len(payout.DescendantBlocks) != 0 ||
+		len(payout.PublicKey) != 0 || len(payout.Signature) != 0 || payout.Difficulty != 0 ||
+		payout.Height == 0 || payout.Height == math.MaxUint64 || payout.Height+1 != receive.Height ||
+		payout.MomentumAcknowledged != receive.MomentumAcknowledged ||
+		payout.Hash.IsZero() || payout.Hash != receive.PreviousHash ||
+		payout.Hash != payout.ComputeHash() || receive.Hash != receive.ComputeHash() {
+		return nil, errors.New("unexpected v1b Reclaim payout")
+	}
+	block := &nom.AccountBlock{
+		Version: 1, ChainIdentifier: v1aChainID, BlockType: nom.BlockTypeUserReceive,
+		PreviousHash: plan.AccountHead.Hash, Height: plan.AccountHead.Height + 1,
+		MomentumAcknowledged: plan.Acknowledged, Address: bob,
+		Amount: new(big.Int), FromBlockHash: payout.Hash, FusedPlasma: plan.RequiredFusedPlasma,
+	}
+	signV1aAction(block, "bob")
+	return block, nil
+}
+
 func TestPtlcV1bPreparedNomActions(t *testing.T) {
 	genesis, err := types.HexToHash(v1aFundedGenesisMomentum)
 	if err != nil {
@@ -280,6 +320,63 @@ func TestPtlcV1bPreparedNomReclaim(t *testing.T) {
 	}
 }
 
+func TestPtlcV1bPreparedNomRefundCredit(t *testing.T) {
+	genesis, err := types.HexToHash(v1aFundedGenesisMomentum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution := types.HashHeight{Height: 10, Hash: types.NewHash([]byte("fixture refund execution"))}
+	reclaim := types.NewHash([]byte("fixture Reclaim send"))
+	bob := v1aFixtureAddress("bob")
+	plan := v1bActionPlan{
+		ChainIdentifier: v1aChainID, GenesisMomentum: genesis,
+		Acknowledged:   types.HashHeight{Height: 11, Hash: types.NewHash([]byte("fixture refund credit view"))},
+		AcknowledgedAt: 1201, AccountHead: types.HashHeight{Height: 3, Hash: reclaim},
+		AvailablePlasma: 100_000, RequiredFusedPlasma: 95_000,
+	}
+	payout := &nom.AccountBlock{
+		Version: 1, ChainIdentifier: v1aChainID, BlockType: nom.BlockTypeContractSend,
+		Height: 31, MomentumAcknowledged: execution, Address: types.PtlcContract, ToAddress: bob,
+		Amount: big.NewInt(100_000_000), TokenStandard: types.QsrTokenStandard,
+	}
+	payout.Hash = payout.ComputeHash()
+	receive := &nom.AccountBlock{
+		Version: 1, ChainIdentifier: v1aChainID, BlockType: nom.BlockTypeContractReceive,
+		PreviousHash: payout.Hash, Height: 32, MomentumAcknowledged: execution,
+		Address: types.PtlcContract, FromBlockHash: reclaim, Amount: new(big.Int),
+		Data: []byte{0, 0, 0, 0, 0, 0, 0, 1}, DescendantBlocks: []*nom.AccountBlock{payout},
+	}
+	receive.Hash = receive.ComputeHash()
+	block, err := prepareV1bNomRefundCredit(plan, reclaim, receive)
+	if err != nil || block.Address != bob || block.FromBlockHash != payout.Hash ||
+		block.PreviousHash != plan.AccountHead.Hash || block.Hash != block.ComputeHash() ||
+		!ed25519.Verify(block.PublicKey, block.Hash[:], block.Signature) {
+		t.Fatal("v1b refund credit did not spend the selected payout as its creator")
+	}
+	if block, err := prepareV1bNomRefundCredit(plan, payout.Hash, receive); err == nil || block != nil {
+		t.Fatal("v1b refund credit accepted an unrelated Reclaim hash")
+	}
+	for _, corrupt := range []func(*nom.AccountBlock, *nom.AccountBlock){
+		func(parent, _ *nom.AccountBlock) { parent.Data = []byte{0, 0, 0, 0, 0, 0, 0, 2} },
+		func(_, child *nom.AccountBlock) { child.ToAddress = v1aFixtureAddress("alice") },
+		func(_, child *nom.AccountBlock) { child.TokenStandard = types.ZnnTokenStandard },
+		func(_, child *nom.AccountBlock) { child.Amount = big.NewInt(1) },
+	} {
+		parent, child := *receive, *payout
+		corrupt(&parent, &child)
+		child.Hash = child.ComputeHash()
+		parent.DescendantBlocks = []*nom.AccountBlock{&child}
+		parent.PreviousHash = child.Hash
+		parent.Hash = parent.ComputeHash()
+		if block, err := prepareV1bNomRefundCredit(plan, reclaim, &parent); err == nil || block != nil {
+			t.Fatal("v1b refund credit accepted a failed receive or a different refund payout")
+		}
+	}
+	if path := os.Getenv("PTLC_V1B_NOM_REFUND_CREDIT_PLAN"); path != "" {
+		v1bEmitNomAction(t, path, "refund-credit")
+	}
+}
+
 func v1bEmitNomAction(t *testing.T, path, operation string) {
 	t.Helper()
 	file, err := os.Open(path)
@@ -294,14 +391,19 @@ func v1bEmitNomAction(t *testing.T, path, operation string) {
 	decoder := json.NewDecoder(io.LimitReader(file, 8193))
 	decoder.DisallowUnknownFields()
 	var selected struct {
-		Plan     v1bActionPlan
-		Point    []byte
-		Entry    *definition.PtlcInfo
-		Witness  []byte
-		Calldata []byte
+		Plan            v1bActionPlan
+		Point           []byte
+		Entry           *definition.PtlcInfo
+		Witness         []byte
+		Calldata        []byte
+		ReclaimHash     types.Hash
+		ContractReceive *nom.AccountBlock
 	}
 	if err := decoder.Decode(&selected); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
 		t.Fatal("the v1b fixture plan does not match its format")
+	}
+	if operation != "refund-credit" && (!selected.ReclaimHash.IsZero() || selected.ContractReceive != nil) {
+		t.Fatal("the v1b plan includes unrelated refund credit fields")
 	}
 	var block *nom.AccountBlock
 	switch operation {
@@ -320,6 +422,11 @@ func v1bEmitNomAction(t *testing.T, path, operation string) {
 			t.Fatal("the v1b Reclaim plan includes unrelated fields")
 		}
 		block, err = prepareV1bNomReclaim(selected.Plan, selected.Entry)
+	case "refund-credit":
+		if selected.Entry != nil || len(selected.Point) != 0 || len(selected.Witness) != 0 {
+			t.Fatal("the v1b refund credit plan includes unrelated fields")
+		}
+		block, err = prepareV1bNomRefundCredit(selected.Plan, selected.ReclaimHash, selected.ContractReceive)
 	default:
 		t.Fatal("unsupported fixture action")
 	}
