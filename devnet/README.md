@@ -21,6 +21,22 @@ genesis. They also check that staged startup withholds the relay roles if
 the pillars fail to converge, and that readiness refuses a changed
 checkpoint even when all five roles agree on a replacement.
 
+## Account fixtures on pinned upstream revisions
+
+The [offline qualification workflow](../.github/workflows/qualification.yml)
+runs the same four synthetic account tests on RC3 and a pinned go-zenon
+`dev` revision. Each job verifies its upstream commit and Go version
+before staging the account fixtures. The tests cover v1a Unlock, Reclaim
+and payout receipt, along with v1b Create, Unlock, Reclaim and refund credit.
+
+The local `dev` run verified the stock source tree and passed the four
+selected tests on Go 1.27.4 for macOS ARM64. The fixture results qualify
+account-block construction and selected validation checks. Live protocol
+execution and independent review have separate evidence requirements.
+[Pinned dev fixture evidence](../evidence/stock-dev-account-fixtures.json).
+
+## Run the isolated RC3 smoke test
+
 For a runtime check, supply an already built local image tagged
 `ptlc-go-zenon:0.0.11-rc3`, its exact image ID, and a separately computed
 stock genesis momentum. Build from the selected upstream tree with image

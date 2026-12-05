@@ -64,10 +64,23 @@ jobs:
           path: ptlc-swap-engine/Cargo.lock
           if-no-files-found: error
 
-  rc3-fixtures:
-    name: RC3 account fixtures
+  account-fixtures:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: RC3 account fixtures
+            go_zenon_sha: d44923bb3407adb8fe7649d33e6b4e47af861cd7
+            go_version: '1.25.14'
+          - name: Pinned dev account fixtures
+            go_zenon_sha: e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254
+            go_version: '1.27.4'
+    env:
+      GO_ZENON_SHA: ${{ matrix.go_zenon_sha }}
+      FIXTURE_GO_VERSION: ${{ matrix.go_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,27 +90,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zenon-network/go-zenon
-          ref: d44923bb3407adb8fe7649d33e6b4e47af861cd7
+          ref: ${{ env.GO_ZENON_SHA }}
           path: go-zenon
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.25.14'
+          go-version: ${{ env.FIXTURE_GO_VERSION }}
           cache: false
       - name: Stage the local test overlays
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GO_ZENON_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git -C go-zenon rev-parse HEAD)" = d44923bb3407adb8fe7649d33e6b4e47af861cd7
+          test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
+          test "$(go env GOVERSION)" = "go$FIXTURE_GO_VERSION"
+          printf 'go-zenon commit: %s\nGo version: %s\n' "$GO_ZENON_SHA" "$(go env GOVERSION)"
           for file in genesis_candidate v1a_genesis v1a_create v1a_action v1b_nom_actions; do
             install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
               "go-zenon/chain/genesis/research_ptlc_${file}_test.go"
           done
       - name: Fetch module inputs
         working-directory: go-zenon
-        run: GOWORK=off GOTOOLCHAIN=local go mod download
+        run: |
+          GOWORK=off GOTOOLCHAIN=local go mod download
+          git diff --exit-code -- go.mod go.sum
       - name: Run offline account fixture tests
         working-directory: go-zenon
         run: |
-          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -mod=readonly -count=1 \
+          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 \
             -run '^TestPtlc(V1aPreparedActions|V1bPreparedNom(Actions|Reclaim|RefundCredit))$' ./chain/genesis
