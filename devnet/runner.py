@@ -102,13 +102,14 @@ def shared_ptlc_state(observations):
 
 
 class Docker:
-    def __init__(self, project, socket=None, *, transport="stock"):
+    def __init__(self, project, socket=None, *, transport="stock", plan=None):
         self.command = ["docker"]
         if socket is not None:
             require(socket.is_absolute() and socket.is_socket(), "Local Docker socket unavailable")
             self.command.extend(["--host", f"unix://{socket}"])
         self.project = project
         self.transport = transport
+        self.plan = plan
         self.environment = {key: value for key, value in os.environ.items()
                             if not key.startswith(("DOCKER_", "COMPOSE_"))}
 
@@ -120,13 +121,15 @@ class Docker:
         return result.stdout
 
     def compose(self, *args, timeout=25, plan=None):
-        payload = json.dumps(model(self.transport) if plan is None else plan).encode("ascii")
+        selected = self.plan if plan is None else plan
+        payload = json.dumps(model(self.transport) if selected is None else selected).encode("ascii")
         return self.call("compose", "--env-file", os.devnull, "--project-name", self.project,
                          "--file", "-", *args, payload=payload, timeout=timeout)
 
     def inspect_model(self, plan=None):
         effective = json.loads(self.compose("config", "--format", "json", plan=plan))
-        expected = model(self.transport) if plan is None else plan
+        selected = self.plan if plan is None else plan
+        expected = model(self.transport) if selected is None else selected
         require(effective["name"] == self.project and effective["services"].keys() == ROLES.keys(),
                 "Compose project or roles differ")
         network = effective["networks"]["devnet"]

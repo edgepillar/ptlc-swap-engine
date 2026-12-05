@@ -176,6 +176,17 @@ for the candidate.
 [Docker Compose create](https://docs.docker.com/reference/cli/docker/compose/create/).
 [Staged candidate verification](../evidence/rc3-staged-local-ptlc-candidate.json).
 
+Use `devnet/observe_candidate.py --plan "$PTLC_COMPOSE_RECEIPT"` with
+`--staged "$PTLC_STAGING_RECEIPT"` and `--socket "$DOCKER_SOCKET"`.
+It verifies the exact staged bridge and role identities first. A
+created project reports `NOT_STARTED` without any RPC. A partly
+running project reports `INCOMPLETE`. With all five roles running,
+the observer checks each generated configuration and genesis before
+collecting PTLC telemetry at the sampled frontiers. The running path
+has simulated coverage. The actual staged observation returned
+`NOT_STARTED`.
+[Candidate observer qualification](../evidence/rc3-read-only-candidate-observer.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC

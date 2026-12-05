@@ -1,0 +1,70 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "compose_plan_sha256": "40797fe19accea8970b34d20747e960d0f59418791fc668b0c7e99e7a4324bed",
+  "genesis_momentum": "1da6b012bd4b365a0e78f7bbe3e7bae1e50bf4ce93c4f80e0c38451fab5dd2e9",
+  "image_id": "sha256:3583dfde2c43640e75bf124e430879d43ffd3086b1b13b1f3b3338b6505f27bb",
+  "initial_test_harness_failure": {
+    "command": {
+      "actual_exit": 1,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 5990,
+        "sha256": "63b9ee7af38d2374b699554505d97326b01003b6d4a0e9ec5fe55a2132d2c3c2"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "reason": "Malformed mock context expression"
+  },
+  "offline_suite": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 3524,
+        "sha256": "ce9766efaa05392c64eb92552bf07aa84cf947af1af06590f5434ccf951685ba"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "passed": 34
+  },
+  "ptlc_live_scenarios": "NOT_ESTABLISHED",
+  "real_application_rpc": "NOT_RUN",
+  "roles": {
+    "observer": "created",
+    "pillar": "created",
+    "pillar2": "created",
+    "pillar3": "created",
+    "rpc": "created"
+  },
+  "runtime": "NOT_STARTED",
+  "schema": "ptlc-rc3-candidate-observation-v1",
+  "scope": "read_only_docker_observation_and_simulated_running_role_controls",
+  "source_pins": {
+    "devnet/observe_candidate.py": "54573bce21f119c4ec60c4dd11e664aaa15807ac7862abcbfb68abbf2b208072",
+    "devnet/runner.py": "cef84ec370d7011c9393f87855f0802aea2dfd0becf81e3dc5d2b60a4985d959",
+    "devnet/stage_candidate.py": "d8a1f0696d739f599bb93871cb104006ba52743440b908de53e74e42fe52ae1c",
+    "devnet/test_observe_candidate.py": "db426978be8f233a45a80ca8ae2443a444e11178ade4af6d90802567c0e74cea",
+    "devnet/test_runner.py": "dfda20c21ae1dfa472de9d88180ace1404d2fdaf1f61d46f41a03d012e508fa5",
+    "evidence/rc3-candidate-compose-preflight.json": "f92b1bb2f5c77de247f18f0a3a2d8ed6cc3eab167d27c72e9a2b3155802b9229",
+    "evidence/rc3-staged-local-ptlc-candidate.json": "e599234fa4fe24880079562742b345ba77ccc2ac54e7a4dda2d2bb14357c351d"
+  },
+  "staged_observation": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 486,
+      "sha256": "941958b84b24cdc28eecd41548d37f9e1b82c1069c9d4a33e89059d059d67889"
+    }
+  }
+}

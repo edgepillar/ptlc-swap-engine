@@ -44,15 +44,18 @@ def create_staged(docker, plan, image, genesis):
     return subprocess.run(argv, input=payload, env=docker.environment, timeout=55).returncode
 
 
-def verify_container(container, project, service, network, planned, image_id):
+def never_started(container):
     state = container["State"]
+    return (state["Status"] == "created" and state["Running"] is False
+            and state["StartedAt"] == "0001-01-01T00:00:00Z")
+
+
+def verify_container_settings(container, project, service, network, planned, image_id):
     host = container["HostConfig"]
     config = container["Config"]
     labels = config["Labels"]
-    require(state["Status"] == "created" and state["Running"] is False
-            and state["StartedAt"] == "0001-01-01T00:00:00Z"
-            and container["Image"] == image_id and labels[PROJECT_LABEL] == project
-            and labels[SERVICE_LABEL] == service, "Candidate container state or identity differs")
+    require(container["Image"] == image_id and labels[PROJECT_LABEL] == project
+            and labels[SERVICE_LABEL] == service, "Candidate container identity differs")
     entrypoint = [arg.replace("$$", "$") for arg in planned["entrypoint"]]
     require(config["Entrypoint"] == entrypoint and f"ZNND_ROLE={service}" in config["Env"]
             and not host["PortBindings"] and not host["PublishAllPorts"] and not host["Privileged"]
@@ -69,7 +72,12 @@ def verify_container(container, project, service, network, planned, image_id):
             "Candidate network assignment differs")
 
 
-def staged_project(docker, plan, image, genesis):
+def verify_container(container, project, service, network, planned, image_id):
+    require(never_started(container), "Candidate container has started")
+    verify_container_settings(container, project, service, network, planned, image_id)
+
+
+def candidate_resources(docker, plan, image, genesis):
     verify_image(docker, image, genesis)
     label = f"label={PROJECT_LABEL}={docker.project}"
     ids = docker.call("ps", "-aq", "--no-trunc", "--filter", label).decode("ascii").splitlines()
@@ -92,12 +100,21 @@ def staged_project(docker, plan, image, genesis):
     for container in containers:
         role = container["Config"]["Labels"][SERVICE_LABEL]
         require(role in ROLES and role not in roles, "Candidate role inventory differs")
+        roles[role] = container
+    return network["Id"], roles
+
+
+def staged_project(docker, plan, image, genesis):
+    network_id, containers = candidate_resources(docker, plan, image, genesis)
+    network_name = docker.project + "_devnet"
+    roles = {}
+    for role, container in containers.items():
         verify_container(container, docker.project, role, network_name, plan["compose_model"]["services"][role], plan["image_id"])
         roles[role] = {"container_id": container["Id"], "state": container["State"]["Status"]}
     return {
         "schema": "ptlc-rc3-staged-candidate-v1",
         "project": docker.project,
-        "network_id": network["Id"],
+        "network_id": network_id,
         "subnet": plan["subnet"],
         "image_id": plan["image_id"],
         "genesis_momentum": plan["genesis_momentum"],

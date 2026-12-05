@@ -28,6 +28,7 @@ class SimulatedDocker(Docker):
         self.probes = []
         self.events = []
         self.transport = "stock"
+        self.plan = None
 
     def call(self, *args, **kwargs):
         if args[:2] == ("image", "inspect"):
