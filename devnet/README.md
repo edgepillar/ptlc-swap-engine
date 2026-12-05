@@ -243,6 +243,35 @@ records of the previously verified genesis-linked page. The comparison
 excluded the query-time frontier count.
 [Endpoint pin and stock page qualification](../evidence/rc3-stable-momentum-page.json).
 
+## Plan a longer capture
+
+`plan_archive_capture.py` divides an independently selected interval
+into at most 16 pages of at most 64 successors each. It checks the
+same staged container, genesis and configuration as the capture
+command. It samples each boundary twice and emits the selected
+anchor, page end and exact RPC request digest for each page.
+
+```sh
+python3 -B devnet/plan_archive_capture.py --plan "$CANDIDATE_PLAN" \
+  --staged "$STAGED_IDENTITIES" --socket "$DOCKER_SOCKET" --role rpc \
+  --anchor-height "$ANCHOR_HEIGHT" --anchor-hash "$ANCHOR_HASH" \
+  --end-height "$END_HEIGHT" --end-hash "$END_HASH" --first-request-id "$REQUEST_ID"
+```
+
+Retain the plan in the approved task store. To capture a page, use its
+one-based position and supply the plan's retained digest. The capture
+rechecks the source and both page anchors.
+
+```sh
+python3 -B devnet/capture_candidate_page.py --plan "$CANDIDATE_PLAN" \
+  --staged "$STAGED_IDENTITIES" --socket "$DOCKER_SOCKET" --role rpc \
+  --capture-plan "$ARCHIVE_CAPTURE_PLAN" --capture-plan-sha256 "$CAPTURE_PLAN_SHA256" --page 1
+```
+
+The plan and capture supply inputs to the signed archive reader.
+Producer signatures and sequence membership are checked by that reader.
+[Stock boundary sampling and planned-capture qualification](../evidence/rc3-archive-capture-plan.json).
+
 ## Prepare the archive review input
 
 Use `prepare_archive_review.py REVIEW_PLAN.json` to assemble retained

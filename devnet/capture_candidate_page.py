@@ -2,14 +2,17 @@
 """Capture one exact history reply from a staged PTLC candidate container."""
 
 import argparse
+import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 from capture_page import (MAX_REQUEST_BYTES, capture_account_reply, capture_momentum_reply,
-                          checked_account_selection, checked_request)
+                          checked_account_selection, checked_request, unique_object)
 from observe_candidate import STAGED, read_staged, verified_staged_roles, verify_role_config
 from plan_candidate import CANDIDATE
+from prepare_archive_review import MAX_ARCHIVE_PAGES, MAX_CONFIG_BYTES, check_momentum, read_pinned
 from prepare_genesis import QUALIFICATION, read_record
 from runner import Docker, ROLES, SHA256, Refused, require
 from stage_candidate import PREFLIGHT, read_plan
@@ -25,6 +28,36 @@ def verify_capture_source(docker, plan, image, genesis, staged, expected_config,
     verify_role_config(docker, target, expected_config[role])
     require(docker.momentum_hash(target, 1) == plan["genesis_momentum"], "Running candidate genesis differs")
     return target
+
+
+def capture_source_id(plan, target):
+    return hashlib.sha256(b"Zenon/PTLC/RC3/archive-source/v1\0" + bytes.fromhex(plan["compose_plan_sha256"])
+                          + bytes.fromhex(target)).hexdigest()
+
+
+def capture_planned_page(docker, plan, image, genesis, staged, expected_config, role, sampled, page_number):
+    require(sampled["schema"] == "ptlc-rc3-archive-capture-plan-v1"
+            and sampled["scope"] == "local_candidate_boundary_samples"
+            and sampled["action_permission"] == "none"
+            and sampled["role"] == role and sampled["chain_id"] == plan["candidate_chain_id"]
+            and sampled["image_id"] == plan["image_id"] and sampled["genesis_momentum"] == plan["genesis_momentum"],
+            "Archive capture plan differs from the selected candidate")
+    pages = sampled["pages"]
+    require(isinstance(pages, list) and len(pages) <= MAX_ARCHIVE_PAGES
+            and type(page_number) is int and 1 <= page_number <= len(pages), "Archive capture page is unavailable")
+    page = pages[page_number - 1]
+    anchor, end = page["anchor"], page["end"]
+    check_momentum(anchor)
+    check_momentum(end)
+    request = page["request"].encode("ascii")
+    selection = checked_request(request)
+    require(type(page["request_id"]) is int
+            and selection == (page["request_id"], anchor["height"] + 1, end["height"] - anchor["height"])
+            and hashlib.sha256(request).hexdigest() == page["request_sha256"],
+            "Archive capture request differs from the selected page")
+    target = verify_capture_source(docker, plan, image, genesis, staged, expected_config, role)
+    require(capture_source_id(plan, target) == sampled["source_id"], "Archive capture source differs")
+    return capture_momentum_reply(docker, target, anchor["hash"], request, selection, end["hash"])
 
 
 def capture(docker, plan, image, genesis, staged, expected_config, role, anchor_hash, request,
@@ -47,22 +80,37 @@ def main():
     parser.add_argument("--staged", required=True, type=Path)
     parser.add_argument("--socket", required=True, type=Path)
     parser.add_argument("--role", required=True, choices=ROLES)
-    parser.add_argument("--anchor-hash", required=True)
+    parser.add_argument("--anchor-hash")
     parser.add_argument("--end-hash", help="Pin the last momentum of a page to a separately selected hash")
     parser.add_argument("--account-anchor-height", type=int,
                         help="Select account-by-hash capture and pin the archive anchor height")
-    parser.add_argument("--request", required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--request", type=Path)
+    source.add_argument("--capture-plan", type=Path)
+    parser.add_argument("--capture-plan-sha256")
+    parser.add_argument("--page", type=int, help="Select a one-based page number from the capture plan")
     args = parser.parse_args()
     try:
         preflight = read_record(PREFLIGHT)
         plan = read_plan(args.plan, preflight)
         staged = read_staged(args.staged, read_record(STAGED), plan)
-        with args.request.open("rb") as stream:
-            request = stream.read(MAX_REQUEST_BYTES + 1)
         docker = Docker(plan["project"], args.socket, transport="libp2p", plan=plan["compose_model"])
-        raw = capture(docker, plan, read_record(CANDIDATE), read_record(QUALIFICATION),
-                      staged, preflight["expected_role_config_sha256"], args.role, args.anchor_hash, request,
-                      account_anchor_height=args.account_anchor_height, end_hash=args.end_hash)
+        image, genesis = read_record(CANDIDATE), read_record(QUALIFICATION)
+        expected = preflight["expected_role_config_sha256"]
+        if args.capture_plan is not None:
+            require(args.capture_plan_sha256 is not None and args.page is not None
+                    and args.anchor_hash is None and args.end_hash is None and args.account_anchor_height is None,
+                    "A planned capture requires the plan digest and page number")
+            original = read_pinned({"path": args.capture_plan, "sha256": args.capture_plan_sha256}, MAX_CONFIG_BYTES)
+            sampled = json.loads(original.decode("utf-8"), object_pairs_hook=unique_object)
+            raw = capture_planned_page(docker, plan, image, genesis, staged, expected, args.role, sampled, args.page)
+        else:
+            require(args.anchor_hash is not None and args.capture_plan_sha256 is None and args.page is None,
+                    "A direct capture requires the anchor hash")
+            with args.request.open("rb") as stream:
+                request = stream.read(MAX_REQUEST_BYTES + 1)
+            raw = capture(docker, plan, image, genesis, staged, expected, args.role, args.anchor_hash, request,
+                          account_anchor_height=args.account_anchor_height, end_hash=args.end_hash)
     except (Refused, TypeError, KeyError, ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.exit(1, (str(error) if isinstance(error, Refused) else "Candidate archive capture unavailable") + "\n")
     sys.stdout.buffer.write(raw)
