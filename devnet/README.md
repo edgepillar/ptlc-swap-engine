@@ -435,6 +435,32 @@ send link and execution context. Use either the exchange refs or the
 existing direct `signed_account_send` config in one review plan.
 [Native readback from the retained stock RC3 account exchanges](../evidence/rc3-pinned-account-exchange-intake.json).
 
+### Capture a PTLC contract account page
+
+For discovery of a receive linked to the short Unlock, use a JSON-RPC
+`ledger.getAccountBlocksByHeight` request with parameters
+`["z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady", first_height, count]`.
+Select at most 16 blocks. Supply the independently selected predecessor
+of the first block and the hash of the last block. The predecessor is
+zero only when the account page starts at height 1.
+
+```sh
+python3 -B devnet/capture_candidate_page.py --plan "$CANDIDATE_PLAN" \
+  --staged "$STAGED_IDENTITIES" --socket "$DOCKER_SOCKET" --role rpc \
+  --account-anchor-height "$ANCHOR_HEIGHT" --anchor-hash "$ANCHOR_HASH" \
+  --account-previous-hash "$ACCOUNT_PREDECESSOR" --end-hash "$ACCOUNT_END" \
+  --request "$PTLC_ACCOUNT_PAGE_REQUEST"
+```
+
+The capture retains the original reply after checking the exact interval,
+address, continuous account links, both account boundary hashes, and the
+selected momentum anchor before and after the RPC. Select a contract
+receive whose `fromBlockHash` matches the short Unlock, capture it by hash,
+and use the signed archive reader to verify its inclusion and execution.
+The page is discovery evidence scoped to the selected account interval.
+[Pinned RPC](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/rpc/api/ledger.go#L219-L255),
+[pinned contract address](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/types/address.go#L81-L83).
+
 ## Direct libp2p comparison
 
 `--transport libp2p` selects the local comparison profile. It keeps the

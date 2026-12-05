@@ -3,7 +3,8 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from capture_candidate_page import capture as candidate_capture
-from capture_page import capture, capture_account, checked_account_request, checked_request, check_page
+from capture_page import (PTLC_CONTRACT, capture, capture_account, checked_account_request,
+                          checked_ptlc_account_page, checked_request, check_page)
 from runner import Docker, Refused
 
 
@@ -21,6 +22,21 @@ ACCOUNT_REQUEST = json.dumps({"jsonrpc": "2.0", "id": 18, "method": "ledger.getA
                               "params": [ACCOUNT_HASH]}, indent=2).encode("ascii") + b"\n"
 ACCOUNT_REPLY = json.dumps({"jsonrpc": "2.0", "id": 18,
                             "result": {"hash": ACCOUNT_HASH}}, indent=2).encode("ascii") + b"\n"
+CONTRACT_PREVIOUS = "6" * 64
+CONTRACT_FIRST = "7" * 64
+CONTRACT_END = "8" * 64
+CONTRACT_REQUEST = json.dumps({"jsonrpc": "2.0", "id": 19, "method": "ledger.getAccountBlocksByHeight",
+                              "params": [PTLC_CONTRACT, 9, 2]}, indent=2).encode("ascii") + b"\n"
+CONTRACT_ROWS = [
+    {"address": PTLC_CONTRACT, "height": 9, "previousHash": CONTRACT_PREVIOUS, "hash": CONTRACT_FIRST},
+    {"address": PTLC_CONTRACT, "height": 10, "previousHash": CONTRACT_FIRST, "hash": CONTRACT_END,
+     "blockType": 5, "fromBlockHash": ACCOUNT_HASH},
+]
+
+
+def contract_reply(rows=CONTRACT_ROWS):
+    return json.dumps({"jsonrpc": "2.0", "id": 19, "result": {"count": 11, "list": rows}},
+                      indent=2).encode("ascii") + b"\n"
 
 
 class ArchiveCaptureTests(unittest.TestCase):
@@ -178,6 +194,60 @@ class ArchiveCaptureTests(unittest.TestCase):
                 candidate_capture(Mock(spec=Docker), {}, {}, {}, {}, {}, "pillar", ANCHOR,
                                   ACCOUNT_REQUEST, account_anchor_height=11, end_hash=END)
         inspect.assert_not_called()
+
+    def test_candidate_ptlc_account_page_retains_exact_reply_from_the_pinned_role(self):
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = [GENESIS, ANCHOR, ANCHOR]
+        docker.rpc_bytes.return_value = contract_reply()
+        role = {"Id": CONTAINER, "State": {"Status": "running", "Running": True}}
+        with patch("capture_candidate_page.verified_staged_roles", return_value={"pillar": role}):
+            with patch("capture_candidate_page.verify_role_config") as verify_config:
+                found = candidate_capture(docker, {"genesis_momentum": GENESIS}, {}, {}, {},
+                                          {"pillar": "6" * 64}, "pillar", ANCHOR, CONTRACT_REQUEST,
+                                          account_anchor_height=11, account_previous_hash=CONTRACT_PREVIOUS,
+                                          end_hash=CONTRACT_END)
+        self.assertEqual(found, contract_reply())
+        verify_config.assert_called_once_with(docker, CONTAINER, "6" * 64)
+        docker.rpc_bytes.assert_called_once_with(CONTAINER, CONTRACT_REQUEST.decode("ascii"))
+        self.assertEqual(docker.momentum_hash.call_args_list,
+                         [call(CONTAINER, height) for height in (1, 11, 11)])
+
+    def test_ptlc_account_range_selection_refuses_bad_bounds_before_inspection(self):
+        for request, previous, end, height in (
+            (CONTRACT_REQUEST.replace(PTLC_CONTRACT.encode(), b"another-account"), CONTRACT_PREVIOUS, CONTRACT_END, 11),
+            (CONTRACT_REQUEST.replace(b"    2\n", b"    17\n"), CONTRACT_PREVIOUS, CONTRACT_END, 11),
+            (CONTRACT_REQUEST, "0" * 64, CONTRACT_END, 11),
+            (CONTRACT_REQUEST, CONTRACT_PREVIOUS, None, 11),
+            (CONTRACT_REQUEST, CONTRACT_PREVIOUS, CONTRACT_END, None),
+            (ACCOUNT_REQUEST, CONTRACT_PREVIOUS, CONTRACT_END, 11),
+        ):
+            with self.subTest(request=request, previous=previous, end=end, height=height):
+                with patch("capture_candidate_page.verified_staged_roles") as inspect:
+                    with self.assertRaises(Refused):
+                        candidate_capture(Mock(spec=Docker), {}, {}, {}, {}, {}, "pillar", ANCHOR, request,
+                                          account_anchor_height=height, account_previous_hash=previous, end_hash=end)
+                    inspect.assert_not_called()
+        genesis_request = CONTRACT_REQUEST.replace(b"    9,", b"    1,")
+        self.assertEqual(checked_ptlc_account_page(genesis_request, "0" * 64, CONTRACT_END), (19, 1, 2))
+
+    def test_candidate_ptlc_account_page_refuses_truncation_and_wrong_account_history(self):
+        role = {"Id": CONTAINER, "State": {"Status": "running", "Running": True}}
+        for rows, after, reason in (
+            (CONTRACT_ROWS[:1], ANCHOR, "does not cover the selected interval"),
+            ([{**CONTRACT_ROWS[0], "address": "another-account"}, CONTRACT_ROWS[1]], ANCHOR, "another account"),
+            ([CONTRACT_ROWS[0], {**CONTRACT_ROWS[1], "previousHash": "a" * 64}], ANCHOR, "extend the selected anchor"),
+            ([CONTRACT_ROWS[0], {**CONTRACT_ROWS[1], "hash": "a" * 64}], ANCHOR, "selected account end"),
+            (CONTRACT_ROWS, "a" * 64, "historical anchor changed"),
+        ):
+            with self.subTest(reason=reason):
+                docker = Mock(spec=Docker)
+                docker.momentum_hash.side_effect = [GENESIS, ANCHOR, after]
+                docker.rpc_bytes.return_value = contract_reply(rows)
+                with patch("capture_candidate_page.verified_staged_roles", return_value={"pillar": role}):
+                    with patch("capture_candidate_page.verify_role_config"), self.assertRaisesRegex(Refused, reason):
+                        candidate_capture(docker, {"genesis_momentum": GENESIS}, {}, {}, {}, {"pillar": "6" * 64},
+                                          "pillar", ANCHOR, CONTRACT_REQUEST, account_anchor_height=11,
+                                          account_previous_hash=CONTRACT_PREVIOUS, end_hash=CONTRACT_END)
 
     def test_exact_container_rpc_does_not_resolve_a_compose_role(self):
         docker = Docker("ptlc-rc3-test")

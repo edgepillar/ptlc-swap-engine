@@ -12,7 +12,9 @@ from runner import Docker, NETWORK_PREFIX, PROJECT, ROLES, SHA256, Refused, requ
 
 MAX_REQUEST_BYTES = 4096
 MAX_MOMENTUMS = 64
+MAX_PTLC_ACCOUNT_BLOCKS = 16
 MAX_U64 = (1 << 64) - 1
+PTLC_CONTRACT = "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady"
 
 
 def unique_object(items):
@@ -50,6 +52,20 @@ def checked_account_request(raw):
     return request_id, params[0]
 
 
+def checked_ptlc_account_page(raw, previous_hash, end_hash):
+    request_id, params = request_params(raw, "ledger.getAccountBlocksByHeight")
+    require(isinstance(params, list) and len(params) == 3 and params[0] == PTLC_CONTRACT,
+            "Account page must select the RC3 PTLC contract")
+    _, start, count = params
+    require(type(start) is int and type(count) is int and 1 <= start <= MAX_U64
+            and 1 <= count <= MAX_PTLC_ACCOUNT_BLOCKS and start + count - 1 <= MAX_U64,
+            "PTLC account interval exceeds the read scope")
+    require(SHA256.fullmatch(previous_hash) and (previous_hash == "0" * 64) == (start == 1)
+            and end_hash is not None and SHA256.fullmatch(end_hash) and end_hash != "0" * 64,
+            "Invalid PTLC account boundary hashes")
+    return request_id, start, count
+
+
 def checked_result(raw, request_id):
     reply = json.loads(raw, object_pairs_hook=unique_object)
     require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0" and type(reply.get("id")) is int
@@ -58,7 +74,7 @@ def checked_result(raw, request_id):
     return reply["result"]
 
 
-def check_page(raw, request_id, start, count, anchor_hash):
+def check_page(raw, request_id, start, count, anchor_hash, *, address=None):
     result = checked_result(raw, request_id)
     rows = result["list"]
     require(type(result["count"]) is int and start + count - 1 <= result["count"] <= MAX_U64
@@ -67,9 +83,11 @@ def check_page(raw, request_id, start, count, anchor_hash):
     for offset, row in enumerate(rows):
         require(isinstance(row, dict) and type(row.get("height")) is int and row["height"] == start + offset
                 and row.get("previousHash") == previous, "Historical reply does not extend the selected anchor")
+        if address is not None:
+            require(row.get("address") == address, "Historical reply contains another account")
         previous = row["hash"]
         require(isinstance(previous, str) and SHA256.fullmatch(previous) and previous != "0" * 64,
-                "Historical reply has an invalid momentum identifier")
+                "Historical reply has an invalid block identifier")
     return previous
 
 
@@ -111,8 +129,12 @@ def capture_account(docker, role, image_id, genesis, anchor_height, anchor_hash,
 
 
 def checked_account_selection(anchor_height, request):
-    require(type(anchor_height) is int and 1 <= anchor_height <= MAX_U64, "Invalid local archive anchor height")
+    check_account_anchor_height(anchor_height)
     return checked_account_request(request)
+
+
+def check_account_anchor_height(anchor_height):
+    require(type(anchor_height) is int and 1 <= anchor_height <= MAX_U64, "Invalid local archive anchor height")
 
 
 def capture_account_reply(docker, target, anchor_height, anchor_hash, request, selection):
@@ -120,6 +142,17 @@ def capture_account_reply(docker, target, anchor_height, anchor_hash, request, s
     require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor differs")
     raw = docker.rpc_bytes(target, request.decode("ascii"))
     require(checked_result(raw, request_id).get("hash") == block_hash, "Account reply does not match the selected hash")
+    require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor changed")
+    return raw
+
+
+def capture_ptlc_account_page(docker, target, anchor_height, anchor_hash, request, selection,
+                              previous_hash, end_hash):
+    request_id, start, count = selection
+    require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor differs")
+    raw = docker.rpc_bytes(target, request.decode("ascii"))
+    require(check_page(raw, request_id, start, count, previous_hash, address=PTLC_CONTRACT) == end_hash,
+            "Historical reply does not match the selected account end")
     require(docker.momentum_hash(target, anchor_height) == anchor_hash, "Local historical anchor changed")
     return raw
 

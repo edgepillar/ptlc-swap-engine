@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from capture_page import (MAX_REQUEST_BYTES, capture_account_reply, capture_momentum_reply,
-                          checked_account_selection, checked_request, unique_object)
+                          capture_ptlc_account_page, check_account_anchor_height,
+                          checked_account_selection, checked_ptlc_account_page, checked_request, unique_object)
 from observe_candidate import STAGED, read_staged, verified_staged_roles, verify_role_config
 from plan_candidate import CANDIDATE
 from prepare_archive_review import MAX_ARCHIVE_PAGES, MAX_CONFIG_BYTES, check_momentum, read_pinned
@@ -66,8 +67,14 @@ def capture_planned_page(docker, plan, image, genesis, staged, expected_config, 
 
 
 def capture(docker, plan, image, genesis, staged, expected_config, role, anchor_hash, request,
-            *, account_anchor_height=None, end_hash=None):
+            *, account_anchor_height=None, account_previous_hash=None, end_hash=None):
     require(SHA256.fullmatch(anchor_hash) and anchor_hash != "0" * 64, "Invalid candidate archive anchor")
+    if account_previous_hash is not None:
+        check_account_anchor_height(account_anchor_height)
+        selection = checked_ptlc_account_page(request, account_previous_hash, end_hash)
+        target = verify_capture_source(docker, plan, image, genesis, staged, expected_config, role)
+        return capture_ptlc_account_page(docker, target, account_anchor_height, anchor_hash, request,
+                                         selection, account_previous_hash, end_hash)
     if account_anchor_height is not None:
         require(end_hash is None, "An account-by-hash capture has no page end")
         selection = checked_account_selection(account_anchor_height, request)
@@ -86,9 +93,10 @@ def main():
     parser.add_argument("--socket", required=True, type=Path)
     parser.add_argument("--role", required=True, choices=ROLES)
     parser.add_argument("--anchor-hash")
-    parser.add_argument("--end-hash", help="Pin the last momentum of a page to a separately selected hash")
+    parser.add_argument("--end-hash", help="Pin the last momentum or PTLC account block of a page")
     parser.add_argument("--account-anchor-height", type=int,
-                        help="Select account-by-hash capture and pin the archive anchor height")
+                        help="Select account capture and pin the archive anchor height")
+    parser.add_argument("--account-previous-hash", help="Select a PTLC account page and pin the first block predecessor")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--request", type=Path)
     source.add_argument("--capture-plan", type=Path)
@@ -104,7 +112,8 @@ def main():
         expected = preflight["expected_role_config_sha256"]
         if args.capture_plan is not None:
             require(args.capture_plan_sha256 is not None and args.page is not None
-                    and args.anchor_hash is None and args.end_hash is None and args.account_anchor_height is None,
+                    and args.anchor_hash is None and args.end_hash is None and args.account_anchor_height is None
+                    and args.account_previous_hash is None,
                     "A planned capture requires the plan digest and page number")
             original = read_pinned({"path": args.capture_plan, "sha256": args.capture_plan_sha256}, MAX_CONFIG_BYTES)
             sampled = json.loads(original.decode("utf-8"), object_pairs_hook=unique_object)
@@ -115,7 +124,8 @@ def main():
             with args.request.open("rb") as stream:
                 request = stream.read(MAX_REQUEST_BYTES + 1)
             raw = capture(docker, plan, image, genesis, staged, expected, args.role, args.anchor_hash, request,
-                          account_anchor_height=args.account_anchor_height, end_hash=args.end_hash)
+                          account_anchor_height=args.account_anchor_height,
+                          account_previous_hash=args.account_previous_hash, end_hash=args.end_hash)
     except (Refused, TypeError, KeyError, ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.exit(1, (str(error) if isinstance(error, Refused) else "Candidate archive capture unavailable") + "\n")
     sys.stdout.buffer.write(raw)
