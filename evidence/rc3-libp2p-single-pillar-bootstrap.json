@@ -1,0 +1,31 @@
+{
+  "additional_pillars_present": false,
+  "application_core": "NO_GO",
+  "checkpoint": {
+    "hash": "8727cd12d16c44d8911b1195fa2ea007be745e6fe2b4917ca29bee63e511a048",
+    "height": 2
+  },
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true
+  },
+  "frontier_heights": {
+    "observer": 2,
+    "pillar": 2,
+    "rpc": 2
+  },
+  "genesis_momentum": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+  "host_ports": 0,
+  "image_id": "sha256:3d16837708ac189e55409431914048f3ec258043aee3bf0e105d0cd4398ea039",
+  "initial_pillar": {
+    "pillar": 2
+  },
+  "internal_network": true,
+  "outcome": "SINGLE_PILLAR_AND_RELAYS_AGREE",
+  "parent_observation_sha256": "e653ad17cd4c1781e56beaf028607c78d1962d1d03e0a1c87a5b54426f6a732e",
+  "runner_sha256": "aa123b27ed380f0fe3ef79ef6047c6ba316e54b7d206864c0708d83839e053ea",
+  "schema": "ptlc-rc3-libp2p-single-pillar-bootstrap-v1",
+  "scope": "local_read_only",
+  "swap_scenarios": "NOT_RUN",
+  "transport": "libp2p"
+}

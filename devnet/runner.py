@@ -16,6 +16,7 @@ IMAGE = "ptlc-go-zenon:0.0.11-rc3"
 ROLES = {"pillar": 10, "rpc": 11, "pillar2": 12, "pillar3": 13, "observer": 14}
 PILLARS = ("pillar", "pillar2", "pillar3")
 RELAYS = ("observer", "rpc")
+SEQUENTIAL_GROUPS = ((PILLARS[0],), RELAYS, (PILLARS[1],), (PILLARS[2],))
 PROJECT = re.compile(r"ptlc-rc3-[a-z0-9][a-z0-9-]{0,30}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 NETWORK_PREFIX = {"stock": "172.30.0.", "libp2p": "192.168.243."}
@@ -205,15 +206,17 @@ class Docker:
         self.start_roles(image_id)
         return self.wait_for_genesis(ROLES, genesis)
 
-    def launch_staged(self, image_id, genesis):
+    def launch_staged(self, image_id, genesis, *, sequential=False):
         self.require_empty_project()
         self.verify_image(image_id)
-        self.start_roles(image_id, PILLARS)
-        self.wait_for_genesis(PILLARS, genesis)
-        checkpoint, _ = self.wait_for_shared_momentum(PILLARS)
-        self.start_roles(image_id, RELAYS)
-        self.wait_for_genesis(RELAYS, genesis)
-        _, heights = self.wait_for_shared_momentum(ROLES, selected=checkpoint)
+        groups = SEQUENTIAL_GROUPS if sequential else (PILLARS, RELAYS)
+        roles = ()
+        checkpoint = None
+        for group in groups:
+            self.start_roles(image_id, group)
+            self.wait_for_genesis(group, genesis)
+            roles = (*roles, *group)
+            checkpoint, heights = self.wait_for_shared_momentum(roles, selected=checkpoint)
         return {"common_momentum": checkpoint, "frontier_heights": heights}
 
     def observe_progress(self, image_id, genesis, checkpoint_hash):
@@ -251,11 +254,13 @@ def main():
     parser.add_argument("--genesis-momentum")
     parser.add_argument("--checkpoint-hash", help="Pinned height-2 hash from staged startup")
     parser.add_argument("--transport", choices=NETWORK_PREFIX, default="stock")
-    parser.add_argument("--staged", action="store_true", help="Start relays after the pillars agree on momentum 2")
+    startup_order = parser.add_mutually_exclusive_group()
+    startup_order.add_argument("--staged", action="store_true", help="Start relays after the pillars agree on momentum 2")
+    startup_order.add_argument("--sequential", action="store_true", help="Verify the pinned momentum after each group joins")
     args = parser.parse_args()
     try:
         require(PROJECT.fullmatch(args.project), "Use a fresh ptlc-rc3 project name")
-        require(args.mode != "observe" or not args.staged, "Observation does not start containers")
+        require(args.mode != "observe" or not (args.staged or args.sequential), "Observation does not start containers")
         require(args.mode == "observe" or args.checkpoint_hash is None, "Use the checkpoint hash for observation")
         docker = Docker(args.project, args.socket if args.mode != "plan" else None, transport=args.transport)
         docker.inspect_model()
@@ -263,6 +268,8 @@ def main():
                   "roles": list(ROLES), "host_ports": 0}
         if args.transport != "stock":
             report["transport"] = args.transport
+        if args.sequential:
+            report["startup_order"] = SEQUENTIAL_GROUPS
         if args.mode != "plan":
             require(args.image_id and args.image_id.startswith("sha256:") and SHA256.fullmatch(args.image_id[7:]),
                     "Pass the selected local image ID")
@@ -272,8 +279,8 @@ def main():
                 require(args.checkpoint_hash and SHA256.fullmatch(args.checkpoint_hash)
                         and args.checkpoint_hash != "0" * 64, "Pass the pinned staged checkpoint hash")
                 report.update(docker.observe_progress(args.image_id, args.genesis_momentum, args.checkpoint_hash))
-            elif args.staged:
-                report.update(docker.launch_staged(args.image_id, args.genesis_momentum))
+            elif args.staged or args.sequential:
+                report.update(docker.launch_staged(args.image_id, args.genesis_momentum, sequential=args.sequential))
                 report["runtime"] = "POST_GENESIS_AGREEMENT"
             else:
                 report["frontier_heights"] = docker.launch(args.image_id, args.genesis_momentum)

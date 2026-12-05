@@ -1,0 +1,42 @@
+{
+  "application_core": "NO_GO",
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stdout_sha256": "b3f88a8d638b470a3f105fca69bb499a5992c6720ddb8b80149219fc00b7fe1a"
+  },
+  "report": {
+    "checkpoint": {
+      "hash": "8727cd12d16c44d8911b1195fa2ea007be745e6fe2b4917ca29bee63e511a048",
+      "height": 2
+    },
+    "frontier_heights": {
+      "observer": 2,
+      "pillar": 2,
+      "pillar2": 2,
+      "pillar3": 2,
+      "rpc": 2
+    },
+    "genesis_momentum": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+    "host_ports": 0,
+    "image_id": "sha256:3d16837708ac189e55409431914048f3ec258043aee3bf0e105d0cd4398ea039",
+    "observed_height": 2,
+    "roles": [
+      "pillar",
+      "rpc",
+      "pillar2",
+      "pillar3",
+      "observer"
+    ],
+    "runtime": "CHECKPOINT_ONLY",
+    "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+    "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+    "transport": "libp2p"
+  },
+  "runner_sha256": "9ebca1dbebeb2234fe16734b3d63a9612a1b0f6e5fa6b72ce83cb03c11bcd19e",
+  "schema": "ptlc-rc3-libp2p-sequential-follow-up-v1",
+  "scope": "local_read_only",
+  "sequential_join_sha256": "ffea0891c06c24a826dcdf47fac33a5ecb57c9389a4700e84993fa8050c710c4",
+  "swap_scenarios": "NOT_RUN"
+}

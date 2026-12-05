@@ -102,6 +102,11 @@ python3 -B devnet/runner.py start --project ptlc-rc3-local-libp2p \
   --image-id "$IMAGE_ID" --genesis-momentum "$GENESIS_MOMENTUM"
 ```
 
+Add `--sequential` to start one pillar, then both non-producing relays,
+then the second and third pillar in separate steps. The first pillar
+provides the height-2 checkpoint. Each step checks that every running
+role reports that exact hash before starting the next group.
+
 ## Recorded local run
 
 The Linux ARM64 CGO build used the pinned RC3 source archive and the module
@@ -170,3 +175,13 @@ that height.
 [Original comparison attempt](../evidence/rc3-libp2p-readiness.json).
 [Configured comparison attempt](../evidence/rc3-libp2p-configured-readiness.json).
 [Read-only comparison follow-up](../evidence/rc3-libp2p-follow-up.json).
+
+An independent local run started one pillar and pinned its height-2 hash
+before starting the relays. Both relays matched the checkpoint. The
+remaining pillars joined one at a time and each step verified the same
+hash on every active role. The initial five-role observation reached
+`CHECKPOINT_ONLY`. The follow-up through the runner CLI confirmed that
+all five roles still shared that checkpoint and remained at height 2.
+[Single-pillar bootstrap](../evidence/rc3-libp2p-single-pillar-bootstrap.json).
+[Sequential joins](../evidence/rc3-libp2p-sequential-pillar-join.json).
+[Sequential CLI observation](../evidence/rc3-libp2p-sequential-follow-up.json).

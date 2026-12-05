@@ -9,7 +9,7 @@ from unittest.mock import patch
 from import_image import check_node_elf
 from runner import (
     Docker, LIBP2P_CONFIG, LIBP2P_CONFIG_SHA256, PILLARS, RELAYS,
-    REVISION, ROLES, TREE, Refused, main, model,
+    REVISION, ROLES, SEQUENTIAL_GROUPS, TREE, Refused, main, model,
 )
 
 
@@ -82,6 +82,8 @@ class SimulatedDocker(Docker):
                 value = "7"
             if self.fault == "changed_checkpoint" and ("start", RELAYS) in self.events:
                 value = "9"
+            if self.fault == "late_pillar_diverges" and role == "pillar2":
+                value = "7"
             return {"list": [{"height": 2, "hash": value * 64}]}
         if method == "ledger.getMomentumsByHeight" and params == [8, 1]:
             value = "9" if self.fault == "later_split" and role == "observer" else "b"
@@ -120,7 +122,7 @@ class RunnerTests(unittest.TestCase):
         samples = [("momentum", role) for role in PILLARS]
         self.assertEqual(docker.events, [
             ("start", PILLARS), *samples, *samples, ("start", RELAYS),
-            *(("momentum", role) for role in ROLES),
+            *(("momentum", role) for role in (*PILLARS, *RELAYS)),
         ])
 
     def test_staging_leaves_relays_down_if_the_split_persists(self):
@@ -135,6 +137,25 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Selected pillar momentum changed"):
             docker.launch_staged(IMAGE_ID, GENESIS)
         self.assertIn(("start", RELAYS), docker.events)
+
+    def test_sequential_startup_checks_every_active_role_before_the_next_group(self):
+        docker = SimulatedDocker()
+        result = docker.launch_staged(IMAGE_ID, GENESIS, sequential=True)
+        self.assertEqual(result["common_momentum"], {"height": 2, "hash": "a" * 64})
+        self.assertEqual(set(result["frontier_heights"]), set(ROLES))
+        active = ()
+        expected = []
+        for group in SEQUENTIAL_GROUPS:
+            active = (*active, *group)
+            expected.append(("start", group))
+            expected.extend(("momentum", role) for role in active)
+        self.assertEqual(docker.events, expected)
+
+    def test_sequential_startup_leaves_the_final_pillar_down_after_disagreement(self):
+        docker = SimulatedDocker("late_pillar_diverges")
+        with self.assertRaisesRegex(Refused, "Selected pillar momentum changed"):
+            docker.launch_staged(IMAGE_ID, GENESIS, sequential=True)
+        self.assertEqual([roles for event, roles in docker.events if event == "start"], list(SEQUENTIAL_GROUPS[:-1]))
 
     def test_observation_distinguishes_progress_from_a_stale_or_split_view(self):
         for fault, status, height, later in (
