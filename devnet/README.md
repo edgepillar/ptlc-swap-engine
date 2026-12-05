@@ -480,6 +480,25 @@ in the RPC archive. The result binds the transcript digest and grants no
 action permission. A recorded observation is evidence for its selected
 frontier. A live handoff still requires current view and timing checks.
 
+### Replay the two RC3 pending-receive views
+
+Two isolated swaps funded the long leg before submitting the short
+Create. Each run retained the signed view through the short Unlock send
+while its contract receive was pending. The selected windows contain 6
+and 14 committed patches. In both runs the retained long original
+acknowledges a momentum in that window, before the short send.
+
+Replaying the original views passed the standard preflight, including
+the exact long Create write and its plain RC3 reclaim policy. Both
+short contract receives succeeded in the following momentum. In the
+second run, both nodes found the original long Create after its RPC
+reply timed out. The driver continued with that confirmed block.
+
+The results qualify preflight over retained devnet views. Recording
+while the live receive is still pending remains open. The preflight
+receipts grant no action permission.
+[Pending-receive evidence](../evidence/rc3-v1a-pending-receive-preflight.json).
+
 ### Record the long handoff and credit both recipients
 
 The same overlay accepts `--record-fixture-handoff PLAN JOURNAL HISTORY`.

@@ -1,0 +1,47 @@
+{
+  "application_core": "NO_GO",
+  "cases": [
+    {
+      "after_receipt_sha256": "0ea2455be535e0ac2c4c871c9f6a9fd7d7bcca9bb3f98aab1836944176ce0a6d",
+      "anchor_height": 3602,
+      "early_receipt_sha256": "eea3831e7627c94fe2a5905e750b5650582877e99b7ede794aac7f09e3d19b90",
+      "live_record_before_receive": "NOT_ESTABLISHED",
+      "long_acknowledgment_height": 3607,
+      "long_broadcast_count": 0,
+      "long_create_receive_height": 3605,
+      "native_preflight_sha256": "eb32f299eb8f317aa1b73133c288ea9de4e4477f92ef8e60d8279dbe9bf945f1",
+      "scope": "first_sequential_pair",
+      "selected_prefix_preflight": "PASS",
+      "short_confirmation_height": 3608,
+      "short_create_receive_height": 3607,
+      "short_unlock_receive_height": 3609,
+      "short_unlock_receive_status": "success",
+      "state_patch_count": 6
+    },
+    {
+      "after_receipt_sha256": "6a3c82d1c9485e19661349429d0d53af963609c536deb4ec12fec94d4699ab0b",
+      "anchor_height": 3634,
+      "early_receipt_sha256": "0ae11ac11d56631d96b83349a03aa04bf2831533c66275107efc00e16c96f31e",
+      "live_record_before_receive": "NOT_ESTABLISHED",
+      "long_acknowledgment_height": 3647,
+      "long_broadcast_count": 0,
+      "long_create_receive_height": 3640,
+      "native_preflight_sha256": "dc0178b7d6cb88a7248610934ae49d7b377285203de116e4850286e83ce019b7",
+      "scope": "resumed_sequential_pair",
+      "selected_prefix_preflight": "PASS",
+      "short_confirmation_height": 3648,
+      "short_create_receive_height": 3647,
+      "short_unlock_receive_height": 3649,
+      "short_unlock_receive_status": "success",
+      "state_patch_count": 14
+    }
+  ],
+  "engine_revision": "37ad29d21e36ee17493ef8db7047e33f08b4781c",
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "independent_review": "OPEN",
+  "live_record_before_receive": "NOT_ESTABLISHED",
+  "long_broadcast_count": 0,
+  "long_create_timeout_reconciled_by_original_hash": true,
+  "schema": "ptlc-rc3-v1a-pending-receive-preflight-evidence-v1",
+  "scope": "isolated_rc3_signed_views_and_offline_preflight"
+}
