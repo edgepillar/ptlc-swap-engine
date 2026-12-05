@@ -2,10 +2,12 @@ import io
 import json
 import struct
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from import_image import check_node_elf
-from runner import Docker, PILLARS, RELAYS, REVISION, ROLES, TREE, Refused, model
+from runner import Docker, PILLARS, RELAYS, REVISION, ROLES, TREE, Refused, main, model
 
 
 PROJECT = "ptlc-rc3-test"
@@ -28,6 +30,9 @@ class SimulatedDocker(Docker):
             return json.dumps([{"Id": image, "Config": {"Labels": {
                 "org.opencontainers.image.revision": REVISION, "org.zenon.source-tree": TREE,
             }}}]).encode()
+        if args[:2] == ("network", "inspect"):
+            return json.dumps([{"Internal": self.fault != "external_network",
+                                "Labels": {"com.docker.compose.project": PROJECT}}]).encode()
         if args[:2] == ("container", "inspect"):
             return json.dumps([{"Image": IMAGE_ID, "State": {"Running": True},
                 "Config": {"Labels": {"com.docker.compose.project": PROJECT, "com.docker.compose.service": self.role}},
@@ -37,6 +42,8 @@ class SimulatedDocker(Docker):
         return b"existing" if args[0] == "ps" and self.fault == "existing" else b""
 
     def compose(self, *args, **kwargs):
+        if args == ("config", "--format", "json"):
+            return json.dumps({"name": PROJECT, **model()}).encode()
         if args[:5] == ("up", "--detach", "--no-build", "--pull", "never"):
             self.started = True
             if len(args) > 5 and args[5:7] != ("--no-recreate", "--no-deps"):
@@ -51,6 +58,8 @@ class SimulatedDocker(Docker):
     def request(self, role, method, params):
         self.probes.append((role, method, params))
         if method == "ledger.getFrontierMomentum" and params == []:
+            if self.fault in {"progress", "later_split"}:
+                return {"height": 8 if role in RELAYS else 9}
             return {"height": 2}
         if method == "ledger.getMomentumsByHeight" and params == [1, 1]:
             return {"list": [{"height": 1, "hash": "6" * 64 if self.fault == "genesis" else GENESIS}]}
@@ -64,6 +73,9 @@ class SimulatedDocker(Docker):
             if self.fault == "changed_checkpoint" and ("start", RELAYS) in self.events:
                 value = "9"
             return {"list": [{"height": 2, "hash": value * 64}]}
+        if method == "ledger.getMomentumsByHeight" and params == [8, 1]:
+            value = "9" if self.fault == "later_split" and role == "observer" else "b"
+            return {"list": [{"height": 8, "hash": value * 64}]}
         raise AssertionError("Unexpected local RPC method")
 
 
@@ -113,6 +125,44 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Selected pillar momentum changed"):
             docker.launch_staged(IMAGE_ID, GENESIS)
         self.assertIn(("start", RELAYS), docker.events)
+
+    def test_observation_distinguishes_progress_from_a_stale_or_split_view(self):
+        for fault, status, height, later in (
+            (None, "CHECKPOINT_ONLY", 2, None),
+            ("progress", "SHARED_PROGRESS_OBSERVED", 8, {"height": 8, "hash": "b" * 64}),
+            ("later_split", "LATER_MOMENTUM_DISAGREEMENT", 8, None),
+        ):
+            with self.subTest(fault=fault):
+                docker = SimulatedDocker(fault)
+                result = docker.observe_progress(IMAGE_ID, GENESIS, "a" * 64)
+                self.assertEqual(result["runtime"], status)
+                self.assertEqual(result["observed_height"], height)
+                self.assertEqual(result.get("common_momentum"), later)
+                self.assertFalse(docker.started)
+
+    def test_observation_refuses_an_external_network_or_a_mismatched_checkpoint(self):
+        docker = SimulatedDocker("external_network")
+        with self.assertRaisesRegex(Refused, "network differs"):
+            docker.observe_progress(IMAGE_ID, GENESIS, "a" * 64)
+        self.assertFalse(docker.probes)
+        docker = SimulatedDocker("progress")
+        with self.assertRaisesRegex(Refused, "Selected pillar momentum changed"):
+            docker.observe_progress(IMAGE_ID, GENESIS, "7" * 64)
+        self.assertFalse(docker.started)
+
+    def test_observe_cli_selects_the_explicit_daemon(self):
+        selected_socket = Path.cwd() / "selected-docker.sock"
+        args = [
+            "runner.py", "observe", "--project", PROJECT, "--socket", str(selected_socket),
+            "--image-id", IMAGE_ID, "--genesis-momentum", GENESIS, "--checkpoint-hash", "a" * 64,
+        ]
+        docker = SimulatedDocker("progress")
+        with patch("sys.argv", args), patch("runner.Docker", return_value=docker) as factory:
+            with redirect_stdout(io.StringIO()) as output:
+                main()
+        factory.assert_called_once_with(PROJECT, selected_socket)
+        self.assertEqual(json.loads(output.getvalue())["runtime"], "SHARED_PROGRESS_OBSERVED")
+        self.assertFalse(docker.started)
 
     def test_refusals_preserve_existing_resources_and_precede_ready(self):
         for fault, message, started, probes in (

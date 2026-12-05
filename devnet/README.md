@@ -65,6 +65,25 @@ height-2 hash. This check measures early catch-up in the isolated devnet.
 Fresh staged and simultaneous runs need separate Docker daemons when they
 use the same stock bridge subnet.
 
+Use `observe` on an existing staged project with the checkpoint hash
+recorded at startup. The command checks the running containers, image,
+internal network, genesis and checkpoint before comparing all five roles
+at the lowest observed frontier height.
+
+```sh
+python3 -B devnet/runner.py observe --project ptlc-rc3-local \
+  --socket "$DOCKER_SOCKET" --image-id "$IMAGE_ID" \
+  --genesis-momentum "$GENESIS_MOMENTUM" --checkpoint-hash "$CHECKPOINT_HASH"
+```
+
+`SHARED_PROGRESS_OBSERVED` requires the same hash on all five roles at a
+height above the checkpoint. `CHECKPOINT_ONLY` means the lowest frontier
+is still at the checkpoint. `LATER_MOMENTUM_DISAGREEMENT` means at least
+two roles reported different hashes at the sampled height. Read the
+`runtime` and individual frontier heights even when the command completes
+successfully. A shared height only records an observation of local chain
+progress.
+
 ## Recorded local run
 
 The Linux ARM64 CGO build used the pinned RC3 source archive and the module
@@ -102,10 +121,19 @@ In a separate follow-up on that project, the RPC and observer started
 after the pillars agreed and reached the pinned height-2 momentum.
 The three pillar containers were preserved. At the next observation all
 five roles still agreed on height 2. The pillars had reached 22 and both
-relays remained at 2. Shared progress beyond the checkpoint remains
-unestablished.
+relays remained at 2. A later observation found an exact common hash at
+height 15. The pillars were at height 41 and the relays were at 15, so
+the relays still lagged at that sample.
 [Delayed relay startup](../evidence/rc3-delayed-relay-start.json).
-[Progress observation](../evidence/rc3-relay-progress.json).
+[Initial progress observation](../evidence/rc3-relay-progress.json).
+[Later progress observation](../evidence/rc3-relay-later-progress.json).
+
+The first invocation of the new observation command failed because it
+did not forward the selected Docker socket. After correcting the CLI
+and adding a regression test, the command reported the same height-15
+hash with the pillar frontiers at 52 and both relay frontiers at 15.
+[Initial CLI result](../evidence/rc3-observe-command.json).
+[Corrected CLI result](../evidence/rc3-observe-command-reconciled.json).
 
 The stock non-producing `syncnode` joined the original project's internal
 network after the three pillars agreed on a momentum. It reported the stock

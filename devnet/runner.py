@@ -104,7 +104,10 @@ class Docker:
     def start_roles(self, image_id, roles=()):
         options = ("--no-recreate", "--no-deps", *roles) if roles else ()
         self.compose("up", "--detach", "--no-build", "--pull", "never", *options, timeout=90)
-        for role in roles or ROLES:
+        self.verify_running_roles(image_id, roles or ROLES)
+
+    def verify_running_roles(self, image_id, roles):
+        for role in roles:
             container = self.compose("ps", "--quiet", role).decode("ascii").strip()
             require(SHA256.fullmatch(container), "Expected one running container per role")
             (actual,) = json.loads(self.call("container", "inspect", container))
@@ -185,28 +188,60 @@ class Docker:
         _, heights = self.wait_for_shared_momentum(ROLES, selected=checkpoint)
         return {"common_momentum": checkpoint, "frontier_heights": heights}
 
+    def observe_progress(self, image_id, genesis, checkpoint_hash):
+        self.verify_image(image_id)
+        network_name = self.project + "_devnet"
+        (network,) = json.loads(self.call("network", "inspect", network_name))
+        labels = network["Labels"] or {}
+        require(network["Internal"] is True and labels.get("com.docker.compose.project") == self.project,
+                "Running devnet network differs from the isolated plan")
+        self.verify_running_roles(image_id, ROLES)
+        for role in ROLES:
+            require(self.momentum_hash(role, 1) == genesis, "Local devnet genesis differs")
+        checkpoint = {"height": 2, "hash": checkpoint_hash}
+        _, heights = self.wait_for_shared_momentum(ROLES, selected=checkpoint)
+        height = min(heights.values())
+        report = {"checkpoint": checkpoint, "frontier_heights": heights, "observed_height": height}
+        if height == checkpoint["height"]:
+            report["runtime"] = "CHECKPOINT_ONLY"
+            return report
+        hashes = {self.momentum_hash(role, height) for role in ROLES}
+        if len(hashes) != 1:
+            report["runtime"] = "LATER_MOMENTUM_DISAGREEMENT"
+            return report
+        report["common_momentum"] = {"height": height, "hash": hashes.pop()}
+        report["runtime"] = "SHARED_PROGRESS_OBSERVED"
+        return report
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("plan", "start"))
+    parser.add_argument("mode", choices=("plan", "start", "observe"))
     parser.add_argument("--project", required=True)
     parser.add_argument("--socket", type=Path, default=Path("/var/run/docker.sock"))
     parser.add_argument("--image-id")
     parser.add_argument("--genesis-momentum")
+    parser.add_argument("--checkpoint-hash", help="Pinned height-2 hash from staged startup")
     parser.add_argument("--staged", action="store_true", help="Start relays after the pillars agree on momentum 2")
     args = parser.parse_args()
     try:
         require(PROJECT.fullmatch(args.project), "Use a fresh ptlc-rc3 project name")
-        docker = Docker(args.project, args.socket if args.mode == "start" else None)
+        require(args.mode != "observe" or not args.staged, "Observation does not start containers")
+        require(args.mode == "observe" or args.checkpoint_hash is None, "Use the checkpoint hash for observation")
+        docker = Docker(args.project, args.socket if args.mode != "plan" else None)
         docker.inspect_model()
         report = {"source_revision": REVISION, "source_tree": TREE, "runtime": "NOT_RUN",
                   "roles": list(ROLES), "host_ports": 0}
-        if args.mode == "start":
+        if args.mode != "plan":
             require(args.image_id and args.image_id.startswith("sha256:") and SHA256.fullmatch(args.image_id[7:]),
                     "Pass the selected local image ID")
             require(args.genesis_momentum and SHA256.fullmatch(args.genesis_momentum)
                     and args.genesis_momentum != "0" * 64, "Pass the independently computed genesis momentum")
-            if args.staged:
+            if args.mode == "observe":
+                require(args.checkpoint_hash and SHA256.fullmatch(args.checkpoint_hash)
+                        and args.checkpoint_hash != "0" * 64, "Pass the pinned staged checkpoint hash")
+                report.update(docker.observe_progress(args.image_id, args.genesis_momentum, args.checkpoint_hash))
+            elif args.staged:
                 report.update(docker.launch_staged(args.image_id, args.genesis_momentum))
                 report["runtime"] = "POST_GENESIS_AGREEMENT"
             else:

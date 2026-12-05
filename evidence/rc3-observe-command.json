@@ -1,0 +1,15 @@
+{
+  "application_core": "NO_GO",
+  "command": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "stderr_sha256": "0acea82d3991f69c04725f136451d0548f58fd0f97e825c3fc6e32c6e52c034d",
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "later_progress_sha256": "cc2d6e3cc4785bcb1a0e15f7dea3babd2da266f961423669af4296da0f0ae937",
+  "report": null,
+  "runner_sha256": "34ace70ee506156f466b238ee2f7060120633bcdb323d43a98418daf4a303bd4",
+  "schema": "ptlc-rc3-local-observe-command-v1",
+  "scope": "local_read_only",
+  "swap_scenarios": "NOT_RUN"
+}
