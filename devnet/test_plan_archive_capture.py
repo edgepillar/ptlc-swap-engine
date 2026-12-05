@@ -1,12 +1,14 @@
 import hashlib
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from capture_candidate_page import capture_planned_page
 from capture_page import MAX_U64, checked_request
 from plan_archive_capture import plan_candidate, plan_pages
-from runner import Docker, Refused
+from runner import Docker, ROLES, Refused
 
 
 CONTAINER = "a" * 64
@@ -30,12 +32,12 @@ class PlanArchiveCaptureTests(unittest.TestCase):
 
     def test_rejects_mismatched_endpoint_or_unstable_middle_boundary(self):
         read = Mock(return_value=momentum(2)["hash"])
-        with self.assertRaisesRegex(Refused, "endpoint differs"):
+        with self.assertRaisesRegex(Refused, "checkpoint differs"):
             plan_pages(read, momentum(1), momentum(130), 17)
         read.assert_called_once_with(1)
         values = [1, 130, 65, 129, 1, 66]
         read.side_effect = [momentum(height)["hash"] for height in values]
-        with self.assertRaisesRegex(Refused, "boundary changed"):
+        with self.assertRaisesRegex(Refused, "checkpoint changed"):
             plan_pages(read, momentum(1), momentum(130), 17)
 
     def test_refuses_invalid_interval_or_id_before_sampling(self):
@@ -45,6 +47,80 @@ class PlanArchiveCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "IDs exceed"):
             plan_pages(read, momentum(1), momentum(66), MAX_U64 - 2)
         read.assert_not_called()
+
+    def save_observation(self, changes=None):
+        config = {"compose_plan_sha256": "b" * 64, "image_id": "sha256:" + "c" * 64,
+                  "candidate_chain_id": 619, "genesis_momentum": momentum(1)["hash"]}
+        observed = {"schema": "ptlc-rc3-candidate-observation-v1", "runtime": "READ_ONLY_OBSERVED",
+                    "action_permission": "none", "image_id": config["image_id"], "chain_id": 619,
+                    "genesis_momentum": config["genesis_momentum"],
+                    "compose_plan_sha256": config["compose_plan_sha256"],
+                    "roles": dict.fromkeys(ROLES, "running"),
+                    "reported_ptlc_spork": {role: {"status": "SCHEDULED" if height == 1 else "REPORTED_ACTIVE",
+                                                   "frontier": momentum(height), "activated": True,
+                                                   "enforcement_height": 2}
+                                            for role, height in zip(ROLES, (1, 28, 130, 65, 28))}}
+        if changes is not None:
+            changes(observed)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "observation.json"
+        original = json.dumps(observed).encode("ascii")
+        path.write_bytes(original)
+        return config, {"path": path, "sha256": hashlib.sha256(original).hexdigest()}
+
+    def test_observation_selects_same_end_for_both_pinned_capture_roles(self):
+        config, observation = self.save_observation()
+        docker = Mock(spec=Docker)
+        docker.momentum_hash.side_effect = lambda target, height: momentum(height)["hash"]
+        with patch("plan_archive_capture.verify_capture_source", side_effect=[CONTAINER, "d" * 64]):
+            plans = [plan_candidate(docker, config, {}, {}, {}, {}, role, momentum(1), None, request_id,
+                                    observation=observation)
+                     for role, request_id in (("rpc", 1), ("observer", 17))]
+        self.assertEqual([plan["end"] for plan in plans], [momentum(130)] * 2)
+        self.assertEqual([plan["observation_sha256"] for plan in plans], [observation["sha256"]] * 2)
+        self.assertNotEqual(plans[0]["source_id"], plans[1]["source_id"])
+        self.assertEqual([page["end"] for page in plans[0]["pages"]], [momentum(h) for h in (65, 129, 130)])
+        heights = (1, 130, 28, 65, 129, 1, 28, 65, 129, 130)
+        self.assertEqual(docker.momentum_hash.call_args_list,
+                         [call(target, h) for target in (CONTAINER, "d" * 64) for h in heights])
+
+    def test_refuses_observation_that_cannot_select_history_before_using_docker(self):
+        def disagree(observed):
+            observed["reported_ptlc_spork"]["observer"]["frontier"]["hash"] = "e" * 64
+
+        cases = [
+            (lambda observed: observed.update(runtime="NOT_STARTED"), "selected running candidate"),
+            (lambda observed: observed.update(chain_id=620), "selected running candidate"),
+            (lambda observed: observed["roles"].pop("rpc"), "all running candidate roles"),
+            (lambda observed: observed["reported_ptlc_spork"]["rpc"].update(status="FRONTIER_CHANGED"),
+             "unstable frontier"),
+            (disagree, "disagree at the same height"),
+        ]
+        docker = Mock(spec=Docker)
+        with patch("plan_archive_capture.verify_capture_source") as verify:
+            for update, error in cases:
+                config, observation = self.save_observation(update)
+                with self.subTest(error=error), self.assertRaisesRegex(Refused, error):
+                    plan_candidate(docker, config, {}, {}, {}, {}, "rpc", momentum(1), None, 1,
+                                   observation=observation)
+            config, observation = self.save_observation()
+            observation["sha256"] = "b" * 64
+            with self.assertRaisesRegex(Refused, "digest differs"):
+                plan_candidate(docker, config, {}, {}, {}, {}, "rpc", momentum(1), None, 1, observation=observation)
+            verify.assert_not_called()
+        self.assertEqual(docker.mock_calls, [])
+
+    def test_refuses_when_a_nonboundary_observed_frontier_changes_during_planning(self):
+        config, observation = self.save_observation()
+        docker = Mock(spec=Docker)
+        expected = [momentum(h)["hash"] for h in (1, 130, 28, 65, 129, 1, 28)]
+        expected[-1] = "b" * 64
+        docker.momentum_hash.side_effect = expected
+        with patch("plan_archive_capture.verify_capture_source", return_value=CONTAINER):
+            with self.assertRaisesRegex(Refused, "checkpoint changed"):
+                plan_candidate(docker, config, {}, {}, {}, {}, "rpc", momentum(1), None, 1, observation=observation)
+        self.assertEqual(docker.momentum_hash.call_args_list[-1], call(CONTAINER, 28))
 
     def test_planned_capture_uses_the_exact_selected_container_and_bytes(self):
         config = {"compose_plan_sha256": "b" * 64, "image_id": "sha256:" + "c" * 64,

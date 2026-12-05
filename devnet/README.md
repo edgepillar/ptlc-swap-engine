@@ -271,6 +271,18 @@ python3 -B devnet/plan_archive_capture.py --plan "$CANDIDATE_PLAN" \
   --end-height "$END_HEIGHT" --end-hash "$END_HASH" --first-request-id "$REQUEST_ID"
 ```
 
+To capture the signed history of a running observation, use the selected
+height-1 genesis anchor and replace the manual end options with
+`--observation "$OBSERVATION" --observation-sha256 "$OBSERVATION_SHA256"`.
+The planner selects the highest of the five reported frontiers, checks
+every reported hash twice against the selected capture role, and records
+the observation digest in the plan. The same observation can select
+the interval on a second role with a separate request ID range. An
+unstable sample or a different hash for the same observed height
+prevents planning. Supply that same observation separately to the
+signed archive review to verify its membership and reported status.
+[Offline observation planning qualification](../evidence/rc3-observation-archive-capture-plan.json).
+
 Retain the plan in the approved task store. To capture a page, use its
 one-based position and supply the plan's retained digest. The capture
 rechecks the source and both page anchors.
