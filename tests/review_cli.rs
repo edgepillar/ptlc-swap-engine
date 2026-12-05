@@ -205,6 +205,47 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     refused(&wrong, &request, "producer_selection");
     fs::write(&reply_path, reply(8, json!({"count":end.height,"list":rows}))).unwrap();
     refused(&config, &request, "archive_exchange_binding");
+
+    fs::write(&reply_path, &wire).unwrap();
+    let (resolution, _) = configure_archives(&root, ArchiveSetup::RetainedLongOriginal);
+    let inputs = cli_config::parse::<Value, Value>(&serde_json::to_vec(&resolution).unwrap(),
+        "ptlc-nom-resolution-review-v1").unwrap();
+    let terms = PreparedTerms::new(&inputs.terms).unwrap();
+    let journal = RecoveryJournal::open_for_review(&inputs.directories.journal, &terms).unwrap();
+    let checkpoint = journal.checkpoint().unwrap();
+    drop(journal);
+    let vector: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_exchange_v1.json")).unwrap();
+    let capture = |name: &str, value: &Value| {
+        let path = root.join(name);
+        let bytes = serde_json::to_vec(value).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        json!({"path":path, "sha256":hex(&Sha256::digest(bytes))})
+    };
+    let mut handoff = config.clone();
+    handoff["headers"] = json!([]);
+    handoff["short_handoff"] = json!({
+        "agreement":resolution["agreement"], "journal":inputs.directories.journal,
+        "journal_checkpoint":hex(&checkpoint),
+        "timing_policy":{"reference_time":rows.last().unwrap()["timestamp"],"maximum_age_seconds":0,
+            "long_confirmation_seconds":3},
+        "create":capture("short-create.json", &vector["short"]["create"]),
+        "create_receive":capture("short-create-receive.json", &vector["short"]["create_receive"]),
+    });
+    let retained = retained_files(&root);
+    let checked = run(&handoff, &request);
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    let body: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let historical = &body["short_handoff"];
+    assert_eq!(historical["journal_checkpoint"], hex(&checkpoint));
+    assert_eq!(historical["funding"], "send_outside_view");
+    assert!(historical["short_confirmation"].is_null());
+    assert!(historical["capture_sha256"]["unlock_receive"].is_null());
+    assert_eq!(historical["long_confirmation_after_verified_send"]["timing_check"]["reason"],
+        "verified_short_send_unobserved");
+    assert_eq!(historical["action_permission"], "none");
+    handoff["short_handoff"]["create"]["sha256"] = json!(hex(&[0; 32]));
+    refused(&handoff, &request, "short_handoff_capture_digest");
+    assert_eq!(retained_files(&root), retained);
     fs::remove_dir_all(root).unwrap();
 }
 

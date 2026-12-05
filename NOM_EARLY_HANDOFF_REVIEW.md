@@ -24,6 +24,39 @@ long entry state, sender position and delivery. A caller applies an authorized
 policy to a current authenticated view. The journal records the caller's
 selection and grants no action permission.
 
+## Replay a historical short handoff
+
+Add a `short_handoff` object to the
+[momentum archive configuration](NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay).
+The command evaluates the exact archived prefix through `end`. Select the
+same `agreement` as the resolution review, the `journal` directory, the
+exact `journal_checkpoint`, and a `timing_policy` with
+`reference_time`, `maximum_age_seconds` and `long_confirmation_seconds`.
+Use an independently selected clock for that historical review.
+
+Supply the short `create` and `create_receive` account block captures.
+Each capture carries its `path` and exact `sha256`. The optional
+`unlock_receive` carries a selected contract receive in the same format.
+The reader uses the account-verified short send retained by the journal.
+It checks the funding acceptance, the exact confirming momentum, and
+the strict short expiry. A supplied and verified receive rejection
+selects the separate rejection result. An omitted capture has a null
+digest in the report.
+
+The output records the selected journal and capture digests and the
+timing assumptions. A stale prefix can retain an exact confirming send
+while leaving the long confirmation estimate unavailable. The result
+grants no action permission.
+
+Three selected macOS ARM64 tests passed. The archived timing test used
+modeled momentum membership and verified synthetic account evidence to
+check a timely send, a stale prefix, a changed prefix hash and a selected
+receive rejection. The CLI used the retained signed synthetic archive to
+check the unobserved funding result, unchanged journal bytes and capture
+digest refusal. An original signed NoM devnet window for the short
+handoff remains outstanding.
+[Native archive handoff verification](evidence/nom-archived-short-handoff-native.json).
+
 ## Pinned offline evidence
 
 | Review item | Selected revision | Original local coverage |

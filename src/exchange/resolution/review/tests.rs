@@ -275,6 +275,53 @@ fn post_claim_confirmation_requires_a_claim_in_the_exact_selected_view() {
 }
 
 #[test]
+fn archived_short_handoff_keeps_send_timing_separate_from_receive_and_freshness() {
+    use crate::{exchange::{LegEvidence, tests::scenario}, tests::directory, view::fixture_model_archive};
+
+    let test = scenario();
+    let directory = directory();
+    let writer = test.journal_at(&directory);
+    let checkpoint = writer.checkpoint().unwrap();
+    drop(writer);
+    let journal = RecoveryJournal::open_for_review_with_checkpoint(&directory, &test.terms, Some(checkpoint)).unwrap();
+    let before = &test.windows[..2];
+    let (short_momentum, short_timestamp, headers) = &before[1];
+    let short_hash = headers.last().unwrap().hash;
+    let long_expiry = test.funding.long.expires_at;
+    let reference = long_expiry - 6;
+    let policy = CaptureTimingPolicy { reference_time: NonZeroU64::new(reference).unwrap(),
+        maximum_age_seconds: reference - short_timestamp, long_confirmation_seconds: NonZeroU64::new(5).unwrap() };
+    let no_receive = Evidence { unlock: LegEvidence { unlock_receive: None, ..test.short.proof(&[]) }, reclaim: None };
+    let archive = fixture_model_archive(test.terms.chain_id, test.anchor, before);
+    let selected = archived_short_handoff(&archive, *short_momentum, &journal, &test.funding, &test.assets, no_receive, policy).unwrap();
+    assert_eq!(selected.observation.short.unwrap().resolution, Resolution::Unresolved);
+    assert_eq!(selected.confirmation.unwrap().block_hash, short_hash);
+    assert_eq!(selected.timing.window, Some(EarlyLongWindow::Confirmed {
+        short_block_hash: short_hash, short_included_at: *short_momentum, short_send_timestamp: *short_timestamp,
+        long_confirmation: funding::ConfirmationWindow { bound: long_expiry - 1, expires_at: long_expiry },
+    }));
+
+    let stale = archived_short_handoff(&archive, *short_momentum, &journal, &test.funding, &test.assets,
+        no_receive, CaptureTimingPolicy { maximum_age_seconds: 0, ..policy }).unwrap();
+    assert_eq!(stale.confirmation, selected.confirmation);
+    assert!(stale.timing.window.is_none());
+    let wrong = MomentumId { hash: [0xbb; 32], ..*short_momentum };
+    assert!(matches!(archived_short_handoff(&archive, wrong, &journal, &test.funding, &test.assets, no_receive, policy),
+        Err(ArchivedShortHandoffError::Archive(view::Error::UnavailableWindow))));
+
+    let (rejected_header, rejected_capture) = test.short_method_error();
+    let next = test.windows[2].0;
+    let rejected = fixture_model_archive(test.terms.chain_id, test.anchor,
+        &[before[0].clone(), before[1].clone(), (next, short_timestamp + 1, vec![rejected_header])]);
+    let rejected = archived_short_handoff(&rejected, next, &journal, &test.funding, &test.assets,
+        Evidence { unlock: test.short.proof(&rejected_capture), reclaim: None }, policy).unwrap();
+    assert_eq!(rejected.timing.window, Some(EarlyLongWindow::ShortReceiveRejected));
+    assert_eq!(journal.checkpoint().unwrap(), checkpoint);
+    drop(journal);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn delayed_short_receive_and_rollback_preserve_the_retained_long_original() {
     use crate::{JournalEvidence, State, Status, exchange::{LegEvidence, resolution::observe_in, tests::scenario}, tests::fixed_hex,
         view::Relation, view_history::{Checkpoint, ViewPair}};

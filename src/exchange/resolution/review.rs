@@ -2,8 +2,8 @@
 
 use std::num::NonZeroU64;
 
-use crate::{Hash, JournalEvidence, RecoveryJournal, ShortEvidence, Status, exchange::{Progress, RetainedResolution}, funding, payout,
-    view::{self, AccountHeader, AccountMembership, BranchComparison, Leg, MomentumId, View}, view_history::{self, Checkpoint, ViewHistory}};
+use crate::{Hash, JournalEvidence, RecoveryJournal, ReviewJournal, ShortEvidence, Status, exchange::{Progress, RetainedResolution}, funding, payout,
+    view::{self, AccountHeader, AccountMembership, BranchComparison, Leg, MomentumId, PinnedArchive, View}, view_history::{self, Checkpoint, ViewHistory}};
 
 use super::{Evidence, LegResolution, Reconciliation, ReplayError, Resolution, reconcile_pair};
 
@@ -98,6 +98,35 @@ pub struct CaptureHandoffTiming {
     pub tip_timestamp: u64,
     pub age_seconds: u64,
     pub window: Option<EarlyLongWindow>,
+}
+
+#[derive(Debug)]
+pub enum ArchivedShortHandoffError {
+    Archive(view::Error),
+    Resolution(super::Error),
+    Timing(Error),
+}
+
+pub struct ArchivedShortHandoff {
+    pub observation: super::Observation,
+    pub confirmation: Option<ShortSendConfirmation>,
+    pub timing: CaptureHandoffTiming,
+}
+
+/// Evaluate a retained short Unlock in one exact historical prefix.
+/// The result applies to the archived view and the caller's selected clock.
+pub fn archived_short_handoff(
+    archive: &PinnedArchive, end: MomentumId, journal: &ReviewJournal<'_>, funding: &funding::Opening,
+    assets: &payout::Opening, short: Evidence<'_>, policy: CaptureTimingPolicy,
+) -> Result<ArchivedShortHandoff, ArchivedShortHandoffError> {
+    let view = archive.historical_prefix(end).map_err(ArchivedShortHandoffError::Archive)?;
+    let observation = super::observe_in(journal.journal().evidence(), &view, funding, assets, Some(short), None)
+        .map_err(ArchivedShortHandoffError::Resolution)?;
+    let timing = capture_handoff_timing(&view, &observation, funding, policy, None)
+        .map_err(ArchivedShortHandoffError::Timing)?;
+    let confirmation = short_send(&view, observation.short, funding.short.expires_at)
+        .map_err(ArchivedShortHandoffError::Timing)?.confirmation();
+    Ok(ArchivedShortHandoff { observation, confirmation, timing })
 }
 
 /// Placement of the prior short method error and its execution context.
@@ -413,10 +442,7 @@ impl Review {
 
     /// Return the confirmation considered by the send timing rule, including at expiry.
     pub fn short_send_confirmation(&self) -> Option<ShortSendConfirmation> {
-        match self.short_send {
-            ShortSend::Confirmed { confirmation, .. } => Some(confirmation),
-            _ => None,
-        }
+        self.short_send.confirmation()
     }
 
     /// Classify successors of the exact confirming momentum in the selected view.
@@ -440,6 +466,13 @@ impl Review {
 }
 
 impl ShortSend {
+    fn confirmation(self) -> Option<ShortSendConfirmation> {
+        match self {
+            Self::Confirmed { confirmation, .. } => Some(confirmation),
+            _ => None,
+        }
+    }
+
     fn with_rejection(self, prior: Option<PriorShortRejection>) -> Self {
         if matches!(self, Self::Confirmed { .. })
             && prior.is_some_and(PriorShortRejection::applies_to_current_send)

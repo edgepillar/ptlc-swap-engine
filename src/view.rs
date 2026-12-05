@@ -384,6 +384,11 @@ pub struct PinnedArchive {
 }
 
 impl PinnedArchive {
+    /// Check whether an exact identifier is the anchor or a verified archive record.
+    pub fn contains_momentum(&self, id: MomentumId) -> bool {
+        self.prefix(id).is_ok()
+    }
+
     fn prefix(&self, end: MomentumId) -> Result<&[CheckedMomentum], Error> {
         if end == self.selection.anchor {
             return Ok(&[]);

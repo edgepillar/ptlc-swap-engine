@@ -1,13 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use ptlc_swap_engine::{bitcoin::nom_point_lock::{Capture, MAX_CAPTURE_BYTES, Terms, unlock::Method}, funding::Deposit,
+use ptlc_swap_engine::{PreparedTerms, RecoveryJournal, bitcoin::nom_point_lock::{Capture, MAX_CAPTURE_BYTES, Terms, unlock::Method},
+    exchange::{LegEvidence, resolution::{Evidence, review::{ArchivedShortHandoffError, CaptureTimingPolicy, archived_short_handoff}}},
+    funding::Deposit,
     payout::{Asset, archive as credit}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
     view::{self, AccountHeader, MomentumId, PinnedArchive, Selection}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{config::{self, Hex, History, Momentum, hex}, observation_report::{membership_status, momentum}};
+use super::{config::{self, Agreement, Hex, History, Momentum, hex}, observation_report::{membership_status, momentum}, report};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +25,7 @@ struct Config {
     end: Momentum,
     headers: Vec<Header>,
     point_lock_credit: Option<PointLockCredit>,
+    short_handoff: Option<ShortHandoff>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +60,18 @@ struct CapturePin {
     sha256: Hex<32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShortHandoff {
+    agreement: Agreement,
+    journal: PathBuf,
+    journal_checkpoint: Hex<32>,
+    timing_policy: CaptureTimingPolicy,
+    create: CapturePin,
+    create_receive: CapturePin,
+    unlock_receive: Option<CapturePin>,
+}
+
 impl CapturePin {
     fn read(&self) -> Result<Vec<u8>, &'static str> {
         config::read_bounded(&self.path, MAX_CAPTURE_BYTES).map_err(|_| "credit_capture_read")
@@ -64,6 +79,62 @@ impl CapturePin {
 
     fn capture<'a>(&self, bytes: &'a [u8]) -> Capture<'a> {
         Capture { bytes, expected_sha256: self.sha256.0 }
+    }
+
+    fn read_handoff_capture(&self) -> Result<Vec<u8>, &'static str> {
+        let bytes = config::read_bounded(&self.path, MAX_CAPTURE_BYTES).map_err(|_| "short_handoff_capture_read")?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.sha256.0 {
+            return Err("short_handoff_capture_digest");
+        }
+        Ok(bytes)
+    }
+}
+
+impl ShortHandoff {
+    fn review(&self, archive: &PinnedArchive, chain_id: u64, end: MomentumId) -> Result<Value, &'static str> {
+        let (terms, funding, assets) = self.agreement.terms_and_openings();
+        if terms.chain_id != chain_id {
+            return Err("short_handoff_chain");
+        }
+        let prepared = PreparedTerms::new(&terms).map_err(|_| "short_handoff_terms")?;
+        let create = self.create.read_handoff_capture()?;
+        let create_receive = self.create_receive.read_handoff_capture()?;
+        let unlock_receive = self.unlock_receive.as_ref().map(CapturePin::read_handoff_capture).transpose()?;
+        let journal = RecoveryJournal::open_for_review_with_checkpoint(&self.journal, &prepared, Some(self.journal_checkpoint.0))
+            .map_err(config::journal_error)?;
+        if journal.checkpoint().map_err(config::journal_error)? != self.journal_checkpoint.0 {
+            return Err("short_handoff_journal_checkpoint");
+        }
+        let evidence = Evidence {
+            unlock: LegEvidence { create: &create, create_receive: Some(&create_receive),
+                unlock_receive: unlock_receive.as_deref(), recipient_receive: None },
+            reclaim: None,
+        };
+        let reviewed = archived_short_handoff(archive, end, &journal, &funding, &assets, evidence, self.timing_policy)
+            .map_err(|error| match error {
+                ArchivedShortHandoffError::Archive(_) => "short_handoff_archive",
+                ArchivedShortHandoffError::Resolution(_) => "short_handoff_resolution",
+                ArchivedShortHandoffError::Timing(_) => "short_handoff_timing",
+            })?;
+        let timing = reviewed.timing;
+        Ok(json!({
+            "scope":"historical_fixed_recipient_short_handoff",
+            "journal_checkpoint":hex(&self.journal_checkpoint.0),
+            "terms_binding":hex(&prepared.binding_digest()),
+            "capture_sha256":{"create":hex(&self.create.sha256.0),
+                "create_receive":hex(&self.create_receive.sha256.0),
+                "unlock_receive":self.unlock_receive.as_ref().map(|pin| hex(&pin.sha256.0))},
+            "funding":reviewed.observation.short.map(|leg| report::funding_status(leg.unlock.funding)),
+            "resolution":reviewed.observation.short.map(report::resolution),
+            "short_confirmation":report::short_send_confirmation(reviewed.confirmation),
+            "timing_policy":{"reference_time":self.timing_policy.reference_time.get(),
+                "maximum_age_seconds":self.timing_policy.maximum_age_seconds,
+                "long_confirmation_seconds":self.timing_policy.long_confirmation_seconds.get()},
+            "tip_timestamp":timing.tip_timestamp, "age_seconds":timing.age_seconds,
+            "long_confirmation_after_verified_send":timing.window.map(|window|
+                report::after_short_send(self.timing_policy.long_confirmation_seconds, window)),
+            "action_permission":"none",
+        }))
     }
 }
 
@@ -120,7 +191,9 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     let earlier: MomentumId = inputs.earlier.into();
     let end: MomentumId = inputs.end.into();
-    if earlier.height >= end.height || (inputs.headers.is_empty() && inputs.point_lock_credit.is_none()) {
+    if earlier.height >= end.height
+        || (inputs.headers.is_empty() && inputs.point_lock_credit.is_none() && inputs.short_handoff.is_none())
+    {
         return Err("archive_selection");
     }
     let (anchor, pins) = inputs.history.selection(inputs.chain_id);
@@ -155,6 +228,12 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     });
     if let Some(credit) = inputs.point_lock_credit {
         result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;
+    }
+    if let Some(handoff) = inputs.short_handoff {
+        if !archive.contains_momentum(earlier) {
+            return Err("archive_membership");
+        }
+        result["short_handoff"] = handoff.review(&archive, selection.chain_id, end)?;
     }
     Ok(result)
 }
