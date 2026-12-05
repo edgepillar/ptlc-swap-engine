@@ -44,11 +44,11 @@ def require(condition, message):
         raise Refused(message)
 
 
-def model(transport="stock"):
-    prefix = NETWORK_PREFIX[transport]
+def model(transport="stock", *, image=IMAGE, network_prefix=None):
+    prefix = NETWORK_PREFIX[transport] if network_prefix is None else network_prefix
     services = {
         role: {
-            "image": IMAGE,
+            "image": image,
             "pull_policy": "never",
             "restart": "no",
             "environment": {"ZNND_ROLE": role},
@@ -58,8 +58,9 @@ def model(transport="stock"):
         for role, address in ROLES.items()
     }
     if transport == "libp2p":
+        startup = LIBP2P_STARTUP.replace(NETWORK_PREFIX["libp2p"], prefix)
         for service in services.values():
-            service.update({"entrypoint": ["/bin/sh", "-c", LIBP2P_STARTUP],
+            service.update({"entrypoint": ["/bin/sh", "-c", startup],
                             "mem_limit": "512m", "security_opt": ["no-new-privileges:true"]})
     return {"services": services, "networks": {"devnet": {"internal": True, "driver": "bridge",
             "ipam": {"config": [{"subnet": f"{prefix}0/24"}]}}}}
@@ -118,14 +119,14 @@ class Docker:
         require(len(result.stdout) <= 256 * 1024, "Docker output exceeds the read bound")
         return result.stdout
 
-    def compose(self, *args, timeout=25):
-        payload = json.dumps(model(self.transport)).encode("ascii")
+    def compose(self, *args, timeout=25, plan=None):
+        payload = json.dumps(model(self.transport) if plan is None else plan).encode("ascii")
         return self.call("compose", "--env-file", os.devnull, "--project-name", self.project,
                          "--file", "-", *args, payload=payload, timeout=timeout)
 
-    def inspect_model(self):
-        effective = json.loads(self.compose("config", "--format", "json"))
-        expected = model(self.transport)
+    def inspect_model(self, plan=None):
+        effective = json.loads(self.compose("config", "--format", "json", plan=plan))
+        expected = model(self.transport) if plan is None else plan
         require(effective["name"] == self.project and effective["services"].keys() == ROLES.keys(),
                 "Compose project or roles differ")
         network = effective["networks"]["devnet"]
@@ -134,13 +135,14 @@ class Docker:
                 "Compose network is not isolated")
         for role, service in effective["services"].items():
             proposed = expected["services"][role]
-            require(service["image"] == IMAGE and service["pull_policy"] == "never"
+            require(service["image"] == proposed["image"] and service["pull_policy"] == "never"
                     and service["environment"] == {"ZNND_ROLE": role}
                     and service["tmpfs"] == ["/root/.znn:rw,nosuid,size=256m"]
                     and service["networks"] == proposed["networks"]
                     and service.get("entrypoint") == proposed.get("entrypoint")
                     and not any(service.get(field) for field in ("build", "ports", "volumes", "privileged", "network_mode")),
                     "Compose service differs from the isolated plan")
+        return effective
 
     def require_empty_project(self):
         label = f"label=com.docker.compose.project={self.project}"

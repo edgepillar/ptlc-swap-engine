@@ -151,6 +151,19 @@ was removed after readback without a node process starting.
 [Docker local tar handling](https://docs.docker.com/reference/dockerfile/#adding-local-tar-archives).
 [Derived image qualification](../evidence/rc3-derived-local-ptlc-image.json).
 
+Use `devnet/plan_candidate.py --project "$PTLC_PROJECT" --socket "$DOCKER_SOCKET"`
+to validate and retain the candidate Compose model. It verifies the
+local image ID and layer sequence, checks that the project owns no
+resources and compares the candidate subnet with the daemon's network
+inventory. Docker resolves the model to five roles on the internal
+`192.168.244.0/24` bridge. The model uses the immutable image ID, the
+libp2p configuration for this subnet, tmpfs chain data and no published
+ports. The check is a preflight for the sampled daemon state. The
+qualification includes expected role configuration digests for a future
+runtime comparison.
+[Docker Compose model resolution](https://docs.docker.com/reference/cli/docker/compose/config/).
+[Candidate Compose preflight](../evidence/rc3-candidate-compose-preflight.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC
