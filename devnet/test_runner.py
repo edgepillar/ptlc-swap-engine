@@ -1,0 +1,77 @@
+import json
+import unittest
+
+from runner import Docker, REVISION, ROLES, TREE, Refused, model
+
+
+PROJECT = "ptlc-rc3-test"
+IMAGE_ID = "sha256:" + "9" * 64
+GENESIS = "8" * 64
+
+
+class SimulatedDocker(Docker):
+    def __init__(self, fault=None):
+        self.project = PROJECT
+        self.fault = fault
+        self.role = None
+        self.started = False
+        self.probes = []
+
+    def call(self, *args, **kwargs):
+        if args[:2] == ("image", "inspect"):
+            image = "sha256:" + "7" * 64 if self.fault == "image" else IMAGE_ID
+            return json.dumps([{"Id": image, "Config": {"Labels": {
+                "org.opencontainers.image.revision": REVISION, "org.zenon.source-tree": TREE,
+            }}}]).encode()
+        if args[:2] == ("container", "inspect"):
+            return json.dumps([{"Image": IMAGE_ID, "State": {"Running": True},
+                "Config": {"Labels": {"com.docker.compose.project": PROJECT, "com.docker.compose.service": self.role}},
+                "HostConfig": {"PortBindings": {"35997/tcp": [{}]} if self.fault == "port" else {}, "Privileged": False},
+                "NetworkSettings": {"Networks": {PROJECT + "_devnet": {}}},
+            }]).encode()
+        return b"existing" if args[0] == "ps" and self.fault == "existing" else b""
+
+    def compose(self, *args, **kwargs):
+        if args == ("up", "--detach", "--no-build", "--pull", "never"):
+            self.started = True
+            return b""
+        if args[:2] != ("ps", "--quiet"):
+            raise AssertionError("Unexpected Compose command")
+        self.role = args[2]
+        return b"1" * 64
+
+    def request(self, role, method, params):
+        self.probes.append((role, method, params))
+        if method == "ledger.getFrontierMomentum" and params == []:
+            return {"height": 2}
+        if method == "ledger.getMomentumsByHeight" and params == [1, 1]:
+            return {"list": [{"height": 1, "hash": "6" * 64 if self.fault == "genesis" else GENESIS}]}
+        raise AssertionError("Unexpected local RPC method")
+
+
+class RunnerTests(unittest.TestCase):
+    def test_model_keeps_the_stock_roles_on_one_internal_network(self):
+        defaults = model()
+        self.assertTrue(defaults["networks"]["devnet"]["internal"])
+        self.assertEqual(defaults["services"].keys(), ROLES.keys())
+        for service in defaults["services"].values():
+            self.assertTrue({"ports", "volumes", "build"}.isdisjoint(service))
+
+    def test_readiness_checks_every_role(self):
+        docker = SimulatedDocker()
+        self.assertEqual(docker.launch(IMAGE_ID, GENESIS), {role: 2 for role in ROLES})
+        self.assertEqual(len(docker.probes), 2 * len(ROLES))
+
+    def test_refusals_preserve_existing_resources_and_precede_ready(self):
+        for fault, message, started, probes in (
+            ("existing", "Compose project already owns resources", False, 0),
+            ("image", "Local RC3 image pin differs", False, 0),
+            ("port", "Started container isolation differs", True, 0),
+            ("genesis", "Local devnet genesis differs", True, 2),
+        ):
+            with self.subTest(fault=fault):
+                docker = SimulatedDocker(fault)
+                with self.assertRaisesRegex(Refused, message):
+                    docker.launch(IMAGE_ID, GENESIS)
+                self.assertIs(docker.started, started)
+                self.assertEqual(len(docker.probes), probes)
