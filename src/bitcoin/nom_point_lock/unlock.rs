@@ -97,29 +97,34 @@ impl MatchedCreate {
     }
 
     pub fn verify_unlock(&self, selected_hash: Hash, capture: Capture<'_>) -> Result<Verified, Error> {
-        let capture_sha256 = checked_digest(&capture).map_err(|error| match error {
-            super::Error::CaptureSize => Error::CaptureSize,
-            _ => Error::CaptureDigest,
-        })?;
-        let wire = RpcBlock::parse(capture.bytes)?;
-        let data = wire.data()?;
-        let fields = wire.fields(&data, &[])?;
-        if fields.chain_id != self.terms.chain_id || fields.destination != PTLC_CONTRACT
-            || fields.amount != [0; 32] || fields.height == 0
-            || (fields.height == 1) != (fields.previous_hash == [0; 32]) || !wire.descendant_blocks.is_empty()
-        {
-            return Err(Error::AccountProfile);
-        }
-        let (key, signature) = wire.authorization()?;
-        let key = key.try_into().map_err(|_| Error::Authorization)?;
-        let signature = signature.try_into().map_err(|_| Error::Authorization)?;
-        fields.verify(&selected_hash, &wire.advertised_hash()?, &key, &signature).map_err(Error::AccountSignature)?;
-        let method = verify_call(&data, fields.sender, &self.terms.entry_id, &self.terms.recipient,
-            &self.report.bitcoin.adaptor_point)?;
-        let account = AccountHeader { address: fields.sender, height: fields.height, hash: selected_hash };
-        let acknowledged = MomentumId { height: fields.momentum_height, hash: fields.momentum_hash };
-        Ok(Verified { entry_id: self.terms.entry_id, report: Report { method, account, acknowledged, capture_sha256 } })
+        verify_point_lock_unlock(&self.terms, &self.report.bitcoin.adaptor_point, selected_hash, capture)
     }
+}
+
+pub(crate) fn verify_point_lock_unlock(terms: &Terms, point: &[u8; 33], selected_hash: Hash, capture: Capture<'_>)
+    -> Result<Verified, Error>
+{
+    let capture_sha256 = checked_digest(&capture).map_err(|error| match error {
+        super::Error::CaptureSize => Error::CaptureSize,
+        _ => Error::CaptureDigest,
+    })?;
+    let wire = RpcBlock::parse(capture.bytes)?;
+    let data = wire.data()?;
+    let fields = wire.fields(&data, &[])?;
+    if fields.chain_id != terms.chain_id || fields.destination != PTLC_CONTRACT
+        || fields.amount != [0; 32] || fields.height == 0
+        || (fields.height == 1) != (fields.previous_hash == [0; 32]) || !wire.descendant_blocks.is_empty()
+    {
+        return Err(Error::AccountProfile);
+    }
+    let (key, signature) = wire.authorization()?;
+    let key = key.try_into().map_err(|_| Error::Authorization)?;
+    let signature = signature.try_into().map_err(|_| Error::Authorization)?;
+    fields.verify(&selected_hash, &wire.advertised_hash()?, &key, &signature).map_err(Error::AccountSignature)?;
+    let method = verify_call(&data, fields.sender, &terms.entry_id, &terms.recipient, point)?;
+    let account = AccountHeader { address: fields.sender, height: fields.height, hash: selected_hash };
+    let acknowledged = MomentumId { height: fields.momentum_height, hash: fields.momentum_hash };
+    Ok(Verified { entry_id: terms.entry_id, report: Report { method, account, acknowledged, capture_sha256 } })
 }
 
 pub(super) fn review_selected(

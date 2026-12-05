@@ -274,6 +274,38 @@ later query-time frontier, an incorrect prefix hash, incomplete or reordered
 records, a missing producer pin, and an altered signature.
 [Native archive qualification](evidence/nom-pinned-momentum-archive-native.json)
 
+#### Verify a fixed-recipient credit from archived inputs
+
+The archive config accepts a `point_lock_credit` object for a direct or
+proxy Type-2 Unlock. Select `entry_id`, `unlock_hash`, `recipient`,
+`funder`, `token`, `amount`, and the full compressed `point` in lowercase
+hex. Supply `expires_at` as the Unix timestamp in the signed Create. The
+`create`, `unlock`, `contract_receive`, and `recipient_receive` objects
+each provide `path` and the independently selected `sha256` of the
+account block JSON object from the RPC response. The `headers` array can be empty when
+`point_lock_credit` is supplied.
+
+The reader checks the signed Create terms, the exact Unlock and its
+point witness, and the Unlock confirmation timestamp against the Create
+expiry. The verified contract receive must reference that confirming
+momentum. The asset and recipient must match the signed Create and the
+recipient receive must consume the verified payout. The Unlock and
+contract receive must be in both selected prefixes. The recipient
+receive must be unobserved through `earlier` and included through `end`.
+The report records each selected capture digest and reports Create
+placement separately from funding execution.
+
+The macOS ARM64 run checked the signed synthetic account blocks across
+modeled momentum prefixes. That test covered the credit transition, the
+expiry boundary, incorrect prefix and Unlock hashes, and a changed capture
+digest. The signed synthetic momentum fixture separately exercised the
+normal archive CLI. Three direct calls to the compiled command confirmed
+ordinary archive reporting and refusal of missing or digest-mismatched
+credit inputs. The matching original signed momentum archive remains
+outstanding.
+[Native credit tests](evidence/nom-type-two-archive-credit-native.json).
+[CLI controls](evidence/nom-type-two-archive-credit-cli-controls.json).
+
 #### Offline replay for contract receive row 5
 
 Use a fresh private copy of the locked workspace with engine revision

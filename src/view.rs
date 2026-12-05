@@ -249,6 +249,7 @@ struct WireMomentum {
     next_work_price: Option<u64>,
 }
 
+#[derive(Clone)]
 struct CheckedMomentum {
     id: MomentumId,
     previous_hash: Hash,
@@ -378,20 +379,30 @@ pub fn verify_pinned_transcript(selection: Selection, transcript: &Transcript, p
 
 /// Signed historical records checked against a selected anchor and producer keys.
 pub struct PinnedArchive {
-    anchor: MomentumId,
+    selection: Selection,
     successors: Vec<CheckedMomentum>,
 }
 
 impl PinnedArchive {
-    /// Report account membership in the archived prefix after the anchor.
-    /// The caller selects the exact prefix end, including its hash.
-    pub fn membership_through(&self, end: MomentumId, header: &AccountHeader) -> Result<AccountMembership, Error> {
-        if end == self.anchor {
-            return Ok(AccountMembership::Unobserved);
+    fn prefix(&self, end: MomentumId) -> Result<&[CheckedMomentum], Error> {
+        if end == self.selection.anchor {
+            return Ok(&[]);
         }
         let last = self.successors.iter().position(|momentum| momentum.id == end)
             .ok_or(Error::UnavailableWindow)?;
-        checked_membership(&self.successors[..=last], header)
+        Ok(&self.successors[..=last])
+    }
+
+    /// Report account membership in the archived prefix after the anchor.
+    /// The caller selects the exact prefix end, including its hash.
+    pub fn membership_through(&self, end: MomentumId, header: &AccountHeader) -> Result<AccountMembership, Error> {
+        checked_membership(self.prefix(end)?, header)
+    }
+
+    pub(crate) fn historical_prefix(&self, end: MomentumId) -> Result<View, Error> {
+        let momentums = self.prefix(end)?.to_vec();
+        let tip_timestamp = momentums.last().map(|momentum| momentum.timestamp);
+        Ok(View { selection: self.selection, tip: end, tip_timestamp, momentums, producer_selection: None })
     }
 }
 
@@ -414,7 +425,15 @@ pub fn verify_pinned_archive(
     let successors = checked_successors(selection, end, page.list, &|raw, chain| {
         producers.check_momentum(raw, chain)
     })?;
-    Ok(PinnedArchive { anchor: selection.anchor, successors })
+    Ok(PinnedArchive { selection, successors })
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_model_archive(
+    chain_id: u64, anchor: MomentumId, rows: &[(MomentumId, u64, Vec<AccountHeader>)],
+) -> PinnedArchive {
+    let view = fixture_model_window(chain_id, anchor, rows);
+    PinnedArchive { selection: view.selection, successors: view.momentums }
 }
 
 /// Check the original request and reply for the exact selected historical interval.

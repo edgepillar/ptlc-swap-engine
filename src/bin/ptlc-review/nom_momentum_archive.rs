@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use ptlc_swap_engine::{scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
-    view::{self, AccountHeader, MomentumId, Selection}};
+use ptlc_swap_engine::{bitcoin::nom_point_lock::{Capture, MAX_CAPTURE_BYTES, Terms, unlock::Method}, funding::Deposit,
+    payout::{Asset, archive as credit}, scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, ScanError},
+    view::{self, AccountHeader, MomentumId, PinnedArchive, Selection}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,7 @@ struct Config {
     earlier: Momentum,
     end: Momentum,
     headers: Vec<Header>,
+    point_lock_credit: Option<PointLockCredit>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +33,86 @@ struct Header {
     hash: Hex<32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PointLockCredit {
+    entry_id: Hex<32>,
+    recipient: Hex<20>,
+    funder: Hex<20>,
+    expires_at: u64,
+    token: Hex<10>,
+    amount: Hex<32>,
+    point: Hex<33>,
+    unlock_hash: Hex<32>,
+    create: CapturePin,
+    unlock: CapturePin,
+    contract_receive: CapturePin,
+    recipient_receive: CapturePin,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapturePin {
+    path: PathBuf,
+    sha256: Hex<32>,
+}
+
+impl CapturePin {
+    fn read(&self) -> Result<Vec<u8>, &'static str> {
+        config::read_bounded(&self.path, MAX_CAPTURE_BYTES).map_err(|_| "credit_capture_read")
+    }
+
+    fn capture<'a>(&self, bytes: &'a [u8]) -> Capture<'a> {
+        Capture { bytes, expected_sha256: self.sha256.0 }
+    }
+}
+
+impl PointLockCredit {
+    fn review(&self, archive: &PinnedArchive, chain_id: u64, earlier: MomentumId, end: MomentumId)
+        -> Result<Value, &'static str>
+    {
+        let create = self.create.read()?;
+        let unlock = self.unlock.read()?;
+        let parent = self.contract_receive.read()?;
+        let recipient = self.recipient_receive.read()?;
+        let terms = Terms { chain_id, entry_id: self.entry_id.0, recipient: self.recipient.0,
+            deposit: Deposit { funder: self.funder.0, expires_at: self.expires_at },
+            asset: Asset { token: self.token.0, amount: self.amount.0 } };
+        let evidence = credit::Evidence { point: self.point.0, unlock_hash: self.unlock_hash.0,
+            create: self.create.capture(&create), unlock: self.unlock.capture(&unlock),
+            contract_receive: self.contract_receive.capture(&parent), recipient_receive: self.recipient_receive.capture(&recipient) };
+        let reviewed = credit::review_credit(archive, earlier, end, terms, evidence).map_err(|error| match error {
+            credit::Error::Terms => "credit_terms",
+            credit::Error::Capture => "credit_capture_digest",
+            credit::Error::Create(_) => "credit_create",
+            credit::Error::Unlock(_) => "credit_unlock",
+            credit::Error::Archive(_) => "credit_archive",
+            credit::Error::UnlockPlacement => "credit_unlock_placement",
+            credit::Error::Expiry => "credit_unlock_expired",
+            credit::Error::CreatePlacement => "credit_create_placement",
+            credit::Error::Transfer(_) => "credit_transfer",
+            credit::Error::CreditTransition => "credit_transition",
+        })?;
+        let method = match reviewed.unlock.method {
+            Method::Unlock => "unlock",
+            Method::ProxyUnlock => "proxy_unlock",
+        };
+        Ok(json!({
+            "scope":"type_two_historical_credit_transition",
+            "entry_id":hex(&reviewed.create.hash), "create_placement":membership_status(reviewed.create_placement),
+            "unlock":{"block_hash":hex(&reviewed.unlock.account.hash), "method":method,
+                "momentum":momentum(reviewed.unlock_included_at), "timestamp":reviewed.unlock_timestamp},
+            "payout":{"contract_receive":hex(&reviewed.payout.parent.hash), "child":hex(&reviewed.payout.child.hash),
+                "momentum":momentum(reviewed.payout.included_at)},
+            "recipient_receive":{"block_hash":hex(&reviewed.recipient_receive.hash),
+                "through_earlier":"outside_selected_view", "momentum":momentum(reviewed.recipient_included_at)},
+            "capture_sha256":{"create":hex(&self.create.sha256.0), "unlock":hex(&reviewed.unlock.capture_sha256),
+                "contract_receive":hex(&self.contract_receive.sha256.0), "recipient_receive":hex(&self.recipient_receive.sha256.0)},
+            "funding_execution":"not_established", "action_permission":"none",
+        }))
+    }
+}
+
 pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     let inputs: Config = serde_json::from_slice(&config::read_config_bytes(path)?).map_err(|_| "config_format")?;
     if inputs.schema != "ptlc-nom-momentum-archive-v1" {
@@ -38,7 +120,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     let earlier: MomentumId = inputs.earlier.into();
     let end: MomentumId = inputs.end.into();
-    if earlier.height >= end.height || inputs.headers.is_empty() {
+    if earlier.height >= end.height || (inputs.headers.is_empty() && inputs.point_lock_credit.is_none()) {
         return Err("archive_selection");
     }
     let (anchor, pins) = inputs.history.selection(inputs.chain_id);
@@ -62,7 +144,7 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         Ok(json!({"address":hex(&header.address), "height":header.height, "hash":hex(&header.hash),
             "through_earlier":at(earlier)?, "through_end":at(end)?}))
     }).collect::<Result<Vec<_>, &'static str>>()?;
-    Ok(json!({
+    let mut result = json!({
         "schema":"ptlc-nom-momentum-archive-report-v1", "scope":"signed_historical_membership",
         "chain_id":selection.chain_id, "source_id":hex(&selection.source_id),
         "producer_selection":hex(&producers.digest()), "request_id":selection.first_request_id,
@@ -70,5 +152,9 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
         "anchor":momentum(selection.anchor), "earlier":momentum(earlier), "end":momentum(end),
         "membership":membership, "canonicality":"not_established",
         "finality":"not_established", "action_permission":"none",
-    }))
+    });
+    if let Some(credit) = inputs.point_lock_credit {
+        result["point_lock_credit"] = credit.review(&archive, selection.chain_id, earlier, end)?;
+    }
+    Ok(result)
 }

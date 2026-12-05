@@ -353,5 +353,7 @@ pub(crate) fn checked_transfer(
     Ok(checked(Observation::RecipientInView { payout, receipt, included_at }, previous_hash))
 }
 
+pub mod archive;
+
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,52 @@
+{
+  "application_core": "NO_GO",
+  "controls": [
+    {
+      "actual_exit": 0,
+      "case": "existing_archive_report",
+      "expected_error": null,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 1103,
+        "sha256": "96884bc329b3af57a486c9ae967b730e4a4b6ca9e55e407b8a4cc0d8dd25e26e"
+      }
+    },
+    {
+      "actual_exit": 1,
+      "case": "missing_credit_capture",
+      "expected_error": "credit_capture_read",
+      "output_complete": true,
+      "stderr": {
+        "bytes": 77,
+        "sha256": "7df06185e05dafd16c6ba7a81cb28b97cf1417880ba2aad3992852e159778669"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "actual_exit": 1,
+      "case": "wrong_credit_capture_digest",
+      "expected_error": "credit_capture_digest",
+      "output_complete": true,
+      "stderr": {
+        "bytes": 79,
+        "sha256": "8a4111dee1d5fcb2f770b70805d9ad3e374e50b98ed2a85914255bc6dba7a818"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  ],
+  "engine_native_result_sha256": "24301318075399cb938368e23c397aefd8e8827de877d886c0250323b60f2298",
+  "review_binary_sha256": "b860babd26a6f42a924f2e5954a2d96a0c5d62266c3ec64c1ad5ecec1f7e2f96",
+  "schema": "ptlc-nom-type-two-archive-credit-cli-controls-v1",
+  "scope": "offline_synthetic_cli",
+  "signed_momentum_fixture_sha256": "5402cb361ce54cdfb9d24096386c733cb657f9c33bdddaf15f24e49d84c74717"
+}

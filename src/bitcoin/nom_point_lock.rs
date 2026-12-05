@@ -204,11 +204,7 @@ pub fn match_create(
     nom: &Terms,
     capture: Capture<'_>,
 ) -> Result<MatchedCreate, Error> {
-    if nom.chain_id == 0 || nom.entry_id == [0; 32] || nom.recipient[0] != 0
-        || nom.recipient == [0; 20] || nom.deposit.funder[0] != 0 || nom.deposit.funder == [0; 20]
-        || !(1..=i64::MAX as u64).contains(&nom.deposit.expires_at)
-        || nom.asset.amount == [0; 32] || nom.asset.amount[0] & 0x80 != 0 || nom.asset.token == [0; 10]
-    {
+    if !nom.valid() {
         return Err(Error::Terms);
     }
     let capture_sha256 = checked_digest(&capture)?;
@@ -224,7 +220,17 @@ pub fn match_create(
     })
 }
 
-fn checked_digest(capture: &Capture<'_>) -> Result<Hash, Error> {
+impl Terms {
+    pub(crate) fn valid(&self) -> bool {
+        self.chain_id != 0 && self.entry_id != [0; 32]
+            && self.recipient[0] == 0 && self.recipient != [0; 20]
+            && self.deposit.funder[0] == 0 && self.deposit.funder != [0; 20]
+            && (1..=i64::MAX as u64).contains(&self.deposit.expires_at)
+            && self.asset.amount != [0; 32] && self.asset.amount[0] & 0x80 == 0 && self.asset.token != [0; 10]
+    }
+}
+
+pub(crate) fn checked_digest(capture: &Capture<'_>) -> Result<Hash, Error> {
     if capture.bytes.is_empty() || capture.bytes.len() > MAX_CAPTURE_BYTES {
         return Err(Error::CaptureSize);
     }
