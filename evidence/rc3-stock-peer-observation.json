@@ -1,0 +1,78 @@
+{
+  "application_core": "NO_GO",
+  "canonicality": "NOT_ESTABLISHED",
+  "first_follow_up": {
+    "frontiers": {
+      "observer": {
+        "hash": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+        "height": 1
+      },
+      "pillar": {
+        "hash": "828cdfdfde7fe2d60bd2bf9154643d856bfd2fc291ddd45cbdaf604ddfbdee1f",
+        "height": 2
+      },
+      "pillar2": {
+        "hash": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+        "height": 1
+      },
+      "pillar3": {
+        "hash": "df1f765b395066f8044c43287155c9db8ac857b48aadd032834525c87d8b9051",
+        "height": 2
+      },
+      "rpc": {
+        "hash": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+        "height": 1
+      }
+    },
+    "observation": "ADVANCEMENT_NOT_ESTABLISHED",
+    "scope": "local_read_only"
+  },
+  "observed_topology": {
+    "observer": {
+      "current_height": 1,
+      "peer_target_height": 1,
+      "peers": [
+        "rpc"
+      ],
+      "sync_state": 2
+    },
+    "pillar": {
+      "current_height": 2,
+      "peer_target_height": 2,
+      "peers": [
+        "pillar2",
+        "pillar3"
+      ],
+      "sync_state": 2
+    },
+    "pillar2": {
+      "current_height": 2,
+      "peer_target_height": 2,
+      "peers": [
+        "pillar",
+        "pillar3"
+      ],
+      "sync_state": 2
+    },
+    "pillar3": {
+      "current_height": 2,
+      "peer_target_height": 1,
+      "peers": [
+        "pillar",
+        "pillar2"
+      ],
+      "sync_state": 2
+    },
+    "rpc": {
+      "current_height": 1,
+      "peer_target_height": 1,
+      "peers": [
+        "observer"
+      ],
+      "sync_state": 2
+    }
+  },
+  "runtime_smoke_sha256": "ff79d345e55c42f1e5eb756479b84eb9d68aaefccf62bbfa929a60b1e9197984",
+  "schema": "ptlc-rc3-local-peer-observation-v1",
+  "swap_scenarios": "NOT_RUN"
+}

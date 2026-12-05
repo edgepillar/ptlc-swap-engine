@@ -1,0 +1,56 @@
+{
+  "binary_bytes": 64967944,
+  "binary_runtime": "NOT_RUN",
+  "binary_sha256": "1043fe1f15e4230609054dd8920dd392cd9c3de347c56d40d95c6f1bc0d076b5",
+  "cgo_enabled": true,
+  "compiler_sha256": "d4f87582b3289f95d5913feeda16a0682e6ec9ac37b48a600b32b00fb58b1b81",
+  "earlier_genesis_capture": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 1748,
+      "sha256": "271bdef153a5b999db0f1b21f4b6dd11ed2697bc2b641b806b470f184dfae55f"
+    },
+    "stdout": {
+      "bytes": 36,
+      "sha256": "ff85c26cce40445d523b99e685ae9dcf21a8b5e0c92b7f0efbdf70c823b0c13f"
+    }
+  },
+  "genesis_momentum": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+  "go_sum_sha256": "ab370c6e6453903a8f12fc6ddf025613161ed53406f056ee738abc7ca012a32f",
+  "linked_module_manifest_sha256": "6d81bd9dc30ee4bad5eedc11483abb3a7d1d75494ade5481f97a93a77fe6fa95",
+  "linked_modules": 122,
+  "original_build_controller": {
+    "actual_exit": 1,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 7856,
+      "sha256": "46a03587d9f85f2b1e33f88fd88fbb6c371604d2bcd90265ad82cf09de88b3b2"
+    },
+    "stdout": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "reconciliation_command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 1422,
+      "sha256": "d7e0fe61886c9ec720e35f7ce808cbe88ad395e889db00ded4feb78f83baa8f7"
+    },
+    "stdout": {
+      "bytes": 3242,
+      "sha256": "d2ef405015254fb892011a5bf62540109148afe1142813d4f10f46103cb23404"
+    }
+  },
+  "schema": "ptlc-rc3-linux-cgo-node-candidate-v1",
+  "source_archive_sha256": "31a5d17e077e984a3fc81be63ffbef49e9b71d51618453a90fbb8fafe3ccafda",
+  "source_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "source_tree": "6e76b81ca56a1fca3c5de172319681bc371801c9",
+  "stock_genesis_sha256": "48d4d8638423ba08e8f2b5ee30be30169fe641f61c690bf29c215ca68a4933d5",
+  "target": "linux-arm64",
+  "whole_module_graph_verification": "FAILURE_MISSING_METADATA",
+  "zig_archive_sha256": "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b",
+  "zig_version": "0.15.2"
+}

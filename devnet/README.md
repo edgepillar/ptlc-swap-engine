@@ -28,6 +28,19 @@ The pinned [genesis helper](https://github.com/zenon-network/go-zenon/tree/d4492
 computes the momentum from the pinned stock genesis. Keep source, image and
 build inputs under the operator's local custody.
 
+The candidate image importer combines the pinned stock source archive, a
+recorded static Linux ARM64 CGO build of `znnd`, and the BusyBox and musl
+files from the retained Linux boot capsule. It checks the input digests,
+compares the stock genesis bytes with the build record, and imports the
+image on the selected local Docker socket. The packaged image uses a
+minimal runtime filesystem. Keep its stock devnet account assets private.
+
+```sh
+python3 -B devnet/import_image.py --socket "$DOCKER_SOCKET" \
+  --source "$RC3_SOURCE_ARCHIVE" --boot-capsule "$LINUX_BOOT_CAPSULE" \
+  --node "$RC3_NODE_BINARY" --node-record "$RC3_BUILD_RECORD"
+```
+
 ```sh
 python3 -B devnet/runner.py start --project ptlc-rc3-local \
   --socket "$DOCKER_SOCKET" --image-id "$IMAGE_ID" --genesis-momentum "$GENESIS_MOMENTUM"
@@ -40,3 +53,27 @@ result reports `READ_ONLY_READY`. This milestone covers local startup and
 read-only chain observation. Swap execution and application readiness keep
 their own acceptance gates. Keep any failed project available for diagnosis
 and use a fresh project name for a new run.
+
+## Recorded local run
+
+The Linux ARM64 CGO build used the pinned RC3 source archive and the module
+checksums in its `go.sum`. The original controller reached the Go module
+verification command after producing the node binary. Whole-graph
+verification failed on missing offline metadata. The reconciliation
+matched the 122 linked module archives and calculated the stock genesis
+with the upstream helper. It retained the original controller failure.
+[Node build and reconciliation](../evidence/rc3-linux-cgo-node-candidate.json).
+
+The imported image returned `znnd version 0.0.11-rc3` in a foreground
+version check. The stock project then reached `READ_ONLY_READY`. Each of
+the five roles reported the independently selected genesis. Docker reported
+an internal project network, and the container checks verified the local
+image and zero host port bindings.
+[Image import and version](../evidence/rc3-image-version.json).
+[Read-only runtime evidence](../evidence/rc3-stock-local-smoke.json).
+
+The follow-up found two separate peer groups. The three pillars reached
+height 2 and reported only pillar peers. The RPC and observer roles still
+reported height 1 and saw each other. Their local sync status reflected
+their own connected peers. Full devnet advance remains unestablished.
+[Read-only peer observation](../evidence/rc3-stock-peer-observation.json).

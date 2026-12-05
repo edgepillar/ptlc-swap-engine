@@ -1,6 +1,9 @@
+import io
 import json
+import struct
 import unittest
 
+from import_image import check_node_elf
 from runner import Docker, REVISION, ROLES, TREE, Refused, model
 
 
@@ -75,3 +78,17 @@ class RunnerTests(unittest.TestCase):
                     docker.launch(IMAGE_ID, GENESIS)
                 self.assertIs(docker.started, started)
                 self.assertEqual(len(docker.probes), probes)
+
+    def test_node_image_requires_arm64_and_static_linking(self):
+        header = bytearray(120)
+        header[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", header, 18, 183)
+        struct.pack_into("<Q", header, 32, 64)
+        struct.pack_into("<HH", header, 54, 56, 1)
+        check_node_elf(io.BytesIO(header), len(header))
+        struct.pack_into("<I", header, 64, 3)
+        with self.assertRaisesRegex(Refused, "must use static linking"):
+            check_node_elf(io.BytesIO(header), len(header))
+        struct.pack_into("<H", header, 18, 62)
+        with self.assertRaisesRegex(Refused, "not a Linux ARM64 ELF"):
+            check_node_elf(io.BytesIO(header), len(header))
