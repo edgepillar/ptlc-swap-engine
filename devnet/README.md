@@ -421,6 +421,42 @@ local sources. The exact-expiry control refused admission before a
 journal was created.
 [Signed early recovery evidence](../evidence/rc3-v1a-signed-short-admission.json).
 
+### Export committed patches from an RC3 database copy
+
+Build the [patch exporter](rc3_patch_export.go.txt) inside the pinned
+go-zenon RC3 checkout by staging it as
+`cmd/ptlc-patch-export/main.go`. Pass a private copy of the momentum
+LevelDB directory, the selection JSON file, and a new private output
+directory in that order. Obtain the copy
+from the isolated devnet and retain the original snapshot and signed
+momentum archive separately.
+
+The selection uses `schema: "ptlc-rc3-stored-momentum-patch-selection-v1"`,
+the positive `chain_id`, an `anchor` with `height` and `hash`, and a
+`window` of at most 64 consecutive successors. Each successor supplies
+`height`, `hash`, and `changes_hash` from a producer-pinned momentum
+archive. The exporter opens the copy read-only. It checks each stored
+momentum against the selection and recomputes the committed patch hash
+after removing the three frontier index records added by RC3 storage.
+[Pinned RC3 storage writer](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/db/versioned_db.go#L712-L762).
+[Pinned RC3 frontier records](https://github.com/zenon-network/go-zenon/blob/d44923bb3407adb8fe7649d33e6b4e47af861cd7/common/db/store.go#L20-L49).
+
+The output directory contains one committed patch per selected momentum.
+Standard output gives the `height`, `hash`, `path`, and `sha256` pins.
+Resolve those paths from the output directory before supplying the pins
+to `entry_patch_window`. The engine checks the patches again against
+the corresponding signed view. The exporter establishes byte agreement
+with the caller's selections. Producer eligibility, canonicality,
+and handoff authority require separate evidence.
+
+Both isolated RC3 snapshots reproduced 105 committed patches. The
+77 successors from the long Create acknowledgment at height 164 through
+the short-send prefix at 241 include the exact long entry write at 184
+and contain no operation on its companion key. That span exceeds the
+single-window review limit. The original long Unlock acknowledges
+momentum 303, which falls outside the early prefix.
+[Committed patch evidence](../evidence/rc3-committed-momentum-patches.json).
+
 ### Record the long handoff and credit both recipients
 
 The same overlay accepts `--record-fixture-handoff PLAN JOURNAL HISTORY`.

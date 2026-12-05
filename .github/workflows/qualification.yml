@@ -121,6 +121,13 @@ jobs:
           done
           install -m 0644 ptlc-crypto-core/tests/nom_original_v1.json \
             go-zenon/chain/genesis/research_ptlc_nom_original_v1.json
+          if [[ "$GO_ZENON_SHA" == d44923bb3407adb8fe7649d33e6b4e47af861cd7 ]]; then
+            install -d go-zenon/cmd/ptlc-patch-export
+            for file in rc3_patch_export rc3_patch_export_test; do
+              install -m 0644 "ptlc-swap-engine/devnet/${file}.go.txt" \
+                "go-zenon/cmd/ptlc-patch-export/${file}.go"
+            done
+          fi
       - name: Fetch module inputs
         working-directory: go-zenon
         run: |
@@ -131,3 +138,8 @@ jobs:
         run: |
           GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 \
             -run '^TestPtlc(NomOriginalCodecParity|V1aPreparedActions|V1bPreparedNom(Actions|Reclaim|RefundCredit))$' ./chain/genesis
+      - name: Run offline RC3 patch export tests
+        if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
+        working-directory: go-zenon
+        run: |
+          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 ./cmd/ptlc-patch-export

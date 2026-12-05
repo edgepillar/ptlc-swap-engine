@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/db"
+	"github.com/zenon-network/go-zenon/common/types"
+)
+
+func TestRc3PatchExport(t *testing.T) {
+	root := t.TempDir()
+	ledger := filepath.Join(root, "ledger")
+	writer, err := leveldb.OpenFile(ledger, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	patch := db.NewPatch()
+	patch.Put([]byte("example"), []byte("first value"))
+	patch.Delete([]byte("example"))
+	patch.Put([]byte("example"), []byte("final value"))
+	previous := types.NewHash([]byte("selected anchor"))
+	row := nom.Momentum{Version: 1, ChainIdentifier: 123, Height: 11, PreviousHash: previous,
+		TimestampUnix: 100, ChangesHash: db.PatchHash(patch)}
+	row.Hash = row.ComputeHash()
+	serialized, err := row.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontier := db.NewMemDB()
+	if err := db.SetFrontier(frontier, row.Identifier(), serialized); err != nil {
+		t.Fatal(err)
+	}
+	writes, err := frontier.Changes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := db.NewPatch()
+	if err := patch.Replay(stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := writes.Replay(stored); err != nil {
+		t.Fatal(err)
+	}
+	key := binary.BigEndian.AppendUint64([]byte{102}, row.Height)
+	if err := writer.Put(key, stored.Dump(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	selected := selection{Schema: selectionSchema, ChainID: row.ChainIdentifier, Anchor: momentum{Height: 10, Hash: previous.String()},
+		Window: []momentum{{Height: 11, Hash: row.Hash.String(), ChangesHash: row.ChangesHash.String()}}}
+	input := filepath.Join(root, "selection.json")
+	write := func() {
+		t.Helper()
+		data, err := json.Marshal(selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(input, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	output := filepath.Join(root, "patches")
+	pins, err := export(ledger, input, output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(output, pins[0].Path))
+	if err != nil || !bytes.Equal(body, patch.Dump()) {
+		t.Fatal("export must preserve the original committed operation bytes")
+	}
+	if _, err := export(ledger, input, output); err == nil {
+		t.Fatal("pre-existing output must be refused")
+	}
+	selected.Window[0].ChangesHash = types.NewHash([]byte("different commitment")).String()
+	write()
+	invalid := filepath.Join(root, "invalid")
+	if _, err := export(ledger, input, invalid); err == nil {
+		t.Fatal("different commitment must be refused")
+	}
+	if _, err := os.Stat(invalid); !os.IsNotExist(err) {
+		t.Fatal("failed verification created output")
+	}
+	stored.Put([]byte("extra"), []byte("uncommitted value"))
+	if _, err := signedPatch(stored.Dump(), row.ChainIdentifier, row.Identifier(), previous, row.ChangesHash); err == nil {
+		t.Fatal("uncommitted state operation must be refused")
+	}
+}

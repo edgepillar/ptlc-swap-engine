@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Build against go-zenon 0.0.11-rc3. Read only an isolated momentum database copy.
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/opt"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/db"
+	"github.com/zenon-network/go-zenon/common/types"
+)
+
+const (
+	selectionSchema = "ptlc-rc3-stored-momentum-patch-selection-v1"
+	maxSelection    = 16 << 10
+	maxStoredPatch  = 1 << 20
+	maxPatch        = 512 << 10
+	maxWindow       = 64
+)
+
+type momentum struct {
+	Height      uint64 `json:"height"`
+	Hash        string `json:"hash"`
+	ChangesHash string `json:"changes_hash"`
+}
+
+type selection struct {
+	Schema  string     `json:"schema"`
+	ChainID uint64     `json:"chain_id"`
+	Anchor  momentum   `json:"anchor"`
+	Window  []momentum `json:"window"`
+}
+
+type patchPin struct {
+	Height uint64 `json:"height"`
+	Hash   string `json:"hash"`
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+func readSelection(file string) (selection, error) {
+	var selected selection
+	input, err := os.Open(file)
+	if err != nil {
+		return selected, errors.New("open selection")
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSelection {
+		return selected, errors.New("selection size or file type")
+	}
+	data, err := io.ReadAll(io.LimitReader(input, maxSelection+1))
+	if err != nil || len(data) > maxSelection {
+		return selected, errors.New("read selection")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&selected) != nil || decoder.Decode(new(any)) != io.EOF ||
+		selected.Schema != selectionSchema || selected.ChainID == 0 ||
+		selected.Anchor.Height == 0 || selected.Anchor.ChangesHash != "" ||
+		len(selected.Window) == 0 || len(selected.Window) > maxWindow {
+		return selected, errors.New("invalid patch selection")
+	}
+	return selected, nil
+}
+
+func hashPin(text string) (types.Hash, error) {
+	hash, err := types.HexToHash(text)
+	if err != nil || hex.EncodeToString(hash.Bytes()) != text || hash == (types.Hash{}) {
+		return types.Hash{}, errors.New("invalid hash pin")
+	}
+	return hash, nil
+}
+
+// These three keys are the RC3 Manager.Add bookkeeping for this momentum.
+// Require every key to have exactly one put in the persisted patch.
+type frontierWrites struct {
+	values    map[string][]byte
+	malformed bool
+}
+
+func (writes *frontierWrites) Put(key, value []byte) {
+	label := string(key)
+	if previous, selected := writes.values[label]; selected {
+		writes.malformed = writes.malformed || previous != nil || len(value) == 0
+		writes.values[label] = value
+	}
+}
+
+func (writes *frontierWrites) Delete(key []byte) {
+	if _, selected := writes.values[string(key)]; selected {
+		writes.malformed = true
+	}
+}
+
+func signedPatch(stored []byte, chainID uint64, id types.HashHeight, previous, changes types.Hash) ([]byte, error) {
+	if len(stored) == 0 || len(stored) > maxStoredPatch {
+		return nil, errors.New("stored patch size")
+	}
+	patch, err := db.NewPatchFromDump(stored)
+	if err != nil {
+		return nil, errors.New("stored patch encoding")
+	}
+	keys := db.FrontierWriteKeys(id)
+	writes := frontierWrites{values: map[string][]byte{string(keys[0]): nil, string(keys[1]): nil, string(keys[2]): nil}}
+	height := binary.BigEndian.AppendUint64(nil, id.Height)
+	if err := patch.Replay(&writes); err != nil || writes.malformed ||
+		!bytes.Equal(writes.values[string(keys[0])], id.Serialize()) ||
+		!bytes.Equal(writes.values[string(keys[1])], height) {
+		return nil, errors.New("stored frontier writes")
+	}
+	commit, err := nom.DeserializeMomentum(writes.values[string(keys[2])])
+	if err != nil || commit.Identifier() != id || commit.ChainIdentifier != chainID ||
+		commit.PreviousHash != previous || commit.ChangesHash != changes || commit.ComputeHash() != id.Hash {
+		return nil, errors.New("stored momentum differs from selected pins")
+	}
+	committed, err := db.RemoveKeys(patch, keys)
+	if err != nil || len(committed.Dump()) > maxPatch || db.PatchHash(committed) != changes {
+		return nil, errors.New("patch differs from committed changes")
+	}
+	return committed.Dump(), nil
+}
+
+func export(ledger, selectionFile, output string) ([]patchPin, error) {
+	selected, err := readSelection(selectionFile)
+	if err != nil {
+		return nil, err
+	}
+	previous, err := hashPin(selected.Anchor.Hash)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := leveldb.OpenFile(ledger, &opt.Options{ReadOnly: true, ErrorIfMissing: true, Strict: opt.StrictAll})
+	if err != nil {
+		return nil, errors.New("open read-only momentum database")
+	}
+	defer snapshot.Close()
+	pins := make([]patchPin, 0, len(selected.Window))
+	patches := make([][]byte, 0, len(selected.Window))
+	height := selected.Anchor.Height
+	for _, expected := range selected.Window {
+		if expected.Height <= height || expected.Height-height != 1 {
+			return nil, errors.New("nonconsecutive momentum selection")
+		}
+		height = expected.Height
+		hash, err := hashPin(expected.Hash)
+		if err != nil {
+			return nil, err
+		}
+		changes, err := hashPin(expected.ChangesHash)
+		if err != nil {
+			return nil, err
+		}
+		// RC3 versioned_db.go stores each raw patch under byte 102 and the
+		// big-endian height. The serialized commit in the patch pins the hash.
+		stored, err := snapshot.Get(binary.BigEndian.AppendUint64([]byte{102}, height), nil)
+		if err != nil {
+			return nil, fmt.Errorf("read stored patch at height %d", height)
+		}
+		raw, err := signedPatch(stored, selected.ChainID, types.HashHeight{Hash: hash, Height: height}, previous, changes)
+		if err != nil {
+			return nil, fmt.Errorf("height %d: %w", height, err)
+		}
+		previous = hash
+		name := fmt.Sprintf("%d.patch", height)
+		digest := sha256.Sum256(raw)
+		pins = append(pins, patchPin{Height: height, Hash: expected.Hash, Path: name, SHA256: hex.EncodeToString(digest[:])})
+		patches = append(patches, raw)
+	}
+	if err := os.Mkdir(output, 0700); err != nil {
+		return nil, errors.New("create new private output directory")
+	}
+	for i, pin := range pins {
+		if err := os.WriteFile(filepath.Join(output, pin.Path), patches[i], 0600); err != nil {
+			return nil, errors.New("save committed patch")
+		}
+	}
+	return pins, nil
+}
+
+func main() {
+	if len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: rc3-patch-export SNAPSHOT_DIR SELECTION.json NEW_OUTPUT_DIR")
+		os.Exit(1)
+	}
+	pins, err := export(os.Args[1], os.Args[2], os.Args[3])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if json.NewEncoder(os.Stdout).Encode(pins) != nil {
+		os.Exit(1)
+	}
+}
