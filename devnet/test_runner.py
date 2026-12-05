@@ -4,7 +4,7 @@ import struct
 import unittest
 
 from import_image import check_node_elf
-from runner import Docker, REVISION, ROLES, TREE, Refused, model
+from runner import Docker, PILLARS, RELAYS, REVISION, ROLES, TREE, Refused, model
 
 
 PROJECT = "ptlc-rc3-test"
@@ -19,6 +19,7 @@ class SimulatedDocker(Docker):
         self.role = None
         self.started = False
         self.probes = []
+        self.events = []
 
     def call(self, *args, **kwargs):
         if args[:2] == ("image", "inspect"):
@@ -35,8 +36,11 @@ class SimulatedDocker(Docker):
         return b"existing" if args[0] == "ps" and self.fault == "existing" else b""
 
     def compose(self, *args, **kwargs):
-        if args == ("up", "--detach", "--no-build", "--pull", "never"):
+        if args[:5] == ("up", "--detach", "--no-build", "--pull", "never"):
             self.started = True
+            if len(args) > 5 and args[5:7] != ("--no-recreate", "--no-deps"):
+                raise AssertionError("Unexpected staged startup options")
+            self.events.append(("start", args[7:] or tuple(ROLES)))
             return b""
         if args[:2] != ("ps", "--quiet"):
             raise AssertionError("Unexpected Compose command")
@@ -49,6 +53,10 @@ class SimulatedDocker(Docker):
             return {"height": 2}
         if method == "ledger.getMomentumsByHeight" and params == [1, 1]:
             return {"list": [{"height": 1, "hash": "6" * 64 if self.fault == "genesis" else GENESIS}]}
+        if method == "ledger.getMomentumsByHeight" and params == [2, 1]:
+            self.events.append(("momentum", role))
+            value = "7" if self.fault == "split" and role == "pillar2" else "a"
+            return {"list": [{"height": 2, "hash": value * 64}]}
         raise AssertionError("Unexpected local RPC method")
 
 
@@ -64,6 +72,20 @@ class RunnerTests(unittest.TestCase):
         docker = SimulatedDocker()
         self.assertEqual(docker.launch(IMAGE_ID, GENESIS), {role: 2 for role in ROLES})
         self.assertEqual(len(docker.probes), 2 * len(ROLES))
+
+    def test_staging_requires_one_exact_pillar_momentum_before_relays(self):
+        docker = SimulatedDocker()
+        self.assertEqual(docker.launch_staged(IMAGE_ID, GENESIS), {
+            "common_momentum": {"height": 2, "hash": "a" * 64},
+            "frontier_heights": {role: 2 for role in ROLES},
+        })
+        self.assertEqual(docker.events[:5], [
+            ("start", PILLARS), *(("momentum", role) for role in PILLARS), ("start", RELAYS),
+        ])
+        split = SimulatedDocker("split")
+        with self.assertRaisesRegex(Refused, "disagree on the selected momentum"):
+            split.launch_staged(IMAGE_ID, GENESIS)
+        self.assertNotIn(("start", RELAYS), split.events)
 
     def test_refusals_preserve_existing_resources_and_precede_ready(self):
         for fault, message, started, probes in (

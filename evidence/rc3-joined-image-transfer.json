@@ -1,0 +1,22 @@
+{
+  "archive_stream_bytes": 22417408,
+  "archive_stream_sha256": "3702809a716d638ae3a24920412040fa59b129bc4d1a749abb942333da56a15c",
+  "command": {
+    "actual_exit": 0,
+    "output_complete": true,
+    "stderr": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "stdout": {
+      "bytes": 299,
+      "sha256": "66c85e08f2aec8719603590b1e3a3a46dec06920fef946ce885cd62f53d4b7c6"
+    }
+  },
+  "destination_layers_match": true,
+  "docker_export_exit": 0,
+  "docker_import_exit": 0,
+  "image_id": "sha256:3d16837708ac189e55409431914048f3ec258043aee3bf0e105d0cd4398ea039",
+  "schema": "ptlc-rc3-local-image-transfer-v1",
+  "source_image_report_sha256": "648662606692f319d6e841f3a69431ff68a3ff6a81bf9f0ad1ab62dff55690ee"
+}

@@ -17,7 +17,8 @@ python3 -B -m unittest discover -s devnet
 
 The unit tests simulate the Docker responses. They cover rejection of an
 existing project, a mismatched image, a published port and a mismatched
-genesis.
+genesis. They also check that staged startup withholds the relay roles if
+the pillars report different hashes at the checkpoint.
 
 For a runtime check, supply an already built local image tagged
 `ptlc-go-zenon:0.0.11-rc3`, its exact image ID, and a separately computed
@@ -54,6 +55,13 @@ read-only chain observation. Swap execution and application readiness keep
 their own acceptance gates. Keep any failed project available for diagnosis
 and use a fresh project name for a new run.
 
+Add `--staged` to start the three pillars first. The relay roles start once
+the pillars have reported the selected genesis and agree on the exact
+momentum at height 2. The runner returns `POST_GENESIS_AGREEMENT` after all
+five roles report that same height-2 hash. This check measures early catch-up
+in the isolated devnet. Fresh staged and simultaneous runs need separate
+Docker daemons when they use the same stock bridge subnet.
+
 ## Recorded local run
 
 The Linux ARM64 CGO build used the pinned RC3 source archive and the module
@@ -77,3 +85,19 @@ height 2 and reported only pillar peers. The RPC and observer roles still
 reported height 1 and saw each other. Their local sync status reflected
 their own connected peers. Full devnet advance remains unestablished.
 [Read-only peer observation](../evidence/rc3-stock-peer-observation.json).
+
+A fresh staged run on a separate local Docker daemon used the same image
+and root filesystem layers as the stock run. The runner returned exit 1
+when it observed different hashes at height 2. A later observation found
+the same height-2 hash on all three pillars and confirmed that neither
+relay had started. The original staged run remains a failure. Relay
+catch-up in that project remains unestablished.
+[Image transfer](../evidence/rc3-joined-image-transfer.json).
+[Staged run](../evidence/rc3-staged-runtime.json).
+[Staged follow-up](../evidence/rc3-staged-follow-up.json).
+
+The stock non-producing `syncnode` joined the original project's internal
+network after the three pillars agreed on a momentum. It reported the stock
+genesis and stayed at height 1 within the observation window. Catch-up for
+this role remains unestablished.
+[Cold sync observation](../evidence/rc3-stock-cold-sync.json).

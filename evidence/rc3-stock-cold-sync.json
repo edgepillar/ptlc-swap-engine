@@ -1,0 +1,17 @@
+{
+  "application_core": "NO_GO",
+  "frontier_height": 1,
+  "genesis_momentum": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+  "host_ports": 0,
+  "image_id": "sha256:3d16837708ac189e55409431914048f3ec258043aee3bf0e105d0cd4398ea039",
+  "internal_network": true,
+  "observation": "CATCH_UP_NOT_ESTABLISHED",
+  "parent_smoke_sha256": "ff79d345e55c42f1e5eb756479b84eb9d68aaefccf62bbfa929a60b1e9197984",
+  "pinned_pillar_momentum": {
+    "hash": "828cdfdfde7fe2d60bd2bf9154643d856bfd2fc291ddd45cbdaf604ddfbdee1f",
+    "height": 2
+  },
+  "role": "syncnode",
+  "schema": "ptlc-rc3-stock-cold-sync-v1",
+  "swap_scenarios": "NOT_RUN"
+}

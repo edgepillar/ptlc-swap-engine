@@ -1,0 +1,23 @@
+{
+  "application_core": "NO_GO",
+  "pillars": {
+    "pillar": {
+      "frontier_height": 6,
+      "height_2_hash": "19afbe72799611a7ce3918605cb8d275f2a3940a04220fd26b38bc828b472359"
+    },
+    "pillar2": {
+      "frontier_height": 4,
+      "height_2_hash": "19afbe72799611a7ce3918605cb8d275f2a3940a04220fd26b38bc828b472359"
+    },
+    "pillar3": {
+      "frontier_height": 4,
+      "height_2_hash": "19afbe72799611a7ce3918605cb8d275f2a3940a04220fd26b38bc828b472359"
+    }
+  },
+  "relays_present": {
+    "observer": false,
+    "rpc": false
+  },
+  "schema": "ptlc-rc3-staged-follow-up-v1",
+  "staged_runtime_sha256": "dad564e00b09ae094e73e189ca5a58143ea7fbcfe724afa8aa406497f7c71ea4"
+}

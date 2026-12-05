@@ -14,6 +14,8 @@ REVISION = "d44923bb3407adb8fe7649d33e6b4e47af861cd7"
 TREE = "6e76b81ca56a1fca3c5de172319681bc371801c9"
 IMAGE = "ptlc-go-zenon:0.0.11-rc3"
 ROLES = {"pillar": 10, "rpc": 11, "pillar2": 12, "pillar3": 13, "observer": 14}
+PILLARS = ("pillar", "pillar2", "pillar3")
+RELAYS = ("observer", "rpc")
 PROJECT = re.compile(r"ptlc-rc3-[a-z0-9][a-z0-9-]{0,30}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 
@@ -99,11 +101,10 @@ class Docker:
                 and reply.get("error") is None and "result" in reply, "Unexpected local RPC reply")
         return reply["result"]
 
-    def launch(self, image_id, genesis):
-        self.require_empty_project()
-        self.verify_image(image_id)
-        self.compose("up", "--detach", "--no-build", "--pull", "never", timeout=90)
-        for role in ROLES:
+    def start_roles(self, image_id, roles=()):
+        options = ("--no-recreate", "--no-deps", *roles) if roles else ()
+        self.compose("up", "--detach", "--no-build", "--pull", "never", *options, timeout=90)
+        for role in roles or ROLES:
             container = self.compose("ps", "--quiet", role).decode("ascii").strip()
             require(SHA256.fullmatch(container), "Expected one running container per role")
             (actual,) = json.loads(self.call("container", "inspect", container))
@@ -115,8 +116,23 @@ class Docker:
                     and not actual["HostConfig"]["PortBindings"] and not actual["HostConfig"]["Privileged"]
                     and set(actual["NetworkSettings"]["Networks"]) == {self.project + "_devnet"},
                     "Started container isolation differs")
+
+    def frontier_height(self, role):
+        frontier = self.request(role, "ledger.getFrontierMomentum", [])
+        height = frontier["height"]
+        require(type(height) is int and height >= 1, "Unexpected local frontier height")
+        return height
+
+    def momentum_hash(self, role, height):
+        (row,) = self.request(role, "ledger.getMomentumsByHeight", [height, 1])["list"]
+        value = row["hash"]
+        require(type(row["height"]) is int and row["height"] == height and SHA256.fullmatch(value)
+                and value != "0" * 64, "Unexpected local momentum returned")
+        return value
+
+    def wait_for_genesis(self, roles, genesis):
         deadline = time.monotonic() + 120
-        pending = set(ROLES)
+        pending = set(roles)
         heights = {}
         while pending:
             for role in sorted(pending):
@@ -127,14 +143,43 @@ class Docker:
                     continue
                 height = frontier["height"]
                 require(type(height) is int and height >= 1, "Unexpected local frontier height")
-                (first,) = self.request(role, "ledger.getMomentumsByHeight", [1, 1])["list"]
-                require(type(first["height"]) is int and first["height"] == 1 and first["hash"] == genesis,
-                        "Local devnet genesis differs")
+                require(self.momentum_hash(role, 1) == genesis, "Local devnet genesis differs")
                 pending.remove(role)
                 heights[role] = height
             if pending:
                 time.sleep(1)
         return heights
+
+    def wait_for_shared_momentum(self, roles, selected=None):
+        deadline = time.monotonic() + 150
+        height = selected["height"] if selected else 2
+        while time.monotonic() < deadline:
+            heights = {role: self.frontier_height(role) for role in roles}
+            if min(heights.values()) >= height:
+                hashes = {self.momentum_hash(role, height) for role in roles}
+                require(len(hashes) == 1, "Local roles disagree on the selected momentum")
+                checkpoint = {"height": height, "hash": hashes.pop()}
+                require(selected is None or checkpoint == selected, "Selected pillar momentum changed")
+                return checkpoint, heights
+            time.sleep(2)
+        raise Refused("Post-genesis momentum agreement expired")
+
+    def launch(self, image_id, genesis):
+        self.require_empty_project()
+        self.verify_image(image_id)
+        self.start_roles(image_id)
+        return self.wait_for_genesis(ROLES, genesis)
+
+    def launch_staged(self, image_id, genesis):
+        self.require_empty_project()
+        self.verify_image(image_id)
+        self.start_roles(image_id, PILLARS)
+        self.wait_for_genesis(PILLARS, genesis)
+        checkpoint, _ = self.wait_for_shared_momentum(PILLARS)
+        self.start_roles(image_id, RELAYS)
+        self.wait_for_genesis(RELAYS, genesis)
+        _, heights = self.wait_for_shared_momentum(ROLES, selected=checkpoint)
+        return {"common_momentum": checkpoint, "frontier_heights": heights}
 
 
 def main():
@@ -144,6 +189,7 @@ def main():
     parser.add_argument("--socket", type=Path, default=Path("/var/run/docker.sock"))
     parser.add_argument("--image-id")
     parser.add_argument("--genesis-momentum")
+    parser.add_argument("--staged", action="store_true", help="Start relays after the pillars agree on momentum 2")
     args = parser.parse_args()
     try:
         require(PROJECT.fullmatch(args.project), "Use a fresh ptlc-rc3 project name")
@@ -156,10 +202,14 @@ def main():
                     "Pass the selected local image ID")
             require(args.genesis_momentum and SHA256.fullmatch(args.genesis_momentum)
                     and args.genesis_momentum != "0" * 64, "Pass the independently computed genesis momentum")
-            report["frontier_heights"] = docker.launch(args.image_id, args.genesis_momentum)
+            if args.staged:
+                report.update(docker.launch_staged(args.image_id, args.genesis_momentum))
+                report["runtime"] = "POST_GENESIS_AGREEMENT"
+            else:
+                report["frontier_heights"] = docker.launch(args.image_id, args.genesis_momentum)
+                report["runtime"] = "READ_ONLY_READY"
             report["image_id"] = args.image_id
             report["genesis_momentum"] = args.genesis_momentum
-            report["runtime"] = "READ_ONLY_READY"
     except (Refused, ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as error:
         parser.exit(1, (str(error) if isinstance(error, Refused) else "Devnet input or response unavailable") + "\n")
     print(json.dumps(report, sort_keys=True))
