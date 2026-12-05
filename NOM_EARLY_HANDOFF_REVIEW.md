@@ -85,8 +85,8 @@ and head review both accept an independently selected earlier rejection
 capture. Each places that evidence against the selected short Unlock context
 and binds its source and placement in the receipt. Positive rejection and
 rollback cases use modeled momentum membership. A complete matching signed
-window for the rejection remains open.
-[Signed rejection fixture request](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7411489663).
+rejection window remains a runtime evidence requirement.
+[Historical fixture discussion](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7411489663).
 
 ## Verify the retained evidence
 
@@ -706,20 +706,24 @@ timing limitation.
 
 The upstream mock case uses an Ed25519 point with an unrestricted entry
 destination. Its negative case rejects an auto-generated receive with an
-incorrect momentum acknowledgment and preserves the entry. The separate
-fixture request still needs a signed fixed-recipient window with a
-confirmed contract receive that rejects the Unlock.
+incorrect momentum acknowledgment and preserves the entry. The fixed-recipient
+profile requires a signed window with a confirmed contract receive that
+rejects the Unlock.
 [Delayed-receive test inputs and assertions](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/zenon/mock/ptlc_delayed_receive_test.go#L54-L123).
 
 The reviewer proposed measuring confidence in the short send from its exact
 confirming momentum. `minimum_short_send_successors` now binds that optional
 threshold and the exact confirmation's selected-view depth to the review
 receipt. The long confirmation budget still uses a time bound strictly
-before the long expiry. Independent assessment of the swap engine and the
-signed rejected-Unlock fixture remain open.
+before the long expiry. Independent assessment of the swap engine remains
+open.
 [Native short send depth verification](evidence/nom-short-send-depth-native.json).
 
 ## Questions for independent review
+
+The [public handoff policy review](https://github.com/edgepillar/zenon-ptlc-spec/issues/5)
+covers the application prerequisites around the first handoff. The
+implementation review uses the pinned engine evidence in this packet.
 
 - Can the caller establish the current approved view, producer selection
   and exact short Unlock independently of the capture under review?
@@ -741,8 +745,9 @@ signed rejected-Unlock fixture remain open.
 
 The branch-replacement and higher-account-position tests use modeled
 momentums around retained synthetic account blocks. The receipt tests use
-retained producer-pinned views. An original signed window exercising the
-complete same-recipient flow is still an open evidence request.
+retained producer-pinned views. Collect the original signed delayed and
+rejected receive windows from the isolated RC3 candidate for the
+fixed-recipient signature-lock profile.
 Upstream's `PT-8` exercises a fixed destination with a secp256k1 scalar
 lock. It checks both payout via `ProxyUnlock` and direct Unlock calls
 that reach a failed contract receive. The current recovery profile uses
@@ -754,8 +759,7 @@ The standard test run omits the `e2e` build tag and has no attached
 artifacts for this fixture.
 [Pinned upstream end-to-end case](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/test/e2e/ptlc_test.go#L194-L208).
 [Upstream test run](https://github.com/zenon-network/go-zenon/actions/runs/46614224368).
-[Signed rejection fixture request](https://github.com/edgepillar/ptlc-research/issues/250#issuecomment-7411489663).
+
 Account-pool frontier, live execution, operator authority, canonicality,
 finality and independent assessment remain open. Application and core
 remain **NO-GO**.
-[Independent review request](https://github.com/edgepillar/ptlc-research/issues/250).
