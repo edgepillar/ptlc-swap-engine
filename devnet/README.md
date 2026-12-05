@@ -302,6 +302,34 @@ the quoted bytes. The captured plan and signed drafts remain available
 for offline inspection.
 [Funded v1a Create preparation](../evidence/rc3-v1a-funded-create-preparation.json).
 
+### Submit and verify the first funded pair
+
+The [submission runner](submit_v1a_creates.py) uses four digest-bound
+references in a selection with schema
+`ptlc-rc3-v1a-create-submission-selection-v1`. The references are
+`staging`, `runtime_pins`, `signed_pair` and `funded_genesis`. Each
+contains a `path` and `sha256`. Use the corrected configuration pins
+from runtime startup and an independently verified post-bootstrap
+pair. The selected socket belongs to the isolated fixture daemon.
+
+The runner checks that both roles can still read the selected
+acknowledgment, the account heads and current fused-only quotes.
+Run the `check` mode to perform those reads. The `submit` mode uses the
+same checks and requires the fixture's private journal directory. It
+syncs a pair intent with an unknown outcome, then syncs each exact
+request before making the RPC call. It retains each reply and refuses
+to reuse the journal for another submission. If a reply is missing,
+look up the recorded block hash before deciding whether the fixture
+needs recovery.
+
+The first funded run sent both Creates after shared progress. Two
+roles observed both sends in momentum 30 and both successful contract
+receives in momentum 31. The signed archive reader replayed all four
+placements. The [native adaptor fixture](v1a_adaptor.rs.txt) prepared
+the public pre-signatures and the short completion for those two
+entries. Long completion still requires an admitted short disclosure.
+[First live funding evidence](../evidence/rc3-v1a-first-live-funding.json).
+
 ## Plan a longer capture
 
 `plan_archive_capture.py` divides an independently selected interval

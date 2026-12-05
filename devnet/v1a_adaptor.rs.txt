@@ -1,0 +1,107 @@
+//! Prepare the public adaptor terms for the two funded RC3 fixture entries.
+#![forbid(unsafe_code)]
+
+use ptlc_crypto_core::{
+    AdaptorPoint, CompletionSecret, PreSignature, VerificationKey, nom_unlock::FixedUnlock,
+    signing::SigningKey,
+};
+use sha2::{Digest, Sha256};
+use std::{env, process::ExitCode};
+
+const GENESIS: &str = "2cf76f45fc51ca7cbdfaf3841d4b426928da43e9e2fc5f5fa58435455b8a6d3b";
+const CHAIN_ID: u64 = 69138002;
+const LONG_KEY: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+const SHORT_KEY: &str = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+const ADAPTOR: &str = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+
+fn bytes<const N: usize>(text: &str) -> Result<[u8; N], &'static str> {
+    if text.len() != 2 * N
+        || !text.bytes().all(|value| value.is_ascii_hexdigit() && !value.is_ascii_uppercase())
+    {
+        return Err("unexpected fixture hex");
+    }
+    let mut output = [0; N];
+    for (i, value) in output.iter_mut().enumerate() {
+        *value = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| "fixture hex")?;
+    }
+    Ok(output)
+}
+
+fn hex(raw: &[u8]) -> String {
+    raw.iter().map(|value| format!("{value:02x}")).collect()
+}
+
+fn presign(
+    entry: [u8; 32],
+    recipient: [u8; 20],
+    scalar: u8,
+    published_key: &str,
+    adaptor: &AdaptorPoint,
+) -> Result<(FixedUnlock, VerificationKey, PreSignature), &'static str> {
+    if entry == [0; 32] {
+        return Err("empty fixture entry");
+    }
+    let context = FixedUnlock::new(CHAIN_ID, entry, recipient).map_err(|_| "fixture recipient")?;
+    // These scalars belong to the synthetic fixture and carry no real funds.
+    let mut key_bytes = [0; 32];
+    key_bytes[31] = scalar;
+    let key = SigningKey::from_mut_bytes(&mut key_bytes).map_err(|_| "fixture signing key")?;
+    let public = VerificationKey::from_bytes(bytes(published_key)?).map_err(|_| "fixture point")?;
+    let aux = Sha256::digest([b"Zenon/PTLC/RC3/v1a/fixture-aux/v1\0".as_slice(), context.message()].concat());
+    let pre = key.pre_sign(adaptor, context.message(), &aux.into()).map_err(|_| "fixture presignature")?;
+    pre.verify(&public, adaptor, context.message()).map_err(|_| "fixture point binding")?;
+    Ok((context, public, pre))
+}
+
+fn run(args: &[String]) -> Result<String, &'static str> {
+    let [genesis, long_id, long_recipient, short_id, short_recipient] = args else {
+        return Err("expected genesis and two entry/recipient pairs");
+    };
+    if genesis != GENESIS || long_id == short_id || long_recipient == short_recipient {
+        return Err("unexpected funded fixture");
+    }
+    let adaptor = AdaptorPoint::from_bytes(bytes(ADAPTOR)?).map_err(|_| "fixture adaptor")?;
+    let (_, _, long) = presign(bytes(long_id)?, bytes(long_recipient)?, 1, LONG_KEY, &adaptor)?;
+    let (short_context, short_public, short) =
+        presign(bytes(short_id)?, bytes(short_recipient)?, 2, SHORT_KEY, &adaptor)?;
+    let verified_short = short.verify(&short_public, &adaptor, short_context.message())
+        .map_err(|_| "short fixture presignature")?;
+    let mut short_witness = [0; 32];
+    short_witness[31] = 3;
+    let witness = CompletionSecret::from_mut_bytes(&mut short_witness).map_err(|_| "fixture witness")?;
+    let short_completion = verified_short.complete(&witness).map_err(|_| "short fixture completion")?;
+    verified_short.verify_completion(&short_completion).map_err(|_| "short completion binding")?;
+    Ok(format!(
+        concat!(
+            "{{\"schema\":\"ptlc-rc3-v1a-adaptor-terms-v1\",\"chain_id\":{},\"genesis\":\"{}\",",
+            "\"adaptor\":\"{}\",\"long\":{{\"entry_id\":\"{}\",\"recipient\":\"{}\",\"entry_key\":\"{}\",",
+            "\"pre_signature\":\"{}\"}},\"short\":{{\"entry_id\":\"{}\",\"recipient\":\"{}\",",
+            "\"entry_key\":\"{}\",\"pre_signature\":\"{}\"}},\"short_completion\":\"{}\"}}"
+        ),
+        CHAIN_ID,
+        GENESIS,
+        ADAPTOR,
+        long_id,
+        long_recipient,
+        LONG_KEY,
+        hex(&long.to_bytes()),
+        short_id,
+        short_recipient,
+        SHORT_KEY,
+        hex(&short.to_bytes()),
+        hex(&short_completion),
+    ))
+}
+
+fn main() -> ExitCode {
+    match run(&env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(terms) => {
+            println!("{terms}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
