@@ -243,6 +243,27 @@ records of the previously verified genesis-linked page. The comparison
 excluded the query-time frontier count.
 [Endpoint pin and stock page qualification](../evidence/rc3-stable-momentum-page.json).
 
+## Prepare the archive review input
+
+Use `prepare_archive_review.py REVIEW_PLAN.json` to assemble retained
+pages for `ptlc-review --nom-momentum-archive`. The review plan uses
+schema `ptlc-nom-archive-review-plan-v1` with independently selected
+`chain_id`, `source_id`, `anchor`, `earlier` and `end` momentums, a
+`headers` array and an ordered `pages` array. Each page reference
+has `path` and `sha256` for an original
+`ptlc-nom-momentum-page-v1` manifest. The first page uses that schema
+as well. Supply `genesis_producers` or the optional historical
+account and handoff inputs as described in the Rust review guide.
+
+The preparer checks the page references, original RPC digests,
+request scope and the exact momentum links and end hashes.
+It emits the review config on stdout. Retain that output in the
+approved task store. Relative paths are interpreted from the shared
+working directory of both commands. The Rust reader checks momentum
+hashes, producer signatures and the selected review conditions.
+[Rust review input fields](../NOM_RECOVERY_DELTA_REVIEW.md#check-the-archived-placements-without-a-test-overlay).
+[Preparation and native readback of five original pages](../evidence/rc3-prepared-archive-review.json).
+
 ## Capture an account block by hash
 
 Use the same runner with an exact JSON-RPC

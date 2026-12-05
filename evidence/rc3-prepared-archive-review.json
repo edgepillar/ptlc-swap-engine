@@ -1,0 +1,91 @@
+{
+  "application_core": "NO_GO",
+  "devnet_source_pins": {
+    "devnet/capture_candidate_page.py": "61011a14c210572947371c20630a302b76d736336dc5b77e7599cb7c4bd3d06b",
+    "devnet/capture_page.py": "8b9f5601ad132ac2be7966f9bbac8679fdf045f6bc92787d83d9d6b85e6557dc",
+    "devnet/import_image.py": "e36b37bdbec97ab9aa22ef2eadc39a06e87523f28b6d179d9439102159f695c6",
+    "devnet/observe_candidate.py": "85a0d45ea4050c7d3fb8ca1e02cb4dd8fa9cc67cfcc1c1e7ca3b55d8c7b24d00",
+    "devnet/plan_candidate.py": "270999ee0458a195b74ccf648027c890417a5dcfa369aee2caadfe65e6abac14",
+    "devnet/prepare_archive_review.py": "32d38523778afebe44e13519e870f471b015f494e1a40f93f7035b5fcde0ecd1",
+    "devnet/prepare_candidate_image.py": "f6f91cc9fdc6ba65742b95c2c1409528d9ccb3b63c0288a8296570a04287f699",
+    "devnet/prepare_genesis.py": "d1cb611b0c55b711d7bbac270ea43b70fcd04100801d586a47e0b6d7843ac93b",
+    "devnet/runner.py": "626822dbf0a08e2352cd2758f1d60d7a6f0f99542c0c8c1afd670eb3ebf84d9d",
+    "devnet/stage_candidate.py": "d8a1f0696d739f599bb93871cb104006ba52743440b908de53e74e42fe52ae1c",
+    "devnet/start_candidate.py": "84f4e54b76dac92ac2fb65747a58f2c985ea1a15374b5d5b8a90b5b2571c5733",
+    "devnet/test_archive_capture.py": "36392752692fdabeafa98145463a00d27c6525980faec0d120e4915503b2a31a",
+    "devnet/test_candidate_plan.py": "d3e947628f5fac80936f21175b2cefb52bdca319e528b27dc4d84887676972e4",
+    "devnet/test_genesis_layer.py": "923d483fc0aac262945988d1bae25492b44fd0b3891b50d1b82b1bcddfc656a7",
+    "devnet/test_observe_candidate.py": "3e53a1918379eb53ebdd055be0ba8fdaa58b02465a563fe63bc212fe27019e65",
+    "devnet/test_prepare_archive_review.py": "111d63a0c869c2cf233175419fd68beacbdbf5d8704e7383502968df58470952",
+    "devnet/test_runner.py": "dfda20c21ae1dfa472de9d88180ace1404d2fdaf1f61d46f41a03d012e508fa5",
+    "devnet/test_stage_candidate.py": "7bf3cf7e714b7af9050b332fa35991d53ef9ec199d212f8bc77fa96113d05a64",
+    "devnet/test_start_candidate.py": "6be363b5605b6c1c8245b45301fa19af2abdf68d1d2cf385de29e2233165d7bb"
+  },
+  "live_ptlc_scenarios": "NOT_ESTABLISHED",
+  "offline_suite": {
+    "command": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 5374,
+        "sha256": "fb8565d8d0f5e8c6ede427fcd8e39be4da084e5fbbf96c86b64456281fa51d93"
+      },
+      "stdout": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "passed": 50,
+    "python": "3.9.6"
+  },
+  "schema": "ptlc-prepared-archive-review-qualification-v1",
+  "stock_archive": {
+    "anchor": {
+      "hash": "34eb0f5140572fb84ff0b21959a9bfbd80730557d4d90d659f6cf78aad5af72d",
+      "height": 1
+    },
+    "canonicality": "not_established",
+    "end": {
+      "hash": "f5c3c3fdd5d7648282e0189c493cc732685316160da36f944c49f7494c1377a7",
+      "height": 300
+    },
+    "finality": "not_established",
+    "first_page_manifest": {
+      "bytes": 12998,
+      "sha256": "c195a638d52c85d91a527947992d014171c4950654a11bde9f6bddd4633a8793"
+    },
+    "native_binary_sha256": "24eadf72f5751cf88dc1e88d641121237b4712eac07497292a4c87e705cd8e9c",
+    "native_engine_projection_sha256": "e93ecc5aedb8ed2caea4b5787770f8f0fd8705d65d78a1688636d58e8eacec9c",
+    "native_readback": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 4098,
+        "sha256": "d76bf68e6545fa785fc697ec9f32e05173d3a1af0d8e74cac0547075d1d495de"
+      }
+    },
+    "pages": 5,
+    "plan": {
+      "bytes": 1932,
+      "sha256": "1b029d9cc797f6960eeb958fa01d577e62918effdc0d9dc5bf2eaa1622e1baf2"
+    },
+    "preparation": {
+      "actual_exit": 0,
+      "output_complete": true,
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "stdout": {
+        "bytes": 13963,
+        "sha256": "e0e778ad6a43ea321aa733518a87ef7478120e9f20d72b64bbc69e07b495a0cb"
+      }
+    },
+    "same_report_as_prior_native_verification": true,
+    "signed_successors": 299
+  }
+}
