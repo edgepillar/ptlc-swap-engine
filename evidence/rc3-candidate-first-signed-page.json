@@ -17,6 +17,11 @@
   "native_receipt_sha256": "30313734cbdbc48c1d2499b08a0ea90e0a828c2c70a063762838b5a2ab32f462",
   "nom_swap_execution": "NOT_RUN",
   "observation_sha256": "7ad0d46ddc84667a1239964b66ca3f81f51c084ef90fc5e92e4da4bacba7ca98",
+  "post_checkpoint": {
+    "connected_peers_per_role": 4,
+    "frontier_height_per_role": 2,
+    "status": "CHECKPOINT_ONLY"
+  },
   "read_only_capture_roles": [
     "rpc",
     "observer"

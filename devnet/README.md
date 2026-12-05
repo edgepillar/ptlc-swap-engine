@@ -254,8 +254,9 @@ and reported PTLC enforcement at that height. The `rpc` and `observer`
 roles returned the same signed successor in separate JSON-RPC exchanges.
 The native archive reader checked the producer key against the selected
 genesis, verified the signature and both exchanges, and reproduced the
-receipt. This establishes the first signed genesis prefix. Swap execution
-remains pending.
+receipt. A later sample found all five frontiers still at height 2. Each
+role reported four connected peers. The timed swap scenarios still need
+shared progress beyond that checkpoint.
 [First signed candidate page](../evidence/rc3-candidate-first-signed-page.json).
 
 A read-only capture through the updated stock RC3 path matched all 64
