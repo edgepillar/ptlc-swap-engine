@@ -119,6 +119,14 @@ materialization and enforcement logic. Starting an isolated chain and
 collecting actual delayed or rejected PTLC receives have separate gates.
 [Native genesis candidate qualification](../evidence/rc3-native-ptlc-genesis-candidate.json).
 
+Use `devnet/prepare_genesis.py --source "$RC3_SOURCE_ARCHIVE"` under the
+approved task store to retain the isolated genesis bytes. Capture stdout
+with the candidate SHA-256 from the native qualification. The preparer
+reads only the pinned stock genesis from the archive, applies the
+candidate configuration and emits bytes only if their digest matches
+the native result. The emitted configuration is a private devnet input.
+[Byte-exact preparation record](../evidence/rc3-private-genesis-preparation.json).
+
 ## Capture a signed momentum page
 
 Use `capture_page.py` with an exact JSON-RPC
