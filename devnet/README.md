@@ -522,6 +522,14 @@ read, then sets `short_handoff.create` and `short_handoff.create_receive`
 to the verified exchanges. The native reader checks the funding method,
 terms, placement and execution against the signed prefix.
 
+When capture receipts are selected, the prepared input carries the pinned
+primary plan and the by-hash account receipt pins in
+`account_capture_binding`. The native reader rechecks the plan against the
+selected chain, source and archive boundaries. It compares each receipt
+with the digests of the request and reply it just read. The native archive
+receipt retains the plan and account capture receipt digests. The contract
+account discovery page remains part of the preparer's verification.
+
 ### Select and verify the receive for a short Unlock
 
 Use `prepare_ptlc_receive_request.py RECEIVE_SELECTION.json` to prepare the

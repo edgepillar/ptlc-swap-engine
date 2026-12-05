@@ -16,7 +16,9 @@ use sha2::{Digest, Sha256};
 use super::{config::{self, Agreement, Hex, History, Momentum, hex}, observation_report::{membership_status, momentum},
     receipt::{self, NOM_MOMENTUM_ARCHIVE}, report};
 
+mod account_capture_binding;
 mod candidate_observation;
+use account_capture_binding::AccountCaptureBinding;
 use candidate_observation::CandidateObservation;
 
 #[derive(Deserialize)]
@@ -44,6 +46,7 @@ struct Config {
     point_lock_credit: Option<PointLockCredit>,
     short_handoff: Option<ShortHandoff>,
     signed_account_send: Option<SignedAccountSend>,
+    account_capture_binding: Option<AccountCaptureBinding>,
 }
 
 #[derive(Deserialize)]
@@ -654,6 +657,9 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     }
     if let Some(account) = inputs.signed_account_send {
         result["signed_account_send"] = account.review(&archive, earlier, end)?;
+    }
+    if let Some(binding) = inputs.account_capture_binding {
+        result["account_capture_binding"] = binding.review(selection, end, &result)?;
     }
     Ok(result)
 }

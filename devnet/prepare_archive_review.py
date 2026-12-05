@@ -240,6 +240,12 @@ def check_account_capture_receipts(plan, exchanges):
                                                    for stream in ("request", "reply")}}
         require(receipt == expected and type(receipt["archive_end"]["height"]) is int,
                 "Account capture receipt differs from the primary archive plan or original exchange")
+    verified = {"plan": plan["candidate_capture_plans"]["primary"], "send": references["send"]}
+    if "contract_receive" in references:
+        verified["contract_receive"] = references["contract_receive"]
+    if "short_create" in references:
+        verified["short_funding"] = {"create": references["short_create"], "receive": references["short_create_receive"]}
+    return verified
 
 
 def bind_short_handoff(review, exchanges, send_hash):
@@ -307,7 +313,7 @@ def prepare(plan):
         exchanges = plan["account_exchanges"]
         account = prepare_account_exchanges(exchanges)
         if "capture_receipts" in exchanges:
-            check_account_capture_receipts(plan, exchanges)
+            review["account_capture_binding"] = check_account_capture_receipts(plan, exchanges)
         review["signed_account_send"] = account
         if exchanges.get("bind_short_handoff", False):
             bind_short_handoff(review, exchanges, account["block_hash"])

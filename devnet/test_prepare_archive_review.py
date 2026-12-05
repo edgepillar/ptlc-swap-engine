@@ -437,6 +437,11 @@ class PrepareArchiveReviewTests(unittest.TestCase):
             "expected_short_block_hash": send["block_hash"], "unlock_receive": None,
         })
         self.assertEqual(prepared["signed_account_send"]["block_hash"], send["block_hash"])
+        self.assertEqual(prepared["account_capture_binding"], {
+            "plan": self.plan["candidate_capture_plans"]["primary"],
+            "send": receipts["send"],
+            "short_funding": {"create": receipts["short_create"], "receive": receipts["short_create_receive"]},
+        })
 
         self.plan["account_exchanges"] = {key: value for key, value in exchanges.items() if key != "capture_receipts"}
         with self.assertRaisesRegex(Refused, "Short funding requires handoff binding and account capture receipts"):

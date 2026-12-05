@@ -691,6 +691,38 @@ fn momentum_archive_review_binds_exchange_and_exact_prefix_membership() {
     assert_eq!(account["through_earlier"]["status"], "outside_selected_view");
     assert_eq!(account["through_end"]["status"], "outside_selected_view");
     assert!(account.get("contract_receive").is_none());
+
+    let plan = json!({"schema":"ptlc-rc3-archive-capture-plan-v1", "scope":"local_candidate_boundary_samples",
+        "action_permission":"none", "source_id":hex(&selection.source_id), "chain_id":chain_id,
+        "anchor":id(anchor), "end":id(end)});
+    let plan_pin = capture("account-capture-plan.json", &plan);
+    let receipt = json!({"schema":"ptlc-rc3-account-capture-receipt-v1", "action_permission":"none",
+        "archive_plan_sha256":plan_pin["sha256"], "source_id":hex(&selection.source_id), "archive_end":id(end),
+        "exchange_sha256":{"request":account["request_sha256"], "reply":account["reply_sha256"]}});
+    let receipt_pin = capture("account-capture-receipt.json", &receipt);
+    let mut bound = account_review.clone();
+    bound["account_capture_binding"] = json!({"plan":plan_pin, "send":receipt_pin});
+    let checked = run(&bound, &request);
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+    let body: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(body["account_capture_binding"], json!({"archive_plan_sha256":plan_pin["sha256"],
+        "source_id":hex(&selection.source_id), "archive_end":id(end),
+        "send_receipt_sha256":receipt_pin["sha256"], "action_permission":"none"}));
+    assert!(!std::str::from_utf8(&checked.stdout).unwrap().contains(root.to_str().unwrap()));
+    let mut substituted = bound.clone();
+    let mut wrong = receipt.clone();
+    wrong["exchange_sha256"]["request"] = json!(hex(&[0x31; 32]));
+    substituted["account_capture_binding"]["send"] = capture("different-account-receipt.json", &wrong);
+    refused(&substituted, &request, "account_capture_binding_exchange");
+    substituted["account_capture_binding"]["send"]["sha256"] = receipt_pin["sha256"].clone();
+    refused(&substituted, &request, "account_capture_binding_digest");
+    let mut wrong = plan;
+    wrong["end"] = id(first_end);
+    substituted["account_capture_binding"]["plan"] = capture("different-account-plan.json", &wrong);
+    refused(&substituted, &request, "account_capture_binding_plan");
+    bound["account_capture_binding"]["contract_receive"] = receipt_pin;
+    refused(&bound, &request, "account_capture_binding_selection");
+
     account_review["signed_account_send"]["block_hash"] = json!(hex(&[0x11; 32]));
     refused(&account_review, &request, "account_exchange_binding");
     account_review["signed_account_send"]["block_hash"] = selected.clone();
