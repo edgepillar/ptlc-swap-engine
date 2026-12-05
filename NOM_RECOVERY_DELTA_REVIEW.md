@@ -327,9 +327,12 @@ boundaries. When supplied, the genesis producer check applies to every
 page. Each page can carry its own `corroborating_exchange`.
 
 The report retains the custody digests under `pages`. Membership and
-historical handoff timing use the complete verified interval. The
-modeled success and rejection tests place the receive in a separate
-signed page from the timely short send.
+historical handoff timing use the complete verified interval. The signed
+synthetic timing regression covers 103 successors in two pages of 64
+and 39. It checks a short send one second before its expiry followed
+101 momentums later by a successful receive or a method error. A separate
+signed send at the exact short expiry is classified as expired.
+[Native qualification across the long signed receive gap](evidence/rc3-long-signed-handoff-gap.json).
 [Original five-page RC3 genesis archive qualification](evidence/rc3-linked-historical-archive-pages.json).
 
 The locked Rust workspace at `75bfd1c10e2538618c01f4b4e67dcba8fb21cb75`

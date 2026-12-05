@@ -175,7 +175,7 @@ impl Scenario {
 }
 
 #[test]
-fn signed_archive_checks_early_handoff_before_late_success_or_rejection() {
+fn signed_archive_checks_early_handoff_across_a_long_receive_gap() {
     use std::num::NonZeroU64;
 
     use ed25519_dalek::{Signer, SigningKey};
@@ -274,23 +274,33 @@ fn signed_archive_checks_early_handoff_before_late_success_or_rejection() {
             "result":{"count":end.height, "list":rows}}));
         view::verify_pinned_archive_exchange(selected, end, &request, &reply, &producers).unwrap()
     };
-    let next = ArchiveSelection { anchor: id(&second), first_request_id: 18, ..selection };
     let earlier_policy = CaptureTimingPolicy { reference_time: NonZeroU64::new(short_end - 1).unwrap(),
         maximum_age_seconds: 0, long_confirmation_seconds: NonZeroU64::new(5).unwrap() };
+
+    let mut interval = vec![first.clone(), second.clone()];
+    for timestamp in (short_end + 9..late_timestamp).step_by(10) {
+        interval.push(sign_momentum(id(interval.last().unwrap()), &[], timestamp));
+    }
+    assert_eq!(interval.len() + 1, 103);
+    let (first_page, pending_rows) = interval.split_at(view::MAX_WINDOW as usize);
+    let page_tip = first_page.last().unwrap();
+    let next = ArchiveSelection { anchor: id(page_tip), first_request_id: 18, ..selection };
+    let create_receive = wire(&created);
 
     for (receive, header, execution) in [(success, paid, payout::ContractExecution::Success),
         (rejected, rejected_header, payout::ContractExecution::MethodError)]
     {
-        let third = sign_momentum(id(&second), &[header], late_timestamp);
-        let end = id(&third);
-        let mut archive = verify_page(selection, &[first.clone(), second.clone()]);
-        let repeated_timestamp = sign_momentum(id(&second), &[header], short_end - 1);
+        let last = sign_momentum(id(interval.last().unwrap()), &[header], late_timestamp);
+        let end = id(&last);
+        assert_eq!(end.height - id(&second).height, 101);
+        let mut archive = verify_page(selection, first_page);
+        let repeated_timestamp = sign_momentum(next.anchor, &[header], page_tip["timestamp"].as_u64().unwrap());
         assert!(matches!(archive.append_page(verify_page(next, &[repeated_timestamp])), Err(view::Error::Parent)));
         let other_source = ArchiveSelection { source_id: [8; 32], ..next };
-        let later_rows = [third];
+        let mut later_rows = pending_rows.to_vec();
+        later_rows.push(last);
         assert!(matches!(archive.append_page(verify_page(other_source, &later_rows)), Err(view::Error::SourceMismatch)));
         archive.append_page(verify_page(next, &later_rows)).unwrap();
-        let create_receive = wire(&created);
         let receive_bytes = wire(&receive);
         let evidence = resolution::Evidence { unlock: LegEvidence { create: &test.short.create,
             create_receive: Some(&create_receive), unlock_receive: Some(&receive_bytes), recipient_receive: None }, reclaim: None };
@@ -314,6 +324,16 @@ fn signed_archive_checks_early_handoff_before_late_success_or_rejection() {
             }
         }
     }
+    let expired_send = sign_momentum(id(&first), &[funded, proxy_header], short_end);
+    let expired_tip = id(&expired_send);
+    let expired_archive = verify_page(selection, &[first, expired_send]);
+    let expired_evidence = resolution::Evidence { unlock: LegEvidence { create: &test.short.create,
+        create_receive: Some(&create_receive), unlock_receive: None, recipient_receive: None }, reclaim: None };
+    let at_expiry = review::archived_short_handoff(&expired_archive, expired_tip, &reader, &test.funding,
+        &test.assets, expired_evidence, CaptureTimingPolicy { reference_time: NonZeroU64::new(short_end).unwrap(),
+            ..earlier_policy }).unwrap();
+    assert_eq!(at_expiry.confirmation.unwrap().timestamp, short_end);
+    assert_eq!(at_expiry.timing.window, Some(EarlyLongWindow::ShortSendExpired));
     assert_eq!(reader.checkpoint().unwrap(), checkpoint);
     drop(reader);
     std::fs::remove_dir_all(directory).unwrap();
