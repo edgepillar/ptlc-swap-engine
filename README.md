@@ -1679,7 +1679,8 @@ The account-pool frontier and authorization require separate evidence.
 
 ### Record a selected handoff in the offline journal
 
-Use the same configuration, receipt and independently retained pins:
+Use the same configuration and receipt. Add the required `record_reference_time`
+to the independently retained pins for this attempt.
 
 ```sh
 ptlc-review --record-handoff-selection REVIEW_CONFIG.json RECEIPT.json PREFLIGHT_PINS.json
@@ -1694,15 +1695,14 @@ the new journal checkpoint and the selected identifiers. The journal records
 `handoff_outcome_unknown` and the command reports `action_permission: "none"`.
 The command does not return the original or contact a node.
 
-Provide `record_reference_time` in the pin file to check a separately
-selected clock reading for the attempted recording. Use Unix seconds and
-select a reading at or after the receipt's `reference_time`. Both preflight
-and recording then apply the selected maximum view age and require
-`record_reference_time + long_confirmation_seconds < E_long`. Recording
-checks these bounds under the journal and view history locks before appending.
-A successful report includes the checked values in `record_timing`.
-This option uses the caller's clock reading and the same confirmation budget
-bound by the receipt.
+Supply the attempted recording's clock reading in Unix seconds at or after
+the receipt's `reference_time`. A recording without this field is refused.
+Recording applies the selected maximum view age and requires
+`record_reference_time + long_confirmation_seconds < E_long` under the journal
+and view history locks before appending. The result includes the checked
+values in `record_timing`. Read-only preflight can apply the same check when
+the field is supplied. The record time comes from the caller and the
+confirmation budget comes from the pinned receipt.
 
 Repeating a preflight after that write cannot record another handoff using
 the old receipt. If the command is interrupted or reports

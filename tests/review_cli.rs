@@ -3919,7 +3919,13 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
         assert_eq!(retained_files(&root), archived);
     }
 
+    expect_record_error("handoff_record_time_required");
+    assert_eq!(retained_files(&root), archived);
+    let mut record_pins = selected.clone();
+    record_pins["record_reference_time"] = selected["reference_time"].clone();
+    write(&pins, &record_pins);
     expect_record_error("handoff_preflight_not_ready");
+    write(&pins, &selected);
     assert_eq!(retained_files(&root), archived);
     let inputs = cli_config::read::<Value, cli_config::Hex<32>>(&input, "ptlc-nom-resolution-review-v1").unwrap();
     let terms = PreparedTerms::new(&inputs.terms).unwrap();
@@ -3932,7 +3938,9 @@ fn handoff_preflight_rechecks_the_receipt_and_independent_pins() {
     let archived = retained_files(&root);
     let _read_only = ReadOnlyStores::protect(&root);
     expect_error("long_journal_checkpoint_mismatch");
+    write(&pins, &record_pins);
     expect_record_error("long_journal_checkpoint_mismatch");
+    write(&pins, &selected);
     assert_eq!(retained_files(&root), archived);
 }
 

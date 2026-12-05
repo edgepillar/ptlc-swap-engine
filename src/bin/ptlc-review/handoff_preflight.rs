@@ -72,10 +72,10 @@ impl Pins {
         })
     }
 
-    fn record_timing(&self, report: &Value, long_expires_at: u64) -> Result<Option<Value>, &'static str> {
-        let Some(record_time) = self.record_reference_time.map(NonZeroU64::get) else {
-            return Ok(None);
-        };
+    fn record_timing(&self, record_time: NonZeroU64, report: &Value, long_expires_at: u64)
+        -> Result<Value, &'static str>
+    {
+        let record_time = record_time.get();
         if record_time < self.reference_time.get() {
             return Err("handoff_record_time_precedes_review");
         }
@@ -89,8 +89,8 @@ impl Pins {
         if bound >= long_expires_at {
             return Err("handoff_record_long_window_closed");
         }
-        Ok(Some(json!({"reference_time":record_time, "tip_age_seconds":age,
-            "long_confirmation_bound":bound, "long_expires_at":long_expires_at})))
+        Ok(json!({"reference_time":record_time, "tip_age_seconds":age,
+            "long_confirmation_bound":bound, "long_expires_at":long_expires_at}))
     }
 }
 
@@ -98,6 +98,10 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
     -> Result<Value, &'static str>
 {
     let pins = Pins::read(pins_path)?;
+    let record_time = match mode {
+        Mode::Record => Some(pins.record_reference_time.ok_or("handoff_record_time_required")?),
+        _ => None,
+    };
     let inputs = config::read::<Limits, Hex<32>>(config_path, "ptlc-nom-resolution-review-v1")?;
     let terms = PreparedTerms::new(&inputs.terms).map_err(|_| "terms")?;
     let expected = pins.check_config(&inputs, &terms)?;
@@ -113,13 +117,14 @@ pub(super) fn run(config_path: &Path, receipt_path: &Path, pins_path: &Path, mod
     receipt::verify(&saved.bytes(), &replayed)?;
     let report = &replayed.document["payload"]["report"];
     let (mut preflight, selection) = result(&report["retained_long_original"], &pins)?;
-    if matches!(mode, Mode::Check) {
-        if selection.is_some() && let Some(timing) = pins.record_timing(report, inputs.funding.long.expires_at)? {
-            preflight["record_timing"] = timing;
-        }
-        return Ok(preflight);
+    if let Some(record_time) = record_time {
+        return record_selection(&inputs, &terms, &pins, report,
+            selection.ok_or("handoff_preflight_not_ready")?, record_time);
     }
-    record_selection(&inputs, &terms, &pins, report, selection.ok_or("handoff_preflight_not_ready")?)
+    if selection.is_some() && let Some(time) = pins.record_reference_time {
+        preflight["record_timing"] = pins.record_timing(time, report, inputs.funding.long.expires_at)?;
+    }
+    Ok(preflight)
 }
 
 fn inspect_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pins: &Pins, selection: HandoffSelection)
@@ -148,7 +153,7 @@ fn inspect_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pi
 }
 
 fn record_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pins: &Pins, report: &Value,
-    selection: HandoffSelection)
+    selection: HandoffSelection, record_time: NonZeroU64)
     -> Result<Value, &'static str>
 {
     let producers = inputs.producer_pins(pins.producer_selection.0)?;
@@ -156,22 +161,19 @@ fn record_selection(inputs: &Inputs<Limits, Hex<32>>, terms: &PreparedTerms, pin
         Some(selection.reviewed_checkpoint)).map_err(config::journal_error)?;
     let history = ViewHistory::open_pinned_for_review(&inputs.directories.view_history, inputs.anchor,
         producers, Some(pins.view_head.0)).map_err(|_| "view_history")?;
-    let timing = pins.record_timing(report, inputs.funding.long.expires_at)?;
+    let timing = pins.record_timing(record_time, report, inputs.funding.long.expires_at)?;
     let checkpoint = journal.record_selected_handoff(selection, &history, pins.view_head.0, pins.producer_selection.0)
         .map_err(|error| match error {
             Error::Observation | Error::OutOfOrder | Error::DifferentOriginal => "handoff_selection_changed",
             _ => "handoff_record_state_unconfirmed",
         })?;
-    let mut result = json!({
+    Ok(json!({
         "schema":"ptlc-nom-handoff-selection-record-v1", "status":"handoff_outcome_unknown",
         "scope":"selected_momentum_view", "view_head":hex(&pins.view_head.0),
         "journal_checkpoint":hex(&checkpoint), "selection":selection_report(&selection),
+        "record_timing":timing,
         "account_pool_frontier":"not_established", "action_permission":"none",
-    });
-    if let Some(timing) = timing {
-        result["record_timing"] = timing;
-    }
-    Ok(result)
+    }))
 }
 
 pub(super) fn selection_report(selection: &HandoffSelection) -> Value {
@@ -269,18 +271,14 @@ mod tests {
         pins.long_confirmation_seconds = NonZeroU64::new(2).unwrap();
         let report = json!({"tip_timestamp":100});
 
-        assert_eq!(pins.record_timing(&report, 111), Ok(None));
-        pins.record_reference_time = NonZeroU64::new(108);
-        assert_eq!(pins.record_timing(&report, 111), Ok(Some(json!({
+        let time = |seconds| NonZeroU64::new(seconds).unwrap();
+        assert_eq!(pins.record_timing(time(108), &report, 111), Ok(json!({
             "reference_time":108, "tip_age_seconds":8, "long_confirmation_bound":110, "long_expires_at":111,
-        }))));
-        assert_eq!(pins.record_timing(&report, 110), Err("handoff_record_long_window_closed"));
-        pins.record_reference_time = NonZeroU64::new(109);
-        assert_eq!(pins.record_timing(&report, 120), Err("handoff_record_view_stale"));
-        pins.record_reference_time = NonZeroU64::new(100);
-        assert_eq!(pins.record_timing(&report, 120), Err("handoff_record_time_precedes_review"));
-        pins.record_reference_time = NonZeroU64::new(u64::MAX);
-        assert_eq!(pins.record_timing(&json!({"tip_timestamp":u64::MAX}), u64::MAX),
+        })));
+        assert_eq!(pins.record_timing(time(108), &report, 110), Err("handoff_record_long_window_closed"));
+        assert_eq!(pins.record_timing(time(109), &report, 120), Err("handoff_record_view_stale"));
+        assert_eq!(pins.record_timing(time(100), &report, 120), Err("handoff_record_time_precedes_review"));
+        assert_eq!(pins.record_timing(time(u64::MAX), &json!({"tip_timestamp":u64::MAX}), u64::MAX),
             Err("handoff_record_timing_overflow"));
     }
 }
