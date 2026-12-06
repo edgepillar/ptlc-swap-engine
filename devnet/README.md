@@ -795,9 +795,35 @@ Each transition retained the same NoM archive. Both journal appends
 accepted an exact retry without adding a duplicate checkpoint. After the
 regtest stopped, the history receipt replayed all three proofs and both
 comparisons from the retained captures. No new wallet signing or transaction
-broadcast was used. NoM live reorg and process termination during a swap
-transition remain open.
+broadcast was used.
 [Competing branch evidence](../evidence/bitcoin-v1b-regtest-competing-branch.json).
+
+### Interrupt the regtest evidence journal
+
+The append process was killed at three points during each branch
+transition. The first point followed receipt retention, before the first
+new log byte. The second left 17 bytes of the new record. The third
+followed the complete record sync, before acknowledgement. Bitcoin Core
+remained active with the selected tip throughout each set of interruptions.
+
+An exact retry finished the first case and recognized the recorded
+transition in the third. The partial record required a recovered copy
+from the verified prefix. The interrupted log remained intact. After
+Bitcoin Core stopped, all six recovered histories reproduced the
+uninterrupted receipt bytes for their respective branch transitions.
+The first Bitcoin witness survived in history when its placement was
+absent at the head. The later transition verified the restored claim.
+[Live regtest interruption evidence](../evidence/bitcoin-v1b-regtest-history-interruptions.json).
+
+The test accepts a private fixture directory via
+`PTLC_BITCOIN_HISTORY_RECEIPT_FIXTURE`. Supply verified proof receipts
+as `previous.bproof` and `next.bproof`, and their verified comparison
+receipt as `comparison.bcmp`. Run the exact test
+`bitcoin::evidence_history::tests::bitcoin_evidence_history_recovers_after_actual_process_death`.
+It creates a separate history for each interruption boundary. The
+production reader then replays those histories from the original proof
+inputs. Live NoM reorg and process interruption at live signing and
+submission boundaries remain open.
 
 ## Plan a longer capture
 

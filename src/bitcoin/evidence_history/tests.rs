@@ -17,11 +17,31 @@ const COMPARISON_BYTES: &[u8] = b"synthetic Bitcoin comparison receipt\n";
 const PREFIX_BYTES: usize = 17;
 const TEST_DIRECTORY: &str = "PTLC_BITCOIN_HISTORY_TEST_DIRECTORY";
 const TEST_BOUNDARY: &str = "PTLC_BITCOIN_HISTORY_TEST_BOUNDARY";
+const RECEIPT_FIXTURE: &str = "PTLC_BITCOIN_HISTORY_RECEIPT_FIXTURE";
 const APPEND_TEST: &str = "bitcoin::evidence_history::tests::bitcoin_evidence_history_recovers_after_actual_process_death";
 const COPY_TEST: &str = "bitcoin::evidence_history::tests::bitcoin_recovery_copy_publication_is_safe_after_actual_process_death";
 
 fn transition() -> Transition<'static> {
     Transition { previous_proof: INITIAL, next_proof: NEXT, comparison: COMPARISON_BYTES }
+}
+
+// A qualification run can supply receipts already checked by the CLI.
+fn append_receipts(fixture: Option<&Path>) -> [Vec<u8>; 3] {
+    let Some(directory) = fixture else {
+        return [INITIAL.to_vec(), NEXT.to_vec(), COMPARISON_BYTES.to_vec()];
+    };
+    ["previous.bproof", "next.bproof", "comparison.bcmp"].map(|name| {
+        let file = fs::File::open(directory.join(name)).unwrap();
+        assert!(file.metadata().unwrap().is_file());
+        let mut bytes = Vec::new();
+        file.take((MAX_RECEIPT_BYTES + 1) as u64).read_to_end(&mut bytes).unwrap();
+        assert!(receipt_digest(&bytes).is_ok(), "invalid receipt length for {name}");
+        bytes
+    })
+}
+
+fn fixture_transition([previous, next, comparison]: &[Vec<u8>; 3]) -> Transition<'_> {
+    Transition { previous_proof: previous, next_proof: next, comparison }
 }
 
 fn pause_before_acknowledgement() -> ! {
@@ -33,21 +53,21 @@ fn pause_before_acknowledgement() -> ! {
     panic!("child resumed before process termination");
 }
 
-fn run_child(root: &Path) -> ! {
+fn run_child(root: &Path, receipts: &[Vec<u8>; 3]) -> ! {
     let mut history = History::open(root).unwrap();
     let pin = history.summary().unwrap().head.digest;
     match env::var(TEST_BOUNDARY).unwrap().as_str() {
         "receipts-retained" => {
-            history.append_with(pin, transition(), |_, _| pause_before_acknowledgement()).unwrap();
+            history.append_with(pin, fixture_transition(receipts), |_, _| pause_before_acknowledgement()).unwrap();
         }
         "partial-record" => {
-            history.append_with(pin, transition(), |log, record| {
+            history.append_with(pin, fixture_transition(receipts), |log, record| {
                 log.write_all(&record[..PREFIX_BYTES])?;
                 pause_before_acknowledgement()
             }).unwrap();
         }
         "record-synced" => {
-            assert!(!history.append(pin, transition()).unwrap().already_recorded);
+            assert!(!history.append(pin, fixture_transition(receipts)).unwrap().already_recorded);
             pause_before_acknowledgement();
         }
         _ => panic!("unknown Bitcoin history test boundary"),
@@ -85,18 +105,27 @@ fn kill_at_boundary(root: &Path, test: &str, boundary: &str) {
 
 #[test]
 fn bitcoin_evidence_history_recovers_after_actual_process_death() {
+    let fixture = env::var_os(RECEIPT_FIXTURE).map(PathBuf::from);
+    let receipts = append_receipts(fixture.as_deref());
     if let Some(root) = env::var_os(TEST_DIRECTORY) {
-        run_child(Path::new(&root));
+        run_child(Path::new(&root), &receipts);
     }
 
     for boundary in ["receipts-retained", "partial-record", "record-synced"] {
-        let root = directory();
-        let history = History::create(&root, INITIAL).unwrap();
+        let root = if let Some(fixture) = &fixture {
+            let path = fixture.join(boundary);
+            DirBuilder::new().mode(0o700).create(&path).unwrap();
+            path
+        } else {
+            directory()
+        };
+        let inputs = fixture_transition(&receipts);
+        let history = History::create(&root, inputs.previous_proof).unwrap();
         let initial = history.summary().unwrap().head;
         let log_path = history.path.clone();
         let initial_bytes = history.log_bytes.clone();
-        let next_sha = receipt_digest(NEXT).unwrap();
-        let comparison_sha = receipt_digest(COMPARISON_BYTES).unwrap();
+        let next_sha = receipt_digest(inputs.next_proof).unwrap();
+        let comparison_sha = receipt_digest(inputs.comparison).unwrap();
         let next_path = history.directory.digest_path(&next_sha, PROOF);
         let comparison_path = history.directory.digest_path(&comparison_sha, COMPARISON);
         let new_head = advance(initial, next_sha, comparison_sha);
@@ -104,8 +133,8 @@ fn bitcoin_evidence_history_recovers_after_actual_process_death() {
         drop(history);
 
         kill_at_boundary(&root, APPEND_TEST, boundary);
-        assert_eq!(fs::read(&next_path).unwrap(), NEXT);
-        assert_eq!(fs::read(&comparison_path).unwrap(), COMPARISON_BYTES);
+        assert_eq!(fs::read(&next_path).unwrap(), inputs.next_proof);
+        assert_eq!(fs::read(&comparison_path).unwrap(), inputs.comparison);
 
         let mut expected_bytes = initial_bytes;
         match boundary {
@@ -116,7 +145,7 @@ fn bitcoin_evidence_history_recovers_after_actual_process_death() {
                 assert_eq!(review.transitions, 0);
                 assert_eq!(fs::read(&log_path).unwrap(), expected_bytes);
                 let mut reopened = History::open(&root).unwrap();
-                let result = reopened.append(initial.digest, transition()).unwrap();
+                let result = reopened.append(initial.digest, fixture_transition(&receipts)).unwrap();
                 assert_eq!(result, Append { checkpoint: new_head, already_recorded: false });
                 expected_bytes.extend(&record);
             }
@@ -136,7 +165,7 @@ fn bitcoin_evidence_history_recovers_after_actual_process_death() {
                 assert_eq!(recovered.head, initial);
                 assert_eq!(recovered.copied_bytes, inspection.verified_bytes);
                 let mut reopened = History::open(&recovered_path).unwrap();
-                let result = reopened.append(initial.digest, transition()).unwrap();
+                let result = reopened.append(initial.digest, fixture_transition(&receipts)).unwrap();
                 assert_eq!(result, Append { checkpoint: new_head, already_recorded: false });
             }
             "record-synced" => {
@@ -147,14 +176,14 @@ fn bitcoin_evidence_history_recovers_after_actual_process_death() {
                 expected_bytes.extend(&record);
                 assert_eq!(fs::read(&log_path).unwrap(), expected_bytes);
                 let mut reopened = History::open(&root).unwrap();
-                let result = reopened.append(initial.digest, transition()).unwrap();
+                let result = reopened.append(initial.digest, fixture_transition(&receipts)).unwrap();
                 assert_eq!(result, Append { checkpoint: new_head, already_recorded: true });
             }
             _ => unreachable!(),
         }
         assert_eq!(fs::read(log_path).unwrap(), expected_bytes);
-        assert_eq!(fs::read(next_path).unwrap(), NEXT);
-        assert_eq!(fs::read(comparison_path).unwrap(), COMPARISON_BYTES);
+        assert_eq!(fs::read(next_path).unwrap(), inputs.next_proof);
+        assert_eq!(fs::read(comparison_path).unwrap(), inputs.comparison);
     }
 }
 
