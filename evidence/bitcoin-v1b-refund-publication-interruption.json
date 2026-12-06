@@ -1,0 +1,55 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "archived_block_count": 146,
+  "bitcoin_core_archive_sha256": "4c69d3519af2dafe94b695a8c128dd7756a8ded73799fae609085f2e4aeb5a9e",
+  "bitcoin_core_executable_sha256": "b2aaf7391fd9756828adf55f3894d164355434707274b44966b2b2ede669d7cc",
+  "bitcoin_core_release": "30.5",
+  "block_sequence_sha256": "3a3fc51c0db9528f6a84b194cf14a67df8dbaf9977fbca0b77ba58490b65c8e0",
+  "engine_base": "9efca85eb9625579119f0a890003d6321ded0ea1",
+  "funding_txid": "8ffe6d2bf075f2323e2a20b73f6972a59da7be3c7e4e4ae66a0314732d188923",
+  "original_nom_credit": {
+    "amount_base_units": "100000000",
+    "height": 1247,
+    "token": "QSR",
+    "verified_original_roles": {
+      "observer": {
+        "credit_successors": 9,
+        "original_pair_proof_sha256": "9ded74608e7bca01628cb64ea977cfbb16a34b565e34f0c8b0ffb4d3179084e2"
+      },
+      "rpc": {
+        "credit_successors": 9,
+        "original_pair_proof_sha256": "ab4b684d6770c1cda6c33b251b341c23cee109f100f23ee6ce06a96065d7805d"
+      }
+    }
+  },
+  "original_paired_evidence_sha256": "a0463bec937e38fba44c9270bb3a4c42c22925f7eb8ef20a4da8c33e40d69416",
+  "publication": {
+    "attempts": 1,
+    "client_reply_retained": false,
+    "independent_confirmed_match": true,
+    "independent_mempool_match": true,
+    "initial_durable_state": "OUTCOME_UNKNOWN",
+    "interruption": "sigkill_after_node_acknowledgement_before_client_reply_retention",
+    "regtest_peer_count": 0,
+    "supervisor_reply_retained": true
+  },
+  "qualification_driver_sha256": "6c22800aac7fbc3bda833e722d455612ef8f4f0bc594a41b1258bceb29dcc574",
+  "refund": {
+    "amount_sat": 999000,
+    "block_hash": "7bebba127edb57eeab3be839fbbeee39165d742cc6bc870e1450dde143f93768",
+    "height": 145,
+    "txid": "275870ba80aa6e6eb6d00a569bbdca208c7bb5f2caab0a145219d44e51606ad0",
+    "wtxid": "ec61381e613d1d89d71595a319d5e535c92f4e43055e425d1fa0bf9309cf4c2d"
+  },
+  "refund_raw_sha256": "549f7aaf933c36e0510fe349fdec8b375cad6394c89bd3484c0d8cf31ab2fb20",
+  "refund_successors": 1,
+  "refund_tip": "35d7a6ad7ab43012f9cf4306f9d12ca205bffe46eff0a71e6aa1a51252ff858e",
+  "refund_tip_height": 146,
+  "restored_pre_refund_height": 144,
+  "restored_pre_refund_tip": "06aa11aa7a07bcd95b013feb1b2430e1ae971c4dc9f75727f8c1e04c68195afd",
+  "runtime_merkle_proof_sha256": "f4b7c85841792ef7b1e662e2a206091f2ebdaf29d429ffb10affd3455365491b",
+  "runtime_output_sha256": "fb5e5b992ba82b812a96895f36f85dca95a041f96ee2c43c6cc9b065e9b57172",
+  "schema": "ptlc-v1b-bitcoin-refund-publication-interruption-v1",
+  "scope": "restored_isolated_walletless_bitcoin_regtest"
+}

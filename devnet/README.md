@@ -903,6 +903,28 @@ placement and paired depth comparisons required the same selected NoM
 archive. Removing the NoM credit left a Bitcoin-only placement in
 each swap. [Archived outcome replay](../evidence/bitcoin-v1b-archived-outcomes.json).
 
+### Recover the paired Bitcoin refund after an interrupted publication
+
+A fresh wallet-disabled Bitcoin Core 30.5 regtest restored the original
+paired refund branch through height 144. The node ran with P2P inactive
+and zero peers. The fixture verified the unspent funding output, checked
+mempool acceptance and synced an `OUTCOME_UNKNOWN` intent for the exact
+archived refund before issuing one `sendrawtransaction` call.
+
+The supervisor received the success response and sent `SIGKILL` while
+the publication client was blocked before writing its own reply. The
+supervisor then retained the response. A new read confirmed the exact
+refund bytes in the mempool. Importing the
+original blocks at heights 145 and 146 produced the original confirmation
+and one successor. The node verified the transaction's Merkle proof and
+the 999,000-satoshi refund output. No rebroadcast was needed.
+
+The NoM creator's credit at momentum 1247 comes from the two original
+signed views. The interruption concerns the Bitcoin test client. The
+original archive, intent, supervisor reply and runtime streams remain
+in private evidence custody.
+[Paired refund publication evidence](../evidence/bitcoin-v1b-refund-publication-interruption.json).
+
 ### Replay a competing Bitcoin branch
 
 A fresh Bitcoin Core 30.5 regtest restored the retained 105-block claim
@@ -947,8 +969,8 @@ receipt as `comparison.bcmp`. Run the exact test
 `bitcoin::evidence_history::tests::bitcoin_evidence_history_recovers_after_actual_process_death`.
 It creates a separate history for each interruption boundary. The
 production reader then replays those histories from the original proof
-inputs. The paired v1b flow still requires a live NoM reorg check and
-process interruption checks for signing and submission.
+inputs. A live NoM reorg check and process interruption checks for v1b
+signing and NoM submission remain open.
 
 ## Plan a longer capture
 
