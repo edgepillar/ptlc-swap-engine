@@ -131,6 +131,10 @@ jobs:
               install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
                 "go-zenon/vm/embedded/tests/research_ptlc_${file}_test.go"
             done
+            install -m 0644 ptlc-swap-engine/devnet/rc3_v1a_adaptor_receive_test.go.txt \
+              go-zenon/zenon/mock/research_ptlc_v1a_adaptor_receive_test.go
+            install -m 0644 ptlc-swap-engine/devnet/rc3_v1a_adaptor_receive.json \
+              go-zenon/zenon/mock/ptlc_v1a_adaptor_receive.json
           fi
       - name: Fetch module inputs
         working-directory: go-zenon
@@ -147,6 +151,14 @@ jobs:
         working-directory: go-zenon
         run: |
           GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 ./cmd/ptlc-patch-export
+      - name: Run RC3 adaptor receive boundary tests
+        if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
+        working-directory: go-zenon
+        run: |
+          PTLC_V1A_ADAPTOR_RECEIVE_FIXTURE="$PWD/zenon/mock/ptlc_v1a_adaptor_receive.json" \
+            GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 -timeout=45s \
+            -run '^TestPtlcV1aAdaptorReceiveBoundaries$' ./zenon/mock \
+            | sed -n -E '/^--- (PASS|FAIL): TestPtlc/p; /^PTLC_V1A_ADAPTOR_RECEIVE /p; /^FAIL/p'
       - name: Run RC3 loopback branch tests
         if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
         shell: bash

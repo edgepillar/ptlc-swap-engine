@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package mock
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"testing"
+
+	g "github.com/zenon-network/go-zenon/chain/genesis/mock"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/vm/constants"
+	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+)
+
+type adaptorReceiveLeg struct {
+	Entry      string `json:"entry_id"`
+	Recipient  string `json:"recipient"`
+	Key        string `json:"entry_key"`
+	Completion string `json:"completion"`
+}
+
+type adaptorReceiveFixture struct {
+	Chain uint64            `json:"chain_id"`
+	Short adaptorReceiveLeg `json:"short"`
+	Long  adaptorReceiveLeg `json:"long"`
+}
+
+func receiveFixtureBytes(t *testing.T, text string, size int) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(text)
+	if err != nil || len(b) != size || hex.EncodeToString(b) != text {
+		t.Fatal("invalid canonical adaptor fixture bytes")
+	}
+	return b
+}
+
+func TestPtlcV1aAdaptorReceiveBoundaries(t *testing.T) {
+	raw, err := os.ReadFile(os.Getenv("PTLC_V1A_ADAPTOR_RECEIVE_FIXTURE"))
+	var fixture adaptorReceiveFixture
+	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &fixture) != nil {
+		t.Fatal("invalid v1a adaptor fixture")
+	}
+
+	for _, rejected := range []bool{false, true} {
+		name := "delayed"
+		if rejected {
+			name = "expired"
+		}
+		t.Run(name, func(t *testing.T) {
+			node := NewMockZenon(t)
+			defer node.StopPanic()
+			activatePtlcSpork(t, node)
+
+			tip := func() *nom.Momentum {
+				t.Helper()
+				got, err := node.Chain().GetFrontierMomentumStore().GetFrontierMomentum()
+				if err != nil {
+					t.Fatal("missing fixture momentum", err)
+				}
+				return got
+			}
+			start := tip()
+			shortExpiry := start.Timestamp.Unix() + 105
+			longExpiry := start.Timestamp.Unix() + 175
+			create := func(leg adaptorReceiveLeg, expiry int64, funder, recipient types.Address) *nom.AccountBlock {
+				t.Helper()
+				return node.InsertSendBlock(&nom.AccountBlock{
+					Address: funder, ToAddress: types.PtlcContract,
+					Amount: big.NewInt(g.Zexp), TokenStandard: types.ZnnTokenStandard,
+					Data: definition.ABIPtlc.PackMethodPanic(definition.CreatePtlcMethodName,
+						expiry, definition.PointTypeBIP340, receiveFixtureBytes(t, leg.Key, 32), recipient),
+				}, nil, SkipVmChanges)
+			}
+			long := create(fixture.Long, longExpiry, g.User1.Address, g.User2.Address)
+			short := create(fixture.Short, shortExpiry, g.User2.Address, g.User1.Address)
+			node.InsertMomentumsTo(22)
+
+			checkEntry := func(block *nom.AccountBlock, leg adaptorReceiveLeg, expiry int64, recipient types.Address) {
+				t.Helper()
+				entry, err := definition.GetPtlcInfo(node.Chain().GetFrontierAccountStore(types.PtlcContract).Storage(), block.Hash)
+				if err != nil || entry.ExpirationTime != expiry || entry.Destination != recipient ||
+					entry.Amount.Cmp(big.NewInt(g.Zexp)) != 0 || entry.PointType != definition.PointTypeBIP340 ||
+					hex.EncodeToString(entry.PointLock) != leg.Key || block.Hash.String() != leg.Entry ||
+					hex.EncodeToString(recipient.Bytes()) != leg.Recipient || start.ChainIdentifier != fixture.Chain {
+					t.Fatal("funded entry differs from the adaptor transcript")
+				}
+			}
+			checkEntry(short, fixture.Short, shortExpiry, g.User1.Address)
+			checkEntry(long, fixture.Long, longExpiry, g.User2.Address)
+			unlock := func(block *nom.AccountBlock, leg adaptorReceiveLeg, recipient types.Address) *nom.AccountBlock {
+				t.Helper()
+				return node.InsertSendBlock(&nom.AccountBlock{
+					Address: recipient, ToAddress: types.PtlcContract, Amount: new(big.Int),
+					Data: definition.ABIPtlc.PackMethodPanic(definition.UnlockPtlcMethodName,
+						block.Hash, receiveFixtureBytes(t, leg.Completion, 64)),
+				}, nil, SkipVmChanges)
+			}
+			confirm := func(block *nom.AccountBlock) *nom.Momentum {
+				t.Helper()
+				node.InsertNewMomentum()
+				head := tip()
+				height, err := node.Chain().GetFrontierMomentumStore().GetBlockConfirmationHeight(block.Hash)
+				if err != nil || height != head.Height {
+					t.Fatal("Unlock was not included at the expected momentum")
+				}
+				return head
+			}
+			if rejected {
+				for tip().Timestamp.Unix() < shortExpiry {
+					node.InsertNewMomentum()
+				}
+			}
+			held := types.PtlcContract
+			native := node.(*mockZenon)
+			// The test producer holds contract receives while still confirming user sends.
+			native.failInsertFor = &held
+			committed := func(send *nom.AccountBlock) (*nom.AccountBlock, *nom.Momentum) {
+				t.Helper()
+				for i := 0; i < 4; i++ {
+					ledger := node.Chain().GetFrontierMomentumStore()
+					receive, err := ledger.GetBlockWhichReceives(send.Hash)
+					if err != nil {
+						t.Fatal("read the committed contract receive", err)
+					}
+					if receive != nil {
+						height, err := ledger.GetBlockConfirmationHeight(receive.Hash)
+						if err != nil || height == 0 {
+							t.Fatal("missing committed receive placement", err)
+						}
+						placement, err := ledger.GetMomentumByHeight(height)
+						if err != nil || placement == nil {
+							t.Fatal("missing receive momentum", err)
+						}
+						return receive, placement
+					}
+					node.InsertNewMomentum()
+				}
+				t.Fatal("contract receive did not commit in four fixture rounds")
+				return nil, nil
+			}
+			shortSend := unlock(short, fixture.Short, g.User1.Address)
+			shortAck := confirm(shortSend)
+			execute := func(send *nom.AccountBlock, ack *nom.Momentum, wantError error, recipient types.Address) {
+				t.Helper()
+				guard := node.Chain().AcquireInsert("adaptor receive fixture")
+				tx, err := native.supervisor.GenerateAutoReceive(send)
+				guard.Unlock()
+				if err != nil || tx == nil || tx.Transaction == nil || tx.Transaction.Block == nil ||
+					!errors.Is(tx.ReturnedError, wantError) {
+					t.Fatal("unexpected RC3 contract execution", err)
+				}
+				block := tx.Transaction.Block
+				if block.FromBlockHash != send.Hash || block.MomentumAcknowledged != ack.Identifier() {
+					t.Fatal("contract receive lost the confirming Unlock")
+				}
+				if wantError != nil {
+					if len(block.DescendantBlocks) != 0 {
+						t.Fatal("an expired Unlock emitted a payout")
+					}
+					return
+				}
+				if len(block.DescendantBlocks) != 1 || block.DescendantBlocks[0].ToAddress != recipient ||
+					block.DescendantBlocks[0].Amount.Cmp(big.NewInt(g.Zexp)) != 0 {
+					t.Fatal("unexpected fixed-recipient payout")
+				}
+			}
+			if rejected {
+				if shortAck.Timestamp.Unix() < shortExpiry || shortAck.Timestamp.Unix() >= longExpiry {
+					t.Fatal("expired short send must still precede the long deadline")
+				}
+				execute(shortSend, shortAck, constants.ErrExpired, g.User1.Address)
+				native.failInsertFor = nil
+				stored, placement := committed(shortSend)
+				checkEntry(short, fixture.Short, shortExpiry, g.User1.Address)
+				checkEntry(long, fixture.Long, longExpiry, g.User2.Address)
+				if stored.FromBlockHash != shortSend.Hash ||
+					stored.MomentumAcknowledged != shortAck.Identifier() || len(stored.DescendantBlocks) != 0 {
+					t.Fatal("expired contract receive was not committed without a payout")
+				}
+				fmt.Printf("PTLC_V1A_ADAPTOR_RECEIVE %s short_send=%d short_receive=%d payout_count=0\n",
+					name, shortAck.Height, placement.Height)
+				return
+			}
+			longSend := unlock(long, fixture.Long, g.User2.Address)
+			longAck := confirm(longSend)
+			if shortAck.Timestamp.Unix() >= shortExpiry || longAck.Timestamp.Unix() >= longExpiry {
+				t.Fatal("both Unlock sends must confirm before their own deadlines")
+			}
+			for tip().Timestamp.Unix() <= longExpiry {
+				node.InsertNewMomentum()
+			}
+			checkEntry(short, fixture.Short, shortExpiry, g.User1.Address)
+			checkEntry(long, fixture.Long, longExpiry, g.User2.Address)
+			execute(shortSend, shortAck, nil, g.User1.Address)
+			native.failInsertFor = nil
+			shortReceive, shortPlacement := committed(shortSend)
+			longReceive, longPlacement := committed(longSend)
+			ledger := node.Chain().GetFrontierMomentumStore()
+			after := ledger.GetAccountStore(types.PtlcContract)
+			for _, entry := range []*nom.AccountBlock{short, long} {
+				if _, err := definition.GetPtlcInfo(after.Storage(), entry.Hash); !errors.Is(err, constants.ErrDataNonExistent) {
+					t.Fatal("a funded entry was not consumed after the delayed receives", err)
+				}
+			}
+			for _, leg := range []struct {
+				block, send    *nom.AccountBlock
+				ack, placement *nom.Momentum
+				recipient      types.Address
+			}{{shortReceive, shortSend, shortAck, shortPlacement, g.User1.Address},
+				{longReceive, longSend, longAck, longPlacement, g.User2.Address}} {
+				block := leg.block
+				if block.FromBlockHash != leg.send.Hash || block.MomentumAcknowledged != leg.ack.Identifier() ||
+					len(block.DescendantBlocks) != 1 || block.DescendantBlocks[0].ToAddress != leg.recipient ||
+					block.DescendantBlocks[0].Amount.Cmp(big.NewInt(g.Zexp)) != 0 {
+					t.Fatal("a fixed-recipient payout was not committed against its send confirmation")
+				}
+				if leg.placement.Timestamp.Unix() <= longExpiry {
+					t.Fatal("contract receive did not occur after the long deadline")
+				}
+			}
+			node.ExpectBalance(types.PtlcContract, types.ZnnTokenStandard, 0)
+			fmt.Printf("PTLC_V1A_ADAPTOR_RECEIVE %s short_send=%d long_send=%d short_receive=%d long_receive=%d payout_count=2\n",
+				name, shortAck.Height, longAck.Height, shortPlacement.Height, longPlacement.Height)
+		})
+	}
+}

@@ -19,6 +19,8 @@ journal gives no authority to the receipt digest by itself.
   expiry. A separate expired send reached a method error and left the
   funded entry available. [Live receive evidence](evidence/rc3-v1a-live-receive-boundaries.json).
   [Native receive replay](evidence/rc3-v1a-native-account-receive-replay.json).
+  A controlled RC3 fixture uses one adaptor transcript for both boundaries.
+  [Adaptor receive evidence](evidence/rc3-v1a-adaptor-receive-boundaries.json).
 - **v1b NoM to Bitcoin.** The RC3 devnet confirmed the NoM disclosure and
   QSR credit. The same disclosure produced the confirmed Bitcoin claim on
   regtest. A separate Bitcoin branch confirmed the refund after its locktime.

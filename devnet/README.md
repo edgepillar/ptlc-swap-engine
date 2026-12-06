@@ -737,9 +737,30 @@ receive nested in the original Unlock capture.
 
 The receipts cover signed placement, committed execution status and
 timing. The original observations supply the payout and entry-state
-results. The receipts grant no action permission. Independent review and
-an adaptor transcript for these exact cases remain open.
+results. The receipts grant no action permission. The original captures
+use direct BIP340 signatures. Independent review remains open.
 [Native v1a receive replay](../evidence/rc3-v1a-native-account-receive-replay.json).
+
+### Exercise both boundaries with one adaptor transcript
+
+The [synthetic transcript](rc3_v1a_adaptor_receive.json) binds two
+fixed-recipient Create blocks on the RC3 test chain to one adaptor point.
+The [Rust test](../tests/rc3_v1a_adaptor_receive.rs) extracts the witness
+from the short Unlock and recovers the exact long completion used by the
+[RC3 test](rc3_v1a_adaptor_receive_test.go.txt).
+
+In the delayed case the RC3 test producer confirms both user sends before
+their respective expiries while holding the contract receives. It
+releases the receives after the long expiry and checks both committed
+payouts against the exact sends and their confirming momentums. The
+expired case uses the same short completion after the short deadline.
+The test checks `ErrExpired`, zero payouts and both funded entries.
+
+The workflow stages this overlay as a test in RC3's `zenon/mock`
+package. It reads the transcript via
+`PTLC_V1A_ADAPTOR_RECEIVE_FIXTURE`. A live Docker devnet run through the
+journal handoff with this transcript and independent review remain open.
+[Native adaptor receive evidence](../evidence/rc3-v1a-adaptor-receive-boundaries.json).
 
 ### Replay the contract receives from the retained RC3 ledger
 
