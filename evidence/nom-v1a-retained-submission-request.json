@@ -1,0 +1,31 @@
+{
+  "application_core": "NO_GO",
+  "live_process_interruption": "not_exercised",
+  "native_tool_sha256": "2a2f459261b039ffc6d06dd67d93271789607d80fa23e69353cfea243f043102",
+  "original_failed_replay_stderr_sha256": "805c231a9f7d48c9392623e30c8ce7c6d4874244be85c2f3a2baae38c592c453",
+  "replay": {
+    "action_permission": "none",
+    "block_hash": "8bd1e82b4dceafa905ab91704c5add21d6baf1df66a8cf22dc132035dc3f89e8",
+    "chain_id": 69138002,
+    "journal_checkpoint": "1074dbe4ec84ecca4324c2bcc942c73f57d16bed572f98b6b7e1d092c8991c58",
+    "original_journal_sha256": "91b91c6bef0a39f6f07804c78a6c344d8c61e43a4a7993a9824e359901e89c1e",
+    "original_rpc_result": "reported_accepted",
+    "outcome_without_reply": "unknown",
+    "receive_confirmation": {
+      "hash": "50821ab2e28738669343984b7f2cb43f1fccd00a55f8dd2b2005d1ed277ddf93",
+      "height": 3872
+    },
+    "receive_execution_status": "success",
+    "request_sha256": "3a1aff8285c7a65fd738a1936c746557d465ab83839d033ccac82db89758b321",
+    "review_receipt_digest": "cc2e9b8aa194e55bf8861f0ca46a907fe04402eed4796604b1b050a747946e89",
+    "send_confirmation": {
+      "hash": "6e83ff72c067448db7465a974c23ff89419cc707e2c2792f278de178f6a743e4",
+      "height": 3871
+    },
+    "transmission_without_reply": "not_established"
+  },
+  "runtime_output_sha256": "3159194afcbf5140e1e4dabb250a42443c825f3feb917e8830df32b6041b8031",
+  "schema": "ptlc-nom-retained-request-replay-v1",
+  "scope": "retained_rc3_devnet_submission_request_and_signed_account_archive",
+  "tested_source_tree": "51dbe2b50e6a37e1169280317fe5866eafdf2ee9"
+}

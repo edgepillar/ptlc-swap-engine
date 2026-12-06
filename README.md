@@ -1849,6 +1849,15 @@ binds both capture digests to the journal checkpoint. The review opens
 its inputs read-only and reports `action_permission: "none"`. Signed
 archive evidence separately establishes inclusion and contract execution.
 
+After an interrupted submission, use schema
+`ptlc-nom-handoff-submission-request-v1` with only the saved `request`
+reference. The command authenticates that request against the recorded
+journal selection. It returns `rpc_outcome: "unknown"` with
+`outcome_reason: "reply_not_retained"` and `transmission: "not_established"`.
+Keep the request and any original reply bytes. Use the signed archive
+check below to determine placement in the selected view.
+[Retained RC3 request replay](evidence/nom-v1a-retained-submission-request.json).
+
 ### Check the selected handoff in a later signed archive
 
 ```sh

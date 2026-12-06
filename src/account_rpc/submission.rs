@@ -1,4 +1,4 @@
-//! Offline verification of one retained account submission exchange.
+//! Offline verification of one retained account submission request or exchange.
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -26,6 +26,11 @@ pub struct SubmissionExchange<'a> {
     pub reply_digest: Hash,
 }
 
+pub struct SubmissionRequest<'a> {
+    pub bytes: &'a [u8],
+    pub digest: Hash,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -35,16 +40,16 @@ struct Request {
     params: [Box<RawValue>; 1],
 }
 
-impl SubmissionExchange<'_> {
-    /// Verify the selected signed user send and its matching explicit null RPC result.
+impl SubmissionRequest<'_> {
+    /// Authenticate the request bytes and selected signed user send.
     pub fn check(&self, chain_id: u64, block_hash: &Hash) -> Result<u64, SubmissionError> {
-        if self.request.len() > MAX_REQUEST_BYTES {
+        if self.bytes.len() > MAX_REQUEST_BYTES {
             return Err(SubmissionError::RequestSize);
         }
-        if <Hash>::from(Sha256::digest(self.request)) != self.request_digest {
+        if <Hash>::from(Sha256::digest(self.bytes)) != self.digest {
             return Err(SubmissionError::RequestDigest);
         }
-        let request: Request = rpc::decode_object(self.request).map_err(|_| SubmissionError::RequestEnvelope)?;
+        let request: Request = rpc::decode_object(self.bytes).map_err(|_| SubmissionError::RequestEnvelope)?;
         if request.jsonrpc != "2.0" || request.method != "ledger.publishRawTransaction" || request.id == 0 {
             return Err(SubmissionError::RequestEnvelope);
         }
@@ -54,17 +59,26 @@ impl SubmissionExchange<'_> {
         if actual_chain != chain_id {
             return Err(SubmissionError::Chain);
         }
+        Ok(request.id)
+    }
+}
+
+impl SubmissionExchange<'_> {
+    /// Verify the selected signed user send and its matching explicit null RPC result.
+    pub fn check(&self, chain_id: u64, block_hash: &Hash) -> Result<u64, SubmissionError> {
+        let request_id = SubmissionRequest { bytes: self.request, digest: self.request_digest }
+            .check(chain_id, block_hash)?;
         if self.reply.len() > MAX_REPLY_BYTES {
             return Err(SubmissionError::ReplySize);
         }
         if <Hash>::from(Sha256::digest(self.reply)) != self.reply_digest {
             return Err(SubmissionError::ReplyDigest);
         }
-        let result = scan::checked_result(self.reply, request.id).map_err(|_| SubmissionError::ReplyEnvelope)?;
+        let result = scan::checked_result(self.reply, request_id).map_err(|_| SubmissionError::ReplyEnvelope)?;
         if result.get() != "null" {
             return Err(SubmissionError::Outcome);
         }
-        Ok(request.id)
+        Ok(request_id)
     }
 }
 

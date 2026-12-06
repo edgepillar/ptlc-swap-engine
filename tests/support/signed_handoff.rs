@@ -532,6 +532,35 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     assert_eq!(accepted["action_permission"], "none");
     assert_eq!(retained_files(&root), archived);
 
+    let mut request_only = json!({"schema":"ptlc-nom-handoff-submission-request-v1",
+        "request":submission["request"]});
+    let write_submission = |capture: &Value| fs::write(&submission_path, serde_json::to_vec(capture).unwrap()).unwrap();
+    write_submission(&request_only);
+    let interrupted = retained_files(&root);
+    let unknown = completed(&check_submission());
+    assert_eq!(unknown["schema"], "ptlc-nom-handoff-submission-request-check-v1");
+    assert_eq!(unknown["rpc_outcome"], "unknown");
+    assert_eq!(unknown["outcome_reason"], "reply_not_retained");
+    assert_eq!(unknown["transmission"], "not_established");
+    assert_eq!(unknown["action_permission"], "none");
+    assert!(unknown.get("reply_sha256").is_none());
+    for key in ["journal_checkpoint", "review_receipt_digest", "block_hash", "request_sha256", "request_id"] {
+        assert_eq!(unknown[key], accepted[key]);
+    }
+    assert_eq!(retained_files(&root), interrupted);
+
+    request_only["schema"] = submission["schema"].clone();
+    write_submission(&request_only);
+    observe_error(check_submission(), "handoff_submission_format");
+    request_only["schema"] = json!("ptlc-nom-handoff-submission-request-v1");
+    request_only["reply"] = submission["reply"].clone();
+    write_submission(&request_only);
+    observe_error(check_submission(), "handoff_submission_schema");
+    request_only.as_object_mut().unwrap().remove("reply");
+    request_only["request"]["sha256"] = json!(hex(&[0; 32]));
+    write_submission(&request_only);
+    observe_error(check_submission(), "handoff_submission_request_digest");
+
     let empty_successor = signed(point(tip), 982, &[], &[]);
     let included = signed(point(&empty_successor), 984, &[header(&long_unlock)], &[]);
     let account_exchange = account(102, &long_unlock);
@@ -566,6 +595,7 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     let confirmed = completed(&check_inclusion(&archive));
     assert_eq!(confirmed["journal_checkpoint"], accepted["journal_checkpoint"]);
     assert_eq!(confirmed["review_receipt_digest"], accepted["review_receipt_digest"]);
+    assert_eq!(confirmed["journal_checkpoint"], unknown["journal_checkpoint"]);
     assert_eq!(confirmed["signed_account_send"]["through_end"],
         json!({"status":"in_selected_view", "momentum":position(point(&included))}));
     assert_eq!(confirmed["action_permission"], "none");
