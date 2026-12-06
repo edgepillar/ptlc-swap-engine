@@ -1,0 +1,193 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "engine_base": "c781076e9c87535b0e298311f0cbf6513ab889a2",
+  "genesis_sha256": "8dea336234e306f27d956a3e44ef25d0737d725f8b346a37d77c8b8844b453e0",
+  "go_version": "1.25.14",
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "native_stdout_sha256": "6a88d0a1f2771f328a73d61b37166aaa64666d5ad4be5e13e616880cd956b9e3",
+  "overlays_sha256": {
+    "rc3_branch_copy_test.go.txt": "8744d69c298581a8abe8c5d4a545c5b0e3d623f3b4775078285d479f8509bf0f",
+    "rc3_recorded_v1b_refund_test.go.txt": "3f4c01d13891de7028a4a3012c15bfb3c7002fa4bda2416678f25931ff946638"
+  },
+  "paired_prefix_replay": {
+    "archive_format": "derived_prefixes_of_original_signed_momentum_pages",
+    "bitcoin_refund_txid": "275870ba80aa6e6eb6d00a569bbdca208c7bb5f2caab0a145219d44e51606ad0",
+    "original_bitcoin_archive_sha256": "eb5397285ebebef3da27aef104bef918574389c86232faf5eb1ee1ffba75bc1f",
+    "reader_sha256": "2a2f459261b039ffc6d06dd67d93271789607d80fa23e69353cfea243f043102",
+    "roles": {
+      "observer": {
+        "before_credit": {
+          "bitcoin_successors": 1,
+          "nom_status": "funder_receive_not_established",
+          "nom_successors": null,
+          "nom_tip": {
+            "hash": "11874f9ba203661a54f0ff67b8fab67098dc0f00a8fa103c947ed90882eb5546",
+            "height": 1246
+          },
+          "paired_status": "refund_conditions_met_only_on_bitcoin",
+          "proof_sha256": "8e3f6341e45e4a2030ff7aef68d294ada4536a3085f224dea76f198fcbf0d694"
+        },
+        "before_reclaim": {
+          "bitcoin_successors": 1,
+          "nom_status": "reclaim_outside_view",
+          "nom_successors": null,
+          "nom_tip": {
+            "hash": "c8d5d7b818bf01e5529516c8f0b363a385b67eeccec26dc92d84b426372def25",
+            "height": 1229
+          },
+          "paired_status": "refund_conditions_met_only_on_bitcoin",
+          "proof_sha256": "a47529cb1011ab0fc1be7d9d1918f9a6bfa519bdf2edff5749bb42b0d15854d0"
+        },
+        "original_proof_sha256": "9ded74608e7bca01628cb64ea977cfbb16a34b565e34f0c8b0ffb4d3179084e2",
+        "original_reply_digests": [
+          "c7a09f993cd658fd9969427fbd1d27ae756bfae9cb169990499fe98ddccae717",
+          "367966ace18f4e0f58994205437fab317a132ad70d7074946bc5d62fce55aa06"
+        ],
+        "restored": {
+          "bitcoin_successors": 1,
+          "nom_status": "funder_receive_in_view",
+          "nom_successors": 9,
+          "nom_tip": {
+            "hash": "6004731f89ee91174ef03b8ae8997e2e26ae4db8a35b71c014c9521d0412e4e8",
+            "height": 1256
+          },
+          "paired_status": "refund_conditions_met_on_both_sides",
+          "proof_sha256": "5c2f1d89eac1ff8a8f2e4f8c4012cc61ec5e71252873ce4322bb9f8a4630c9ed"
+        }
+      },
+      "rpc": {
+        "before_credit": {
+          "bitcoin_successors": 1,
+          "nom_status": "funder_receive_not_established",
+          "nom_successors": null,
+          "nom_tip": {
+            "hash": "11874f9ba203661a54f0ff67b8fab67098dc0f00a8fa103c947ed90882eb5546",
+            "height": 1246
+          },
+          "paired_status": "refund_conditions_met_only_on_bitcoin",
+          "proof_sha256": "9df893f7f7a373be78d638f20f1b26547281cbfb4e0a293c511cb797146487f8"
+        },
+        "before_reclaim": {
+          "bitcoin_successors": 1,
+          "nom_status": "reclaim_outside_view",
+          "nom_successors": null,
+          "nom_tip": {
+            "hash": "c8d5d7b818bf01e5529516c8f0b363a385b67eeccec26dc92d84b426372def25",
+            "height": 1229
+          },
+          "paired_status": "refund_conditions_met_only_on_bitcoin",
+          "proof_sha256": "8aa3441b75a0c8a49cab08dfc58fa16b0842ad7f63e2e8cb774a6374e5248f22"
+        },
+        "original_proof_sha256": "ab4b684d6770c1cda6c33b251b341c23cee109f100f23ee6ce06a96065d7805d",
+        "original_reply_digests": [
+          "a467091dc4981959e48c65e08feeafec99f1c7f9a37805d5156757f13aaa05de",
+          "7cfac62a31bb49b901e84c3096a41cdef8b81a1a77aeba1dcb3efd8ff9037250"
+        ],
+        "restored": {
+          "bitcoin_successors": 1,
+          "nom_status": "funder_receive_in_view",
+          "nom_successors": 9,
+          "nom_tip": {
+            "hash": "6004731f89ee91174ef03b8ae8997e2e26ae4db8a35b71c014c9521d0412e4e8",
+            "height": 1256
+          },
+          "paired_status": "refund_conditions_met_on_both_sides",
+          "proof_sha256": "a39f3198d31b9b95d94029f2f9c3b263c3c11ff43654c4916316480158719f62"
+        }
+      }
+    }
+  },
+  "paired_refund_sha256": "a0463bec937e38fba44c9270bb3a4c42c22925f7eb8ef20a4da8c33e40d69416",
+  "platform": "aarch64-apple-darwin",
+  "result": {
+    "chain_id": 69138002,
+    "credit_momentum_hash": "412c454170a5da51ccdf50f925b32f6427965c7491a172aa7ab86c944fc024ac",
+    "credit_patch_sha256": "1c32a32031ba15f1f1eeed85b75ca0dcbe459e22ee64a86b5060e0760d6bc1e6",
+    "credit_peer_replay": {
+      "status": "restored",
+      "tip": {
+        "hash": "6004731f89ee91174ef03b8ae8997e2e26ae4db8a35b71c014c9521d0412e4e8",
+        "height": 1256
+      }
+    },
+    "full_peer_replay": {
+      "status": "timed_out",
+      "tip": {
+        "hash": "03025745c57136ef8ac9ab30fd1375da1da7ff576d06cea4a5ae1405e0194c06",
+        "height": 1230
+      }
+    },
+    "funded_only": {
+      "contract_balance_base_units": 100000000,
+      "contract_receive_height": 0,
+      "creator_balance_base_units": 19600000000,
+      "creator_credit_height": 0,
+      "entry_present": true,
+      "payout_height": 0,
+      "payout_pending": false,
+      "reclaim_height": 0,
+      "tip": {
+        "hash": "c8d5d7b818bf01e5529516c8f0b363a385b67eeccec26dc92d84b426372def25",
+        "height": 1229
+      }
+    },
+    "original": {
+      "contract_balance_base_units": 0,
+      "contract_receive_height": 1231,
+      "creator_balance_base_units": 19700000000,
+      "creator_credit_height": 1247,
+      "entry_present": false,
+      "payout_height": 1231,
+      "payout_pending": false,
+      "reclaim_height": 1230,
+      "tip": {
+        "hash": "6004731f89ee91174ef03b8ae8997e2e26ae4db8a35b71c014c9521d0412e4e8",
+        "height": 1256
+      }
+    },
+    "payout_only": {
+      "contract_balance_base_units": 0,
+      "contract_receive_height": 1231,
+      "creator_balance_base_units": 19600000000,
+      "creator_credit_height": 0,
+      "entry_present": false,
+      "payout_height": 1231,
+      "payout_pending": true,
+      "reclaim_height": 1230,
+      "tip": {
+        "hash": "11874f9ba203661a54f0ff67b8fab67098dc0f00a8fa103c947ed90882eb5546",
+        "height": 1246
+      }
+    },
+    "restored": {
+      "contract_balance_base_units": 0,
+      "contract_receive_height": 1231,
+      "creator_balance_base_units": 19700000000,
+      "creator_credit_height": 1247,
+      "entry_present": false,
+      "payout_height": 1231,
+      "payout_pending": false,
+      "reclaim_height": 1230,
+      "tip": {
+        "hash": "6004731f89ee91174ef03b8ae8997e2e26ae4db8a35b71c014c9521d0412e4e8",
+        "height": 1256
+      }
+    },
+    "restored_momentums": 27
+  },
+  "retained_failed_attempts": {
+    "archive_count_stderr_sha256": "b44f6f3281960ab873aa1e79ba068e4eadf5e1d63075c9db20e0b64cb99d7fd8",
+    "capture_limit_wrapper_stderr_sha256": "71537d4ee993f9c08790e687bbb63030702d351cfd5612689b204f64f0c5210a",
+    "compile_stderr_sha256": "cae717bf18dbb45e598831b39ec67a216dd3008a97bf1e1052cdf5e75ecabdd6",
+    "full_peer_timeout_stdout_sha256": "095d0ceb8c5c12968b2ac1299969374e8325771b5c4395ddc72603164d873bdd",
+    "startup_cache_rollback_stdout_sha256": "f874c00bee768485b8d6f618cf49938d938dc59d021705332f9574174347fcda"
+  },
+  "schema": "ptlc-rc3-v1b-recorded-refund-peer-restore-v1",
+  "scope": "archived_paired_refund_on_rc3_ledger_copies_with_loopback_replay_checks",
+  "snapshot_sha256": "2f36af9803cf0ec678c3f433f96ea5501ecd17142e683fc56a282ff0d9557e1b",
+  "snapshot_tip": {
+    "hash": "7cf32aa7c23552ea1df62bc3f86356d7bbf6ee34f779d8700f31d2ddff3e5761",
+    "height": 3870
+  }
+}

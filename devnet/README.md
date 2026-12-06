@@ -980,6 +980,37 @@ go test -mod=readonly -count=1 \
   -run '^TestPtlc(ValidBranchesConvergeOverLoopbackPeers|V1bRefundFollowsLoopbackBranchSelection)$' ./vm/embedded/tests
 ```
 
+### Restore the recorded paired refund on RC3 ledger copies
+
+Two independent copies of the original RC3 momentum database were
+trimmed to the paired refund tip at 1256 before rebuilding their caches.
+The selected Reclaim, contract payout and account credit were the exact
+recorded blocks at 1230, 1231 and 1247.
+
+Rolling back to 1246 removed the liquid credit and left the original
+payout pending. Rolling back to 1229 removed Reclaim and restored the
+expired entry and 1 QSR escrow. Restoring the retained signed branch and
+its stored state patches reproduced the original ledger, cache and credit
+patch digest.
+
+A separate loopback peer caught up from 1246 to 1256 and restored the
+same credit. The full peer replay starting at 1229 timed out after
+reaching 1230. Its original attempt is retained. Restoring from the
+stored patches covers that range offline.
+
+The native paired reader authenticated the signed NoM prefixes from
+both original roles and held the Bitcoin refund proof fixed. Before
+Reclaim or before the creator receive, the refund condition held only
+on Bitcoin. At the restored tip it held on both sides. The prefix
+envelopes were derived from the original signed replies.
+[Recorded paired refund restore evidence](../evidence/rc3-v1b-recorded-paired-refund-restore.json).
+
+Stage the [recorded refund overlay](rc3_recorded_v1b_refund_test.go.txt)
+and the branch-copy helper in `protocol` of the pinned RC3 checkout.
+Set `PTLC_RC3_PAIRED_REFUND_COPY_PLAN` to the selected genesis, signed
+frontiers, block identifiers and separate local ledger and cache paths.
+Run `TestRecordedV1bRefundRestoration` with locked Go inputs.
+
 ### Replay a competing Bitcoin branch
 
 A fresh Bitcoin Core 30.5 regtest restored the retained 105-block claim
@@ -1026,8 +1057,10 @@ It creates a separate history for each interruption boundary. The
 production reader then replays those histories from the original proof
 inputs. The NoM branch check above uses synthetic RC3 ledgers over
 loopback. The isolated devnet run above exercises NoM signing and
-submission interruptions on a fresh Type-2 entry. A branch change on
-the paired devnet remains open.
+submission interruptions on a fresh Type-2 entry. The recorded paired
+refund has a separate rollback and restore check. Full peer replay
+through the recorded contract receive and a competing branch on the
+paired devnet remain open.
 
 ## Plan a longer capture
 

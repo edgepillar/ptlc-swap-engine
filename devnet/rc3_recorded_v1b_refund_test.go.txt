@@ -1,0 +1,365 @@
+package protocol
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/inconshreveable/log15"
+
+	"github.com/zenon-network/go-zenon/chain"
+	cache "github.com/zenon-network/go-zenon/chain/cache/storage"
+	"github.com/zenon-network/go-zenon/chain/genesis"
+	"github.com/zenon-network/go-zenon/chain/momentum"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/db"
+	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/consensus"
+	transport "github.com/zenon-network/go-zenon/p2p/libp2p"
+	"github.com/zenon-network/go-zenon/verifier"
+	"github.com/zenon-network/go-zenon/vm"
+	"github.com/zenon-network/go-zenon/vm/constants"
+	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+)
+
+const pairedRefundChainID = 69138002
+const pairedRefundGenesis = "2cf76f45fc51ca7cbdfaf3841d4b426928da43e9e2fc5f5fa58435455b8a6d3b"
+
+type refundCopyInput struct {
+	Ledger string `json:"ledger"`
+	Cache  string `json:"cache"`
+}
+
+type recordedRefundFixture struct {
+	Target        refundCopyInput  `json:"target"`
+	Source        refundCopyInput  `json:"source"`
+	Genesis       string           `json:"genesis"`
+	Snapshot      types.HashHeight `json:"snapshot"`
+	Original      types.HashHeight `json:"original"`
+	PayoutOnly    types.HashHeight `json:"payout_only"`
+	FundedOnly    types.HashHeight `json:"funded_only"`
+	Entry         types.Hash       `json:"entry"`
+	Reclaim       types.Hash       `json:"reclaim"`
+	Receive       types.Hash       `json:"contract_receive"`
+	Payout        types.Hash       `json:"payout"`
+	CreatorCredit types.Hash       `json:"creator_credit"`
+	Expiry        int64            `json:"expiry"`
+}
+
+type refundCopyLedger interface {
+	chain.Chain
+	GetMomentumPatch(types.HashHeight) db.Patch
+}
+
+type refundCopyNode struct {
+	ledger   refundCopyLedger
+	election consensus.Consensus
+}
+
+type refundCopyState struct {
+	Tip           types.HashHeight `json:"tip"`
+	EntryPresent  bool             `json:"entry_present"`
+	Reclaim       uint64           `json:"reclaim_height"`
+	Receive       uint64           `json:"contract_receive_height"`
+	Payout        uint64           `json:"payout_height"`
+	Credit        uint64           `json:"creator_credit_height"`
+	PayoutPending bool             `json:"payout_pending"`
+	CreatorQSR    int64            `json:"creator_balance_base_units"`
+	ContractQSR   int64            `json:"contract_balance_base_units"`
+}
+
+type refundPeerReplay struct {
+	Status             string           `json:"status"`
+	Tip                types.HashHeight `json:"tip"`
+	FirstRefusedHeight uint64           `json:"first_refused_height,omitempty"`
+	ReasonSHA256       string           `json:"reason_sha256,omitempty"`
+}
+
+type refundPeerImport struct {
+	ChainBridge
+	refused chan refundPeerReplay
+}
+
+func (observed refundPeerImport) InsertChainMoved(batch []*nom.DetailedMomentum) (int, bool, error) {
+	index, moved, err := observed.ChainBridge.InsertChainMoved(batch)
+	if err != nil {
+		report := refundPeerReplay{Status: "refused", ReasonSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(err.Error())))}
+		if index >= 0 && index < len(batch) {
+			report.FirstRefusedHeight = batch[index].Momentum.Height
+		}
+		select {
+		case observed.refused <- report:
+			fmt.Printf("Recorded refund peer stopped at height %d: %v\n", report.FirstRefusedHeight, err)
+		default:
+		}
+	}
+	return index, moved, err
+}
+
+func openRefundCopy(t *testing.T, input refundCopyInput, fixture recordedRefundFixture) refundCopyNode {
+	t.Helper()
+	g, err := genesis.ReadGenesisConfigFromFile(fixture.Genesis)
+	requireNoError(t, "read selected synthetic genesis", err)
+	if g.ChainIdentifier() != pairedRefundChainID || g.GetGenesisMomentum().Hash.String() != pairedRefundGenesis {
+		t.Fatal("the genesis is outside the paired refund fixture")
+	}
+	ledger, err := db.NewLevelDBManager(input.Ledger)
+	requireNoError(t, "open owned momentum copy", err)
+	ledgerOwned := true
+	defer func() {
+		if ledgerOwned {
+			requireNoError(t, "close the owned ledger before module startup", ledger.Stop())
+		}
+	}()
+	// Trim the private archive copy before constructing the derived cache.
+	// The running cache deliberately retains only a bounded rollback range.
+	view := momentum.NewStore(g, ledger.Frontier())
+	frontier, err := view.GetFrontierMomentum()
+	requireNoError(t, "read the original snapshot frontier", err)
+	retained, err := view.GetMomentumByHeight(fixture.Original.Height)
+	requireNoError(t, "find the signed paired refund frontier", err)
+	if frontier == nil || frontier.Identifier() != fixture.Snapshot || retained == nil || retained.Identifier() != fixture.Original {
+		t.Fatal("the two selected frontiers do not match the original snapshot")
+	}
+	for h := fixture.Snapshot.Height; h > fixture.Original.Height; h-- {
+		requireNoError(t, "trim the inactive owned ledger copy", ledger.Pop())
+	}
+	cacheManager, err := cache.NewCacheDBManager(input.Cache)
+	requireNoError(t, "open the fresh derived cache", err)
+	module := chain.NewChain(ledger, cacheManager, g)
+	ledgerOwned = false
+	requireNoError(t, "initialize the isolated ledger and cache", module.Init())
+	t.Cleanup(func() { requireNoError(t, "close the isolated ledger and cache", module.Stop()) })
+	requireNoError(t, "start the isolated ledger and cache", module.Start())
+	if module.GetFrontierMomentumStore().Identifier() != fixture.Original ||
+		module.GetFrontierCacheStore().Identifier() != fixture.Original {
+		t.Fatal("the trimmed ledger and the regenerated cache must match the selected frontier")
+	}
+	return refundCopyNode{ledger: module}
+}
+
+func trimRefundCopy(t *testing.T, node refundCopyNode, tip types.HashHeight) {
+	t.Helper()
+	insert := node.ledger.AcquireInsert("qualify the exact paired refund prefix on an owned copy")
+	defer insert.Unlock()
+	bridge := chainBridge{chain: node.ledger}
+	requireNoError(t, "roll back both ledger and cache", bridge.rollbackSideChain(insert, tip))
+}
+
+func startRefundCopyElection(t *testing.T, node *refundCopyNode) {
+	t.Helper()
+	election := consensus.NewConsensus(db.NewMemDB(), node.ledger, true)
+	requireNoError(t, "initialize the historical fixture election", election.Init())
+	requireNoError(t, "start the on-demand fixture election", election.Start())
+	t.Cleanup(func() { requireNoError(t, "stop the fixture election", election.Stop()) })
+	node.election = election
+}
+
+func restoreRefundCopyFromPeer(t *testing.T, target, source refundCopyNode, tip types.HashHeight) refundPeerReplay {
+	t.Helper()
+	refused := make(chan refundPeerReplay, 1)
+	manager := func(node refundCopyNode, captureRefusal bool) *ProtocolManager {
+		checks := verifier.NewVerifier(node.ledger, node.election, vm.CanonicalBasePlasma)
+		bridge := NewChainBridge(node.ledger, node.election, checks, vm.NewSupervisor(node.ledger, node.election))
+		if captureRefusal {
+			bridge = refundPeerImport{ChainBridge: bridge, refused: refused}
+		}
+		return NewProtocolManager(1, pairedRefundChainID, bridge)
+	}
+	local, provider := manager(target, true), manager(source, false)
+	local.Start()
+	defer local.Stop()
+	provider.Start()
+	defer provider.Stop()
+	listen := func(pm *ProtocolManager, noDial bool) *transport.Server {
+		key, err := ethcrypto.GenerateKey()
+		requireNoError(t, "create ephemeral transport identity", err)
+		server := &transport.Server{PrivateKey: key, MaxPeers: 2, ListenAddr: "127.0.0.1:0", NoDial: noDial, Protocols: pm.SubProtocols}
+		requireNoError(t, "start isolated peer", server.Start())
+		return server
+	}
+	from := listen(provider, true)
+	defer from.Stop()
+	to := listen(local, false)
+	defer to.Stop()
+	addr := from.Self()
+	if !addr.IP.IsLoopback() || addr.TCP == 0 || !to.Self().IP.IsLoopback() ||
+		from.PeerCount() != 0 || to.PeerCount() != 0 {
+		t.Fatal("the fixture requires a new pair of isolated loopback peers")
+	}
+	to.AddPeer(addr)
+	for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline); {
+		if to.PeerCount() == 1 && from.PeerCount() == 1 &&
+			target.ledger.GetFrontierMomentumStore().Identifier() == tip &&
+			target.ledger.GetFrontierCacheStore().Identifier() == tip {
+			return refundPeerReplay{Status: "restored", Tip: tip}
+		}
+		select {
+		case report := <-refused:
+			report.Tip = target.ledger.GetFrontierMomentumStore().Identifier()
+			return report
+		default:
+		}
+		time.Sleep(35 * time.Millisecond)
+	}
+	return refundPeerReplay{Status: "timed_out", Tip: target.ledger.GetFrontierMomentumStore().Identifier()}
+}
+
+func restoreRetainedRefundBranch(t *testing.T, target, source refundCopyNode, fixture recordedRefundFixture) {
+	t.Helper()
+	capture := source.ledger.AcquireInsert("capture the original signed paired refund branch")
+	branch, err := source.ledger.CaptureBranchAbove(capture, fixture.FundedOnly)
+	capture.Unlock()
+	requireNoError(t, "capture exact original signed branch", err)
+	if uint64(len(branch)) != fixture.Original.Height-fixture.FundedOnly.Height ||
+		branch[len(branch)-1].Detailed.Momentum.Identifier() != fixture.Original {
+		t.Fatal("chosen branch differs from the archived refund selection")
+	}
+	restore := target.ledger.AcquireInsert("restore the archived paired refund branch and cache")
+	defer restore.Unlock()
+	bridge := chainBridge{chain: target.ledger}
+	requireNoError(t, "restore the original branch with its retained patches", bridge.restoreBranch(restore, fixture.FundedOnly, branch))
+}
+
+func recordedRefundCopyState(t *testing.T, node refundCopyNode, fixture recordedRefundFixture, want types.HashHeight, creator types.Address) refundCopyState {
+	t.Helper()
+	view := node.ledger.GetFrontierMomentumStore()
+	if view.Identifier() != want || node.ledger.GetFrontierCacheStore().Identifier() != want {
+		t.Fatal("the selected ledger and derived cache frontiers differ")
+	}
+	confirmation := func(hash types.Hash) uint64 {
+		h, err := view.GetBlockConfirmationHeight(hash)
+		requireNoError(t, "read selected confirmation height", err)
+		return h
+	}
+	balance := func(address types.Address) int64 {
+		b, err := view.GetAccountStore(address).GetBalance(types.QsrTokenStandard)
+		requireNoError(t, "read selected QSR balance", err)
+		if b == nil || !b.IsInt64() {
+			t.Fatal("unexpected QSR balance")
+		}
+		return b.Int64()
+	}
+	storage := view.GetAccountStore(types.PtlcContract).Storage()
+	entry, err := definition.GetPtlcInfo(storage, fixture.Entry)
+	if err != nil && !errors.Is(err, constants.ErrDataNonExistent) {
+		t.Fatalf("read the exact PTLC entry: %v", err)
+	}
+	if entry != nil && (entry.TimeLocked != creator || entry.TokenStandard != types.QsrTokenStandard ||
+		entry.PointType != definition.PointTypeSecp256k1Point || entry.Amount.Int64() != 100_000_000 ||
+		entry.ExpirationTime != fixture.Expiry) {
+		t.Fatal("restored escrow terms do not match the original entry")
+	}
+	pending, err := view.GetAccountMailbox(creator).GetUnreceivedAccountBlockHashes(64)
+	requireNoError(t, "read the creator's pending receipts", err)
+	state := refundCopyState{Tip: want, EntryPresent: entry != nil,
+		Reclaim: confirmation(fixture.Reclaim), Receive: confirmation(fixture.Receive),
+		Payout: confirmation(fixture.Payout), Credit: confirmation(fixture.CreatorCredit),
+		PayoutPending: slices.Contains(pending, fixture.Payout), CreatorQSR: balance(creator), ContractQSR: balance(types.PtlcContract)}
+	if state.Receive != 0 {
+		receive, err := view.GetBlockWhichReceives(fixture.Reclaim)
+		requireNoError(t, "check confirmed contract receive linkage", err)
+		if receive == nil || receive.Hash != fixture.Receive || receive.FromBlockHash != fixture.Reclaim ||
+			!bytes.Equal(receive.Data, []byte{0, 0, 0, 0, 0, 0, 0, 1}) || len(receive.DescendantBlocks) != 1 {
+			t.Fatal("the original successful receive must include one payout")
+		}
+		payout := receive.DescendantBlocks[0]
+		if payout.Hash != fixture.Payout || payout.ToAddress != creator || payout.TokenStandard != types.QsrTokenStandard ||
+			payout.Amount.Int64() != 100_000_000 {
+			t.Fatal("the original creator payout differs")
+		}
+	}
+	credit, err := view.GetBlockWhichReceives(fixture.Payout)
+	requireNoError(t, "check confirmed account credit linkage", err)
+	if (state.Credit != 0) != (credit != nil) || (credit != nil && (credit.Hash != fixture.CreatorCredit ||
+		credit.BlockType != nom.BlockTypeUserReceive || credit.FromBlockHash != fixture.Payout || credit.Address != creator)) {
+		t.Fatal("the selected creator receive must match the payout backlink")
+	}
+	return state
+}
+
+func TestRecordedV1bRefundRestoration(t *testing.T) {
+	plan := os.Getenv("PTLC_RC3_PAIRED_REFUND_COPY_PLAN")
+	if plan == "" {
+		t.Skip("select the retained paired refund ledger copies")
+	}
+	logger := log15.Root()
+	priorHandler := logger.GetHandler()
+	logger.SetHandler(log15.LvlFilterHandler(log15.LvlWarn, priorHandler))
+	t.Cleanup(func() { logger.SetHandler(priorHandler) })
+	raw, err := os.ReadFile(plan)
+	requireNoError(t, "read private qualification plan", err)
+	var fixture recordedRefundFixture
+	requireNoError(t, "decode private qualification plan", json.Unmarshal(raw, &fixture))
+	if fixture.Snapshot.Height != 3870 || fixture.FundedOnly.Height != 1229 || fixture.PayoutOnly.Height != 1246 ||
+		fixture.Original.Height != 1256 || fixture.Target == fixture.Source {
+		t.Fatal("the test requires the selected paired refund and two independent copies")
+	}
+	target := openRefundCopy(t, fixture.Target, fixture)
+	source := openRefundCopy(t, fixture.Source, fixture)
+
+	original := source.ledger.GetFrontierMomentumStore()
+	create, err := original.GetAccountBlockByHash(fixture.Entry)
+	requireNoError(t, "find selected Type-2 Create", err)
+	if create == nil || create.ChainIdentifier != pairedRefundChainID || create.Address.IsZero() {
+		t.Fatal("the paired refund Create was absent in the original archive")
+	}
+	creator := create.Address
+	start := recordedRefundCopyState(t, target, fixture, fixture.Original, creator)
+	if start != recordedRefundCopyState(t, source, fixture, fixture.Original, creator) || start.EntryPresent || start.PayoutPending ||
+		start.Reclaim != 1230 || start.Receive != 1231 || start.Payout != 1231 || start.Credit != 1247 {
+		t.Fatal("the original signed refunds and balances do not match")
+	}
+	creditMomentum, err := original.GetMomentumByHeight(1247)
+	requireNoError(t, "find the original credit-confirming momentum", err)
+	creditPatch := source.ledger.GetMomentumPatch(creditMomentum.Identifier())
+	if creditPatch == nil {
+		t.Fatal("the selected original credit patch is missing")
+	}
+	patchDigest := sha256.Sum256(creditPatch.Dump())
+
+	trimRefundCopy(t, target, fixture.PayoutOnly)
+	payout := recordedRefundCopyState(t, target, fixture, fixture.PayoutOnly, creator)
+	if payout.EntryPresent || !payout.PayoutPending || payout.Reclaim != start.Reclaim || payout.Receive != start.Receive ||
+		payout.Payout != start.Payout || payout.Credit != 0 || start.CreatorQSR-payout.CreatorQSR != 100_000_000 ||
+		start.ContractQSR != payout.ContractQSR {
+		t.Fatalf("the original contract payout must be pending without a liquid credit: %+v", payout)
+	}
+
+	trimRefundCopy(t, target, fixture.FundedOnly)
+	funded := recordedRefundCopyState(t, target, fixture, fixture.FundedOnly, creator)
+	if !funded.EntryPresent || funded.PayoutPending || funded.Reclaim != 0 || funded.Receive != 0 || funded.Payout != 0 || funded.Credit != 0 ||
+		funded.CreatorQSR != payout.CreatorQSR || funded.ContractQSR-payout.ContractQSR != 100_000_000 {
+		t.Fatalf("the expired entry and escrow were not restored: %+v", funded)
+	}
+	startRefundCopyElection(t, &source)
+	startRefundCopyElection(t, &target)
+	fullPeer := restoreRefundCopyFromPeer(t, target, source, fixture.Original)
+	restoreRetainedRefundBranch(t, target, source, fixture)
+	restored := recordedRefundCopyState(t, target, fixture, fixture.Original, creator)
+	after := target.ledger.GetMomentumPatch(creditMomentum.Identifier())
+	if restored != start || after == nil || sha256.Sum256(after.Dump()) != patchDigest {
+		t.Fatal("the recorded branch must restore the original credit and its exact state patch")
+	}
+	trimRefundCopy(t, target, fixture.PayoutOnly)
+	creditPeer := restoreRefundCopyFromPeer(t, target, source, fixture.Original)
+	if creditPeer.Status == "restored" && recordedRefundCopyState(t, target, fixture, fixture.Original, creator) != start {
+		t.Fatal("the peer reported a restored tip with a different refund state")
+	}
+	output, err := json.Marshal(map[string]any{
+		"chain_id": pairedRefundChainID, "original": start, "payout_only": payout, "funded_only": funded,
+		"restored": restored, "restored_momentums": fixture.Original.Height - fixture.FundedOnly.Height,
+		"credit_momentum_hash": creditMomentum.Hash, "credit_patch_sha256": hex.EncodeToString(patchDigest[:]),
+		"full_peer_replay": fullPeer, "credit_peer_replay": creditPeer,
+	})
+	requireNoError(t, "encode selected refund-copy observations", err)
+	fmt.Printf("PTLC_RC3_RECORDED_REFUND_COPY %s\n", output)
+}
