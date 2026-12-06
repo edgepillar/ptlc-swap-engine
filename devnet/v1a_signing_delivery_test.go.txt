@@ -1,0 +1,49 @@
+package genesis_test
+
+import (
+	"bufio"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/zenon-network/go-zenon/common/types"
+)
+
+func TestPtlcV1aArchivedSigningDelivery(t *testing.T) {
+	path := os.Getenv("PTLC_V1A_SIGNING_DELIVERY_PLAN")
+	if path == "" {
+		t.Skip("select an archived synthetic signing plan")
+	}
+	plan := readV1aActionPlan(t, path)
+	if plan.Operation != "unlock" || plan.Entry == nil ||
+		plan.Entry.Destination != v1aFixtureAddress("bob") || plan.Entry.TokenStandard != types.ZnnTokenStandard {
+		t.Fatal("the delivery test requires the archived synthetic long Unlock plan")
+	}
+	block, err := prepareV1aAction(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if block.Hash != block.ComputeHash() || types.PubKeyToAddress(block.PublicKey) != block.Address ||
+		!ed25519.Verify(block.PublicKey, block.Hash[:], block.Signature) {
+		t.Fatal("the signed block does not verify")
+	}
+	original, err := block.Serialize()
+	if err != nil {
+		t.Fatal("the signed block cannot be serialized")
+	}
+
+	// Signal that signing has completed without delivering the signed bytes.
+	if _, err := fmt.Printf("PTLC_SIGNED_READY %s %x\n", block.Hash, sha256.Sum256(original)); err != nil {
+		t.Fatal("the test supervisor cannot observe the signing boundary")
+	}
+	command, err := bufio.NewReader(os.Stdin).ReadByte()
+	if err != nil || command != 'd' {
+		t.Fatal("signed original delivery was not released")
+	}
+	if _, err := fmt.Printf("PTLC_SIGNED_ORIGINAL %s\n", base64.StdEncoding.EncodeToString(original)); err != nil {
+		t.Fatal("the test supervisor cannot receive the signed bytes")
+	}
+}

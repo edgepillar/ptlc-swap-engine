@@ -600,6 +600,27 @@ and journal checkpoint used by the fresh process. The original journal
 and request kept their bytes throughout read-only reconciliation.
 [Live publication interruption evidence](../evidence/rc3-v1a-live-publication-interruption.json).
 
+### Restart the native signer before delivery of an archived action
+
+The [signing delivery overlay](v1a_signing_delivery_test.go.txt) uses the
+archived synthetic long Unlock plan from the live interruption run.
+The native signer verifies the account signature and signals readiness
+with the block and serialized original digests. The supervisor kills
+that process before releasing delivery. A fresh signer given the same
+plan returns the archived original byte for byte. An expired plan is
+refused before the readiness signal, and the standard action fixture
+returns the same original.
+
+Stage the overlay with the RC3 genesis, Create and action overlays.
+Set `PTLC_V1A_SIGNING_DELIVERY_PLAN` to the retained private plan and
+run `TestPtlcV1aArchivedSigningDelivery` from a compiled Go test binary.
+Wait for `PTLC_SIGNED_READY` in both processes. Stop the first process
+at that boundary and send the byte `d` to the second process on standard
+input to obtain `PTLC_SIGNED_ORIGINAL`. Compare the delivered bytes with
+the digest in the archived journal selection. The scope is local account
+signing and delivery of synthetic fixture bytes.
+[Native signing delivery evidence](../evidence/rc3-v1a-signing-delivery-interruption.json).
+
 ### Restart short witness discovery after a read interruption
 
 The scanner retrieved the short Create and the original short Unlock

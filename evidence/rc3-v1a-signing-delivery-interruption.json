@@ -1,0 +1,41 @@
+{
+  "archived_live_result_sha256": "c3f8ace3088f7b7f5f83352f41382d39eff6f8ed7d2f5ffff994b006ff5018f4",
+  "engine_base": "1b1f825c6d04f3df8ba582ca867c1137e61ff949",
+  "go_version": "1.25.14",
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "native_command_stdout_sha256": "bf6da2f3e1b185ed38d5ef49cd6d3c628eaee78a8e20548440614d4b3e0b1111",
+  "overlay_sha256": {
+    "genesis_candidate_test.go.txt": "12adac94b013803397e2d403a41321beb7e9c19b4b94d0eb87954ce203b0d5f4",
+    "v1a_action_test.go.txt": "db9cf3d23fcc42278e0579ca579399b06b6773bdfa84c62dbda89f4d6ae60286",
+    "v1a_create_test.go.txt": "679f9422b725ee1392520af2447f28070ec7857d2ae3ead38b98e3f513440154",
+    "v1a_genesis_test.go.txt": "48d8b2ef615eb9b2d58f44758335d53dad25ec7d13ecea5dba129186fffd1f59",
+    "v1a_signing_delivery_test.go.txt": "9f759c37de6ff454cce0dc83bfd32bc5240fc3522ecb85103f0acc28028a4fc0"
+  },
+  "platform": "aarch64-apple-darwin",
+  "result": {
+    "action_permission": "none",
+    "application_core": "NO_GO",
+    "archived_journal_checkpoint": "e7476dcacbb555ba753e8a143461b15784a21a66b8043985ad701f4dfac89dce",
+    "archived_journal_sha256": "60c6119b7245b0f0ed5feee111b6c33b86f13c9b972dfb6fb07c24cbd394fed4",
+    "archived_original_sha256": "b837823c22bedc106f17ddfe27a5cdd9640dbc00934c711df7f2ab010edc02b2",
+    "archived_plan_sha256": "487c3f803f7ca905f3479c355e608737fabe29081e2bd99f083500be094892c6",
+    "block_hash": "fb285f6311e5776b3670ad2ff85d76874bfa2ec6556975c393da0ebc6799b86a",
+    "broadcast_requests": 0,
+    "chain_id": 69138002,
+    "expired_plan_exit": 1,
+    "expired_plan_signature_ready": false,
+    "expired_stdout_sha256": "d5208134ec2f4c6b5c5f7148499e0b0d00422db82a1832914e0fc45e8abd7350",
+    "interrupted_original_delivered": false,
+    "interrupted_process_exit": -9,
+    "interrupted_stdout_sha256": "fac939d9e14690e2432f916f822fa35eca413b80d7925eea9f3917b644d9eae3",
+    "ordinary_action_fixture": "pass",
+    "restart_original_sha256": "b837823c22bedc106f17ddfe27a5cdd9640dbc00934c711df7f2ab010edc02b2",
+    "restart_process_exit": 0,
+    "restart_stdout_sha256": "67c4e4ca3ec6b0f95a31462de6a876537ea73d85935e3082aee89f6a2f927fcb",
+    "schema": "ptlc-rc3-v1a-signing-delivery-interruption-v1",
+    "signature_verified_before_interruption": true,
+    "signer_sha256": "e5586ac17826dd6bb58310a34aa9f3d5696df2e1a15a0589d15203a606d16a76"
+  },
+  "scope": "archived_synthetic_rc3_account_signing_and_local_delivery",
+  "source_archive_sha256": "31a5d17e077e984a3fc81be63ffbef49e9b71d51618453a90fbb8fafe3ccafda"
+}

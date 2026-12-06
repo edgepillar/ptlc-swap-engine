@@ -234,7 +234,7 @@ func checkV1aPayoutReceive(t *testing.T, plan v1aActionPlan) {
 	}
 }
 
-func v1aEmitAction(t *testing.T, path string) {
+func readV1aActionPlan(t *testing.T, path string) v1aActionPlan {
 	t.Helper()
 	file, err := os.Open(path)
 	if err != nil {
@@ -251,7 +251,12 @@ func v1aEmitAction(t *testing.T, path string) {
 	if err := decoder.Decode(&plan); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
 		t.Fatal("the action plan does not match its format")
 	}
-	block, err := prepareV1aAction(plan)
+	return plan
+}
+
+func v1aEmitAction(t *testing.T, path string) {
+	t.Helper()
+	block, err := prepareV1aAction(readV1aActionPlan(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
