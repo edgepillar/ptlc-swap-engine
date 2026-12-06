@@ -661,8 +661,8 @@ the long deadline and produced a 1 QSR payout for the fixed recipient.
 The rejection case confirmed a short Unlock after the short deadline.
 The contract receive recorded a method error, emitted zero payouts and
 left the expired entry in storage. The selected evidence records the
-execution status and placement. A separate VM replay can qualify the
-specific error reason.
+execution status and placement. Replay of the original contract state
+identified the method error as `ErrExpired`.
 
 The two local roles supplied the original exchanges and signed momentum
 windows for each case. Native replay verified the producer signatures.
@@ -680,9 +680,32 @@ receive nested in the original Unlock capture.
 
 The receipts cover signed placement, committed execution status and
 timing. The original observations supply the payout and entry-state
-results. The receipts grant no action permission. Independent review,
-VM state replay and an adaptor transcript for these exact cases remain
-open. [Native v1a receive replay](../evidence/rc3-v1a-native-account-receive-replay.json).
+results. The receipts grant no action permission. Independent review and
+an adaptor transcript for these exact cases remain open.
+[Native v1a receive replay](../evidence/rc3-v1a-native-account-receive-replay.json).
+
+### Replay the contract receives from the retained RC3 ledger
+
+The [VM replay overlay](rc3_recorded_receive_test.go.txt) opens independent
+copies of the retained ledger. For each case it selects the signed
+send-confirming momentum and rebuilds the cache up to that frontier.
+It runs RC3's unsigned contract receive path and compares the block
+hash, state changes hash, status data and ordered descendants with the
+next original committed momentum. The delayed replay reproduced the
+fixed recipient's payout. The rejected replay returned `ErrExpired`
+with zero payouts and the entry still present in the committed state.
+[RC3 VM replay evidence](../evidence/rc3-v1a-receive-vm-replay.json).
+
+Stage the overlay as `vm/ptlc_recorded_receive_replay_test.go` in a
+managed copy of the pinned RC3 source. Set
+`PTLC_RC3_RECORDED_RECEIVE_PLAN` to a private JSON plan containing
+`chain_id`, `genesis`, `snapshot_tip` and both `cases`. Each case binds
+an independent ledger copy, an empty derived cache and the send and
+receive identifiers in the original evidence. Use the locked Go inputs.
+
+```sh
+go test -mod=readonly -run '^TestRecordedPtlcReceivesReplayInRC3$' ./vm
+```
 
 ## Bitcoin regtest funding for v1b
 

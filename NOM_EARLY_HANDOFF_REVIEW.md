@@ -786,8 +786,10 @@ that reach a failed contract receive. The current recovery profile uses
 a fixed-recipient BIP340 signature lock and direct Unlock. Its replay
 needs the original signed momentum windows and independently
 selected anchor and producer references. The signed receive records the
-failure status. A detailed error reason belongs to a separate VM replay.
-The standard test run omits the `e2e` build tag and has no attached
+failure status. Re-execution on the pinned RC3 state reproduced the
+committed receives and identified `ErrExpired` for the rejected send.
+[RC3 VM replay evidence](evidence/rc3-v1a-receive-vm-replay.json).
+The upstream standard test run omits the `e2e` build tag and has no attached
 artifacts for this fixture.
 [Pinned upstream end-to-end case](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/test/e2e/ptlc_test.go#L194-L208).
 [Upstream test run](https://github.com/zenon-network/go-zenon/actions/runs/46614224368).

@@ -1,0 +1,51 @@
+{
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "cases": [
+    {
+      "case": "delayed_receive",
+      "changes_hash": "9ba7240f4ecd5797734ea6826b450745b3a7a22c0ae9555161ebd4dfb17e3c8b",
+      "entry_preserved_after_receive": false,
+      "method_result": "success",
+      "payouts": 1,
+      "receive_hash": "d0e84243edc58ff4543494a266bcc184491fc1b43f4a62133a9e729b2489585b",
+      "receive_height": 1581,
+      "send_height": 1580
+    },
+    {
+      "case": "expired_send_rejection",
+      "changes_hash": "fe4942d078c0b2b8ce3e1e7a2d1d80e8a038c98913460223d51a29ac0629db73",
+      "entry_preserved_after_receive": true,
+      "method_result": "expired",
+      "payouts": 0,
+      "receive_hash": "4754e5b1bfc16dd9379471a26e37968306be75b52fa9760b569861169258734b",
+      "receive_height": 1599,
+      "send_height": 1598
+    }
+  ],
+  "chain_id": 69138002,
+  "engine_base": "9e756866df368cfea7b16ba6299b95c0c805e62c",
+  "formatted_overlay_sha256": "a60bbedd45db87c67f32e2ea215d1e86f8e1d3e18cd71e89461aeb0d874ee31c",
+  "genesis_sha256": "8dea336234e306f27d956a3e44ef25d0737d725f8b346a37d77c8b8844b453e0",
+  "go_version": "1.25.14",
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "original_signed_receive_result_sha256": "c7d71609969d0615afe4c1e4fe1273f9b141d3d4762234a826685a602cdf90ed",
+  "original_signed_replay_result_sha256": "f06810d7fc9b0b37ecbe60c2e721e948d3f6e80c04121a72927bc4a38a97c30e",
+  "platform": "aarch64-apple-darwin",
+  "retained_compile_failure_stderr_sha256": "18283c7342c8bb2a2a3052d181970b1642132fef2e81c525ee54cfe5f36091c8",
+  "runtime_output_sha256": "a47067ff6f32f8e586e7f95074c88d70f4db34b01f0baa75db77b5331ee52aac",
+  "schema": "ptlc-rc3-v1a-receive-vm-replay-v1",
+  "scope": "historical_rc3_state_on_independent_ledger_copies",
+  "signed_archive_receipts": {
+    "delayed_receive_observer": "391e422ca97e20ce28a59f393a9a68f6e3864408d6099742e51193c8e6b99dc1",
+    "delayed_receive_rpc": "f851c7a3732101240d1410e70ad69cff1c065e5f4f5576a4289bbd0014dabaf3",
+    "expired_send_rejection_observer": "88495f0cb137cf56fd9886ea4006d03204be680c3dff65eb42330271a86aae3c",
+    "expired_send_rejection_rpc": "2f46dcf3b34f973690ad225e177223a171586685bcde66f39f799173c2995b6a"
+  },
+  "snapshot_sha256": "2f36af9803cf0ec678c3f433f96ea5501ecd17142e683fc56a282ff0d9557e1b",
+  "snapshot_tip": {
+    "hash": "7cf32aa7c23552ea1df62bc3f86356d7bbf6ee34f779d8700f31d2ddff3e5761",
+    "height": 3870
+  },
+  "source_archive_sha256": "31a5d17e077e984a3fc81be63ffbef49e9b71d51618453a90fbb8fafe3ccafda"
+}
