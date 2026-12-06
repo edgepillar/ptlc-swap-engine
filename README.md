@@ -1857,6 +1857,7 @@ journal selection. It returns `rpc_outcome: "unknown"` with
 Keep the request and any original reply bytes. Use the signed archive
 check below to determine placement in the selected view.
 [Retained RC3 request replay](evidence/nom-v1a-retained-submission-request.json).
+[Live RC3 publication interruption](evidence/rc3-v1a-live-publication-interruption.json).
 
 ### Check the selected handoff in a later signed archive
 

@@ -1,0 +1,47 @@
+{
+  "engine_head": "ff77f835fa52eaff3ebfabac9eaeed47a73e88a0",
+  "followup_publish_requests": 0,
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "live_command_actual_exit": 1,
+  "live_command_stdout_sha256": "572d10cef6104e5be487c49b744df7549a4cb722eecfdab27bc295b5d0efd11e",
+  "live_failed_reconciliation_stderr_sha256": "5d9e366c55e74c06ea5000908ce0ead9148873ef1ae4f226ce09f28b092de2b5",
+  "reconciliation_command_stdout_sha256": "6194aa3e1fb3788a82d5a3343798b8b20797783894cb9fee53d2bc77eed6be8c",
+  "result": {
+    "action_permission": "none",
+    "application_core": "NO_GO",
+    "chain_id": 69138002,
+    "client_process_exit": -9,
+    "client_reply_retained": false,
+    "client_rpc_outcome_after_restart": "unknown",
+    "client_transmission_after_restart": "not_established",
+    "independent_rpc_reply_sha256": "9e2916f42849f56a7d581332b72982d65500d4a23a7b292776e98b7a919273d8",
+    "journal_checkpoint": "e7476dcacbb555ba753e8a143461b15784a21a66b8043985ad701f4dfac89dce",
+    "journal_sha256": "60c6119b7245b0f0ed5feee111b6c33b86f13c9b972dfb6fb07c24cbd394fed4",
+    "long_block_hash": "fb285f6311e5776b3670ad2ff85d76874bfa2ec6556975c393da0ebc6799b86a",
+    "long_publication_attempts": 1,
+    "long_receive_confirmation": {
+      "hash": "1f23af43985b59d724de692db9c4a3f0d9387c05baddca15929ccc528aedec4c",
+      "height": 5046
+    },
+    "long_receive_status": "success",
+    "long_send_confirmation": {
+      "hash": "a71f99c9a347d04d043cac8ff322cc64a8dd74d1b1206a68d983760b8c95fe51",
+      "height": 5045
+    },
+    "native_request_check_sha256": "87eb248bf074b1514ee2b1bb0de7695734ec3d06fa78e021467a7997c0e12b3c",
+    "native_signed_archive_check_sha256": "7b61792a94c119d3b24932e9c647fceb932502d5df9271034f306bce31a34d3b",
+    "observed_roles": [
+      "rpc",
+      "observer"
+    ],
+    "request_sha256": "c926a1b8ba8a93e5410f5c49340038e7917da185007ac1eabd41da5e2756534a",
+    "schema": "ptlc-rc3-v1a-live-publication-interruption-v1",
+    "short_confirmation": {
+      "hash": "5d1389b67f08687124ddc1cf849f2e1788891ee625d390ca81bedef0f70f3087",
+      "height": 5044
+    }
+  },
+  "result_sha256": "c3f8ace3088f7b7f5f83352f41382d39eff6f8ed7d2f5ffff994b006ff5018f4",
+  "scope": "live_isolated_rc3_client_interruption_before_reply_retention",
+  "signing_interruption": "not_exercised"
+}

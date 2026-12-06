@@ -585,6 +585,21 @@ This result covers the fixed-recipient synthetic fixture on the isolated
 chain. Application and core qualification remain `NO_GO`.
 [Early v1a settlement evidence](../evidence/rc3-v1a-early-settlement.json).
 
+### Restart handoff review after the publication client is killed
+
+A fresh synthetic v1a pair recorded the exact long Unlock and synced the
+publication intent before sending it once. The supervisor observed the
+successful JSON-RPC reply and killed the publication client before it
+could retain the reply. A fresh process matched the saved request to the
+same journal selection and reported an unknown RPC outcome.
+
+The two isolated roles supplied the signed extension of the reviewed
+tip. The native reader independently placed the long Unlock at momentum
+5045 and its successful contract receive at 5046. It matched the request
+and journal checkpoint used by the fresh process. The original journal
+and request kept their bytes throughout read-only reconciliation.
+[Live publication interruption evidence](../evidence/rc3-v1a-live-publication-interruption.json).
+
 ### Restart short witness discovery after a read interruption
 
 The scanner retrieved the short Create and the original short Unlock
