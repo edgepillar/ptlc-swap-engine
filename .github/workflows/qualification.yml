@@ -153,6 +153,7 @@ jobs:
           GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 ./cmd/ptlc-patch-export
       - name: Run RC3 adaptor receive boundary tests
         if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
+        shell: bash
         working-directory: go-zenon
         run: |
           PTLC_V1A_ADAPTOR_RECEIVE_FIXTURE="$PWD/zenon/mock/ptlc_v1a_adaptor_receive.json" \
