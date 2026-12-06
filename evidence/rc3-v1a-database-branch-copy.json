@@ -1,0 +1,98 @@
+{
+  "action_permission": "none",
+  "additional_locked_module_archives": {
+    "github.com_golang-collections_collections-v0.0.0-20130729185459-604e922904d3.info": "df65b576b456d49d2e1318e44d6b947ce6e131d44c3713c7a85470982223819d",
+    "github.com_golang-collections_collections-v0.0.0-20130729185459-604e922904d3.mod": "19c55465787c6b41329ab2ab6ed918b17bd22e262d68a45af4dc2ed43341513a",
+    "github.com_golang-collections_collections-v0.0.0-20130729185459-604e922904d3.zip": "7847b09c355215616db6309597757ff6be2cf44781d800cdad1628f141dc82ee",
+    "github.com_huin_goupnp-v1.3.0.info": "a6c878b1dfdc504a016294037bc8b1a79c5dcffb79740e3931c21f77116c47fb",
+    "github.com_huin_goupnp-v1.3.0.mod": "4ba36b6a3e1561c56b53048f085eb4e85dba0de340e2bacdc86a5fadb3956b16",
+    "github.com_huin_goupnp-v1.3.0.zip": "df663b90b9b3bf16e1cfa810a6c3dd904993e8c1155dbf65566ce0361f163dce",
+    "github.com_jackpal_go-nat-pmp-v1.0.2.info": "15c2291b9eaa1857b6c08a260a26685ded520fc65622c32deec5d974acd22d8b",
+    "github.com_jackpal_go-nat-pmp-v1.0.2.mod": "9a2903ce03ead9667568e7ac2d428dbe145e27fc83bb765f670de79923716a14",
+    "github.com_jackpal_go-nat-pmp-v1.0.2.zip": "f778f0f492597d7158e2d6abbac3850bdf8a669c296790eba85c95152872ddfb",
+    "golang.org_x_sync-v0.10.0.info": "42f427df2946e9e1738a389cfbb0916e2e074d8b3c937ff8187b0a5246178890",
+    "golang.org_x_sync-v0.10.0.mod": "700e5db00dd26aa19a17dce5fc552436d60f68c5606c85b821f24c3d6072a151",
+    "golang.org_x_sync-v0.10.0.zip": "94ea75ea625ecb8d81ab473a2d7e03433e63083768cd27d48a03f8c1c9da3d8d",
+    "gopkg.in_karalabe_cookiejar.v2-v2.0.0-20150724131613-8dcd6a7f4951.info": "0eb19c5001b7f33e353052c8e46b6f6ba57313daaa37b051a92b4b98b90745bc",
+    "gopkg.in_karalabe_cookiejar.v2-v2.0.0-20150724131613-8dcd6a7f4951.mod": "fa3bcb975788ac96217abdc964da0f188743b58b65c3ab05c0e2b6f6658976bd",
+    "gopkg.in_karalabe_cookiejar.v2-v2.0.0-20150724131613-8dcd6a7f4951.zip": "07aae15601f54a5806705d218e313794118d54d9dda7addc1bf4bda4332dfc16"
+  },
+  "application_core": "NO_GO",
+  "canonicality": "not_established",
+  "engine_revision": "37a02307f7e68bf49beeef459b175befc29d9380",
+  "finality": "not_established",
+  "go_version": "1.25.14",
+  "native_reader_build_basis": "02272e763fb349a59e8a62e869a0155cd6d90bcf",
+  "original_evidence": {
+    "path": "evidence/rc3-v1a-short-scan-interruption.json",
+    "sha256": "ba2c4345e5fc8f237325a32e51de6615e6b1d6c933cbba3f5da9257ec3ebcf8a"
+  },
+  "original_journal_preserved": true,
+  "original_snapshot_preserved": true,
+  "p2p_competing_branch_selection": "not_exercised",
+  "platform": "aarch64-apple-darwin",
+  "result": {
+    "archive_check_sha256": "48137fdef0561f9f846889070596de8ff11000322309928a621a6692e9d5b45d",
+    "chain_id": 69138002,
+    "go_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+    "go_test_output_sha256": "09a7d8ea17bb9415c94f65fa87f34c76c6fb7c46e9b6058cea744c732b2845cd",
+    "go_test_sha256": "8744d69c298581a8abe8c5d4a545c5b0e3d623f3b4775078285d479f8509bf0f",
+    "go_tool_sha256": "55770db639faa42f3ebc998ac583b008f7ff2b4bbb9dbb8a76511a9a6ffa4a19",
+    "journal_report_sha256": "b52033686c67e5ab72d5679911c856ae54aa37c29cae9a514094d814753a9683",
+    "observations": {
+      "original": {
+        "cache_tip": {
+          "hash": "7cf32aa7c23552ea1df62bc3f86356d7bbf6ee34f779d8700f31d2ddff3e5761",
+          "height": 3870
+        },
+        "short_account_height": 25,
+        "short_present": true,
+        "tip": {
+          "hash": "7cf32aa7c23552ea1df62bc3f86356d7bbf6ee34f779d8700f31d2ddff3e5761",
+          "height": 3870
+        }
+      },
+      "original_patch_sha256": "c4586134fbb5a75af17ca12b0f66295249b1e86f07b3c1ffc0d4a797d44fe6e0",
+      "removed_momentums": 1,
+      "restored": {
+        "cache_tip": {
+          "hash": "7cf32aa7c23552ea1df62bc3f86356d7bbf6ee34f779d8700f31d2ddff3e5761",
+          "height": 3870
+        },
+        "short_account_height": 25,
+        "short_present": true,
+        "tip": {
+          "hash": "7cf32aa7c23552ea1df62bc3f86356d7bbf6ee34f779d8700f31d2ddff3e5761",
+          "height": 3870
+        }
+      },
+      "rolled_back": {
+        "cache_tip": {
+          "hash": "16ffd1f9f4a5b075526b476ba4a40d684549ce62ec971c65c5e0ad772d5ddd8d",
+          "height": 3869
+        },
+        "short_present": false,
+        "tip": {
+          "hash": "16ffd1f9f4a5b075526b476ba4a40d684549ce62ec971c65c5e0ad772d5ddd8d",
+          "height": 3869
+        }
+      }
+    },
+    "original_journal_sha256": "91b91c6bef0a39f6f07804c78a6c344d8c61e43a4a7993a9824e359901e89c1e",
+    "original_snapshot_sha256": "2f36af9803cf0ec678c3f433f96ea5501ecd17142e683fc56a282ff0d9557e1b",
+    "short_block_hash": "b9d8a52293ce634d4d6b8da87ba3926ea697ed75192220e38ca3283afc339f9b",
+    "signed_account_archive_receipt_sha256": "85e73a33a7a69ed26eb6d3859e46816dd96fed93baa93c2f6ffbe28686537165",
+    "signed_prefixes_sha256": "a092d4745856361400116d4ed40de75b2fd5ee5e6f3c65be895720d069955b93"
+  },
+  "retained_failed_setup_stderr_sha256": [
+    "cc7865f57dffc84b491206c5cfb77ba638fbccbf8aa29589e35f482e1e18f9b0",
+    "24a6c3e37ca7ec7147c3ad6effd489afe5e55363a7c2afaf51707fb277edbcb3"
+  ],
+  "schema": "ptlc-rc3-v1a-database-branch-copy-v1",
+  "scope": "rc3_chain_bridge_on_isolated_database_copy",
+  "signing_and_submission_interruptions": "not_exercised",
+  "test_source": {
+    "path": "devnet/rc3_branch_copy_test.go.txt",
+    "sha256": "8744d69c298581a8abe8c5d4a545c5b0e3d623f3b4775078285d479f8509bf0f"
+  }
+}

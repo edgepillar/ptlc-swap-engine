@@ -1,0 +1,142 @@
+package protocol
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/zenon-network/go-zenon/chain"
+	cache "github.com/zenon-network/go-zenon/chain/cache/storage"
+	"github.com/zenon-network/go-zenon/chain/genesis"
+	"github.com/zenon-network/go-zenon/common/db"
+	"github.com/zenon-network/go-zenon/common/types"
+)
+
+type snapshotTip struct {
+	Height uint64 `json:"height"`
+	Hash   string `json:"hash"`
+}
+
+type rollbackFixture struct {
+	Ledger    string      `json:"ledger"`
+	Cache     string      `json:"cache"`
+	Genesis   string      `json:"genesis"`
+	ChainID   uint64      `json:"chain_id"`
+	Start     snapshotTip `json:"start"`
+	Parent    snapshotTip `json:"parent"`
+	ShortHash string      `json:"short_hash"`
+}
+
+type databaseObservation struct {
+	Tip                snapshotTip `json:"tip"`
+	CacheTip           snapshotTip `json:"cache_tip"`
+	ShortPresent       bool        `json:"short_present"`
+	ShortAccountHeight uint64      `json:"short_account_height,omitempty"`
+}
+
+func fixtureHash(t *testing.T, text string) types.Hash {
+	t.Helper()
+	hash, err := types.HexToHash(text)
+	if err != nil || hash == (types.Hash{}) || hex.EncodeToString(hash.Bytes()) != text {
+		t.Fatalf("invalid selected hash")
+	}
+	return hash
+}
+
+func requireNoError(t *testing.T, action string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", action, err)
+	}
+}
+
+func TestRecordedPtlcShortSurvivesDatabaseRollbackAndRestore(t *testing.T) {
+	data, err := os.ReadFile(os.Getenv("PTLC_RC3_BRANCH_COPY_PLAN"))
+	requireNoError(t, "read isolated snapshot plan", err)
+	var plan rollbackFixture
+	requireNoError(t, "parse isolated snapshot plan", json.Unmarshal(data, &plan))
+	if plan.ChainID != 69138002 || plan.Parent.Height+1 != plan.Start.Height {
+		t.Fatal("unexpected synthetic chain or rollback depth")
+	}
+
+	genesisStore, err := genesis.ReadGenesisConfigFromFile(plan.Genesis)
+	requireNoError(t, "load pinned synthetic genesis", err)
+	if genesisStore.GetGenesisMomentum().ChainIdentifier != plan.ChainID {
+		t.Fatal("selected genesis has the wrong chain identifier")
+	}
+	ledger, err := db.NewLevelDBManager(plan.Ledger)
+	requireNoError(t, "open owned momentum ledger copy", err)
+	cacheManager, err := cache.NewCacheDBManager(plan.Cache)
+	if err != nil {
+		requireNoError(t, "stop copied ledger after cache setup refusal", ledger.Stop())
+		t.Fatalf("open private cache: %v", err)
+	}
+	module := chain.NewChain(ledger, cacheManager, genesisStore)
+	requireNoError(t, "initialize the chain module", module.Init())
+	defer func() { requireNoError(t, "stop the isolated chain module", module.Stop()) }()
+	requireNoError(t, "start the chain module", module.Start())
+
+	short := fixtureHash(t, plan.ShortHash)
+	parent := types.HashHeight{Hash: fixtureHash(t, plan.Parent.Hash), Height: plan.Parent.Height}
+	initial := types.HashHeight{Hash: fixtureHash(t, plan.Start.Hash), Height: plan.Start.Height}
+
+	observe := func(expected snapshotTip, want bool) databaseObservation {
+		t.Helper()
+		store := module.GetFrontierMomentumStore()
+		frontier, err := store.GetFrontierMomentum()
+		requireNoError(t, "read canonical momentum", err)
+		if frontier == nil || frontier.ChainIdentifier != plan.ChainID {
+			t.Fatal("invalid database frontier")
+		}
+		seen := snapshotTip{Height: frontier.Height, Hash: hex.EncodeToString(frontier.Hash.Bytes())}
+		cacheID := module.GetFrontierCacheStore().Identifier()
+		cacheTip := snapshotTip{Height: cacheID.Height, Hash: hex.EncodeToString(cacheID.Hash.Bytes())}
+		block, err := store.GetAccountBlockByHash(short)
+		requireNoError(t, "look up exact short account block", err)
+		if seen != expected || cacheTip != expected || (block != nil) != want {
+			t.Fatalf("unexpected frontier, cache, or short witness presence")
+		}
+		result := databaseObservation{Tip: seen, CacheTip: cacheTip, ShortPresent: block != nil}
+		if block != nil {
+			if block.Hash != short || block.Height == 0 || block.ChainIdentifier != plan.ChainID {
+				t.Fatal("unexpected short account block")
+			}
+			result.ShortAccountHeight = block.Height
+		}
+		return result
+	}
+
+	bridge := chainBridge{chain: module}
+	insert := module.AcquireInsert("qualify retained PTLC short on a private chain copy")
+	defer insert.Unlock()
+	before := observe(plan.Start, true)
+	originalPatch := module.GetMomentumPatch(initial)
+	if originalPatch == nil {
+		t.Fatal("missing stored patch for the selected original")
+	}
+	originalHash := sha256.Sum256(originalPatch.Dump())
+
+	removed, err := module.CaptureBranchAbove(insert, parent)
+	requireNoError(t, "retain selected branch", err)
+	if len(removed) != 1 || removed[0].Detailed.Momentum.Identifier() != initial {
+		t.Fatal("captured branch differs from the pinned selection")
+	}
+	requireNoError(t, "roll back the owned chain and its cache", bridge.rollbackSideChain(insert, parent))
+	rolledBack := observe(plan.Parent, false)
+	requireNoError(t, "restore the original branch and its cache", bridge.restoreBranch(insert, parent, removed))
+	restored := observe(plan.Start, true)
+	restoredPatch := module.GetMomentumPatch(initial)
+	if restoredPatch == nil || sha256.Sum256(restoredPatch.Dump()) != originalHash || restored != before {
+		t.Fatal("restored state differs from the original")
+	}
+	result := map[string]any{
+		"original": before, "rolled_back": rolledBack, "restored": restored,
+		"removed_momentums": len(removed), "original_patch_sha256": hex.EncodeToString(originalHash[:]),
+	}
+	output, err := json.Marshal(result)
+	requireNoError(t, "encode observations", err)
+	fmt.Printf("PTLC_RC3_COPY_REORG %s\n", output)
+}

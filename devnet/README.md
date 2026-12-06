@@ -604,6 +604,32 @@ receipt because its digest differed from the recorded charge. The
 original journal and the local view log remained byte-identical.
 [Live RC3 scan interruption evidence](../evidence/rc3-v1a-short-scan-interruption.json).
 
+### Roll back and restore a recorded NoM branch
+
+The [RC3 branch-copy test](rc3_branch_copy_test.go.txt) ran the pinned
+chain bridge against a separate copy of the retained momentum database.
+Both the ledger and the regenerated cache began at momentum 3870 with
+the exact short Unlock present. Rolling back to momentum 3869 removed
+that account block. Restoring the captured branch returned both
+frontiers to 3870 and restored the same account block and stored patch.
+
+The native reader verified the original signed archive receipt and
+placed the same Unlock outside the earlier prefix and inside the
+restored prefix. The original snapshot and recovery journal retained
+their bytes, and the long-original review reproduced the same report.
+This exercises the RC3 chain and cache methods on a database copy.
+Live P2P branch selection remains open.
+[Database branch-copy verification](../evidence/rc3-v1a-database-branch-copy.json).
+
+Stage the test as `protocol/ptlc_snapshot_restore_qualification_test.go`
+in a managed copy of the pinned RC3 source. Set
+`PTLC_RC3_BRANCH_COPY_PLAN` to the private plan file. The plan selects
+the independent `ledger` copy, a fresh `cache` directory, the isolated
+`genesis`, the `chain_id`, the signed `start` and `parent` momentum
+identifiers, and the exact `short_hash`. Run
+`go test -mod=readonly -run '^TestRecordedPtlcShortSurvivesDatabaseRollbackAndRestore$' ./protocol`
+with the locked Go inputs.
+
 ### Replay a v1a archive from a new directory
 
 Keep the signed captures, journal, continuation manifests and top-level
