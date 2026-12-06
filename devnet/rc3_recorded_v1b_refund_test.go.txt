@@ -32,6 +32,7 @@ import (
 
 const pairedRefundChainID = 69138002
 const pairedRefundGenesis = "2cf76f45fc51ca7cbdfaf3841d4b426928da43e9e2fc5f5fa58435455b8a6d3b"
+const refundPeerReplayLimit = 60 * time.Second
 
 type refundCopyInput struct {
 	Ledger string `json:"ledger"`
@@ -77,10 +78,12 @@ type refundCopyState struct {
 }
 
 type refundPeerReplay struct {
-	Status             string           `json:"status"`
-	Tip                types.HashHeight `json:"tip"`
-	FirstRefusedHeight uint64           `json:"first_refused_height,omitempty"`
-	ReasonSHA256       string           `json:"reason_sha256,omitempty"`
+	Status             string            `json:"status"`
+	Tip                types.HashHeight  `json:"tip"`
+	TipAfter25Seconds  *types.HashHeight `json:"tip_after_25_seconds,omitempty"`
+	ElapsedMillis      int64             `json:"elapsed_ms"`
+	FirstRefusedHeight uint64            `json:"first_refused_height,omitempty"`
+	ReasonSHA256       string            `json:"reason_sha256,omitempty"`
 }
 
 type refundPeerImport struct {
@@ -88,8 +91,7 @@ type refundPeerImport struct {
 	refused chan refundPeerReplay
 }
 
-func (observed refundPeerImport) InsertChainMoved(batch []*nom.DetailedMomentum) (int, bool, error) {
-	index, moved, err := observed.ChainBridge.InsertChainMoved(batch)
+func (observed refundPeerImport) observeRejection(batch []*nom.DetailedMomentum, index int, err error) {
 	if err != nil {
 		report := refundPeerReplay{Status: "refused", ReasonSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(err.Error())))}
 		if index >= 0 && index < len(batch) {
@@ -101,6 +103,17 @@ func (observed refundPeerImport) InsertChainMoved(batch []*nom.DetailedMomentum)
 		default:
 		}
 	}
+}
+
+func (observed refundPeerImport) InsertChain(batch []*nom.DetailedMomentum) (int, error) {
+	index, err := observed.ChainBridge.InsertChain(batch)
+	observed.observeRejection(batch, index, err)
+	return index, err
+}
+
+func (observed refundPeerImport) InsertChainMoved(batch []*nom.DetailedMomentum) (int, bool, error) {
+	index, moved, err := observed.ChainBridge.InsertChainMoved(batch)
+	observed.observeRejection(batch, index, err)
 	return index, moved, err
 }
 
@@ -195,22 +208,33 @@ func restoreRefundCopyFromPeer(t *testing.T, target, source refundCopyNode, tip 
 		from.PeerCount() != 0 || to.PeerCount() != 0 {
 		t.Fatal("the fixture requires a new pair of isolated loopback peers")
 	}
+	start := time.Now()
 	to.AddPeer(addr)
-	for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline); {
-		if to.PeerCount() == 1 && from.PeerCount() == 1 &&
-			target.ledger.GetFrontierMomentumStore().Identifier() == tip &&
+	var tipAfter25Seconds *types.HashHeight
+	finish := func(report refundPeerReplay, front types.HashHeight) refundPeerReplay {
+		report.Tip = front
+		report.TipAfter25Seconds = tipAfter25Seconds
+		report.ElapsedMillis = time.Since(start).Milliseconds()
+		return report
+	}
+	for time.Since(start) < refundPeerReplayLimit {
+		front := target.ledger.GetFrontierMomentumStore().Identifier()
+		if tipAfter25Seconds == nil && time.Since(start) >= 25*time.Second {
+			observed := front
+			tipAfter25Seconds = &observed
+		}
+		if to.PeerCount() == 1 && from.PeerCount() == 1 && front == tip &&
 			target.ledger.GetFrontierCacheStore().Identifier() == tip {
-			return refundPeerReplay{Status: "restored", Tip: tip}
+			return finish(refundPeerReplay{Status: "restored"}, front)
 		}
 		select {
 		case report := <-refused:
-			report.Tip = target.ledger.GetFrontierMomentumStore().Identifier()
-			return report
+			return finish(report, front)
 		default:
 		}
 		time.Sleep(35 * time.Millisecond)
 	}
-	return refundPeerReplay{Status: "timed_out", Tip: target.ledger.GetFrontierMomentumStore().Identifier()}
+	return finish(refundPeerReplay{Status: "timed_out"}, target.ledger.GetFrontierMomentumStore().Identifier())
 }
 
 func restoreRetainedRefundBranch(t *testing.T, target, source refundCopyNode, fixture recordedRefundFixture) {
@@ -343,6 +367,12 @@ func TestRecordedV1bRefundRestoration(t *testing.T) {
 	startRefundCopyElection(t, &source)
 	startRefundCopyElection(t, &target)
 	fullPeer := restoreRefundCopyFromPeer(t, target, source, fixture.Original)
+	if fullPeer.Status != "restored" {
+		t.Fatalf("full refund peer replay did not restore the expected tip: %+v", fullPeer)
+	}
+	if recordedRefundCopyState(t, target, fixture, fixture.Original, creator) != start {
+		t.Fatal("the full peer replay restored a different refund state")
+	}
 	restoreRetainedRefundBranch(t, target, source, fixture)
 	restored := recordedRefundCopyState(t, target, fixture, fixture.Original, creator)
 	after := target.ledger.GetMomentumPatch(creditMomentum.Identifier())
@@ -351,7 +381,10 @@ func TestRecordedV1bRefundRestoration(t *testing.T) {
 	}
 	trimRefundCopy(t, target, fixture.PayoutOnly)
 	creditPeer := restoreRefundCopyFromPeer(t, target, source, fixture.Original)
-	if creditPeer.Status == "restored" && recordedRefundCopyState(t, target, fixture, fixture.Original, creator) != start {
+	if creditPeer.Status != "restored" {
+		t.Fatalf("creator credit peer replay did not restore the expected tip: %+v", creditPeer)
+	}
+	if recordedRefundCopyState(t, target, fixture, fixture.Original, creator) != start {
 		t.Fatal("the peer reported a restored tip with a different refund state")
 	}
 	output, err := json.Marshal(map[string]any{
@@ -359,6 +392,7 @@ func TestRecordedV1bRefundRestoration(t *testing.T) {
 		"restored": restored, "restored_momentums": fixture.Original.Height - fixture.FundedOnly.Height,
 		"credit_momentum_hash": creditMomentum.Hash, "credit_patch_sha256": hex.EncodeToString(patchDigest[:]),
 		"full_peer_replay": fullPeer, "credit_peer_replay": creditPeer,
+		"peer_replay_limit_seconds": int64(refundPeerReplayLimit / time.Second),
 	})
 	requireNoError(t, "encode selected refund-copy observations", err)
 	fmt.Printf("PTLC_RC3_RECORDED_REFUND_COPY %s\n", output)

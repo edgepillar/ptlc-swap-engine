@@ -32,6 +32,7 @@ journal gives no authority to the receipt digest by itself.
   [NoM refund credit across valid branch changes](evidence/rc3-v1b-nom-refund-branch-selection.json).
   [NoM refund recovery after signing and publication interruptions](evidence/rc3-v1b-nom-refund-publication-interruption.json).
   [Recorded paired refund after NoM rollback and restoration](evidence/rc3-v1b-recorded-paired-refund-restore.json).
+  [Complete peer replay of the recorded NoM refund](evidence/rc3-v1b-recorded-paired-refund-peer-replay.json).
 
 The current engine replayed the retained v1a credits, the standalone
 v1b Bitcoin claim and both local views of the v1b paired refund. The v1a

@@ -994,9 +994,15 @@ its stored state patches reproduced the original ledger, cache and credit
 patch digest.
 
 A separate loopback peer caught up from 1246 to 1256 and restored the
-same credit. The full peer replay starting at 1229 timed out after
-reaching 1230. Its original attempt is retained. Restoring from the
-stored patches covers that range offline.
+same credit. The original full peer attempt starting at 1229 timed out
+after 25 seconds at momentum 1230. A follow-up test used a 60-second
+limit and recorded the frontier at the previous cutoff. The receiving
+peer was again at 1230 after 25 seconds and reached the exact signed
+1256 tip after 38.481 seconds. The historical refund entry, account
+credit, balance and cache matched the original state. The credit-only
+replay also passed. The timeout and the successful replay have separate
+evidence records.
+[Complete recorded refund peer replay](../evidence/rc3-v1b-recorded-paired-refund-peer-replay.json).
 
 The native paired reader authenticated the signed NoM prefixes from
 both original roles and held the Bitcoin refund proof fixed. Before
@@ -1058,9 +1064,8 @@ production reader then replays those histories from the original proof
 inputs. The NoM branch check above uses synthetic RC3 ledgers over
 loopback. The isolated devnet run above exercises NoM signing and
 submission interruptions on a fresh Type-2 entry. The recorded paired
-refund has a separate rollback and restore check. Full peer replay
-through the recorded contract receive and a competing branch on the
-paired devnet remain open.
+refund has separate rollback, patch restoration and full peer replay
+checks. A competing branch on the paired devnet remains open.
 
 ## Plan a longer capture
 
