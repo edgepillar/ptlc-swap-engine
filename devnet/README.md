@@ -585,6 +585,25 @@ This result covers the fixed-recipient synthetic fixture on the isolated
 chain. Application and core qualification remain `NO_GO`.
 [Early v1a settlement evidence](../evidence/rc3-v1a-early-settlement.json).
 
+### Restart short witness discovery after a read interruption
+
+The scanner retrieved the short Create and the original short Unlock
+from a running isolated RC3 node through a read-only relay. Two RC3 roles
+returned the historical confirmation at momentum 3870. The native
+handoff settlement check bound the same Unlock to its signed archive.
+
+Truncating the second RPC reply left one complete response in a sealed
+incomplete attempt. Killing the scanner after its second request left
+one synced response in an unsealed attempt. Both attempts refused replay
+as a complete scan and reuse of their identifiers.
+
+A fresh attempt retrieved both responses and verified the same public
+short witness. Replay after shutting down the relay produced identical
+scan report bytes. The strict journal match check refused the new RPC
+receipt because its digest differed from the recorded charge. The
+original journal and the local view log remained byte-identical.
+[Live RC3 scan interruption evidence](../evidence/rc3-v1a-short-scan-interruption.json).
+
 ### Replay a v1a archive from a new directory
 
 Keep the signed captures, journal, continuation manifests and top-level
