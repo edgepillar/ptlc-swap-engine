@@ -654,7 +654,6 @@ placed the same Unlock outside the earlier prefix and inside the
 restored prefix. The original snapshot and recovery journal retained
 their bytes, and the long-original review reproduced the same report.
 This exercises the RC3 chain and cache methods on a database copy.
-Live P2P branch selection remains open.
 [Database branch-copy verification](../evidence/rc3-v1a-database-branch-copy.json).
 
 Stage the test as `protocol/ptlc_snapshot_restore_qualification_test.go`
@@ -665,6 +664,28 @@ the independent `ledger` copy, a fresh `cache` directory, the isolated
 identifiers, and the exact `short_hash`. Run
 `go test -mod=readonly -run '^TestRecordedPtlcShortSurvivesDatabaseRollbackAndRestore$' ./protocol`
 with the locked Go inputs.
+
+### Select and restore a valid PTLC branch over loopback libp2p
+
+The [loopback branch test](rc3_loopback_branch_test.go.txt) runs the RC3
+protocol manager and libp2p transport against valid signed branches from
+the synthetic test genesis. Each connection is confined to loopback.
+The branches share a funded fixed-recipient BIP340 entry through
+momentum 22. The initial branch includes the Unlock at 23 and reaches
+24. The competing branch reaches 25, displaces the Unlock confirmation
+and restores the entry. The original branch's extension to 26 restores
+the exact confirmation at 23. The ledger and derived cache agree at
+each selected frontier.
+
+Stage the overlay as `vm/embedded/tests/ptlc_loopback_branch_test.go`
+in a managed copy of the pinned RC3 source. Run the exact test with the
+locked Go modules.
+
+```sh
+go test -mod=readonly -run '^TestPtlcValidBranchesConvergeOverLoopbackPeers$' ./vm/embedded/tests
+```
+
+[Loopback peer branch evidence](../evidence/rc3-loopback-peer-branch-selection.json).
 
 ### Replay a v1a archive from a new directory
 
@@ -926,8 +947,8 @@ receipt as `comparison.bcmp`. Run the exact test
 `bitcoin::evidence_history::tests::bitcoin_evidence_history_recovers_after_actual_process_death`.
 It creates a separate history for each interruption boundary. The
 production reader then replays those histories from the original proof
-inputs. Live NoM reorg and process interruption at live signing and
-submission boundaries remain open.
+inputs. The paired v1b flow still requires a live NoM reorg check and
+process interruption checks for signing and submission.
 
 ## Plan a longer capture
 

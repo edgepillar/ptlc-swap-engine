@@ -1,0 +1,214 @@
+package tests
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/zenon-network/go-zenon/chain"
+	g "github.com/zenon-network/go-zenon/chain/genesis/mock"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/types"
+	transport "github.com/zenon-network/go-zenon/p2p/libp2p"
+	"github.com/zenon-network/go-zenon/protocol"
+	"github.com/zenon-network/go-zenon/verifier"
+	"github.com/zenon-network/go-zenon/vm"
+	"github.com/zenon-network/go-zenon/vm/constants"
+	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+	"github.com/zenon-network/go-zenon/zenon/mock"
+)
+
+type ptlcPeerBranch struct {
+	node   mock.MockZenon
+	fork   types.HashHeight
+	entry  types.Hash
+	unlock types.Hash
+}
+
+func buildPtlcPeerBranch(t *testing.T, key *btcec.PrivateKey, reveal bool, height uint64) ptlcPeerBranch {
+	t.Helper()
+	node := mock.NewMockZenon(t)
+	t.Cleanup(node.StopPanic)
+	activatePtlc(t, node)
+	start := momentumAtHeight(t, node, 20)
+	create := node.InsertSendBlock(&nom.AccountBlock{
+		Address:       g.User1.Address,
+		ToAddress:     types.PtlcContract,
+		TokenStandard: types.ZnnTokenStandard,
+		Amount:        big.NewInt(g.Zexp),
+		Data: definition.ABIPtlc.PackMethodPanic(definition.CreatePtlcMethodName,
+			int64(start.TimestampUnix+3600), definition.PointTypeBIP340,
+			schnorr.SerializePubKey(key.PubKey()), g.User2.Address),
+	}, nil, mock.SkipVmChanges)
+	node.InsertMomentumsTo(22)
+	fork := node.Chain().GetFrontierMomentumStore()
+	entry, err := definition.GetPtlcInfo(fork.GetAccountStore(types.PtlcContract).Storage(), create.Hash)
+	if err != nil || entry == nil || entry.Destination != g.User2.Address || entry.PointType != definition.PointTypeBIP340 {
+		t.Fatalf("fixed-recipient PTLC was not funded at the common frontier: %v", err)
+	}
+	branch := ptlcPeerBranch{node: node, fork: fork.Identifier(), entry: create.Hash}
+	if reveal {
+		message := definition.GetPtlcUnlockMessage(start.ChainIdentifier, definition.PointTypeBIP340, create.Hash, g.User2.Address)
+		sig, err := schnorr.Sign(key, message)
+		if err != nil {
+			t.Fatalf("sign the synthetic fixture: %v", err)
+		}
+		unlock := node.InsertSendBlock(&nom.AccountBlock{
+			Address: g.User2.Address, ToAddress: types.PtlcContract, Amount: new(big.Int),
+			Data: definition.ABIPtlc.PackMethodPanic(definition.UnlockPtlcMethodName, create.Hash, sig.Serialize()),
+		}, nil, mock.SkipVmChanges)
+		branch.unlock = unlock.Hash
+	}
+	node.InsertMomentumsTo(height)
+	return branch
+}
+
+type ptlcLoopbackLedger struct {
+	chain.Chain
+	rollbacks int
+}
+
+func (c *ptlcLoopbackLedger) RollbackTo(lock sync.Locker, ancestor types.HashHeight) error {
+	if err := c.Chain.RollbackTo(lock, ancestor); err != nil {
+		return err
+	}
+	c.rollbacks++
+	return nil
+}
+
+func ptlcLoopbackBridge(node mock.MockZenon, ledger chain.Chain) protocol.ChainBridge {
+	consensus := node.Consensus()
+	return protocol.NewChainBridge(ledger, consensus, verifier.NewVerifier(ledger, consensus, vm.CanonicalBasePlasma),
+		vm.NewSupervisor(ledger, consensus))
+}
+
+func connectPtlcPeerBranches(t *testing.T, local, source ptlcPeerBranch, networkID uint64) int {
+	t.Helper()
+	counted := &ptlcLoopbackLedger{Chain: local.node.Chain()}
+	localBridge := ptlcLoopbackBridge(local.node, counted)
+	sourceBridge := ptlcLoopbackBridge(source.node, source.node.Chain())
+	localManager := protocol.NewProtocolManager(1, networkID, localBridge)
+	sourceManager := protocol.NewProtocolManager(1, networkID, sourceBridge)
+	localManager.Start()
+	defer localManager.Stop()
+	sourceManager.Start()
+	defer sourceManager.Stop()
+
+	listen := func(program *protocol.ProtocolManager, noDial bool) *transport.Server {
+		key, err := ethcrypto.GenerateKey()
+		if err != nil {
+			t.Fatalf("create an ephemeral peer identity: %v", err)
+		}
+		host := &transport.Server{
+			PrivateKey: key, MaxPeers: 2, ListenAddr: "127.0.0.1:0",
+			Protocols: program.SubProtocols, NoDial: noDial,
+		}
+		if err := host.Start(); err != nil {
+			t.Fatalf("start the loopback peer: %v", err)
+		}
+		return host
+	}
+	origin := listen(sourceManager, true)
+	defer origin.Stop()
+	target := listen(localManager, false)
+	defer target.Stop()
+	addr := origin.Self()
+	if !addr.IP.IsLoopback() || addr.TCP == 0 || !target.Self().IP.IsLoopback() ||
+		target.PeerCount() != 0 || origin.PeerCount() != 0 {
+		t.Fatal("the unconnected peer listeners must be loopback-only")
+	}
+
+	want := source.node.Chain().GetFrontierMomentumStore().Identifier()
+	target.AddPeer(addr)
+	for end := time.Now().Add(25 * time.Second); time.Now().Before(end); {
+		if target.PeerCount() == 1 && origin.PeerCount() == 1 &&
+			local.node.Chain().GetFrontierMomentumStore().Identifier() == want &&
+			local.node.Chain().GetFrontierCacheStore().Identifier() == want {
+			// The loopback transport joins its handlers on stop before the
+			// rollback counter is read back by the test.
+			target.Stop()
+			origin.Stop()
+			localManager.Stop()
+			sourceManager.Stop()
+			return counted.rollbacks
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("the peer did not synchronize the longer branch, target peers %d, source peers %d, target frontier %v, source frontier %v",
+		target.PeerCount(), origin.PeerCount(), local.node.Chain().GetFrontierMomentumStore().Identifier(), want)
+	return 0
+}
+
+func ptlcPeerState(t *testing.T, b ptlcPeerBranch, reveal types.Hash, included bool) map[string]any {
+	t.Helper()
+	st := b.node.Chain().GetFrontierMomentumStore()
+	head := st.Identifier()
+	cache := b.node.Chain().GetFrontierCacheStore().Identifier()
+	if head != cache {
+		t.Fatal("ledger and derived cache disagree")
+	}
+	pos, err := st.GetBlockConfirmationHeight(reveal)
+	if err != nil || (pos != 0) != included {
+		t.Fatalf("unexpected signed Unlock confirmation: %v", err)
+	}
+	_, err = definition.GetPtlcInfo(st.GetAccountStore(types.PtlcContract).Storage(), b.entry)
+	if (included && !errors.Is(err, constants.ErrDataNonExistent)) || (!included && err != nil) {
+		t.Fatalf("unexpected funded entry state: %v", err)
+	}
+	return map[string]any{"height": head.Height, "hash": head.Hash.String(),
+		"unlock_confirmation_height": pos, "entry_present": !included}
+}
+
+func TestPtlcValidBranchesConvergeOverLoopbackPeers(t *testing.T) {
+	var privateFixture [32]byte
+	privateFixture[31] = 23
+	key, _ := btcec.PrivKeyFromBytes(privateFixture[:])
+	defer key.Zero()
+
+	local := buildPtlcPeerBranch(t, key, true, 24)
+	replacement := buildPtlcPeerBranch(t, key, false, 25)
+	restoration := buildPtlcPeerBranch(t, key, true, 26)
+	if replacement.fork != local.fork || restoration.fork != local.fork ||
+		replacement.entry != local.entry || restoration.entry != local.entry ||
+		restoration.unlock != local.unlock || local.unlock.IsZero() {
+		t.Fatal("fixture branches must share a funded prefix and exact original Unlock")
+	}
+	for _, h := range []uint64{23, 24} {
+		original := momentumAtHeight(t, local.node, h).Hash
+		if momentumAtHeight(t, restoration.node, h).Hash != original ||
+			momentumAtHeight(t, replacement.node, h).Hash == original {
+			t.Fatal("the branches do not have the expected divergence and restoration")
+		}
+	}
+	initial := ptlcPeerState(t, local, local.unlock, true)
+	alternative := ptlcPeerState(t, replacement, local.unlock, false)
+	reinstated := ptlcPeerState(t, restoration, local.unlock, true)
+	networkID := momentumAtHeight(t, local.node, 1).ChainIdentifier
+	rollback := connectPtlcPeerBranches(t, local, replacement, networkID)
+	replaced := ptlcPeerState(t, local, local.unlock, false)
+	restore := connectPtlcPeerBranches(t, local, restoration, networkID)
+	recovered := ptlcPeerState(t, local, local.unlock, true)
+
+	if rollback != 1 || restore != 1 || replaced["hash"] != alternative["hash"] ||
+		recovered["hash"] != reinstated["hash"] || recovered["unlock_confirmation_height"] != initial["unlock_confirmation_height"] {
+		t.Fatal("expected two peer-driven branch replacements and restoration of the original confirmation")
+	}
+	result := map[string]any{
+		"common_height": local.fork.Height, "common_hash": local.fork.Hash.String(), "entry_hash": local.entry.String(),
+		"unlock_hash": local.unlock.String(), "chain_id": networkID, "original": initial, "replaced": replaced,
+		"restored": recovered, "replacements": rollback + restore,
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("PTLC_LOOPBACK_PEER_REORG %s\n", data)
+}
