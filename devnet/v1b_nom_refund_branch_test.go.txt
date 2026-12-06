@@ -1,0 +1,254 @@
+package tests
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"slices"
+	"testing"
+
+	g "github.com/zenon-network/go-zenon/chain/genesis/mock"
+	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/vm/constants"
+	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+	"github.com/zenon-network/go-zenon/zenon/mock"
+)
+
+const v1bPeerRefundAmount = int64(100_000_000)
+
+type v1bRefundStage uint8
+
+const (
+	v1bRefundFunded v1bRefundStage = iota
+	v1bRefundPayout
+	v1bRefundCredited
+)
+
+type v1bPeerBalances struct {
+	creator, contract, recipient int64
+}
+
+type v1bPeerRefundBlocks struct {
+	reclaim, contractReceive, payout, credit types.Hash
+}
+
+type v1bPeerRefundBranch struct {
+	node   mock.MockZenon
+	fork   types.HashHeight
+	entry  types.Hash
+	expiry int64
+	funded v1bPeerBalances
+	blocks v1bPeerRefundBlocks
+}
+
+type v1bPeerRefundView struct {
+	Height         uint64     `json:"height"`
+	Hash           types.Hash `json:"hash"`
+	ReclaimHeight  uint64     `json:"reclaim_height"`
+	ReceiveHeight  uint64     `json:"contract_receive_height"`
+	PayoutHeight   uint64     `json:"payout_height"`
+	CreditHeight   uint64     `json:"creator_credit_height"`
+	EntryPresent   bool       `json:"entry_present"`
+	PayoutPending  bool       `json:"payout_pending"`
+	CreatorDelta   int64      `json:"creator_balance_delta_base_units"`
+	ContractDelta  int64      `json:"contract_balance_delta_base_units"`
+	RecipientDelta int64      `json:"recipient_balance_delta_base_units"`
+}
+
+func v1bPeerRefundBalances(t *testing.T, node mock.MockZenon) v1bPeerBalances {
+	t.Helper()
+	store := node.Chain().GetFrontierMomentumStore()
+	readBalance := func(address types.Address) int64 {
+		balance, err := store.GetAccountStore(address).GetBalance(types.QsrTokenStandard)
+		if err != nil || balance == nil || !balance.IsInt64() {
+			t.Fatalf("read the selected QSR balance: %v", err)
+		}
+		return balance.Int64()
+	}
+	return v1bPeerBalances{creator: readBalance(g.User1.Address), contract: readBalance(types.PtlcContract), recipient: readBalance(g.User2.Address)}
+}
+
+func makeV1bPeerRefundBranch(t *testing.T, point []byte, stage v1bRefundStage, height uint64) v1bPeerRefundBranch {
+	t.Helper()
+	node := mock.NewMockZenon(t)
+	t.Cleanup(node.StopPanic)
+	activatePtlc(t, node)
+	unfunded := v1bPeerRefundBalances(t, node)
+	expiry := int64(momentumAtHeight(t, node, 20).TimestampUnix) + 30
+	create := node.InsertSendBlock(&nom.AccountBlock{
+		Address: g.User1.Address, ToAddress: types.PtlcContract, TokenStandard: types.QsrTokenStandard,
+		Amount: big.NewInt(v1bPeerRefundAmount),
+		Data: definition.ABIPtlc.PackMethodPanic(definition.CreatePtlcMethodName,
+			expiry, definition.PointTypeSecp256k1Point, point, g.User2.Address),
+	}, nil, mock.SkipVmChanges)
+	node.InsertMomentumsTo(24)
+
+	store := node.Chain().GetFrontierMomentumStore()
+	storage := store.GetAccountStore(types.PtlcContract).Storage()
+	entry, err := definition.GetPtlcInfo(storage, create.Hash)
+	if err != nil || entry == nil || entry.TimeLocked != g.User1.Address || entry.Destination != g.User2.Address ||
+		entry.TokenStandard != types.QsrTokenStandard || entry.Amount.Cmp(big.NewInt(v1bPeerRefundAmount)) != 0 ||
+		entry.PointType != definition.PointTypeSecp256k1Point || !bytes.Equal(entry.PointLock, point) ||
+		entry.ExpirationTime != expiry || int64(momentumAtHeight(t, node, 24).TimestampUnix) < expiry {
+		t.Fatalf("the common frontier must contain the expired funded v1b entry: %v", err)
+	}
+	if _, err := definition.GetPtlcReclaimLock(storage, create.Hash); !errors.Is(err, constants.ErrDataNonExistent) {
+		t.Fatalf("the fixture must permit the creator's ordinary Reclaim: %v", err)
+	}
+	funded := v1bPeerRefundBalances(t, node)
+	if funded != (v1bPeerBalances{creator: unfunded.creator - v1bPeerRefundAmount,
+		contract: unfunded.contract + v1bPeerRefundAmount, recipient: unfunded.recipient}) {
+		t.Fatal("the common frontier must hold the selected creator's escrow")
+	}
+	branch := v1bPeerRefundBranch{node: node, fork: store.Identifier(), entry: create.Hash, expiry: expiry, funded: funded}
+
+	if stage != v1bRefundFunded {
+		send := node.InsertSendBlock(&nom.AccountBlock{
+			Address: g.User1.Address, ToAddress: types.PtlcContract, Amount: new(big.Int),
+			Data: definition.ABIPtlc.PackMethodPanic(definition.ReclaimPtlcMethodName, branch.entry),
+		}, nil, mock.SkipVmChanges)
+		node.InsertMomentumsTo(26)
+		selected := node.Chain().GetFrontierMomentumStore()
+		receive, err := selected.GetBlockWhichReceives(send.Hash)
+		if err != nil || receive == nil || receive.BlockType != nom.BlockTypeContractReceive ||
+			receive.Address != types.PtlcContract || receive.FromBlockHash != send.Hash ||
+			!bytes.Equal(receive.Data, []byte{0, 0, 0, 0, 0, 0, 0, 1}) || len(receive.DescendantBlocks) != 1 {
+			t.Fatalf("the confirmed Reclaim must have a successful contract receive with one payout: %v", err)
+		}
+		payout := receive.DescendantBlocks[0]
+		if payout.BlockType != nom.BlockTypeContractSend || payout.Hash.IsZero() || payout.Address != types.PtlcContract ||
+			payout.ToAddress != g.User1.Address || payout.TokenStandard != types.QsrTokenStandard ||
+			payout.Amount.Cmp(big.NewInt(v1bPeerRefundAmount)) != 0 {
+			t.Fatal("the contract must pay the exact QSR refund to the creator")
+		}
+		branch.blocks = v1bPeerRefundBlocks{reclaim: send.Hash, contractReceive: receive.Hash, payout: payout.Hash}
+		if stage == v1bRefundCredited {
+			userReceive := node.InsertReceiveBlock(payout.Header(), nil, nil, mock.SkipVmChanges)
+			if userReceive.BlockType != nom.BlockTypeUserReceive || userReceive.Address != g.User1.Address ||
+				userReceive.FromBlockHash != payout.Hash || userReceive.Hash.IsZero() {
+				t.Fatal("the liquid credit must receive the selected payout")
+			}
+			branch.blocks.credit = userReceive.Hash
+		}
+	}
+	node.InsertMomentumsTo(height)
+	return branch
+}
+
+func v1bRefundPeerView(t *testing.T, branch v1bPeerRefundBranch, selected v1bPeerRefundBlocks) v1bPeerRefundView {
+	t.Helper()
+	store := branch.node.Chain().GetFrontierMomentumStore()
+	head := store.Identifier()
+	if branch.node.Chain().GetFrontierCacheStore().Identifier() != head {
+		t.Fatal("selected ledger and derived cache disagree")
+	}
+	confirmation := func(block types.Hash) uint64 {
+		height, err := store.GetBlockConfirmationHeight(block)
+		if err != nil {
+			t.Fatalf("look up selected confirmation: %v", err)
+		}
+		return height
+	}
+	_, err := definition.GetPtlcInfo(store.GetAccountStore(types.PtlcContract).Storage(), branch.entry)
+	if err != nil && !errors.Is(err, constants.ErrDataNonExistent) {
+		t.Fatalf("look up selected entry: %v", err)
+	}
+	entryPresent := err == nil
+	pending, err := store.GetAccountMailbox(g.User1.Address).GetUnreceivedAccountBlockHashes(64)
+	if err != nil {
+		t.Fatalf("look up the creator's pending receives: %v", err)
+	}
+	credit, err := store.GetBlockWhichReceives(selected.payout)
+	if err != nil {
+		t.Fatalf("look up the receive linked to the selected payout: %v", err)
+	}
+	balances := v1bPeerRefundBalances(t, branch.node)
+	result := v1bPeerRefundView{
+		Height: head.Height, Hash: head.Hash, ReclaimHeight: confirmation(selected.reclaim),
+		ReceiveHeight: confirmation(selected.contractReceive), PayoutHeight: confirmation(selected.payout),
+		CreditHeight: confirmation(selected.credit), EntryPresent: entryPresent, PayoutPending: slices.Contains(pending, selected.payout),
+		CreatorDelta: balances.creator - branch.funded.creator, ContractDelta: balances.contract - branch.funded.contract,
+		RecipientDelta: balances.recipient - branch.funded.recipient,
+	}
+	if (result.CreditHeight != 0) != (credit != nil) || (credit != nil && credit.Hash != selected.credit) {
+		t.Fatal("confirmed creator credit and payout backlink must agree")
+	}
+	return result
+}
+
+func TestPtlcV1bRefundFollowsLoopbackBranchSelection(t *testing.T) {
+	// This public point matches the separate synthetic v1b paired refund.
+	point, err := hex.DecodeString("02e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := makeV1bPeerRefundBranch(t, point, v1bRefundCredited, 28)
+	payoutOnly := makeV1bPeerRefundBranch(t, point, v1bRefundPayout, 29)
+	fundedOnly := makeV1bPeerRefundBranch(t, point, v1bRefundFunded, 30)
+	restoration := makeV1bPeerRefundBranch(t, point, v1bRefundCredited, 31)
+	selected := target.blocks
+	for _, source := range []v1bPeerRefundBranch{payoutOnly, fundedOnly, restoration} {
+		if source.fork != target.fork || source.entry != target.entry || source.expiry != target.expiry || source.funded != target.funded {
+			t.Fatal("every source must share the same expired funded prefix")
+		}
+	}
+	if restoration.blocks != selected || payoutOnly.blocks != (v1bPeerRefundBlocks{
+		reclaim: selected.reclaim, contractReceive: selected.contractReceive, payout: selected.payout,
+	}) {
+		t.Fatal("the longer branches must carry the exact retained signed placements")
+	}
+	original := v1bRefundPeerView(t, target, selected)
+	expectedCredit := v1bPeerRefundView{
+		Height: original.Height, Hash: original.Hash, ReclaimHeight: 25, ReceiveHeight: 26, PayoutHeight: 26, CreditHeight: 27,
+		CreatorDelta: v1bPeerRefundAmount, ContractDelta: -v1bPeerRefundAmount,
+	}
+	if original != expectedCredit {
+		t.Fatalf("unexpected starting refund and single creator credit: %+v", original)
+	}
+
+	chainID := momentumAtHeight(t, target.node, 1).ChainIdentifier
+	replace := func(source v1bPeerRefundBranch) v1bPeerRefundView {
+		t.Helper()
+		if count := connectPtlcPeerBranches(t, target.node, source.node, chainID); count != 1 {
+			t.Fatalf("expected one update through the peer using a longer valid branch, got %d", count)
+		}
+		got := v1bRefundPeerView(t, target, selected)
+		if want := v1bRefundPeerView(t, source, selected); got != want {
+			t.Fatalf("the receiving peer did not adopt the exact source state: %+v, want %+v", got, want)
+		}
+		return got
+	}
+
+	withoutCredit := replace(payoutOnly)
+	if withoutCredit != (v1bPeerRefundView{
+		Height: 29, Hash: withoutCredit.Hash, ReclaimHeight: 25, ReceiveHeight: 26, PayoutHeight: 26,
+		PayoutPending: true, ContractDelta: -v1bPeerRefundAmount,
+	}) {
+		t.Fatalf("the payout must become pending when the creditor receive disappears: %+v", withoutCredit)
+	}
+	withoutReclaim := replace(fundedOnly)
+	if withoutReclaim != (v1bPeerRefundView{Height: 30, Hash: withoutReclaim.Hash, EntryPresent: true}) {
+		t.Fatalf("the expired entry and escrow must return when Reclaim disappears: %+v", withoutReclaim)
+	}
+	restored := replace(restoration)
+	expectedCredit.Height, expectedCredit.Hash = 31, restored.Hash
+	if restored != expectedCredit {
+		t.Fatalf("the original reclaim, payout and single credit must return: %+v", restored)
+	}
+
+	result := map[string]any{
+		"chain_id": chainID, "common_height": target.fork.Height, "common_hash": target.fork.Hash, "entry_hash": target.entry,
+		"refund_amount_base_units": v1bPeerRefundAmount, "reclaim_hash": selected.reclaim, "contract_receive_hash": selected.contractReceive,
+		"payout_hash": selected.payout, "creator_credit_hash": selected.credit, "branch_replacements": 3,
+		"original": original, "payout_only": withoutCredit, "funded_only": withoutReclaim, "restored": restored,
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("PTLC_V1B_REFUND_PEER_REORG %s\n", data)
+}

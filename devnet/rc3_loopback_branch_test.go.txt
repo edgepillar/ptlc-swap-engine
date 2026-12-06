@@ -90,11 +90,11 @@ func ptlcLoopbackBridge(node mock.MockZenon, ledger chain.Chain) protocol.ChainB
 		vm.NewSupervisor(ledger, consensus))
 }
 
-func connectPtlcPeerBranches(t *testing.T, local, source ptlcPeerBranch, networkID uint64) int {
+func connectPtlcPeerBranches(t *testing.T, local, source mock.MockZenon, networkID uint64) int {
 	t.Helper()
-	counted := &ptlcLoopbackLedger{Chain: local.node.Chain()}
-	localBridge := ptlcLoopbackBridge(local.node, counted)
-	sourceBridge := ptlcLoopbackBridge(source.node, source.node.Chain())
+	counted := &ptlcLoopbackLedger{Chain: local.Chain()}
+	localBridge := ptlcLoopbackBridge(local, counted)
+	sourceBridge := ptlcLoopbackBridge(source, source.Chain())
 	localManager := protocol.NewProtocolManager(1, networkID, localBridge)
 	sourceManager := protocol.NewProtocolManager(1, networkID, sourceBridge)
 	localManager.Start()
@@ -126,12 +126,12 @@ func connectPtlcPeerBranches(t *testing.T, local, source ptlcPeerBranch, network
 		t.Fatal("the unconnected peer listeners must be loopback-only")
 	}
 
-	want := source.node.Chain().GetFrontierMomentumStore().Identifier()
+	want := source.Chain().GetFrontierMomentumStore().Identifier()
 	target.AddPeer(addr)
 	for end := time.Now().Add(25 * time.Second); time.Now().Before(end); {
 		if target.PeerCount() == 1 && origin.PeerCount() == 1 &&
-			local.node.Chain().GetFrontierMomentumStore().Identifier() == want &&
-			local.node.Chain().GetFrontierCacheStore().Identifier() == want {
+			local.Chain().GetFrontierMomentumStore().Identifier() == want &&
+			local.Chain().GetFrontierCacheStore().Identifier() == want {
 			// The loopback transport joins its handlers on stop before the
 			// rollback counter is read back by the test.
 			target.Stop()
@@ -143,7 +143,7 @@ func connectPtlcPeerBranches(t *testing.T, local, source ptlcPeerBranch, network
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatalf("the peer did not synchronize the longer branch, target peers %d, source peers %d, target frontier %v, source frontier %v",
-		target.PeerCount(), origin.PeerCount(), local.node.Chain().GetFrontierMomentumStore().Identifier(), want)
+		target.PeerCount(), origin.PeerCount(), local.Chain().GetFrontierMomentumStore().Identifier(), want)
 	return 0
 }
 
@@ -192,9 +192,9 @@ func TestPtlcValidBranchesConvergeOverLoopbackPeers(t *testing.T) {
 	alternative := ptlcPeerState(t, replacement, local.unlock, false)
 	reinstated := ptlcPeerState(t, restoration, local.unlock, true)
 	networkID := momentumAtHeight(t, local.node, 1).ChainIdentifier
-	rollback := connectPtlcPeerBranches(t, local, replacement, networkID)
+	rollback := connectPtlcPeerBranches(t, local.node, replacement.node, networkID)
 	replaced := ptlcPeerState(t, local, local.unlock, false)
-	restore := connectPtlcPeerBranches(t, local, restoration, networkID)
+	restore := connectPtlcPeerBranches(t, local.node, restoration.node, networkID)
 	recovered := ptlcPeerState(t, local, local.unlock, true)
 
 	if rollback != 1 || restore != 1 || replaced["hash"] != alternative["hash"] ||

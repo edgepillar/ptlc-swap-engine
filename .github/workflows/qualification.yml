@@ -127,6 +127,10 @@ jobs:
               install -m 0644 "ptlc-swap-engine/devnet/${file}.go.txt" \
                 "go-zenon/cmd/ptlc-patch-export/${file}.go"
             done
+            for file in rc3_loopback_branch v1b_nom_refund_branch; do
+              install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
+                "go-zenon/vm/embedded/tests/research_ptlc_${file}_test.go"
+            done
           fi
       - name: Fetch module inputs
         working-directory: go-zenon
@@ -143,3 +147,12 @@ jobs:
         working-directory: go-zenon
         run: |
           GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 ./cmd/ptlc-patch-export
+      - name: Run RC3 loopback branch tests
+        if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
+        shell: bash
+        working-directory: go-zenon
+        run: |
+          # Publish test status and fixture results without peer transport diagnostics.
+          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 -timeout=135s \
+            -run '^TestPtlc(ValidBranchesConvergeOverLoopbackPeers|V1bRefundFollowsLoopbackBranchSelection)$' ./vm/embedded/tests \
+            | sed -n -E '/^--- (PASS|FAIL): TestPtlc/p; /^PTLC_(LOOPBACK_PEER_REORG|V1B_REFUND_PEER_REORG) /p; /^FAIL/p'

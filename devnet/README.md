@@ -925,6 +925,29 @@ original archive, intent, supervisor reply and runtime streams remain
 in private evidence custody.
 [Paired refund publication evidence](../evidence/bitcoin-v1b-refund-publication-interruption.json).
 
+### Track the NoM refund across loopback branch changes
+
+Four RC3 mock ledgers shared an expired 1 QSR Type-2 entry at momentum
+24. The fixture used the public point from the paired refund. The actual
+libp2p chain bridge selected three successive longer branches on loopback.
+The original branch confirmed the Reclaim at 25, the contract receive and
+payout at 26, and the creator's account receive at 27.
+
+On the branch at 29, the contract payout stayed confirmed and returned
+to the creator's pending receives. The account credit disappeared. On the
+branch at 30, the Reclaim and payout also disappeared and the expired entry
+and escrow returned. The branch at 31 restored those exact blocks and one
+creator credit. The fixed recipient's QSR balance matched at every frontier.
+[NoM refund branch evidence](../evidence/rc3-v1b-nom-refund-branch-selection.json).
+
+Stage both loopback test overlays as Go test files in `vm/embedded/tests`
+of the pinned RC3 checkout. The RC3 CI profile selects both tests.
+
+```sh
+go test -mod=readonly -count=1 \
+  -run '^TestPtlc(ValidBranchesConvergeOverLoopbackPeers|V1bRefundFollowsLoopbackBranchSelection)$' ./vm/embedded/tests
+```
+
 ### Replay a competing Bitcoin branch
 
 A fresh Bitcoin Core 30.5 regtest restored the retained 105-block claim
@@ -969,8 +992,9 @@ receipt as `comparison.bcmp`. Run the exact test
 `bitcoin::evidence_history::tests::bitcoin_evidence_history_recovers_after_actual_process_death`.
 It creates a separate history for each interruption boundary. The
 production reader then replays those histories from the original proof
-inputs. A live NoM reorg check and process interruption checks for v1b
-signing and NoM submission remain open.
+inputs. The NoM branch check above uses synthetic RC3 ledgers over
+loopback. The paired devnet still needs a branch change and process
+interruption checks for v1b signing and NoM submission.
 
 ## Plan a longer capture
 
