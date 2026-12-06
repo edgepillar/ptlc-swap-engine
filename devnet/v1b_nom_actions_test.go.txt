@@ -377,7 +377,7 @@ func TestPtlcV1bPreparedNomRefundCredit(t *testing.T) {
 	}
 }
 
-func v1bEmitNomAction(t *testing.T, path, operation string) {
+func v1bPrepareQuotedNomAction(t *testing.T, path, operation string) *nom.AccountBlock {
 	t.Helper()
 	file, err := os.Open(path)
 	if err != nil {
@@ -433,6 +433,11 @@ func v1bEmitNomAction(t *testing.T, path, operation string) {
 	if err != nil || !bytes.Equal(block.Data, selected.Calldata) {
 		t.Fatal("the v1b action differs from the quoted calldata")
 	}
+	return block
+}
+
+func v1bEncodeNomAction(t *testing.T, block *nom.AccountBlock) ([]byte, []byte) {
+	t.Helper()
 	original, err := block.Serialize()
 	if err != nil {
 		t.Fatal("the exact v1b action could not be encoded")
@@ -444,5 +449,12 @@ func v1bEmitNomAction(t *testing.T, path, operation string) {
 	if err != nil {
 		t.Fatal("the v1b action envelope could not be encoded")
 	}
+	return original, wire
+}
+
+func v1bEmitNomAction(t *testing.T, path, operation string) {
+	t.Helper()
+	block := v1bPrepareQuotedNomAction(t, path, operation)
+	_, wire := v1bEncodeNomAction(t, block)
 	t.Logf("prepared_v1b_nom_%s=%s", operation, wire)
 }

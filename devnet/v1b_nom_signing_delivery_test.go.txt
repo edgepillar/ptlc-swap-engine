@@ -1,0 +1,39 @@
+package genesis_test
+
+import (
+	"bufio"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/zenon-network/go-zenon/common/types"
+)
+
+func TestPtlcV1bNomRefundSigningDelivery(t *testing.T) {
+	path := os.Getenv("PTLC_V1B_NOM_REFUND_SIGNING_PLAN")
+	if path == "" {
+		t.Skip("select a local synthetic v1b refund signing plan")
+	}
+	operation := os.Getenv("PTLC_V1B_NOM_REFUND_SIGNING_ACTION")
+	if operation != "reclaim" && operation != "refund-credit" {
+		t.Fatal("the delivery test requires the selected v1b Reclaim or creator credit")
+	}
+	block := v1bPrepareQuotedNomAction(t, path, operation)
+	if block.Hash != block.ComputeHash() || types.PubKeyToAddress(block.PublicKey) != block.Address ||
+		!ed25519.Verify(block.PublicKey, block.Hash[:], block.Signature) {
+		t.Fatal("the signed fixture block does not verify")
+	}
+	original, wire := v1bEncodeNomAction(t, block)
+	if _, err := fmt.Printf("PTLC_V1B_SIGNED_READY %s %x\n", block.Hash, sha256.Sum256(original)); err != nil {
+		t.Fatal("the test supervisor cannot observe the signing boundary")
+	}
+	command, err := bufio.NewReader(os.Stdin).ReadByte()
+	if err != nil || command != 'd' {
+		t.Fatal("the supervisor did not release delivery")
+	}
+	if _, err := fmt.Printf("PTLC_V1B_SIGNED_ORIGINAL %s\n", wire); err != nil {
+		t.Fatal("the test supervisor cannot receive the signed fixture")
+	}
+}

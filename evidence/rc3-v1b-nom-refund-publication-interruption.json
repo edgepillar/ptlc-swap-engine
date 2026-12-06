@@ -1,0 +1,102 @@
+{
+  "account_receive_calldata_projection": "empty_bytes",
+  "action_permission": "none",
+  "application_core": "NO_GO",
+  "chain_id": 69138002,
+  "create": {
+    "funded_at": {
+      "hash": "10b3b40f6331236fb9fd4ef0fd1c51978dec29f2265c2e7565596bf844bbe4f9",
+      "height": 5482,
+      "timestamp": 1796525100
+    },
+    "hash": "80665c9521c4af8ae3b1abb736835224946a42a26b6ad0f88089e97f807e5217"
+  },
+  "credit": {
+    "hash": "5cd242dd323de99d6da32bcf8da80984f04e682e428b5a78ab99a3102adf7683",
+    "placement": {
+      "hash": "01dd0485dddfeb2cd65b62740d48256d14efcc285efd67cfb8f8688ef7027e70",
+      "height": 5489,
+      "timestamp": 1796525170
+    },
+    "publication": {
+      "client_reply_retained": false,
+      "intent_sha256": "ac041b944b8c657ab4255a4d1a59bd147c69615af2062fc1abe0ccfc36f6dd8b",
+      "publication_attempts": 1,
+      "request_sha256": "c7099aa4463c905a6cc973b5935ddc3caa09c258502e5e65740c4221306b1c79",
+      "supervisor_reply_sha256": "e0d5bfcbe195cdc2cc9317948497c7756fba09eef8bed39435ca27b9d9e5d104"
+    },
+    "signing": {
+      "identical_signed_delivery": true,
+      "interrupted_delivery": false,
+      "original_sha256": "b384e4adb312561d8396a4c6ecb73f4daf3f4abafbf42b70826a006ea898e005",
+      "plan_sha256": "ef312208ef412be0eb3ccbd9ab4903922e33484b02048745e72964543b192445"
+    }
+  },
+  "engine_base": "a7885300fbf1838a0d9294ea5ec30468fbe86ac9",
+  "expiry": 1796525140,
+  "followup_publication_requests": 0,
+  "go_zenon_revision": "d44923bb3407adb8fe7649d33e6b4e47af861cd7",
+  "liquid_creator_credit_base_units": "100000000",
+  "liquid_creator_credit_token": "QSR",
+  "native_compile_actual_exit": 0,
+  "native_compile_wrapper_outcome": "FAILURE",
+  "native_control_stdout_sha256": "e2688db42eb4eadd32834753b15ca1ce3740cd877bb2d45a0b1800974ef7b61b",
+  "native_reader_sha256": "2a2f459261b039ffc6d06dd67d93271789607d80fa23e69353cfea243f043102",
+  "native_signer_sha256": "5e2929f7d487e4242f9091a7c31b175283494caf762971a900d19ccfe6bc244e",
+  "original_live_actual_exit": 1,
+  "original_live_stderr_sha256": "6a3143b98df8363f1d3590d1a5fa866b6ff8c8effffc95a38977704c4dbb7dbe",
+  "original_live_stdout_sha256": "91505776782be39754ec84373cb36d54e22bf16eb13aa04a53f4c83428dc2d95",
+  "overlays_sha256": {
+    "genesis_candidate_test.go.txt": "12adac94b013803397e2d403a41321beb7e9c19b4b94d0eb87954ce203b0d5f4",
+    "v1a_action_test.go.txt": "db9cf3d23fcc42278e0579ca579399b06b6773bdfa84c62dbda89f4d6ae60286",
+    "v1a_create_test.go.txt": "679f9422b725ee1392520af2447f28070ec7857d2ae3ead38b98e3f513440154",
+    "v1a_genesis_test.go.txt": "48d8b2ef615eb9b2d58f44758335d53dad25ec7d13ecea5dba129186fffd1f59",
+    "v1b_nom_actions_test.go.txt": "015bf81ddd21fba234ad60193661cca8536568867568ad941a6b8ce84e9cb026",
+    "v1b_nom_signing_delivery_test.go.txt": "7348b7ab18f881698a13edf54f070f992a987dd0ab98c6831ff09f7230790707"
+  },
+  "recipient_balance_unchanged": true,
+  "reclaim": {
+    "contract_receive": {
+      "hash": "6b780171de81c95371a4d1115548c23892320a7ce8a10ae1af139acc6c64cbae",
+      "height": 5488,
+      "timestamp": 1796525160
+    },
+    "contract_receive_hash": "45a5a848f3732ae7d4595cc18fa1c58a6d979ca8029b6064086f4383e07eabe3",
+    "hash": "78004c64ff9383597aaa78451b80f0bbced289ac71186f7d00c5466743b3dc54",
+    "payout_hash": "deebe5fa0e1531a8a12b444f5c9919a0318ce2866863b73fe6107bfcb2a63e91",
+    "placement": {
+      "hash": "5b4e02d6d8cdd9f5b0329b558495e8b6ffc009cd2fc1d3f666efe2f9ea93b2a5",
+      "height": 5487,
+      "timestamp": 1796525150
+    },
+    "publication": {
+      "client_reply_retained": false,
+      "intent_sha256": "49581c2100a34343ed18e52649a071bd71aa94c09cd944d73611e8d36452e428",
+      "publication_attempts": 1,
+      "request_sha256": "cf78969e863e5746418e335ee08d1659ef5b588e0e513693b25123c132d2d15a",
+      "supervisor_reply_sha256": "ba24481982d9176e228aea0c183d6586e0768d804f1f1f948e136710a29ec2d7"
+    },
+    "signing": {
+      "identical_signed_delivery": true,
+      "interrupted_delivery": false,
+      "original_sha256": "caaa38e11271a2b2e5c572e91546a6ec30c9b2a4aef8fb8f60708ee82542847e",
+      "plan_sha256": "232cf8a6e8fa235afeddb7013a817797fda8f537574a65877900ac7686710570"
+    }
+  },
+  "reconciliation_stdout_sha256": "74840fc71762cda72d69292b578dc6030c3586a86a30eea37b9b3ecb78009748",
+  "schema": "ptlc-rc3-v1b-nom-refund-publication-interruption-v1",
+  "scope": "fresh_fixed_recipient_type_two_refund_in_isolated_rc3_devnet",
+  "signed_momentum_archive": {
+    "observer": {
+      "producer_selection": "a4a48821a72f0fec04f1eb933510589306c9e75c2adb819a6d209a5e20419c96",
+      "sha256": "11e62f1b3fbd4894c58520374c0a5b7f6d7c88588a33fbaa9340a208032008bb",
+      "signed_successors": 3
+    },
+    "rpc": {
+      "producer_selection": "a3187a01b4b78535360b22dacf4892fa228232c46424729c14aaeec5d636058a",
+      "sha256": "737f9addf2952786d97c1e782a7bdf510700e97404cdb1bb20d84f15a65edf8d",
+      "signed_successors": 3
+    }
+  },
+  "single_observed_credit_membership": true
+}

@@ -30,6 +30,7 @@ journal gives no authority to the receipt digest by itself.
   [Paired refund evidence](evidence/bitcoin-v1b-paired-refund-local.json).
   [Bitcoin refund recovery after a lost publication reply](evidence/bitcoin-v1b-refund-publication-interruption.json).
   [NoM refund credit across valid branch changes](evidence/rc3-v1b-nom-refund-branch-selection.json).
+  [NoM refund recovery after signing and publication interruptions](evidence/rc3-v1b-nom-refund-publication-interruption.json).
 
 The current engine replayed the retained v1a credits, the standalone
 v1b Bitcoin claim and both local views of the v1b paired refund. The v1a

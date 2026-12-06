@@ -925,6 +925,38 @@ original archive, intent, supervisor reply and runtime streams remain
 in private evidence custody.
 [Paired refund publication evidence](../evidence/bitcoin-v1b-refund-publication-interruption.json).
 
+### Recover the NoM refund after signing and publication interruptions
+
+A fresh synthetic Type-2 entry in the isolated RC3 devnet funded 1 QSR
+and used the paired refund fixture's public point. After expiry, the
+supervisor interrupted the native Reclaim signer after it verified the
+signature and before it delivered the signed block. The restarted signer
+delivered the exact bytes identified before the interruption. The same
+check passed for the creator's later account receive.
+
+Each publisher synced its exact request and an `OUTCOME_UNKNOWN` intent
+before its single submission. Each was stopped after the supervisor saw
+the node's acceptance and before the publisher retained the reply. The
+Reclaim confirmed at momentum 5487, its contract receive issued the
+refund at 5488, and the creator's account receive confirmed at 5489.
+
+The first readback stopped at the creator receive's RPC representation
+of empty calldata. A separate read-only process compared the decoded
+empty bytes and the committed fields. It verified the same signed
+Reclaim and successful contract receive from both local roles, matched
+the exact creator receive in the signed momentum and checked the
+restored liquid balance. Reconciliation sent zero publication requests.
+The original failure, private requests, replies and signed windows were
+retained.
+[NoM refund interruption evidence](../evidence/rc3-v1b-nom-refund-publication-interruption.json).
+
+Stage the [signing delivery overlay](v1b_nom_signing_delivery_test.go.txt)
+with the RC3 genesis and action overlays. For a private synthetic plan,
+set `PTLC_V1B_NOM_REFUND_SIGNING_PLAN` and select `reclaim` or
+`refund-credit` with `PTLC_V1B_NOM_REFUND_SIGNING_ACTION`. Run
+`TestPtlcV1bNomRefundSigningDelivery` in the compiled Go test binary.
+The supervisor observes `PTLC_V1B_SIGNED_READY` before allowing delivery.
+
 ### Track the NoM refund across loopback branch changes
 
 Four RC3 mock ledgers shared an expired 1 QSR Type-2 entry at momentum
@@ -993,8 +1025,9 @@ receipt as `comparison.bcmp`. Run the exact test
 It creates a separate history for each interruption boundary. The
 production reader then replays those histories from the original proof
 inputs. The NoM branch check above uses synthetic RC3 ledgers over
-loopback. The paired devnet still needs a branch change and process
-interruption checks for v1b signing and NoM submission.
+loopback. The isolated devnet run above exercises NoM signing and
+submission interruptions on a fresh Type-2 entry. A branch change on
+the paired devnet remains open.
 
 ## Plan a longer capture
 
