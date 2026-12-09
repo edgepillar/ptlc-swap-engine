@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 #[path = "../common/config.rs"]
 mod config;
 #[path = "../common/collection_config.rs"]
+#[expect(dead_code, reason = "recovery parses the shared observation config offline; only ptlc-observe runs its curl transport \
+    and reads the archived transcript pin")]
 mod collection_config;
 
 #[derive(Deserialize)]
