@@ -11,6 +11,7 @@ pub mod funding;
 pub mod http;
 pub mod local_http;
 mod log;
+pub mod nom;
 pub mod payout;
 pub mod reclaim;
 mod rpc;
