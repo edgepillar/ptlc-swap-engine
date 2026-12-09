@@ -17,7 +17,6 @@ permissions:
 
 env:
   SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
-  CRYPTO_CORE_SHA: 8f75d9ee1b69cd48b478d46ed21eadedf1652bc6
 
 jobs:
   rust-and-python:
@@ -30,27 +29,30 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           path: ptlc-swap-engine
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: edgepillar/ptlc-crypto-core
-          ref: ${{ env.CRYPTO_CORE_SHA }}
-          path: ptlc-crypto-core
-          persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.11.14'
       - name: Bind and fetch build inputs
+        shell: bash
         working-directory: ptlc-swap-engine
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git -C ../ptlc-crypto-core rev-parse HEAD)" = "$CRYPTO_CORE_SHA"
           rustup toolchain install 1.100.0 --profile minimal
           cargo +1.100.0 fetch --locked
           git diff --exit-code -- Cargo.lock
           sha256sum Cargo.lock
+          # The core comes from the Git revision in Cargo.lock; check the vendored fixture copies against it.
+          core="$(cargo +1.100.0 metadata --locked --offline --format-version 1 \
+            | jq -r '.packages[] | select(.name == "ptlc-crypto-core") | "\(.source) \(.manifest_path)"')"
+          [[ "${core%% *}" =~ ^git\+https://github\.com/edgepillar/ptlc-crypto-core\?rev=([0-9a-f]{40})#([0-9a-f]{40})$ ]]
+          test "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}"
+          core_sha="${BASH_REMATCH[1]}"
+          for file in nom_original_v1.json nom_send_v1.json; do
+            cmp "fixtures/$file" "$(dirname "${core#* }")/tests/$file"
+          done
           printf 'Source commit: `%s`\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Crypto core commit: `%s`\n' "$CRYPTO_CORE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Crypto core commit: `%s`\n' "$core_sha" >> "$GITHUB_STEP_SUMMARY"
       - name: Run offline regressions
         working-directory: ptlc-swap-engine
         run: |
@@ -93,14 +95,6 @@ jobs:
           ref: ${{ env.GO_ZENON_SHA }}
           path: go-zenon
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: edgepillar/ptlc-crypto-core
-          ref: ${{ env.CRYPTO_CORE_SHA }}
-          path: ptlc-crypto-core
-          sparse-checkout: tests/nom_original_v1.json
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.FIXTURE_GO_VERSION }}
@@ -111,15 +105,16 @@ jobs:
           [[ "$GO_ZENON_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
-          test "$(git -C ptlc-crypto-core rev-parse HEAD)" = "$CRYPTO_CORE_SHA"
           test "$(go env GOVERSION)" = "go$FIXTURE_GO_VERSION"
           printf 'go-zenon commit: %s\nGo version: %s\n' "$GO_ZENON_SHA" "$(go env GOVERSION)"
-          printf 'NoM fixture core commit: %s\n' "$CRYPTO_CORE_SHA"
+          core_sha="$(sed -n -E 's|^source = "git\+https://github\.com/edgepillar/ptlc-crypto-core\?rev=([0-9a-f]{40})#.*|\1|p' ptlc-swap-engine/Cargo.lock)"
+          [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'NoM fixture core commit: %s\n' "$core_sha"
           for file in genesis_candidate v1a_genesis v1a_create v1a_action v1b_nom_actions nom_original_codec; do
             install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
               "go-zenon/chain/genesis/research_ptlc_${file}_test.go"
           done
-          install -m 0644 ptlc-crypto-core/tests/nom_original_v1.json \
+          install -m 0644 ptlc-swap-engine/fixtures/nom_original_v1.json \
             go-zenon/chain/genesis/research_ptlc_nom_original_v1.json
           if [[ "$GO_ZENON_SHA" == d44923bb3407adb8fe7649d33e6b4e47af861cd7 ]]; then
             install -d go-zenon/cmd/ptlc-patch-export

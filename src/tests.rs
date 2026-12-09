@@ -65,9 +65,9 @@ fn wire(rows: &[Value], leg: &str, alias: bool) -> StoredOriginal {
 }
 
 pub(super) fn fixtures() -> Fixtures {
-    let blocks = fixture(include_bytes!("../../ptlc-crypto-core/tests/nom_original_v1.json"),
+    let blocks = fixture(include_bytes!("../fixtures/nom_original_v1.json"),
         "edcc3975e31a9bf51950de5ba969e41e5c1bb8dab34e2b7a6e4079640024c813");
-    let signed = fixture(include_bytes!("../../ptlc-crypto-core/tests/nom_send_v1.json"),
+    let signed = fixture(include_bytes!("../fixtures/nom_send_v1.json"),
         "0474c6b5d2e98da3c6ce574d45315b2c87c8527c8a5a46be324d0cc566401496");
     let rows = blocks["cases"].as_array().unwrap();
     let legs = signed["vectors"].as_array().unwrap();

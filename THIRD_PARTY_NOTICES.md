@@ -23,6 +23,17 @@ The local RPC JSON fixtures project existing signed synthetic values from
 projection. The source fixture SHA-256 is
 `0474c6b5d2e98da3c6ce574d45315b2c87c8527c8a5a46be324d0cc566401496`.
 
+`fixtures/nom_send_v1.json` and `fixtures/nom_original_v1.json` are
+byte-identical copies of `tests/nom_send_v1.json` and
+`tests/nom_original_v1.json` from `ptlc-crypto-core` at the revision pinned
+in `Cargo.toml`. Their SHA-256 digests are
+`0474c6b5d2e98da3c6ce574d45315b2c87c8527c8a5a46be324d0cc566401496` and
+`edcc3975e31a9bf51950de5ba969e41e5c1bb8dab34e2b7a6e4079640024c813`.
+The unit tests check both digests, and CI compares both copies with the
+Cargo-locked core source. The core is distributed by the same contributors
+under the same MIT OR Apache-2.0 terms.
+[Pinned core fixtures](https://github.com/edgepillar/ptlc-crypto-core/tree/e15047b2528740d420e305d327646985052407fe/tests).
+
 The RPC codec uses [`base64` 0.22.1](https://crates.io/crates/base64/0.22.1)
 (MIT or Apache-2.0) and [`bech32` 0.11.0](https://crates.io/crates/bech32/0.11.0)
 (MIT) as Cargo dependencies. Their original licenses remain with the crates.

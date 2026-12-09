@@ -2357,7 +2357,7 @@ fn short_observation_command_retains_the_verified_public_witness_without_mutatin
     let (review, prior) = configure_archives(&root, ArchiveSetup::Uninitialized(source_id));
     let momentums: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_momentum_view_v1.json")).unwrap();
     let mut config = observation_config(&review, prior, endpoint, &signed_entries(&momentums)[1]);
-    let signed: Value = serde_json::from_slice(include_bytes!("../../ptlc-crypto-core/tests/nom_send_v1.json")).unwrap();
+    let signed: Value = serde_json::from_slice(include_bytes!("../fixtures/nom_send_v1.json")).unwrap();
     for leg in signed["vectors"].as_array().unwrap() {
         let label = leg["leg"].as_str().unwrap();
         let entry: [u8; 32] = bytes(&leg["entry_id"]);
