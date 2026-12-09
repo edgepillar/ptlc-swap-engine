@@ -38,7 +38,7 @@ jobs:
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
           cargo +1.100.0 fetch --locked
           git diff --exit-code -- Cargo.lock
           sha256sum Cargo.lock
@@ -53,6 +53,9 @@ jobs:
           done
           printf 'Source commit: `%s`\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf 'Crypto core commit: `%s`\n' "$core_sha" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check formatting
+        working-directory: ptlc-swap-engine
+        run: cargo +1.100.0 fmt --check
       - name: Run offline regressions
         working-directory: ptlc-swap-engine
         run: |
