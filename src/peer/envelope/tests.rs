@@ -1,0 +1,161 @@
+use super::*;
+use crate::session::{
+    LegId,
+    message::AbortReason,
+    tests::{LONG_ID, agreement, identity, pre_signature},
+};
+
+fn long_funded() -> Body {
+    Body::LongFunded {
+        entry_id: LONG_ID,
+        pre_signature: pre_signature(LegId::Long, &LONG_ID),
+    }
+}
+
+#[test]
+fn sealed_messages_open_for_their_session_and_sender() {
+    let agreement = agreement();
+    let alice = identity(Role::Alice);
+    let envelope = Envelope::seal(&alice, &agreement, Role::Alice, 3, long_funded()).unwrap();
+    assert_eq!(envelope.open(&agreement, Role::Alice), Ok(&long_funded()));
+    assert_eq!(
+        envelope.open(&agreement, Role::Bob),
+        Err(EnvelopeError::Sender)
+    );
+
+    let json = envelope.to_json().unwrap();
+    let parsed = Envelope::from_json(&json).unwrap();
+    assert_eq!(parsed, envelope);
+    assert_eq!(parsed.open(&agreement, Role::Alice), Ok(&long_funded()));
+
+    let bob = identity(Role::Bob);
+    let accept = Envelope::seal(&bob, &agreement, Role::Bob, 0, Body::Accept).unwrap();
+    assert_eq!(accept.open(&agreement, Role::Bob), Ok(&Body::Accept));
+    assert_eq!(
+        Envelope::seal(&bob, &agreement, Role::Alice, 0, Body::Accept),
+        Err(EnvelopeError::Sender)
+    );
+}
+
+#[test]
+fn every_field_is_covered_by_the_signature() {
+    let agreement = agreement();
+    let envelope = Envelope::seal(
+        &identity(Role::Alice),
+        &agreement,
+        Role::Alice,
+        3,
+        long_funded(),
+    )
+    .unwrap();
+    type Mutation = (fn(&mut Envelope), EnvelopeError);
+    let mutations: &[Mutation] = &[
+        (|e| e.version = 2, EnvelopeError::Version),
+        (|e| e.session[0] ^= 1, EnvelopeError::Session),
+        (|e| e.agreement[0] ^= 1, EnvelopeError::Agreement),
+        (|e| e.sequence += 1, EnvelopeError::Signature),
+        (
+            |e| e.sender = identity(Role::Bob).verifying_key().to_bytes(),
+            EnvelopeError::Sender,
+        ),
+        (
+            |e| {
+                e.body = Body::Abort {
+                    reason: AbortReason::Timing,
+                }
+            },
+            EnvelopeError::Signature,
+        ),
+        (|e| e.signature[0] ^= 1, EnvelopeError::Signature),
+        (|e| e.signature[63] ^= 0x80, EnvelopeError::Signature),
+    ];
+    for (index, (mutate, error)) in mutations.iter().enumerate() {
+        let mut changed = envelope.clone();
+        mutate(&mut changed);
+        assert_eq!(
+            changed.open(&agreement, Role::Alice),
+            Err(*error),
+            "case {index}"
+        );
+    }
+
+    // The same message moved to another agreement does not verify.
+    let mut other = agreement.clone();
+    other.long.amount += 1;
+    assert_eq!(
+        envelope.open(&other, Role::Alice),
+        Err(EnvelopeError::Agreement)
+    );
+}
+
+#[test]
+fn offers_come_from_alice_and_carry_the_agreement() {
+    let agreement = agreement();
+    let alice = identity(Role::Alice);
+    let offer = Body::Offer {
+        agreement: Box::new(agreement.clone()),
+    };
+    let envelope = Envelope::seal(&alice, &agreement, Role::Alice, 0, offer.clone()).unwrap();
+    assert_eq!(envelope.open_offer(), Ok(&agreement));
+
+    let bob = identity(Role::Bob);
+    assert_eq!(
+        Envelope::seal(&bob, &agreement, Role::Bob, 0, offer),
+        Err(EnvelopeError::Offer)
+    );
+    let mut other = agreement.clone();
+    other.long.amount += 1;
+    assert_eq!(
+        Envelope::seal(
+            &alice,
+            &agreement,
+            Role::Alice,
+            0,
+            Body::Offer {
+                agreement: Box::new(other)
+            }
+        ),
+        Err(EnvelopeError::Offer)
+    );
+
+    let accept = Envelope::seal(&bob, &agreement, Role::Bob, 0, Body::Accept).unwrap();
+    assert_eq!(accept.open_offer(), Err(EnvelopeError::Offer));
+
+    let mut invalid = agreement.clone();
+    invalid.timing.confirm = 0;
+    let unchecked = Envelope::seal(
+        &alice,
+        &invalid,
+        Role::Alice,
+        0,
+        Body::Offer {
+            agreement: Box::new(invalid.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(unchecked.open_offer(), Err(EnvelopeError::Offer));
+}
+
+#[test]
+fn encodings_are_bounded_and_strict() {
+    assert_eq!(
+        Envelope::from_json(&vec![b' '; MAX_ENVELOPE + 1]),
+        Err(EnvelopeError::Size)
+    );
+    assert_eq!(Envelope::from_json(b"{}"), Err(EnvelopeError::Encoding));
+    let envelope = Envelope::seal(
+        &identity(Role::Bob),
+        &agreement(),
+        Role::Bob,
+        0,
+        Body::Accept,
+    )
+    .unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&envelope.to_json().unwrap()).unwrap();
+    value["extra"] = serde_json::json!(true);
+    assert_eq!(
+        Envelope::from_json(&serde_json::to_vec(&value).unwrap()),
+        Err(EnvelopeError::Encoding)
+    );
+}
