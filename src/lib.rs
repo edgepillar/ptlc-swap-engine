@@ -8,6 +8,7 @@ pub mod archive;
 pub mod bitcoin;
 pub mod exchange;
 pub mod funding;
+pub mod http;
 pub mod local_http;
 mod log;
 pub mod payout;
