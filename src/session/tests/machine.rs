@@ -1,0 +1,708 @@
+//! Table-driven transition tests and the timing boundaries of both roles.
+
+use super::*;
+use crate::{
+    nom::abi::{self, PointType},
+    session::{
+        Action::{self, Publish as P, Send as S, Watch as W},
+        Draft, Event, Fault, Intent, LegEnd, Publish, Session, Summary, Watch, Witness,
+        message::{AbortReason, Body},
+    },
+};
+
+const T0: i64 = 40_000;
+const UNLOCK_SHORT: Hash = [0x61; 32];
+const UNLOCK_LONG: Hash = [0x62; 32];
+const RECLAIM_LONG: Hash = [0x63; 32];
+const RECLAIM_SHORT: Hash = [0x64; 32];
+
+fn session(role: Role) -> Session {
+    Session::new(role, agreement()).unwrap()
+}
+
+fn id(leg: LegId) -> Hash {
+    match leg {
+        LegId::Long => LONG_ID,
+        LegId::Short => SHORT_ID,
+    }
+}
+
+fn sent(body: Body) -> Event {
+    Event::Sent { body }
+}
+
+fn received(body: Body) -> Event {
+    Event::Received { body }
+}
+
+fn prepared(intent: Intent, hash: Hash) -> Event {
+    Event::Prepared {
+        intent,
+        hash,
+        signed: hash.to_vec(),
+    }
+}
+
+fn confirmed(intent: Intent, momentum_timestamp: i64) -> Event {
+    Event::Confirmed {
+        intent,
+        momentum_timestamp,
+    }
+}
+
+fn seen(leg: LegId) -> Event {
+    Event::Entry {
+        leg,
+        id: id(leg),
+        entry: Some(entry(leg, id(leg))),
+    }
+}
+
+fn gone(leg: LegId) -> Event {
+    Event::Entry {
+        leg,
+        id: id(leg),
+        entry: None,
+    }
+}
+
+fn funded(leg: LegId) -> Body {
+    let entry_id = id(leg);
+    let pre_signature = pre_signature(leg, &entry_id);
+    match leg {
+        LegId::Long => Body::LongFunded {
+            entry_id,
+            pre_signature,
+        },
+        LegId::Short => Body::ShortFunded {
+            entry_id,
+            pre_signature,
+        },
+    }
+}
+
+fn completed(leg: LegId) -> [u8; 64] {
+    let entry_id = id(leg);
+    v1a::complete(
+        &agreement(),
+        leg,
+        &entry_id,
+        &pre_signature(leg, &entry_id),
+        &secret(),
+    )
+    .unwrap()
+}
+
+/// Alice's short Unlock send as Bob's runtime reports it.
+fn short_unlock(confirmed_at: Option<i64>) -> Event {
+    Event::UnlockSend {
+        leg: LegId::Short,
+        hash: UNLOCK_SHORT,
+        sender: ALICE_ACCOUNT,
+        amount: [0; 32],
+        data: abi::unlock(&SHORT_ID, PointType::Bip340, &completed(LegId::Short)).unwrap(),
+        confirmed_at,
+    }
+}
+
+fn alice_unlock() -> Publish {
+    Publish::Unlock {
+        leg: LegId::Short,
+        entry_id: SHORT_ID,
+        witness: Witness::CompleteWithSecret {
+            pre_signature: pre_signature(LegId::Short, &SHORT_ID),
+        },
+    }
+}
+
+fn bob_unlock() -> Publish {
+    Publish::Unlock {
+        leg: LegId::Long,
+        entry_id: LONG_ID,
+        witness: Witness::Signature(completed(LegId::Long)),
+    }
+}
+
+fn entry_watch(leg: LegId) -> Action {
+    W(Watch::Entry { leg, id: id(leg) })
+}
+
+fn create(leg: LegId) -> Action {
+    P(Publish::Create { leg })
+}
+
+fn alice_path() -> Vec<(Event, Vec<Action>)> {
+    use LegId::{Long, Short};
+    vec![
+        (
+            sent(Body::Offer {
+                agreement: Box::new(agreement()),
+            }),
+            vec![W(Watch::Peer)],
+        ),
+        (received(Body::Accept), vec![create(Long)]),
+        (
+            prepared(Intent::CreateLong, LONG_ID),
+            vec![
+                create(Long),
+                W(Watch::Confirmation {
+                    intent: Intent::CreateLong,
+                    hash: LONG_ID,
+                }),
+                entry_watch(Long),
+                W(Watch::Peer),
+            ],
+        ),
+        (
+            confirmed(Intent::CreateLong, T0),
+            vec![entry_watch(Long), W(Watch::Peer)],
+        ),
+        (
+            seen(Long),
+            vec![
+                S(Draft::LongFunded { entry_id: LONG_ID }),
+                entry_watch(Long),
+                W(Watch::Peer),
+            ],
+        ),
+        (sent(funded(Long)), vec![entry_watch(Long), W(Watch::Peer)]),
+        (
+            received(funded(Short)),
+            vec![entry_watch(Long), entry_watch(Short)],
+        ),
+        (
+            seen(Short),
+            vec![entry_watch(Long), P(alice_unlock()), entry_watch(Short)],
+        ),
+        (
+            prepared(Intent::UnlockShort, UNLOCK_SHORT),
+            vec![
+                entry_watch(Long),
+                P(alice_unlock()),
+                W(Watch::Confirmation {
+                    intent: Intent::UnlockShort,
+                    hash: UNLOCK_SHORT,
+                }),
+                entry_watch(Short),
+            ],
+        ),
+        (
+            confirmed(Intent::UnlockShort, T0),
+            vec![entry_watch(Long), entry_watch(Short)],
+        ),
+        (gone(Short), vec![entry_watch(Long)]),
+        (gone(Long), vec![]),
+    ]
+}
+
+fn bob_path() -> Vec<(Event, Vec<Action>)> {
+    use LegId::{Long, Short};
+    vec![
+        (sent(Body::Accept), vec![W(Watch::Peer)]),
+        (received(funded(Long)), vec![entry_watch(Long)]),
+        (seen(Long), vec![create(Short)]),
+        (
+            prepared(Intent::CreateShort, SHORT_ID),
+            vec![
+                create(Short),
+                W(Watch::Confirmation {
+                    intent: Intent::CreateShort,
+                    hash: SHORT_ID,
+                }),
+                entry_watch(Short),
+            ],
+        ),
+        (confirmed(Intent::CreateShort, T0), vec![entry_watch(Short)]),
+        (
+            seen(Short),
+            vec![
+                S(Draft::ShortFunded { entry_id: SHORT_ID }),
+                entry_watch(Short),
+            ],
+        ),
+        (
+            sent(funded(Short)),
+            vec![
+                entry_watch(Short),
+                W(Watch::Unlocks {
+                    leg: Short,
+                    id: SHORT_ID,
+                }),
+            ],
+        ),
+        (
+            short_unlock(None),
+            vec![entry_watch(Short), P(bob_unlock()), entry_watch(Long)],
+        ),
+        (
+            prepared(Intent::UnlockLong, UNLOCK_LONG),
+            vec![
+                entry_watch(Short),
+                P(bob_unlock()),
+                W(Watch::Confirmation {
+                    intent: Intent::UnlockLong,
+                    hash: UNLOCK_LONG,
+                }),
+                entry_watch(Long),
+            ],
+        ),
+        (
+            confirmed(Intent::UnlockLong, T0),
+            vec![entry_watch(Short), entry_watch(Long)],
+        ),
+        (gone(Short), vec![entry_watch(Long)]),
+        (gone(Long), vec![]),
+    ]
+}
+
+fn path(role: Role) -> Vec<(Event, Vec<Action>)> {
+    match role {
+        Role::Alice => alice_path(),
+        Role::Bob => bob_path(),
+    }
+}
+
+/// The session after the first `steps` events of its settlement path at `T0`.
+fn advanced(role: Role, steps: usize) -> Session {
+    let mut session = session(role);
+    for (event, _) in path(role).into_iter().take(steps) {
+        assert_eq!(session.apply(&event, T0), Ok(true));
+    }
+    session
+}
+
+fn tick(session: &Session, now: i64) -> Session {
+    let mut session = session.clone();
+    session.apply(&Event::Tick, now).unwrap();
+    session
+}
+
+fn publishes(session: &Session, intent: Intent) -> bool {
+    session
+        .actions()
+        .iter()
+        .any(|action| matches!(action, P(publish) if publish.intent() == intent))
+}
+
+#[test]
+fn both_roles_follow_the_settlement_path() {
+    for (role, first) in [
+        (Role::Alice, S(Draft::Offer)),
+        (Role::Bob, S(Draft::Accept)),
+    ] {
+        let mut session = session(role);
+        assert_eq!(session.actions(), [first]);
+        for (index, (event, expected)) in path(role).into_iter().enumerate() {
+            assert_eq!(session.apply(&event, T0), Ok(true), "{role:?} step {index}");
+            assert_eq!(session.actions(), expected, "{role:?} step {index}");
+            // Applying the same event again changes nothing.
+            assert!(
+                !session.apply(&event, T0).unwrap_or(false),
+                "{role:?} step {index}"
+            );
+        }
+        assert_eq!(
+            session.summary(),
+            Summary {
+                long: LegEnd::Redeemed,
+                short: LegEnd::Redeemed,
+                done: true,
+            }
+        );
+    }
+}
+
+#[test]
+fn bob_completes_the_long_signature_from_the_short_unlock() {
+    let bob = advanced(Role::Bob, 8);
+    let signature = bob.actions().into_iter().find_map(|action| match action {
+        P(Publish::Unlock {
+            witness: Witness::Signature(signature),
+            ..
+        }) => Some(signature),
+        _ => None,
+    });
+    assert_eq!(signature, Some(completed(LegId::Long)));
+}
+
+#[test]
+fn alice_funds_only_before_her_funding_deadline() {
+    let deadline = agreement().alice_fund_deadline();
+    assert_eq!(deadline, E_SHORT - 2 * 60 - 600);
+    let accepted = advanced(Role::Alice, 2);
+    assert_eq!(
+        tick(&accepted, deadline - 1).actions(),
+        [create(LegId::Long)]
+    );
+
+    let closed = tick(&accepted, deadline);
+    let abort = Draft::Abort {
+        reason: AbortReason::Timing,
+    };
+    assert_eq!(closed.actions(), [S(abort)]);
+    assert_eq!(
+        accepted
+            .clone()
+            .apply(&prepared(Intent::CreateLong, LONG_ID), deadline),
+        Err(Fault::Unrequested)
+    );
+    let mut closed = closed;
+    closed
+        .apply(
+            &sent(Body::Abort {
+                reason: AbortReason::Timing,
+            }),
+            deadline,
+        )
+        .unwrap();
+    assert_eq!(
+        closed.summary(),
+        Summary {
+            long: LegEnd::NotFunded,
+            short: LegEnd::NotFunded,
+            done: true,
+        }
+    );
+}
+
+#[test]
+fn bob_funds_only_before_his_funding_deadline() {
+    let deadline = agreement().bob_fund_deadline();
+    assert_eq!(deadline, E_SHORT - 60 - 600);
+    let verified = advanced(Role::Bob, 3);
+    assert_eq!(
+        tick(&verified, deadline - 1).actions(),
+        [create(LegId::Short)]
+    );
+    assert_eq!(
+        tick(&verified, deadline).actions(),
+        [S(Draft::Abort {
+            reason: AbortReason::Timing,
+        })]
+    );
+    assert_eq!(
+        verified
+            .clone()
+            .apply(&prepared(Intent::CreateShort, SHORT_ID), deadline),
+        Err(Fault::Unrequested)
+    );
+}
+
+#[test]
+fn alice_unlocks_only_before_her_unlock_deadline() {
+    let deadline = agreement().alice_unlock_deadline();
+    assert_eq!(deadline, E_SHORT - 60 - 30);
+    let ready = advanced(Role::Alice, 8);
+    assert!(publishes(&tick(&ready, deadline - 1), Intent::UnlockShort));
+
+    let closed = tick(&ready, deadline);
+    assert_eq!(closed.actions(), [entry_watch(LegId::Long)]);
+    assert_eq!(closed.summary().short, LegEnd::LeftOpen);
+
+    // A prepared Unlock is no longer republished, but its outcome is watched.
+    let prepared = tick(&advanced(Role::Alice, 9), deadline);
+    assert_eq!(
+        prepared.actions(),
+        [
+            entry_watch(LegId::Long),
+            W(Watch::Confirmation {
+                intent: Intent::UnlockShort,
+                hash: UNLOCK_SHORT,
+            }),
+            entry_watch(LegId::Short),
+        ]
+    );
+}
+
+#[test]
+fn funders_reclaim_only_from_expiry_plus_skew() {
+    for (role, leg, intent, steps, reclaim) in [
+        (
+            Role::Alice,
+            LegId::Long,
+            Intent::ReclaimLong,
+            6,
+            RECLAIM_LONG,
+        ),
+        (
+            Role::Bob,
+            LegId::Short,
+            Intent::ReclaimShort,
+            7,
+            RECLAIM_SHORT,
+        ),
+    ] {
+        let from = agreement().reclaim_from(leg);
+        assert_eq!(from, agreement().leg(leg).expiry + 30);
+        let funded = advanced(role, steps);
+        assert!(!publishes(&tick(&funded, from - 1), intent), "{role:?}");
+
+        let mut open = tick(&funded, from);
+        assert!(publishes(&open, intent), "{role:?}");
+        for event in [
+            prepared(intent, reclaim),
+            confirmed(intent, from),
+            gone(leg),
+        ] {
+            assert_eq!(open.apply(&event, from), Ok(true), "{role:?}");
+        }
+        let summary = open.summary();
+        let end = match leg {
+            LegId::Long => summary.long,
+            LegId::Short => summary.short,
+        };
+        assert_eq!(end, LegEnd::Reclaimed, "{role:?}");
+    }
+}
+
+#[test]
+fn bob_reclaims_only_when_no_unlock_can_still_execute() {
+    let from = agreement().reclaim_from(LegId::Short);
+    let funded = advanced(Role::Bob, 7);
+    let mut unconfirmed = funded.clone();
+    unconfirmed.apply(&short_unlock(None), T0).unwrap();
+    assert!(!publishes(&tick(&unconfirmed, from), Intent::ReclaimShort));
+
+    let mut in_time = unconfirmed.clone();
+    in_time.apply(&short_unlock(Some(E_SHORT - 1)), T0).unwrap();
+    assert!(!publishes(&tick(&in_time, from), Intent::ReclaimShort));
+
+    // A late Unlock is refused by the contract but still reveals `t`.
+    let mut late = unconfirmed.clone();
+    late.apply(&short_unlock(Some(E_SHORT)), T0).unwrap();
+    let late = tick(&late, from);
+    assert!(publishes(&late, Intent::ReclaimShort));
+    assert!(publishes(&late, Intent::UnlockLong));
+
+    // The confirmation time of one send cannot change.
+    assert_eq!(
+        late.clone().apply(&short_unlock(Some(E_SHORT + 1)), from),
+        Err(Fault::Conflict)
+    );
+}
+
+#[test]
+fn bob_unlocks_the_long_leg_until_its_expiry_plus_skew() {
+    let until = agreement().bob_unlock_until();
+    assert_eq!(until, E_LONG + 30);
+    let informed = advanced(Role::Bob, 8);
+    assert!(publishes(&tick(&informed, until - 1), Intent::UnlockLong));
+    let closed = tick(&informed, until);
+    assert!(!publishes(&closed, Intent::UnlockLong));
+    assert_eq!(closed.summary().long, LegEnd::LeftOpen);
+}
+
+#[test]
+fn a_create_confirmed_at_its_expiry_is_refused() {
+    let pending = advanced(Role::Alice, 3);
+    let mut in_time = pending.clone();
+    in_time
+        .apply(&confirmed(Intent::CreateLong, E_LONG - 1), T0)
+        .unwrap();
+    assert!(in_time.actions().contains(&entry_watch(LegId::Long)));
+
+    let mut refused = pending.clone();
+    refused
+        .apply(&confirmed(Intent::CreateLong, E_LONG), T0)
+        .unwrap();
+    assert_eq!(refused.actions(), []);
+    assert_eq!(
+        refused.summary(),
+        Summary {
+            long: LegEnd::NotFunded,
+            short: LegEnd::NotFunded,
+            done: true,
+        }
+    );
+}
+
+#[test]
+fn runtime_contract_violations_change_nothing() {
+    let alice = advanced(Role::Alice, 3);
+    let cases = [
+        (
+            prepared(Intent::ReclaimLong, RECLAIM_LONG),
+            Fault::Unrequested,
+        ),
+        (prepared(Intent::CreateLong, [0x99; 32]), Fault::Conflict),
+        (confirmed(Intent::UnlockShort, T0), Fault::Unrequested),
+        (prepared(Intent::CreateShort, SHORT_ID), Fault::Unrequested),
+        (confirmed(Intent::CreateShort, T0), Fault::Unexpected),
+        (gone(LegId::Short), Fault::Unrequested),
+        (short_unlock(None), Fault::Unexpected),
+        (received(funded(LegId::Long)), Fault::Unexpected),
+        (sent(Body::Accept), Fault::Unexpected),
+        (sent(funded(LegId::Long)), Fault::Unrequested),
+    ];
+    for (event, fault) in cases {
+        let mut changed = alice.clone();
+        assert_eq!(changed.apply(&event, T0), Err(fault), "{event:?}");
+        assert_eq!(changed, alice, "{event:?}");
+    }
+
+    let mut confirmed_once = alice.clone();
+    confirmed_once
+        .apply(&confirmed(Intent::CreateLong, T0), T0)
+        .unwrap();
+    assert_eq!(
+        confirmed_once.apply(&confirmed(Intent::CreateLong, T0 + 1), T0),
+        Err(Fault::Conflict)
+    );
+
+    // Alice's own LongFunded must carry a pre-signature that verifies.
+    let mut live = advanced(Role::Alice, 5);
+    let wrong = Body::LongFunded {
+        entry_id: LONG_ID,
+        pre_signature: pre_signature(LegId::Long, &SHORT_ID),
+    };
+    assert_eq!(live.apply(&sent(wrong), T0), Err(Fault::Conflict));
+
+    let bob = advanced(Role::Bob, 6);
+    for (event, fault) in [
+        (received(Body::Accept), Fault::Unexpected),
+        (short_unlock(None), Fault::Unrequested),
+        (sent(funded(LegId::Long)), Fault::Unexpected),
+    ] {
+        assert_eq!(bob.clone().apply(&event, T0), Err(fault), "{event:?}");
+    }
+}
+
+#[test]
+fn bob_aborts_before_funding_on_a_bad_long_leg() {
+    let accepted = advanced(Role::Bob, 1);
+    let abort = |reason| [S(Draft::Abort { reason })];
+
+    let mut wrong_signature = accepted.clone();
+    let body = Body::LongFunded {
+        entry_id: LONG_ID,
+        pre_signature: pre_signature(LegId::Long, &SHORT_ID),
+    };
+    wrong_signature.apply(&received(body), T0).unwrap();
+    assert_eq!(
+        wrong_signature.actions(),
+        abort(AbortReason::InvalidPreSignature)
+    );
+    // A valid message after an invalid one changes nothing.
+    assert_eq!(
+        wrong_signature.apply(&received(funded(LegId::Long)), T0),
+        Ok(false)
+    );
+
+    let mut funded_message = accepted.clone();
+    funded_message
+        .apply(&received(funded(LegId::Long)), T0)
+        .unwrap();
+    let mutations: [fn(&mut EntryView); 7] = [
+        |entry| entry.amount[31] ^= 1,
+        |entry| entry.token = crate::nom::ZNN.map(|byte| byte ^ 1),
+        |entry| entry.expiration_time -= 1,
+        |entry| entry.point_type = 2,
+        |entry| entry.point_lock[0] ^= 1,
+        |entry| entry.destination = ALICE_ACCOUNT,
+        |entry| entry.creator = BOB_ACCOUNT,
+    ];
+    for mutate in mutations {
+        let mut view = entry(LegId::Long, LONG_ID);
+        mutate(&mut view);
+        let mut bob = funded_message.clone();
+        bob.apply(
+            &Event::Entry {
+                leg: LegId::Long,
+                id: LONG_ID,
+                entry: Some(view),
+            },
+            T0,
+        )
+        .unwrap();
+        assert_eq!(bob.actions(), abort(AbortReason::InvalidEntry));
+    }
+
+    let mut peer_abort = accepted.clone();
+    peer_abort
+        .apply(
+            &received(Body::Abort {
+                reason: AbortReason::Declined,
+            }),
+            T0,
+        )
+        .unwrap();
+    assert_eq!(peer_abort.actions(), []);
+}
+
+#[test]
+fn alice_never_unlocks_a_bad_short_leg() {
+    let waiting = advanced(Role::Alice, 6);
+    let reclaim_from = agreement().reclaim_from(LegId::Long);
+
+    let mut wrong_signature = waiting.clone();
+    let body = Body::ShortFunded {
+        entry_id: SHORT_ID,
+        pre_signature: pre_signature(LegId::Short, &LONG_ID),
+    };
+    wrong_signature.apply(&received(body), T0).unwrap();
+    assert_eq!(wrong_signature.actions(), [entry_watch(LegId::Long)]);
+    assert_eq!(
+        wrong_signature.apply(&received(funded(LegId::Short)), T0),
+        Ok(false)
+    );
+    assert!(publishes(
+        &tick(&wrong_signature, reclaim_from),
+        Intent::ReclaimLong
+    ));
+
+    let mut wrong_entry = waiting.clone();
+    wrong_entry
+        .apply(&received(funded(LegId::Short)), T0)
+        .unwrap();
+    let mut view = entry(LegId::Short, SHORT_ID);
+    view.expiration_time += 1;
+    wrong_entry
+        .apply(
+            &Event::Entry {
+                leg: LegId::Short,
+                id: SHORT_ID,
+                entry: Some(view),
+            },
+            T0,
+        )
+        .unwrap();
+    assert_eq!(wrong_entry.actions(), [entry_watch(LegId::Long)]);
+}
+
+#[test]
+fn bob_ignores_sends_that_cannot_unlock_the_short_leg() {
+    let funded = advanced(Role::Bob, 7);
+    let mut paid = short_unlock(None);
+    if let Event::UnlockSend { amount, .. } = &mut paid {
+        amount[31] = 1;
+    }
+    let mut forged = short_unlock(None);
+    if let Event::UnlockSend { data, .. } = &mut forged {
+        let last = data.len() - 1;
+        data[last] ^= 1;
+    }
+    let mut other_sender = short_unlock(None);
+    if let Event::UnlockSend { sender, .. } = &mut other_sender {
+        *sender = BOB_ACCOUNT;
+    }
+    for event in [paid, forged, other_sender] {
+        let mut bob = funded.clone();
+        assert_eq!(bob.apply(&event, T0), Ok(false), "{event:?}");
+        assert!(!publishes(&bob, Intent::UnlockLong));
+    }
+}
+
+#[test]
+fn bob_keeps_looking_for_the_unlock_after_the_short_entry_disappears() {
+    let mut funded = advanced(Role::Bob, 7);
+    funded.apply(&gone(LegId::Short), T0).unwrap();
+    assert_eq!(
+        funded.actions(),
+        [W(Watch::Unlocks {
+            leg: LegId::Short,
+            id: SHORT_ID,
+        })]
+    );
+    funded.apply(&short_unlock(Some(T0)), T0).unwrap();
+    assert!(publishes(&funded, Intent::UnlockLong));
+}

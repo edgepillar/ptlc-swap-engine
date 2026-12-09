@@ -16,6 +16,7 @@ pub mod payout;
 pub mod reclaim;
 mod rpc;
 pub mod scan;
+pub mod session;
 pub mod view;
 pub mod view_history;
 

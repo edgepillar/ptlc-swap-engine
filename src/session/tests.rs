@@ -1,0 +1,146 @@
+//! Synthetic fixtures for the session tests. Every key and account here is a
+//! test value.
+
+mod agreement;
+mod journal;
+mod machine;
+mod scenarios;
+mod sim;
+
+use std::{
+    env,
+    fs::DirBuilder,
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    process,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
+use ptlc_crypto_core::{CompletionSecret, signing::SigningKey};
+
+use super::{
+    EntryView, LegId, Role,
+    agreement::{Agreement, Leg, Party, Profile, Timing, VERSION},
+    v1a,
+};
+use crate::nom::{Address, Hash, QSR, ZNN, amount_from_u128};
+
+pub(crate) const E_SHORT: i64 = 50_000;
+pub(crate) const E_LONG: i64 = 100_000;
+pub(crate) const LONG_ID: Hash = [0x51; 32];
+pub(crate) const SHORT_ID: Hash = [0x52; 32];
+
+const ALICE_LOCK: [u8; 32] = [0x31; 32];
+const BOB_LOCK: [u8; 32] = [0x32; 32];
+const SECRET: [u8; 32] = [0x41; 32];
+
+const fn account(tag: u8) -> Address {
+    let mut account = [tag; 20];
+    account[0] = 0;
+    account
+}
+
+pub(crate) const ALICE_ACCOUNT: Address = account(0xa1);
+pub(crate) const BOB_ACCOUNT: Address = account(0xb2);
+
+pub(crate) fn identity(role: Role) -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&match role {
+        Role::Alice => [0x11; 32],
+        Role::Bob => [0x22; 32],
+    })
+}
+
+pub(crate) fn lock_key(role: Role) -> SigningKey {
+    let mut secret = match role {
+        Role::Alice => ALICE_LOCK,
+        Role::Bob => BOB_LOCK,
+    };
+    SigningKey::from_mut_bytes(&mut secret).unwrap()
+}
+
+pub(crate) fn secret() -> CompletionSecret {
+    CompletionSecret::from_mut_bytes(&mut SECRET.clone()).unwrap()
+}
+
+fn adaptor() -> [u8; 33] {
+    let secret = SecretKey::from_slice(&SECRET).unwrap();
+    PublicKey::from_secret_key(&Secp256k1::signing_only(), &secret).serialize()
+}
+
+pub(crate) fn agreement() -> Agreement {
+    Agreement {
+        version: VERSION,
+        profile: Profile::V1a,
+        session: [0x05; 32],
+        chain_id: 3,
+        genesis: [0x07; 32],
+        confirmations: 2,
+        alice: Party {
+            identity: identity(Role::Alice).verifying_key().to_bytes(),
+            account: ALICE_ACCOUNT,
+        },
+        bob: Party {
+            identity: identity(Role::Bob).verifying_key().to_bytes(),
+            account: BOB_ACCOUNT,
+        },
+        adaptor: adaptor(),
+        long: Leg {
+            token: ZNN,
+            amount: 150_000_000,
+            lock_key: lock_key(Role::Alice).verification_key().to_bytes(),
+            expiry: E_LONG,
+        },
+        short: Leg {
+            token: QSR,
+            amount: 2_000_000_000,
+            lock_key: lock_key(Role::Bob).verification_key().to_bytes(),
+            expiry: E_SHORT,
+        },
+        timing: Timing {
+            confirm: 60,
+            skew: 30,
+            alice_window: 600,
+            bob_window: 300,
+        },
+    }
+}
+
+/// The funder's pre-signature for this leg and entry.
+pub(crate) fn pre_signature(leg: LegId, entry_id: &Hash) -> [u8; 65] {
+    let funder = match leg {
+        LegId::Long => Role::Alice,
+        LegId::Short => Role::Bob,
+    };
+    v1a::pre_sign(&agreement(), leg, entry_id, &lock_key(funder), &[0xaa; 32]).unwrap()
+}
+
+/// The entry the contract holds for this leg when the funder followed the
+/// agreement.
+pub(crate) fn entry(leg: LegId, id: Hash) -> EntryView {
+    let agreement = agreement();
+    let terms = agreement.leg(leg);
+    let (creator, destination) = match leg {
+        LegId::Long => (ALICE_ACCOUNT, BOB_ACCOUNT),
+        LegId::Short => (BOB_ACCOUNT, ALICE_ACCOUNT),
+    };
+    EntryView {
+        id,
+        creator,
+        token: terms.token,
+        amount: amount_from_u128(terms.amount),
+        expiration_time: terms.expiry,
+        point_type: 1,
+        point_lock: terms.lock_key.to_vec(),
+        destination,
+    }
+}
+
+/// A fresh private directory for one journal.
+pub(crate) fn directory() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("ptlc-session-{}-{index}", process::id()));
+    DirBuilder::new().mode(0o700).create(&path).unwrap();
+    path
+}
