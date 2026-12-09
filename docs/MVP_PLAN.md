@@ -1,0 +1,231 @@
+# Swap engine MVP plan
+
+Status: **accepted**. The decisions below were approved on 2026-12-09. This document changes no code.
+
+The scope is local development networks only: a go-zenon devnet and Bitcoin Core regtest, with synthetic keys. Mainnet, real funds and production key custody stay out of scope until an independent review. The core library still records application use as NO-GO.
+
+## Goal
+
+Two separate `ptlc-swap` processes, Alice and Bob, complete four scenarios without manual steps. Each process has its own keys, journal and chain clients.
+
+1. v1a NoM to NoM settlement.
+2. v1b NoM to Bitcoin settlement.
+3. Timeout: each creator reclaims or refunds its own leg.
+4. Crash: a SIGKILL at any journaled step, followed by a restart, still ends in settlement or refund.
+
+One command per profile (`make demo-v1a`, `make demo-v1b`) runs the scenario on a fresh local network.
+
+## Ground rules
+
+- **No new evidence artifacts.** Add no new `evidence/*.json`, no new `*_REVIEW.md` and no new `ptlc-review` subcommands. Test results go to CI logs and workflow artifacts.
+- **One component per PR.** Each pull request delivers one working component with its tests.
+- **Synthetic keys only.** At startup the engine refuses any NoM chain identifier or Bitcoin network that its configuration does not mark as a local development network.
+- **GPL boundary.** go-zenon is used through JSON-RPC and container images only. Its sources describe expected behavior, but no code is copied, including from `test/e2e/driver.go`. Byte parity is checked against fixtures produced by running upstream tools.
+
+## What exists and what is missing
+
+| Need | Existing piece | Gap |
+| --- | --- | --- |
+| Adaptor signatures | Core `signing::SigningKey::pre_sign`, `PreSignature::verify`, `complete` and `extract` | None |
+| NoM Unlock message and witness parsing | Core `nom_unlock::FixedUnlock` | None |
+| NoM block hashes | Core `nom_send::AccountBlock::computed_hash` and the send and receive checks | Fill, sign and publish blocks |
+| Durable log | Engine `log.rs`: hash-chained frames, exclusive lock, fsync, at most four frames | A session journal with more frames |
+| Bob's long recovery | Engine `RecoveryJournal` (`recover`, `retain_long`, `prepare_handoff`) | Drive it from the runtime |
+| Send-confirmed timing | Engine `funding.rs` and `exchange::resolution` | Use it in the state machine |
+| Bitcoin two-leaf output | Core `taproot`. Engine `bitcoin::{funding_proof, claim_template, claim_witness, refund_witness, refund_context}` | Fund the output; build and sign claim and refund spends |
+| NoM Type-2 entry checks | Engine `bitcoin::nom_point_lock`: Create against the Bitcoin adaptor point, Unlock and Reclaim | None |
+| RPC access | `local_http.rs` starts a `curl` process per request, loopback only | An in-process HTTP client |
+| Network selection | `bitcoin/observe.rs` and `refund_context.rs` hard-code `Network::Regtest` | Network from configuration |
+| Peer messages | None | Messages and transports |
+| Orchestration | Only one-off overlays: `devnet/*.go.txt`, `devnet/v1b_regtest_spends.rs.txt` | State machine, runtime, CLI |
+| Local network | Engine `devnet/runner.py` (RC3, five roles). Upstream go-zenon `dev` has `test/devnet` (`build-image.sh`, `up.sh all-on`) and `test/e2e` | Demo harness |
+
+## Profiles
+
+The MVP implements the two profiles already exercised on the RC3 devnet and regtest. It does not change either profile.
+
+**v1a, NoM to NoM:**
+- Alice knows the scalar `t` and publishes `T = tG`.
+- Alice funds the long leg to Bob with expiry `E_long`. Bob funds the short leg to Alice with expiry `E_short < E_long`.
+- Both legs use `PointTypeBIP340` (1), each with a distinct lock key held by its funder.
+- Each funder gives the recipient a pre-signature over that entry's fixed-recipient Unlock message, adapted with `T`.
+- A direct Unlock pays its sender, so Alice sends the short Unlock and Bob sends the long Unlock.
+
+**v1b, NoM to Bitcoin:**
+- Alice funds a BIP341 output with the NUMS internal key and two leaves. The claim leaf needs Alice's and Bob's signatures. The refund leaf needs Alice's signature after locktime `L`.
+- Bob funds a NoM `PointTypeSecp256k1Point` (2) entry locked to `T`, with Alice as fixed destination and expiry `E_short`.
+- Alice gives Bob a pre-signature on the claim transaction, adapted with `T`.
+- Alice's Unlock reveals `t` on NoM. Bob then completes Alice's signature and claims the bitcoin.
+
+### v1a sequence
+
+1. **Offer and accept.** Both parties journal the agreement:
+   - chain identifier, genesis, accounts, tokens and amounts;
+   - lock keys, `T`, `E_short`, `E_long` and margins.
+
+   Its digest binds every later message.
+2. **Alice funds the long leg.** She publishes the long Create and waits until the contract executes it. The entry identifier is the Create send hash.
+3. **Alice to Bob:** the long entry identifier and the long pre-signature.
+4. **Bob verifies and funds the short leg.**
+   - He checks the long entry on chain: amount, token, lock key, destination and expiry.
+   - He checks the pre-signature against the Unlock message he derives himself.
+   - He checks the timing rules below.
+   - He then publishes the short Create and waits until it is executed.
+5. **Bob to Alice:** the short entry identifier and the short pre-signature.
+6. **Alice unlocks the short leg.** She verifies both. If her unlock deadline has not passed, she completes the pre-signature with `t` and sends the short Unlock.
+7. **Bob unlocks the long leg.** When he sees the short Unlock send, he extracts `t` and journals it through `RecoveryJournal`. He then completes the long pre-signature and sends the long Unlock.
+8. **Payouts.** Each recipient publishes the receive block that credits its payout.
+
+### v1b sequence
+
+1. **Offer and accept** as above, adding Bitcoin keys, Bob's payout output key, the fee and `L`.
+2. **Alice funds the Bitcoin output** and waits for the agreed number of confirmations.
+3. **Alice to Bob:** the outpoint, the claim template and her adapted claim pre-signature.
+4. **Bob verifies and funds NoM.**
+   - He checks the output and the pre-signature against the claim signature hash.
+   - He checks the timing rules below.
+   - He then publishes the NoM Create and waits until it is executed.
+5. **Bob to Alice:** the NoM entry identifier.
+6. **Alice unlocks NoM.** She verifies the entry and, before her deadline, sends the Unlock that carries `t`.
+7. **Bob claims the bitcoin.**
+   - He reads `t` from the Unlock send and checks that `tG = T`.
+   - He completes Alice's signature and adds his own.
+   - He broadcasts the claim before Alice's refund becomes valid at `L`.
+8. **Payout.** Alice publishes the NoM receive block for her payout.
+
+### Timing rules
+
+**Contract rules.** These hold on go-zenon `dev` at `e4d3b59` (`vm/embedded/implementation/ptlc.go`):
+- A Create is refused when its momentum timestamp is at or after its expiry.
+- An Unlock is refused at or after the expiry.
+- A Reclaim is refused before the expiry.
+- A delayed contract receive keeps the momentum that confirmed the send (`zenon/mock/ptlc_delayed_receive_test.go`). Deadlines therefore apply to when the send is confirmed.
+
+**Margins.** The state machine enforces these rules with configured margins:
+- `t_confirm` is the worst-case time for a send to reach the required confirmations.
+- `skew` bounds the clock difference between the local host and the chain timestamps.
+
+**Bob funds only if** both conditions hold:
+- `now + t_confirm + alice_window < E_short`, and
+- `E_short + t_confirm + bob_window <= E_long` for v1a, or `E_short + btc_claim_window <= L` for v1b.
+
+**Alice's deadline.** Alice sends the Unlock only before `E_short - t_confirm - skew`. After that she never sends it. A late Unlock is refused, but its data still reveals `t`, so Bob could take her leg and reclaim his own. Past the deadline she waits for `E_long` or `L` and reclaims or refunds.
+
+**Bob reacts immediately.** Bob acts on an Unlock send as soon as it appears, whatever its confirmation state, because knowing `t` never hurts him. He reclaims the short leg only after `E_short`, and only when no Unlock send for it exists.
+
+**Locktime type.** v1b uses a Unix-time `L`, which BIP65 compares with the median time past, so both chains share one clock domain. Median time past trails wall time, which only lengthens Bob's claim window. The demo mines regtest blocks with current timestamps.
+
+## Architecture
+
+All new code goes into the existing crate, in these new modules:
+
+```text
+src/session/            agreement, roles, messages and state machines (pure, no I/O)
+src/session/journal.rs  write-ahead session journal on the log.rs framing
+src/nom/                JSON-RPC client; ABI encoding for Create, Unlock, Reclaim and plasma Fuse;
+                        send and receive block construction and Ed25519 signing
+src/btc/                bitcoind JSON-RPC client; funding address; claim and refund spends
+src/peer/               signed message envelopes; directory mailbox and TCP transports
+src/runtime.rs          loop: poll chains and peer, feed the state machine, execute actions
+src/bin/ptlc-swap/      CLI: keygen, offer, accept, run, status
+```
+
+Design principles:
+
+1. **Pure core.** The core is `step(state, event, now) -> (state, actions)`.
+   - Events are peer messages, chain observations and timer ticks.
+   - Actions publish a block or transaction, send a message, or wait.
+   - Table-driven tests cover every transition without a network.
+2. **Write-ahead actions.** The runtime journals each action with its exact signed bytes as pending before the bytes leave the process. After a restart it republishes the same bytes or settles the outcome by observation. It never signs a different block for the same intent. This keeps the engine's existing unknown-outcome discipline.
+3. **MVP custody.** Secrets live in a per-session keystore file with mode 0600 inside the session directory: lock keys, `t`, the account key and the Bitcoin keys. Values are held in `Zeroizing` buffers, and extracted witnesses are held as `CompletionSecret`. Production custody is out of scope.
+4. **Synchronous code.** The engine uses only the standard library and no async runtime. The HTTP client speaks HTTP/1.1 over a standard `TcpStream` for loopback endpoints. TLS can follow behind the same trait when remote nodes come into scope.
+5. **Reuse.** Existing modules are used through their public functions. `RecoveryJournal` keeps its format and becomes Bob's recovery step inside a session.
+
+## Peer protocol
+
+| Message | Profile | Content |
+| --- | --- | --- |
+| `Offer`, `Accept` | both | complete agreement |
+| `LongFunded` | v1a | entry identifier, pre-signature |
+| `ShortFunded` | v1a | entry identifier, pre-signature |
+| `BtcFunded` | v1b | outpoint, claim template, pre-signature |
+| `NomFunded` | v1b | entry identifier |
+| `Abort` | both | reason code |
+
+**Envelope.** Each message carries the protocol version, session identifier, agreement digest and a sequence number, plus the sender's identity key and an Ed25519 signature over the canonical body.
+
+**Handling.** Messages are idempotent, and the runtime journals each received message before the state machine acts on it.
+
+**Transports.** A directory mailbox serves tests on a single host. Newline-delimited JSON over TCP serves the demo across containers. Discovery, order books and NAT traversal are out of scope.
+
+## Chain access
+
+### NoM
+
+The engine uses these go-zenon `dev` methods:
+- **Read:**
+  - `ledger.getFrontierMomentum` and `ledger.getFrontierAccountBlock`;
+  - `ledger.getAccountBlockByHash`, which includes confirmation detail;
+  - `ledger.getUnreceivedBlocksByAddress` and `embedded.ptlc.getById`.
+- **Write:** `ledger.publishRawTransaction`.
+- **Plasma:** `embedded.plasma.getRequiredPoWForAccountBlock`.
+
+The MVP requires fused plasma and refuses a block that would need PoW. The demo fuses QSR for both accounts during setup.
+
+Block hashes are computed with core `nom_send`. A parity test also compares complete blocks with fixtures produced by the upstream e2e driver.
+
+### Bitcoin
+
+The engine calls `bitcoind` over JSON-RPC with cookie authentication: `getblockchaininfo`, `getblockheader`, `gettxout`, `getrawtransaction`, `testmempoolaccept` and `sendrawtransaction`. In the demo, Alice funds her output from a `bitcoind` wallet with `sendtoaddress`; PSBT funding from an external wallet comes later.
+
+The Bitcoin network comes from configuration. The regtest-specific header checks stay behind that selection.
+
+## Milestones
+
+Each milestone is one or two pull requests and ends with its acceptance tests passing in CI.
+
+| Milestone | Delivers | Acceptance |
+| --- | --- | --- |
+| M0 NoM client | HTTP client replacing the `curl` process; JSON-RPC; ABI encoding; send and receive blocks with signing | Byte parity with upstream e2e driver fixtures; a Create, Unlock, Reclaim and receive published on the upstream devnet |
+| M1 Session core | Agreement, messages, both state machines for both profiles, session journal | Table-driven transition tests; every crash point replays to the same state; tests at each timing boundary |
+| M2 v1a end to end | Runtime, directory mailbox, CLI | On the devnet: settlement; Alice reclaims when Bob never funds; both reclaim when Alice never unlocks; no Unlock after Alice's deadline |
+| M3 v1b end to end | Bitcoin client, funding, claim and refund spends | On the devnet and regtest: settlement; refund when Bob never funds; both refund when Alice never unlocks |
+| M4 Crash recovery | Kill harness | SIGKILL at each journaled step of the M2 and M3 runs; each restart ends in settlement or refund, never a loss |
+| M5 Demo | Compose file for the upstream devnet and `bitcoind`; `make demo-v1a` and `make demo-v1b`; TCP transport; manual and nightly CI workflow | Both demos pass from a clean checkout |
+
+M0 and the pure parts of M1 do not depend on each other and can proceed in parallel.
+
+## Tests
+
+- **Unit:** state machine tables, timing boundaries, envelope verification and block encoding.
+- **Model:** an in-memory NoM and Bitcoin chain that applies the contract rules above, for fast scenario and crash-point tests.
+- **Devnet:** upstream `test/devnet` (`up.sh all-on`) with Bitcoin Core regtest, run in a manual and nightly workflow. Logs and journals are uploaded as workflow artifacts.
+
+## Assumptions to verify on the devnet
+
+1. **Receive order.** The contract receives sends in send order, so a Reclaim sent after expiry cannot overtake an Unlock send confirmed before it. If this does not hold, Alice's margin must also cover receive latency, and Bob's Reclaim must wait for pending Unlock receives.
+2. **Confirming-momentum rule.** The rule tested on RC3 also holds on `dev`.
+3. **Entry visibility.** `embedded.ptlc.getById` returns an entry only after a successful Create receive.
+4. **Regtest clock.** Regtest median time past stays close enough to wall time for the chosen margins.
+
+## Decisions
+
+| # | Decision | Choice |
+| --- | --- | --- |
+| 1 | Devnet target | Upstream go-zenon `dev` `test/devnet`, which is maintained upstream and enforces the PTLC spork in `all-on`, rather than the engine's RC3 runner |
+| 2 | v1a lock type | Keep `PointTypeBIP340` with adaptor pre-signatures, which the core already implements and tests. `PointTypeSecp256k1Point` is simpler but publishes `t` on chain |
+| 3 | Peer transport | Directory mailbox first; TCP in M5 |
+| 4 | HTTP client | Standard-library loopback client; add TLS when remote nodes are in scope |
+| 5 | v1b locktime | Unix time, one clock domain |
+| 6 | Existing review and evidence code | Freeze it now. After M2, move `evidence/` and the review documents to a release archive and cut the README to a short developer guide |
+
+## Out of scope
+
+- Mainnet and real funds.
+- Production key custody and wallets.
+- PoW plasma.
+- Discovery, order books and routing.
+- ProxyUnlock fee payers and wildcard destinations.
+- Reclaim-lock (`CreateWithReclaimLock`) profiles.
+- MuSig2 keys on NoM.
+- A graphical interface.
