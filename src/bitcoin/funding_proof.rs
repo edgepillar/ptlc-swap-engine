@@ -74,16 +74,28 @@ impl MatchedOutput {
         self.report
     }
 
-    pub(super) fn match_payout(&self, output: &TxOut, recipient: [u8; 32], fee_sat: u64) -> Result<u64, PayoutError> {
+    pub(super) fn match_payout(
+        &self,
+        output: &TxOut,
+        recipient: [u8; 32],
+        fee_sat: u64,
+    ) -> Result<u64, PayoutError> {
         VerificationKey::from_bytes(recipient).map_err(|_| PayoutError::Key)?;
         let mut script = [0; 34];
         script[..2].copy_from_slice(&[0x51, 32]);
         script[2..].copy_from_slice(&recipient);
-        if output.script_pubkey.as_bytes() != script || output.script_pubkey == self.previous_output.script_pubkey {
+        if output.script_pubkey.as_bytes() != script
+            || output.script_pubkey == self.previous_output.script_pubkey
+        {
             return Err(PayoutError::Recipient);
         }
-        let amount = self.previous_output.value.to_sat().checked_sub(fee_sat)
-            .filter(|amount| *amount > 0).ok_or(PayoutError::Fee)?;
+        let amount = self
+            .previous_output
+            .value
+            .to_sat()
+            .checked_sub(fee_sat)
+            .filter(|amount| *amount > 0)
+            .ok_or(PayoutError::Fee)?;
         if output.value.to_sat() != amount {
             return Err(PayoutError::Fee);
         }
@@ -123,8 +135,12 @@ pub fn match_output(
     let index = usize::try_from(outpoint.vout).map_err(|_| Error::OutputIndex)?;
     let output = transaction.output.get(index).ok_or(Error::OutputIndex)?;
     let encoded_output = serialize(output);
-    contract.verify_funding_output(&encoded_output).map_err(Error::Output)?;
-    let inclusion = proof.map(|proof| check_inclusion(outpoint, proof)).transpose()?;
+    contract
+        .verify_funding_output(&encoded_output)
+        .map_err(Error::Output)?;
+    let inclusion = proof
+        .map(|proof| check_inclusion(outpoint, proof))
+        .transpose()?;
     let [claim_leaf, refund_leaf] = contract.commitment().leaf_hashes();
     let [claim_control, refund_control] = contract.commitment().control_blocks();
     Ok(MatchedOutput {
@@ -157,8 +173,13 @@ fn check_inclusion(outpoint: OutPoint, proof: Proof<'_>) -> Result<Inclusion, Er
     }
     let mut matches = Vec::new();
     let mut indexes = Vec::new();
-    block.extract_matches(&mut matches, &mut indexes).map_err(|_| Error::MerkleTree)?;
-    let mut selected = matches.iter().zip(indexes).filter(|(txid, _)| **txid == outpoint.txid);
+    block
+        .extract_matches(&mut matches, &mut indexes)
+        .map_err(|_| Error::MerkleTree)?;
+    let mut selected = matches
+        .iter()
+        .zip(indexes)
+        .filter(|(txid, _)| **txid == outpoint.txid);
     let (_, proof_index) = selected.next().ok_or(Error::TransactionMatch)?;
     if selected.next().is_some() {
         return Err(Error::TransactionMatch);

@@ -1,8 +1,18 @@
-use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}};
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+};
 
-use ptlc_swap_engine::{Error, LegTerms, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, funding, payout,
-    view::{MomentumId, ProducerPin, ProducerPins, Selection}, view_history::AnchorPin};
-use serde::{Deserialize, Deserializer, de::{DeserializeOwned, Error as _}};
+use ptlc_swap_engine::{
+    Error, LegTerms, PreparedTerms, RecoveryJournal, ReviewJournal, Terms, funding, payout,
+    view::{MomentumId, ProducerPin, ProducerPins, Selection},
+    view_history::AnchorPin,
+};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error as _},
+};
 
 const MAX_CONFIG_BYTES: usize = 32 * 1024;
 
@@ -11,7 +21,11 @@ pub struct Hex<const N: usize>(pub [u8; N]);
 
 impl<const N: usize> Hex<N> {
     pub fn parse(raw: &str) -> Option<Self> {
-        if raw.len() != 2 * N || !raw.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+        if raw.len() != 2 * N
+            || !raw
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
             return None;
         }
         let mut decoded = [0; N];
@@ -47,7 +61,10 @@ pub struct Momentum {
 
 impl From<Momentum> for MomentumId {
     fn from(value: Momentum) -> Self {
-        Self { height: value.height, hash: value.hash.0 }
+        Self {
+            height: value.height,
+            hash: value.hash.0,
+        }
     }
 }
 
@@ -68,17 +85,33 @@ pub struct History {
 
 impl History {
     pub fn selection(&self, chain_id: u64) -> (AnchorPin, Vec<ProducerPin>) {
-        let anchor = AnchorPin { source_id: self.source_id.0, chain_id, anchor: self.anchor.into() };
-        let pins = self.producers.iter().map(|producer| ProducerPin {
-            momentum: producer.momentum.into(), public_key: producer.public_key.0,
-        }).collect();
+        let anchor = AnchorPin {
+            source_id: self.source_id.0,
+            chain_id,
+            anchor: self.anchor.into(),
+        };
+        let pins = self
+            .producers
+            .iter()
+            .map(|producer| ProducerPin {
+                momentum: producer.momentum.into(),
+                public_key: producer.public_key.0,
+            })
+            .collect();
         (anchor, pins)
     }
 }
 
-pub fn computed_producer_pins(anchor: AnchorPin, pins: &[ProducerPin]) -> Result<ProducerPins, &'static str> {
-    let selection = Selection { source_id: anchor.source_id, chain_id: anchor.chain_id,
-        anchor: anchor.anchor, first_request_id: 1 };
+pub fn computed_producer_pins(
+    anchor: AnchorPin,
+    pins: &[ProducerPin],
+) -> Result<ProducerPins, &'static str> {
+    let selection = Selection {
+        source_id: anchor.source_id,
+        chain_id: anchor.chain_id,
+        anchor: anchor.anchor,
+        first_request_id: 1,
+    };
     ProducerPins::new(selection, pins).map_err(|_| "producer_pins")
 }
 
@@ -97,16 +130,26 @@ struct Leg {
 
 impl Leg {
     fn terms(&self) -> LegTerms {
-        LegTerms { entry_id: self.entry_id.0, recipient: self.recipient.0, entry_key: self.entry_key.0,
-            pre_signature: self.pre_signature.0 }
+        LegTerms {
+            entry_id: self.entry_id.0,
+            recipient: self.recipient.0,
+            entry_key: self.entry_key.0,
+            pre_signature: self.pre_signature.0,
+        }
     }
 
     fn deposit(&self) -> funding::Deposit {
-        funding::Deposit { funder: self.funder.0, expires_at: self.expires_at }
+        funding::Deposit {
+            funder: self.funder.0,
+            expires_at: self.expires_at,
+        }
     }
 
     fn asset(&self) -> payout::Asset {
-        payout::Asset { token: self.token.0, amount: self.amount.0 }
+        payout::Asset {
+            token: self.token.0,
+            amount: self.amount.0,
+        }
     }
 }
 
@@ -123,11 +166,24 @@ pub struct Agreement {
 
 impl Agreement {
     pub fn terms_and_openings(&self) -> (Terms, funding::Opening, payout::Opening) {
-        let funding = funding::Opening { context_root: self.context_root.0, minimum_gap_seconds: self.minimum_gap_seconds,
-            short: self.short.deposit(), long: self.long.deposit() };
-        let assets = payout::Opening { context_digest: funding.context_digest(), short: self.short.asset(), long: self.long.asset() };
-        let terms = Terms { agreement_digest: assets.agreement_digest(), chain_id: self.chain_id, adaptor: self.adaptor.0,
-            short: self.short.terms(), long: self.long.terms() };
+        let funding = funding::Opening {
+            context_root: self.context_root.0,
+            minimum_gap_seconds: self.minimum_gap_seconds,
+            short: self.short.deposit(),
+            long: self.long.deposit(),
+        };
+        let assets = payout::Opening {
+            context_digest: funding.context_digest(),
+            short: self.short.asset(),
+            long: self.long.asset(),
+        };
+        let terms = Terms {
+            agreement_digest: assets.agreement_digest(),
+            chain_id: self.chain_id,
+            adaptor: self.adaptor.0,
+            short: self.short.terms(),
+            long: self.long.terms(),
+        };
         (terms, funding, assets)
     }
 }
@@ -158,8 +214,11 @@ pub struct Inputs<P, M> {
 
 impl<P, M> Inputs<P, M> {
     pub fn open_journal<'a>(&self, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, Error> {
-        RecoveryJournal::open_for_review_with_checkpoint(&self.directories.journal, terms,
-            self.required_journal_checkpoint)
+        RecoveryJournal::open_for_review_with_checkpoint(
+            &self.directories.journal,
+            terms,
+            self.required_journal_checkpoint,
+        )
     }
 
     pub fn computed_producer_pins(&self) -> Result<ProducerPins, &'static str> {
@@ -176,7 +235,11 @@ impl<P, M> Inputs<P, M> {
 }
 
 pub fn journal_error(error: Error) -> &'static str {
-    if matches!(error, Error::JournalCheckpointMissing) { "required_journal_checkpoint" } else { "recovery_journal" }
+    if matches!(error, Error::JournalCheckpointMissing) {
+        "required_journal_checkpoint"
+    } else {
+        "recovery_journal"
+    }
 }
 
 pub fn hex(value: &[u8]) -> String {
@@ -197,7 +260,9 @@ pub fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, InputError> 
         return Err(InputError::Read);
     }
     let mut payload = Vec::new();
-    file.take((maximum + 1) as u64).read_to_end(&mut payload).map_err(|_| InputError::Read)?;
+    file.take((maximum + 1) as u64)
+        .read_to_end(&mut payload)
+        .map_err(|_| InputError::Read)?;
     if payload.len() > maximum {
         return Err(InputError::Size);
     }
@@ -211,9 +276,10 @@ pub fn read_config_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
     })
 }
 
-pub fn parse<P: DeserializeOwned, M: DeserializeOwned>(payload: &[u8], schema: &str)
-    -> Result<Inputs<P, M>, &'static str>
-{
+pub fn parse<P: DeserializeOwned, M: DeserializeOwned>(
+    payload: &[u8],
+    schema: &str,
+) -> Result<Inputs<P, M>, &'static str> {
     let config: Config<P, M> = serde_json::from_slice(payload).map_err(|_| "config_format")?;
     if config.schema != schema {
         return Err("config_schema");
@@ -221,13 +287,22 @@ pub fn parse<P: DeserializeOwned, M: DeserializeOwned>(payload: &[u8], schema: &
 
     let (terms, funding, assets) = config.agreement.terms_and_openings();
     let (anchor, producers) = config.history.selection(terms.chain_id);
-    Ok(Inputs { directories: config.directories, anchor, producers, terms, funding, assets, policy: config.policy,
+    Ok(Inputs {
+        directories: config.directories,
+        anchor,
+        producers,
+        terms,
+        funding,
+        assets,
+        policy: config.policy,
         capture_manifest: config.capture_manifest,
-        required_journal_checkpoint: config.required_journal_checkpoint.map(|value| value.0) })
+        required_journal_checkpoint: config.required_journal_checkpoint.map(|value| value.0),
+    })
 }
 
-pub fn read<P: DeserializeOwned, M: DeserializeOwned>(path: &Path, schema: &str)
-    -> Result<Inputs<P, M>, &'static str>
-{
+pub fn read<P: DeserializeOwned, M: DeserializeOwned>(
+    path: &Path,
+    schema: &str,
+) -> Result<Inputs<P, M>, &'static str> {
     parse(&read_config_bytes(path)?, schema)
 }

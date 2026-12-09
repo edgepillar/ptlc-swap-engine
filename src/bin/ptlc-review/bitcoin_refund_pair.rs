@@ -1,7 +1,11 @@
 //! Summarize the checked refund placements of a selected Bitcoin and NoM pair.
 
 use ptlc_swap_engine::{
-    bitcoin::{funding_spends::Spend, nom_point_lock::reclaim::SelectedReview, refund_context::{RefundClock, Window}},
+    bitcoin::{
+        funding_spends::Spend,
+        nom_point_lock::reclaim::SelectedReview,
+        refund_context::{RefundClock, Window},
+    },
     payout::Observation,
     reclaim::Progress,
     view_history::AnchorPin,
@@ -31,26 +35,46 @@ pub(super) struct NomEvidence<'a> {
 }
 
 pub(super) fn report(policy: Policy, bitcoin: BitcoinEvidence, nom: NomEvidence<'_>) -> Value {
-    let bitcoin_successors = bitcoin.refund.and_then(|(spend, _)| bitcoin.window.tip.height.checked_sub(spend.height));
-    let bitcoin_met = bitcoin_successors.is_some_and(|depth| depth >= policy.minimum_bitcoin_successors);
+    let bitcoin_successors = bitcoin
+        .refund
+        .and_then(|(spend, _)| bitcoin.window.tip.height.checked_sub(spend.height));
+    let bitcoin_met =
+        bitcoin_successors.is_some_and(|depth| depth >= policy.minimum_bitcoin_successors);
     let refund = bitcoin.refund.map(|(spend, clock)| json!({
         "block_hash":spend.block.to_string(),"height":spend.height,"txid":spend.txid.to_string(),"wtxid":spend.wtxid.to_string(),
         "transaction_index":spend.transaction_index,"input_index":spend.input_index,"inclusion_clock":inclusion_clock_report(clock),
     }));
 
     let (nom_status, receive, nom_successors) = match nom.reclaim.map(|reclaim| reclaim.progress) {
-        Some(Progress::InView { refund: Observation::RecipientInView { payout, receipt, included_at }, .. }) => {
+        Some(Progress::InView {
+            refund:
+                Observation::RecipientInView {
+                    payout,
+                    receipt,
+                    included_at,
+                },
+            ..
+        }) => {
             let receive = json!({"refund_send_hash":hex(&payout.child.hash),"funder_receive_hash":hex(&receipt.hash),
                 "included_at":momentum(included_at)});
-            ("funder_receive_in_view", Some(receive), nom.view.tip().height.checked_sub(included_at.height))
+            (
+                "funder_receive_in_view",
+                Some(receive),
+                nom.view.tip().height.checked_sub(included_at.height),
+            )
         }
         None => ("reclaim_evidence_not_supplied", None, None),
         Some(Progress::AwaitingFundingAcceptance) => ("funding_not_established", None, None),
         Some(Progress::AwaitingReclaimSend) => ("reclaim_not_established", None, None),
         Some(Progress::SendOutsideView(_)) => ("reclaim_outside_view", None, None),
-        Some(Progress::InView { refund: Observation::MethodErrorInView { .. }, .. }) => ("method_error_in_view", None, None),
-        Some(Progress::InView { refund: Observation::PayoutInView(_) | Observation::RecipientOutsideView { .. }, .. }) =>
-            ("funder_receive_not_established", None, None),
+        Some(Progress::InView {
+            refund: Observation::MethodErrorInView { .. },
+            ..
+        }) => ("method_error_in_view", None, None),
+        Some(Progress::InView {
+            refund: Observation::PayoutInView(_) | Observation::RecipientOutsideView { .. },
+            ..
+        }) => ("funder_receive_not_established", None, None),
         Some(Progress::InView { .. }) => ("contract_receive_not_established", None, None),
     };
     let nom_met = nom_successors.is_some_and(|depth| depth >= policy.minimum_nom_successors);

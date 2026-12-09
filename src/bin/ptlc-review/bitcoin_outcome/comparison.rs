@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
-use super::{AnchorPin, CrossChainTerms, NomReceive, NomView, Outcome, Policy, Spend, hex, momentum};
+use super::{
+    AnchorPin, CrossChainTerms, NomReceive, NomView, Outcome, Policy, Spend, hex, momentum,
+};
 use crate::bitcoin_comparison::completion_placement_relation;
 
 pub(crate) struct Selection {
@@ -23,10 +25,13 @@ pub(crate) fn compare(left: &Selection, right: &Selection) -> Result<Value, &'st
     if left.terms != right.terms || left.adaptor_point != right.adaptor_point {
         return Err("bitcoin_compare_outcome_binding");
     }
-    let bitcoin_minimum_matches = left.policy.minimum_bitcoin_successors == right.policy.minimum_bitcoin_successors;
-    let nom_minimum_matches = left.policy.minimum_nom_successors == right.policy.minimum_nom_successors;
+    let bitcoin_minimum_matches =
+        left.policy.minimum_bitcoin_successors == right.policy.minimum_bitcoin_successors;
+    let nom_minimum_matches =
+        left.policy.minimum_nom_successors == right.policy.minimum_nom_successors;
     let relation = (left.nom_anchor == right.nom_anchor)
-        .then(|| left.nom_view.checkpoint_relation(right.nom_view)).flatten();
+        .then(|| left.nom_view.checkpoint_relation(right.nom_view))
+        .flatten();
     let same_nom_selection = relation.is_some();
     let comparable = bitcoin_minimum_matches && nom_minimum_matches && same_nom_selection;
     Ok(json!({
@@ -46,18 +51,26 @@ pub(crate) fn compare(left: &Selection, right: &Selection) -> Result<Value, &'st
     }))
 }
 
-fn bitcoin_relation(left: Option<(Outcome, Spend)>, right: Option<(Outcome, Spend)>) -> &'static str {
+fn bitcoin_relation(
+    left: Option<(Outcome, Spend)>,
+    right: Option<(Outcome, Spend)>,
+) -> &'static str {
     if matches!((left, right), (Some((a, _)), Some((b, _))) if a != b) {
         return "different_verified_outcomes";
     }
     completion_placement_relation(left.map(|(_, spend)| spend), right.map(|(_, spend)| spend))
 }
 
-fn nom_relation(left: Option<(Outcome, NomReceive)>, right: Option<(Outcome, NomReceive)>) -> &'static str {
+fn nom_relation(
+    left: Option<(Outcome, NomReceive)>,
+    right: Option<(Outcome, NomReceive)>,
+) -> &'static str {
     match (left, right) {
         (Some((a, _)), Some((b, _))) if a != b => "different_verified_outcomes",
         (Some((_, a)), Some((_, b))) if a == b => "same_position",
-        (Some((_, a)), Some((_, b))) if a.send == b.send && a.receive == b.receive => "same_receive_different_position",
+        (Some((_, a)), Some((_, b))) if a.send == b.send && a.receive == b.receive => {
+            "same_receive_different_position"
+        }
         (Some(_), Some(_)) => "different_receives_in_selected_views",
         (Some(_), None) => "verified_position_only_in_left",
         (None, Some(_)) => "verified_position_only_in_right",
@@ -75,11 +88,13 @@ fn depth_relation(left: bool, right: bool) -> &'static str {
 }
 
 fn side(view: &Selection) -> Value {
-    let bitcoin = view.bitcoin.map(|(outcome, spend)| json!({
-        "outcome":outcome.name(),"txid":spend.txid.to_string(),"wtxid":spend.wtxid.to_string(),
-        "block_hash":spend.block.to_string(),"height":spend.height,
-        "transaction_index":spend.transaction_index,"input_index":spend.input_index,
-    }));
+    let bitcoin = view.bitcoin.map(|(outcome, spend)| {
+        json!({
+            "outcome":outcome.name(),"txid":spend.txid.to_string(),"wtxid":spend.wtxid.to_string(),
+            "block_hash":spend.block.to_string(),"height":spend.height,
+            "transaction_index":spend.transaction_index,"input_index":spend.input_index,
+        })
+    });
     let nom = view.nom.map(|(outcome, receive)| json!({
         "outcome":outcome.name(),"send_hash":hex(&receive.send),"receive_hash":hex(&receive.receive),
         "included_at":momentum(receive.included_at),

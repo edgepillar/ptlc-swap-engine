@@ -1,12 +1,25 @@
 //! Read-only qualification and separate recovery copies of an incomplete history.
 
-use std::{fs::{self, DirBuilder}, io::{self, Write}, os::unix::fs::DirBuilderExt, path::Path};
+use std::{
+    fs::{self, DirBuilder},
+    io::{self, Write},
+    os::unix::fs::DirBuilderExt,
+    path::Path,
+};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, archive::PrivateDirectory, log::{open_directory, same_inode}, view::ProducerPins};
+use crate::{
+    Hash,
+    archive::PrivateDirectory,
+    log::{open_directory, same_inode},
+    view::ProducerPins,
+};
 
-use super::{AnchorPin, Checkpoint, Error, LOG_NAME, MAX_SNAPSHOT, OpenMode, RECORD, ViewHistory, checkpoint_record};
+use super::{
+    AnchorPin, Checkpoint, Error, LOG_NAME, MAX_SNAPSHOT, OpenMode, RECORD, ViewHistory,
+    checkpoint_record,
+};
 
 const PENDING_LOG: &str = "views-v1.copy";
 
@@ -40,20 +53,38 @@ pub struct HistoryRecovery {
 
 impl HistoryRecovery {
     pub fn open(
-        directory: &Path, pin: AnchorPin, producers: ProducerPins, required: Option<Hash>,
+        directory: &Path,
+        pin: AnchorPin,
+        producers: ProducerPins,
+        required: Option<Hash>,
     ) -> Result<Self, Error> {
         let header_bytes = pin.header(Some(&producers))?.len();
-        let (history, bytes) = ViewHistory::read_using(directory, pin, required, Some(producers), OpenMode::InspectTail)?;
+        let (history, bytes) = ViewHistory::read_using(
+            directory,
+            pin,
+            required,
+            Some(producers),
+            OpenMode::InspectTail,
+        )?;
         let prefix_bytes = header_bytes + history.checkpoints.len() * RECORD;
-        let recovered = Self { history, bytes, prefix_bytes };
+        let recovered = Self {
+            history,
+            bytes,
+            prefix_bytes,
+        };
         recovered.check_source()?;
         Ok(recovered)
     }
 
     pub fn inspect(&self) -> TailInspection {
-        TailInspection { log_sha256: Sha256::digest(&self.bytes).into(), verified_tail: self.history.tail,
-            head: self.history.checkpoints.last().copied(), records: self.history.checkpoints.len(),
-            verified_bytes: self.prefix_bytes, trailing_bytes: self.bytes.len() - self.prefix_bytes }
+        TailInspection {
+            log_sha256: Sha256::digest(&self.bytes).into(),
+            verified_tail: self.history.tail,
+            head: self.history.checkpoints.last().copied(),
+            records: self.history.checkpoints.len(),
+            verified_bytes: self.prefix_bytes,
+            trailing_bytes: self.bytes.len() - self.prefix_bytes,
+        }
     }
 
     /// Copy only the complete, independently selected prefix.
@@ -67,20 +98,30 @@ impl HistoryRecovery {
 
     /// Carry one checked pending snapshot whose record starts with the exact torn bytes.
     pub(crate) fn recover_attempt_copy(
-        &self, target: RecoveryTarget<'_>, pending: Checkpoint,
+        &self,
+        target: RecoveryTarget<'_>,
+        pending: Checkpoint,
     ) -> Result<RecoveredHistory, Error> {
         self.copy(target, Some(pending))
     }
 
     fn check_source(&self) -> Result<(), Error> {
         self.history.check()?;
-        if self.history.directory.read_file(&self.history.path, &self.history.log, self.bytes.len())? != self.bytes {
+        if self.history.directory.read_file(
+            &self.history.path,
+            &self.history.log,
+            self.bytes.len(),
+        )? != self.bytes
+        {
             return Err(Error::RecoveryLogDigest);
         }
         Ok(())
     }
 
-    pub(crate) fn check_target(&self, target: &RecoveryTarget<'_>) -> Result<TailInspection, Error> {
+    pub(crate) fn check_target(
+        &self,
+        target: &RecoveryTarget<'_>,
+    ) -> Result<TailInspection, Error> {
         let inspected = self.inspect();
         if inspected.log_sha256 != target.log_sha256 {
             return Err(Error::RecoveryLogDigest);
@@ -94,15 +135,26 @@ impl HistoryRecovery {
         Ok(inspected)
     }
 
-    fn copy(&self, target: RecoveryTarget<'_>, pending: Option<Checkpoint>) -> Result<RecoveredHistory, Error> {
+    fn copy(
+        &self,
+        target: RecoveryTarget<'_>,
+        pending: Option<Checkpoint>,
+    ) -> Result<RecoveredHistory, Error> {
         let inspected = self.check_target(&target)?;
         let (prefix, trailing) = self.bytes.split_at(self.prefix_bytes);
         if pending.is_some_and(|checkpoint| !checkpoint_record(checkpoint).starts_with(trailing)) {
             return Err(Error::RecoveryTail);
         }
 
-        let name = target.directory.file_name().ok_or(Error::RecoveryDestination)?;
-        let parent = target.directory.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name = target
+            .directory
+            .file_name()
+            .ok_or(Error::RecoveryDestination)?;
+        let parent = target
+            .directory
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let parent = fs::canonicalize(parent)?;
         if parent.starts_with(fs::canonicalize(self.history.directory.path(""))?) {
             return Err(Error::RecoveryDestination);
@@ -110,10 +162,13 @@ impl HistoryRecovery {
         let parent_file = open_directory(&parent)?;
         let destination = parent.join(name);
         self.check_source()?;
-        DirBuilder::new().mode(0o700).create(&destination).map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => Error::RecoveryDestinationExists,
-            _ => Error::Storage(error),
-        })?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&destination)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => Error::RecoveryDestinationExists,
+                _ => Error::Storage(error),
+            })?;
         let destination = PrivateDirectory::open(&destination)?;
         let log_path = destination.path(LOG_NAME);
         let reserved = destination.open_file(&log_path, true)?;
@@ -143,6 +198,10 @@ impl HistoryRecovery {
         if destination.read_file(&log_path, &copy, prefix.len())? != prefix {
             return Err(Error::InvalidHistory);
         }
-        Ok(RecoveredHistory { source: inspected, copy_log_sha256: Sha256::digest(prefix).into(), pending })
+        Ok(RecoveredHistory {
+            source: inspected,
+            copy_log_sha256: Sha256::digest(prefix).into(),
+            pending,
+        })
     }
 }

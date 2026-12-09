@@ -1,6 +1,9 @@
 //! A preselected NoM collection attempt and its durable manifest reference.
 
-use std::{io::{self, Write}, path::PathBuf};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use sha2::{Digest, Sha256};
 
@@ -51,15 +54,22 @@ fn header(binding: Hash) -> Vec<u8> {
 }
 
 impl CaptureArchive {
-    pub(in crate::exchange) fn begin_collection_attempt(&self, id: Hash, binding: Hash) -> Result<Writer<'_>, AttemptError> {
+    pub(in crate::exchange) fn begin_collection_attempt(
+        &self,
+        id: Hash,
+        binding: Hash,
+    ) -> Result<Writer<'_>, AttemptError> {
         if id == [0; 32] {
             return Err(AttemptError::InvalidId);
         }
         let path = self.directory.digest_path(&id, "ncollect");
-        let mut file = self.directory.open_file(&path, true).map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => AttemptError::Exists,
-            _ => AttemptError::Storage(error),
-        })?;
+        let mut file =
+            self.directory
+                .open_file(&path, true)
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::AlreadyExists => AttemptError::Exists,
+                    _ => AttemptError::Storage(error),
+                })?;
         let header = header(binding);
         file.write_all(&header)?;
         file.sync_all()?;
@@ -67,20 +77,30 @@ impl CaptureArchive {
         if self.directory.read_file(&path, &file, HEADER_BYTES)? != header {
             return Err(AttemptError::InvalidRecord);
         }
-        Ok(Writer { directory: &self.directory, path, file, header })
+        Ok(Writer {
+            directory: &self.directory,
+            path,
+            file,
+            header,
+        })
     }
 
     pub(in crate::exchange) fn read_collection_attempt(
-        &self, id: Hash, binding: Hash,
+        &self,
+        id: Hash,
+        binding: Hash,
     ) -> Result<Option<Reference>, AttemptError> {
         if id == [0; 32] {
             return Err(AttemptError::InvalidId);
         }
         let path = self.directory.digest_path(&id, "ncollect");
-        let file = self.directory.open_read(&path).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => AttemptError::Missing,
-            _ => AttemptError::Storage(error),
-        })?;
+        let file = self
+            .directory
+            .open_read(&path)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => AttemptError::Missing,
+                _ => AttemptError::Storage(error),
+            })?;
         let bytes = self.directory.read_file(&path, &file, MAX_BYTES)?;
         if bytes.len() < HEADER_BYTES || !bytes.starts_with(MAGIC) {
             return Err(AttemptError::InvalidRecord);
@@ -98,15 +118,29 @@ impl CaptureArchive {
         }
         let field = |index: usize| {
             let start = HEADER_BYTES + index * 32;
-            payload[start..start + 32].try_into().map_err(|_| AttemptError::InvalidRecord)
+            payload[start..start + 32]
+                .try_into()
+                .map_err(|_| AttemptError::InvalidRecord)
         };
-        Ok(Some(Reference { manifest: field(0)?, snapshot: field(1)?, checkpoint: field(2)? }))
+        Ok(Some(Reference {
+            manifest: field(0)?,
+            snapshot: field(1)?,
+            checkpoint: field(2)?,
+        }))
     }
 }
 
 impl Writer<'_> {
-    pub(in crate::exchange) fn record(mut self, manifest: Hash, checkpoint: Checkpoint) -> Result<(), AttemptError> {
-        if self.directory.read_file(&self.path, &self.file, HEADER_BYTES)? != self.header {
+    pub(in crate::exchange) fn record(
+        mut self,
+        manifest: Hash,
+        checkpoint: Checkpoint,
+    ) -> Result<(), AttemptError> {
+        if self
+            .directory
+            .read_file(&self.path, &self.file, HEADER_BYTES)?
+            != self.header
+        {
             return Err(AttemptError::InvalidRecord);
         }
         let mut content = self.header;
@@ -117,7 +151,11 @@ impl Writer<'_> {
         content.extend_from_slice(&checksum);
         self.file.write_all(&content[HEADER_BYTES..])?;
         self.file.sync_all()?;
-        if self.directory.read_file(&self.path, &self.file, MAX_BYTES)? != content {
+        if self
+            .directory
+            .read_file(&self.path, &self.file, MAX_BYTES)?
+            != content
+        {
             return Err(AttemptError::InvalidRecord);
         }
         Ok(())

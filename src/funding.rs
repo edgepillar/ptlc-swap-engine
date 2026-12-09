@@ -1,10 +1,18 @@
 //! Observe fixed-recipient PTLC funding inside a selected momentum view.
 
-use ptlc_crypto_core::{nom_send::{AccountBlock, SendError}, nom_unlock::PTLC_CONTRACT};
+use ptlc_crypto_core::{
+    nom_send::{AccountBlock, SendError},
+    nom_unlock::PTLC_CONTRACT,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, PreparedTerms, payout::{Asset, Opening as AssetOpening}, rpc::{RpcBlock, RpcError}, view::{self, AccountHeader, Leg, MomentumId, View}};
+use crate::{
+    Hash, PreparedTerms,
+    payout::{Asset, Opening as AssetOpening},
+    rpc::{RpcBlock, RpcError},
+    view::{self, AccountHeader, Leg, MomentumId, View},
+};
 
 const CREATE: [u8; 4] = [0x22, 0xce, 0xc8, 0xee];
 const BIP340_POINT_TYPE: u8 = 1;
@@ -42,17 +50,23 @@ impl Opening {
     }
 
     fn is_valid(&self) -> bool {
-        self.context_root != [0; 32] && self.minimum_gap_seconds != 0
-            && self.long.expires_at.checked_sub(self.short.expires_at)
+        self.context_root != [0; 32]
+            && self.minimum_gap_seconds != 0
+            && self
+                .long
+                .expires_at
+                .checked_sub(self.short.expires_at)
                 .is_some_and(|gap| gap >= self.minimum_gap_seconds)
             && [self.short, self.long].iter().all(|deposit| {
-                deposit.funder[0] == 0 && deposit.funder != [0; 20]
+                deposit.funder[0] == 0
+                    && deposit.funder != [0; 20]
                     && (1..=i64::MAX as u64).contains(&deposit.expires_at)
             })
     }
 
     fn is_bound_to(&self, terms: &PreparedTerms, assets: &AssetOpening) -> bool {
-        self.is_valid() && self.context_digest() == assets.context_digest
+        self.is_valid()
+            && self.context_digest() == assets.context_digest
             && assets.matches(terms.agreement_digest)
     }
 
@@ -67,11 +81,16 @@ impl Opening {
         reference_time: u64,
         budget: DisclosureBudget,
     ) -> Result<DisclosureTiming, TimingError> {
-        self.disclosure_timing_with_observation(terms, assets, reference_time,
+        self.disclosure_timing_with_observation(
+            terms,
+            assets,
+            reference_time,
             SendConfirmedDisclosureBudget {
                 short_confirmation_seconds: budget.short_confirmation_seconds,
                 long_confirmation_seconds: budget.long_confirmation_seconds,
-            }, Some(budget.short_execution_observation_seconds))
+            },
+            Some(budget.short_execution_observation_seconds),
+        )
     }
 
     /// Compare prospective bounds for a long handoff after the verified short send.
@@ -99,19 +118,32 @@ impl Opening {
         if !self.is_bound_to(terms, assets) {
             return Err(TimingError::Agreement);
         }
-        if [reference_time, budget.short_confirmation_seconds, budget.long_confirmation_seconds].contains(&0)
+        if [
+            reference_time,
+            budget.short_confirmation_seconds,
+            budget.long_confirmation_seconds,
+        ]
+        .contains(&0)
             || observation_seconds == Some(0)
         {
             return Err(TimingError::Policy);
         }
-        let short_bound = reference_time.checked_add(budget.short_confirmation_seconds)
+        let short_bound = reference_time
+            .checked_add(budget.short_confirmation_seconds)
             .ok_or(TimingError::Overflow)?;
-        let long_bound = short_bound.checked_add(observation_seconds.unwrap_or(0))
+        let long_bound = short_bound
+            .checked_add(observation_seconds.unwrap_or(0))
             .and_then(|time| time.checked_add(budget.long_confirmation_seconds))
             .ok_or(TimingError::Overflow)?;
         Ok(DisclosureTiming {
-            short: ConfirmationWindow { bound: short_bound, expires_at: self.short.expires_at },
-            long: ConfirmationWindow { bound: long_bound, expires_at: self.long.expires_at },
+            short: ConfirmationWindow {
+                bound: short_bound,
+                expires_at: self.short.expires_at,
+            },
+            long: ConfirmationWindow {
+                bound: long_bound,
+                expires_at: self.long.expires_at,
+            },
         })
     }
 }
@@ -181,8 +213,13 @@ impl From<RpcError> for Error {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Observation {
     SendOutsideView(AccountHeader),
-    AwaitingReceive { send_included_at: MomentumId },
-    ReceiveOutsideView { send_included_at: MomentumId, receive: AccountHeader },
+    AwaitingReceive {
+        send_included_at: MomentumId,
+    },
+    ReceiveOutsideView {
+        send_included_at: MomentumId,
+        receive: AccountHeader,
+    },
     AcceptedInView {
         send_included_at: MomentumId,
         receive: AccountHeader,
@@ -221,7 +258,10 @@ fn create_data(selected: &CreateSelection<'_>) -> Vec<u8> {
 }
 
 fn acknowledgement(fields: &AccountBlock<'_>) -> MomentumId {
-    MomentumId { height: fields.momentum_height, hash: fields.momentum_hash }
+    MomentumId {
+        height: fields.momentum_height,
+        hash: fields.momentum_hash,
+    }
 }
 
 fn verify_send(
@@ -231,10 +271,17 @@ fn verify_send(
     deposit: Deposit,
     asset: Asset,
 ) -> Result<(AccountHeader, MomentumId), Error> {
-    verify_create_send(raw, CreateSelection {
-        chain_id, entry_id: leg.entry_id, recipient: leg.recipient,
-        deposit, asset, point: CreatePoint::Bip340(&leg.point_lock),
-    })
+    verify_create_send(
+        raw,
+        CreateSelection {
+            chain_id,
+            entry_id: leg.entry_id,
+            recipient: leg.recipient,
+            deposit,
+            asset,
+            point: CreatePoint::Bip340(&leg.point_lock),
+        },
+    )
 }
 
 pub(crate) fn verify_create_send(
@@ -244,10 +291,14 @@ pub(crate) fn verify_create_send(
     let wire = RpcBlock::parse(raw)?;
     let data = wire.data()?;
     let fields = wire.fields(&data, &[])?;
-    if fields.chain_id != selected.chain_id || fields.sender != selected.deposit.funder
-        || fields.destination != PTLC_CONTRACT || fields.amount != selected.asset.amount
-        || fields.token != selected.asset.token || fields.height == 0
-        || (fields.height == 1) != (fields.previous_hash == [0; 32]) || !wire.descendant_blocks.is_empty()
+    if fields.chain_id != selected.chain_id
+        || fields.sender != selected.deposit.funder
+        || fields.destination != PTLC_CONTRACT
+        || fields.amount != selected.asset.amount
+        || fields.token != selected.asset.token
+        || fields.height == 0
+        || (fields.height == 1) != (fields.previous_hash == [0; 32])
+        || !wire.descendant_blocks.is_empty()
     {
         return Err(Error::SendProfile);
     }
@@ -257,8 +308,19 @@ pub(crate) fn verify_create_send(
     let (key, signature) = wire.authorization()?;
     let key = key.try_into().map_err(|_| Error::Authorization)?;
     let signature = signature.try_into().map_err(|_| Error::Authorization)?;
-    fields.verify(&selected.entry_id, &wire.advertised_hash()?, &key, &signature).map_err(Error::Send)?;
-    let header = AccountHeader { address: fields.sender, height: fields.height, hash: selected.entry_id };
+    fields
+        .verify(
+            &selected.entry_id,
+            &wire.advertised_hash()?,
+            &key,
+            &signature,
+        )
+        .map_err(Error::Send)?;
+    let header = AccountHeader {
+        address: fields.sender,
+        height: fields.height,
+        hash: selected.entry_id,
+    };
     Ok((header, acknowledgement(&fields)))
 }
 
@@ -273,12 +335,19 @@ fn verify_receive(
         return Err(Error::ExecutionStatus);
     }
     let fields = wire.fields(&data, &[])?;
-    if fields.version != 1 || fields.chain_id != chain_id || fields.block_type != CONTRACT_RECEIVE
-        || fields.sender != PTLC_CONTRACT || fields.height == 0
+    if fields.version != 1
+        || fields.chain_id != chain_id
+        || fields.block_type != CONTRACT_RECEIVE
+        || fields.sender != PTLC_CONTRACT
+        || fields.height == 0
         || (fields.height == 1) != (fields.previous_hash == [0; 32])
         || fields.from_block_hash != send_hash
-        || fields.amount != [0; 32] || fields.token != [0; 10] || fields.destination != [0; 20]
-        || fields.fused_plasma != 0 || fields.difficulty != 0 || fields.nonce != [0; 8]
+        || fields.amount != [0; 32]
+        || fields.token != [0; 10]
+        || fields.destination != [0; 20]
+        || fields.fused_plasma != 0
+        || fields.difficulty != 0
+        || fields.nonce != [0; 8]
         || !wire.descendant_blocks.is_empty()
     {
         return Err(Error::ReceiveProfile);
@@ -291,7 +360,14 @@ fn verify_receive(
     if hash == [0; 32] || wire.advertised_hash()? != hash {
         return Err(Error::ReceiveProfile);
     }
-    Ok((AccountHeader { address: fields.sender, height: fields.height, hash }, acknowledgement(&fields)))
+    Ok((
+        AccountHeader {
+            address: fields.sender,
+            height: fields.height,
+            hash,
+        },
+        acknowledgement(&fields),
+    ))
 }
 
 /// Check a signed Create and, when supplied, its successful contract receive.
@@ -327,7 +403,14 @@ pub(crate) fn observe_with_acknowledgment(
         Leg::Long => (&terms.long, funding.long, assets.long),
     };
     let (send, acknowledged) = verify_send(send, terms.chain_id, selected, deposit, asset)?;
-    let observation = check_confirmation(view, terms.chain_id, deposit.expires_at, send, acknowledged, receive)?;
+    let observation = check_confirmation(
+        view,
+        terms.chain_id,
+        deposit.expires_at,
+        send,
+        acknowledged,
+        receive,
+    )?;
     Ok((observation, acknowledged))
 }
 
@@ -345,19 +428,32 @@ pub(crate) fn check_confirmation(
     if acknowledged.height >= send_included_at.height || !view.contains_momentum(acknowledged) {
         return Err(Error::Confirmation);
     }
-    let Some(raw) = receive else { return Ok(Observation::AwaitingReceive { send_included_at }); };
+    let Some(raw) = receive else {
+        return Ok(Observation::AwaitingReceive { send_included_at });
+    };
     let (receive, execution_context) = verify_receive(raw, chain_id, send.hash)?;
     let Some(receive_included_at) = view.membership(&receive).map_err(Error::View)? else {
-        return Ok(Observation::ReceiveOutsideView { send_included_at, receive });
+        return Ok(Observation::ReceiveOutsideView {
+            send_included_at,
+            receive,
+        });
     };
-    if receive_included_at.height <= send_included_at.height || execution_context != send_included_at {
+    if receive_included_at.height <= send_included_at.height
+        || execution_context != send_included_at
+    {
         return Err(Error::Confirmation);
     }
-    let confirmed_at = view.momentum_timestamp(send_included_at).ok_or(Error::Confirmation)?;
+    let confirmed_at = view
+        .momentum_timestamp(send_included_at)
+        .ok_or(Error::Confirmation)?;
     if confirmed_at >= expires_at {
         return Err(Error::ExpiredAtConfirmation);
     }
-    Ok(Observation::AcceptedInView { send_included_at, receive, receive_included_at })
+    Ok(Observation::AcceptedInView {
+        send_included_at,
+        receive,
+        receive_included_at,
+    })
 }
 
 #[cfg(test)]

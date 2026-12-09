@@ -3,19 +3,19 @@
 
 //! Durable recovery of public completions for the fixed-recipient NoM profile.
 
-mod log;
-mod rpc;
 pub mod account_rpc;
 pub mod archive;
 pub mod bitcoin;
 pub mod exchange;
 pub mod funding;
 pub mod local_http;
+mod log;
+pub mod payout;
 pub mod reclaim;
+mod rpc;
 pub mod scan;
 pub mod view;
 pub mod view_history;
-pub mod payout;
 
 pub use rpc::{RpcError, RpcObservation};
 
@@ -24,7 +24,10 @@ use std::{io, path::Path};
 use ptlc_crypto_core::{
     AdaptorPoint, PreSignature, VerificationKey,
     nom_original::{OriginalError, VerifiedOriginalSend, verify_original_send},
-    nom_unlock::{FixedUnlock, UnlockError, recovery::{FixedRecovery, RecoveryError, RecoveryLeg}},
+    nom_unlock::{
+        FixedUnlock, UnlockError,
+        recovery::{FixedRecovery, RecoveryError, RecoveryLeg},
+    },
 };
 use sha2::{Digest, Sha256};
 
@@ -93,7 +96,8 @@ struct Leg {
 impl Leg {
     fn new(chain: u64, terms: &LegTerms) -> Result<Self, Error> {
         Ok(Self {
-            unlock: FixedUnlock::new(chain, terms.entry_id, terms.recipient).map_err(Error::Unlock)?,
+            unlock: FixedUnlock::new(chain, terms.entry_id, terms.recipient)
+                .map_err(Error::Unlock)?,
             entry_id: terms.entry_id,
             point_lock: terms.entry_key,
             recipient: terms.recipient,
@@ -103,7 +107,11 @@ impl Leg {
     }
 
     fn recovery_leg(&self) -> RecoveryLeg<'_> {
-        RecoveryLeg { unlock: &self.unlock, entry_key: &self.entry_key, pre_signature: &self.pre_signature }
+        RecoveryLeg {
+            unlock: &self.unlock,
+            entry_key: &self.entry_key,
+            pre_signature: &self.pre_signature,
+        }
     }
 }
 
@@ -150,8 +158,12 @@ impl PreparedTerms {
     }
 
     fn recovery(&self) -> Result<FixedRecovery<'_>, Error> {
-        FixedRecovery::new(self.short.recovery_leg(), self.long.recovery_leg(), &self.adaptor)
-            .map_err(Error::Recovery)
+        FixedRecovery::new(
+            self.short.recovery_leg(),
+            self.long.recovery_leg(),
+            &self.adaptor,
+        )
+        .map_err(Error::Recovery)
     }
 }
 
@@ -164,7 +176,8 @@ pub struct Selection<'a> {
 
 impl Selection<'_> {
     fn verify(&self) -> Result<VerifiedOriginalSend<'_>, Error> {
-        verify_original_send(self.original, &self.original_digest, &self.block_hash).map_err(Error::Original)
+        verify_original_send(self.original, &self.original_digest, &self.block_hash)
+            .map_err(Error::Original)
     }
 }
 
@@ -191,11 +204,17 @@ impl StoredOriginal {
     }
 
     fn verify(&self) -> Result<VerifiedOriginalSend<'_>, Error> {
-        verify_original_send(&self.original, &self.original_digest, &self.block_hash).map_err(Error::Original)
+        verify_original_send(&self.original, &self.original_digest, &self.block_hash)
+            .map_err(Error::Original)
     }
 
     fn encode_into(&self, bytes: &mut Vec<u8>) {
-        encode_selected(bytes, &self.original_digest, &self.block_hash, &self.original);
+        encode_selected(
+            bytes,
+            &self.original_digest,
+            &self.block_hash,
+            &self.original,
+        );
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
@@ -219,7 +238,11 @@ fn decode_selected(bytes: &[u8], limit: usize) -> Result<(Hash, Hash, &[u8]), Er
     if selected.is_empty() || selected.len() > limit {
         return Err(Error::InvalidJournal);
     }
-    Ok((fixed(&identifiers[..32])?, fixed(&identifiers[32..])?, selected))
+    Ok((
+        fixed(&identifiers[..32])?,
+        fixed(&identifiers[32..])?,
+        selected,
+    ))
 }
 
 fn fixed<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
@@ -238,30 +261,44 @@ pub enum Status {
 #[derive(Eq, PartialEq)]
 enum ShortEvidence {
     Original(StoredOriginal),
-    Rpc { block_json: Vec<u8>, capture_digest: Hash, block_hash: Hash },
+    Rpc {
+        block_json: Vec<u8>,
+        capture_digest: Hash,
+        block_hash: Hash,
+    },
 }
 
 impl ShortEvidence {
     fn check(&self, recovery: &FixedRecovery<'_>) -> Result<(), Error> {
         match self {
-            Self::Original(original) => recovery.check_short_original(&original.verify()?).map_err(Error::Recovery),
-            Self::Rpc { block_json, capture_digest, block_hash } => {
-                rpc::with_verified(block_json, capture_digest, block_hash, |send| {
-                    recovery.check_short_send(send).map_err(Error::Recovery)
-                })
-            }
+            Self::Original(original) => recovery
+                .check_short_original(&original.verify()?)
+                .map_err(Error::Recovery),
+            Self::Rpc {
+                block_json,
+                capture_digest,
+                block_hash,
+            } => rpc::with_verified(block_json, capture_digest, block_hash, |send| {
+                recovery.check_short_send(send).map_err(Error::Recovery)
+            }),
         }
     }
 
     fn recover(&self, recovery: &FixedRecovery<'_>) -> Result<Signature, Error> {
         match self {
-            Self::Original(original) => recovery.recover_from_short(&original.verify()?)
-                .map(|result| result.signature).map_err(Error::Recovery),
-            Self::Rpc { block_json, capture_digest, block_hash } => {
-                rpc::with_verified(block_json, capture_digest, block_hash, |send| {
-                    recovery.recover_from_short_send(send).map_err(Error::Recovery)
-                })
-            }
+            Self::Original(original) => recovery
+                .recover_from_short(&original.verify()?)
+                .map(|result| result.signature)
+                .map_err(Error::Recovery),
+            Self::Rpc {
+                block_json,
+                capture_digest,
+                block_hash,
+            } => rpc::with_verified(block_json, capture_digest, block_hash, |send| {
+                recovery
+                    .recover_from_short_send(send)
+                    .map_err(Error::Recovery)
+            }),
         }
     }
 }
@@ -288,7 +325,14 @@ impl Event {
                 original.encode_into(&mut bytes);
                 bytes
             }
-            Self::Charge(receipt, ShortEvidence::Rpc { block_json, capture_digest, block_hash }) => {
+            Self::Charge(
+                receipt,
+                ShortEvidence::Rpc {
+                    block_json,
+                    capture_digest,
+                    block_hash,
+                },
+            ) => {
                 let mut bytes = vec![5];
                 bytes.extend(receipt);
                 encode_selected(&mut bytes, capture_digest, block_hash, block_json);
@@ -301,7 +345,9 @@ impl Event {
                 bytes
             }
             Self::Handoff(HandoffRecord::Legacy) => vec![4],
-            Self::Handoff(HandoffRecord::Selected(receipt)) => std::iter::once(6).chain(*receipt).collect(),
+            Self::Handoff(HandoffRecord::Selected(receipt)) => {
+                std::iter::once(6).chain(*receipt).collect()
+            }
         }
     }
 
@@ -312,8 +358,13 @@ impl Event {
                 let evidence = if *tag == 1 {
                     ShortEvidence::Original(StoredOriginal::decode(original)?)
                 } else {
-                    let (capture_digest, block_hash, block_json) = decode_selected(original, rpc::MAX_CAPTURE_BYTES)?;
-                    ShortEvidence::Rpc { block_json: block_json.to_vec(), capture_digest, block_hash }
+                    let (capture_digest, block_hash, block_json) =
+                        decode_selected(original, rpc::MAX_CAPTURE_BYTES)?;
+                    ShortEvidence::Rpc {
+                        block_json: block_json.to_vec(),
+                        capture_digest,
+                        block_hash,
+                    }
                 };
                 Ok(Self::Charge(fixed(receipt)?, evidence))
             }
@@ -353,7 +404,10 @@ impl State {
         }
     }
 
-    fn apply(&mut self, event: Event, recovery: &FixedRecovery<'_>,
+    fn apply(
+        &mut self,
+        event: Event,
+        recovery: &FixedRecovery<'_>,
         persist: impl FnOnce(&Event) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match (self.status(), &event) {
@@ -364,14 +418,21 @@ impl State {
                 short.check(recovery)?;
             }
             (Status::RecoveryOutcomeUnknown, Event::Completion(completion)) => {
-                recovery.check_long_completion(completion).map_err(Error::Recovery)?;
+                recovery
+                    .check_long_completion(completion)
+                    .map_err(Error::Recovery)?;
             }
             (Status::LongCompletionRetained, Event::LongOriginal(long)) => {
                 let completion = self.completion.as_ref().ok_or(Error::OutOfOrder)?;
-                recovery.check_long_original(completion, &long.verify()?).map_err(Error::Recovery)?;
+                recovery
+                    .check_long_original(completion, &long.verify()?)
+                    .map_err(Error::Recovery)?;
             }
             (Status::LongOriginalRetained, Event::Handoff(HandoffRecord::Selected(receipt)))
-                if *receipt == [0; 32] => return Err(Error::Observation),
+                if *receipt == [0; 32] =>
+            {
+                return Err(Error::Observation);
+            }
             (Status::LongOriginalRetained, Event::Handoff(_)) => (),
             _ => return Err(Error::OutOfOrder),
         }
@@ -487,10 +548,17 @@ impl<'a> ReviewJournal<'a> {
     /// Read the identity of the selected long original under the journal lock.
     pub fn review_long_original(&self) -> Result<Option<LongOriginalReview>, Error> {
         let checkpoint = self.checkpoint()?;
-        Ok(self.0.state.long.as_ref().map(|original| LongOriginalReview {
-            checkpoint, status: self.0.state.status(), original_digest: original.original_digest,
-            block_hash: original.block_hash,
-        }))
+        Ok(self
+            .0
+            .state
+            .long
+            .as_ref()
+            .map(|original| LongOriginalReview {
+                checkpoint,
+                status: self.0.state.status(),
+                original_digest: original.original_digest,
+                block_hash: original.block_hash,
+            }))
     }
 
     /// Read a recorded handoff selection without returning original bytes.
@@ -503,7 +571,9 @@ impl<'a> ReviewJournal<'a> {
     pub fn before_selected_handoff(mut self, required: Option<Hash>) -> Result<Self, Error> {
         let selected = self.selected_handoff()?.ok_or(Error::OutOfOrder)?;
         self.0.state = self.0.replay_at(&selected.reviewed_checkpoint)?;
-        self.0.log.select_review_prefix(&selected.reviewed_checkpoint)?;
+        self.0
+            .log
+            .select_review_prefix(&selected.reviewed_checkpoint)?;
         self.0.log.require_checkpoint(required)?;
         Ok(self)
     }
@@ -517,16 +587,30 @@ impl<'a> ReviewJournal<'a> {
         let right = other.0.log.checkpoints()?;
         let left_checkpoint = *left.last().ok_or(Error::InvalidJournal)?;
         let right_checkpoint = *right.last().ok_or(Error::InvalidJournal)?;
-        let common_checkpoint = left.iter().zip(right).take_while(|(a, b)| a == b)
-            .last().map(|(checkpoint, _)| *checkpoint).ok_or(Error::InvalidJournal)?;
-        let relation = match (left_checkpoint == common_checkpoint, right_checkpoint == common_checkpoint) {
+        let common_checkpoint = left
+            .iter()
+            .zip(right)
+            .take_while(|(a, b)| a == b)
+            .last()
+            .map(|(checkpoint, _)| *checkpoint)
+            .ok_or(Error::InvalidJournal)?;
+        let relation = match (
+            left_checkpoint == common_checkpoint,
+            right_checkpoint == common_checkpoint,
+        ) {
             (true, true) => JournalRelation::Same,
             (true, false) => JournalRelation::LeftIsPrefix,
             (false, true) => JournalRelation::RightIsPrefix,
             (false, false) => JournalRelation::Diverged,
         };
-        Ok(JournalComparison { relation, common_checkpoint, left_checkpoint, right_checkpoint,
-            left_status: self.0.state.status(), right_status: other.0.state.status() })
+        Ok(JournalComparison {
+            relation,
+            common_checkpoint,
+            left_checkpoint,
+            right_checkpoint,
+            left_status: self.0.state.status(),
+            right_status: other.0.state.status(),
+        })
     }
 
     pub(crate) fn journal(&self) -> &RecoveryJournal<'a> {
@@ -540,7 +624,11 @@ impl<'a> ReviewJournal<'a> {
 
 impl<'a> RecoveryJournal<'a> {
     fn evidence(&self) -> JournalEvidence<'_> {
-        JournalEvidence { log: &self.log, terms: self.terms, state: &self.state }
+        JournalEvidence {
+            log: &self.log,
+            terms: self.terms,
+            state: &self.state,
+        }
     }
 
     fn replay_at(&self, checkpoint: &Hash) -> Result<State, Error> {
@@ -551,7 +639,12 @@ impl<'a> RecoveryJournal<'a> {
     pub fn create(directory: &Path, terms: &'a PreparedTerms) -> Result<Self, Error> {
         let recovery = terms.recovery()?;
         let log = log::Log::create(directory, &terms.binding)?;
-        Ok(Self { log, terms, recovery, state: State::default() })
+        Ok(Self {
+            log,
+            terms,
+            recovery,
+            state: State::default(),
+        })
     }
 
     /// Open and validate the existing journal under the exact selected terms.
@@ -560,68 +653,115 @@ impl<'a> RecoveryJournal<'a> {
     }
 
     /// Reopen exclusively and require an independently retained checkpoint when supplied.
-    pub fn open_with_checkpoint(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>) -> Result<Self, Error> {
+    pub fn open_with_checkpoint(
+        directory: &Path,
+        terms: &'a PreparedTerms,
+        required: Option<Hash>,
+    ) -> Result<Self, Error> {
         Self::open_using(directory, terms, required, false)
     }
 
     /// Check an existing journal under a shared read-only lock for observation.
     /// This handle provides evidence review without confirming a recovery write.
-    pub fn open_for_review(directory: &Path, terms: &'a PreparedTerms) -> Result<ReviewJournal<'a>, Error> {
+    pub fn open_for_review(
+        directory: &Path,
+        terms: &'a PreparedTerms,
+    ) -> Result<ReviewJournal<'a>, Error> {
         Self::open_for_review_with_checkpoint(directory, terms, None)
     }
 
     /// Reopen for shared review and check any independently retained checkpoint.
-    pub fn open_for_review_with_checkpoint(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>)
-        -> Result<ReviewJournal<'a>, Error>
-    {
+    pub fn open_for_review_with_checkpoint(
+        directory: &Path,
+        terms: &'a PreparedTerms,
+        required: Option<Hash>,
+    ) -> Result<ReviewJournal<'a>, Error> {
         Self::open_using(directory, terms, required, true).map(ReviewJournal)
     }
 
     /// Inspect a journal under a shared lock, allowing an incomplete final frame.
-    pub fn inspect(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>) -> Result<JournalInspection, Error> {
+    pub fn inspect(
+        directory: &Path,
+        terms: &'a PreparedTerms,
+        required: Option<Hash>,
+    ) -> Result<JournalInspection, Error> {
         Self::open_inspected_prefix(directory, terms, required).map(|(_, inspection)| inspection)
     }
 
     /// Inspect the exact retained original and selected frame using the pre-write checkpoint.
     /// A partial frame contributes no selection, even if part of it resembles the requested record.
-    pub fn inspect_selected_handoff(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>,
-        selection: HandoffSelection) -> Result<(JournalInspection, HandoffInspection), Error>
-    {
+    pub fn inspect_selected_handoff(
+        directory: &Path,
+        terms: &'a PreparedTerms,
+        required: Option<Hash>,
+        selection: HandoffSelection,
+    ) -> Result<(JournalInspection, HandoffInspection), Error> {
         if selection.review_receipt_digest == [0; 32] {
             return Err(Error::Observation);
         }
         let (journal, inspection) = Self::open_inspected_prefix(directory, terms, required)?;
-        journal.log.require_checkpoint(Some(selection.reviewed_checkpoint))?;
+        journal
+            .log
+            .require_checkpoint(Some(selection.reviewed_checkpoint))?;
         let original = journal.state.long.as_ref().ok_or(Error::OutOfOrder)?;
-        if original.original_digest != selection.original_digest || original.block_hash != selection.block_hash {
+        if original.original_digest != selection.original_digest
+            || original.block_hash != selection.block_hash
+        {
             return Err(Error::DifferentOriginal);
         }
         let state = match journal.state.handoff {
             None if inspection.verified_checkpoint == selection.reviewed_checkpoint => {
-                if inspection.trailing_bytes == 0 { HandoffInspection::RecordAbsent }
-                else { HandoffInspection::IncompleteTail }
+                if inspection.trailing_bytes == 0 {
+                    HandoffInspection::RecordAbsent
+                } else {
+                    HandoffInspection::IncompleteTail
+                }
             }
-            Some(HandoffRecord::Selected(_)) if inspection.trailing_bytes == 0
-                && journal.selected_handoff()? == Some(selection) => HandoffInspection::RecordedMatch,
+            Some(HandoffRecord::Selected(_))
+                if inspection.trailing_bytes == 0
+                    && journal.selected_handoff()? == Some(selection) =>
+            {
+                HandoffInspection::RecordedMatch
+            }
             _ => return Err(Error::Observation),
         };
         Ok((inspection, state))
     }
 
-    fn open_inspected_prefix(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>)
-        -> Result<(Self, JournalInspection), Error>
-    {
+    fn open_inspected_prefix(
+        directory: &Path,
+        terms: &'a PreparedTerms,
+        required: Option<Hash>,
+    ) -> Result<(Self, JournalInspection), Error> {
         let recovery = terms.recovery()?;
         let (log, records, tail) = log::Log::read_prefix(directory, &terms.binding, true)?;
         log.require_checkpoint(required)?;
         let state = State::replay(records, &recovery)?;
         let (verified_checkpoint, journal_sha256) = log.checkpoint_with_digest()?;
-        let inspection = JournalInspection { journal_sha256, verified_checkpoint, verified_phase: state.status(),
-            verified_bytes: tail.start, trailing_bytes: tail.len() };
-        Ok((Self { log, terms, recovery, state }, inspection))
+        let inspection = JournalInspection {
+            journal_sha256,
+            verified_checkpoint,
+            verified_phase: state.status(),
+            verified_bytes: tail.start,
+            trailing_bytes: tail.len(),
+        };
+        Ok((
+            Self {
+                log,
+                terms,
+                recovery,
+                state,
+            },
+            inspection,
+        ))
     }
 
-    fn open_using(directory: &Path, terms: &'a PreparedTerms, required: Option<Hash>, read_only: bool) -> Result<Self, Error> {
+    fn open_using(
+        directory: &Path,
+        terms: &'a PreparedTerms,
+        required: Option<Hash>,
+        read_only: bool,
+    ) -> Result<Self, Error> {
         let recovery = terms.recovery()?;
         let (log, records) = log::Log::open(directory, &terms.binding, required, read_only)?;
         let state = State::replay(records, &recovery)?;
@@ -630,7 +770,12 @@ impl<'a> RecoveryJournal<'a> {
         } else {
             log.confirm_durable()?;
         }
-        Ok(Self { log, terms, recovery, state })
+        Ok(Self {
+            log,
+            terms,
+            recovery,
+            state,
+        })
     }
 
     pub fn status(&self) -> Result<Status, Error> {
@@ -658,7 +803,9 @@ impl<'a> RecoveryJournal<'a> {
     fn append(&mut self, event: Event) -> Result<(), Error> {
         let log = &mut self.log;
         log.check()?;
-        self.state.apply(event, &self.recovery, |validated| log.append(&validated.encode()))
+        self.state.apply(event, &self.recovery, |validated| {
+            log.append(&validated.encode())
+        })
     }
 
     /// Record the exact short original and admission before deriving the long completion.
@@ -694,7 +841,8 @@ impl<'a> RecoveryJournal<'a> {
         after_charge: impl FnOnce(),
     ) -> Result<Signature, Error> {
         self.log.check()?;
-        let selected = ShortEvidence::Original(StoredOriginal::from_verified(&observed.selection.verify()?));
+        let selected =
+            ShortEvidence::Original(StoredOriginal::from_verified(&observed.selection.verify()?));
         self.recover_evidence(observed.receipt_digest, selected, after_charge)
     }
 
@@ -724,7 +872,11 @@ impl<'a> RecoveryJournal<'a> {
         self.log.check()?;
         let selected = StoredOriginal::from_verified(&selection.verify()?);
         if let Some(original) = &self.state.long {
-            return if *original == selected { Ok(()) } else { Err(Error::DifferentOriginal) };
+            return if *original == selected {
+                Ok(())
+            } else {
+                Err(Error::DifferentOriginal)
+            };
         }
         self.append(Event::LongOriginal(selected))
     }
@@ -734,7 +886,10 @@ impl<'a> RecoveryJournal<'a> {
         self.prepare_handoff_with(|| {})
     }
 
-    fn prepare_handoff_with(&mut self, after_handoff: impl FnOnce()) -> Result<StoredOriginal, Error> {
+    fn prepare_handoff_with(
+        &mut self,
+        after_handoff: impl FnOnce(),
+    ) -> Result<StoredOriginal, Error> {
         self.log.check()?;
         match self.state.handoff {
             None => self.append(Event::Handoff(HandoffRecord::Legacy))?,
@@ -747,12 +902,17 @@ impl<'a> RecoveryJournal<'a> {
 
     /// Sync a handoff selection before returning the retained long original.
     /// The caller verifies the review receipt and decides whether to disclose the bytes.
-    pub fn prepare_selected_handoff(&mut self, selection: HandoffSelection) -> Result<StoredOriginal, Error> {
+    pub fn prepare_selected_handoff(
+        &mut self,
+        selection: HandoffSelection,
+    ) -> Result<StoredOriginal, Error> {
         self.prepare_selected_handoff_with(selection, || {})
     }
 
     fn prepare_selected_handoff_with(
-        &mut self, selection: HandoffSelection, after_handoff: impl FnOnce(),
+        &mut self,
+        selection: HandoffSelection,
+        after_handoff: impl FnOnce(),
     ) -> Result<StoredOriginal, Error> {
         self.sync_selected_handoff(selection)?;
         after_handoff();
@@ -761,14 +921,22 @@ impl<'a> RecoveryJournal<'a> {
 
     /// Record a fresh, caller-verified selection without returning the original.
     /// The journal's exclusive lock and the history's shared lock span the sync.
-    pub fn record_selected_handoff(&mut self, selection: HandoffSelection, history: &view_history::ReviewHistory,
-        expected_view: Hash, producer_selection: Hash) -> Result<Hash, Error>
-    {
+    pub fn record_selected_handoff(
+        &mut self,
+        selection: HandoffSelection,
+        history: &view_history::ReviewHistory,
+        expected_view: Hash,
+        producer_selection: Hash,
+    ) -> Result<Hash, Error> {
         if self.checkpoint()? != selection.reviewed_checkpoint || self.state.handoff.is_some() {
             return Err(Error::Observation);
         }
-        let view = history.checked_current_view(&expected_view).map_err(|_| Error::Observation)?;
-        if view.chain_id() != self.terms.chain_id || view.producer_selection_digest() != Some(producer_selection) {
+        let view = history
+            .checked_current_view(&expected_view)
+            .map_err(|_| Error::Observation)?;
+        if view.chain_id() != self.terms.chain_id
+            || view.producer_selection_digest() != Some(producer_selection)
+        {
             return Err(Error::Observation);
         }
         self.sync_selected_handoff(selection)?;
@@ -778,12 +946,16 @@ impl<'a> RecoveryJournal<'a> {
     fn sync_selected_handoff(&mut self, selection: HandoffSelection) -> Result<(), Error> {
         let checkpoint = self.checkpoint()?;
         let original = self.state.long.as_ref().ok_or(Error::OutOfOrder)?;
-        if selection.original_digest != original.original_digest || selection.block_hash != original.block_hash {
+        if selection.original_digest != original.original_digest
+            || selection.block_hash != original.block_hash
+        {
             return Err(Error::DifferentOriginal);
         }
         match self.state.handoff {
             None if selection.reviewed_checkpoint == checkpoint => {
-                self.append(Event::Handoff(HandoffRecord::Selected(selection.review_receipt_digest)))?;
+                self.append(Event::Handoff(HandoffRecord::Selected(
+                    selection.review_receipt_digest,
+                )))?;
             }
             Some(HandoffRecord::Selected(_)) if self.selected_handoff()? == Some(selection) => (),
             Some(HandoffRecord::Legacy) => return Err(Error::OutOfOrder),

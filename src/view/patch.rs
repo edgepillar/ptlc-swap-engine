@@ -29,8 +29,13 @@ pub enum Error {
 /// The last authenticated operation on a key within the selected window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyChange<'a> {
-    Written { momentum: MomentumId, value: &'a [u8] },
-    Deleted { momentum: MomentumId },
+    Written {
+        momentum: MomentumId,
+        value: &'a [u8],
+    },
+    Deleted {
+        momentum: MomentumId,
+    },
     /// No operation was observed. The key's state at the anchor is unknown.
     Unobserved,
 }
@@ -39,13 +44,19 @@ pub enum KeyChange<'a> {
 /// and replay operations for one exact physical key. Source authority,
 /// canonicality, finality and interpretation of the key and value require
 /// independent evidence.
-pub fn replay_key<'a>(view: &View, patches: &[Patch<'a>], key: &[u8]) -> Result<KeyChange<'a>, Error> {
+pub fn replay_key<'a>(
+    view: &View,
+    patches: &[Patch<'a>],
+    key: &[u8],
+) -> Result<KeyChange<'a>, Error> {
     let [change] = replay_keys(view, patches, [key], |_, _| ())?;
     Ok(change)
 }
 
 pub(crate) fn replay_keys<'a, const N: usize>(
-    view: &View, patches: &[Patch<'a>], keys: [&[u8]; N],
+    view: &View,
+    patches: &[Patch<'a>],
+    keys: [&[u8]; N],
     mut observe: impl FnMut(MomentumId, [KeyChange<'a>; N]),
 ) -> Result<[KeyChange<'a>; N], Error> {
     if view.producer_selection.is_none() {
@@ -76,7 +87,10 @@ pub(crate) fn replay_keys<'a, const N: usize>(
 }
 
 fn apply_operations<'a>(
-    momentum: MomentumId, mut bytes: &'a [u8], keys: &[&[u8]], changes: &mut [KeyChange<'a>],
+    momentum: MomentumId,
+    mut bytes: &'a [u8],
+    keys: &[&[u8]],
+    changes: &mut [KeyChange<'a>],
 ) -> Result<(), Error> {
     while !bytes.is_empty() {
         let (key, value) = read_record(&mut bytes).ok_or(Error::Encoding(momentum))?;
@@ -127,9 +141,16 @@ fn read_field<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
 mod tests {
     use super::*;
 
-    const ID: MomentumId = MomentumId { height: 2, hash: [4; 32] };
+    const ID: MomentumId = MomentumId {
+        height: 2,
+        hash: [4; 32],
+    };
 
-    fn last_operation<'a>(momentum: MomentumId, bytes: &'a [u8], key: &[u8]) -> Result<KeyChange<'a>, Error> {
+    fn last_operation<'a>(
+        momentum: MomentumId,
+        bytes: &'a [u8],
+        key: &[u8],
+    ) -> Result<KeyChange<'a>, Error> {
         let mut changes = [KeyChange::Unobserved];
         apply_operations(momentum, bytes, &[key], &mut changes)?;
         Ok(changes[0])
@@ -141,17 +162,34 @@ mod tests {
         let delete = b"\x00\x01k";
         let empty_write = b"\x01\x01k\x00";
         let operations = [write.as_slice(), delete, empty_write, b"\x00\x02kk"].concat();
-        assert_eq!(last_operation(ID, &operations, b"k"), Ok(KeyChange::Written { momentum: ID, value: b"" }));
-        assert_eq!(last_operation(ID, &operations[..write.len() + delete.len()], b"k"),
-            Ok(KeyChange::Deleted { momentum: ID }));
-        assert_eq!(last_operation(ID, &operations, b"q"), Ok(KeyChange::Unobserved));
+        assert_eq!(
+            last_operation(ID, &operations, b"k"),
+            Ok(KeyChange::Written {
+                momentum: ID,
+                value: b""
+            })
+        );
+        assert_eq!(
+            last_operation(ID, &operations[..write.len() + delete.len()], b"k"),
+            Ok(KeyChange::Deleted { momentum: ID })
+        );
+        assert_eq!(
+            last_operation(ID, &operations, b"q"),
+            Ok(KeyChange::Unobserved)
+        );
     }
 
     #[test]
     fn checks_complete_encoding_even_after_a_selected_write() {
         for malformed in [
-            b"\x02\x00".as_slice(), b"\x00\x81", b"\x00\x81\x00k", b"\x00\x02k",
-            b"\x00\x80\x80\x80\x00", b"\x00\x81\x80\x20", b"\x01\x01q", b"\x01\x01q\x02v",
+            b"\x02\x00".as_slice(),
+            b"\x00\x81",
+            b"\x00\x81\x00k",
+            b"\x00\x02k",
+            b"\x00\x80\x80\x80\x00",
+            b"\x00\x81\x80\x20",
+            b"\x01\x01q",
+            b"\x01\x01q\x02v",
         ] {
             let bytes = [b"\x01\x01k\x01v".as_slice(), malformed].concat();
             assert_eq!(last_operation(ID, &bytes, b"k"), Err(Error::Encoding(ID)));
@@ -160,11 +198,23 @@ mod tests {
 
     #[test]
     fn replays_two_keys_in_order_without_resetting_untouched_state() {
-        let next = MomentumId { height: 3, hash: [5; 32] };
+        let next = MomentumId {
+            height: 3,
+            hash: [5; 32],
+        };
         let mut changes = [KeyChange::Unobserved; 2];
         let keys = [b"k".as_slice(), b"l".as_slice()];
         apply_operations(ID, b"\x01\x01k\x01a\x01\x01l\x01b", &keys, &mut changes).unwrap();
         apply_operations(next, b"\x01\x01l\x01c\x00\x01l", &keys, &mut changes).unwrap();
-        assert_eq!(changes, [KeyChange::Written { momentum: ID, value: b"a" }, KeyChange::Deleted { momentum: next }]);
+        assert_eq!(
+            changes,
+            [
+                KeyChange::Written {
+                    momentum: ID,
+                    value: b"a"
+                },
+                KeyChange::Deleted { momentum: next }
+            ]
+        );
     }
 }

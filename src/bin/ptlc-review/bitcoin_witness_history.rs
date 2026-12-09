@@ -4,7 +4,10 @@ use ptlc_swap_engine::bitcoin::funding_spends::{Spend, TransactionIdentity};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{bitcoin_funding::CompletionBinding, config::{Hex, hex}};
+use super::{
+    bitcoin_funding::CompletionBinding,
+    config::{Hex, hex},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +53,11 @@ struct Observations<T> {
 
 impl<T: Copy> Observations<T> {
     fn empty() -> Self {
-        Self { first: None, head: None, count: 0 }
+        Self {
+            first: None,
+            head: None,
+            count: 0,
+        }
     }
 
     fn record(&mut self, proof: ReplayedInput, witness: Option<T>) {
@@ -62,10 +69,12 @@ impl<T: Copy> Observations<T> {
     }
 
     fn report(&self, describe: impl Fn(T) -> Value) -> Value {
-        let describe_input = |(proof, witness): (ReplayedInput, T)| json!({
-            "proof_index":proof.proof_index,"proof_receipt_digest":hex(&proof.proof_receipt_digest),
-            "capture":describe(witness),
-        });
+        let describe_input = |(proof, witness): (ReplayedInput, T)| {
+            json!({
+                "proof_index":proof.proof_index,"proof_receipt_digest":hex(&proof.proof_receipt_digest),
+                "capture":describe(witness),
+            })
+        };
         json!({"first_verified_input":self.first.map(&describe_input),"head_verified_input":self.head.map(describe_input),
             "verified_input_count":self.count})
     }
@@ -81,18 +90,28 @@ pub(super) struct Trace {
 impl Trace {
     pub fn new(input: Input) -> Self {
         Self {
-            binding: CompletionBinding { template_sha256: input.claim_template_sha256.0,
-                pre_signature_sha256: input.alice_pre_signature_sha256.0, adaptor_point: input.adaptor_point.0 },
-            matching_proofs: 0, bitcoin: Observations::empty(), nom: Observations::empty(),
+            binding: CompletionBinding {
+                template_sha256: input.claim_template_sha256.0,
+                pre_signature_sha256: input.alice_pre_signature_sha256.0,
+                adaptor_point: input.adaptor_point.0,
+            },
+            matching_proofs: 0,
+            bitcoin: Observations::empty(),
+            nom: Observations::empty(),
         }
     }
 
     pub fn record(&mut self, index: usize, digest: [u8; 32], evidence: Option<&Evidence>) {
-        let proof = ReplayedInput { proof_index: index, proof_receipt_digest: digest };
+        let proof = ReplayedInput {
+            proof_index: index,
+            proof_receipt_digest: digest,
+        };
         let selected = evidence.filter(|checked| checked.binding == self.binding);
         self.matching_proofs += usize::from(selected.is_some());
-        self.bitcoin.record(proof, selected.and_then(|checked| checked.bitcoin));
-        self.nom.record(proof, selected.and_then(|checked| checked.nom));
+        self.bitcoin
+            .record(proof, selected.and_then(|checked| checked.bitcoin));
+        self.nom
+            .record(proof, selected.and_then(|checked| checked.nom));
     }
 
     pub fn report(&self) -> Value {

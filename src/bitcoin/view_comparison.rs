@@ -3,7 +3,10 @@
 use bitcoin::{BlockHash, hashes::Hash};
 use sha2::{Digest, Sha256};
 
-use super::{funding_spends::Spend, refund_context::{Anchor, HEADER_BYTES, MAX_HEADER_WINDOW_BYTES, Window}};
+use super::{
+    funding_spends::Spend,
+    refund_context::{Anchor, HEADER_BYTES, MAX_HEADER_WINDOW_BYTES, Window},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Relation {
@@ -24,19 +27,28 @@ pub struct BranchComparison {
 /// Compare exact headers at their selected heights. A shared prefix may start
 /// above either chain's origin because both inputs are bounded windows.
 pub fn compare_branches(
-    left: &Window, left_bytes: &[u8], right: &Window, right_bytes: &[u8],
+    left: &Window,
+    left_bytes: &[u8],
+    right: &Window,
+    right_bytes: &[u8],
 ) -> Option<BranchComparison> {
     check_window_bytes(left, left_bytes)?;
     check_window_bytes(right, right_bytes)?;
     let start = left.anchor.height.max(right.anchor.height);
     let end = left.tip.height.min(right.tip.height);
     if start > end {
-        return Some(BranchComparison { relation: Relation::NoHeightOverlap, last_common: None });
+        return Some(BranchComparison {
+            relation: Relation::NoHeightOverlap,
+            last_common: None,
+        });
     }
     let last_common = (start..=end).rev().find_map(|height| {
         let a = header_at(left_bytes, left.anchor.height, height);
         let b = header_at(right_bytes, right.anchor.height, height);
-        (a == b).then(|| Anchor { height, block_hash: BlockHash::hash(a) })
+        (a == b).then(|| Anchor {
+            height,
+            block_hash: BlockHash::hash(a),
+        })
     });
     let relation = match last_common {
         None => Relation::NoSharedHeader,
@@ -47,7 +59,10 @@ pub fn compare_branches(
             (false, false) => Relation::Diverged,
         },
     };
-    Some(BranchComparison { relation, last_common })
+    Some(BranchComparison {
+        relation,
+        last_common,
+    })
 }
 
 fn header_at(bytes: &[u8], anchor_height: u32, height: u32) -> &[u8] {
@@ -56,8 +71,13 @@ fn header_at(bytes: &[u8], anchor_height: u32, height: u32) -> &[u8] {
 }
 
 fn check_window_bytes(window: &Window, bytes: &[u8]) -> Option<()> {
-    let count = window.tip.height.checked_sub(window.anchor.height)?.checked_add(1)? as usize;
-    if bytes.len() > MAX_HEADER_WINDOW_BYTES || count.checked_mul(HEADER_BYTES)? != bytes.len()
+    let count = window
+        .tip
+        .height
+        .checked_sub(window.anchor.height)?
+        .checked_add(1)? as usize;
+    if bytes.len() > MAX_HEADER_WINDOW_BYTES
+        || count.checked_mul(HEADER_BYTES)? != bytes.len()
         || <[u8; 32]>::from(Sha256::digest(bytes)) != window.header_bytes_sha256
     {
         return None;
@@ -78,8 +98,11 @@ pub struct SpendComparison {
 /// identify one observation on each side.
 pub fn compare_spends(left: &[Spend], right: &[Spend]) -> SpendComparison {
     let mut checked = SpendComparison {
-        retained: Vec::new(), reincluded: Vec::new(), different_witness: Vec::new(),
-        left_only: Vec::new(), right_only: Vec::new(),
+        retained: Vec::new(),
+        reincluded: Vec::new(),
+        different_witness: Vec::new(),
+        left_only: Vec::new(),
+        right_only: Vec::new(),
     };
     for spend in left {
         if right.contains(spend) {
@@ -88,15 +111,31 @@ pub fn compare_spends(left: &[Spend], right: &[Spend]) -> SpendComparison {
             checked.left_only.push(*spend);
         }
     }
-    checked.right_only.extend(right.iter().filter(|spend| !left.contains(spend)).copied());
+    checked
+        .right_only
+        .extend(right.iter().filter(|spend| !left.contains(spend)).copied());
     let same_input = |a: Spend, b: Spend| a.txid == b.txid && a.input_index == b.input_index;
     for prior in &checked.left_only {
-        if left.iter().filter(|spend| same_input(*prior, **spend)).count() != 1
-            || right.iter().filter(|spend| same_input(*prior, **spend)).count() != 1
+        if left
+            .iter()
+            .filter(|spend| same_input(*prior, **spend))
+            .count()
+            != 1
+            || right
+                .iter()
+                .filter(|spend| same_input(*prior, **spend))
+                .count()
+                != 1
         {
             continue;
         }
-        let Some(current) = checked.right_only.iter().find(|spend| same_input(*prior, **spend)) else { continue };
+        let Some(current) = checked
+            .right_only
+            .iter()
+            .find(|spend| same_input(*prior, **spend))
+        else {
+            continue;
+        };
         let pairs = if prior.wtxid == current.wtxid {
             &mut checked.reincluded
         } else {

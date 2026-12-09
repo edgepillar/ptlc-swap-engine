@@ -1,8 +1,14 @@
 //! Offline retention of replayed Bitcoin review and comparison receipts.
 
-use std::{ffi::OsStr, io, path::{Path, PathBuf}};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+};
 
-use ptlc_swap_engine::bitcoin::evidence_history::{self, Checkpoint, History, Relation, Review, Transition};
+use ptlc_swap_engine::bitcoin::evidence_history::{
+    self, Checkpoint, History, Relation, Review, Transition,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -40,28 +46,42 @@ pub(super) fn create(directory: &Path, proof: &Path) -> Result<Value, &'static s
     }
     let receipt = build_proof(&initial.report)?;
     let history = History::create(directory, &receipt.bytes()).map_err(history_error)?;
-    Ok(report("initialized", history.summary().map_err(history_error)?))
+    Ok(report(
+        "initialized",
+        history.summary().map_err(history_error)?,
+    ))
 }
 
 pub(super) fn append(directory: &Path, inputs: &Path) -> Result<Value, &'static str> {
     let raw = read_config_bytes(inputs)?;
-    let input: AppendInput = serde_json::from_slice(&raw).map_err(|_| "bitcoin_history_config_format")?;
+    let input: AppendInput =
+        serde_json::from_slice(&raw).map_err(|_| "bitcoin_history_config_format")?;
     if input.schema != "ptlc-bitcoin-history-append-v1" {
         return Err("bitcoin_history_config_schema");
     }
     let mut history = History::open(directory).map_err(history_error)?;
     let receipts = replay_transition(&input.previous_proof, &input.next_proof)?;
-    let appended = history.append(input.expected_head.0, Transition {
-        previous_proof: &receipts.previous.bytes(),
-        next_proof: &receipts.next.bytes(),
-        comparison: &receipts.comparison.bytes(),
-    }).map_err(history_error)?;
-    let status = if appended.already_recorded { "already_recorded" } else { "appended" };
+    let appended = history
+        .append(
+            input.expected_head.0,
+            Transition {
+                previous_proof: &receipts.previous.bytes(),
+                next_proof: &receipts.next.bytes(),
+                comparison: &receipts.comparison.bytes(),
+            },
+        )
+        .map_err(history_error)?;
+    let status = if appended.already_recorded {
+        "already_recorded"
+    } else {
+        "appended"
+    };
     Ok(report(status, history.summary().map_err(history_error)?))
 }
 
 pub(super) fn inspect(directory: &Path, selected: &OsStr) -> Result<Value, &'static str> {
-    let (history, selected) = History::inspect(directory, parse_checkpoint(selected)?).map_err(history_error)?;
+    let (history, selected) =
+        History::inspect(directory, parse_checkpoint(selected)?).map_err(history_error)?;
     let is_head = history.head.digest == selected.digest;
     let mut reviewed = report("checked", history);
     reviewed["selected_checkpoint"] = checkpoint(selected);
@@ -77,7 +97,11 @@ pub(super) fn replay_receipt(directory: &Path, inputs: &Path) -> Result<Value, &
     Ok(build_replay_receipt(directory, inputs)?.document)
 }
 
-pub(super) fn verify_replay_receipt(directory: &Path, inputs: &Path, recorded: &Path) -> Result<Value, &'static str> {
+pub(super) fn verify_replay_receipt(
+    directory: &Path,
+    inputs: &Path,
+    recorded: &Path,
+) -> Result<Value, &'static str> {
     let recorded = BITCOIN_HISTORY_REPLAY.read(recorded)?;
     let replayed = build_replay_receipt(directory, inputs)?;
     receipt::verify(&recorded, &replayed)
@@ -97,13 +121,18 @@ struct VerifiedReplay {
 
 fn evaluate_replay(directory: &Path, inputs: &Path) -> Result<VerifiedReplay, &'static str> {
     let raw = read_config_bytes(inputs)?;
-    let input: ReplayInput = serde_json::from_slice(&raw).map_err(|_| "bitcoin_history_config_format")?;
+    let input: ReplayInput =
+        serde_json::from_slice(&raw).map_err(|_| "bitcoin_history_config_format")?;
     if input.schema != "ptlc-bitcoin-history-replay-v1" {
         return Err("bitcoin_history_config_schema");
     }
-    let history = History::open_for_replay(directory, input.required_head.0).map_err(history_error)?;
+    let history =
+        History::open_for_replay(directory, input.required_head.0).map_err(history_error)?;
     let initial_summary = history.summary().map_err(history_error)?;
-    let (initial, subsequent) = input.proofs.split_first().ok_or("bitcoin_history_replay_count")?;
+    let (initial, subsequent) = input
+        .proofs
+        .split_first()
+        .ok_or("bitcoin_history_replay_count")?;
     if subsequent.len() != initial_summary.transitions {
         return Err("bitcoin_history_replay_count");
     }
@@ -113,8 +142,12 @@ fn evaluate_replay(directory: &Path, inputs: &Path) -> Result<VerifiedReplay, &'
         return Err("bitcoin_history_header_window_required");
     }
     let mut previous_receipt = build_proof(&previous.report)?;
-    history.verify_receipts(0, &previous_receipt.bytes(), None).map_err(history_error)?;
-    let mut witness_trace = input.witness_binding.map(bitcoin_witness_history::Trace::new);
+    history
+        .verify_receipts(0, &previous_receipt.bytes(), None)
+        .map_err(history_error)?;
+    let mut witness_trace = input
+        .witness_binding
+        .map(bitcoin_witness_history::Trace::new);
     if let Some(trace) = &mut witness_trace {
         trace.record(0, previous_receipt.digest, previous.witnesses.as_ref());
     }
@@ -123,7 +156,9 @@ fn evaluate_replay(directory: &Path, inputs: &Path) -> Result<VerifiedReplay, &'
         let comparison = compare_evaluated(&previous, &next)?;
         let next_receipt = build_proof(&next.report)?;
         let comparison = build_comparison(comparison, &previous_receipt, &next_receipt)?;
-        history.verify_receipts(index + 1, &next_receipt.bytes(), Some(&comparison.bytes())).map_err(history_error)?;
+        history
+            .verify_receipts(index + 1, &next_receipt.bytes(), Some(&comparison.bytes()))
+            .map_err(history_error)?;
         if let Some(trace) = &mut witness_trace {
             trace.record(index + 1, next_receipt.digest, next.witnesses.as_ref());
         }
@@ -141,12 +176,21 @@ fn evaluate_replay(directory: &Path, inputs: &Path) -> Result<VerifiedReplay, &'
     if let Some(trace) = witness_trace {
         report["witness_history"] = trace.report();
     }
-    Ok(VerifiedReplay { log_sha256: history.log_sha256(), report })
+    Ok(VerifiedReplay {
+        log_sha256: history.log_sha256(),
+        report,
+    })
 }
 
-pub(super) fn inspect_tail(directory: &Path, required: &OsStr, expected_digest: Option<&OsStr>) -> Result<Value, &'static str> {
+pub(super) fn inspect_tail(
+    directory: &Path,
+    required: &OsStr,
+    expected_digest: Option<&OsStr>,
+) -> Result<Value, &'static str> {
     let required = parse_checkpoint(required)?;
-    let expected = expected_digest.map(|value| parse_hash(value, "bitcoin_history_log_digest_format")).transpose()?;
+    let expected = expected_digest
+        .map(|value| parse_hash(value, "bitcoin_history_log_digest_format"))
+        .transpose()?;
     let inspected = History::inspect_tail(directory, required).map_err(history_error)?;
     if expected.is_some_and(|digest| digest != inspected.log_sha256) {
         return Err("bitcoin_history_log_digest_mismatch");
@@ -162,12 +206,16 @@ pub(super) fn inspect_tail(directory: &Path, required: &OsStr, expected_digest: 
     }))
 }
 
-pub(super) fn recover_copy(source: &Path, destination: &Path, required: &OsStr, expected_log: &OsStr)
-    -> Result<Value, &'static str>
-{
+pub(super) fn recover_copy(
+    source: &Path,
+    destination: &Path,
+    required: &OsStr,
+    expected_log: &OsStr,
+) -> Result<Value, &'static str> {
     let required = parse_checkpoint(required)?;
     let expected_log = parse_hash(expected_log, "bitcoin_history_log_digest_format")?;
-    let copy = History::recover_copy(source, destination, required, expected_log).map_err(history_error)?;
+    let copy = History::recover_copy(source, destination, required, expected_log)
+        .map_err(history_error)?;
     Ok(json!({
         "schema":"ptlc-bitcoin-evidence-history-recovered-copy-v1","status":"copied",
         "source_log_sha256":hex(&copy.source_log_sha256),"copy_log_sha256":hex(&copy.copy_log_sha256),
@@ -178,7 +226,8 @@ pub(super) fn recover_copy(source: &Path, destination: &Path, required: &OsStr, 
 }
 
 pub(super) fn compare(left: &Path, right: &Path, required: &OsStr) -> Result<Value, &'static str> {
-    let compared = History::compare(left, right, parse_checkpoint(required)?).map_err(history_error)?;
+    let compared =
+        History::compare(left, right, parse_checkpoint(required)?).map_err(history_error)?;
     let relation = match compared.relation {
         Relation::Same => "same",
         Relation::LeftIsPrefix => "left_is_prefix",
@@ -238,7 +287,9 @@ fn history_error(error: evidence_history::Error) -> &'static str {
         Error::InvalidRecoveryDestination => "bitcoin_history_recovery_destination",
         Error::RecoveryDestinationExists => "bitcoin_history_recovery_destination_exists",
         Error::RecoveryCopyIncomplete => "bitcoin_history_recovery_copy_incomplete",
-        Error::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => "bitcoin_history_busy",
+        Error::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            "bitcoin_history_busy"
+        }
         Error::Storage(_) => "bitcoin_history_storage",
     }
 }

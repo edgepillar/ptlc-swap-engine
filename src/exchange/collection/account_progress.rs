@@ -4,7 +4,12 @@ use std::{io::Write, path::PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, account_rpc, archive::{ExchangeArchive, PrivateDirectory}, log::LockedFile, scan::{self, Receipt}};
+use crate::{
+    Hash, account_rpc,
+    archive::{ExchangeArchive, PrivateDirectory},
+    log::LockedFile,
+    scan::{self, Receipt},
+};
 
 use super::{AttemptError, CollectionError, CollectionPlan, MAX_ACCOUNT_READS};
 
@@ -38,7 +43,11 @@ fn checksum(previous: &Hash, receipt: &Hash) -> Hash {
 }
 
 impl<'a> Writer<'a> {
-    pub(super) fn create(directory: &'a PrivateDirectory, id: Hash, binding: Hash) -> Result<Self, AttemptError> {
+    pub(super) fn create(
+        directory: &'a PrivateDirectory,
+        id: Hash,
+        binding: Hash,
+    ) -> Result<Self, AttemptError> {
         let path = directory.digest_path(&id, "ncollect-accounts");
         let mut file = directory.open_file(&path, true)?;
         let bytes = header(binding);
@@ -49,7 +58,13 @@ impl<'a> Writer<'a> {
             return Err(AttemptError::InvalidRecord);
         }
         let tail = Sha256::digest(&bytes).into();
-        Ok(Self { directory, path, file, bytes, tail })
+        Ok(Self {
+            directory,
+            path,
+            file,
+            bytes,
+            tail,
+        })
     }
 
     pub(super) fn record(&mut self, receipt: &Hash) -> Result<(), AttemptError> {
@@ -62,7 +77,11 @@ impl<'a> Writer<'a> {
         self.bytes.extend_from_slice(&next);
         self.file.write_all(&self.bytes[offset..])?;
         self.file.sync_all()?;
-        if self.directory.read_file(&self.path, &self.file, MAX_BYTES)? != self.bytes {
+        if self
+            .directory
+            .read_file(&self.path, &self.file, MAX_BYTES)?
+            != self.bytes
+        {
             return Err(AttemptError::InvalidRecord);
         }
         self.tail = next;
@@ -71,7 +90,12 @@ impl<'a> Writer<'a> {
 }
 
 pub(super) fn read(
-    directory: &PrivateDirectory, archive: &ExchangeArchive, id: Hash, binding: Hash, plan: &CollectionPlan, source_id: Hash,
+    directory: &PrivateDirectory,
+    archive: &ExchangeArchive,
+    id: Hash,
+    binding: Hash,
+    plan: &CollectionPlan,
+    source_id: Hash,
 ) -> Result<Option<AccountReadProgress>, CollectionError> {
     let path = directory.digest_path(&id, "ncollect-accounts");
     let file = match directory.open_read(&path) {
@@ -79,10 +103,19 @@ pub(super) fn read(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(CollectionError::Attempt(error.into())),
     };
-    let raw = directory.read_file(&path, &file, MAX_BYTES).map_err(|error| CollectionError::Attempt(error.into()))?;
+    let raw = directory
+        .read_file(&path, &file, MAX_BYTES)
+        .map_err(|error| CollectionError::Attempt(error.into()))?;
     let header = header(binding);
-    let frames = raw.strip_prefix(header.as_slice()).ok_or(CollectionError::Attempt(AttemptError::InvalidRecord))?;
-    let mut planned: Vec<_> = plan.planned_reads().into_iter().flatten().flatten().collect();
+    let frames = raw
+        .strip_prefix(header.as_slice())
+        .ok_or(CollectionError::Attempt(AttemptError::InvalidRecord))?;
+    let mut planned: Vec<_> = plan
+        .planned_reads()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
     planned.sort_unstable_by_key(|&(_, request_id)| request_id);
     planned.dedup();
     if frames.len() > planned.len() * FRAME_BYTES {
@@ -96,13 +129,19 @@ pub(super) fn read(
         if next.as_slice() != &frame[32..] {
             return Err(CollectionError::Attempt(AttemptError::InvalidRecord));
         }
-        let capture = account_rpc::load(archive, source_id, &digest).map_err(|error| CollectionError::Account { hash, error })?;
-        let expected = <Hash>::from(Sha256::digest(scan::account_by_hash_request(request_id, hash)));
+        let capture = account_rpc::load(archive, source_id, &digest)
+            .map_err(|error| CollectionError::Account { hash, error })?;
+        let expected = <Hash>::from(Sha256::digest(scan::account_by_hash_request(
+            request_id, hash,
+        )));
         if capture.receipt.block_hash != hash || capture.receipt.request_digest != expected {
             return Err(CollectionError::Attempt(AttemptError::Selection));
         }
         receipts.push(capture.receipt);
         previous = next;
     }
-    Ok(Some(AccountReadProgress { receipts, trailing_bytes: frames.len() % FRAME_BYTES }))
+    Ok(Some(AccountReadProgress {
+        receipts,
+        trailing_bytes: frames.len() % FRAME_BYTES,
+    }))
 }

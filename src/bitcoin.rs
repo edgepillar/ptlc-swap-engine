@@ -16,10 +16,8 @@ pub mod view_comparison;
 
 // BIP341's published point with unknown discrete logarithm.
 const NUMS_INTERNAL_KEY: [u8; 32] = [
-    0x50, 0x92, 0x9b, 0x74, 0xc1, 0xa0, 0x49, 0x54,
-    0xb7, 0x8b, 0x4b, 0x60, 0x35, 0xe9, 0x7a, 0x5e,
-    0x07, 0x8a, 0x5a, 0x0f, 0x28, 0xec, 0x96, 0xd5,
-    0x47, 0xbf, 0xee, 0x9a, 0xce, 0x80, 0x3a, 0xc0,
+    0x50, 0x92, 0x9b, 0x74, 0xc1, 0xa0, 0x49, 0x54, 0xb7, 0x8b, 0x4b, 0x60, 0x35, 0xe9, 0x7a, 0x5e,
+    0x07, 0x8a, 0x5a, 0x0f, 0x28, 0xec, 0x96, 0xd5, 0x47, 0xbf, 0xee, 0x9a, 0xce, 0x80, 0x3a, 0xc0,
 ];
 const LOCKTIME_THRESHOLD: u32 = 500_000_000;
 const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
@@ -73,7 +71,12 @@ impl Contract {
     ///
     /// The refund uses Alice's key from the claim leaf and the encoded BIP65
     /// locktime. Height and Unix time remain distinct scheduling domains.
-    pub fn new(alice: [u8; 32], bob: [u8; 32], refund_locktime: u32, amount_sat: u64) -> Result<Self, Error> {
+    pub fn new(
+        alice: [u8; 32],
+        bob: [u8; 32],
+        refund_locktime: u32,
+        amount_sat: u64,
+    ) -> Result<Self, Error> {
         VerificationKey::from_bytes(alice).map_err(|_| Error::Key)?;
         VerificationKey::from_bytes(bob).map_err(|_| Error::Key)?;
         if alice == bob {
@@ -92,8 +95,17 @@ impl Contract {
         }
         let claim = claim_script(alice, bob);
         let refund = refund_script(refund_locktime, alice);
-        let taproot = TwoLeafCommitment::new(NUMS_INTERNAL_KEY, &claim, &refund).map_err(|_| Error::Commitment)?;
-        Ok(Self { claim, refund, alice_xonly: alice, bob_xonly: bob, amount_sat, locktime, taproot })
+        let taproot = TwoLeafCommitment::new(NUMS_INTERNAL_KEY, &claim, &refund)
+            .map_err(|_| Error::Commitment)?;
+        Ok(Self {
+            claim,
+            refund,
+            alice_xonly: alice,
+            bob_xonly: bob,
+            amount_sat,
+            locktime,
+            taproot,
+        })
     }
 
     pub fn refund_locktime(&self) -> RefundLocktime {

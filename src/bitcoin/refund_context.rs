@@ -1,8 +1,11 @@
 //! Refund clock and conditional NoM-first claim margins for a selected Bitcoin branch.
 
 use bitcoin::{
-    BlockHash, Network, block::Header, blockdata::constants::genesis_block,
-    consensus::deserialize, pow::{CompactTarget, Work},
+    BlockHash, Network,
+    block::Header,
+    blockdata::constants::genesis_block,
+    consensus::deserialize,
+    pow::{CompactTarget, Work},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -131,13 +134,25 @@ pub fn review(
     tip_hash: BlockHash,
     funding_hash: BlockHash,
 ) -> Result<Window, Error> {
-    Ok(check_window(bytes, anchor, tip_hash, funding_hash, None, None, HeaderPolicy::Linked)?.0)
+    Ok(check_window(
+        bytes,
+        anchor,
+        tip_hash,
+        funding_hash,
+        None,
+        None,
+        HeaderPolicy::Linked,
+    )?
+    .0)
 }
 
 /// Locate the exact funding and claim on one selected header branch.
 /// Same-block order uses the positions from the full witness-committed block.
 pub fn review_with_claim(
-    bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding: &funding_proof::MatchedOutput,
+    bytes: &[u8],
+    anchor: Anchor,
+    tip_hash: BlockHash,
+    funding: &funding_proof::MatchedOutput,
     claim: spend_capture::Inclusion,
 ) -> Result<(Window, Option<ClaimPlacement>), Error> {
     let checked = review_spends(bytes, anchor, tip_hash, funding, Some(claim), None)?;
@@ -146,16 +161,33 @@ pub fn review_with_claim(
 
 /// Locate witness-committed spends and their funding within one header window.
 pub fn review_spends(
-    bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding: &funding_proof::MatchedOutput,
-    claim: Option<spend_capture::Inclusion>, refund: Option<spend_capture::Inclusion>,
+    bytes: &[u8],
+    anchor: Anchor,
+    tip_hash: BlockHash,
+    funding: &funding_proof::MatchedOutput,
+    claim: Option<spend_capture::Inclusion>,
+    refund: Option<spend_capture::Inclusion>,
 ) -> Result<SpendWindow, Error> {
-    review_spends_with_policy(bytes, anchor, tip_hash, funding, claim, refund, HeaderPolicy::Linked)
+    review_spends_with_policy(
+        bytes,
+        anchor,
+        tip_hash,
+        funding,
+        claim,
+        refund,
+        HeaderPolicy::Linked,
+    )
 }
 
 /// Apply the selected header checks before interpreting the funding and spends.
 pub fn review_spends_with_policy(
-    bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding: &funding_proof::MatchedOutput,
-    claim: Option<spend_capture::Inclusion>, refund: Option<spend_capture::Inclusion>, policy: HeaderPolicy,
+    bytes: &[u8],
+    anchor: Anchor,
+    tip_hash: BlockHash,
+    funding: &funding_proof::MatchedOutput,
+    claim: Option<spend_capture::Inclusion>,
+    refund: Option<spend_capture::Inclusion>,
+    policy: HeaderPolicy,
 ) -> Result<SpendWindow, Error> {
     let funding_report = funding.report();
     let selected = funding_report.inclusion.ok_or(Error::FundingInclusion)?;
@@ -166,13 +198,20 @@ pub fn review_spends_with_policy(
         return Err(Error::RefundOutpoint);
     }
     let (window, positions) = check_window(
-        bytes, anchor, tip_hash, selected.block_hash, claim.map(|spend| spend.block), refund.map(|spend| spend.block),
+        bytes,
+        anchor,
+        tip_hash,
+        selected.block_hash,
+        claim.map(|spend| spend.block),
+        refund.map(|spend| spend.block),
         policy,
     )?;
     let placement = |spend: spend_capture::Inclusion, height| {
         let order = if height == window.funding_height {
             match spend.funding_index {
-                Some(index) if index != selected.proof_index as usize => FundingOrder::ConflictingFundingPosition,
+                Some(index) if index != selected.proof_index as usize => {
+                    FundingOrder::ConflictingFundingPosition
+                }
                 Some(index) if index < spend.index => FundingOrder::SameBlock,
                 Some(_) => FundingOrder::BeforeFunding,
                 None => FundingOrder::ConflictingFundingPosition,
@@ -186,14 +225,20 @@ pub fn review_spends_with_policy(
         };
         SpendPlacement { height, order }
     };
-    let claim = claim.zip(positions.claim).map(|(spend, height)| placement(spend, height));
-    let refund = refund.zip(positions.refund).map(|(spend, (height, prior_median))| {
-        RefundPlacement {
+    let claim = claim
+        .zip(positions.claim)
+        .map(|(spend, height)| placement(spend, height));
+    let refund = refund
+        .zip(positions.refund)
+        .map(|(spend, (height, prior_median))| RefundPlacement {
             position: placement(spend, height),
             clock: RefundClock::at_inclusion(funding.refund_locktime, height, prior_median),
-        }
-    });
-    Ok(SpendWindow { window, claim, refund })
+        });
+    Ok(SpendWindow {
+        window,
+        claim,
+        refund,
+    })
 }
 
 #[derive(Default)]
@@ -203,11 +248,20 @@ struct Positions {
 }
 
 fn check_window(
-    bytes: &[u8], anchor: Anchor, tip_hash: BlockHash, funding_hash: BlockHash, claim_hash: Option<BlockHash>,
-    refund_hash: Option<BlockHash>, policy: HeaderPolicy,
+    bytes: &[u8],
+    anchor: Anchor,
+    tip_hash: BlockHash,
+    funding_hash: BlockHash,
+    claim_hash: Option<BlockHash>,
+    refund_hash: Option<BlockHash>,
+    policy: HeaderPolicy,
 ) -> Result<(Window, Positions), Error> {
     let regtest = policy == HeaderPolicy::BitcoinCoreRegtest;
-    let minimum = if regtest { HEADER_BYTES } else { MEDIAN_HEADERS * HEADER_BYTES };
+    let minimum = if regtest {
+        HEADER_BYTES
+    } else {
+        MEDIAN_HEADERS * HEADER_BYTES
+    };
     if !(minimum..=MAX_HEADER_WINDOW_BYTES).contains(&bytes.len()) {
         return Err(Error::WindowSize);
     }
@@ -217,7 +271,9 @@ fn check_window(
     }
     let count = headers.len() as u32;
     let next_block_height = anchor.height.checked_add(count).ok_or(Error::Height)?;
-    if regtest && (anchor.height != 0 || anchor.block_hash != genesis_block(Network::Regtest).block_hash()) {
+    if regtest
+        && (anchor.height != 0 || anchor.block_hash != genesis_block(Network::Regtest).block_hash())
+    {
         return Err(Error::RegtestGenesis);
     }
     let regtest_bits = CompactTarget::from_consensus(REGTEST_BITS);
@@ -237,7 +293,8 @@ fn check_window(
         let height = anchor.height + offset as u32;
         let is_refund = Some(hash) == refund_hash;
         let prior_samples = offset.min(MEDIAN_HEADERS);
-        let prior_median = ((regtest || is_refund) && (offset >= MEDIAN_HEADERS || (regtest && offset != 0)))
+        let prior_median = ((regtest || is_refund)
+            && (offset >= MEDIAN_HEADERS || (regtest && offset != 0)))
             .then(|| median_time(timestamps, prior_samples));
         if regtest {
             if header.bits != regtest_bits {
@@ -269,7 +326,10 @@ fn check_window(
     }
     let window = Window {
         anchor,
-        tip: Anchor { height: next_block_height - 1, block_hash: tip_hash },
+        tip: Anchor {
+            height: next_block_height - 1,
+            block_hash: tip_hash,
+        },
         funding_height: funding_height.ok_or(Error::FundingBlock)?,
         next_block_height,
         tip_median_time_past: median_time(timestamps, (count as usize).min(MEDIAN_HEADERS)),
@@ -298,17 +358,27 @@ impl Window {
             RefundLocktime::BlockHeight(_) => self.next_block_height,
             RefundLocktime::UnixTime(_) => self.tip_median_time_past,
         };
-        RefundClock { locktime, next_block_clock }
+        RefundClock {
+            locktime,
+            next_block_clock,
+        }
     }
 }
 
 impl RefundClock {
-    pub(super) fn at_inclusion(locktime: RefundLocktime, height: u32, prior_median: Option<u32>) -> Option<Self> {
+    pub(super) fn at_inclusion(
+        locktime: RefundLocktime,
+        height: u32,
+        prior_median: Option<u32>,
+    ) -> Option<Self> {
         let observed = match locktime {
             RefundLocktime::BlockHeight(_) => Some(height),
             RefundLocktime::UnixTime(_) => prior_median,
         };
-        observed.map(|next_block_clock| Self { locktime, next_block_clock })
+        observed.map(|next_block_clock| Self {
+            locktime,
+            next_block_clock,
+        })
     }
 
     pub fn passed(self) -> bool {
@@ -343,17 +413,27 @@ impl TimingAssumptions {
     /// latest possible NoM expiry, including when disclosure is delayed.
     pub fn compare(self, refund: RefundClock) -> Result<TimingComparison, Error> {
         if [
-            self.nom_disclosure_time, self.nom_earliest_expiry, self.bitcoin_earliest_refund,
-            self.nom_resolution_seconds, self.bitcoin_resolution_seconds, self.safety_margin_seconds,
-        ].contains(&0) || self.nom_earliest_expiry > self.nom_latest_expiry {
+            self.nom_disclosure_time,
+            self.nom_earliest_expiry,
+            self.bitcoin_earliest_refund,
+            self.nom_resolution_seconds,
+            self.bitcoin_resolution_seconds,
+            self.safety_margin_seconds,
+        ]
+        .contains(&0)
+            || self.nom_earliest_expiry > self.nom_latest_expiry
+        {
             return Err(Error::TimingBounds);
         }
         let bound = |start: u64, delay| {
-            start.checked_add(delay).and_then(|time| time.checked_add(self.safety_margin_seconds))
+            start
+                .checked_add(delay)
+                .and_then(|time| time.checked_add(self.safety_margin_seconds))
                 .ok_or(Error::TimingOverflow)
         };
         let nom_resolution_bound = bound(self.nom_disclosure_time, self.nom_resolution_seconds)?;
-        let bitcoin_resolution_bound = bound(self.nom_latest_expiry, self.bitcoin_resolution_seconds)?;
+        let bitcoin_resolution_bound =
+            bound(self.nom_latest_expiry, self.bitcoin_resolution_seconds)?;
         Ok(TimingComparison {
             nom_resolution_bound,
             bitcoin_resolution_bound,

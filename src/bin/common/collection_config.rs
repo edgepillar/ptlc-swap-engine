@@ -20,7 +20,8 @@ pub(super) struct LoopbackTransport {
 
 impl LoopbackTransport {
     pub(super) fn source_id(&self) -> Result<[u8; 32], &'static str> {
-        LoopbackHttpSource::source_identifier(self.endpoint, self.operator_source.0).map_err(|_| "rpc_transport")
+        LoopbackHttpSource::source_identifier(self.endpoint, self.operator_source.0)
+            .map_err(|_| "rpc_transport")
     }
 }
 
@@ -75,11 +76,17 @@ struct Leg {
 
 impl Leg {
     fn blocks(&self) -> LegBlocks {
-        LegBlocks { create: self.create.0, create_receive: self.create_receive.map(|hash| hash.0),
-            unlock_receive: self.unlock_receive.map(|hash| hash.0), recipient_receive: self.recipient_receive.map(|hash| hash.0),
-            reclaim: self.reclaim.as_ref().map(|reclaim| ReclaimBlocks { send: reclaim.send.0,
+        LegBlocks {
+            create: self.create.0,
+            create_receive: self.create_receive.map(|hash| hash.0),
+            unlock_receive: self.unlock_receive.map(|hash| hash.0),
+            recipient_receive: self.recipient_receive.map(|hash| hash.0),
+            reclaim: self.reclaim.as_ref().map(|reclaim| ReclaimBlocks {
+                send: reclaim.send.0,
                 contract_receive: reclaim.contract_receive.map(|hash| hash.0),
-                funder_receive: reclaim.funder_receive.map(|hash| hash.0) }) }
+                funder_receive: reclaim.funder_receive.map(|hash| hash.0),
+            }),
+        }
     }
 }
 
@@ -100,13 +107,20 @@ pub(super) struct Policy {
 
 impl Policy {
     pub(super) fn plan(&self) -> CollectionPlan {
-        CollectionPlan { expected_tip: self.expected_tip.into(), first_request_id: self.first_request_id,
-            short: self.short.as_ref().map(Leg::blocks), long: self.long.as_ref().map(Leg::blocks) }
+        CollectionPlan {
+            expected_tip: self.expected_tip.into(),
+            first_request_id: self.first_request_id,
+            short: self.short.as_ref().map(Leg::blocks),
+            long: self.long.as_ref().map(Leg::blocks),
+        }
     }
 }
 
-pub(super) fn parse(payload: &[u8]) -> Result<config::Inputs<Policy, Option<Digest>>, &'static str> {
-    let inputs = config::parse::<Policy, Option<Digest>>(payload, "ptlc-nom-collection-observation-v1")?;
+pub(super) fn parse(
+    payload: &[u8],
+) -> Result<config::Inputs<Policy, Option<Digest>>, &'static str> {
+    let inputs =
+        config::parse::<Policy, Option<Digest>>(payload, "ptlc-nom-collection-observation-v1")?;
     if inputs.capture_manifest.is_some() {
         return Err("config_format");
     }
@@ -124,7 +138,9 @@ pub(super) fn attempt_error(error: CollectionAttemptError) -> &'static str {
         CollectionAttemptError::InvalidRecord => "collection_attempt_invalid",
         CollectionAttemptError::Selection => "collection_attempt_selection",
         CollectionAttemptError::Incomplete => "collection_attempt_incomplete",
-        CollectionAttemptError::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => "collection_attempt_busy",
+        CollectionAttemptError::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            "collection_attempt_busy"
+        }
         CollectionAttemptError::Storage(_) => "collection_attempt_storage",
     }
 }

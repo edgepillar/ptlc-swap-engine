@@ -1,7 +1,11 @@
 //! Combine already checked Bitcoin claim and NoM payout observations.
 
 use ptlc_swap_engine::{
-    bitcoin::{funding_spends::Spend, nom_point_lock::unlock::{Progress, SelectedReview}, refund_context::Window},
+    bitcoin::{
+        funding_spends::Spend,
+        nom_point_lock::unlock::{Progress, SelectedReview},
+        refund_context::Window,
+    },
     payout::Observation,
     view::MomentumId,
     view_history::{AnchorPin, Checkpoint},
@@ -9,7 +13,11 @@ use ptlc_swap_engine::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{bitcoin_funding::{CompletionPlacement, CrossChainTerms}, config::hex, observation_report::momentum};
+use super::{
+    bitcoin_funding::{CompletionPlacement, CrossChainTerms},
+    config::hex,
+    observation_report::momentum,
+};
 
 pub(super) use comparison::compare;
 
@@ -36,8 +44,14 @@ pub(super) struct NomEvidence<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum NomView {
-    History { checkpoint: Checkpoint, producer_selection: [u8; 32] },
-    Archive { tip: MomentumId, manifest_sha256: [u8; 32] },
+    History {
+        checkpoint: Checkpoint,
+        producer_selection: [u8; 32],
+    },
+    Archive {
+        tip: MomentumId,
+        manifest_sha256: [u8; 32],
+    },
 }
 
 impl NomView {
@@ -50,23 +64,45 @@ impl NomView {
 
     pub(super) fn checkpoint_relation(self, other: Self) -> Option<&'static str> {
         match (self, other) {
-            (Self::History { checkpoint: a, producer_selection: a_selection },
-                Self::History { checkpoint: b, producer_selection: b_selection }) if a_selection == b_selection =>
-                Some(if a.digest == b.digest { "same_checkpoint" } else { "different_checkpoints" }),
-            (Self::Archive { manifest_sha256: a, .. }, Self::Archive { manifest_sha256: b, .. }) if a == b =>
-                Some("same_archive_manifest"),
+            (
+                Self::History {
+                    checkpoint: a,
+                    producer_selection: a_selection,
+                },
+                Self::History {
+                    checkpoint: b,
+                    producer_selection: b_selection,
+                },
+            ) if a_selection == b_selection => Some(if a.digest == b.digest {
+                "same_checkpoint"
+            } else {
+                "different_checkpoints"
+            }),
+            (
+                Self::Archive {
+                    manifest_sha256: a, ..
+                },
+                Self::Archive {
+                    manifest_sha256: b, ..
+                },
+            ) if a == b => Some("same_archive_manifest"),
             _ => None,
         }
     }
 
     pub(super) fn attach_binding(self, report: &mut Value) {
         match self {
-            Self::History { checkpoint, producer_selection } => {
+            Self::History {
+                checkpoint,
+                producer_selection,
+            } => {
                 report["checkpoint"] = json!(hex(&checkpoint.digest));
                 report["snapshot"] = json!(hex(&checkpoint.snapshot));
                 report["producer_selection"] = json!(hex(&producer_selection));
             }
-            Self::Archive { manifest_sha256, .. } => {
+            Self::Archive {
+                manifest_sha256, ..
+            } => {
                 report["archive_manifest_sha256"] = json!(hex(&manifest_sha256));
             }
         }
@@ -105,37 +141,82 @@ struct ReceivePlacement {
 }
 
 pub(super) fn review(policy: Policy, bitcoin: BitcoinEvidence<'_>, nom: NomEvidence<'_>) -> Review {
-    let bitcoin_successors = bitcoin.placement.spend.and_then(|spend| bitcoin.window.tip.height.checked_sub(spend.height));
+    let bitcoin_successors = bitcoin
+        .placement
+        .spend
+        .and_then(|spend| bitcoin.window.tip.height.checked_sub(spend.height));
     let (nom_status, nom_receive) = match nom.unlock.progress {
-        Progress::InView { before_expiry: true, payout: Observation::RecipientInView { payout, receipt, included_at }, .. } => {
-            let observed = ReceivePlacement { payout_hash: payout.child.hash, receipt_hash: receipt.hash, included_at };
+        Progress::InView {
+            before_expiry: true,
+            payout:
+                Observation::RecipientInView {
+                    payout,
+                    receipt,
+                    included_at,
+                },
+            ..
+        } => {
+            let observed = ReceivePlacement {
+                payout_hash: payout.child.hash,
+                receipt_hash: receipt.hash,
+                included_at,
+            };
             ("recipient_receive_in_view", Some(observed))
         }
         Progress::FundingNotEstablished => ("funding_not_established", None),
         Progress::SendOutsideView => ("unlock_outside_view", None),
-        Progress::InView { before_expiry: false, .. } => ("unlock_not_before_expiry", None),
-        Progress::InView { payout: Observation::MethodErrorInView { .. }, .. } => ("method_error_in_view", None),
-        Progress::InView { payout: Observation::PayoutInView(_) | Observation::RecipientOutsideView { .. }, .. } =>
-            ("recipient_receive_not_established", None),
+        Progress::InView {
+            before_expiry: false,
+            ..
+        } => ("unlock_not_before_expiry", None),
+        Progress::InView {
+            payout: Observation::MethodErrorInView { .. },
+            ..
+        } => ("method_error_in_view", None),
+        Progress::InView {
+            payout: Observation::PayoutInView(_) | Observation::RecipientOutsideView { .. },
+            ..
+        } => ("recipient_receive_not_established", None),
         Progress::InView { .. } => ("contract_receive_not_established", None),
     };
-    let nom_successors = nom_receive.and_then(|receive| nom.view.tip().height.checked_sub(receive.included_at.height));
+    let nom_successors = nom_receive.and_then(|receive| {
+        nom.view
+            .tip()
+            .height
+            .checked_sub(receive.included_at.height)
+    });
     Review {
-        policy, terms: nom.terms, adaptor_point: nom.adaptor_point,
-        bitcoin: BitcoinReview { window: bitcoin.window, archive_sha256: bitcoin.archive_sha256,
-            status: bitcoin.placement.status, claim: bitcoin.placement.spend, successors: bitcoin_successors },
-        nom: NomReview { anchor: nom.anchor, view: nom.view,
-            status: nom_status, receive: nom_receive, successors: nom_successors },
+        policy,
+        terms: nom.terms,
+        adaptor_point: nom.adaptor_point,
+        bitcoin: BitcoinReview {
+            window: bitcoin.window,
+            archive_sha256: bitcoin.archive_sha256,
+            status: bitcoin.placement.status,
+            claim: bitcoin.placement.spend,
+            successors: bitcoin_successors,
+        },
+        nom: NomReview {
+            anchor: nom.anchor,
+            view: nom.view,
+            status: nom_status,
+            receive: nom_receive,
+            successors: nom_successors,
+        },
     }
 }
 
 impl Review {
     fn bitcoin_depth_met(&self) -> bool {
-        self.bitcoin.successors.is_some_and(|depth| depth >= self.policy.minimum_bitcoin_successors)
+        self.bitcoin
+            .successors
+            .is_some_and(|depth| depth >= self.policy.minimum_bitcoin_successors)
     }
 
     fn nom_depth_met(&self) -> bool {
-        self.nom.successors.is_some_and(|depth| depth >= self.policy.minimum_nom_successors)
+        self.nom
+            .successors
+            .is_some_and(|depth| depth >= self.policy.minimum_nom_successors)
     }
 
     fn conditions_met(&self) -> bool {
@@ -168,7 +249,9 @@ impl Review {
                 report["checkpoint"] = json!(hex(&checkpoint.digest));
                 report["snapshot"] = json!(hex(&checkpoint.snapshot));
             }
-            NomView::Archive { manifest_sha256, .. } => {
+            NomView::Archive {
+                manifest_sha256, ..
+            } => {
                 report["archive_manifest_sha256"] = json!(hex(&manifest_sha256));
                 report["source_id"] = json!(hex(&nom.anchor.source_id));
                 report["anchor"] = momentum(nom.anchor.anchor);

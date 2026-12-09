@@ -20,7 +20,11 @@ fn wire(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
 }
 
-pub(crate) fn momentum_at(previous: MomentumId, headers: &[AccountHeader], timestamp: u64) -> Value {
+pub(crate) fn momentum_at(
+    previous: MomentumId,
+    headers: &[AccountHeader],
+    timestamp: u64,
+) -> Value {
     let height = previous.height + 1;
     let mut content = Vec::new();
     for header in headers {
@@ -46,15 +50,34 @@ pub(crate) fn momentum_at(previous: MomentumId, headers: &[AccountHeader], times
 }
 
 pub(crate) fn id(momentum: &Value) -> MomentumId {
-    MomentumId { height: momentum["height"].as_u64().unwrap(), hash: fixed_hex(&momentum["hash"]) }
+    MomentumId {
+        height: momentum["height"].as_u64().unwrap(),
+        hash: fixed_hex(&momentum["hash"]),
+    }
 }
 
 pub(crate) fn selected_view(momentums: &[Value]) -> View {
     let first = &momentums[0];
-    let anchor = MomentumId { hash: fixed_hex(&first["previousHash"]), height: first["height"].as_u64().unwrap()-1 };
+    let anchor = MomentumId {
+        hash: fixed_hex(&first["previousHash"]),
+        height: first["height"].as_u64().unwrap() - 1,
+    };
     let tip = momentums.last().unwrap();
-    let reply = |request_id: u64, result: &Value| wire(&json!({"jsonrpc":"2.0","id":request_id,"result":result}));
-    fixture_hash_window(Selection { source_id: [1; 32], chain_id: CHAIN, anchor, first_request_id: 1 },
-        &Transcript { frontier_before: reply(1,tip), momentums: Some(reply(2,&json!({"list":momentums,"count":tip["height"]}))),
-            frontier_after: reply(3,tip) }).unwrap()
+    let reply = |request_id: u64, result: &Value| {
+        wire(&json!({"jsonrpc":"2.0","id":request_id,"result":result}))
+    };
+    fixture_hash_window(
+        Selection {
+            source_id: [1; 32],
+            chain_id: CHAIN,
+            anchor,
+            first_request_id: 1,
+        },
+        &Transcript {
+            frontier_before: reply(1, tip),
+            momentums: Some(reply(2, &json!({"list":momentums,"count":tip["height"]}))),
+            frontier_after: reply(3, tip),
+        },
+    )
+    .unwrap()
 }
