@@ -244,8 +244,10 @@ impl Sim {
     pub fn new(now: i64) -> Self {
         let agreement = agreement();
         let mut alice = Runtime::new();
-        alice.journal =
-            Some(SessionJournal::create(&alice.directory, Role::Alice, agreement.clone()).unwrap());
+        alice.journal = Some(
+            SessionJournal::create(&alice.directory, Role::Alice, Terms::V1a(agreement.clone()))
+                .unwrap(),
+        );
         alice.started = true;
         Self {
             now,
@@ -382,7 +384,7 @@ impl Sim {
     fn build(&self, role: Role, draft: Draft) -> Body {
         match draft {
             Draft::Offer => Body::Offer {
-                agreement: Box::new(self.agreement.clone()),
+                agreement: Box::new(Terms::V1a(self.agreement.clone())),
             },
             Draft::Accept => Body::Accept,
             Draft::LongFunded { entry_id } => Body::LongFunded {
@@ -408,6 +410,7 @@ impl Sim {
                 .unwrap(),
             },
             Draft::Abort { reason } => Body::Abort { reason },
+            Draft::BtcFunded | Draft::NomFunded { .. } => unreachable!("v1a only"),
         }
     }
 
@@ -425,6 +428,7 @@ impl Sim {
                         v1a::complete(&self.agreement, leg, &entry_id, &pre_signature, &secret())
                             .unwrap()
                     }
+                    Witness::Scalar => unreachable!("v1a only"),
                 };
                 Op::Unlock {
                     id: entry_id,
@@ -432,6 +436,7 @@ impl Sim {
                 }
             }
             Publish::Reclaim { entry_id, .. } => Op::Reclaim { id: entry_id },
+            _ => unreachable!("v1a only"),
         };
         serde_json::to_vec(&(role, op)).unwrap()
     }
@@ -528,6 +533,7 @@ impl Sim {
                 }
                 (changed, true)
             }
+            Action::Watch(_) => unreachable!("v1a only"),
         }
     }
 

@@ -105,12 +105,12 @@ fn the_digest_covers_every_field() {
 
 #[test]
 fn agreements_round_trip_through_strict_json() {
-    let original = agreement();
+    let original = terms();
     let value = serde_json::to_value(&original).unwrap();
     assert_eq!(value["profile"], "v1a");
     assert_eq!(value["long"]["amount"], "150000000");
     assert_eq!(value["alice"]["account"], format!("00{}", "a1".repeat(19)));
-    let parsed: Agreement = serde_json::from_value(value.clone()).unwrap();
+    let parsed: Terms = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(parsed, original);
 
     let refused: &[fn(&mut Value)] = &[
@@ -126,21 +126,23 @@ fn agreements_round_trip_through_strict_json() {
         |v| v["genesis"] = json!(format!("{}0A", "07".repeat(31))),
         |v| v["genesis"] = json!("07".repeat(32) + "0"),
         |v| v["profile"] = json!("v1b"),
+        |v| v["profile"] = json!("v1c"),
+        |v| {
+            v.as_object_mut().unwrap().remove("profile");
+        },
     ];
     for (index, mutate) in refused.iter().enumerate() {
         let mut changed = value.clone();
         mutate(&mut changed);
         assert!(
-            serde_json::from_value::<Agreement>(changed).is_err(),
+            serde_json::from_value::<Terms>(changed).is_err(),
             "case {index}"
         );
     }
     let mut zero = value.clone();
     zero["long"]["amount"] = json!("0");
     assert_eq!(
-        serde_json::from_value::<Agreement>(zero)
-            .unwrap()
-            .validate(),
+        serde_json::from_value::<Terms>(zero).unwrap().validate(),
         Err(AgreementError::Amount)
     );
 }
@@ -165,7 +167,7 @@ fn deadlines_follow_the_plan() {
 fn message_bodies_have_distinct_canonical_forms() {
     let bodies = [
         Body::Offer {
-            agreement: Box::new(agreement()),
+            agreement: Box::new(terms()),
         },
         Body::Accept,
         Body::LongFunded {

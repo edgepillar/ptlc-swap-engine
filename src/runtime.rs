@@ -28,6 +28,7 @@ pub mod tcp;
 use serde_json::Value;
 
 use crate::{
+    btc::{BitcoinClient, BitcoinRpcError},
     http::HttpError,
     nom::{
         Address, Hash, PTLC_CONTRACT, ZNN,
@@ -41,9 +42,11 @@ use crate::{
     session::{
         Action, Draft, EntryView, Event, Fault, Intent, LegId, Publish, Role, Session, Summary,
         Watch, Witness,
+        agreement::Terms,
         journal::{JournalError, SessionJournal},
         message::Body,
         v1a::{self, SignError},
+        v1b::{self, BitcoinError},
     },
 };
 use keystore::Keystore;
@@ -73,6 +76,16 @@ pub enum RuntimeError {
     Plasma,
     /// The session refused an event that this runtime produced.
     Fault(Fault),
+    /// The Bitcoin node failed or refused a request.
+    Bitcoin(BitcoinRpcError),
+    /// A Bitcoin transaction could not be built, signed or reviewed.
+    BitcoinTransaction(BitcoinError),
+}
+
+impl From<BitcoinRpcError> for RuntimeError {
+    fn from(error: BitcoinRpcError) -> Self {
+        Self::Bitcoin(error)
+    }
 }
 
 impl From<JournalError> for RuntimeError {
@@ -113,8 +126,10 @@ impl Progress {
 
 pub struct Runtime<T: Transport> {
     journal: SessionJournal,
+    terms: Terms,
     keys: Keystore,
     client: NomClient,
+    bitcoin: Option<BitcoinClient>,
     transport: T,
     /// Next height to read in the unlocking account's chain.
     scan_from: u64,
@@ -141,46 +156,85 @@ fn short(hash: &Hash) -> String {
     crate::session::wire::hex::encode(&hash[..6])
 }
 
+/// The amount, token and call data of a send to the PTLC contract.
+type ContractCall = ([u8; 32], [u8; 10], Vec<u8>);
+
+/// The Bitcoin sends of v1b, which the NoM node does not hold.
+fn on_bitcoin(intent: Intent) -> bool {
+    matches!(
+        intent,
+        Intent::FundBitcoin | Intent::ClaimBitcoin | Intent::RefundBitcoin
+    )
+}
+
+/// Whether the keystore holds this role's keys for these terms.
+fn keys_match(keys: &Keystore, terms: &Terms, role: Role) -> bool {
+    let party = terms.party(role);
+    let adaptor_ok = match role {
+        Role::Alice => keys.adaptor().as_ref() == Some(terms.adaptor()),
+        Role::Bob => keys.adaptor().is_none(),
+    };
+    let profile_ok = match terms {
+        Terms::V1a(agreement) => {
+            let funded = match role {
+                Role::Alice => LegId::Long,
+                Role::Bob => LegId::Short,
+            };
+            keys.lock().verification_key().to_bytes() == agreement.leg(funded).lock_key
+        }
+        Terms::V1b(agreement) => {
+            let key = match role {
+                Role::Alice => agreement.bitcoin.alice_key,
+                Role::Bob => agreement.bitcoin.bob_key,
+            };
+            keys.bitcoin().verification_key().to_bytes() == key
+        }
+    };
+    keys.role() == role
+        && keys.identity().verifying_key().to_bytes() == party.identity
+        && keys.account().address() == party.account
+        && adaptor_ok
+        && profile_ok
+}
+
 impl<T: Transport> Runtime<T> {
-    /// Bind the journal, keys, node and transport after checking that they
-    /// belong together, then deliver every journaled message again.
+    /// Bind the journal, keys, nodes and transport after checking that they
+    /// belong together, then deliver every journaled message again. A v1b
+    /// session needs a Bitcoin node on regtest with the agreement's genesis.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
         client: NomClient,
+        bitcoin: Option<BitcoinClient>,
         transport: T,
     ) -> Result<Self, RuntimeError> {
         let session = journal.session();
         let role = session.role();
-        let agreement = session.agreement();
-        let party = agreement.party(role);
-        let funded = match role {
-            Role::Alice => LegId::Long,
-            Role::Bob => LegId::Short,
-        };
-        let adaptor_ok = match role {
-            Role::Alice => keys.adaptor() == Some(agreement.adaptor),
-            Role::Bob => keys.adaptor().is_none(),
-        };
-        if keys.role() != role
-            || keys.identity().verifying_key().to_bytes() != party.identity
-            || keys.account().address() != party.account
-            || keys.lock().verification_key().to_bytes() != agreement.leg(funded).lock_key
-            || !adaptor_ok
-        {
+        let terms = session.terms();
+        if !keys_match(&keys, &terms, role) {
             return Err(RuntimeError::Keys);
         }
         let head = client.frontier_momentum()?;
-        if agreement.chain_id == 1
-            || head.chain_id != agreement.chain_id
-            || client.genesis_hash()? != agreement.genesis
+        if terms.chain_id() == 1
+            || head.chain_id != terms.chain_id()
+            || client.genesis_hash()? != *terms.genesis()
         {
             return Err(RuntimeError::Network);
         }
+        if let Terms::V1b(agreement) = &terms {
+            let node = bitcoin.as_ref().ok_or(RuntimeError::Network)?;
+            if node.chain_info()?.chain != "regtest"
+                || node.genesis_hash()? != agreement.bitcoin.genesis
+            {
+                return Err(RuntimeError::Network);
+            }
+        }
         let mut runtime = Self {
             journal,
+            terms,
             keys,
             client,
+            bitcoin,
             transport,
             scan_from: 1,
             receiving: None,
@@ -268,6 +322,9 @@ impl<T: Transport> Runtime<T> {
                     Draft::ShortFunded { entry_id } => {
                         format!("sent ShortFunded {}", short(&entry_id))
                     }
+                    Draft::NomFunded { entry_id } => {
+                        format!("sent NomFunded {}", short(&entry_id))
+                    }
                     draft => format!("sent {draft:?}"),
                 });
                 Ok(changed)
@@ -280,7 +337,7 @@ impl<T: Transport> Runtime<T> {
                 self.record(Event::Entry { leg, id, entry }, now)
             }
             Action::Watch(Watch::Confirmation { intent, hash }) => {
-                let required = self.session().agreement().confirmations;
+                let required = self.terms.confirmations();
                 let confirmation = self
                     .client
                     .account_block(&hash)?
@@ -301,12 +358,46 @@ impl<T: Transport> Runtime<T> {
                 }
             }
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
+            Action::Watch(Watch::BitcoinTx { intent, txid }) => {
+                let confirmations = self.bitcoin()?.transaction_depth(&txid)?;
+                self.record(
+                    Event::BitcoinTx {
+                        intent,
+                        confirmations,
+                    },
+                    now,
+                )
+            }
+            Action::Watch(Watch::Funding { txid, vout }) => {
+                let node = self.bitcoin()?;
+                let Some(confirmations) = node.transaction_depth(&txid)? else {
+                    return Ok(false);
+                };
+                let spent = node.output_spent(&txid, vout)?;
+                self.record(
+                    Event::Funding {
+                        txid,
+                        vout,
+                        confirmations,
+                        spent,
+                    },
+                    now,
+                )
+            }
+            Action::Watch(Watch::BitcoinTip) => {
+                let median_time = self.bitcoin()?.chain_info()?.median_time;
+                self.record(Event::BitcoinTip { median_time }, now)
+            }
         }
     }
 
+    fn bitcoin(&self) -> Result<&BitcoinClient, RuntimeError> {
+        self.bitcoin.as_ref().ok_or(RuntimeError::Network)
+    }
+
     fn build(&self, draft: Draft) -> Result<Body, RuntimeError> {
-        let agreement = self.session().agreement();
         let funded = |leg, entry_id: Hash| {
+            let agreement = self.session().nom_pair().ok_or(RuntimeError::Keys)?;
             v1a::pre_sign(
                 agreement,
                 leg,
@@ -318,8 +409,30 @@ impl<T: Transport> Runtime<T> {
         };
         Ok(match draft {
             Draft::Offer => Body::Offer {
-                agreement: Box::new(agreement.clone()),
+                agreement: Box::new(self.terms.clone()),
             },
+            Draft::BtcFunded => {
+                let agreement = self.session().bitcoin_pair().ok_or(RuntimeError::Keys)?;
+                let funding = self
+                    .session()
+                    .bitcoin_funding()
+                    .ok_or(RuntimeError::Keys)?
+                    .to_vec();
+                let (vout, template, pre_signature) = v1b::pre_sign_claim(
+                    agreement,
+                    &funding,
+                    self.keys.bitcoin(),
+                    &keystore::random()?,
+                )
+                .map_err(RuntimeError::BitcoinTransaction)?;
+                Body::BtcFunded {
+                    funding,
+                    vout,
+                    template,
+                    pre_signature,
+                }
+            }
+            Draft::NomFunded { entry_id } => Body::NomFunded { entry_id },
             Draft::Accept => Body::Accept,
             Draft::LongFunded { entry_id } => Body::LongFunded {
                 entry_id,
@@ -336,7 +449,7 @@ impl<T: Transport> Runtime<T> {
     fn deliver(&mut self, sequence: u64, body: Body) -> Result<(), RuntimeError> {
         let envelope = Envelope::seal(
             self.keys.identity(),
-            self.session().agreement(),
+            &self.terms,
             self.role(),
             sequence,
             body,
@@ -349,8 +462,7 @@ impl<T: Transport> Runtime<T> {
     fn receive_messages(&mut self, now: i64) -> Result<bool, RuntimeError> {
         let mut changed = false;
         for envelope in self.transport.receive()? {
-            let agreement = self.session().agreement();
-            let body = match envelope.open(agreement, self.role().peer()) {
+            let body = match envelope.open(&self.terms, self.role().peer()) {
                 // The Offer started this session already.
                 Ok(Body::Offer { .. }) => continue,
                 Ok(body) => body.clone(),
@@ -388,6 +500,7 @@ impl<T: Transport> Runtime<T> {
             .collect();
         for send in self.journal.prepared_sends() {
             if !send.confirmed
+                && !on_bitcoin(send.intent)
                 && requested.contains(&send.intent)
                 && self.client.account_block(&send.hash)?.is_none()
             {
@@ -404,7 +517,7 @@ impl<T: Transport> Runtime<T> {
     ) -> Result<SignedBlock, RuntimeError> {
         let account = self.keys.account();
         let address = account.address();
-        let chain_id = self.session().agreement().chain_id;
+        let chain_id = self.terms.chain_id();
         let unpaid = template(self.client.next_position(chain_id, &address)?);
         let quote = self.client.plasma_quote(
             &address,
@@ -424,49 +537,20 @@ impl<T: Transport> Runtime<T> {
         let intent = publish.intent();
         if let Some(signed) = self.journal.prepared(intent) {
             let signed = signed.to_vec();
-            self.republish(&signed);
+            if on_bitcoin(intent) {
+                self.rebroadcast(&signed);
+            } else {
+                self.republish(&signed);
+            }
             return Ok(false);
+        }
+        if on_bitcoin(intent) {
+            return self.publish_bitcoin(publish, now);
         }
         if !self.ready_to_prepare()? {
             return Ok(false);
         }
-        let agreement = self.session().agreement().clone();
-        let (amount, token, data) = match publish {
-            Publish::Create { leg } => {
-                let terms = agreement.leg(leg);
-                let recipient = match leg {
-                    LegId::Long => agreement.bob.account,
-                    LegId::Short => agreement.alice.account,
-                };
-                (
-                    amount_from_u128(terms.amount),
-                    terms.token,
-                    abi::create(terms.expiry, PointType::Bip340, &terms.lock_key, &recipient)
-                        .map_err(RuntimeError::Abi)?,
-                )
-            }
-            Publish::Unlock {
-                leg,
-                entry_id,
-                witness,
-            } => {
-                let signature = match witness {
-                    Witness::Signature(signature) => signature,
-                    Witness::CompleteWithSecret { pre_signature } => {
-                        let secret = self.keys.adaptor_secret().ok_or(RuntimeError::Keys)?;
-                        v1a::complete(&agreement, leg, &entry_id, &pre_signature, &secret)
-                            .map_err(RuntimeError::Sign)?
-                    }
-                };
-                (
-                    [0; 32],
-                    ZNN,
-                    abi::unlock(&entry_id, PointType::Bip340, &signature)
-                        .map_err(RuntimeError::Abi)?,
-                )
-            }
-            Publish::Reclaim { entry_id, .. } => ([0; 32], ZNN, abi::reclaim(&entry_id)),
-        };
+        let (amount, token, data) = self.nom_call(publish)?;
         let block =
             self.sign(|position| Template::send(position, PTLC_CONTRACT, amount, token, data))?;
         let signed = serde_json::to_vec(&block.rpc_json()).map_err(|_| RuntimeError::Network)?;
@@ -482,6 +566,144 @@ impl<T: Transport> Runtime<T> {
             .push(format!("prepared {intent:?} {}", short(&block.hash())));
         self.republish(&signed);
         Ok(changed)
+    }
+
+    /// The amount, token and call data of a send to the PTLC contract.
+    fn nom_call(&self, publish: Publish) -> Result<ContractCall, RuntimeError> {
+        let abi = |result: Result<Vec<u8>, AbiError>| result.map_err(RuntimeError::Abi);
+        Ok(match (&self.terms, publish) {
+            (Terms::V1a(agreement), Publish::Create { leg }) => {
+                let terms = agreement.leg(leg);
+                let recipient = match leg {
+                    LegId::Long => agreement.bob.account,
+                    LegId::Short => agreement.alice.account,
+                };
+                (
+                    amount_from_u128(terms.amount),
+                    terms.token,
+                    abi(abi::create(
+                        terms.expiry,
+                        PointType::Bip340,
+                        &terms.lock_key,
+                        &recipient,
+                    ))?,
+                )
+            }
+            (Terms::V1b(agreement), Publish::Create { leg: LegId::Short }) => (
+                amount_from_u128(agreement.nom.amount),
+                agreement.nom.token,
+                abi(abi::create(
+                    agreement.nom.expiry,
+                    PointType::Secp256k1Point,
+                    &agreement.adaptor,
+                    &agreement.alice.account,
+                ))?,
+            ),
+            (
+                terms,
+                Publish::Unlock {
+                    leg,
+                    entry_id,
+                    witness,
+                },
+            ) => {
+                let data = match witness {
+                    Witness::Signature(signature) => {
+                        abi::unlock(&entry_id, PointType::Bip340, &signature)
+                    }
+                    Witness::CompleteWithSecret { pre_signature } => {
+                        let Terms::V1a(agreement) = terms else {
+                            return Err(RuntimeError::Keys);
+                        };
+                        let secret = self.keys.adaptor_secret().ok_or(RuntimeError::Keys)?;
+                        let signature =
+                            v1a::complete(agreement, leg, &entry_id, &pre_signature, &secret)
+                                .map_err(RuntimeError::Sign)?;
+                        abi::unlock(&entry_id, PointType::Bip340, &signature)
+                    }
+                    Witness::Scalar => {
+                        let scalar = self.keys.adaptor_scalar().ok_or(RuntimeError::Keys)?;
+                        abi::unlock(&entry_id, PointType::Secp256k1Point, &*scalar)
+                    }
+                };
+                ([0; 32], ZNN, abi(data)?)
+            }
+            (_, Publish::Reclaim { entry_id, .. }) => ([0; 32], ZNN, abi::reclaim(&entry_id)),
+            _ => return Err(RuntimeError::Keys),
+        })
+    }
+
+    /// Build, review and journal a v1b Bitcoin transaction, then broadcast it.
+    fn publish_bitcoin(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
+        let agreement = self
+            .session()
+            .bitcoin_pair()
+            .ok_or(RuntimeError::Keys)?
+            .clone();
+        let sign = |result: Result<Vec<u8>, BitcoinError>| {
+            result.map_err(RuntimeError::BitcoinTransaction)
+        };
+        let transaction = match publish {
+            Publish::FundBitcoin => {
+                let script = agreement.contract().commitment().script_pubkey();
+                let address = bitcoin::Address::from_script(
+                    bitcoin::Script::from_bytes(&script),
+                    bitcoin::Network::Regtest,
+                )
+                .map_err(|_| RuntimeError::Network)?;
+                self.bitcoin()?
+                    .fund_address(&address.to_string(), agreement.bitcoin.amount_sat)?
+            }
+            Publish::ClaimBitcoin { alice_signature } => {
+                let parts = self.session().bitcoin_claim().ok_or(RuntimeError::Keys)?;
+                sign(v1b::sign_claim(
+                    &agreement,
+                    parts.funding,
+                    parts.template,
+                    &alice_signature,
+                    self.keys.bitcoin_secret(),
+                    &keystore::random()?,
+                ))?
+            }
+            Publish::RefundBitcoin => {
+                let funding = self.session().bitcoin_funding().ok_or(RuntimeError::Keys)?;
+                sign(v1b::sign_refund(
+                    &agreement,
+                    funding,
+                    self.keys.bitcoin_secret(),
+                    &keystore::random()?,
+                ))?
+            }
+            _ => return Err(RuntimeError::Keys),
+        };
+        let parsed: bitcoin::Transaction = bitcoin::consensus::deserialize(&transaction)
+            .map_err(|_| RuntimeError::BitcoinTransaction(BitcoinError::Review))?;
+        let txid = bitcoin::hashes::Hash::to_byte_array(parsed.compute_txid());
+        let intent = publish.intent();
+        let changed = self.record(
+            Event::Prepared {
+                intent,
+                hash: txid,
+                signed: transaction.clone(),
+            },
+            now,
+        )?;
+        self.notes.push(format!(
+            "prepared {intent:?} {}",
+            <bitcoin::Txid as bitcoin::hashes::Hash>::from_byte_array(txid)
+        ));
+        self.rebroadcast(&transaction);
+        Ok(changed)
+    }
+
+    /// Broadcast journaled Bitcoin bytes. A refusal does not stop the round;
+    /// the session keeps the request and the next round tries again.
+    fn rebroadcast(&mut self, transaction: &[u8]) {
+        if let Some(node) = &self.bitcoin
+            && let Err(error) = node.send_raw(transaction)
+        {
+            self.notes.push(format!("broadcast refused: {error:?}"));
+        }
     }
 
     /// Publish journaled bytes. A node that already holds the block, or that
@@ -505,10 +727,9 @@ impl<T: Transport> Runtime<T> {
 
     /// Feed every Unlock send for `id` that the leg's recipient published.
     fn scan_unlocks(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
-        let agreement = self.session().agreement();
         let unlocker = match leg {
-            LegId::Long => agreement.bob.account,
-            LegId::Short => agreement.alice.account,
+            LegId::Long => self.terms.party(Role::Bob).account,
+            LegId::Short => self.terms.party(Role::Alice).account,
         };
         let mut changed = false;
         let mut first_unconfirmed = None;
@@ -543,7 +764,7 @@ impl<T: Transport> Runtime<T> {
     fn payouts_owed(&self) -> Result<bool, RuntimeError> {
         let address = crate::nom::encode::address(&self.keys.account().address());
         for send in self.journal.prepared_sends() {
-            if !send.confirmed {
+            if !send.confirmed || on_bitcoin(send.intent) {
                 continue;
             }
             let Some(block) = self.client.account_block(&send.hash)? else {

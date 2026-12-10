@@ -1,0 +1,721 @@
+//! v1b: the agreement, the Bitcoin transactions both roles build, and both
+//! state machines with their timing boundaries.
+
+use bitcoin::{
+    Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
+    absolute::LockTime,
+    consensus::{deserialize, serialize},
+    hashes::Hash as _,
+    secp256k1::{Keypair, Secp256k1, SecretKey},
+    transaction::Version,
+};
+
+use super::*;
+use crate::{
+    nom::abi::{self, PointType},
+    session::{
+        Action::{self, Publish as P, Send as S, Watch as W},
+        Draft, Event, Intent, LegEnd, Publish, Session, Summary, Watch, Witness as UnlockWitness,
+        agreement::{
+            AgreementError, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, NomLeg,
+        },
+        message::{AbortReason, Body},
+        v1b,
+    },
+};
+
+const E: i64 = 1_800_000_000;
+const L: u32 = (E + 3_600) as u32;
+const T0: i64 = E - 10_000;
+const ALICE_BTC: [u8; 32] = [0x71; 32];
+const BOB_BTC: [u8; 32] = [0x72; 32];
+const NOM_ID: Hash = [0x53; 32];
+const UNLOCK: Hash = [0x54; 32];
+
+fn x_only(secret: &[u8; 32]) -> [u8; 32] {
+    let key = SecretKey::from_slice(secret).unwrap();
+    Keypair::from_secret_key(&Secp256k1::new(), &key)
+        .x_only_public_key()
+        .0
+        .serialize()
+}
+
+fn alice_bitcoin() -> ptlc_crypto_core::signing::SigningKey {
+    ptlc_crypto_core::signing::SigningKey::from_mut_bytes(&mut ALICE_BTC.clone()).unwrap()
+}
+
+fn bitcoin_agreement() -> BitcoinAgreement {
+    let pair = agreement();
+    BitcoinAgreement {
+        version: pair.version,
+        session: [0x06; 32],
+        chain_id: pair.chain_id,
+        genesis: pair.genesis,
+        confirmations: 1,
+        alice: pair.alice,
+        bob: pair.bob,
+        adaptor: pair.adaptor,
+        nom: NomLeg {
+            token: crate::nom::QSR,
+            amount: 5_000_000_000,
+            expiry: E,
+        },
+        bitcoin: BitcoinLeg {
+            network: BitcoinNetwork::Regtest,
+            genesis: [0x0f; 32],
+            alice_key: x_only(&ALICE_BTC),
+            bob_key: x_only(&BOB_BTC),
+            amount_sat: 100_000,
+            locktime: L,
+            bob_output_key: x_only(&[0x73; 32]),
+            alice_output_key: x_only(&[0x74; 32]),
+            fee_sat: 1_000,
+            confirmations: 2,
+        },
+        timing: BitcoinTiming {
+            confirm: 60,
+            skew: 30,
+            alice_window: 600,
+            btc_confirm: 1_200,
+            btc_window: 1_800,
+        },
+    }
+}
+
+/// A funding transaction whose second output pays the contract.
+fn funding() -> (Vec<u8>, Hash, u32) {
+    let agreement = bitcoin_agreement();
+    let script = agreement.contract().commitment().script_pubkey();
+    let transaction = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint::new(Txid::from_byte_array([0x99; 32]), 3),
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::from_slice(&[[0x01; 64]]),
+        }],
+        output: vec![
+            TxOut {
+                value: Amount::from_sat(5_000),
+                script_pubkey: ScriptBuf::from_bytes(vec![0x51, 0x20, 1, 2]),
+            },
+            TxOut {
+                value: Amount::from_sat(100_000),
+                script_pubkey: ScriptBuf::from_bytes(script.to_vec()),
+            },
+        ],
+    };
+    (
+        serialize(&transaction),
+        transaction.compute_txid().to_byte_array(),
+        1,
+    )
+}
+
+fn claim_offer() -> Body {
+    let agreement = bitcoin_agreement();
+    let (funding, _, _) = funding();
+    let (vout, template, pre_signature) =
+        v1b::pre_sign_claim(&agreement, &funding, &alice_bitcoin(), &[0xaa; 32]).unwrap();
+    Body::BtcFunded {
+        funding,
+        vout,
+        template,
+        pre_signature,
+    }
+}
+
+fn nom_entry() -> EntryView {
+    let agreement = bitcoin_agreement();
+    EntryView {
+        id: NOM_ID,
+        creator: BOB_ACCOUNT,
+        token: agreement.nom.token,
+        amount: crate::nom::amount_from_u128(agreement.nom.amount),
+        expiration_time: E,
+        point_type: 2,
+        point_lock: agreement.adaptor.to_vec(),
+        destination: ALICE_ACCOUNT,
+    }
+}
+
+const SECRET_T: [u8; 32] = [0x41; 32];
+
+fn nom_unlock(confirmed_at: Option<i64>) -> Event {
+    Event::UnlockSend {
+        leg: LegId::Short,
+        hash: UNLOCK,
+        sender: ALICE_ACCOUNT,
+        amount: [0; 32],
+        data: abi::unlock(&NOM_ID, PointType::Secp256k1Point, &SECRET_T).unwrap(),
+        confirmed_at,
+    }
+}
+
+fn session(role: Role) -> Session {
+    Session::new(role, Terms::V1b(bitcoin_agreement())).unwrap()
+}
+
+#[test]
+fn the_bitcoin_agreement_has_its_own_rules_and_digest() {
+    use AgreementError as E_;
+    let valid = bitcoin_agreement();
+    valid.validate().unwrap();
+    assert_ne!(Terms::V1b(valid.clone()).digest(), terms().digest());
+    type Case = (fn(&mut BitcoinAgreement), AgreementError);
+    let cases: &[Case] = &[
+        (|a| a.bitcoin.locktime = 499_999_999, E_::Bitcoin),
+        (|a| a.bitcoin.fee_sat = 99_700, E_::Bitcoin),
+        (|a| a.bitcoin.fee_sat = 0, E_::Bitcoin),
+        (|a| a.bitcoin.bob_key = a.bitcoin.alice_key, E_::Bitcoin),
+        (|a| a.bitcoin.bob_output_key = [0xff; 32], E_::Bitcoin),
+        (|a| a.bitcoin.confirmations = 0, E_::Bitcoin),
+        (|a| a.bitcoin.genesis = [0; 32], E_::Bitcoin),
+        (|a| a.timing.btc_window = 30, E_::Timing),
+        (|a| a.timing.btc_confirm = 0, E_::Timing),
+        (
+            |a| a.bitcoin.locktime = (E + 60 + 1_800 - 1) as u32,
+            E_::Expiry,
+        ),
+        (|a| a.nom.amount = 0, E_::Amount),
+    ];
+    for (index, (mutate, error)) in cases.iter().enumerate() {
+        let mut changed = bitcoin_agreement();
+        mutate(&mut changed);
+        assert_eq!(changed.validate(), Err(*error), "case {index}");
+    }
+    let json = serde_json::to_value(Terms::V1b(valid.clone())).unwrap();
+    assert_eq!(json["profile"], "v1b");
+    assert_eq!(json["bitcoin"]["network"], "regtest");
+    assert_eq!(
+        serde_json::from_value::<Terms>(json).unwrap(),
+        Terms::V1b(valid)
+    );
+}
+
+#[test]
+fn claims_verify_complete_and_review() {
+    let agreement = bitcoin_agreement();
+    let (funding, txid, vout) = funding();
+    assert_eq!(
+        v1b::funding_outpoint(&agreement, &funding),
+        Some((txid, vout))
+    );
+    let Body::BtcFunded {
+        template,
+        pre_signature,
+        ..
+    } = claim_offer()
+    else {
+        unreachable!()
+    };
+    let sighash =
+        v1b::verify_claim_offer(&agreement, &funding, vout, &template, &pre_signature).unwrap();
+    // Anything else fails: another output index, template or pre-signature.
+    assert!(v1b::verify_claim_offer(&agreement, &funding, 0, &template, &pre_signature).is_none());
+    let mut other = template.clone();
+    let last = other.len() - 5;
+    other[last] ^= 1;
+    assert!(v1b::verify_claim_offer(&agreement, &funding, vout, &other, &pre_signature).is_none());
+    let mut forged = pre_signature;
+    forged[64] ^= 1;
+    assert!(v1b::verify_claim_offer(&agreement, &funding, vout, &template, &forged).is_none());
+    // Bob's key cannot pre-sign for Alice.
+    let bob = ptlc_crypto_core::signing::SigningKey::from_mut_bytes(&mut BOB_BTC.clone()).unwrap();
+    assert_eq!(
+        v1b::pre_sign_claim(&agreement, &funding, &bob, &[1; 32]).err(),
+        Some(v1b::BitcoinError::Key)
+    );
+
+    let alice_signature = ptlc_crypto_core::PreSignature::from_bytes(&pre_signature)
+        .unwrap()
+        .verify(
+            &ptlc_crypto_core::VerificationKey::from_bytes(agreement.bitcoin.alice_key).unwrap(),
+            &ptlc_crypto_core::AdaptorPoint::from_bytes(agreement.adaptor).unwrap(),
+            &sighash,
+        )
+        .unwrap()
+        .complete(&secret())
+        .unwrap();
+    let claim = v1b::sign_claim(
+        &agreement,
+        &funding,
+        &template,
+        &alice_signature,
+        &BOB_BTC,
+        &[2; 32],
+    )
+    .unwrap();
+    let claim: Transaction = deserialize(&claim).unwrap();
+    assert_eq!(claim.input[0].witness.len(), 4);
+    assert_eq!(claim.output[0].value.to_sat(), 99_000);
+    // A signature that is not Alice's fails the review.
+    assert_eq!(
+        v1b::sign_claim(
+            &agreement, &funding, &template, &[3; 64], &BOB_BTC, &[2; 32]
+        )
+        .err(),
+        Some(v1b::BitcoinError::Review)
+    );
+    assert_eq!(
+        v1b::sign_claim(
+            &agreement,
+            &funding,
+            &template,
+            &alice_signature,
+            &ALICE_BTC,
+            &[2; 32]
+        )
+        .err(),
+        Some(v1b::BitcoinError::Key)
+    );
+}
+
+#[test]
+fn refunds_are_locked_until_the_locktime_and_review() {
+    let agreement = bitcoin_agreement();
+    let (funding, _, _) = funding();
+    let refund = v1b::sign_refund(&agreement, &funding, &ALICE_BTC, &[4; 32]).unwrap();
+    let refund: Transaction = deserialize(&refund).unwrap();
+    assert_eq!(refund.lock_time.to_consensus_u32(), L);
+    assert_eq!(refund.input[0].sequence, Sequence(0xffff_fffe));
+    assert_eq!(refund.input[0].witness.len(), 3);
+    assert_eq!(
+        v1b::sign_refund(&agreement, &funding, &BOB_BTC, &[4; 32]).err(),
+        Some(v1b::BitcoinError::Key)
+    );
+}
+
+#[test]
+fn only_alice_s_unlock_of_this_entry_reveals_t() {
+    let agreement = bitcoin_agreement();
+    let data = abi::unlock(&NOM_ID, PointType::Secp256k1Point, &SECRET_T).unwrap();
+    let reveal = |id: &Hash, sender: &[u8; 20], amount: &[u8; 32], data: &[u8]| {
+        v1b::revealed_secret(&agreement, id, sender, amount, data).is_some()
+    };
+    assert!(reveal(&NOM_ID, &ALICE_ACCOUNT, &[0; 32], &data));
+    assert!(!reveal(&LONG_ID, &ALICE_ACCOUNT, &[0; 32], &data));
+    assert!(!reveal(&NOM_ID, &BOB_ACCOUNT, &[0; 32], &data));
+    let mut paid = [0; 32];
+    paid[31] = 1;
+    assert!(!reveal(&NOM_ID, &ALICE_ACCOUNT, &paid, &data));
+    let other = abi::unlock(&NOM_ID, PointType::Secp256k1Point, &[0x42; 32]).unwrap();
+    assert!(!reveal(&NOM_ID, &ALICE_ACCOUNT, &[0; 32], &other));
+    assert!(!reveal(&NOM_ID, &ALICE_ACCOUNT, &[0; 32], &data[..100]));
+}
+
+fn alice_path() -> Vec<(Event, Vec<Action>)> {
+    let (funding, txid, vout) = funding();
+    let tip = W(Watch::BitcoinTip);
+    let output = W(Watch::Funding { txid, vout });
+    let entry = W(Watch::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+    });
+    let unlock = P(Publish::Unlock {
+        leg: LegId::Short,
+        entry_id: NOM_ID,
+        witness: UnlockWitness::Scalar,
+    });
+    vec![
+        (
+            Event::Sent {
+                body: Body::Offer {
+                    agreement: Box::new(Terms::V1b(bitcoin_agreement())),
+                },
+            },
+            vec![W(Watch::Peer)],
+        ),
+        (
+            Event::Received { body: Body::Accept },
+            vec![P(Publish::FundBitcoin)],
+        ),
+        (
+            Event::Prepared {
+                intent: Intent::FundBitcoin,
+                hash: txid,
+                signed: funding,
+            },
+            vec![
+                P(Publish::FundBitcoin),
+                W(Watch::BitcoinTx {
+                    intent: Intent::FundBitcoin,
+                    txid,
+                }),
+                tip,
+                output,
+            ],
+        ),
+        (
+            Event::BitcoinTx {
+                intent: Intent::FundBitcoin,
+                confirmations: Some(5),
+            },
+            vec![S(Draft::BtcFunded), tip, output],
+        ),
+        (
+            Event::Sent {
+                body: claim_offer(),
+            },
+            vec![tip, output, W(Watch::Peer)],
+        ),
+        (
+            Event::Received {
+                body: Body::NomFunded { entry_id: NOM_ID },
+            },
+            vec![tip, output, entry],
+        ),
+        (
+            Event::Entry {
+                leg: LegId::Short,
+                id: NOM_ID,
+                entry: Some(nom_entry()),
+            },
+            vec![tip, output, unlock, entry],
+        ),
+        (
+            Event::Prepared {
+                intent: Intent::UnlockShort,
+                hash: UNLOCK,
+                signed: Vec::new(),
+            },
+            vec![
+                tip,
+                output,
+                unlock,
+                W(Watch::Confirmation {
+                    intent: Intent::UnlockShort,
+                    hash: UNLOCK,
+                }),
+                entry,
+            ],
+        ),
+        (
+            Event::Confirmed {
+                intent: Intent::UnlockShort,
+                momentum_timestamp: T0,
+            },
+            vec![tip, output, entry],
+        ),
+        (
+            Event::Entry {
+                leg: LegId::Short,
+                id: NOM_ID,
+                entry: None,
+            },
+            vec![tip, output],
+        ),
+        (
+            Event::Funding {
+                txid,
+                vout,
+                confirmations: 9,
+                spent: true,
+            },
+            vec![],
+        ),
+    ]
+}
+
+fn completed_claim_signature() -> [u8; 64] {
+    let agreement = bitcoin_agreement();
+    let Body::BtcFunded {
+        funding,
+        vout,
+        template,
+        pre_signature,
+    } = claim_offer()
+    else {
+        unreachable!()
+    };
+    let sighash =
+        v1b::verify_claim_offer(&agreement, &funding, vout, &template, &pre_signature).unwrap();
+    ptlc_crypto_core::PreSignature::from_bytes(&pre_signature)
+        .unwrap()
+        .verify(
+            &ptlc_crypto_core::VerificationKey::from_bytes(agreement.bitcoin.alice_key).unwrap(),
+            &ptlc_crypto_core::AdaptorPoint::from_bytes(agreement.adaptor).unwrap(),
+            &sighash,
+        )
+        .unwrap()
+        .complete(&secret())
+        .unwrap()
+}
+
+fn bob_path() -> Vec<(Event, Vec<Action>)> {
+    let (_, txid, vout) = funding();
+    let output = W(Watch::Funding { txid, vout });
+    let entry = W(Watch::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+    });
+    let claim = P(Publish::ClaimBitcoin {
+        alice_signature: completed_claim_signature(),
+    });
+    vec![
+        (Event::Sent { body: Body::Accept }, vec![W(Watch::Peer)]),
+        (
+            Event::Received {
+                body: claim_offer(),
+            },
+            vec![output],
+        ),
+        (
+            Event::Funding {
+                txid,
+                vout,
+                confirmations: 1,
+                spent: false,
+            },
+            vec![output],
+        ),
+        (
+            Event::Funding {
+                txid,
+                vout,
+                confirmations: 2,
+                spent: false,
+            },
+            vec![P(Publish::Create { leg: LegId::Short })],
+        ),
+        (
+            Event::Prepared {
+                intent: Intent::CreateShort,
+                hash: NOM_ID,
+                signed: Vec::new(),
+            },
+            vec![
+                P(Publish::Create { leg: LegId::Short }),
+                W(Watch::Confirmation {
+                    intent: Intent::CreateShort,
+                    hash: NOM_ID,
+                }),
+                entry,
+            ],
+        ),
+        (
+            Event::Confirmed {
+                intent: Intent::CreateShort,
+                momentum_timestamp: T0,
+            },
+            vec![entry],
+        ),
+        (
+            Event::Entry {
+                leg: LegId::Short,
+                id: NOM_ID,
+                entry: Some(nom_entry()),
+            },
+            vec![S(Draft::NomFunded { entry_id: NOM_ID }), entry],
+        ),
+        (
+            Event::Sent {
+                body: Body::NomFunded { entry_id: NOM_ID },
+            },
+            vec![
+                entry,
+                W(Watch::Unlocks {
+                    leg: LegId::Short,
+                    id: NOM_ID,
+                }),
+            ],
+        ),
+        (nom_unlock(None), vec![entry, claim, output]),
+        (
+            Event::Prepared {
+                intent: Intent::ClaimBitcoin,
+                hash: [0x55; 32],
+                signed: Vec::new(),
+            },
+            vec![
+                entry,
+                claim,
+                W(Watch::BitcoinTx {
+                    intent: Intent::ClaimBitcoin,
+                    txid: [0x55; 32],
+                }),
+                output,
+            ],
+        ),
+        (
+            Event::BitcoinTx {
+                intent: Intent::ClaimBitcoin,
+                confirmations: Some(1),
+            },
+            vec![entry, claim, output],
+        ),
+        (
+            Event::Funding {
+                txid,
+                vout,
+                confirmations: 3,
+                spent: true,
+            },
+            vec![entry],
+        ),
+        (
+            Event::Entry {
+                leg: LegId::Short,
+                id: NOM_ID,
+                entry: None,
+            },
+            vec![],
+        ),
+    ]
+}
+
+#[test]
+fn both_roles_settle_a_bitcoin_swap() {
+    for (role, first, path) in [
+        (Role::Alice, S(Draft::Offer), alice_path()),
+        (Role::Bob, S(Draft::Accept), bob_path()),
+    ] {
+        let mut session = session(role);
+        assert_eq!(session.actions(), [first]);
+        for (index, (event, expected)) in path.into_iter().enumerate() {
+            assert_eq!(session.apply(&event, T0), Ok(true), "{role:?} step {index}");
+            assert_eq!(session.actions(), expected, "{role:?} step {index}");
+        }
+        assert_eq!(
+            session.summary(),
+            Summary {
+                long: LegEnd::Redeemed,
+                short: LegEnd::Redeemed,
+                done: true,
+            },
+            "{role:?}"
+        );
+    }
+}
+
+fn advanced(role: Role, steps: usize) -> Session {
+    let path = match role {
+        Role::Alice => alice_path(),
+        Role::Bob => bob_path(),
+    };
+    let mut session = session(role);
+    for (event, _) in path.into_iter().take(steps) {
+        assert_eq!(session.apply(&event, T0), Ok(true));
+    }
+    session
+}
+
+fn tick(session: &Session, now: i64) -> Session {
+    let mut session = session.clone();
+    session.apply(&Event::Tick, now).unwrap();
+    session
+}
+
+fn publishes(session: &Session, intent: Intent) -> bool {
+    session
+        .actions()
+        .iter()
+        .any(|action| matches!(action, P(publish) if publish.intent() == intent))
+}
+
+#[test]
+fn each_v1b_deadline_holds_on_both_sides() {
+    let agreement = bitcoin_agreement();
+
+    let accepted = advanced(Role::Alice, 2);
+    let deadline = agreement.alice_fund_deadline();
+    assert_eq!(deadline, E - 1_200 - 60 - 600);
+    assert!(publishes(
+        &tick(&accepted, deadline - 1),
+        Intent::FundBitcoin
+    ));
+    assert_eq!(
+        tick(&accepted, deadline).actions(),
+        [S(Draft::Abort {
+            reason: AbortReason::Timing
+        })]
+    );
+
+    let funded = advanced(Role::Bob, 4);
+    let deadline = agreement.bob_fund_deadline();
+    assert!(publishes(&tick(&funded, deadline - 1), Intent::CreateShort));
+    assert_eq!(
+        tick(&funded, deadline).actions(),
+        [S(Draft::Abort {
+            reason: AbortReason::Timing
+        })]
+    );
+
+    let ready = advanced(Role::Alice, 7);
+    let deadline = agreement.alice_unlock_deadline();
+    assert!(publishes(&tick(&ready, deadline - 1), Intent::UnlockShort));
+    assert!(!publishes(&tick(&ready, deadline), Intent::UnlockShort));
+
+    let waiting = advanced(Role::Bob, 8);
+    let from = agreement.reclaim_from();
+    assert!(!publishes(&tick(&waiting, from - 1), Intent::ReclaimShort));
+    assert!(publishes(&tick(&waiting, from), Intent::ReclaimShort));
+
+    // Alice refunds only once the median time past exceeds `L`.
+    let mut refund = advanced(Role::Alice, 5);
+    refund
+        .apply(&Event::BitcoinTip { median_time: L }, T0)
+        .unwrap();
+    assert!(!publishes(&refund, Intent::RefundBitcoin));
+    refund
+        .apply(&Event::BitcoinTip { median_time: L + 1 }, T0)
+        .unwrap();
+    assert!(publishes(&refund, Intent::RefundBitcoin));
+    let (_, txid, vout) = funding();
+    for event in [
+        Event::Prepared {
+            intent: Intent::RefundBitcoin,
+            hash: [0x56; 32],
+            signed: Vec::new(),
+        },
+        Event::Funding {
+            txid,
+            vout,
+            confirmations: 9,
+            spent: true,
+        },
+        Event::BitcoinTx {
+            intent: Intent::RefundBitcoin,
+            confirmations: Some(1),
+        },
+    ] {
+        assert_eq!(refund.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    let summary = refund.summary();
+    assert_eq!(summary.long, LegEnd::Reclaimed);
+}
+
+#[test]
+fn bob_refuses_a_claim_offer_that_does_not_verify() {
+    let accepted = advanced(Role::Bob, 1);
+    let Body::BtcFunded {
+        funding,
+        vout,
+        template,
+        mut pre_signature,
+    } = claim_offer()
+    else {
+        unreachable!()
+    };
+    pre_signature[40] ^= 1;
+    let mut bob = accepted.clone();
+    bob.apply(
+        &Event::Received {
+            body: Body::BtcFunded {
+                funding,
+                vout,
+                template,
+                pre_signature,
+            },
+        },
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        bob.actions(),
+        [S(Draft::Abort {
+            reason: AbortReason::InvalidPreSignature
+        })]
+    );
+}

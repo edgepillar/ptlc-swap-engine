@@ -2,6 +2,7 @@
 //! test value.
 
 mod agreement;
+mod bitcoin_swap;
 mod journal;
 mod machine;
 mod scenarios;
@@ -21,7 +22,7 @@ use ptlc_crypto_core::{CompletionSecret, signing::SigningKey};
 
 use super::{
     EntryView, LegId, Role,
-    agreement::{Agreement, Leg, Party, Profile, Timing, VERSION},
+    agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
     v1a,
 };
 use crate::nom::{Address, Hash, QSR, ZNN, amount_from_u128};
@@ -71,7 +72,6 @@ fn adaptor() -> [u8; 33] {
 pub(crate) fn agreement() -> Agreement {
     Agreement {
         version: VERSION,
-        profile: Profile::V1a,
         session: [0x05; 32],
         chain_id: 3,
         genesis: [0x07; 32],
@@ -104,6 +104,11 @@ pub(crate) fn agreement() -> Agreement {
             bob_window: 300,
         },
     }
+}
+
+/// The fixture agreement as session terms.
+pub(crate) fn terms() -> Terms {
+    Terms::V1a(agreement())
 }
 
 /// The funder's pre-signature for this leg and entry.

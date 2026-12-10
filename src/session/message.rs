@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{agreement::Agreement, wire::hex};
+use super::{agreement::Terms, wire::hex};
 use crate::nom::Hash;
 
 /// Why a party stops before it commits funds, or announces that it will not
@@ -40,7 +40,7 @@ impl AbortReason {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Body {
     /// Alice proposes the complete agreement.
-    Offer { agreement: Box<Agreement> },
+    Offer { agreement: Box<Terms> },
     /// Bob accepts the agreement named by the envelope digest.
     Accept,
     /// Alice funded the long leg: its entry identifier and her pre-signature
@@ -61,6 +61,23 @@ pub enum Body {
     },
     /// The sender stops or will not continue.
     Abort { reason: AbortReason },
+    /// v1b: Alice funded the Bitcoin output. She sends the whole funding
+    /// transaction, the output index, the unsigned claim transaction and
+    /// her pre-signature over its claim-leaf digest, adapted with `T`.
+    BtcFunded {
+        #[serde(with = "hex")]
+        funding: Vec<u8>,
+        vout: u32,
+        #[serde(with = "hex")]
+        template: Vec<u8>,
+        #[serde(with = "hex")]
+        pre_signature: [u8; 65],
+    },
+    /// v1b: Bob funded the NoM entry locked to `T`.
+    NomFunded {
+        #[serde(with = "hex")]
+        entry_id: Hash,
+    },
 }
 
 impl Body {
@@ -72,6 +89,8 @@ impl Body {
             Self::LongFunded { .. } => 3,
             Self::ShortFunded { .. } => 4,
             Self::Abort { .. } => 5,
+            Self::BtcFunded { .. } => 6,
+            Self::NomFunded { .. } => 7,
         }
     }
 
@@ -93,6 +112,20 @@ impl Body {
                 bytes.extend(pre_signature);
             }
             Self::Abort { reason } => bytes.push(reason.code()),
+            Self::BtcFunded {
+                funding,
+                vout,
+                template,
+                pre_signature,
+            } => {
+                for part in [funding, template] {
+                    bytes.extend((part.len() as u32).to_be_bytes());
+                    bytes.extend(part);
+                }
+                bytes.extend(vout.to_be_bytes());
+                bytes.extend(pre_signature);
+            }
+            Self::NomFunded { entry_id } => bytes.extend(entry_id),
         }
         bytes
     }

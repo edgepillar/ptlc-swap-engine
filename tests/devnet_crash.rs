@@ -257,6 +257,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
     let client = client();
     let short_expiry = unix_now() + 240;
     let terms = serde_json::json!({
+        "profile": "v1a",
         "chain_id": client.frontier_momentum().unwrap().chain_id,
         "genesis": client.genesis_hash().unwrap().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
         "confirmations": 1,

@@ -17,7 +17,7 @@ use crate::{
     session::{
         LegId, Role,
         message::{AbortReason, Body},
-        tests::{LONG_ID, agreement, directory, identity, pre_signature},
+        tests::{LONG_ID, agreement, directory, identity, pre_signature, terms},
         v1a,
     },
 };
@@ -27,7 +27,7 @@ const SEED: [u8; 32] = [0x44; 32];
 #[test]
 fn keystores_round_trip_and_stay_private() {
     let alice_directory = directory();
-    let alice = Keystore::generate(&alice_directory, Role::Alice, &SEED).unwrap();
+    let alice = Keystore::generate(&alice_directory, Role::Alice, &SEED, None).unwrap();
     let file = alice_directory.join("keys-v1.json");
     assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
     let reopened = Keystore::open(&alice_directory).unwrap();
@@ -55,14 +55,14 @@ fn keystores_round_trip_and_stay_private() {
     PublicKey::from_slice(&adaptor).unwrap();
 
     let bob_directory = directory();
-    let bob = Keystore::generate(&bob_directory, Role::Bob, &SEED).unwrap();
+    let bob = Keystore::generate(&bob_directory, Role::Bob, &SEED, None).unwrap();
     assert!(bob.adaptor().is_none() && bob.adaptor_secret().is_none());
     assert_ne!(bob.card().identity, alice.card().identity);
     assert_ne!(bob.card().lock_key, alice.card().lock_key);
 
     // A second keystore in the same directory is refused.
     assert!(matches!(
-        Keystore::generate(&alice_directory, Role::Alice, &SEED),
+        Keystore::generate(&alice_directory, Role::Alice, &SEED, None),
         Err(KeystoreError::Storage(_))
     ));
     fs::set_permissions(&file, Permissions::from_mode(0o640)).unwrap();
@@ -75,7 +75,7 @@ fn keystores_round_trip_and_stay_private() {
     let shared = directory();
     fs::set_permissions(&shared, Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(
-        Keystore::generate(&shared, Role::Bob, &SEED),
+        Keystore::generate(&shared, Role::Bob, &SEED, None),
         Err(KeystoreError::Invalid)
     ));
 
@@ -93,7 +93,7 @@ fn keystores_round_trip_and_stay_private() {
 }
 
 fn envelope(role: Role, sequence: u64, body: Body) -> Envelope {
-    Envelope::seal(&identity(role), &agreement(), role, sequence, body).unwrap()
+    Envelope::seal(&identity(role), &terms(), role, sequence, body).unwrap()
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn mailboxes_deliver_each_message_once() {
         Role::Alice,
         0,
         Body::Offer {
-            agreement: Box::new(agreement()),
+            agreement: Box::new(terms()),
         },
     );
     alice.send(&funded).unwrap();
@@ -180,7 +180,7 @@ mod tcp {
             Role::Alice,
             0,
             Body::Offer {
-                agreement: Box::new(agreement()),
+                agreement: Box::new(terms()),
             },
         );
         alice.send(&offer).unwrap();

@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Event, Fault, Intent, Role, Session,
-    agreement::{Agreement, AgreementError},
+    agreement::{AgreementError, Terms},
     message::Body,
 };
 use crate::{
@@ -203,12 +203,8 @@ fn lock(file: File) -> Result<LockedFile, JournalError> {
 
 impl SessionJournal {
     /// Start a session and its journal in an empty private directory.
-    pub fn create(
-        directory: &Path,
-        role: Role,
-        agreement: Agreement,
-    ) -> Result<Self, JournalError> {
-        let session = Session::new(role, agreement).map_err(JournalError::Agreement)?;
+    pub fn create(directory: &Path, role: Role, terms: Terms) -> Result<Self, JournalError> {
+        let session = Session::new(role, terms).map_err(JournalError::Agreement)?;
         let (directory_path, directory) = private_directory(directory)?;
         let path = directory_path.join(NAME);
         let file = private_file_options()
@@ -216,7 +212,7 @@ impl SessionJournal {
             .create_new(true)
             .open(&path)?;
         let file = lock(file)?;
-        let header = header(role, &session.agreement().digest());
+        let header = header(role, &session.digest());
         let mut journal = Self {
             path,
             directory,
@@ -231,7 +227,7 @@ impl SessionJournal {
         journal.file.write_all(&header)?;
         journal.length = header.len();
         let agreement =
-            serde_json::to_vec(journal.session.agreement()).map_err(|_| JournalError::Invalid)?;
+            serde_json::to_vec(&journal.session.terms()).map_err(|_| JournalError::Invalid)?;
         journal.append(&agreement)?;
         journal.directory.sync_all()?;
         journal.poisoned = false;
@@ -286,10 +282,10 @@ impl SessionJournal {
             }
             match &mut session {
                 None => {
-                    let agreement: Agreement =
+                    let terms: Terms =
                         serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
-                    let started = Session::new(role, agreement).map_err(JournalError::Agreement)?;
-                    if head != header(role, &started.agreement().digest()) {
+                    let started = Session::new(role, terms).map_err(JournalError::Agreement)?;
+                    if head != header(role, &started.digest()) {
                         return Err(JournalError::Invalid);
                     }
                     session = Some(started);
