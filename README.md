@@ -60,7 +60,7 @@ GO_ZENON=$HOME/go-zenon make demo-v1a
 GO_ZENON=$HOME/go-zenon make demo-v1b
 ```
 
-`docs/DEVNET_SWAP.md` explains the demo. It also covers each `ptlc-swap` command, the timing rules of both profiles, the transports, and restarting after a crash.
+The `Devnet acceptance` workflow runs these demos, the live tests and the kill harness nightly; `scripts/acceptance.sh` runs them locally. `docs/DEVNET_SWAP.md` explains the demo. It also covers each `ptlc-swap` command, the timing rules of both profiles, the transports, and restarting after a crash.
 
 ## Phase 1 archive
 
