@@ -483,7 +483,7 @@ dependencies = [
 [[package]]
 name = "ptlc-crypto-core"
 version = "0.1.0"
-source = "git+https://github.com/edgepillar/ptlc-crypto-core?rev=e15047b2528740d420e305d327646985052407fe#e15047b2528740d420e305d327646985052407fe"
+source = "git+https://github.com/edgepillar/ptlc-crypto-core?rev=6a60acfa628a4a985e34288ec6c1fa5901a3522b#6a60acfa628a4a985e34288ec6c1fa5901a3522b"
 dependencies = [
  "ed25519-dalek",
  "musig2",

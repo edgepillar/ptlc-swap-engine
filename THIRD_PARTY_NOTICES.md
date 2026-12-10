@@ -32,7 +32,7 @@ in `Cargo.toml`. Their SHA-256 digests are
 The unit tests check both digests, and CI compares both copies with the
 Cargo-locked core source. The core is distributed by the same contributors
 under the same MIT OR Apache-2.0 terms.
-[Pinned core fixtures](https://github.com/edgepillar/ptlc-crypto-core/tree/e15047b2528740d420e305d327646985052407fe/tests).
+[Pinned core fixtures](https://github.com/edgepillar/ptlc-crypto-core/tree/6a60acfa628a4a985e34288ec6c1fa5901a3522b/tests).
 
 `fixtures/nom_block_parity_v1.json` holds public synthetic vectors produced
 by running go-zenon `e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254`: its
