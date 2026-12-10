@@ -1,0 +1,383 @@
+//! Live acceptance of the v1b runtime on a go-zenon devnet and Bitcoin Core
+//! regtest (MVP M3).
+//!
+//! Ignored by default. Start a devnet with upstream go-zenon
+//! `test/devnet/up.sh`, and `bitcoind -regtest -txindex=1` with a mature
+//! wallet named `alice` (101 blocks). Then run:
+//!
+//! ```text
+//! PTLC_DEVNET_RPC=http://127.0.0.1:35997 \
+//! PTLC_DEVNET_ALICE_SEED=<hex> PTLC_DEVNET_BOB_SEED=<hex> \
+//! PTLC_BITCOIN_RPC=http://127.0.0.1:18443 PTLC_BITCOIN_COOKIE=<path to .cookie> \
+//! cargo test --test devnet_bitcoin -- --ignored --nocapture --test-threads 1
+//! ```
+//!
+//! Alice's NoM account needs fused plasma. Bob's needs QSR and fused plasma.
+//! The test mines a regtest block every two seconds while it runs. Alice
+//! funds the Bitcoin output from the `alice` wallet, and the claim and the
+//! refund pay addresses of the `bob` and `alice` wallets.
+
+use std::{
+    env,
+    fs::DirBuilder,
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    process,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread::{self, sleep},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use ptlc_swap_engine::{
+    btc::BitcoinClient,
+    http::Limits,
+    nom::{QSR, client::NomClient},
+    peer::envelope::Envelope,
+    runtime::{
+        Progress, Runtime,
+        keystore::{Keystore, random},
+        mailbox::{Mailbox, Transport},
+    },
+    session::{
+        LegEnd, Role,
+        agreement::{
+            BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, NomLeg, Party, Terms,
+            VERSION,
+        },
+        journal::SessionJournal,
+        message::Body,
+    },
+};
+use serde_json::json;
+
+const POLL: Duration = Duration::from_secs(2);
+const AMOUNT_SAT: u64 = 200_000;
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn variable(name: &str) -> String {
+    env::var(name).unwrap_or_else(|_| panic!("set {name}"))
+}
+
+fn seed(name: &str) -> [u8; 32] {
+    let text = variable(name);
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    bytes.try_into().expect("a 32-byte hex seed")
+}
+
+fn nom() -> NomClient {
+    NomClient::new(&variable("PTLC_DEVNET_RPC"), Limits::default()).unwrap()
+}
+
+fn bitcoin(wallet: Option<&str>) -> BitcoinClient {
+    BitcoinClient::new(
+        &variable("PTLC_BITCOIN_RPC"),
+        &PathBuf::from(variable("PTLC_BITCOIN_COOKIE")),
+        wallet,
+    )
+    .unwrap()
+}
+
+fn directory(name: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("ptlc-btc-{}-{index}-{name}", process::id()));
+    DirBuilder::new().mode(0o700).create(&path).unwrap();
+    path
+}
+
+/// A wallet's new P2TR address and its output key.
+fn wallet_key(wallet: &str) -> [u8; 32] {
+    let node = bitcoin(None);
+    if node.call("loadwallet", json!([wallet])).is_err() {
+        let _ = node.call("createwallet", json!([wallet]));
+    }
+    let address = bitcoin(Some(wallet))
+        .wallet_call("getnewaddress", json!(["", "bech32m"]))
+        .unwrap();
+    let info = bitcoin(Some(wallet))
+        .wallet_call("getaddressinfo", json!([address]))
+        .unwrap();
+    let program = info["witness_program"].as_str().unwrap();
+    let bytes: Vec<u8> = (0..64)
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&program[index..index + 2], 16).unwrap())
+        .collect();
+    bytes.try_into().unwrap()
+}
+
+/// Mines a regtest block every two seconds until dropped.
+struct Miner(Arc<AtomicBool>);
+
+impl Miner {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let address = bitcoin(Some("alice"))
+            .wallet_call("getnewaddress", json!(["", "bech32m"]))
+            .unwrap();
+        thread::spawn(move || {
+            let node = bitcoin(None);
+            while !flag.load(Ordering::Relaxed) {
+                let _ = node.call("generatetoaddress", json!([1, address]));
+                sleep(POLL);
+            }
+        });
+        Self(stop)
+    }
+}
+
+impl Drop for Miner {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A transport that delivers Bob's `NomFunded` only at a given time.
+struct Delayed {
+    inner: Mailbox,
+    root: PathBuf,
+    until: i64,
+}
+
+impl Transport for Delayed {
+    fn send(&mut self, envelope: &Envelope) -> std::io::Result<()> {
+        if matches!(envelope.body, Body::NomFunded { .. }) && unix_now() < self.until {
+            let (root, until, envelope) = (self.root.clone(), self.until, envelope.clone());
+            thread::spawn(move || {
+                while unix_now() < until {
+                    sleep(Duration::from_secs(1));
+                }
+                Mailbox::open(&root, Role::Bob)
+                    .and_then(|mut mailbox| mailbox.send(&envelope))
+                    .unwrap();
+            });
+            return Ok(());
+        }
+        self.inner.send(envelope)
+    }
+
+    fn receive(&mut self) -> std::io::Result<Vec<Envelope>> {
+        self.inner.receive()
+    }
+}
+
+struct Swap {
+    alice: Runtime<Mailbox>,
+    bob_directory: PathBuf,
+    mailbox: PathBuf,
+    agreement: BitcoinAgreement,
+}
+
+fn propose() -> Swap {
+    let alice_directory = directory("alice");
+    let bob_directory = directory("bob");
+    let mailbox = directory("mailbox");
+    let alice_keys = Keystore::generate(
+        &alice_directory,
+        Role::Alice,
+        &seed("PTLC_DEVNET_ALICE_SEED"),
+        Some(wallet_key("alice")),
+    )
+    .unwrap();
+    let bob = Keystore::generate(
+        &bob_directory,
+        Role::Bob,
+        &seed("PTLC_DEVNET_BOB_SEED"),
+        Some(wallet_key("bob")),
+    )
+    .unwrap()
+    .card();
+    let alice = alice_keys.card();
+    let client = nom();
+    let expiry = unix_now() + 300;
+    let agreement = BitcoinAgreement {
+        version: VERSION,
+        session: random().unwrap(),
+        chain_id: client.frontier_momentum().unwrap().chain_id,
+        genesis: client.genesis_hash().unwrap(),
+        confirmations: 1,
+        alice: Party {
+            identity: alice.identity,
+            account: alice.account,
+        },
+        bob: Party {
+            identity: bob.identity,
+            account: bob.account,
+        },
+        adaptor: alice.adaptor.unwrap(),
+        nom: NomLeg {
+            token: QSR,
+            amount: 25 * 100_000_000,
+            expiry,
+        },
+        bitcoin: BitcoinLeg {
+            network: BitcoinNetwork::Regtest,
+            genesis: bitcoin(None).genesis_hash().unwrap(),
+            alice_key: alice.bitcoin_key,
+            bob_key: bob.bitcoin_key,
+            amount_sat: AMOUNT_SAT,
+            locktime: (expiry + 120) as u32,
+            bob_output_key: bob.bitcoin_output_key.unwrap(),
+            alice_output_key: alice.bitcoin_output_key.unwrap(),
+            fee_sat: 1_000,
+            confirmations: 2,
+        },
+        timing: BitcoinTiming {
+            confirm: 40,
+            skew: 10,
+            alice_window: 90,
+            btc_confirm: 30,
+            btc_window: 60,
+        },
+    };
+    let journal =
+        SessionJournal::create(&alice_directory, Role::Alice, Terms::V1b(agreement.clone()))
+            .unwrap();
+    let alice = Runtime::new(
+        journal,
+        alice_keys,
+        client,
+        Some(bitcoin(Some("alice"))),
+        Mailbox::open(&mailbox, Role::Alice).unwrap(),
+    )
+    .unwrap();
+    Swap {
+        alice,
+        bob_directory,
+        mailbox,
+        agreement,
+    }
+}
+
+fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Runtime<T> {
+    let offer = Mailbox::open(&swap.mailbox, Role::Bob)
+        .unwrap()
+        .receive()
+        .unwrap()
+        .into_iter()
+        .find_map(|envelope| envelope.open_offer().ok().cloned())
+        .expect("the offer is sent in Alice's first round");
+    assert_eq!(offer, Terms::V1b(swap.agreement.clone()));
+    let keys = Keystore::open(&swap.bob_directory).unwrap();
+    let journal = SessionJournal::create(&swap.bob_directory, Role::Bob, offer).unwrap();
+    let mailbox = Mailbox::open(&swap.mailbox, Role::Bob).unwrap();
+    Runtime::new(
+        journal,
+        keys,
+        nom(),
+        Some(bitcoin(None)),
+        transport(mailbox),
+    )
+    .unwrap()
+}
+
+fn round<T: Transport>(name: &str, runtime: &mut Runtime<T>) -> Progress {
+    let progress = runtime
+        .round(unix_now())
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    for note in runtime.take_notes() {
+        println!("{name}: {note}");
+    }
+    progress
+}
+
+fn ends(progress: &Progress) -> (LegEnd, LegEnd) {
+    (progress.summary.long, progress.summary.short)
+}
+
+/// Run both parties until both finish. `bob_stops` ends Bob for good.
+fn run<T: Transport>(
+    mut swap: Swap,
+    transport: impl FnOnce(Mailbox) -> T,
+    bob_stops: impl Fn(&Runtime<T>) -> bool,
+) -> (Progress, Option<Progress>) {
+    let _miner = Miner::start();
+    let limit = i64::from(swap.agreement.bitcoin.locktime) + 300;
+    let mut transport = Some(transport);
+    let mut bob: Option<Runtime<T>> = None;
+    let mut bob_progress = None;
+    let mut bob_stopped = false;
+    loop {
+        let alice = round("alice", &mut swap.alice);
+        if bob.is_none()
+            && !bob_stopped
+            && let Some(make) = transport.take()
+        {
+            bob = Some(accept(&swap, make));
+        }
+        if let Some(runtime) = bob.as_mut() {
+            if bob_stops(runtime) {
+                bob = None;
+                bob_stopped = true;
+            } else {
+                bob_progress = Some(round("bob", runtime));
+            }
+        }
+        let bob_finished = bob_stopped || bob_progress.is_some_and(|progress| progress.finished());
+        if alice.finished() && bob_finished {
+            return (alice, bob_progress);
+        }
+        assert!(unix_now() < limit, "the swap did not finish in time");
+        sleep(POLL);
+    }
+}
+
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn nom_and_bitcoin_settle() {
+    let _serial = SERIAL.lock().unwrap();
+    let (alice, bob) = run(propose(), |mailbox| mailbox, |_| false);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
+}
+
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn alice_refunds_when_bob_never_funds() {
+    let _serial = SERIAL.lock().unwrap();
+    let (alice, _) = run(
+        propose(),
+        |mailbox| mailbox,
+        // Bob accepts and then disappears.
+        |bob| {
+            bob.session()
+                .actions()
+                .iter()
+                .all(|action| matches!(action, ptlc_swap_engine::session::Action::Watch(_)))
+        },
+    );
+    assert_eq!(ends(&alice), (LegEnd::Reclaimed, LegEnd::NotFunded));
+}
+
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn both_refund_when_alice_misses_her_deadline() {
+    let _serial = SERIAL.lock().unwrap();
+    let swap = propose();
+    let late = swap.agreement.alice_unlock_deadline() + 5;
+    let root = swap.mailbox.clone();
+    let (alice, bob) = run(
+        swap,
+        |mailbox| Delayed {
+            inner: mailbox,
+            root,
+            until: late,
+        },
+        |_| false,
+    );
+    assert_eq!(ends(&alice), (LegEnd::Reclaimed, LegEnd::NotFunded));
+    assert_eq!(ends(&bob.unwrap()), (LegEnd::LeftOpen, LegEnd::Reclaimed));
+}

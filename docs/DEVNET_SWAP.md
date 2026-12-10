@@ -1,6 +1,8 @@
-# Running a v1a swap on a local devnet
+# Running a swap on local development networks
 
-`ptlc-swap` runs one side of a v1a NoM to NoM swap. Each side has its own process, keys, journal and node connection.
+`ptlc-swap` runs one side of a swap. Each side has its own process, keys, journal and node connections. Two profiles exist:
+- **v1a** swaps NoM for NoM.
+- **v1b** swaps NoM for Bitcoin, on Bitcoin Core regtest.
 
 > **Local development networks and synthetic keys only.** The runtime refuses chain identifier 1. It also refuses a node whose chain identifier or genesis momentum differs from the agreement. Key custody is a plain file in the session directory. The core library still records application use as NO-GO.
 
@@ -39,7 +41,7 @@ The card holds only the public half. The parties exchange cards before the offer
 Alice writes the terms. Tokens are 20 hexadecimal digits, amounts are decimal strings in base units, and expiries are Unix seconds:
 
 ```json
-{"chain_id": 69, "genesis": "<genesis momentum hash>", "confirmations": 1,
+{"profile": "v1a", "chain_id": 69, "genesis": "<genesis momentum hash>", "confirmations": 1,
  "long":  {"token": "14e66318c6318c6318c6", "amount": "200000000",  "expiry": 1796860360},
  "short": {"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": 1796860240},
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
@@ -90,9 +92,46 @@ It never signs a second block for the same step.
 
 `ptlc-swap status --dir <dir>` prints a party's view of both legs.
 
+## v1b: NoM to Bitcoin
+
+v1b also needs Bitcoin Core on regtest with `-txindex=1`. Alice needs a wallet with mature coins; it funds the Bitcoin output.
+
+1. **Keys.** Each `keygen` takes `--bitcoin-address`, a `bcrt1p` address of that party's wallet. Bob's address receives the claim, and Alice's receives the refund. The keystore also holds a fresh Bitcoin key for the output's leaves.
+2. **Terms.** The terms name the v1b profile:
+
+   ```json
+   {"profile": "v1b", "chain_id": 69, "genesis": "<genesis momentum hash>", "confirmations": 1,
+    "nom": {"token": "04066318c6318c6318c6", "amount": "2500000000", "expiry": 1796860240},
+    "bitcoin": {"genesis": "<getblockhash 0>", "amount_sat": 200000, "locktime": 1796860360,
+                "fee_sat": 1000, "confirmations": 2},
+    "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
+   ```
+
+3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie`. Alice also passes `--bitcoin-wallet <name>`.
+
+What the two parties do:
+
+- **Alice funds.** She funds a two-leaf Taproot output with the NUMS internal key. The claim leaf needs Alice's and Bob's signatures. The refund leaf needs Alice's signature once the median time past exceeds `L`.
+- **Alice offers the claim.** She sends Bob the funding transaction, the unsigned claim and her claim pre-signature, adapted with `T`.
+- **Bob checks and funds.** He verifies all three and the funding depth. He then funds a NoM entry locked to `T` with `PointTypeSecp256k1Point`, payable to Alice.
+- **Alice unlocks.** Her NoM Unlock publishes `t`.
+- **Bob claims.** He completes Alice's pre-signature with `t`, adds his own signature and broadcasts the claim.
+- **Refunds.** Bob reclaims his entry from `E + skew`. Alice refunds once the median time past exceeds `L`, if the output is still unspent.
+
+Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast.
+
+| Rule | Value |
+| --- | --- |
+| Alice funds Bitcoin only before | `E - btc_confirm - confirm - alice_window` |
+| Bob funds the NoM entry only before | `E - confirm - alice_window` |
+| Alice unlocks only before | `E - confirm - skew` |
+| Bob reclaims the entry from | `E + skew` |
+| Alice refunds once | the median time past exceeds `L` |
+| The agreement requires | `E + confirm + btc_window <= L` |
+
 ## Live tests
 
-`tests/devnet_nom.rs`, `tests/devnet_swap.rs` and `tests/devnet_crash.rs` are ignored integration tests against such a devnet. See their module documentation for the environment variables they read.
+`tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read.
 
 `tests/devnet_crash.rs` is the kill harness. It starts `run` with one of two test aids:
 - `--abort-after-records N` aborts the process right after its N-th journal write;
