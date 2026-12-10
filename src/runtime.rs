@@ -21,6 +21,7 @@
 //! chain identifier 1, a node on another chain or genesis than the agreement
 //! names, and a block that would need proof-of-work plasma.
 
+pub mod devnet;
 pub mod keystore;
 pub mod mailbox;
 pub mod tcp;

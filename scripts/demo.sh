@@ -1,0 +1,130 @@
+#!/bin/sh
+# Run a complete swap between two ptlc-swap processes on local development
+# networks: v1a (NoM to NoM) or v1b (NoM to Bitcoin on regtest).
+#
+#   GO_ZENON=$HOME/go-zenon scripts/demo.sh v1a|v1b
+#
+# GO_ZENON is an upstream go-zenon checkout. With Colima, it must live under
+# the home directory. The script starts the devnet with test/devnet/up.sh
+# fast, building the image first if it is missing; DEMO_REUSE_DEVNET=1 keeps
+# a devnet that is already running. It derives two funded devnet test
+# accounts from the devnet mnemonic in that checkout, and fuses plasma for
+# Bob from Alice's account. For v1b it also starts a private bitcoind on
+# regtest and mines a block every two seconds.
+#
+# Synthetic devnet keys only. Never point it at mainnet.
+set -eu
+
+PROFILE="${1:?usage: scripts/demo.sh v1a|v1b}"
+case "$PROFILE" in v1a|v1b) ;; *) echo "unknown profile $PROFILE" >&2; exit 2 ;; esac
+: "${GO_ZENON:?set GO_ZENON to an upstream go-zenon checkout}"
+RPC="${DEMO_RPC:-http://127.0.0.1:35997}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$(mktemp -d)"
+chmod 700 "$WORK"
+PIDS=""
+cleanup() {
+  for pid in $PIDS; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  if [ -d "$WORK/btc" ]; then
+    bitcoin-cli -regtest -datadir="$WORK/btc" -rpcport=18643 stop >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+say() { printf '\n== %s\n' "$*"; }
+
+say "building ptlc-swap"
+(cd "$REPO" && cargo build --quiet --release --bin ptlc-swap)
+SWAP="$REPO/target/release/ptlc-swap"
+
+if [ "${DEMO_REUSE_DEVNET:-0}" != 1 ]; then
+  say "starting the devnet (fast variant)"
+  if ! docker image inspect go-zenon-devnet-fast:latest >/dev/null 2>&1; then
+    (cd "$GO_ZENON" && FAST=1 test/devnet/build-image.sh)
+  fi
+  (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null)
+fi
+
+rpc() {
+  curl -s -H 'Content-Type: application/json' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$RPC"
+}
+CHAIN=$(rpc ledger.getFrontierMomentum '[]' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["chainIdentifier"])')
+GENESIS=$(rpc ledger.getMomentumsByHeight '[1,1]' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["list"][0]["hash"])')
+if [ "$CHAIN" = 1 ]; then echo "refusing chain identifier 1" >&2; exit 1; fi
+
+say "deriving devnet test accounts 1 (Alice) and 3 (Bob)"
+sed -n 's/.*devMnemonic *= *"\([^"]*\)".*/\1/p' "$GO_ZENON/cmd/devnet-keygen/main.go" > "$WORK/mnemonic"
+[ -s "$WORK/mnemonic" ] || { echo "no devnet mnemonic in $GO_ZENON" >&2; exit 1; }
+"$SWAP" devnet-seed --mnemonic-file "$WORK/mnemonic" --index 1 --out "$WORK/alice.seed" >/dev/null
+"$SWAP" devnet-seed --mnemonic-file "$WORK/mnemonic" --index 3 --out "$WORK/bob.seed" >/dev/null
+"$SWAP" devnet-fuse --rpc "$RPC" --sponsor-seed-file "$WORK/alice.seed" --for-seed-file "$WORK/bob.seed" --qsr 1000
+
+ALICE_BTC=""
+BOB_BTC=""
+if [ "$PROFILE" = v1b ]; then
+  say "starting a private bitcoind on regtest"
+  mkdir -m 700 "$WORK/btc"
+  bitcoind -regtest -datadir="$WORK/btc" -rpcport=18643 -port=18644 -listen=0 -txindex=1 \
+    -fallbackfee=0.0002 -daemonwait >/dev/null
+  btc() { bitcoin-cli -regtest -datadir="$WORK/btc" -rpcport=18643 "$@"; }
+  btc createwallet alice >/dev/null
+  btc createwallet bob >/dev/null
+  btc generatetoaddress 101 "$(btc -rpcwallet=alice getnewaddress '' bech32m)" >/dev/null
+  ALICE_ADDRESS=$(btc -rpcwallet=alice getnewaddress '' bech32m)
+  BOB_ADDRESS=$(btc -rpcwallet=bob getnewaddress '' bech32m)
+  MINER=$(btc -rpcwallet=alice getnewaddress '' bech32m)
+  (while true; do btc generatetoaddress 1 "$MINER" >/dev/null 2>&1 || true; sleep 2; done) &
+  PIDS="$PIDS $!"
+  ALICE_BTC="--bitcoin-address $ALICE_ADDRESS"
+  BOB_BTC="--bitcoin-address $BOB_ADDRESS"
+  BTC_RUN="--bitcoin-rpc http://127.0.0.1:18643 --bitcoin-cookie $WORK/btc/regtest/.cookie"
+  BTC_GENESIS=$(btc getblockhash 0)
+fi
+
+say "creating both parties' keys"
+# shellcheck disable=SC2086
+"$SWAP" keygen --dir "$WORK/alice" --role alice --account-seed-file "$WORK/alice.seed" $ALICE_BTC > "$WORK/alice.card"
+# shellcheck disable=SC2086
+"$SWAP" keygen --dir "$WORK/bob" --role bob --account-seed-file "$WORK/bob.seed" $BOB_BTC > "$WORK/bob.card"
+
+NOW=$(date +%s)
+EXPIRY=$((NOW + 300))
+if [ "$PROFILE" = v1a ]; then
+  cat > "$WORK/terms.json" <<JSON
+{"profile": "v1a", "chain_id": $CHAIN, "genesis": "$GENESIS", "confirmations": 1,
+ "long": {"token": "14e66318c6318c6318c6", "amount": "200000000", "expiry": $((EXPIRY + 120))},
+ "short": {"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": $EXPIRY},
+ "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
+JSON
+else
+  cat > "$WORK/terms.json" <<JSON
+{"profile": "v1b", "chain_id": $CHAIN, "genesis": "$GENESIS", "confirmations": 1,
+ "nom": {"token": "04066318c6318c6318c6", "amount": "2500000000", "expiry": $EXPIRY},
+ "bitcoin": {"genesis": "$BTC_GENESIS", "amount_sat": 150000, "locktime": $((EXPIRY + 120)),
+             "fee_sat": 1000, "confirmations": 2},
+ "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
+JSON
+fi
+
+say "Alice offers, Bob accepts, both run"
+"$SWAP" offer --dir "$WORK/alice" --peer "$WORK/bob.card" --terms "$WORK/terms.json" >/dev/null
+# shellcheck disable=SC2086
+"$SWAP" run --dir "$WORK/alice" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 \
+  ${BTC_RUN:-} ${ALICE_BTC:+--bitcoin-wallet alice} &
+ALICE=$!
+PIDS="$PIDS $ALICE"
+"$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --mailbox "$WORK/mail" --wait 60 >/dev/null
+# shellcheck disable=SC2086
+"$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-}
+wait "$ALICE"
+
+say "result"
+"$SWAP" status --dir "$WORK/alice"
+"$SWAP" status --dir "$WORK/bob"
+for party in alice bob; do
+  "$SWAP" status --dir "$WORK/$party" | grep -q "long redeemed, short redeemed, done"
+done
+echo "settled"

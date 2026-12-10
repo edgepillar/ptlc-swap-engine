@@ -6,6 +6,23 @@
 
 > **Local development networks and synthetic keys only.** The runtime refuses chain identifier 1. It also refuses a node whose chain identifier or genesis momentum differs from the agreement. Key custody is a plain file in the session directory. The core library still records application use as NO-GO.
 
+## Demo
+
+One command runs a complete swap on a fresh devnet:
+
+```sh
+GO_ZENON=$HOME/go-zenon make demo-v1a
+GO_ZENON=$HOME/go-zenon make demo-v1b
+```
+
+`GO_ZENON` names an upstream go-zenon checkout. `scripts/demo.sh` then:
+1. starts the devnet with `test/devnet/up.sh fast`, building the image first if it is missing. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
+2. derives devnet test accounts 1 and 3 from the devnet mnemonic in that checkout, with `ptlc-swap devnet-seed`;
+3. fuses plasma for Bob with `ptlc-swap devnet-fuse`;
+4. runs both parties through the steps below.
+
+For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. It needs `docker`, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
+
 ## 1. Start a devnet
 
 Use the upstream go-zenon devnet scripts in `test/devnet`. Colima shares only the home directory with its VM, so the go-zenon checkout must live under `$HOME`.
