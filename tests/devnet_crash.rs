@@ -1,0 +1,478 @@
+//! Crash recovery of the `ptlc-swap` command on a local go-zenon devnet
+//! (MVP M4, v1a).
+//!
+//! Ignored by default. Each job runs a complete swap between two `ptlc-swap
+//! run` processes. One of them aborts right after a chosen journal write,
+//! before it acts on it, and is started again. Every job must still end in
+//! settlement, or in refunds where the scenario calls for them.
+//!
+//! ```text
+//! PTLC_DEVNET_RPC=http://127.0.0.1:35997 \
+//! PTLC_DEVNET_SPONSOR_SEED=<hex> \
+//! PTLC_DEVNET_PAIRS=<alice hex>:<bob hex>,<alice hex>:<bob hex> \
+//! cargo test --test devnet_crash -- --ignored --nocapture
+//! ```
+//!
+//! Each pair runs its jobs in turn, and pairs run in parallel. The sponsor
+//! fuses plasma for any account that lacks it. Every Alice needs ZNN and
+//! every Bob needs QSR.
+
+use std::{
+    collections::VecDeque,
+    env,
+    fs::{self, DirBuilder, OpenOptions},
+    io::Write,
+    os::unix::{
+        fs::{DirBuilderExt, OpenOptionsExt},
+        process::ExitStatusExt,
+    },
+    path::{Path, PathBuf},
+    process::{self, Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread::{self, sleep},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use ptlc_swap_engine::{
+    http::Limits,
+    nom::{
+        PLASMA_CONTRACT, QSR, abi, amount_from_u128,
+        block::{Account, Template, USER_SEND},
+        client::NomClient,
+    },
+};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_ptlc-swap");
+const ONE: u128 = 100_000_000;
+/// Records per role in an uninterrupted settlement, with a margin.
+const SETTLEMENT_RECORDS: usize = 14;
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn hex32(text: &str) -> [u8; 32] {
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    bytes.try_into().expect("a 32-byte hex seed")
+}
+
+fn rpc() -> String {
+    env::var("PTLC_DEVNET_RPC").expect("set PTLC_DEVNET_RPC")
+}
+
+fn client() -> NomClient {
+    NomClient::new(&rpc(), Limits::default()).unwrap()
+}
+
+fn private_directory(path: &Path) {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .unwrap();
+}
+
+fn write_private(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+
+/// Fuse QSR from the sponsor for `beneficiary` when it cannot pay a send.
+fn ensure_plasma(sponsor: &Account, beneficiary: &Account) {
+    let client = client();
+    let enough = |client: &NomClient| {
+        let quote = client
+            .plasma_quote(&beneficiary.address(), USER_SEND, &sponsor.address(), &[])
+            .unwrap();
+        quote.required_difficulty == 0 && quote.available >= 4 * quote.required_fused
+    };
+    if enough(&client) {
+        return;
+    }
+    let chain_id = client.frontier_momentum().unwrap().chain_id;
+    let data = abi::fuse(&beneficiary.address());
+    let position = client.next_position(chain_id, &sponsor.address()).unwrap();
+    let quote = client
+        .plasma_quote(&sponsor.address(), USER_SEND, &PLASMA_CONTRACT, &data)
+        .unwrap();
+    let template = Template::send(
+        position,
+        PLASMA_CONTRACT,
+        amount_from_u128(1_000 * ONE),
+        QSR,
+        data,
+    );
+    client
+        .publish(
+            &sponsor
+                .sign(template.with_fused_plasma(quote.required_fused))
+                .unwrap(),
+        )
+        .unwrap();
+    for _ in 0..90 {
+        if enough(&client) {
+            return;
+        }
+        sleep(Duration::from_secs(1));
+    }
+    panic!("the fused plasma did not arrive");
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Role {
+    Alice,
+    Bob,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Alice => "alice",
+            Self::Bob => "bob",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Job {
+    /// The role that aborts, and the `run` options that make it abort.
+    abort: (Role, Vec<String>),
+    /// Also abort the other role, for the refund job.
+    second_abort: Option<(Role, Vec<String>)>,
+    /// Deliver Bob's `ShortFunded` only after Alice's unlock deadline.
+    late_short_funded: bool,
+    /// The status lines both roles must end with.
+    expected: [&'static str; 2],
+}
+
+impl Job {
+    fn name(&self) -> String {
+        format!("{} {}", self.abort.0.name(), self.abort.1.join(" "))
+    }
+}
+
+struct Party {
+    role: Role,
+    directory: PathBuf,
+    child: Option<Child>,
+    logs: Vec<PathBuf>,
+    abort: Option<Vec<String>>,
+    aborted: usize,
+    finished: bool,
+}
+
+impl Party {
+    fn start(&mut self, mailbox: &Path) {
+        let log = self
+            .directory
+            .with_extension(format!("run-{}.log", self.logs.len()));
+        let output = fs::File::create(&log).unwrap();
+        let mut command = Command::new(BINARY);
+        command
+            .args(["run", "--rpc", &rpc(), "--poll", "1", "--for", "900"])
+            .arg("--dir")
+            .arg(&self.directory)
+            .arg("--mailbox")
+            .arg(mailbox)
+            .stdout(Stdio::from(output.try_clone().unwrap()))
+            .stderr(Stdio::from(output));
+        if let Some(options) = self.abort.take() {
+            command.args(options);
+        }
+        self.child = Some(command.spawn().unwrap());
+        self.logs.push(log);
+    }
+
+    fn logs(&self) -> String {
+        self.logs
+            .iter()
+            .map(|log| fs::read_to_string(log).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("--- restart\n")
+    }
+}
+
+fn cli(arguments: &[&str], directory: &Path) -> String {
+    let output = Command::new(BINARY)
+        .args(arguments)
+        .arg("--dir")
+        .arg(directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Run one job with one account pair. Returns how many aborts happened.
+fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
+    private_directory(root);
+    let mailbox = root.join("mail");
+    let mut parties = [Role::Alice, Role::Bob].map(|role| Party {
+        role,
+        directory: root.join(role.name()),
+        child: None,
+        logs: Vec::new(),
+        abort: None,
+        aborted: 0,
+        finished: false,
+    });
+    for (party, seed) in parties.iter().zip([pair.0, pair.1]) {
+        let seed_file = root.join(format!("{}.seed", party.role.name()));
+        write_private(&seed_file, seed.as_bytes());
+        let card = cli(
+            &[
+                "keygen",
+                "--role",
+                party.role.name(),
+                "--account-seed-file",
+                seed_file.to_str().unwrap(),
+            ],
+            &party.directory,
+        );
+        fs::write(root.join(format!("{}.card", party.role.name())), card).unwrap();
+    }
+    for (role, options) in std::iter::once(&job.abort).chain(job.second_abort.iter()) {
+        parties[*role as usize].abort = Some(options.clone());
+    }
+
+    let client = client();
+    let short_expiry = unix_now() + 240;
+    let terms = serde_json::json!({
+        "chain_id": client.frontier_momentum().unwrap().chain_id,
+        "genesis": client.genesis_hash().unwrap().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+        "confirmations": 1,
+        "long": {"token": "14e66318c6318c6318c6", "amount": "200000000", "expiry": short_expiry + 120},
+        "short": {"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": short_expiry},
+        "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40},
+    });
+    // Alice may not unlock from `E_short - confirm - skew` on.
+    let unlock_deadline = short_expiry - 50;
+    let terms_file = root.join("terms.json");
+    fs::write(&terms_file, terms.to_string()).unwrap();
+    cli(
+        &[
+            "offer",
+            "--peer",
+            root.join("bob.card").to_str().unwrap(),
+            "--terms",
+            terms_file.to_str().unwrap(),
+        ],
+        &parties[0].directory,
+    );
+    parties[0].start(&mailbox);
+    // Bob accepts in the background, so that an Alice who aborts before her
+    // Offer leaves the process is started again meanwhile.
+    let mut accept = Some(
+        Command::new(BINARY)
+            .args(["accept", "--wait", "120", "--peer"])
+            .arg(root.join("alice.card"))
+            .arg("--mailbox")
+            .arg(&mailbox)
+            .arg("--dir")
+            .arg(&parties[1].directory)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let held = root.join("held");
+    private_directory(&held);
+    let limit = Instant::now() + Duration::from_secs(900);
+    while !parties.iter().all(|party| party.finished) {
+        // Keep Bob's second message, ShortFunded, from Alice until her
+        // unlock deadline has passed.
+        if job.late_short_funded {
+            let inbox = mailbox.join("to-alice");
+            for entry in fs::read_dir(&inbox).into_iter().flatten().flatten() {
+                let name = entry.file_name().into_string().unwrap();
+                if name.ends_with("-00000001.json") && unix_now() < unlock_deadline + 5 {
+                    fs::rename(entry.path(), held.join(&name)).unwrap();
+                }
+            }
+            if unix_now() >= unlock_deadline + 5 {
+                for entry in fs::read_dir(&held).into_iter().flatten().flatten() {
+                    let target = inbox.join(entry.file_name());
+                    if !target.exists() {
+                        fs::rename(entry.path(), target).unwrap();
+                    }
+                }
+            }
+        }
+        if let Some(child) = accept.as_mut()
+            && let Some(status) = child.try_wait().unwrap()
+        {
+            let child = accept.take().unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                status.success(),
+                "{}: accept failed: {}",
+                job.name(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            parties[1].start(&mailbox);
+        }
+        for party in &mut parties {
+            let Some(child) = party.child.as_mut() else {
+                continue;
+            };
+            let Some(status) = child.try_wait().unwrap() else {
+                continue;
+            };
+            party.child = None;
+            if status.success() {
+                party.finished = true;
+            } else if status.signal() == Some(libc::SIGABRT) && party.aborted == 0 {
+                // The abort point was reached: start the process again.
+                party.aborted += 1;
+                party.start(&mailbox);
+            } else {
+                panic!(
+                    "{}: {} failed with {status}:\n{}",
+                    job.name(),
+                    party.role.name(),
+                    party.logs()
+                );
+            }
+        }
+        assert!(
+            Instant::now() < limit,
+            "{}: did not finish:\n{}\n{}",
+            job.name(),
+            parties[0].logs(),
+            parties[1].logs()
+        );
+        sleep(Duration::from_millis(300));
+    }
+    for (party, expected) in parties.iter().zip(job.expected) {
+        let status = cli(&["status"], &party.directory);
+        assert!(
+            status.contains(expected),
+            "{}: {} ended as {status}\n{}",
+            job.name(),
+            party.role.name(),
+            party.logs()
+        );
+    }
+    parties.iter().map(|party| party.aborted).sum()
+}
+
+fn jobs() -> Vec<Job> {
+    let settled = ["long redeemed, short redeemed, done"; 2];
+    let mut jobs: Vec<Job> = Vec::new();
+    for role in [Role::Alice, Role::Bob] {
+        for count in 1..=SETTLEMENT_RECORDS {
+            jobs.push(Job {
+                abort: (
+                    role,
+                    vec!["--abort-after-records".into(), count.to_string()],
+                ),
+                second_abort: None,
+                late_short_funded: false,
+                expected: settled,
+            });
+        }
+    }
+    jobs.push(Job {
+        abort: (
+            Role::Bob,
+            vec!["--abort-after-prepared".into(), "reclaim_short".into()],
+        ),
+        second_abort: Some((
+            Role::Alice,
+            vec!["--abort-after-prepared".into(), "reclaim_long".into()],
+        )),
+        late_short_funded: true,
+        expected: [
+            "long reclaimed, short not funded, done",
+            "long left open, short reclaimed, done",
+        ],
+    });
+    jobs
+}
+
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn every_journal_write_survives_an_abort() {
+    let sponsor = Account::from_seed(&mut hex32(&env::var("PTLC_DEVNET_SPONSOR_SEED").unwrap()));
+    let pairs: Vec<(String, String)> = env::var("PTLC_DEVNET_PAIRS")
+        .expect("set PTLC_DEVNET_PAIRS")
+        .split(',')
+        .map(|pair| {
+            let (alice, bob) = pair.split_once(':').unwrap();
+            (alice.to_owned(), bob.to_owned())
+        })
+        .collect();
+    for (alice, bob) in &pairs {
+        for seed in [alice, bob] {
+            ensure_plasma(&sponsor, &Account::from_seed(&mut hex32(seed)));
+        }
+    }
+    // `PTLC_CRASH_JOBS` selects jobs by exact name, separated by commas.
+    let selected: Vec<Job> = match env::var("PTLC_CRASH_JOBS") {
+        Ok(names) => {
+            let names: Vec<&str> = names.split(',').collect();
+            jobs()
+                .into_iter()
+                .filter(|job| names.contains(&job.name().as_str()))
+                .collect()
+        }
+        Err(_) => jobs(),
+    };
+    let total = selected.len();
+    let queue = Arc::new(Mutex::new(selected.into_iter().collect::<VecDeque<_>>()));
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let workers: Vec<_> = pairs
+        .into_iter()
+        .map(|(alice, bob)| {
+            let (queue, outcomes) = (queue.clone(), outcomes.clone());
+            thread::spawn(move || {
+                loop {
+                    let Some(job) = queue.lock().unwrap().pop_front() else {
+                        return;
+                    };
+                    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let root =
+                        env::temp_dir().join(format!("ptlc-crash-{}-{index}", process::id()));
+                    let aborts = run_job(&job, (&alice, &bob), &root);
+                    println!("{}: settled after {aborts} abort(s)", job.name());
+                    outcomes.lock().unwrap().push((job.name(), aborts));
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().expect("a job failed");
+    }
+    let outcomes = outcomes.lock().unwrap();
+    assert_eq!(outcomes.len(), total);
+    let reached = outcomes.iter().filter(|(_, aborts)| *aborts > 0).count();
+    println!("{reached} of {total} jobs aborted at their point");
+    // In the full run, every write of an uninterrupted settlement is reached.
+    if total == jobs().len() {
+        assert!(
+            reached >= 20,
+            "only {reached} jobs reached their abort point"
+        );
+    }
+}
