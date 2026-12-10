@@ -1,0 +1,366 @@
+//! Live acceptance of the v1a runtime on a local go-zenon devnet (MVP M2).
+//!
+//! Ignored by default. Start a devnet with upstream go-zenon
+//! `test/devnet/up.sh`, then run one scenario at a time:
+//!
+//! ```text
+//! PTLC_DEVNET_RPC=http://127.0.0.1:35997 \
+//! PTLC_DEVNET_ALICE_SEED=<hex> PTLC_DEVNET_BOB_SEED=<hex> \
+//! cargo test --test devnet_swap -- --ignored --nocapture --test-threads 1
+//! ```
+//!
+//! The seeds are 32-byte Ed25519 seeds of devnet test accounts. Alice needs
+//! ZNN, QSR and fused plasma. Bob needs QSR; Alice fuses plasma for him when
+//! he has too little. Each scenario takes the full path a user takes: keys
+//! from `Keystore::generate`, the Offer through the mailbox, and one
+//! `Runtime` per party against the same node.
+
+use std::{
+    env,
+    fs::DirBuilder,
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    process,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread::{self, sleep},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use ptlc_swap_engine::{
+    http::Limits,
+    nom::{
+        PLASMA_CONTRACT, QSR, ZNN, abi, amount_from_u128,
+        block::{Account, Template, USER_SEND},
+        client::NomClient,
+    },
+    peer::envelope::Envelope,
+    runtime::{
+        Progress, Runtime,
+        keystore::{Keystore, random},
+        mailbox::{Mailbox, Transport},
+    },
+    session::{
+        LegEnd, Role,
+        agreement::{Agreement, Leg, Party, Profile, Timing, VERSION},
+        journal::SessionJournal,
+        message::Body,
+    },
+};
+
+const ONE: u128 = 100_000_000;
+const POLL: Duration = Duration::from_secs(2);
+static DEVNET: Mutex<()> = Mutex::new(());
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn seed(name: &str) -> [u8; 32] {
+    let text = env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    bytes.try_into().expect("a 32-byte hex seed")
+}
+
+fn rpc() -> String {
+    env::var("PTLC_DEVNET_RPC").expect("set PTLC_DEVNET_RPC")
+}
+
+fn client() -> NomClient {
+    NomClient::new(&rpc(), Limits::default()).unwrap()
+}
+
+fn directory(name: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("ptlc-devnet-{}-{index}-{name}", process::id()));
+    DirBuilder::new().mode(0o700).create(&path).unwrap();
+    path
+}
+
+/// Fuse QSR from Alice's account for Bob when Bob cannot pay for a send.
+fn ensure_plasma(alice: &Account, bob: &Account) {
+    let client = client();
+    let chain_id = client.frontier_momentum().unwrap().chain_id;
+    let bob_quote = client
+        .plasma_quote(&bob.address(), USER_SEND, &alice.address(), &[])
+        .unwrap();
+    if bob_quote.required_difficulty == 0 && bob_quote.available >= 4 * bob_quote.required_fused {
+        return;
+    }
+    let data = abi::fuse(&bob.address());
+    let position = client.next_position(chain_id, &alice.address()).unwrap();
+    let template = Template::send(
+        position,
+        PLASMA_CONTRACT,
+        amount_from_u128(1_000 * ONE),
+        QSR,
+        data.clone(),
+    );
+    let quote = client
+        .plasma_quote(&alice.address(), USER_SEND, &PLASMA_CONTRACT, &data)
+        .unwrap();
+    let block = alice
+        .sign(template.with_fused_plasma(quote.required_fused))
+        .unwrap();
+    client.publish(&block).unwrap();
+    for _ in 0..60 {
+        let quote = client
+            .plasma_quote(&bob.address(), USER_SEND, &alice.address(), &[])
+            .unwrap();
+        if quote.required_difficulty == 0 && quote.available >= quote.required_fused {
+            return;
+        }
+        sleep(POLL);
+    }
+    panic!("Bob's plasma did not arrive");
+}
+
+/// A transport that delivers Bob's `ShortFunded` only at a given time.
+struct Delayed {
+    inner: Mailbox,
+    root: PathBuf,
+    until: i64,
+}
+
+impl Transport for Delayed {
+    fn send(&mut self, envelope: &Envelope) -> std::io::Result<()> {
+        if matches!(envelope.body, Body::ShortFunded { .. }) && unix_now() < self.until {
+            let (root, until, envelope) = (self.root.clone(), self.until, envelope.clone());
+            thread::spawn(move || {
+                while unix_now() < until {
+                    sleep(Duration::from_secs(1));
+                }
+                Mailbox::open(&root, Role::Bob)
+                    .and_then(|mut mailbox| mailbox.send(&envelope))
+                    .unwrap();
+            });
+            return Ok(());
+        }
+        self.inner.send(envelope)
+    }
+
+    fn receive(&mut self) -> std::io::Result<Vec<Envelope>> {
+        self.inner.receive()
+    }
+}
+
+struct Swap {
+    alice: Runtime<Mailbox>,
+    bob_directory: PathBuf,
+    mailbox: PathBuf,
+    agreement: Agreement,
+}
+
+fn timing() -> Timing {
+    Timing {
+        confirm: 40,
+        skew: 10,
+        alice_window: 90,
+        bob_window: 40,
+    }
+}
+
+/// Alice's keys, journal and runtime, with an agreement starting now.
+fn propose() -> Swap {
+    let alice_seed = seed("PTLC_DEVNET_ALICE_SEED");
+    let bob_seed = seed("PTLC_DEVNET_BOB_SEED");
+    ensure_plasma(
+        &Account::from_seed(&mut alice_seed.clone()),
+        &Account::from_seed(&mut bob_seed.clone()),
+    );
+    let alice_directory = directory("alice");
+    let bob_directory = directory("bob");
+    let mailbox = directory("mailbox");
+    let alice_keys = Keystore::generate(&alice_directory, Role::Alice, &alice_seed).unwrap();
+    let bob_card = Keystore::generate(&bob_directory, Role::Bob, &bob_seed)
+        .unwrap()
+        .card();
+    let alice_card = alice_keys.card();
+    let client = client();
+    let head = client.frontier_momentum().unwrap();
+    let short_expiry = unix_now() + 240;
+    let agreement = Agreement {
+        version: VERSION,
+        profile: Profile::V1a,
+        session: random().unwrap(),
+        chain_id: head.chain_id,
+        genesis: client.genesis_hash().unwrap(),
+        confirmations: 1,
+        alice: Party {
+            identity: alice_card.identity,
+            account: alice_card.account,
+        },
+        bob: Party {
+            identity: bob_card.identity,
+            account: bob_card.account,
+        },
+        adaptor: alice_card.adaptor.unwrap(),
+        long: Leg {
+            token: ZNN,
+            amount: 2 * ONE,
+            lock_key: alice_card.lock_key,
+            expiry: short_expiry + 120,
+        },
+        short: Leg {
+            token: QSR,
+            amount: 30 * ONE,
+            lock_key: bob_card.lock_key,
+            expiry: short_expiry,
+        },
+        timing: timing(),
+    };
+    let journal = SessionJournal::create(&alice_directory, Role::Alice, agreement.clone()).unwrap();
+    let alice = Runtime::new(
+        journal,
+        alice_keys,
+        client,
+        Mailbox::open(&mailbox, Role::Alice).unwrap(),
+    )
+    .unwrap();
+    Swap {
+        alice,
+        bob_directory,
+        mailbox,
+        agreement,
+    }
+}
+
+/// Bob reads the Offer from the mailbox, checks it names his keys, and
+/// starts his session.
+fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Option<Runtime<T>> {
+    let mut mailbox = Mailbox::open(&swap.mailbox, Role::Bob).unwrap();
+    let keys = Keystore::open(&swap.bob_directory).unwrap();
+    let card = keys.card();
+    let offer = mailbox
+        .receive()
+        .unwrap()
+        .into_iter()
+        .find_map(|envelope| envelope.open_offer().ok().cloned())?;
+    assert_eq!(offer, swap.agreement);
+    assert_eq!(offer.bob.identity, card.identity);
+    assert_eq!(offer.short.lock_key, card.lock_key);
+    let journal = SessionJournal::create(&swap.bob_directory, Role::Bob, offer).unwrap();
+    let mailbox = Mailbox::open(&swap.mailbox, Role::Bob).unwrap();
+    Some(Runtime::new(journal, keys, client(), transport(mailbox)).unwrap())
+}
+
+fn round<T: Transport>(name: &str, runtime: &mut Runtime<T>) -> Progress {
+    let progress = runtime.round(unix_now()).unwrap();
+    for note in runtime.take_notes() {
+        println!("{name}: {note}");
+    }
+    progress
+}
+
+fn ends(progress: &Progress) -> (LegEnd, LegEnd) {
+    (progress.summary.long, progress.summary.short)
+}
+
+/// Run both parties until both finish, with Bob's transport built by
+/// `transport`. `bob_stops` ends Bob's runtime for good once it holds.
+fn run<T: Transport>(
+    mut swap: Swap,
+    transport: impl FnOnce(Mailbox) -> T,
+    bob_stops: impl Fn(&Runtime<T>) -> bool,
+) -> (Progress, Option<Progress>, Swap) {
+    let limit = swap.agreement.long.expiry + 300;
+    let mut transport = Some(transport);
+    let mut bob: Option<Runtime<T>> = None;
+    let mut bob_progress = None;
+    let mut bob_stopped = false;
+    loop {
+        let alice = round("alice", &mut swap.alice);
+        if bob.is_none()
+            && !bob_stopped
+            && let Some(make) = transport.take()
+        {
+            let runtime = accept(&swap, make).expect("the offer is sent in Alice's first round");
+            bob = Some(runtime);
+        }
+        if let Some(runtime) = bob.as_mut() {
+            if bob_stops(runtime) {
+                bob = None;
+                bob_stopped = true;
+            } else {
+                let progress = round("bob", runtime);
+                bob_progress = Some(progress);
+            }
+        }
+        let bob_finished = bob_stopped || bob_progress.is_some_and(|progress| progress.finished());
+        if alice.finished() && bob_finished {
+            return (alice, bob_progress, swap);
+        }
+        assert!(unix_now() < limit, "the swap did not finish in time");
+        sleep(POLL);
+    }
+}
+
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn both_parties_settle() {
+    let _devnet = DEVNET.lock().unwrap();
+    let (alice, bob, _) = run(propose(), |mailbox| mailbox, |_| false);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
+}
+
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn alice_reclaims_when_bob_never_funds() {
+    let _devnet = DEVNET.lock().unwrap();
+    // Bob accepts and then disappears.
+    let (alice, _, swap) = run(
+        propose(),
+        |mailbox| mailbox,
+        |bob| {
+            bob.session()
+                .actions()
+                .iter()
+                .all(|action| matches!(action, ptlc_swap_engine::session::Action::Watch(_)))
+        },
+    );
+    assert_eq!(ends(&alice), (LegEnd::Reclaimed, LegEnd::NotFunded));
+
+    // When Bob returns after his funding deadline he aborts instead of funding.
+    let keys = Keystore::open(&swap.bob_directory).unwrap();
+    let journal = SessionJournal::open(&swap.bob_directory).unwrap();
+    let mut bob = Runtime::new(
+        journal,
+        keys,
+        client(),
+        Mailbox::open(&swap.mailbox, Role::Bob).unwrap(),
+    )
+    .unwrap();
+    let progress = round("bob", &mut bob);
+    assert!(progress.finished());
+    assert_eq!(progress.summary.short, LegEnd::NotFunded);
+}
+
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn alice_does_not_unlock_after_her_deadline_and_both_reclaim() {
+    let _devnet = DEVNET.lock().unwrap();
+    let swap = propose();
+    let late = swap.agreement.alice_unlock_deadline() + 5;
+    let root = swap.mailbox.clone();
+    let (alice, bob, _) = run(
+        swap,
+        |mailbox| Delayed {
+            inner: mailbox,
+            root,
+            until: late,
+        },
+        |_| false,
+    );
+    assert_eq!(ends(&alice), (LegEnd::Reclaimed, LegEnd::NotFunded));
+    assert_eq!(ends(&bob.unwrap()), (LegEnd::LeftOpen, LegEnd::Reclaimed));
+}
