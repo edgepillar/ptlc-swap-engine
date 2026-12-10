@@ -1,5 +1,10 @@
 //! Durable custody of exact account captures used to replay one exchange.
 
+#![allow(
+    clippy::too_many_arguments,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
+
 use std::{io, path::Path};
 
 use sha2::{Digest, Sha256};
@@ -204,8 +209,11 @@ impl<const N: usize> Manifest<N> {
             .then(|| field(header - 32))
             .transpose()?;
         let mut objects = [NO_OBJECT; N];
-        for (digest, chunk) in objects.iter_mut().zip(payload[header..].chunks_exact(32)) {
-            digest.copy_from_slice(chunk);
+        for (digest, chunk) in objects
+            .iter_mut()
+            .zip(payload[header..].as_chunks::<32>().0)
+        {
+            *digest = *chunk;
         }
         if (objects[0] == NO_OBJECT && objects[width] == NO_OBJECT)
             || objects

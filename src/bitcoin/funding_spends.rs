@@ -147,7 +147,7 @@ pub fn review(
 ) -> Result<Review, Error> {
     let funding_report = funding.report();
     let inclusion = funding_report.inclusion.ok_or(Error::FundingPosition)?;
-    let headers = header_bytes.chunks_exact(HEADER_BYTES);
+    let (headers, remainder) = header_bytes.as_chunks::<HEADER_BYTES>();
     let window_count = window
         .tip
         .height
@@ -155,7 +155,7 @@ pub fn review(
         .and_then(|distance| distance.checked_add(1))
         .ok_or(Error::Window)? as usize;
     if header_bytes.len() > MAX_HEADER_WINDOW_BYTES
-        || !headers.remainder().is_empty()
+        || !remainder.is_empty()
         || headers.len() != window_count
         || <[u8; 32]>::from(Sha256::digest(header_bytes)) != window.header_bytes_sha256
     {
@@ -186,7 +186,7 @@ pub fn review(
     archive_digest.update(funding_report.outpoint.vout.to_be_bytes());
     archive_digest.update((archive.len() as u32).to_be_bytes());
     let mut spends = Vec::new();
-    for (position, (raw_header, pin)) in headers.skip(offset).zip(archive).enumerate() {
+    for (position, (raw_header, pin)) in headers.iter().skip(offset).zip(archive).enumerate() {
         let height = window.funding_height + position as u32;
         if pin.height != height || pin.block.hash != BlockHash::hash(raw_header) {
             return Err(Error::BlockPosition(height));
@@ -259,7 +259,10 @@ fn refund_clock(
     {
         let prior = &header_bytes[(offset - samples) * HEADER_BYTES..offset * HEADER_BYTES];
         let mut timestamps = [0; MEDIAN_HEADERS];
-        for (time, header) in timestamps.iter_mut().zip(prior.chunks_exact(HEADER_BYTES)) {
+        for (time, header) in timestamps
+            .iter_mut()
+            .zip(prior.as_chunks::<HEADER_BYTES>().0)
+        {
             *time =
                 u32::from_le_bytes(header[68..72].try_into().expect("timestamp in full header"));
         }

@@ -1,5 +1,10 @@
 //! Replay a combined claim and reclaim observation from exact retained RPC reads.
 
+#![allow(
+    clippy::too_many_arguments,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
+
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -115,91 +120,6 @@ impl ResolutionManifest {
             return Err(CaptureError::JournalSelection);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collected_manifest_requires_an_exact_nonzero_snapshot_field() {
-        let mut objects = [NO_OBJECT; RESOLUTION_REFERENCES];
-        objects[0] = [3; 32];
-        let mut record = Manifest {
-            format: Format::CollectedResolution,
-            binding: [1; 32],
-            checkpoint: [2; 32],
-            snapshot: Some([4; 32]),
-            journal_checkpoint: None,
-            objects,
-        };
-        let raw = record.encode().unwrap();
-        let parsed = Manifest::decode(&raw, Format::CollectedResolution).unwrap();
-        let manifest = ResolutionManifest {
-            digest: Sha256::digest(&raw).into(),
-            bytes: raw.len(),
-            record: parsed,
-        };
-        assert_eq!(manifest.select_snapshot(None).unwrap(), [4; 32]);
-        assert!(matches!(
-            manifest.check_snapshot(&[5; 32]),
-            Err(CaptureError::SnapshotSelection)
-        ));
-        assert!(
-            Manifest::<RESOLUTION_REFERENCES>::decode(&raw, Format::ResolutionRpcReceipts).is_err()
-        );
-        assert!(
-            Manifest::<RESOLUTION_REFERENCES>::decode(
-                &raw[..raw.len() - 1],
-                Format::CollectedResolution
-            )
-            .is_err()
-        );
-        let mut zero_snapshot = raw;
-        let start = Format::CollectedResolution.magic().len() + 64;
-        zero_snapshot[start..start + 32].fill(0);
-        assert!(
-            Manifest::<RESOLUTION_REFERENCES>::decode(&zero_snapshot, Format::CollectedResolution)
-                .is_err()
-        );
-
-        record.snapshot = None;
-        assert!(record.encode().is_err());
-        record.format = Format::ResolutionRpcReceipts;
-        let legacy_raw = record.encode().unwrap();
-        let legacy = Manifest::decode(&legacy_raw, Format::ResolutionRpcReceipts).unwrap();
-        let legacy = ResolutionManifest {
-            digest: [6; 32],
-            bytes: legacy_raw.len(),
-            record: legacy,
-        };
-        assert!(matches!(
-            legacy.select_snapshot(None),
-            Err(CaptureError::SnapshotSelection)
-        ));
-        assert_eq!(legacy.select_snapshot(Some(&[4; 32])).unwrap(), [4; 32]);
-        assert!(legacy.record.journal_checkpoint.is_none());
-
-        record.journal_checkpoint = Some([7; 32]);
-        assert!(record.encode().is_err());
-        for format in [
-            Format::ResolutionRpcReceiptsV2,
-            Format::CollectedResolutionV2,
-        ] {
-            record.format = format;
-            record.snapshot = format.has_snapshot().then_some([4; 32]);
-            let mut raw = record.encode().unwrap();
-            let parsed = Manifest::<RESOLUTION_REFERENCES>::decode(&raw, format).unwrap();
-            assert_eq!(parsed.journal_checkpoint, Some([7; 32]));
-            assert_eq!(parsed.snapshot, record.snapshot);
-            let start = format.magic().len() + format.header_bytes() - 32;
-            raw[start..start + 32].fill(0);
-            assert!(matches!(
-                Manifest::<RESOLUTION_REFERENCES>::decode(&raw, format),
-                Err(CaptureError::Manifest)
-            ));
-        }
     }
 }
 
@@ -837,7 +757,9 @@ impl CaptureArchive {
         let receipts = manifest
             .record
             .objects
-            .chunks_exact(RESOLUTION_PER_LEG)
+            .as_chunks::<RESOLUTION_PER_LEG>()
+            .0
+            .iter()
             .flat_map(|leg| &leg[..RESOLUTION_PER_LEG - 1])
             .copied()
             .filter(|digest| *digest != NO_OBJECT)
@@ -1158,5 +1080,90 @@ impl CaptureArchive {
             reads.as_ref().map(|reads| &reads[1]),
         )?;
         Ok(StoredResolution { short, long })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collected_manifest_requires_an_exact_nonzero_snapshot_field() {
+        let mut objects = [NO_OBJECT; RESOLUTION_REFERENCES];
+        objects[0] = [3; 32];
+        let mut record = Manifest {
+            format: Format::CollectedResolution,
+            binding: [1; 32],
+            checkpoint: [2; 32],
+            snapshot: Some([4; 32]),
+            journal_checkpoint: None,
+            objects,
+        };
+        let raw = record.encode().unwrap();
+        let parsed = Manifest::decode(&raw, Format::CollectedResolution).unwrap();
+        let manifest = ResolutionManifest {
+            digest: Sha256::digest(&raw).into(),
+            bytes: raw.len(),
+            record: parsed,
+        };
+        assert_eq!(manifest.select_snapshot(None).unwrap(), [4; 32]);
+        assert!(matches!(
+            manifest.check_snapshot(&[5; 32]),
+            Err(CaptureError::SnapshotSelection)
+        ));
+        assert!(
+            Manifest::<RESOLUTION_REFERENCES>::decode(&raw, Format::ResolutionRpcReceipts).is_err()
+        );
+        assert!(
+            Manifest::<RESOLUTION_REFERENCES>::decode(
+                &raw[..raw.len() - 1],
+                Format::CollectedResolution
+            )
+            .is_err()
+        );
+        let mut zero_snapshot = raw;
+        let start = Format::CollectedResolution.magic().len() + 64;
+        zero_snapshot[start..start + 32].fill(0);
+        assert!(
+            Manifest::<RESOLUTION_REFERENCES>::decode(&zero_snapshot, Format::CollectedResolution)
+                .is_err()
+        );
+
+        record.snapshot = None;
+        assert!(record.encode().is_err());
+        record.format = Format::ResolutionRpcReceipts;
+        let legacy_raw = record.encode().unwrap();
+        let legacy = Manifest::decode(&legacy_raw, Format::ResolutionRpcReceipts).unwrap();
+        let legacy = ResolutionManifest {
+            digest: [6; 32],
+            bytes: legacy_raw.len(),
+            record: legacy,
+        };
+        assert!(matches!(
+            legacy.select_snapshot(None),
+            Err(CaptureError::SnapshotSelection)
+        ));
+        assert_eq!(legacy.select_snapshot(Some(&[4; 32])).unwrap(), [4; 32]);
+        assert!(legacy.record.journal_checkpoint.is_none());
+
+        record.journal_checkpoint = Some([7; 32]);
+        assert!(record.encode().is_err());
+        for format in [
+            Format::ResolutionRpcReceiptsV2,
+            Format::CollectedResolutionV2,
+        ] {
+            record.format = format;
+            record.snapshot = format.has_snapshot().then_some([4; 32]);
+            let mut raw = record.encode().unwrap();
+            let parsed = Manifest::<RESOLUTION_REFERENCES>::decode(&raw, format).unwrap();
+            assert_eq!(parsed.journal_checkpoint, Some([7; 32]));
+            assert_eq!(parsed.snapshot, record.snapshot);
+            let start = format.magic().len() + format.header_bytes() - 32;
+            raw[start..start + 32].fill(0);
+            assert!(matches!(
+                Manifest::<RESOLUTION_REFERENCES>::decode(&raw, format),
+                Err(CaptureError::Manifest)
+            ));
+        }
     }
 }

@@ -1,5 +1,10 @@
 //! The durable prefix of matched account reads for a named collection attempt.
 
+#![allow(
+    clippy::result_large_err,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
+
 use std::{io::Write, path::PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -123,7 +128,7 @@ pub(super) fn read(
     }
     let mut previous = Sha256::digest(&header).into();
     let mut receipts = Vec::new();
-    for (frame, (hash, request_id)) in frames.chunks_exact(FRAME_BYTES).zip(planned) {
+    for (frame, (hash, request_id)) in frames.as_chunks::<FRAME_BYTES>().0.iter().zip(planned) {
         let digest = frame[..32].try_into().expect("fixed receipt digest size");
         let next = checksum(&previous, &digest);
         if next.as_slice() != &frame[32..] {

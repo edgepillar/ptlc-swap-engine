@@ -56,6 +56,10 @@ impl From<RpcError> for Error {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
 pub enum Progress {
     AwaitingFundingAcceptance,
     AwaitingReclaimSend,

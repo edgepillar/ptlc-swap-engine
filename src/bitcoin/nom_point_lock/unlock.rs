@@ -80,6 +80,10 @@ pub enum ConfirmationError {
 }
 
 #[derive(Clone, Copy)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
 pub enum Progress {
     FundingNotEstablished,
     SendOutsideView,

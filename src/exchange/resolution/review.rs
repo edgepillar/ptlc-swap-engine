@@ -435,8 +435,8 @@ impl RetainedHandoffOutcome {
         let captured_reclaim =
             captured.is_some_and(|leg| matches!(leg.resolution, Resolution::Reclaimed(_)));
         let captured = captured.and_then(handoff_execution);
-        if let Some(execution) = captured {
-            if execution.send != source.send
+        if let Some(execution) = captured
+            && (execution.send != source.send
                 || placement.send
                     != (AccountMembership::Included {
                         momentum: execution.send_included_at,
@@ -446,10 +446,9 @@ impl RetainedHandoffOutcome {
                     && placement.contract_receive
                         != (AccountMembership::Included {
                             momentum: execution.receive_included_at,
-                        }))
-            {
-                return Err(Error::RetainedHandoffOutcome);
-            }
+                        })))
+        {
+            return Err(Error::RetainedHandoffOutcome);
         }
         let retained_context_supported = source.context_supported(placement);
         let relation = match (retained_context_supported, captured, captured_reclaim) {
@@ -992,6 +991,10 @@ fn leg_depth(view: &View, leg: LegResolution, minimum: u64) -> Result<LegDepth, 
 }
 
 /// Recheck history and classify observed depth at the exact selected head.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
 pub fn evaluate(
     journal: &RecoveryJournal<'_>,
     history: &ViewHistory,

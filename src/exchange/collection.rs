@@ -1,5 +1,11 @@
 //! Collect account evidence between the two reads of a selected momentum frontier.
 
+#![allow(
+    clippy::result_large_err,
+    clippy::too_many_arguments,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
+
 use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 

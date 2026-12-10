@@ -85,6 +85,9 @@ fn link(previous: &Hash, length: &[u8; 4], payload: &[u8]) -> Hash {
     hash.finalize().into()
 }
 
+/// A reopened log, its complete records, and the byte range after them.
+pub(crate) type Prefix = (Log, Vec<Vec<u8>>, Range<usize>);
+
 pub(crate) struct Log {
     path: PathBuf,
     directory: File,
@@ -288,7 +291,7 @@ impl Log {
         directory: &Path,
         binding: &Hash,
         read_only: bool,
-    ) -> Result<(Self, Vec<Vec<u8>>, Range<usize>), Error> {
+    ) -> Result<Prefix, Error> {
         let mut log = Self::acquire(directory, false, read_only)?;
         if log.checked_metadata()?.len() > MAX_LOG as u64 {
             return Err(Error::InvalidJournal);

@@ -123,10 +123,10 @@ impl ArchiveExchange {
             config::read_bounded(reply, MAX_REPLY_BYTES).map_err(|_| "archive_reply_read")?;
         let request_sha256 = Sha256::digest(&request).into();
         let reply_sha256 = Sha256::digest(&reply).into();
-        if let Some(expected) = expected {
-            if expected.request.0 != request_sha256 || expected.reply.0 != reply_sha256 {
-                return Err("archive_exchange_digest");
-            }
+        if let Some(expected) = expected
+            && (expected.request.0 != request_sha256 || expected.reply.0 != reply_sha256)
+        {
+            return Err("archive_exchange_digest");
         }
         Ok(Self {
             request,
@@ -606,14 +606,13 @@ impl ShortHandoff {
         if journal.checkpoint().map_err(config::journal_error)? != self.journal_checkpoint.0 {
             return Err("short_handoff_journal_checkpoint");
         }
-        if let Some(expected) = self.expected_short_block_hash.as_ref() {
-            if journal
+        if let Some(expected) = self.expected_short_block_hash.as_ref()
+            && journal
                 .review_short_block_hash()
                 .map_err(config::journal_error)?
                 != Some(expected.0)
-            {
-                return Err("short_handoff_selected_send");
-            }
+        {
+            return Err("short_handoff_selected_send");
         }
         let evidence = Evidence {
             unlock: LegEvidence {
