@@ -1,0 +1,390 @@
+//! Write-ahead journal of one session.
+//!
+//! The journal file `session-v1.journal` sits in the session directory, which
+//! must be private to its owner. It holds a header that binds the role and
+//! the agreement digest, then hash-chained frames: the agreement first, then
+//! every event that changed the session, each with the time it was applied
+//! at. Opening the journal replays those events, so it rebuilds exactly the
+//! state that existed after the last journaled event.
+//!
+//! [`SessionJournal::record`] writes and syncs an event before the session
+//! applies it, so the runtime acts only on journaled state. A frame that a
+//! crash left incomplete was never applied; opening the journal removes it.
+//! Any other damage refuses the journal.
+//!
+//! After a restart the runtime delivers every journaled message again and
+//! republishes the journaled bytes of each send the session still requests.
+//! Peers and nodes treat repeats as no-ops.
+
+use std::{
+    fs::{self, File, TryLockError},
+    io::{self, Read, Write},
+    os::unix::fs::{FileExt, MetadataExt},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{
+    Event, Fault, Intent, Role, Session,
+    agreement::{Agreement, AgreementError},
+    message::Body,
+};
+use crate::{
+    log::{LockedFile, open_directory, private_file_options, private_regular, same_inode},
+    nom::Hash,
+};
+
+const NAME: &str = "session-v1.journal";
+const MAGIC: &[u8] = b"PTLC-SWAP-SESSION-v1\0";
+const HEADER: usize = MAGIC.len() + 1 + 32;
+const FRAME_OVERHEAD: usize = 4 + 32;
+const MAX_RECORD: usize = 64 * 1024;
+const MAX_JOURNAL: usize = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum JournalError {
+    /// Another process holds the session.
+    Busy,
+    /// The directory or file is not private, or the journal is damaged.
+    Invalid,
+    /// The journal is full.
+    Full,
+    /// An earlier write may or may not have reached the file. Reopen the
+    /// journal to learn which.
+    WriteOutcomeUnknown,
+    Agreement(AgreementError),
+    /// The session refused the event; nothing was written.
+    Fault(Fault),
+    Storage(io::Error),
+}
+
+impl From<io::Error> for JournalError {
+    fn from(error: io::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    now: i64,
+    event: Event,
+}
+
+fn link(previous: &Hash, length: &[u8; 4], payload: &[u8]) -> Hash {
+    let mut hash = Sha256::new();
+    hash.update(b"Zenon/PTLC/swap/session-journal/v1\0");
+    hash.update(previous);
+    hash.update(length);
+    hash.update(payload);
+    hash.finalize().into()
+}
+
+fn header(role: Role, digest: &Hash) -> Vec<u8> {
+    let mut header = Vec::with_capacity(HEADER);
+    header.extend(MAGIC);
+    header.push(role.code());
+    header.extend(digest);
+    header
+}
+
+/// One parsed frame, or the reason the bytes hold none.
+enum Frame<'a> {
+    Complete {
+        payload: &'a [u8],
+        digest: &'a [u8],
+        rest: &'a [u8],
+    },
+    /// The bytes end inside the frame: a write that a crash interrupted.
+    Torn,
+}
+
+fn read_frame(bytes: &[u8]) -> Result<Frame<'_>, JournalError> {
+    let Some((length, rest)) = bytes.split_at_checked(4) else {
+        return Ok(Frame::Torn);
+    };
+    let size = u32::from_be_bytes(length.try_into().map_err(|_| JournalError::Invalid)?) as usize;
+    // A file system may expose a zero-filled tail after a crash.
+    if size == 0 && bytes.iter().all(|byte| *byte == 0) {
+        return Ok(Frame::Torn);
+    }
+    if size == 0 || size > MAX_RECORD {
+        return Err(JournalError::Invalid);
+    }
+    let Some((payload, rest)) = rest.split_at_checked(size) else {
+        return Ok(Frame::Torn);
+    };
+    let Some((digest, rest)) = rest.split_at_checked(32) else {
+        return Ok(Frame::Torn);
+    };
+    Ok(Frame::Complete {
+        payload,
+        digest,
+        rest,
+    })
+}
+
+/// The journal of one session, open for writing, and the replayed session.
+pub struct SessionJournal {
+    path: PathBuf,
+    directory: File,
+    file: LockedFile,
+    length: usize,
+    tail: Hash,
+    session: Session,
+    effects: Effects,
+    poisoned: bool,
+    discarded: usize,
+}
+
+/// Messages and signed sends that journaled events carry.
+#[derive(Default)]
+struct Effects {
+    sent: Vec<Body>,
+    prepared: Vec<(Intent, Vec<u8>)>,
+}
+
+impl Effects {
+    fn note(&mut self, event: &Event) {
+        match event {
+            Event::Sent { body } => self.sent.push(body.clone()),
+            Event::Prepared { intent, signed, .. } => self.prepared.push((*intent, signed.clone())),
+            _ => {}
+        }
+    }
+}
+
+fn private_directory(path: &Path) -> Result<(PathBuf, File), JournalError> {
+    let path: PathBuf = path.components().collect();
+    let info = fs::symlink_metadata(&path)?;
+    if !info.is_dir() || info.mode() & 0o077 != 0 {
+        return Err(JournalError::Invalid);
+    }
+    let directory = open_directory(&path)?;
+    if !same_inode(&info, &directory.metadata()?) {
+        return Err(JournalError::Invalid);
+    }
+    Ok((path, directory))
+}
+
+fn lock(file: File) -> Result<LockedFile, JournalError> {
+    match LockedFile::try_acquire(file, false) {
+        Ok(file) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(JournalError::Busy),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+impl SessionJournal {
+    /// Start a session and its journal in an empty private directory.
+    pub fn create(
+        directory: &Path,
+        role: Role,
+        agreement: Agreement,
+    ) -> Result<Self, JournalError> {
+        let session = Session::new(role, agreement).map_err(JournalError::Agreement)?;
+        let (directory_path, directory) = private_directory(directory)?;
+        let path = directory_path.join(NAME);
+        let file = private_file_options()
+            .append(true)
+            .create_new(true)
+            .open(&path)?;
+        let file = lock(file)?;
+        let header = header(role, &session.agreement().digest());
+        let mut journal = Self {
+            path,
+            directory,
+            file,
+            length: 0,
+            tail: Sha256::digest(&header).into(),
+            session,
+            effects: Effects::default(),
+            poisoned: true,
+            discarded: 0,
+        };
+        journal.file.write_all(&header)?;
+        journal.length = header.len();
+        let agreement =
+            serde_json::to_vec(journal.session.agreement()).map_err(|_| JournalError::Invalid)?;
+        journal.append(&agreement)?;
+        journal.directory.sync_all()?;
+        journal.poisoned = false;
+        Ok(journal)
+    }
+
+    /// Open an existing journal and replay it.
+    pub fn open(directory: &Path) -> Result<Self, JournalError> {
+        let (directory_path, directory) = private_directory(directory)?;
+        let path = directory_path.join(NAME);
+        if !private_regular(&fs::symlink_metadata(&path)?) {
+            return Err(JournalError::Invalid);
+        }
+        let file = lock(private_file_options().append(true).open(&path)?)?;
+        if !same_inode(&fs::symlink_metadata(&path)?, &file.metadata()?) {
+            return Err(JournalError::Invalid);
+        }
+        let mut bytes = Vec::new();
+        (&*file)
+            .take(MAX_JOURNAL as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_JOURNAL {
+            return Err(JournalError::Invalid);
+        }
+        let (head, mut unread) = bytes
+            .split_at_checked(HEADER)
+            .ok_or(JournalError::Invalid)?;
+        let role = match head.strip_prefix(MAGIC) {
+            Some([1, ..]) => Role::Alice,
+            Some([2, ..]) => Role::Bob,
+            _ => return Err(JournalError::Invalid),
+        };
+        let mut tail: Hash = Sha256::digest(head).into();
+        let mut session: Option<Session> = None;
+        let mut effects = Effects::default();
+        loop {
+            if unread.is_empty() {
+                break;
+            }
+            let (payload, digest, rest) = match read_frame(unread)? {
+                Frame::Complete {
+                    payload,
+                    digest,
+                    rest,
+                } => (payload, digest, rest),
+                Frame::Torn => break,
+            };
+            let length = (payload.len() as u32).to_be_bytes();
+            let expected = link(&tail, &length, payload);
+            if digest != expected {
+                return Err(JournalError::Invalid);
+            }
+            match &mut session {
+                None => {
+                    let agreement: Agreement =
+                        serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
+                    let started = Session::new(role, agreement).map_err(JournalError::Agreement)?;
+                    if head != header(role, &started.agreement().digest()) {
+                        return Err(JournalError::Invalid);
+                    }
+                    session = Some(started);
+                }
+                Some(session) => {
+                    let record: Record =
+                        serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
+                    // Only events that changed the session were journaled.
+                    if session.apply(&record.event, record.now) != Ok(true) {
+                        return Err(JournalError::Invalid);
+                    }
+                    effects.note(&record.event);
+                }
+            }
+            tail = expected;
+            unread = rest;
+        }
+        let session = session.ok_or(JournalError::Invalid)?;
+        let length = bytes.len() - unread.len();
+        let discarded = unread.len();
+        if discarded > 0 {
+            file.set_len(length as u64)?;
+            file.sync_all()?;
+        }
+        let journal = Self {
+            path,
+            directory,
+            file,
+            length,
+            tail,
+            session,
+            effects,
+            poisoned: false,
+            discarded,
+        };
+        journal.check_length()?;
+        Ok(journal)
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Every message this role journaled as sent, in order.
+    pub fn sent(&self) -> &[Body] {
+        &self.effects.sent
+    }
+
+    /// The journaled signed bytes of this send, if it was prepared.
+    pub fn prepared(&self, intent: Intent) -> Option<&[u8]> {
+        self.effects
+            .prepared
+            .iter()
+            .find(|(prepared, _)| *prepared == intent)
+            .map(|(_, signed)| signed.as_slice())
+    }
+
+    /// Bytes of an interrupted write that opening the journal removed.
+    pub fn discarded_bytes(&self) -> usize {
+        self.discarded
+    }
+
+    /// Journal an event that changes the session, then apply it. An event
+    /// that changes nothing is applied without a write. Returns whether the
+    /// session changed.
+    pub fn record(&mut self, event: &Event, now: i64) -> Result<bool, JournalError> {
+        if self.poisoned {
+            return Err(JournalError::WriteOutcomeUnknown);
+        }
+        let mut next = self.session.clone();
+        if !next.apply(event, now).map_err(JournalError::Fault)? {
+            return Ok(false);
+        }
+        let payload = serde_json::to_vec(&Record {
+            now,
+            event: event.clone(),
+        })
+        .map_err(|_| JournalError::Invalid)?;
+        if payload.len() > MAX_RECORD {
+            return Err(JournalError::Full);
+        }
+        if self.length + FRAME_OVERHEAD + payload.len() > MAX_JOURNAL {
+            return Err(JournalError::Full);
+        }
+        self.poisoned = true;
+        self.append(&payload)?;
+        self.poisoned = false;
+        self.session = next;
+        self.effects.note(event);
+        Ok(true)
+    }
+
+    fn append(&mut self, payload: &[u8]) -> Result<(), JournalError> {
+        self.check_length()?;
+        let length = (payload.len() as u32).to_be_bytes();
+        let digest = link(&self.tail, &length, payload);
+        let mut frame = Vec::with_capacity(FRAME_OVERHEAD + payload.len());
+        frame.extend(length);
+        frame.extend(payload);
+        frame.extend(digest);
+        self.file.write_all(&frame)?;
+        self.file.sync_all()?;
+        let mut written = vec![0; frame.len()];
+        self.file.read_exact_at(&mut written, self.length as u64)?;
+        if written != frame {
+            return Err(JournalError::Invalid);
+        }
+        self.length += frame.len();
+        self.tail = digest;
+        self.check_length()
+    }
+
+    fn check_length(&self) -> Result<(), JournalError> {
+        let path = fs::symlink_metadata(&self.path)?;
+        let file = self.file.metadata()?;
+        if !private_regular(&path) || !same_inode(&path, &file) || file.len() != self.length as u64
+        {
+            return Err(JournalError::Invalid);
+        }
+        Ok(())
+    }
+}

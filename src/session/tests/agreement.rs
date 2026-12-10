@@ -1,0 +1,233 @@
+//! Agreement validation, digests and the JSON forms of agreements, messages
+//! and events.
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::session::{
+    Event, Intent,
+    agreement::AgreementError,
+    message::{AbortReason, Body},
+};
+
+type Mutation = fn(&mut Agreement);
+
+#[test]
+fn the_fixture_agreement_is_valid() {
+    agreement().validate().unwrap();
+}
+
+#[test]
+fn each_rule_refuses_its_violation() {
+    use AgreementError as E;
+    let cases: &[(Mutation, AgreementError)] = &[
+        (|a| a.version = 2, E::Version),
+        (|a| a.session = [0; 32], E::Session),
+        (|a| a.chain_id = 0, E::Network),
+        (|a| a.genesis = [0; 32], E::Network),
+        (|a| a.confirmations = 0, E::Confirmations),
+        (|a| a.confirmations = 1001, E::Confirmations),
+        (|a| a.alice.account[0] = 1, E::Account),
+        (|a| a.bob.account = [0; 20], E::Account),
+        (|a| a.bob.account = a.alice.account, E::Account),
+        (|a| a.alice.identity = a.bob.identity, E::Identity),
+        (|a| a.bob.identity = [0; 32], E::Identity),
+        (|a| a.adaptor[0] = 4, E::Adaptor),
+        // No secp256k1 point has x = 0.
+        (
+            |a| {
+                a.adaptor = [0; 33];
+                a.adaptor[0] = 2;
+            },
+            E::Adaptor,
+        ),
+        (|a| a.long.lock_key = [0xff; 32], E::LockKey),
+        (|a| a.short.lock_key = a.long.lock_key, E::LockKey),
+        (|a| a.short.token = [0; 10], E::Token),
+        (|a| a.long.amount = 0, E::Amount),
+        (|a| a.short.expiry = 0, E::Expiry),
+        (|a| a.long.expiry = (1 << 40) + 1, E::Expiry),
+        (|a| a.timing.confirm = 0, E::Timing),
+        (|a| a.timing.skew = 366 * 24 * 60 * 60, E::Timing),
+        (|a| a.timing.alice_window = 90, E::Timing),
+        (|a| a.timing.bob_window = 30, E::Timing),
+        (|a| a.long.expiry = E_SHORT + 60 + 300 - 1, E::Expiry),
+    ];
+    for (index, (mutate, error)) in cases.iter().enumerate() {
+        let mut changed = agreement();
+        mutate(&mut changed);
+        assert_eq!(changed.validate(), Err(*error), "case {index}");
+    }
+    let mut boundary = agreement();
+    boundary.long.expiry = E_SHORT + 60 + 300;
+    boundary.timing.alice_window = 91;
+    boundary.timing.bob_window = 31;
+    boundary.validate().unwrap();
+}
+
+#[test]
+fn the_digest_covers_every_field() {
+    let mutations: &[Mutation] = &[
+        |a| a.session[0] ^= 1,
+        |a| a.chain_id += 1,
+        |a| a.genesis[0] ^= 1,
+        |a| a.confirmations += 1,
+        |a| a.alice.identity[0] ^= 1,
+        |a| a.alice.account[19] ^= 1,
+        |a| a.bob.identity[0] ^= 1,
+        |a| a.bob.account[19] ^= 1,
+        |a| a.adaptor[32] ^= 1,
+        |a| a.long.token[9] ^= 1,
+        |a| a.long.amount += 1,
+        |a| a.long.lock_key[0] ^= 1,
+        |a| a.long.expiry += 1,
+        |a| a.short.token[9] ^= 1,
+        |a| a.short.amount += 1,
+        |a| a.short.lock_key[0] ^= 1,
+        |a| a.short.expiry += 1,
+        |a| a.timing.confirm += 1,
+        |a| a.timing.skew += 1,
+        |a| a.timing.alice_window += 1,
+        |a| a.timing.bob_window += 1,
+    ];
+    let original = agreement();
+    assert_eq!(
+        original.canonical().len(),
+        2 + 32 + 8 + 32 + 8 + 2 * 52 + 33 + 2 * 66 + 32
+    );
+    for (index, mutate) in mutations.iter().enumerate() {
+        let mut changed = original.clone();
+        mutate(&mut changed);
+        assert_eq!(changed.canonical().len(), original.canonical().len());
+        assert_ne!(changed.digest(), original.digest(), "mutation {index}");
+    }
+}
+
+#[test]
+fn agreements_round_trip_through_strict_json() {
+    let original = agreement();
+    let value = serde_json::to_value(&original).unwrap();
+    assert_eq!(value["profile"], "v1a");
+    assert_eq!(value["long"]["amount"], "150000000");
+    assert_eq!(value["alice"]["account"], format!("00{}", "a1".repeat(19)));
+    let parsed: Agreement = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(parsed, original);
+
+    let refused: &[fn(&mut Value)] = &[
+        |v| v["extra"] = json!(1),
+        |v| v["long"]["extra"] = json!(1),
+        |v| v["long"]["amount"] = json!(150000000),
+        |v| v["long"]["amount"] = json!("0150000000"),
+        |v| v["long"]["amount"] = json!("-1"),
+        |v| v["long"]["amount"] = json!(""),
+        |v| v["long"]["amount"] = json!("340282366920938463463374607431768211456"),
+        |v| v["genesis"] = json!("07".repeat(31)),
+        |v| v["genesis"] = json!("0G".repeat(32)),
+        |v| v["genesis"] = json!(format!("{}0A", "07".repeat(31))),
+        |v| v["genesis"] = json!("07".repeat(32) + "0"),
+        |v| v["profile"] = json!("v1b"),
+    ];
+    for (index, mutate) in refused.iter().enumerate() {
+        let mut changed = value.clone();
+        mutate(&mut changed);
+        assert!(
+            serde_json::from_value::<Agreement>(changed).is_err(),
+            "case {index}"
+        );
+    }
+    let mut zero = value.clone();
+    zero["long"]["amount"] = json!("0");
+    assert_eq!(
+        serde_json::from_value::<Agreement>(zero)
+            .unwrap()
+            .validate(),
+        Err(AgreementError::Amount)
+    );
+}
+
+#[test]
+fn deadlines_follow_the_plan() {
+    let agreement = agreement();
+    assert_eq!(agreement.alice_fund_deadline(), 49_280);
+    assert_eq!(agreement.bob_fund_deadline(), 49_340);
+    assert_eq!(agreement.alice_unlock_deadline(), 49_910);
+    assert_eq!(agreement.reclaim_from(LegId::Short), 50_030);
+    assert_eq!(agreement.reclaim_from(LegId::Long), 100_030);
+    assert_eq!(agreement.bob_unlock_until(), 100_030);
+    // Bob's funding check leaves Alice her whole window before her deadline.
+    assert!(
+        agreement.bob_fund_deadline() + agreement.timing.confirm as i64
+            <= agreement.alice_unlock_deadline()
+    );
+}
+
+#[test]
+fn message_bodies_have_distinct_canonical_forms() {
+    let bodies = [
+        Body::Offer {
+            agreement: Box::new(agreement()),
+        },
+        Body::Accept,
+        Body::LongFunded {
+            entry_id: LONG_ID,
+            pre_signature: pre_signature(LegId::Long, &LONG_ID),
+        },
+        Body::ShortFunded {
+            entry_id: LONG_ID,
+            pre_signature: pre_signature(LegId::Long, &LONG_ID),
+        },
+        Body::Abort {
+            reason: AbortReason::Timing,
+        },
+        Body::Abort {
+            reason: AbortReason::Conflict,
+        },
+    ];
+    for (index, body) in bodies.iter().enumerate() {
+        for other in &bodies[index + 1..] {
+            assert_ne!(body.canonical(), other.canonical());
+        }
+        let json = serde_json::to_string(body).unwrap();
+        assert_eq!(&serde_json::from_str::<Body>(&json).unwrap(), body);
+    }
+    assert_eq!(
+        serde_json::to_value(&bodies[1]).unwrap(),
+        json!({"kind": "accept"})
+    );
+    assert!(
+        serde_json::from_value::<Body>(json!({"kind": "abort", "reason": "timing", "x": 1}))
+            .is_err()
+    );
+    assert!(serde_json::from_value::<Body>(json!({"kind": "unknown"})).is_err());
+}
+
+#[test]
+fn events_round_trip_through_json() {
+    let events = [
+        Event::Tick,
+        Event::Prepared {
+            intent: Intent::UnlockShort,
+            hash: SHORT_ID,
+            signed: vec![1, 2, 3],
+        },
+        Event::Entry {
+            leg: LegId::Long,
+            id: LONG_ID,
+            entry: Some(entry(LegId::Long, LONG_ID)),
+        },
+        Event::Entry {
+            leg: LegId::Short,
+            id: SHORT_ID,
+            entry: None,
+        },
+        Event::Received {
+            body: Body::Abort {
+                reason: AbortReason::InvalidEntry,
+            },
+        },
+    ];
+    for event in events {
+        let json = serde_json::to_vec(&event).unwrap();
+        assert_eq!(serde_json::from_slice::<Event>(&json).unwrap(), event);
+    }
+}

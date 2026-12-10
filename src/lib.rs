@@ -13,9 +13,11 @@ pub mod local_http;
 mod log;
 pub mod nom;
 pub mod payout;
+pub mod peer;
 pub mod reclaim;
 mod rpc;
 pub mod scan;
+pub mod session;
 pub mod view;
 pub mod view_history;
 
