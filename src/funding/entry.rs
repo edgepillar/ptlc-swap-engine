@@ -66,7 +66,10 @@ pub fn match_long(
     funding: &Opening,
     assets: &AssetOpening,
 ) -> Result<Observation, Error> {
-    if [capture.request, capture.reply].iter().any(|data| data.is_empty() || data.len() > MAX_BYTES) {
+    if [capture.request, capture.reply]
+        .iter()
+        .any(|data| data.is_empty() || data.len() > MAX_BYTES)
+    {
         return Err(Error::Size);
     }
     if Hash::from(Sha256::digest(capture.request)) != capture.request_sha256
@@ -79,7 +82,9 @@ pub fn match_long(
     }
     let leg = &terms.long;
     let request: Request = rpc::decode_object(capture.request).map_err(|_| Error::Request)?;
-    if request.jsonrpc != "2.0" || request.id == 0 || request.method != "embedded.ptlc.getById"
+    if request.jsonrpc != "2.0"
+        || request.id == 0
+        || request.method != "embedded.ptlc.getById"
         || rpc::as_hex::<32>(&request.params[0]).map_err(|_| Error::Request)? != leg.entry_id
     {
         return Err(Error::Request);

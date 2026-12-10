@@ -1,8 +1,14 @@
-pub fn fixed_recipient_proxy_data(original: &[u8], entry: &[u8; 32], recipient: &[u8; 20]) -> Vec<u8> {
+pub fn fixed_recipient_proxy_data(
+    original: &[u8],
+    entry: &[u8; 32],
+    recipient: &[u8; 20],
+) -> Vec<u8> {
     let mut direct_selector_and_entry = vec![0xd3, 0x37, 0x91, 0xd3];
     direct_selector_and_entry.extend_from_slice(entry);
-    let start = original.windows(direct_selector_and_entry.len())
-        .position(|window| window == direct_selector_and_entry).unwrap();
+    let start = original
+        .windows(direct_selector_and_entry.len())
+        .position(|window| window == direct_selector_and_entry)
+        .unwrap();
     let direct = &original[start..start + 164];
     let abi_word = |value: u8| {
         let mut word = [0; 32];

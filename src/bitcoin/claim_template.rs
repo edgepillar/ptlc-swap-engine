@@ -72,10 +72,13 @@ impl MatchedClaim<'_> {
         expected_adaptor_point: [u8; 33],
         wire: &[u8],
     ) -> Result<PreSignatureReview, Error> {
-        let point = AdaptorPoint::from_bytes(expected_adaptor_point).map_err(|_| Error::AdaptorPoint)?;
+        let point =
+            AdaptorPoint::from_bytes(expected_adaptor_point).map_err(|_| Error::AdaptorPoint)?;
         let pre = PreSignature::from_bytes(wire).map_err(|_| Error::PreSignatureEncoding)?;
-        let key = VerificationKey::from_bytes(self.funding.alice_xonly).map_err(|_| Error::PreSignature)?;
-        pre.verify(&key, &point, &self.report.sighash).map_err(|_| Error::PreSignature)?;
+        let key = VerificationKey::from_bytes(self.funding.alice_xonly)
+            .map_err(|_| Error::PreSignature)?;
+        pre.verify(&key, &point, &self.report.sighash)
+            .map_err(|_| Error::PreSignature)?;
         Ok(PreSignatureReview {
             alice_xonly: self.funding.alice_xonly,
             adaptor_point: expected_adaptor_point,
@@ -85,11 +88,7 @@ impl MatchedClaim<'_> {
 }
 
 /// Check the pinned unsigned claim shape and compute its BIP342 signature digest.
-pub fn review(
-    funding: &MatchedOutput,
-    terms: Terms,
-    bytes: &[u8],
-) -> Result<Review, Error> {
+pub fn review(funding: &MatchedOutput, terms: Terms, bytes: &[u8]) -> Result<Review, Error> {
     Ok(match_template(funding, terms, bytes)?.report())
 }
 
@@ -115,20 +114,26 @@ pub fn match_template<'a>(
     if input.previous_output != funding.report().outpoint {
         return Err(Error::Outpoint);
     }
-    if input.sequence != Sequence::MAX || !input.script_sig.is_empty() || !input.witness.is_empty() {
+    if input.sequence != Sequence::MAX || !input.script_sig.is_empty() || !input.witness.is_empty()
+    {
         return Err(Error::InputShape);
     }
-    let recipient_amount_sat = funding.match_payout(output, terms.recipient_output_key, terms.fee_sat).map_err(|error| {
-        match error {
+    let recipient_amount_sat = funding
+        .match_payout(output, terms.recipient_output_key, terms.fee_sat)
+        .map_err(|error| match error {
             PayoutError::Key => Error::RecipientKey,
             PayoutError::Recipient => Error::Recipient,
             PayoutError::Fee => Error::Fee,
-        }
-    })?;
+        })?;
     let leaf = TapLeafHash::from_byte_array(funding.claim_leaf);
-    let sighash = SighashCache::new(&transaction).taproot_script_spend_signature_hash(
-        0, &Prevouts::All(std::slice::from_ref(&funding.previous_output)), leaf, TapSighashType::Default,
-    ).map_err(|_| Error::Sighash)?;
+    let sighash = SighashCache::new(&transaction)
+        .taproot_script_spend_signature_hash(
+            0,
+            &Prevouts::All(std::slice::from_ref(&funding.previous_output)),
+            leaf,
+            TapSighashType::Default,
+        )
+        .map_err(|_| Error::Sighash)?;
     Ok(MatchedClaim {
         report: Review {
             txid: transaction.compute_txid(),

@@ -30,7 +30,9 @@ pub(crate) struct KeysAtAnchor<'a, const N: usize> {
 }
 
 pub(crate) fn verify_keys<'a, const N: usize>(
-    view: &View, snapshot: Snapshot<'a>, selected_keys: [&[u8]; N],
+    view: &View,
+    snapshot: Snapshot<'a>,
+    selected_keys: [&[u8]; N],
 ) -> Result<KeysAtAnchor<'a, N>, Error> {
     if view.producer_selection.is_none() {
         return Err(Error::UnpinnedView);
@@ -78,7 +80,11 @@ pub(crate) fn verify_keys<'a, const N: usize>(
     if !(frontier_found && index_found && anchor_record_found) {
         return Err(Error::Frontier);
     }
-    Ok(KeysAtAnchor { anchor, snapshot_sha256, values })
+    Ok(KeysAtAnchor {
+        anchor,
+        snapshot_sha256,
+        values,
+    })
 }
 
 fn selection_digest(view: &View, snapshot_sha256: &Hash) -> Hash {

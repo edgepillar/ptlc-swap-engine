@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use bitcoin::{Block, BlockHash, OutPoint, Transaction, Txid, consensus::{deserialize, serialize}};
+use bitcoin::{
+    Block, BlockHash, OutPoint, Transaction, Txid,
+    consensus::{deserialize, serialize},
+};
 use sha2::{Digest, Sha256};
 
 pub const MAX_BLOCK_BYTES: usize = 4_000_000;
@@ -59,16 +62,26 @@ pub(super) fn transaction(capture: Capture<'_>, limit: usize) -> Result<Transact
 }
 
 pub(super) fn check_block(
-    transaction: &Transaction, txid: Txid, spent_outpoint: OutPoint, selected: BlockCapture<'_>,
+    transaction: &Transaction,
+    txid: Txid,
+    spent_outpoint: OutPoint,
+    selected: BlockCapture<'_>,
 ) -> Result<Inclusion, Error> {
     let (block, ids) = checked_block(selected)?;
-    let index = ids.iter().position(|id| *id == txid).ok_or(Error::TransactionMissing)?;
+    let index = ids
+        .iter()
+        .position(|id| *id == txid)
+        .ok_or(Error::TransactionMissing)?;
     if &block.txdata[index] != transaction {
         return Err(Error::DifferentWitness);
     }
     let funding_index = ids.iter().position(|id| *id == spent_outpoint.txid);
     Ok(Inclusion {
-        block: selected.hash, index, block_sha256: selected.capture.sha256, spent_outpoint, funding_index,
+        block: selected.hash,
+        index,
+        block_sha256: selected.capture.sha256,
+        spent_outpoint,
+        funding_index,
     })
 }
 

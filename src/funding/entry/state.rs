@@ -3,8 +3,13 @@
 use ptlc_crypto_core::nom_unlock::PTLC_CONTRACT;
 
 use crate::{
-    Hash, PreparedTerms, funding::{Deposit, SECP256K1_POINT_TYPE}, payout::Asset,
-    view::{MomentumId, View, patch::{self, KeyChange, Patch, snapshot}},
+    Hash, PreparedTerms,
+    funding::{Deposit, SECP256K1_POINT_TYPE},
+    payout::Asset,
+    view::{
+        MomentumId, View,
+        patch::{self, KeyChange, Patch, snapshot},
+    },
 };
 
 use super::{AssetOpening, BIP340_POINT_TYPE, Opening};
@@ -39,8 +44,14 @@ pub enum ReclaimLockState {
 #[derive(Debug, Eq, PartialEq)]
 pub enum ReclaimLockObservation {
     Unobserved,
-    Anchor { momentum: MomentumId, state: ReclaimLockState },
-    SignedPatch { momentum: MomentumId, state: ReclaimLockState },
+    Anchor {
+        momentum: MomentumId,
+        state: ReclaimLockState,
+    },
+    SignedPatch {
+        momentum: MomentumId,
+        state: ReclaimLockState,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -84,30 +95,41 @@ pub struct PointLockReview {
 /// An entry update in the receive's momentum and the last update at the tip.
 /// The signed patch commits to a momentum's changes, without per-block attribution.
 pub(crate) fn replay_point_lock(
-    view: &View, patches: &[Patch<'_>], entry_id: Hash, expected: &[u8], receive: Option<MomentumId>,
+    view: &View,
+    patches: &[Patch<'_>],
+    entry_id: Hash,
+    expected: &[u8],
+    receive: Option<MomentumId>,
 ) -> Result<PointLockReview, patch::Error> {
     let [entry, reclaim_lock] = storage_keys(entry_id);
     let mut at_receive = receive.map(|_| EntryChange::Unobserved);
-    let [last_entry, last_lock] = patch::replay_keys(
-        view, patches, [&entry, &reclaim_lock], |id, [change, _]| {
+    let [last_entry, last_lock] =
+        patch::replay_keys(view, patches, [&entry, &reclaim_lock], |id, [change, _]| {
             if Some(id) == receive {
                 at_receive = Some(match entry_change(change, expected) {
-                    matched @ (EntryChange::MatchedTerms(momentum) | EntryChange::ConflictingTerms(momentum)
-                        | EntryChange::Deleted(momentum)) if momentum == id => matched,
+                    matched @ (EntryChange::MatchedTerms(momentum)
+                    | EntryChange::ConflictingTerms(momentum)
+                    | EntryChange::Deleted(momentum))
+                        if momentum == id =>
+                    {
+                        matched
+                    }
                     _ => EntryChange::Unobserved,
                 });
             }
-        },
-    )?;
+        })?;
     Ok(PointLockReview {
-        at_receive, at_tip: entry_change(last_entry, expected),
+        at_receive,
+        at_tip: entry_change(last_entry, expected),
         reclaim_lock: reclaim_observation(last_lock, None),
     })
 }
 
 fn entry_change(change: KeyChange<'_>, expected: &[u8]) -> EntryChange {
     match change {
-        KeyChange::Written { momentum, value } if value == expected => EntryChange::MatchedTerms(momentum),
+        KeyChange::Written { momentum, value } if value == expected => {
+            EntryChange::MatchedTerms(momentum)
+        }
         KeyChange::Written { momentum, .. } => EntryChange::ConflictingTerms(momentum),
         KeyChange::Deleted { momentum } => EntryChange::Deleted(momentum),
         KeyChange::Unobserved => EntryChange::Unobserved,
@@ -118,23 +140,33 @@ fn entry_change(change: KeyChange<'_>, expected: &[u8]) -> EntryChange {
 /// fixed-recipient agreement. An untouched key has unknown state at the tip.
 /// Canonicality, finality and execution need separate evidence.
 pub fn replay_long(
-    view: &View, patches: &[Patch<'_>], terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
+    view: &View,
+    patches: &[Patch<'_>],
+    terms: &PreparedTerms,
+    funding: &Opening,
+    assets: &AssetOpening,
 ) -> Result<Observation, Error> {
     Ok(replay_long_with_reclaim_lock(view, patches, terms, funding, assets)?.entry)
 }
 
 /// Replay the selected long entry and its companion reclaim-lock key.
 pub fn replay_long_with_reclaim_lock(
-    view: &View, patches: &[Patch<'_>], terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
+    view: &View,
+    patches: &[Patch<'_>],
+    terms: &PreparedTerms,
+    funding: &Opening,
+    assets: &AssetOpening,
 ) -> Result<EntryObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
     let [entry, reclaim_lock] = storage_keys(terms.long.entry_id);
     let canonical = long_value(terms, funding, assets);
     let expected_entry = canonical.as_flattened();
     let mut storage = trace::Trace::new(view.anchor(), None, expected_entry);
-    let [entry_change, reclaim_change] = patch::replay_keys(
-        view, patches, [&entry, &reclaim_lock], |id, changes| storage.observe(id, changes),
-    ).map_err(Error::Patch)?;
+    let [entry_change, reclaim_change] =
+        patch::replay_keys(view, patches, [&entry, &reclaim_lock], |id, changes| {
+            storage.observe(id, changes)
+        })
+        .map_err(Error::Patch)?;
     Ok(EntryObservation {
         entry: match_long_change(entry_change, expected_entry)?,
         reclaim_lock: reclaim_observation(reclaim_change, None),
@@ -146,8 +178,12 @@ pub fn replay_long_with_reclaim_lock(
 /// selected long agreement. Source authority and dump completeness require
 /// independent qualification of the supplied pin.
 pub fn replay_long_from_snapshot(
-    view: &View, patches: &[Patch<'_>], snapshot: snapshot::Snapshot<'_>,
-    terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening,
+    view: &View,
+    patches: &[Patch<'_>],
+    snapshot: snapshot::Snapshot<'_>,
+    terms: &PreparedTerms,
+    funding: &Opening,
+    assets: &AssetOpening,
 ) -> Result<AnchoredObservation, Error> {
     check_agreement(view, terms, funding, assets)?;
     let [entry, reclaim_lock] = storage_keys(terms.long.entry_id);
@@ -165,7 +201,10 @@ pub fn replay_long_from_snapshot(
     let [entry_change, reclaim_change] = if view.successor_count() == 0 && patches.is_empty() {
         [KeyChange::Unobserved; 2]
     } else {
-        patch::replay_keys(view, patches, keys, |id, changes| storage.observe(id, changes)).map_err(Error::Patch)?
+        patch::replay_keys(view, patches, keys, |id, changes| {
+            storage.observe(id, changes)
+        })
+        .map_err(Error::Patch)?
     };
     let anchor_lock = anchor_lock.map_or(ReclaimLockState::Absent, reclaim_lock_value);
     Ok(AnchoredObservation {
@@ -178,7 +217,12 @@ pub fn replay_long_from_snapshot(
     })
 }
 
-fn check_agreement(view: &View, terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening) -> Result<(), Error> {
+fn check_agreement(
+    view: &View,
+    terms: &PreparedTerms,
+    funding: &Opening,
+    assets: &AssetOpening,
+) -> Result<(), Error> {
     if terms.chain_id == view.chain_id() && funding.is_bound_to(terms, assets) {
         Ok(())
     } else {
@@ -199,13 +243,18 @@ fn storage_keys(entry_id: Hash) -> [[u8; 55]; 2] {
 }
 
 fn reclaim_observation(
-    change: KeyChange<'_>, anchor: Option<(MomentumId, ReclaimLockState)>,
+    change: KeyChange<'_>,
+    anchor: Option<(MomentumId, ReclaimLockState)>,
 ) -> ReclaimLockObservation {
     match change {
-        KeyChange::Written { momentum, value } =>
-            ReclaimLockObservation::SignedPatch { momentum, state: reclaim_lock_value(value) },
-        KeyChange::Deleted { momentum } =>
-            ReclaimLockObservation::SignedPatch { momentum, state: ReclaimLockState::Absent },
+        KeyChange::Written { momentum, value } => ReclaimLockObservation::SignedPatch {
+            momentum,
+            state: reclaim_lock_value(value),
+        },
+        KeyChange::Deleted { momentum } => ReclaimLockObservation::SignedPatch {
+            momentum,
+            state: ReclaimLockState::Absent,
+        },
         KeyChange::Unobserved => match anchor {
             Some((momentum, state)) => ReclaimLockObservation::Anchor { momentum, state },
             None => ReclaimLockObservation::Unobserved,
@@ -221,7 +270,8 @@ fn reclaim_lock_value(value: &[u8]) -> ReclaimLockState {
     expected_offset[31] = 64;
     let mut expected_length = [0; 32];
     expected_length[31] = 32;
-    if *key_offset != expected_offset || *key_length != expected_length
+    if *key_offset != expected_offset
+        || *key_length != expected_length
         || point_type[..31].iter().any(|&byte| byte != 0)
     {
         return ReclaimLockState::NonCanonicalValue;
@@ -239,9 +289,13 @@ fn match_long_change(change: KeyChange<'_>, expected: &[u8]) -> Result<Observati
             if value != expected {
                 return Err(Error::TermsMismatch);
             }
-            Ok(Observation::MatchedTerms { written_at: momentum })
+            Ok(Observation::MatchedTerms {
+                written_at: momentum,
+            })
         }
-        KeyChange::Deleted { momentum } => Ok(Observation::Deleted { deleted_at: momentum }),
+        KeyChange::Deleted { momentum } => Ok(Observation::Deleted {
+            deleted_at: momentum,
+        }),
         KeyChange::Unobserved => Ok(Observation::Unobserved),
     }
 }
@@ -249,13 +303,23 @@ fn match_long_change(change: KeyChange<'_>, expected: &[u8]) -> Result<Observati
 fn long_value(terms: &PreparedTerms, funding: &Opening, assets: &AssetOpening) -> [[u8; 32]; 9] {
     let mut words = [[0; 32]; 9];
     let [head @ .., point] = &mut words;
-    entry_value_head(head, terms.long.recipient, funding.long, assets.long, BIP340_POINT_TYPE, 32);
+    entry_value_head(
+        head,
+        terms.long.recipient,
+        funding.long,
+        assets.long,
+        BIP340_POINT_TYPE,
+        32,
+    );
     *point = terms.long.point_lock;
     words
 }
 
 pub(crate) fn secp256k1_value(
-    recipient: [u8; 20], deposit: Deposit, asset: Asset, point: &[u8; 33],
+    recipient: [u8; 20],
+    deposit: Deposit,
+    asset: Asset,
+    point: &[u8; 33],
 ) -> [[u8; 32]; 10] {
     let mut words = [[0; 32]; 10];
     let [head @ .., first, last] = &mut words;
@@ -265,8 +329,24 @@ pub(crate) fn secp256k1_value(
     words
 }
 
-fn entry_value_head(head: &mut [[u8; 32]; 8], recipient: [u8; 20], deposit: Deposit, asset: Asset, kind: u8, size: u8) {
-    let [creator, token, amount, expiry, point_type, point_offset, destination, point_size] = head;
+fn entry_value_head(
+    head: &mut [[u8; 32]; 8],
+    recipient: [u8; 20],
+    deposit: Deposit,
+    asset: Asset,
+    kind: u8,
+    size: u8,
+) {
+    let [
+        creator,
+        token,
+        amount,
+        expiry,
+        point_type,
+        point_offset,
+        destination,
+        point_size,
+    ] = head;
     creator[12..].copy_from_slice(&deposit.funder);
     token[22..].copy_from_slice(&asset.token);
     *amount = asset.amount;

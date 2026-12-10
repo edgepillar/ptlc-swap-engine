@@ -32,7 +32,10 @@ pub enum Error {
     Coverage,
     Size,
     BlockPosition(u32),
-    Block { height: u32, error: spend_capture::Error },
+    Block {
+        height: u32,
+        error: spend_capture::Error,
+    },
     FundingPosition,
     FundingCapture,
     FundingRepeated(u32),
@@ -59,13 +62,24 @@ pub enum CaptureMatch {
 }
 
 impl Spend {
-    pub fn classify(&self, claim: Option<TransactionIdentity>, refund: Option<TransactionIdentity>) -> CaptureMatch {
-        let identity = TransactionIdentity { txid: self.txid, wtxid: self.wtxid };
+    pub fn classify(
+        &self,
+        claim: Option<TransactionIdentity>,
+        refund: Option<TransactionIdentity>,
+    ) -> CaptureMatch {
+        let identity = TransactionIdentity {
+            txid: self.txid,
+            wtxid: self.wtxid,
+        };
         if claim == Some(identity) {
             CaptureMatch::Claim
         } else if refund == Some(identity) {
             CaptureMatch::Refund
-        } else if [claim, refund].into_iter().flatten().any(|known| known.txid == self.txid) {
+        } else if [claim, refund]
+            .into_iter()
+            .flatten()
+            .any(|known| known.txid == self.txid)
+        {
             CaptureMatch::DifferentWitness
         } else {
             CaptureMatch::Unclassified
@@ -99,7 +113,11 @@ impl Review {
         self.sole_spend_refund_clock
     }
 
-    pub fn resolution(&self, claim: Option<TransactionIdentity>, refund: Option<TransactionIdentity>) -> Resolution {
+    pub fn resolution(
+        &self,
+        claim: Option<TransactionIdentity>,
+        refund: Option<TransactionIdentity>,
+    ) -> Resolution {
         let spend = match self.spends.as_slice() {
             [] => return Resolution::NoSpendObserved,
             [spend] if spend.before_funding => return Resolution::SpendBeforeFunding,
@@ -122,24 +140,40 @@ impl Review {
 /// Check complete coverage in an already verified header window. This
 /// enumerates references to one outpoint without a full UTXO or script check.
 pub fn review(
-    funding: &MatchedOutput, window: &Window, header_bytes: &[u8], archive: &[BlockPin<'_>],
+    funding: &MatchedOutput,
+    window: &Window,
+    header_bytes: &[u8],
+    archive: &[BlockPin<'_>],
 ) -> Result<Review, Error> {
     let funding_report = funding.report();
     let inclusion = funding_report.inclusion.ok_or(Error::FundingPosition)?;
     let headers = header_bytes.chunks_exact(HEADER_BYTES);
-    let window_count = window.tip.height.checked_sub(window.anchor.height)
-        .and_then(|distance| distance.checked_add(1)).ok_or(Error::Window)? as usize;
-    if header_bytes.len() > MAX_HEADER_WINDOW_BYTES || !headers.remainder().is_empty()
-        || headers.len() != window_count || <[u8; 32]>::from(Sha256::digest(header_bytes)) != window.header_bytes_sha256
+    let window_count = window
+        .tip
+        .height
+        .checked_sub(window.anchor.height)
+        .and_then(|distance| distance.checked_add(1))
+        .ok_or(Error::Window)? as usize;
+    if header_bytes.len() > MAX_HEADER_WINDOW_BYTES
+        || !headers.remainder().is_empty()
+        || headers.len() != window_count
+        || <[u8; 32]>::from(Sha256::digest(header_bytes)) != window.header_bytes_sha256
     {
         return Err(Error::Window);
     }
-    let offset = window.funding_height.checked_sub(window.anchor.height).ok_or(Error::Window)? as usize;
+    let offset = window
+        .funding_height
+        .checked_sub(window.anchor.height)
+        .ok_or(Error::Window)? as usize;
     let coverage = window_count.checked_sub(offset).ok_or(Error::Window)?;
     if coverage == 0 || coverage > MAX_BLOCKS || archive.len() != coverage {
         return Err(Error::Coverage);
     }
-    let total_bytes = archive.iter().try_fold(0usize, |sum, pin| sum.checked_add(pin.block.capture.bytes.len()))
+    let total_bytes = archive
+        .iter()
+        .try_fold(0usize, |sum, pin| {
+            sum.checked_add(pin.block.capture.bytes.len())
+        })
         .ok_or(Error::Size)?;
     if total_bytes > MAX_ARCHIVE_BYTES {
         return Err(Error::Size);
@@ -161,7 +195,9 @@ pub fn review(
             .map_err(|error| Error::Block { height, error })?;
         let funding_index = inclusion.proof_index as usize;
         if position == 0 {
-            if inclusion.block_hash != pin.block.hash || ids.get(funding_index) != Some(&funding_report.outpoint.txid) {
+            if inclusion.block_hash != pin.block.hash
+                || ids.get(funding_index) != Some(&funding_report.outpoint.txid)
+            {
                 return Err(Error::FundingPosition);
             }
             let digest = Sha256::digest(serialize(&block.txdata[funding_index]));
@@ -174,16 +210,26 @@ pub fn review(
         archive_digest.update(height.to_be_bytes());
         archive_digest.update(pin.block.hash.to_byte_array());
         archive_digest.update(pin.block.capture.sha256);
-        for (transaction_index, (transaction, txid)) in block.txdata.iter().zip(ids).enumerate().skip(1) {
-            let matching_inputs = transaction.input.iter().enumerate()
+        for (transaction_index, (transaction, txid)) in
+            block.txdata.iter().zip(ids).enumerate().skip(1)
+        {
+            let matching_inputs = transaction
+                .input
+                .iter()
+                .enumerate()
                 .filter(|(_, input)| input.previous_output == funding_report.outpoint);
             for (input_index, _) in matching_inputs {
                 if spends.len() == MAX_SPEND_REFERENCES {
                     return Err(Error::SpendLimit);
                 }
                 spends.push(Spend {
-                    txid, wtxid: transaction.compute_wtxid(), block: pin.block.hash, height,
-                    transaction_index, input_index, before_funding: position == 0 && transaction_index < funding_index,
+                    txid,
+                    wtxid: transaction.compute_wtxid(),
+                    block: pin.block.hash,
+                    height,
+                    transaction_index,
+                    input_index,
+                    before_funding: position == 0 && transaction_index < funding_index,
                 });
             }
         }
@@ -193,18 +239,29 @@ pub fn review(
         _ => None,
     };
     Ok(Review {
-        archive_sha256: archive_digest.finalize().into(), block_count: archive.len(), spends, sole_spend_refund_clock,
+        archive_sha256: archive_digest.finalize().into(),
+        block_count: archive.len(),
+        spends,
+        sole_spend_refund_clock,
     })
 }
 
-fn refund_clock(window: &Window, header_bytes: &[u8], height: u32, locktime: RefundLocktime) -> Option<RefundClock> {
+fn refund_clock(
+    window: &Window,
+    header_bytes: &[u8],
+    height: u32,
+    locktime: RefundLocktime,
+) -> Option<RefundClock> {
     let offset = (height - window.anchor.height) as usize;
     let samples = offset.min(MEDIAN_HEADERS);
-    let prior_median = if samples == MEDIAN_HEADERS || (samples > 0 && window.regtest_work.is_some()) {
+    let prior_median = if samples == MEDIAN_HEADERS
+        || (samples > 0 && window.regtest_work.is_some())
+    {
         let prior = &header_bytes[(offset - samples) * HEADER_BYTES..offset * HEADER_BYTES];
         let mut timestamps = [0; MEDIAN_HEADERS];
         for (time, header) in timestamps.iter_mut().zip(prior.chunks_exact(HEADER_BYTES)) {
-            *time = u32::from_le_bytes(header[68..72].try_into().expect("timestamp in full header"));
+            *time =
+                u32::from_le_bytes(header[68..72].try_into().expect("timestamp in full header"));
         }
         timestamps[..samples].sort_unstable();
         Some(timestamps[samples / 2])

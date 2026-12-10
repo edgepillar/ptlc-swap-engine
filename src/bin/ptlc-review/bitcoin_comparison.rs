@@ -1,15 +1,19 @@
 use std::{cmp::Ordering, path::Path};
 
 use ptlc_swap_engine::{
-    bitcoin::{claim_witness::Completion, funding_proof, funding_spends::Spend, refund_context::Anchor, view_comparison},
+    bitcoin::{
+        claim_witness::Completion, funding_proof, funding_spends::Spend, refund_context::Anchor,
+        view_comparison,
+    },
     view::{self, PinnedBranch},
 };
 use serde_json::{Value, json};
 
 use super::{
-    bitcoin_funding::{CompletionObservation, CrossChainFundingReview, ProofEvaluation, ProofView, evaluate_proof},
-    bitcoin_outcome,
-    bitcoin_settlement,
+    bitcoin_funding::{
+        CompletionObservation, CrossChainFundingReview, ProofEvaluation, ProofView, evaluate_proof,
+    },
+    bitcoin_outcome, bitcoin_settlement,
     config::hex,
     observation_report::momentum,
 };
@@ -20,16 +24,28 @@ pub(super) fn compare(left: &Path, right: &Path) -> Result<Value, &'static str> 
     compare_evaluated(&left, &right)
 }
 
-pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation) -> Result<Value, &'static str> {
-    if left.funding.outpoint != right.funding.outpoint || left.funding.output_sha256 != right.funding.output_sha256 {
+pub(super) fn compare_evaluated(
+    left: &ProofEvaluation,
+    right: &ProofEvaluation,
+) -> Result<Value, &'static str> {
+    if left.funding.outpoint != right.funding.outpoint
+        || left.funding.output_sha256 != right.funding.output_sha256
+    {
         return Err("bitcoin_compare_funding_identity");
     }
     if left.funding.transaction_sha256 != right.funding.transaction_sha256 {
         return Err("bitcoin_compare_funding_capture");
     }
-    let (Some(a), Some(b)) = (&left.view, &right.view) else { return Err("bitcoin_compare_header_windows_required") };
-    let branches = view_comparison::compare_branches(&a.selected.window, &a.headers, &b.selected.window, &b.headers)
-        .ok_or("bitcoin_compare_window_binding")?;
+    let (Some(a), Some(b)) = (&left.view, &right.view) else {
+        return Err("bitcoin_compare_header_windows_required");
+    };
+    let branches = view_comparison::compare_branches(
+        &a.selected.window,
+        &a.headers,
+        &b.selected.window,
+        &b.headers,
+    )
+    .ok_or("bitcoin_compare_window_binding")?;
     let relation = match branches.relation {
         view_comparison::Relation::SameTip => "same_tip",
         view_comparison::Relation::LeftTipIsAncestor => "left_tip_is_ancestor",
@@ -38,7 +54,12 @@ pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation)
         view_comparison::Relation::NoSharedHeader => "no_shared_header",
         view_comparison::Relation::NoHeightOverlap => "no_height_overlap",
     };
-    let work_order = match a.selected.window.regtest_work.zip(b.selected.window.regtest_work) {
+    let work_order = match a
+        .selected
+        .window
+        .regtest_work
+        .zip(b.selected.window.regtest_work)
+    {
         Some((left, right)) => match left.cmp(&right) {
             Ordering::Equal => "equal_observed_work",
             Ordering::Less => "right_more_observed_work",
@@ -68,42 +89,62 @@ pub(super) fn compare_evaluated(left: &ProofEvaluation, right: &ProofEvaluation)
         "canonicality":"not_established","finality":"not_established","action_permission":"none",
     });
     match (&left.cross_chain_funding, &right.cross_chain_funding) {
-        (Some(left), Some(right)) => report["cross_chain_funding"] = compare_cross_chain_funding(left, right)?,
+        (Some(left), Some(right)) => {
+            report["cross_chain_funding"] = compare_cross_chain_funding(left, right)?
+        }
         (None, None) => (),
-        (left, right) => report["cross_chain_funding"] = json!({
-            "status":"both_funding_reviews_required","left_reviewed":left.is_some(),"right_reviewed":right.is_some(),
-            "action_permission":"none",
-        }),
+        (left, right) => {
+            report["cross_chain_funding"] = json!({
+                "status":"both_funding_reviews_required","left_reviewed":left.is_some(),"right_reviewed":right.is_some(),
+                "action_permission":"none",
+            })
+        }
     }
     match (&left.adaptor_completion, &right.adaptor_completion) {
-        (Some(left), Some(right)) => report["adaptor_completion"] = compare_completion(left, right)?,
+        (Some(left), Some(right)) => {
+            report["adaptor_completion"] = compare_completion(left, right)?
+        }
         (None, None) => (),
-        _ => report["adaptor_completion"] = json!({"status":"both_completion_observations_required"}),
+        _ => {
+            report["adaptor_completion"] = json!({"status":"both_completion_observations_required"})
+        }
     }
     match (&left.cross_chain_settlement, &right.cross_chain_settlement) {
-        (Some(left), Some(right)) => report["cross_chain_settlement"] = bitcoin_settlement::compare(left, right)?,
+        (Some(left), Some(right)) => {
+            report["cross_chain_settlement"] = bitcoin_settlement::compare(left, right)?
+        }
         (None, None) => (),
-        (left, right) => report["cross_chain_settlement"] = json!({
-            "status":"both_settlement_reviews_required","left_reviewed":left.is_some(),"right_reviewed":right.is_some(),
-            "action_permission":"none",
-        }),
+        (left, right) => {
+            report["cross_chain_settlement"] = json!({
+                "status":"both_settlement_reviews_required","left_reviewed":left.is_some(),"right_reviewed":right.is_some(),
+                "action_permission":"none",
+            })
+        }
     }
     match (&left.cross_chain_outcome, &right.cross_chain_outcome) {
-        (Some(left), Some(right)) => report["cross_chain_outcome"] = bitcoin_outcome::compare(left, right)?,
+        (Some(left), Some(right)) => {
+            report["cross_chain_outcome"] = bitcoin_outcome::compare(left, right)?
+        }
         (None, None) => (),
-        (left, right) => report["cross_chain_outcome"] = json!({
-            "status":"both_outcome_comparisons_required","left_requested":left.is_some(),"right_requested":right.is_some(),
-            "action_permission":"none",
-        }),
+        (left, right) => {
+            report["cross_chain_outcome"] = json!({
+                "status":"both_outcome_comparisons_required","left_requested":left.is_some(),"right_requested":right.is_some(),
+                "action_permission":"none",
+            })
+        }
     }
     Ok(report)
 }
 
-fn compare_completion(left: &CompletionObservation, right: &CompletionObservation) -> Result<Value, &'static str> {
+fn compare_completion(
+    left: &CompletionObservation,
+    right: &CompletionObservation,
+) -> Result<Value, &'static str> {
     if left.binding != right.binding {
         return Err("bitcoin_compare_completion_binding");
     }
-    let placement_relation = completion_placement_relation(left.placement.spend, right.placement.spend);
+    let placement_relation =
+        completion_placement_relation(left.placement.spend, right.placement.spend);
     let binding = left.binding;
     Ok(json!({
         "status":"compared","placement_relation":placement_relation,
@@ -116,10 +157,15 @@ fn compare_completion(left: &CompletionObservation, right: &CompletionObservatio
     }))
 }
 
-pub(super) fn completion_placement_relation(left: Option<Spend>, right: Option<Spend>) -> &'static str {
+pub(super) fn completion_placement_relation(
+    left: Option<Spend>,
+    right: Option<Spend>,
+) -> &'static str {
     match (left, right) {
         (Some(a), Some(b)) if a == b => "same_position",
-        (Some(a), Some(b)) if a.txid == b.txid && a.wtxid == b.wtxid => "same_witness_different_position",
+        (Some(a), Some(b)) if a.txid == b.txid && a.wtxid == b.wtxid => {
+            "same_witness_different_position"
+        }
         (Some(_), Some(_)) => "different_witnesses_in_selected_archives",
         (Some(_), None) => "verified_position_only_in_left",
         (None, Some(_)) => "verified_position_only_in_right",
@@ -136,15 +182,22 @@ fn completion_side(observation: &CompletionObservation) -> Value {
     })
 }
 
-fn compare_cross_chain_funding(left: &CrossChainFundingReview, right: &CrossChainFundingReview) -> Result<Value, &'static str> {
+fn compare_cross_chain_funding(
+    left: &CrossChainFundingReview,
+    right: &CrossChainFundingReview,
+) -> Result<Value, &'static str> {
     if left.terms != right.terms {
         return Err("bitcoin_compare_cross_chain_terms");
     }
     let minima_match = left.policy.same_minima(&right.policy);
     let clock_assumptions_match = left.assumptions == right.assumptions;
     let policy_matches = minima_match && clock_assumptions_match;
-    let same_nom_selection = left.nom_anchor == right.nom_anchor && left.nom_producer_selection == right.nom_producer_selection;
-    let nom_relation = match (same_nom_selection, left.nom_checkpoint.digest == right.nom_checkpoint.digest) {
+    let same_nom_selection = left.nom_anchor == right.nom_anchor
+        && left.nom_producer_selection == right.nom_producer_selection;
+    let nom_relation = match (
+        same_nom_selection,
+        left.nom_checkpoint.digest == right.nom_checkpoint.digest,
+    ) {
         (false, _) => "different_selection",
         (true, true) => "same_checkpoint",
         (true, false) => "different_checkpoints",
@@ -152,7 +205,8 @@ fn compare_cross_chain_funding(left: &CrossChainFundingReview, right: &CrossChai
     let differences = policy_matches.then(|| {
         let mut left_only = Vec::new();
         let mut right_only = Vec::new();
-        for ((condition, left_met), (_, right_met)) in left.conditions.iter().zip(&right.conditions) {
+        for ((condition, left_met), (_, right_met)) in left.conditions.iter().zip(&right.conditions)
+        {
             match (*left_met, *right_met) {
                 (true, false) => left_only.push(*condition),
                 (false, true) => right_only.push(*condition),
@@ -186,7 +240,9 @@ fn nom_branch_report(left: &PinnedBranch, right: &PinnedBranch) -> Result<Value,
         Ok(branch) => branch,
         Err(view::Error::DifferentAnchor) => return Ok(json!({"status":"different_anchor"})),
         Err(view::Error::SourceMismatch) => return Ok(json!({"status":"different_source"})),
-        Err(view::Error::ProducerPins) => return Ok(json!({"status":"different_producer_selection"})),
+        Err(view::Error::ProducerPins) => {
+            return Ok(json!({"status":"different_producer_selection"}));
+        }
         Err(_) => return Err("bitcoin_compare_nom_branch"),
     };
     let relation = match branch.relation {
@@ -242,5 +298,8 @@ fn spend_list(spends: &[Spend]) -> Vec<Value> {
 }
 
 fn spend_pairs(pairs: &[(Spend, Spend)]) -> Vec<Value> {
-    pairs.iter().map(|(left, right)| json!({"left":spend(left),"right":spend(right)})).collect()
+    pairs
+        .iter()
+        .map(|(left, right)| json!({"left":spend(left),"right":spend(right)}))
+        .collect()
 }

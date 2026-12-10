@@ -57,19 +57,26 @@ pub(crate) struct RpcBlock {
 }
 
 pub(crate) fn as_hex<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
-    if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if text.len() != N * 2
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err(RpcError::Encoding);
     }
     let mut bytes = [0; N];
     for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16).map_err(|_| RpcError::Encoding)?;
+        *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16)
+            .map_err(|_| RpcError::Encoding)?;
     }
     Ok(bytes)
 }
 
 pub(crate) fn as_bech32<const N: usize>(text: &str, prefix: &str) -> Result<[u8; N], RpcError> {
     let (hrp, data) = bech32::decode(text).map_err(|_| RpcError::Encoding)?;
-    if hrp.as_str() != prefix || bech32::encode::<bech32::Bech32>(hrp, &data).ok().as_deref() != Some(text) {
+    if hrp.as_str() != prefix
+        || bech32::encode::<bech32::Bech32>(hrp, &data).ok().as_deref() != Some(text)
+    {
         return Err(RpcError::Encoding);
     }
     data.try_into().map_err(|_| RpcError::Encoding)
@@ -84,7 +91,9 @@ pub(crate) fn fixed64<const N: usize>(text: &str) -> Result<[u8; N], RpcError> {
 }
 
 pub(crate) fn as_amount(text: &str) -> Result<[u8; 32], RpcError> {
-    if text.is_empty() || text.len() > 77 || (text.len() > 1 && text.starts_with('0'))
+    if text.is_empty()
+        || text.len() > 77
+        || (text.len() > 1 && text.starts_with('0'))
         || !text.bytes().all(|byte| byte.is_ascii_digit())
     {
         return Err(RpcError::Encoding);
@@ -113,7 +122,10 @@ pub(crate) fn decode_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T
 
 fn nullable_bytes(raw: &RawValue) -> Result<Vec<u8>, RpcError> {
     let text: Option<String> = serde_json::from_str(raw.get()).map_err(|_| RpcError::Encoding)?;
-    text.as_deref().map(decode64).transpose().map(Option::unwrap_or_default)
+    text.as_deref()
+        .map(decode64)
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 impl RpcBlock {
@@ -133,10 +145,17 @@ impl RpcBlock {
     }
 
     pub(crate) fn authorization(&self) -> Result<(Vec<u8>, Vec<u8>), RpcError> {
-        Ok((nullable_bytes(&self.public_key)?, nullable_bytes(&self.signature)?))
+        Ok((
+            nullable_bytes(&self.public_key)?,
+            nullable_bytes(&self.signature)?,
+        ))
     }
 
-    pub(crate) fn fields<'a>(&self, data: &'a [u8], descendants: &'a [Hash]) -> Result<AccountBlock<'a>, RpcError> {
+    pub(crate) fn fields<'a>(
+        &self,
+        data: &'a [u8],
+        descendants: &'a [Hash],
+    ) -> Result<AccountBlock<'a>, RpcError> {
         let momentum: Acknowledgement = decode_object(self.momentum_acknowledged.get().as_bytes())?;
         Ok(AccountBlock {
             version: self.version,
@@ -166,7 +185,9 @@ pub(crate) fn with_verified<T>(
     selected_hash: &Hash,
     use_send: impl FnOnce(&VerifiedUserSend<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    with_verified_fields(capture, capture_digest, selected_hash, |send, _| use_send(send))
+    with_verified_fields(capture, capture_digest, selected_hash, |send, _| {
+        use_send(send)
+    })
 }
 
 pub(crate) fn with_verified_fields<T>(
@@ -191,6 +212,8 @@ pub(crate) fn with_verified_fields<T>(
     let (key, signature) = block.authorization()?;
     let key = key.try_into().map_err(|_| RpcError::Encoding)?;
     let signature = signature.try_into().map_err(|_| RpcError::Encoding)?;
-    let verified = send.verify(selected_hash, &block.advertised_hash()?, &key, &signature).map_err(RpcError::Send)?;
+    let verified = send
+        .verify(selected_hash, &block.advertised_hash()?, &key, &signature)
+        .map_err(RpcError::Send)?;
     use_send(&verified, &send)
 }

@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use ptlc_swap_engine::{HandoffSelection, account_rpc::{SubmissionError, SubmissionExchange, SubmissionRequest},
-    scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES}};
+use ptlc_swap_engine::{
+    HandoffSelection,
+    account_rpc::{SubmissionError, SubmissionExchange, SubmissionRequest},
+    scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,18 +39,24 @@ enum Input {
     Request(RequestInput),
 }
 
-pub(super) fn check(path: &Path, chain_id: u64, selection: &HandoffSelection, journal_checkpoint: &Value)
-    -> Result<Value, &'static str>
-{
+pub(super) fn check(
+    path: &Path,
+    chain_id: u64,
+    selection: &HandoffSelection,
+    journal_checkpoint: &Value,
+) -> Result<Value, &'static str> {
     let input: Input = serde_json::from_slice(&config::read_config_bytes(path)?)
         .map_err(|_| "handoff_submission_format")?;
     let (capture, reply) = match input {
-        Input::Exchange(input) if input.schema == "ptlc-nom-handoff-submission-exchange-v1" =>
-            (input.request, Some(input.reply)),
-        Input::Request(input) if input.schema == "ptlc-nom-handoff-submission-request-v1" =>
-            (input.request, None),
-        Input::Request(input) if input.schema == "ptlc-nom-handoff-submission-exchange-v1" =>
-            return Err("handoff_submission_format"),
+        Input::Exchange(input) if input.schema == "ptlc-nom-handoff-submission-exchange-v1" => {
+            (input.request, Some(input.reply))
+        }
+        Input::Request(input) if input.schema == "ptlc-nom-handoff-submission-request-v1" => {
+            (input.request, None)
+        }
+        Input::Request(input) if input.schema == "ptlc-nom-handoff-submission-exchange-v1" => {
+            return Err("handoff_submission_format");
+        }
         _ => return Err("handoff_submission_schema"),
     };
     let request = config::read_bounded(&capture.path, MAX_REQUEST_BYTES)
@@ -61,16 +70,31 @@ pub(super) fn check(path: &Path, chain_id: u64, selection: &HandoffSelection, jo
     if let Some(reply) = reply {
         let bytes = config::read_bounded(&reply.path, MAX_REPLY_BYTES)
             .map_err(|_| "handoff_submission_reply_read")?;
-        let exchange = SubmissionExchange { request: &request, request_digest, reply: &bytes,
-            reply_digest: reply.sha256.0 };
-        report["request_id"] = json!(exchange.check(chain_id, &selection.block_hash).map_err(error_code)?);
+        let exchange = SubmissionExchange {
+            request: &request,
+            request_digest,
+            reply: &bytes,
+            reply_digest: reply.sha256.0,
+        };
+        report["request_id"] = json!(
+            exchange
+                .check(chain_id, &selection.block_hash)
+                .map_err(error_code)?
+        );
         report["schema"] = json!("ptlc-nom-handoff-submission-check-v1");
         report["scope"] = json!("selected_handoff_rpc_exchange");
         report["rpc_outcome"] = json!("reported_accepted");
         report["reply_sha256"] = json!(hex(&exchange.reply_digest));
     } else {
-        let retained = SubmissionRequest { bytes: &request, digest: request_digest };
-        report["request_id"] = json!(retained.check(chain_id, &selection.block_hash).map_err(error_code)?);
+        let retained = SubmissionRequest {
+            bytes: &request,
+            digest: request_digest,
+        };
+        report["request_id"] = json!(
+            retained
+                .check(chain_id, &selection.block_hash)
+                .map_err(error_code)?
+        );
         report["schema"] = json!("ptlc-nom-handoff-submission-request-check-v1");
         report["scope"] = json!("selected_handoff_rpc_request");
         report["rpc_outcome"] = json!("unknown");

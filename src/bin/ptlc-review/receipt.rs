@@ -6,7 +6,10 @@ use ptlc_swap_engine::bitcoin::evidence_history::MAX_RECEIPT_BYTES;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Evaluation, config::{InputError, hex, read_bounded}};
+use super::{
+    Evaluation,
+    config::{InputError, hex, read_bounded},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Format {
@@ -85,7 +88,11 @@ impl Format {
         digest.update(payload.to_string().as_bytes());
         let digest: [u8; 32] = digest.finalize().into();
         let document = json!({"schema":self.schema,"digest":hex(&digest),"payload":payload});
-        Receipt { document, digest, format: self }
+        Receipt {
+            document,
+            digest,
+            format: self,
+        }
     }
 
     pub(super) fn issue_bounded(self, payload: Value) -> Result<Receipt, &'static str> {
@@ -111,7 +118,9 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
 pub(super) fn read_canonical_nom(path: &Path) -> Result<Receipt, &'static str> {
     let recorded = read(path)?;
     let mut document: Value = serde_json::from_slice(&recorded).map_err(|_| "receipt_format")?;
-    let payload = document.as_object_mut().and_then(|document| document.remove("payload"))
+    let payload = document
+        .as_object_mut()
+        .and_then(|document| document.remove("payload"))
         .ok_or("receipt_format")?;
     let receipt = NOM.issue(payload);
     if receipt.bytes() != recorded {
@@ -124,5 +133,7 @@ pub(super) fn verify(recorded: &[u8], replay: &Receipt) -> Result<Value, &'stati
     if replay.bytes() != recorded {
         return Err("receipt_mismatch");
     }
-    Ok(json!({"schema":replay.format.verification_schema,"receipt_digest":hex(&replay.digest),"verified":true}))
+    Ok(
+        json!({"schema":replay.format.verification_schema,"receipt_digest":hex(&replay.digest),"verified":true}),
+    )
 }

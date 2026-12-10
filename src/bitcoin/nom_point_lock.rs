@@ -14,8 +14,8 @@ use crate::{
 
 pub const MAX_CAPTURE_BYTES: usize = rpc::MAX_CAPTURE_BYTES;
 
-pub mod unlock;
 pub mod reclaim;
+pub mod unlock;
 
 /// Independently selected NoM funding terms for this Bitcoin claim.
 #[derive(Clone, Copy)]
@@ -134,8 +134,16 @@ impl MatchedCreate {
         entry_patches: Option<&[patch::Patch<'_>]>,
         unlock: Option<unlock::Evidence<'_>>,
     ) -> Result<ConfirmationReview, ConfirmationError> {
-        self.review_in_history_with_resolution(history, expected_head, receive, entry_patches,
-            ResolutionEvidence { unlock, reclaim: None })
+        self.review_in_history_with_resolution(
+            history,
+            expected_head,
+            receive,
+            entry_patches,
+            ResolutionEvidence {
+                unlock,
+                reclaim: None,
+            },
+        )
     }
 
     /// Compare selected Unlock and Reclaim observations against the same Create and signed view.
@@ -147,82 +155,166 @@ impl MatchedCreate {
         entry_patches: Option<&[patch::Patch<'_>]>,
         resolution: ResolutionEvidence<'_>,
     ) -> Result<ConfirmationReview, ConfirmationError> {
-        let (head, _) = history.history().latest().map_err(ConfirmationError::History)?
+        let (head, _) = history
+            .history()
+            .latest()
+            .map_err(ConfirmationError::History)?
             .ok_or(ConfirmationError::Head)?;
         if head.digest != expected_head {
             return Err(ConfirmationError::Head);
         }
-        let (checkpoint, view) = history.checked_view(&expected_head).map_err(ConfirmationError::History)?;
-        let producer_selection = view.producer_selection_digest().ok_or(ConfirmationError::Selection)?;
+        let (checkpoint, view) = history
+            .checked_view(&expected_head)
+            .map_err(ConfirmationError::History)?;
+        let producer_selection = view
+            .producer_selection_digest()
+            .ok_or(ConfirmationError::Selection)?;
         let (observation, receive_capture_sha256) = self.checked_funding(&view, receive)?;
-        let entry_state = entry_patches.map(|patches| {
-            let receive = match observation {
-                funding::Observation::AcceptedInView { receive_included_at, .. } => Some(receive_included_at),
-                _ => None,
-            };
-            let expected = state::secp256k1_value(
-                self.terms.recipient, self.terms.deposit, self.terms.asset, &self.report.bitcoin.adaptor_point,
-            );
-            state::replay_point_lock(&view, patches, self.report.create.hash, expected.as_flattened(), receive)
+        let entry_state = entry_patches
+            .map(|patches| {
+                let receive = match observation {
+                    funding::Observation::AcceptedInView {
+                        receive_included_at,
+                        ..
+                    } => Some(receive_included_at),
+                    _ => None,
+                };
+                let expected = state::secp256k1_value(
+                    self.terms.recipient,
+                    self.terms.deposit,
+                    self.terms.asset,
+                    &self.report.bitcoin.adaptor_point,
+                );
+                state::replay_point_lock(
+                    &view,
+                    patches,
+                    self.report.create.hash,
+                    expected.as_flattened(),
+                    receive,
+                )
                 .map_err(ConfirmationError::EntryPatch)
-        }).transpose()?;
-        let branch = view.pinned_branch().map_err(|_| ConfirmationError::Selection)?;
+            })
+            .transpose()?;
+        let branch = view
+            .pinned_branch()
+            .map_err(|_| ConfirmationError::Selection)?;
         let (unlock, reclaim) = self.checked_resolution(&view, observation, resolution)?;
-        Ok(ConfirmationReview { checkpoint, tip_timestamp: view.tip_timestamp(), producer_selection,
-            observation, receive_capture_sha256, entry_state, branch, unlock, reclaim })
+        Ok(ConfirmationReview {
+            checkpoint,
+            tip_timestamp: view.tip_timestamp(),
+            producer_selection,
+            observation,
+            receive_capture_sha256,
+            entry_state,
+            branch,
+            unlock,
+            reclaim,
+        })
     }
 
     /// Check Create acceptance and the matched Unlock in one signed historical prefix.
     pub fn review_archived_unlock(
-        &self, archive: &PinnedArchive, end: MomentumId, receive: Capture<'_>, evidence: unlock::Evidence<'_>,
+        &self,
+        archive: &PinnedArchive,
+        end: MomentumId,
+        receive: Capture<'_>,
+        evidence: unlock::Evidence<'_>,
     ) -> Result<ArchivedUnlockReview, ConfirmationError> {
-        let review = self.review_archived_resolution(archive, end, receive,
-            ResolutionEvidence { unlock: Some(evidence), reclaim: None })?;
-        Ok(ArchivedUnlockReview { funding: review.funding, receive_capture_sha256: review.receive_capture_sha256,
-            unlock: review.unlock.ok_or(ConfirmationError::Selection)? })
+        let review = self.review_archived_resolution(
+            archive,
+            end,
+            receive,
+            ResolutionEvidence {
+                unlock: Some(evidence),
+                reclaim: None,
+            },
+        )?;
+        Ok(ArchivedUnlockReview {
+            funding: review.funding,
+            receive_capture_sha256: review.receive_capture_sha256,
+            unlock: review.unlock.ok_or(ConfirmationError::Selection)?,
+        })
     }
 
     /// Review Create acceptance and its selected resolutions in one signed historical prefix.
     pub fn review_archived_resolution(
-        &self, archive: &PinnedArchive, end: MomentumId, receive: Capture<'_>, resolution: ResolutionEvidence<'_>,
+        &self,
+        archive: &PinnedArchive,
+        end: MomentumId,
+        receive: Capture<'_>,
+        resolution: ResolutionEvidence<'_>,
     ) -> Result<ArchivedResolutionReview, ConfirmationError> {
-        let view = archive.historical_prefix(end).map_err(|_| ConfirmationError::Selection)?;
+        let view = archive
+            .historical_prefix(end)
+            .map_err(|_| ConfirmationError::Selection)?;
         let receive_capture_sha256 = receive.expected_sha256;
         let (funding, _) = self.checked_funding(&view, Some(receive))?;
         let (unlock, reclaim) = self.checked_resolution(&view, funding, resolution)?;
-        Ok(ArchivedResolutionReview { funding, receive_capture_sha256, unlock, reclaim })
+        Ok(ArchivedResolutionReview {
+            funding,
+            receive_capture_sha256,
+            unlock,
+            reclaim,
+        })
     }
 
-    fn checked_resolution(&self, view: &View, funding: funding::Observation, resolution: ResolutionEvidence<'_>)
-        -> Result<(Option<unlock::SelectedReview>, Option<reclaim::SelectedReview>), ConfirmationError>
-    {
-        let unlock = resolution.unlock.map(|evidence| unlock::review_selected(view, self.terms, funding, evidence))
-            .transpose().map_err(ConfirmationError::Unlock)?;
-        let reclaim = resolution.reclaim.map(|evidence| reclaim::review_selected(view, self.terms, funding, evidence))
-            .transpose().map_err(ConfirmationError::Reclaim)?;
-        check_resolution(unlock.as_ref().map(|review| review.progress), reclaim.as_ref().map(|review| review.progress))?;
+    fn checked_resolution(
+        &self,
+        view: &View,
+        funding: funding::Observation,
+        resolution: ResolutionEvidence<'_>,
+    ) -> Result<
+        (
+            Option<unlock::SelectedReview>,
+            Option<reclaim::SelectedReview>,
+        ),
+        ConfirmationError,
+    > {
+        let unlock = resolution
+            .unlock
+            .map(|evidence| unlock::review_selected(view, self.terms, funding, evidence))
+            .transpose()
+            .map_err(ConfirmationError::Unlock)?;
+        let reclaim = resolution
+            .reclaim
+            .map(|evidence| reclaim::review_selected(view, self.terms, funding, evidence))
+            .transpose()
+            .map_err(ConfirmationError::Reclaim)?;
+        check_resolution(
+            unlock.as_ref().map(|review| review.progress),
+            reclaim.as_ref().map(|review| review.progress),
+        )?;
         Ok((unlock, reclaim))
     }
 
     fn checked_funding(
-        &self, view: &View, receive: Option<Capture<'_>>,
+        &self,
+        view: &View,
+        receive: Option<Capture<'_>>,
     ) -> Result<(funding::Observation, Option<Hash>), ConfirmationError> {
         if view.chain_id() != self.terms.chain_id {
             return Err(ConfirmationError::Selection);
         }
-        let digest = receive.as_ref().map(|capture|
-            checked_digest(capture).map_err(|_| ConfirmationError::ReceiveCapture)
-        ).transpose()?;
+        let digest = receive
+            .as_ref()
+            .map(|capture| checked_digest(capture).map_err(|_| ConfirmationError::ReceiveCapture))
+            .transpose()?;
         let funding = funding::check_confirmation(
-            view, self.terms.chain_id, self.terms.deposit.expires_at, self.report.create, self.report.acknowledged,
+            view,
+            self.terms.chain_id,
+            self.terms.deposit.expires_at,
+            self.report.create,
+            self.report.acknowledged,
             receive.map(|capture| capture.bytes),
-        ).map_err(ConfirmationError::Funding)?;
+        )
+        .map_err(ConfirmationError::Funding)?;
         Ok((funding, digest))
     }
 }
 
 fn check_resolution(
-    unlock: Option<unlock::Progress>, reclaim: Option<crate::reclaim::Progress>,
+    unlock: Option<unlock::Progress>,
+    reclaim: Option<crate::reclaim::Progress>,
 ) -> Result<(), ConfirmationError> {
     let unlock_paid = matches!(unlock, Some(unlock::Progress::InView { payout, .. }) if payout.payout().is_some());
     let reclaim_paid = matches!(reclaim, Some(crate::reclaim::Progress::InView { refund, .. }) if refund.payout().is_some());
@@ -256,25 +348,44 @@ pub fn match_create(
         return Err(Error::Terms);
     }
     let capture_sha256 = checked_digest(&capture)?;
-    let bitcoin = claim.verify_alice_pre_signature(expected_adaptor_point, alice_wire).map_err(Error::Bitcoin)?;
-    let (create, acknowledged) = funding::verify_create_send(capture.bytes, CreateSelection {
-        chain_id: nom.chain_id, entry_id: nom.entry_id, recipient: nom.recipient,
-        deposit: nom.deposit, asset: nom.asset,
-        point: CreatePoint::Secp256k1(&bitcoin.adaptor_point),
-    }).map_err(Error::Create)?;
+    let bitcoin = claim
+        .verify_alice_pre_signature(expected_adaptor_point, alice_wire)
+        .map_err(Error::Bitcoin)?;
+    let (create, acknowledged) = funding::verify_create_send(
+        capture.bytes,
+        CreateSelection {
+            chain_id: nom.chain_id,
+            entry_id: nom.entry_id,
+            recipient: nom.recipient,
+            deposit: nom.deposit,
+            asset: nom.asset,
+            point: CreatePoint::Secp256k1(&bitcoin.adaptor_point),
+        },
+    )
+    .map_err(Error::Create)?;
     Ok(MatchedCreate {
-        report: Review { bitcoin, create, acknowledged, capture_sha256 },
+        report: Review {
+            bitcoin,
+            create,
+            acknowledged,
+            capture_sha256,
+        },
         terms: *nom,
     })
 }
 
 impl Terms {
     pub(crate) fn valid(&self) -> bool {
-        self.chain_id != 0 && self.entry_id != [0; 32]
-            && self.recipient[0] == 0 && self.recipient != [0; 20]
-            && self.deposit.funder[0] == 0 && self.deposit.funder != [0; 20]
+        self.chain_id != 0
+            && self.entry_id != [0; 32]
+            && self.recipient[0] == 0
+            && self.recipient != [0; 20]
+            && self.deposit.funder[0] == 0
+            && self.deposit.funder != [0; 20]
             && (1..=i64::MAX as u64).contains(&self.deposit.expires_at)
-            && self.asset.amount != [0; 32] && self.asset.amount[0] & 0x80 == 0 && self.asset.token != [0; 10]
+            && self.asset.amount != [0; 32]
+            && self.asset.amount[0] & 0x80 == 0
+            && self.asset.token != [0; 10]
     }
 }
 

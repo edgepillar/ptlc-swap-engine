@@ -26,12 +26,18 @@ pub(crate) fn same_inode(a: &Metadata, b: &Metadata) -> bool {
 }
 
 pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
 }
 
 pub(crate) fn private_file_options() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.read(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    options
+        .read(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     options
 }
 
@@ -97,15 +103,26 @@ struct Frame<'a> {
 }
 
 fn read_frame(unread: &[u8]) -> Result<Option<Frame<'_>>, Error> {
-    let Some((length, rest)) = unread.split_at_checked(4) else { return Ok(None); };
+    let Some((length, rest)) = unread.split_at_checked(4) else {
+        return Ok(None);
+    };
     let length = fixed(length)?;
     let size = u32::from_be_bytes(length) as usize;
     if size == 0 || size > MAX_RECORD {
         return Err(Error::InvalidJournal);
     }
-    let Some((payload, rest)) = rest.split_at_checked(size) else { return Ok(None); };
-    let Some((digest, remaining)) = rest.split_at_checked(32) else { return Ok(None); };
-    Ok(Some(Frame { length, payload, digest, remaining }))
+    let Some((payload, rest)) = rest.split_at_checked(size) else {
+        return Ok(None);
+    };
+    let Some((digest, remaining)) = rest.split_at_checked(32) else {
+        return Ok(None);
+    };
+    Ok(Some(Frame {
+        length,
+        payload,
+        digest,
+        remaining,
+    }))
 }
 
 impl Log {
@@ -132,7 +149,15 @@ impl Log {
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         };
-        let log = Self { path, directory, file, length: 0, contents: Sha256::new(), checkpoints: Vec::new(), write_unknown: false };
+        let log = Self {
+            path,
+            directory,
+            file,
+            length: 0,
+            contents: Sha256::new(),
+            checkpoints: Vec::new(),
+            write_unknown: false,
+        };
         log.checked_metadata()?;
         Ok(log)
     }
@@ -142,9 +167,11 @@ impl Log {
         let directory = fs::symlink_metadata(parent)?;
         let path = fs::symlink_metadata(&self.path)?;
         let file = self.file.metadata()?;
-        if !directory.is_dir() || directory.mode() & 0o077 != 0
+        if !directory.is_dir()
+            || directory.mode() & 0o077 != 0
             || !same_inode(&directory, &self.directory.metadata()?)
-            || !private_regular(&path) || !same_inode(&path, &file)
+            || !private_regular(&path)
+            || !same_inode(&path, &file)
         {
             return Err(Error::InvalidJournal);
         }
@@ -155,7 +182,8 @@ impl Log {
         if self.write_unknown {
             return Err(Error::WriteOutcomeUnknown);
         }
-        self.checked_contents(self.length, &self.contents).map(|_| ())
+        self.checked_contents(self.length, &self.contents)
+            .map(|_| ())
     }
 
     fn checked_contents(&self, length: usize, expected: &Sha256) -> Result<Vec<u8>, Error> {
@@ -164,7 +192,9 @@ impl Log {
         }
         let mut bytes = vec![0; length];
         self.file.read_exact_at(&mut bytes, 0)?;
-        if self.checked_metadata()?.len() != length as u64 || Sha256::digest(&bytes) != expected.clone().finalize() {
+        if self.checked_metadata()?.len() != length as u64
+            || Sha256::digest(&bytes) != expected.clone().finalize()
+        {
             return Err(Error::InvalidJournal);
         }
         Ok(bytes)
@@ -189,7 +219,10 @@ impl Log {
 
     pub(crate) fn fingerprint(&self) -> Result<crate::archive::FileFingerprint, Error> {
         let (_, sha256) = self.checkpoint_with_digest()?;
-        Ok(crate::archive::FileFingerprint { sha256, bytes: self.length })
+        Ok(crate::archive::FileFingerprint {
+            sha256,
+            bytes: self.length,
+        })
     }
 
     pub(crate) fn checkpoints(&self) -> Result<&[Hash], Error> {
@@ -202,7 +235,10 @@ impl Log {
             return Err(Error::WriteOutcomeUnknown);
         }
         // Index zero identifies the header, before any records have been applied.
-        let count = self.checkpoints.iter().position(|digest| digest == checkpoint)
+        let count = self
+            .checkpoints
+            .iter()
+            .position(|digest| digest == checkpoint)
             .ok_or(Error::JournalCheckpointMissing)?;
         let bytes = self.checked_contents(self.length, &self.contents)?;
         let mut unread = bytes.get(HEADER..).ok_or(Error::InvalidJournal)?;
@@ -216,7 +252,10 @@ impl Log {
     }
 
     fn tail(&self) -> Result<Hash, Error> {
-        self.checkpoints.last().copied().ok_or(Error::InvalidJournal)
+        self.checkpoints
+            .last()
+            .copied()
+            .ok_or(Error::InvalidJournal)
     }
 
     pub(crate) fn create(directory: &Path, binding: &Hash) -> Result<Self, Error> {
@@ -231,9 +270,12 @@ impl Log {
         Ok(log)
     }
 
-    pub(crate) fn open(directory: &Path, binding: &Hash, required: Option<Hash>, read_only: bool)
-        -> Result<(Self, Vec<Vec<u8>>), Error>
-    {
+    pub(crate) fn open(
+        directory: &Path,
+        binding: &Hash,
+        required: Option<Hash>,
+        read_only: bool,
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
         let (log, records, tail) = Self::read_prefix(directory, binding, read_only)?;
         if !tail.is_empty() {
             return Err(Error::InvalidJournal);
@@ -242,21 +284,27 @@ impl Log {
         Ok((log, records))
     }
 
-    pub(crate) fn read_prefix(directory: &Path, binding: &Hash, read_only: bool)
-        -> Result<(Self, Vec<Vec<u8>>, Range<usize>), Error>
-    {
+    pub(crate) fn read_prefix(
+        directory: &Path,
+        binding: &Hash,
+        read_only: bool,
+    ) -> Result<(Self, Vec<Vec<u8>>, Range<usize>), Error> {
         let mut log = Self::acquire(directory, false, read_only)?;
         if log.checked_metadata()?.len() > MAX_LOG as u64 {
             return Err(Error::InvalidJournal);
         }
         let mut bytes = Vec::new();
-        (&*log.file).take((MAX_LOG + 1) as u64).read_to_end(&mut bytes)?;
+        (&*log.file)
+            .take((MAX_LOG + 1) as u64)
+            .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_LOG || log.checked_metadata()?.len() != bytes.len() as u64 {
             return Err(Error::InvalidJournal);
         }
         log.length = bytes.len();
         log.contents.update(&bytes);
-        let (header, mut unread) = bytes.split_at_checked(HEADER).ok_or(Error::InvalidJournal)?;
+        let (header, mut unread) = bytes
+            .split_at_checked(HEADER)
+            .ok_or(Error::InvalidJournal)?;
         if !header.starts_with(MAGIC) {
             return Err(Error::InvalidJournal);
         }
@@ -269,7 +317,9 @@ impl Log {
             if records.len() == MAX_FRAMES {
                 return Err(Error::InvalidJournal);
             }
-            let Some(frame) = read_frame(unread)? else { break; };
+            let Some(frame) = read_frame(unread)? else {
+                break;
+            };
             let expected = link(&log.tail()?, &frame.length, frame.payload);
             if frame.digest != expected {
                 return Err(Error::InvalidJournal);
@@ -291,7 +341,10 @@ impl Log {
 
     /// Limit checkpoint lookup while continuing to verify the entire backing file.
     pub(crate) fn select_review_prefix(&mut self, checkpoint: &Hash) -> Result<(), Error> {
-        let position = self.checkpoints()?.iter().position(|digest| digest == checkpoint)
+        let position = self
+            .checkpoints()?
+            .iter()
+            .position(|digest| digest == checkpoint)
             .ok_or(Error::JournalCheckpointMissing)?;
         self.checkpoints.truncate(position + 1);
         Ok(())
@@ -307,7 +360,9 @@ impl Log {
         let mut frame = Vec::from(length);
         frame.extend(payload);
         frame.extend(tail);
-        if self.checked_metadata()?.len() != self.length as u64 || self.length + frame.len() > MAX_LOG {
+        if self.checked_metadata()?.len() != self.length as u64
+            || self.length + frame.len() > MAX_LOG
+        {
             return Err(Error::InvalidJournal);
         }
         self.file.write_all(&frame)?;
@@ -336,13 +391,19 @@ mod tests {
         let mut initial = Log::create(&path, &binding).unwrap();
         initial.append(b"synthetic record").unwrap();
         let duplicate = initial.file.try_clone().unwrap();
-        assert!(matches!(Log::open(&path, &binding, None, false), Err(Error::Busy)));
+        assert!(matches!(
+            Log::open(&path, &binding, None, false),
+            Err(Error::Busy)
+        ));
 
         drop(initial);
         let (reopened, records) = Log::open(&path, &binding, None, false).unwrap();
         assert_eq!(records, [b"synthetic record".to_vec()]);
         drop(duplicate);
-        assert!(matches!(Log::open(&path, &binding, None, true), Err(Error::Busy)));
+        assert!(matches!(
+            Log::open(&path, &binding, None, true),
+            Err(Error::Busy)
+        ));
         drop(reopened);
         assert!(Log::open(&path, &binding, None, true).is_ok());
     }
@@ -357,11 +418,17 @@ mod tests {
         let left_duplicate = left.file.try_clone().unwrap();
         let right_duplicate = right.file.try_clone().unwrap();
         drop(left);
-        assert!(matches!(Log::open(&path, &binding, None, false), Err(Error::Busy)));
+        assert!(matches!(
+            Log::open(&path, &binding, None, false),
+            Err(Error::Busy)
+        ));
         drop(right);
         let writer = Log::open(&path, &binding, None, false).unwrap();
         drop((left_duplicate, right_duplicate));
-        assert!(matches!(Log::open(&path, &binding, None, true), Err(Error::Busy)));
+        assert!(matches!(
+            Log::open(&path, &binding, None, true),
+            Err(Error::Busy)
+        ));
         drop(writer);
     }
 }

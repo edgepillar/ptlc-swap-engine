@@ -4,10 +4,13 @@ use bitcoin::{OutPoint, Txid, Wtxid};
 use ptlc_crypto_core::PRESIGNATURE_BYTES;
 use ptlc_swap_engine::{
     bitcoin::{
-        Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof, funding_spends, nom_point_lock, observe,
-        refund_context, refund_witness, spend_capture,
+        Contract, Error, RefundLocktime, claim_template, claim_witness, funding_proof,
+        funding_spends, nom_point_lock, observe, refund_context, refund_witness, spend_capture,
     },
-    funding::{self, Deposit, Observation, entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState}},
+    funding::{
+        self, Deposit, Observation,
+        entry::state::{EntryChange, ReclaimLockObservation, ReclaimLockState},
+    },
     payout::{self, Asset},
     reclaim,
     view::{AccountHeader, PinnedBranch},
@@ -18,10 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    bitcoin_observe,
-    bitcoin_outcome,
-    bitcoin_refund_pair,
-    bitcoin_settlement,
+    bitcoin_observe, bitcoin_outcome, bitcoin_refund_pair, bitcoin_settlement,
     bitcoin_witness_history::{BitcoinWitness, Evidence as WitnessEvidence, NomWitness},
     config::{self, Hex, InputError, hex, read_bounded, read_config_bytes},
     entry_patch::{self, FilePin, PatchWindow},
@@ -241,9 +241,16 @@ pub(super) fn review(path: &Path) -> Result<Value, &'static str> {
     if input.schema != "ptlc-bitcoin-funding-review-v1" {
         return Err("bitcoin_config_schema");
     }
-    let contract = Contract::new(input.alice_xonly.0, input.bob_xonly.0, input.refund_locktime, input.amount_sat)
+    let contract = Contract::new(
+        input.alice_xonly.0,
+        input.bob_xonly.0,
+        input.refund_locktime,
+        input.amount_sat,
+    )
+    .map_err(error)?;
+    contract
+        .verify_funding_output(&input.output_hex.0)
         .map_err(error)?;
-    contract.verify_funding_output(&input.output_hex.0).map_err(error)?;
     let locktime = match contract.refund_locktime() {
         RefundLocktime::BlockHeight(height) => json!({"kind":"block_height","value":height}),
         RefundLocktime::UnixTime(time) => json!({"kind":"unix_time","value":time}),
@@ -343,22 +350,42 @@ pub(super) struct ProofView {
 
 enum WindowSource {
     Files(HeaderWindowInput),
-    Retained { window: refund_context::Window, headers: Vec<u8>, archive: funding_spends::Review },
+    Retained {
+        window: refund_context::Window,
+        headers: Vec<u8>,
+        archive: funding_spends::Review,
+    },
 }
 
 impl WindowSource {
     fn review(
-        self, funding: &funding_proof::MatchedOutput, claim: Option<spend_capture::Inclusion>,
+        self,
+        funding: &funding_proof::MatchedOutput,
+        claim: Option<spend_capture::Inclusion>,
         refund: Option<spend_capture::Inclusion>,
     ) -> Result<ProofView, &'static str> {
         match self {
             Self::Files(pin) => review_window(pin, funding, claim, refund),
-            Self::Retained { window, headers, archive } => {
+            Self::Retained {
+                window,
+                headers,
+                archive,
+            } => {
                 let selected = refund_context::review_spends_with_policy(
-                    &headers, window.anchor, window.tip.block_hash, funding, claim, refund,
+                    &headers,
+                    window.anchor,
+                    window.tip.block_hash,
+                    funding,
+                    claim,
+                    refund,
                     refund_context::HeaderPolicy::BitcoinCoreRegtest,
-                ).map_err(refund_error)?;
-                Ok(ProofView { selected, headers, archive: Some(archive) })
+                )
+                .map_err(refund_error)?;
+                Ok(ProofView {
+                    selected,
+                    headers,
+                    archive: Some(archive),
+                })
             }
         }
     }
@@ -371,7 +398,11 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         return Err("bitcoin_config_schema");
     }
     let retained = input.retained_regtest.is_some();
-    if retained && (input.raw_transaction.is_some() || input.inclusion.is_some() || input.header_window.is_some()) {
+    if retained
+        && (input.raw_transaction.is_some()
+            || input.inclusion.is_some()
+            || input.header_window.is_some())
+    {
         return Err("bitcoin_retained_regtest_conflicting_inputs");
     }
     if !retained && input.raw_transaction.is_none() {
@@ -380,17 +411,27 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     if input.timing.is_some() && input.header_window.is_none() && !retained {
         return Err("bitcoin_timing_requires_header_window");
     }
-    if input.cross_chain_funding.is_some() && (input.timing.is_none() || input.claim_template.is_none()) {
+    if input.cross_chain_funding.is_some()
+        && (input.timing.is_none() || input.claim_template.is_none())
+    {
         return Err("bitcoin_cross_chain_funding_inputs");
     }
     let checked_archive_required = if input.cross_chain_outcome.is_some() {
-        Some(("bitcoin_cross_chain_outcome_archive_required", "bitcoin_cross_chain_outcome_regtest_required"))
+        Some((
+            "bitcoin_cross_chain_outcome_archive_required",
+            "bitcoin_cross_chain_outcome_regtest_required",
+        ))
     } else if input.cross_chain_refund.is_some() {
-        Some(("bitcoin_cross_chain_refund_archive_required", "bitcoin_cross_chain_refund_regtest_required"))
+        Some((
+            "bitcoin_cross_chain_refund_archive_required",
+            "bitcoin_cross_chain_refund_regtest_required",
+        ))
     } else {
         None
     };
-    if let Some((archive_required, regtest_required)) = checked_archive_required.filter(|_| !retained) {
+    if let Some((archive_required, regtest_required)) =
+        checked_archive_required.filter(|_| !retained)
+    {
         let header = input.header_window.as_ref().ok_or(archive_required)?;
         if header.validation != refund_context::HeaderPolicy::BitcoinCoreRegtest {
             return Err(regtest_required);
@@ -402,30 +443,53 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     if input.header_window.is_some() && input.inclusion.is_none() {
         return Err("bitcoin_header_window_requires_inclusion");
     }
-    let contract = Contract::new(input.alice_xonly.0, input.bob_xonly.0, input.refund_locktime, input.amount_sat)
-        .map_err(error)?;
-    let txid = hex(&input.txid.0).parse().map_err(|_| "bitcoin_transaction_id")?;
+    let contract = Contract::new(
+        input.alice_xonly.0,
+        input.bob_xonly.0,
+        input.refund_locktime,
+        input.amount_sat,
+    )
+    .map_err(error)?;
+    let txid = hex(&input.txid.0)
+        .parse()
+        .map_err(|_| "bitcoin_transaction_id")?;
     let outpoint = OutPoint::new(txid, input.vout);
     let (matched, window_source, observation_binding) = if let Some(pin) = input.retained_regtest {
-        let capture = bitcoin_observe::pinned_capture(&pin.observation_config, &contract, outpoint,
-            observe::CapturePin { selection_id: pin.selection_id.0, manifest_sha256: pin.manifest_sha256.0 })?;
+        let capture = bitcoin_observe::pinned_capture(
+            &pin.observation_config,
+            &contract,
+            outpoint,
+            observe::CapturePin {
+                selection_id: pin.selection_id.0,
+                manifest_sha256: pin.manifest_sha256.0,
+            },
+        )?;
         let observed = capture.observation;
         let binding = json!({
             "source_id":hex(&observed.source_id),"selection_id":hex(&observed.selection_id),
             "manifest_sha256":hex(&observed.manifest_sha256),"source_authentication":"not_established",
         });
-        let window = WindowSource::Retained { window: observed.window, headers: capture.headers, archive: observed.archive };
+        let window = WindowSource::Retained {
+            window: observed.window,
+            headers: capture.headers,
+            archive: observed.archive,
+        };
         (capture.matched, Some(window), Some(binding))
     } else {
-        let raw_path = input.raw_transaction.as_deref().ok_or("bitcoin_config_format")?;
+        let raw_path = input
+            .raw_transaction
+            .as_deref()
+            .ok_or("bitcoin_config_format")?;
         let matched = read_funding(&contract, outpoint, raw_path, input.inclusion)?;
         (matched, input.header_window.map(WindowSource::Files), None)
     };
     let report = matched.report();
-    let inclusion = report.inclusion.map(|checked| json!({
-        "block_hash":checked.block_hash.to_string(), "proof_index":checked.proof_index,
-        "proof_sha256":hex(&checked.proof_sha256),
-    }));
+    let inclusion = report.inclusion.map(|checked| {
+        json!({
+            "block_hash":checked.block_hash.to_string(), "proof_index":checked.proof_index,
+            "proof_sha256":hex(&checked.proof_sha256),
+        })
+    });
     let mut document = json!({
         "schema":"ptlc-bitcoin-funding-proof-report-v1", "status":"matched_outpoint",
         "txid":report.outpoint.txid.to_string(), "vout":report.outpoint.vout,
@@ -440,17 +504,33 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         document["retained_regtest"] = binding;
     }
     let has_both_spends = input.observed_refund.is_some()
-        && input.claim_template.as_ref().is_some_and(|claim| claim.observed_claim.is_some());
-    let mut claim = input.claim_template.map(|claim| review_claim_template(&matched, claim)).transpose()?;
-    if input.cross_chain_settlement.is_some() && (window_source.is_none()
-        || !claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()))
+        && input
+            .claim_template
+            .as_ref()
+            .is_some_and(|claim| claim.observed_claim.is_some());
+    let mut claim = input
+        .claim_template
+        .map(|claim| review_claim_template(&matched, claim))
+        .transpose()?;
+    if input.cross_chain_settlement.is_some()
+        && (window_source.is_none()
+            || !claim
+                .as_ref()
+                .is_some_and(|claim| claim.archive_completion.is_some()))
     {
         return Err("bitcoin_cross_chain_settlement_claim_archive_required");
     }
-    if window_source.is_none() && claim.as_ref().is_some_and(|claim| claim.archive_completion.is_some()) {
+    if window_source.is_none()
+        && claim
+            .as_ref()
+            .is_some_and(|claim| claim.archive_completion.is_some())
+    {
         return Err("bitcoin_claim_completion_requires_archive");
     }
-    let mut observed_refund = input.observed_refund.map(|refund| review_refund_witness(&matched, refund)).transpose()?;
+    let mut observed_refund = input
+        .observed_refund
+        .map(|refund| review_refund_witness(&matched, refund))
+        .transpose()?;
     let mut resolution = None;
     let mut archive_resolution = None;
     let mut view = None;
@@ -493,7 +573,9 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         }
         let timing = if let Some(assumptions) = input.timing {
             let compared = assumptions.compare(refund).map_err(refund_error)?;
-            let fits = compared.nom_margin_fits && compared.bitcoin_margin_fits && !compared.refund_clock_passed;
+            let fits = compared.nom_margin_fits
+                && compared.bitcoin_margin_fits
+                && !compared.refund_clock_passed;
             document["timing"] = json!({
                 "scope":"caller_supplied_common_clock",
                 "status":if fits { "conditional_fit" } else { "conflict" },
@@ -510,9 +592,13 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
             None
         };
         if let Some(policy) = input.cross_chain_funding {
-            let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).ok_or("bitcoin_cross_chain_funding_nom")?;
+            let nom = claim
+                .as_ref()
+                .and_then(|claim| claim.nom.as_ref())
+                .ok_or("bitcoin_cross_chain_funding_nom")?;
             let timing = timing.ok_or("bitcoin_cross_chain_funding_inputs")?;
-            let (funding_report, reviewed) = review_cross_chain_funding(policy, &checked, nom, timing)?;
+            let (funding_report, reviewed) =
+                review_cross_chain_funding(policy, &checked, nom, timing)?;
             document["cross_chain_funding"] = funding_report;
             cross_chain_funding = Some(reviewed);
         }
@@ -522,11 +608,17 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         }
         if let (Some((document, _)), Some(included)) = (&mut observed_refund, refund_inclusion) {
             document["selected_window"] = placement_report(
-                window, selected.refund.map(|refund| refund.position), included,
+                window,
+                selected.refund.map(|refund| refund.position),
+                included,
                 SpendKind::Refund,
             );
             if let Some(clock) = selected.refund.and_then(|refund| refund.clock) {
-                document["locktime_at_inclusion"] = json!(if clock.passed() { "satisfied" } else { "locked" });
+                document["locktime_at_inclusion"] = json!(if clock.passed() {
+                    "satisfied"
+                } else {
+                    "locked"
+                });
                 document["inclusion_clock"] = inclusion_clock_report(clock);
             }
         }
@@ -539,50 +631,99 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
         }
         if let Some(archive) = &checked.archive {
             let resolved = resolve_archive(selected, archive, claim_spend, refund_spend);
-            let placement = requested_completion.map(|completion| completion_placement(archive, resolved, completion.check));
+            let placement = requested_completion
+                .map(|completion| completion_placement(archive, resolved, completion.check));
             let refund = match (resolved, archive.spends.as_slice()) {
-                (ArchiveResolution::Observed(funding_spends::Resolution::RefundObserved(clock)), [spend]) =>
-                    Some((*spend, clock)),
+                (
+                    ArchiveResolution::Observed(funding_spends::Resolution::RefundObserved(clock)),
+                    [spend],
+                ) => Some((*spend, clock)),
                 _ => None,
             };
-            archive_resolution = Some(archive_resolution_report(report.outpoint, window, archive, resolved));
+            archive_resolution = Some(archive_resolution_report(
+                report.outpoint,
+                window,
+                archive,
+                resolved,
+            ));
             document["funding_spend_scan"] = spend_archive_report(
-                window, archive, claim_spend.map(ObservedSpend::identity), refund_spend.map(ObservedSpend::identity),
+                window,
+                archive,
+                claim_spend.map(ObservedSpend::identity),
+                refund_spend.map(ObservedSpend::identity),
             );
             if let Some(policy) = input.cross_chain_refund {
-                let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).and_then(NomFundingContext::refund_evidence)
+                let nom = claim
+                    .as_ref()
+                    .and_then(|claim| claim.nom.as_ref())
+                    .and_then(NomFundingContext::refund_evidence)
                     .ok_or("bitcoin_cross_chain_refund_nom_required")?;
-                document["cross_chain_refund"] = bitcoin_refund_pair::report(policy,
-                    bitcoin_refund_pair::BitcoinEvidence { window, archive_sha256: archive.archive_sha256,
-                        status: archive_outcome(resolved).0, refund },
-                    nom);
+                document["cross_chain_refund"] = bitcoin_refund_pair::report(
+                    policy,
+                    bitcoin_refund_pair::BitcoinEvidence {
+                        window,
+                        archive_sha256: archive.archive_sha256,
+                        status: archive_outcome(resolved).0,
+                        refund,
+                    },
+                    nom,
+                );
             }
             if let Some(options) = input.cross_chain_outcome {
-                let nom = claim.as_ref().and_then(|claim| claim.nom.as_ref()).and_then(NomFundingContext::outcome_evidence)
+                let nom = claim
+                    .as_ref()
+                    .and_then(|claim| claim.nom.as_ref())
+                    .and_then(NomFundingContext::outcome_evidence)
                     .ok_or("bitcoin_cross_chain_outcome_nom_required")?;
-                let (outcome, comparison) = bitcoin_outcome::review(options,
-                    bitcoin_outcome::BitcoinEvidence { window, archive_sha256: archive.archive_sha256,
-                        archive_status: archive_outcome(resolved).0, claim: placement.as_ref(), refund },
-                    nom)?;
+                let (outcome, comparison) = bitcoin_outcome::review(
+                    options,
+                    bitcoin_outcome::BitcoinEvidence {
+                        window,
+                        archive_sha256: archive.archive_sha256,
+                        archive_status: archive_outcome(resolved).0,
+                        claim: placement.as_ref(),
+                        refund,
+                    },
+                    nom,
+                )?;
                 document["cross_chain_outcome"] = outcome;
                 cross_chain_outcome = comparison;
             }
-            if let (Some(claim), Some(completion), Some(placement)) = (&mut claim, requested_completion, placement) {
-                if let Some(witness) = claim.witnesses.as_mut().and_then(|evidence| evidence.bitcoin.as_mut()) {
+            if let (Some(claim), Some(completion), Some(placement)) =
+                (&mut claim, requested_completion, placement)
+            {
+                if let Some(witness) = claim
+                    .witnesses
+                    .as_mut()
+                    .and_then(|evidence| evidence.bitcoin.as_mut())
+                {
                     witness.archive_position = placement.spend;
                 }
                 claim.report["observed_claim"]["adaptor_completion_placement"] =
                     archive_completion_report(window, archive, &placement);
                 if let Some(policy) = input.cross_chain_settlement {
-                    let nom = claim.nom.as_ref().ok_or("bitcoin_cross_chain_settlement_nom_required")?;
-                    let review = bitcoin_settlement::review(policy,
-                        bitcoin_settlement::BitcoinEvidence { window, archive_sha256: archive.archive_sha256, placement: &placement },
-                        nom.settlement_evidence().ok_or("bitcoin_cross_chain_settlement_nom_required")?);
+                    let nom = claim
+                        .nom
+                        .as_ref()
+                        .ok_or("bitcoin_cross_chain_settlement_nom_required")?;
+                    let review = bitcoin_settlement::review(
+                        policy,
+                        bitcoin_settlement::BitcoinEvidence {
+                            window,
+                            archive_sha256: archive.archive_sha256,
+                            placement: &placement,
+                        },
+                        nom.settlement_evidence()
+                            .ok_or("bitcoin_cross_chain_settlement_nom_required")?,
+                    );
                     document["cross_chain_settlement"] = review.report();
                     cross_chain_settlement = Some(review);
                 }
                 adaptor_completion = completion.comparison.map(|binding| CompletionObservation {
-                    binding, capture: completion.capture, check: completion.check, placement,
+                    binding,
+                    capture: completion.capture,
+                    check: completion.check,
+                    placement,
                     archive_sha256: archive.archive_sha256,
                 });
             }
@@ -602,69 +743,128 @@ pub(super) fn evaluate_proof(path: &Path) -> Result<ProofEvaluation, &'static st
     } else if has_both_spends {
         document["spend_resolution"] = spend_resolution_report(report.outpoint, resolution);
     }
-    Ok(ProofEvaluation { report: document, funding: report, view, cross_chain_funding, cross_chain_settlement,
-        cross_chain_outcome, adaptor_completion, witnesses })
+    Ok(ProofEvaluation {
+        report: document,
+        funding: report,
+        view,
+        cross_chain_funding,
+        cross_chain_settlement,
+        cross_chain_outcome,
+        adaptor_completion,
+        witnesses,
+    })
 }
 
 fn read_funding(
-    contract: &Contract, outpoint: OutPoint, path: &Path, inclusion: Option<InclusionInput>,
+    contract: &Contract,
+    outpoint: OutPoint,
+    path: &Path,
+    inclusion: Option<InclusionInput>,
 ) -> Result<funding_proof::MatchedOutput, &'static str> {
-    let transaction = read_bounded(path, funding_proof::MAX_TRANSACTION_BYTES).map_err(|failure| match failure {
-        InputError::Read => "bitcoin_transaction_read",
-        InputError::Size => "bitcoin_transaction_size",
-    })?;
-    let proof = inclusion.map(|pin| -> Result<_, &'static str> {
-        let block_hash = hex(&pin.block_hash.0).parse().map_err(|_| "bitcoin_block_hash")?;
-        let bytes = read_bounded(&pin.merkle_block, funding_proof::MAX_PROOF_BYTES).map_err(|failure| match failure {
-            InputError::Read => "bitcoin_proof_read",
-            InputError::Size => "bitcoin_proof_size",
-        })?;
-        Ok((block_hash, bytes))
-    }).transpose()?;
-    funding_proof::match_output(contract, outpoint, &transaction, proof.as_ref().map(|(block_hash, bytes)| {
-        funding_proof::Proof { block_hash: *block_hash, bytes }
-    })).map_err(proof_error)
+    let transaction = read_bounded(path, funding_proof::MAX_TRANSACTION_BYTES).map_err(
+        |failure| match failure {
+            InputError::Read => "bitcoin_transaction_read",
+            InputError::Size => "bitcoin_transaction_size",
+        },
+    )?;
+    let proof = inclusion
+        .map(|pin| -> Result<_, &'static str> {
+            let block_hash = hex(&pin.block_hash.0)
+                .parse()
+                .map_err(|_| "bitcoin_block_hash")?;
+            let bytes = read_bounded(&pin.merkle_block, funding_proof::MAX_PROOF_BYTES).map_err(
+                |failure| match failure {
+                    InputError::Read => "bitcoin_proof_read",
+                    InputError::Size => "bitcoin_proof_size",
+                },
+            )?;
+            Ok((block_hash, bytes))
+        })
+        .transpose()?;
+    funding_proof::match_output(
+        contract,
+        outpoint,
+        &transaction,
+        proof
+            .as_ref()
+            .map(|(block_hash, bytes)| funding_proof::Proof {
+                block_hash: *block_hash,
+                bytes,
+            }),
+    )
+    .map_err(proof_error)
 }
 
 fn review_cross_chain_funding(
-    policy: CrossChainFundingInput, bitcoin: &ProofView, nom: &NomFundingContext,
+    policy: CrossChainFundingInput,
+    bitcoin: &ProofView,
+    nom: &NomFundingContext,
     (assumptions, timing_fits): (refund_context::TimingAssumptions, bool),
 ) -> Result<(Value, CrossChainFundingReview), &'static str> {
     let window = bitcoin.selected.window;
-    let archive = bitcoin.archive.as_ref().filter(|_| window.regtest_work.is_some())
+    let archive = bitcoin
+        .archive
+        .as_ref()
+        .filter(|_| window.regtest_work.is_some())
         .ok_or("bitcoin_cross_chain_funding_bitcoin")?;
-    let (anchor, confirmed) = nom.confirmed.as_ref().ok_or("bitcoin_cross_chain_funding_nom")?;
-    let entry = confirmed.entry_state.as_ref().ok_or("bitcoin_cross_chain_funding_nom")?;
+    let (anchor, confirmed) = nom
+        .confirmed
+        .as_ref()
+        .ok_or("bitcoin_cross_chain_funding_nom")?;
+    let entry = confirmed
+        .entry_state
+        .as_ref()
+        .ok_or("bitcoin_cross_chain_funding_nom")?;
     let nom_successors = match confirmed.observation {
-        Observation::AcceptedInView { receive_included_at, .. } =>
-            confirmed.checkpoint.tip.height.checked_sub(receive_included_at.height),
+        Observation::AcceptedInView {
+            receive_included_at,
+            ..
+        } => confirmed
+            .checkpoint
+            .tip
+            .height
+            .checked_sub(receive_included_at.height),
         _ => None,
     };
     let bitcoin_successors = window.tip.height - window.funding_height;
     let bitcoin_depth_met = bitcoin_successors >= policy.minimum_bitcoin_successors;
     let nom_depth_met = nom_successors.is_some_and(|count| count >= policy.minimum_nom_successors);
     let no_bitcoin_spend = archive.spends.is_empty()
-        && bitcoin.selected.claim.is_none() && bitcoin.selected.refund.is_none();
+        && bitcoin.selected.claim.is_none()
+        && bitcoin.selected.refund.is_none();
     let nom_write_matches = matches!(entry.at_receive, Some(EntryChange::MatchedTerms(_)));
     let nom_tip_matches = matches!(entry.at_tip, EntryChange::MatchedTerms(_));
     let nom_write_remains_current = nom_write_matches && entry.at_receive == Some(entry.at_tip);
-    let nom_tip_before_expiry = confirmed.tip_timestamp.is_some_and(|timestamp| timestamp < nom.expires_at);
+    let nom_tip_before_expiry = confirmed
+        .tip_timestamp
+        .is_some_and(|timestamp| timestamp < nom.expires_at);
     let no_reclaim_conflict = match &entry.reclaim_lock {
         ReclaimLockObservation::Unobserved => true,
-        ReclaimLockObservation::Anchor { state, .. } | ReclaimLockObservation::SignedPatch { state, .. } =>
-            *state == ReclaimLockState::Absent,
+        ReclaimLockObservation::Anchor { state, .. }
+        | ReclaimLockObservation::SignedPatch { state, .. } => *state == ReclaimLockState::Absent,
     };
     let nom_branch = policy.compare_nom_branch.then(|| confirmed.branch.clone());
     let review = CrossChainFundingReview {
-        terms: nom.terms, policy, assumptions, nom_anchor: *anchor, nom_checkpoint: confirmed.checkpoint,
-        nom_producer_selection: confirmed.producer_selection, nom_branch,
+        terms: nom.terms,
+        policy,
+        assumptions,
+        nom_anchor: *anchor,
+        nom_checkpoint: confirmed.checkpoint,
+        nom_producer_selection: confirmed.producer_selection,
+        nom_branch,
         conditions: [
             ("bitcoin_successor_depth", bitcoin_depth_met),
             ("no_bitcoin_spend_in_selected_view", no_bitcoin_spend),
             ("nom_successor_depth_after_receive", nom_depth_met),
-            ("nom_receive_write_remains_current", nom_write_remains_current),
+            (
+                "nom_receive_write_remains_current",
+                nom_write_remains_current,
+            ),
             ("nom_tip_precedes_expiry", nom_tip_before_expiry),
-            ("no_nom_companion_reclaim_conflict_at_tip", no_reclaim_conflict),
+            (
+                "no_nom_companion_reclaim_conflict_at_tip",
+                no_reclaim_conflict,
+            ),
             ("caller_timing_model_fits", timing_fits),
         ],
     };
@@ -705,8 +905,10 @@ enum ArchiveResolution {
 }
 
 fn resolve_archive(
-    selected: &refund_context::SpendWindow, archive: &funding_spends::Review,
-    claim: Option<ObservedSpend>, refund: Option<ObservedSpend>,
+    selected: &refund_context::SpendWindow,
+    archive: &funding_spends::Review,
+    claim: Option<ObservedSpend>,
+    refund: Option<ObservedSpend>,
 ) -> ArchiveResolution {
     use funding_spends::Resolution;
     use refund_context::SpendResolution;
@@ -715,29 +917,48 @@ fn resolve_archive(
     let resolved = if paired == SpendResolution::ConflictingSpends {
         Resolution::ConflictingSpends
     } else {
-        archive.resolution(claim.map(ObservedSpend::identity), refund.map(ObservedSpend::identity))
+        archive.resolution(
+            claim.map(ObservedSpend::identity),
+            refund.map(ObservedSpend::identity),
+        )
     };
-    let agrees_with_archive = |capture: Option<ObservedSpend>, placement: Option<refund_context::SpendPlacement>| {
-        let Some((capture, placement)) = capture.zip(placement) else { return true };
-        let Some(included) = capture.inclusion else { return true };
-        placement.height < selected.window.funding_height || archive.spends.iter().any(|spend| {
-            spend.txid == capture.txid && spend.wtxid == capture.wtxid && spend.block == included.block
-                && spend.height == placement.height && spend.transaction_index == included.index
-        })
-    };
+    let agrees_with_archive =
+        |capture: Option<ObservedSpend>, placement: Option<refund_context::SpendPlacement>| {
+            let Some((capture, placement)) = capture.zip(placement) else {
+                return true;
+            };
+            let Some(included) = capture.inclusion else {
+                return true;
+            };
+            placement.height < selected.window.funding_height
+                || archive.spends.iter().any(|spend| {
+                    spend.txid == capture.txid
+                        && spend.wtxid == capture.wtxid
+                        && spend.block == included.block
+                        && spend.height == placement.height
+                        && spend.transaction_index == included.index
+                })
+        };
     match resolved {
         Resolution::ConflictingSpends => ArchiveResolution::Observed(resolved),
         _ if !agrees_with_archive(claim, selected.claim)
             || !agrees_with_archive(refund, selected.refund.map(|refund| refund.position)) =>
-            ArchiveResolution::ConflictingEvidence,
+        {
+            ArchiveResolution::ConflictingEvidence
+        }
         Resolution::SpendBeforeFunding => ArchiveResolution::Observed(resolved),
-        _ if paired == SpendResolution::FundingOrderConflict => ArchiveResolution::FundingOrderConflict,
+        _ if paired == SpendResolution::FundingOrderConflict => {
+            ArchiveResolution::FundingOrderConflict
+        }
         _ => ArchiveResolution::Observed(resolved),
     }
 }
 
 fn archive_resolution_report(
-    outpoint: OutPoint, window: refund_context::Window, archive: &funding_spends::Review, resolved: ArchiveResolution,
+    outpoint: OutPoint,
+    window: refund_context::Window,
+    archive: &funding_spends::Review,
+    resolved: ArchiveResolution,
 ) -> Value {
     let (status, clock) = archive_outcome(resolved);
     let mut report = json!({
@@ -755,7 +976,9 @@ fn archive_resolution_report(
     report
 }
 
-fn archive_outcome(resolved: ArchiveResolution) -> (&'static str, Option<refund_context::RefundClock>) {
+fn archive_outcome(
+    resolved: ArchiveResolution,
+) -> (&'static str, Option<refund_context::RefundClock>) {
     use ArchiveResolution::*;
     use funding_spends::Resolution::*;
 
@@ -775,7 +998,8 @@ fn archive_outcome(resolved: ArchiveResolution) -> (&'static str, Option<refund_
 }
 
 fn completion_placement(
-    archive: &funding_spends::Review, resolved: ArchiveResolution,
+    archive: &funding_spends::Review,
+    resolved: ArchiveResolution,
     completion: claim_witness::Completion,
 ) -> CompletionPlacement {
     use ArchiveResolution::*;
@@ -786,15 +1010,25 @@ fn completion_placement(
         (_, Observed(ClaimObserved), [spend]) => ("verified_in_selected_archive", Some(*spend)),
         (_, Observed(NoSpendObserved), _) => ("claim_not_observed_in_archive", None),
         (_, Observed(DifferentWitness), _) => ("different_witness_in_archive", None),
-        (_, Observed(ConflictingSpends | SpendBeforeFunding) | ConflictingEvidence | FundingOrderConflict, _) =>
-            ("conflicting_spend_evidence", None),
+        (
+            _,
+            Observed(ConflictingSpends | SpendBeforeFunding)
+            | ConflictingEvidence
+            | FundingOrderConflict,
+            _,
+        ) => ("conflicting_spend_evidence", None),
         _ => ("claim_not_matched_in_archive", None),
     };
-    CompletionPlacement { status, spend: claim }
+    CompletionPlacement {
+        status,
+        spend: claim,
+    }
 }
 
 fn archive_completion_report(
-    window: refund_context::Window, archive: &funding_spends::Review, placement: &CompletionPlacement,
+    window: refund_context::Window,
+    archive: &funding_spends::Review,
+    placement: &CompletionPlacement,
 ) -> Value {
     let position = placement.spend.map(|spend| json!({
         "block_hash":spend.block.to_string(),"height":spend.height,"transaction_index":spend.transaction_index,
@@ -814,7 +1048,8 @@ fn archive_completion_report(
 }
 
 fn spend_resolution_report(
-    outpoint: OutPoint, selected: Option<(refund_context::SpendResolution, refund_context::Window)>,
+    outpoint: OutPoint,
+    selected: Option<(refund_context::SpendResolution, refund_context::Window)>,
 ) -> Value {
     use refund_context::SpendResolution;
 
@@ -828,10 +1063,12 @@ fn spend_resolution_report(
         Some(SpendResolution::RefundClockUnestablished) => "refund_clock_not_established",
         Some(SpendResolution::ConflictingSpends) => "conflicting_spends_in_selected_window",
     };
-    let window = selected.map(|(_, window)| json!({
-        "tip_hash":window.tip.block_hash.to_string(), "tip_height":window.tip.height,
-        "headers_sha256":hex(&window.header_bytes_sha256),
-    }));
+    let window = selected.map(|(_, window)| {
+        json!({
+            "tip_hash":window.tip.block_hash.to_string(), "tip_height":window.tip.height,
+            "headers_sha256":hex(&window.header_bytes_sha256),
+        })
+    });
     json!({
         "status":status, "outpoint":{"txid":outpoint.txid.to_string(),"vout":outpoint.vout},
         "selected_window":window, "canonicality":"not_established", "finality":"not_established",
@@ -867,29 +1104,55 @@ impl NomFundingContext {
     fn settlement_evidence(&self) -> Option<bitcoin_settlement::NomEvidence<'_>> {
         let evidence = self.outcome_evidence()?;
         Some(bitcoin_settlement::NomEvidence {
-            anchor: evidence.anchor, view: evidence.view, unlock: evidence.unlock?,
-            terms: evidence.terms, adaptor_point: evidence.adaptor_point,
+            anchor: evidence.anchor,
+            view: evidence.view,
+            unlock: evidence.unlock?,
+            terms: evidence.terms,
+            adaptor_point: evidence.adaptor_point,
         })
     }
 
     fn refund_evidence(&self) -> Option<bitcoin_refund_pair::NomEvidence<'_>> {
         let evidence = self.outcome_evidence()?;
         Some(bitcoin_refund_pair::NomEvidence {
-            anchor: evidence.anchor, view: evidence.view, reclaim: evidence.reclaim,
-            terms: evidence.terms, adaptor_point: evidence.adaptor_point,
+            anchor: evidence.anchor,
+            view: evidence.view,
+            reclaim: evidence.reclaim,
+            terms: evidence.terms,
+            adaptor_point: evidence.adaptor_point,
         })
     }
 
     fn outcome_evidence(&self) -> Option<bitcoin_outcome::NomEvidence<'_>> {
         use bitcoin_settlement::NomView;
         let (anchor, view, unlock, reclaim) = if let Some(archived) = &self.archived {
-            (archived.anchor, archived.view, archived.unlock.as_ref(), archived.reclaim.as_ref())
+            (
+                archived.anchor,
+                archived.view,
+                archived.unlock.as_ref(),
+                archived.reclaim.as_ref(),
+            )
         } else {
             let (anchor, checked) = self.confirmed.as_ref()?;
-            let view = NomView::History { checkpoint: checked.checkpoint, producer_selection: checked.producer_selection };
-            (*anchor, view, checked.unlock.as_ref(), checked.reclaim.as_ref())
+            let view = NomView::History {
+                checkpoint: checked.checkpoint,
+                producer_selection: checked.producer_selection,
+            };
+            (
+                *anchor,
+                view,
+                checked.unlock.as_ref(),
+                checked.reclaim.as_ref(),
+            )
         };
-        Some(bitcoin_outcome::NomEvidence { anchor, view, unlock, reclaim, terms: self.terms, adaptor_point: self.adaptor_point })
+        Some(bitcoin_outcome::NomEvidence {
+            anchor,
+            view,
+            unlock,
+            reclaim,
+            terms: self.terms,
+            adaptor_point: self.adaptor_point,
+        })
     }
 }
 
@@ -897,10 +1160,12 @@ fn review_claim_template(
     matched: &funding_proof::MatchedOutput,
     input: ClaimTemplateInput,
 ) -> Result<ClaimReview, &'static str> {
-    let bytes = read_bounded(&input.raw_transaction, claim_template::MAX_TEMPLATE_BYTES).map_err(|failure| match failure {
-        InputError::Read => "bitcoin_claim_read",
-        InputError::Size => "bitcoin_claim_size",
-    })?;
+    let bytes = read_bounded(&input.raw_transaction, claim_template::MAX_TEMPLATE_BYTES).map_err(
+        |failure| match failure {
+            InputError::Read => "bitcoin_claim_read",
+            InputError::Size => "bitcoin_claim_size",
+        },
+    )?;
     let terms = claim_template::Terms {
         recipient_output_key: input.recipient_output_key.0,
         fee_sat: input.fee_sat,
@@ -923,19 +1188,31 @@ fn review_claim_template(
     if let Some(pre) = input.alice_pre_signature {
         let (verified, nom) = if let Some(nom) = pre.nom_point_lock {
             let (verified, document, context) = review_nom_point_lock(
-                &template, pre.expected_adaptor_point.0, &pre.wire_hex.0, nom,
+                &template,
+                pre.expected_adaptor_point.0,
+                &pre.wire_hex.0,
+                nom,
             )?;
             nom_context = Some(context);
             (verified, Some(document))
         } else {
-            (template.verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
-                .map_err(claim_error)?, None)
+            (
+                template
+                    .verify_alice_pre_signature(pre.expected_adaptor_point.0, &pre.wire_hex.0)
+                    .map_err(claim_error)?,
+                None,
+            )
         };
         selected_pre_signature = Some((verified.adaptor_point, pre.wire_hex.0));
         witnesses = Some(WitnessEvidence {
-            binding: CompletionBinding { template_sha256: claim.raw_template_sha256,
-                pre_signature_sha256: verified.wire_sha256, adaptor_point: verified.adaptor_point },
-            nom: nom_context.as_ref().and_then(|context| context.unlock_witness),
+            binding: CompletionBinding {
+                template_sha256: claim.raw_template_sha256,
+                pre_signature_sha256: verified.wire_sha256,
+                adaptor_point: verified.adaptor_point,
+            },
+            nom: nom_context
+                .as_ref()
+                .and_then(|context| context.unlock_witness),
             bitcoin: None,
         });
         let mut pre_report = json!({
@@ -948,9 +1225,12 @@ fn review_claim_template(
         document["alice_pre_signature"] = pre_report;
     }
     let (spend, archive_completion) = if let Some(observed) = input.observed_claim {
-        let pin = selected_pre_signature.as_ref().map(|(adaptor_point, wire)| claim_witness::CompletionPin {
-            adaptor_point: *adaptor_point, wire,
-        });
+        let pin = selected_pre_signature
+            .as_ref()
+            .map(|(adaptor_point, wire)| claim_witness::CompletionPin {
+                adaptor_point: *adaptor_point,
+                wire,
+            });
         let checked = review_claim_witness(&template, observed, pin)?;
         document["observed_claim"] = checked.report;
         if let Some(evidence) = &mut witnesses {
@@ -960,7 +1240,13 @@ fn review_claim_template(
     } else {
         (None, None)
     };
-    Ok(ClaimReview { report: document, spend, nom: nom_context, archive_completion, witnesses })
+    Ok(ClaimReview {
+        report: document,
+        spend,
+        nom: nom_context,
+        archive_completion,
+        witnesses,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -972,7 +1258,10 @@ struct ObservedSpend {
 
 impl ObservedSpend {
     fn identity(self) -> funding_spends::TransactionIdentity {
-        funding_spends::TransactionIdentity { txid: self.txid, wtxid: self.wtxid }
+        funding_spends::TransactionIdentity {
+            txid: self.txid,
+            wtxid: self.wtxid,
+        }
     }
 }
 
@@ -984,7 +1273,9 @@ struct CheckedClaimWitness {
 }
 
 fn review_claim_witness(
-    claim: &claim_template::MatchedClaim<'_>, input: ObservedClaimInput, pre: Option<claim_witness::CompletionPin<'_>>,
+    claim: &claim_template::MatchedClaim<'_>,
+    input: ObservedClaimInput,
+    pre: Option<claim_witness::CompletionPin<'_>>,
 ) -> Result<CheckedClaimWitness, &'static str> {
     if input.compare_completion_placement && !input.verify_completion_placement {
         return Err("bitcoin_claim_comparison_requires_completion_placement");
@@ -997,17 +1288,34 @@ fn review_claim_witness(
     } else {
         None
     };
-    let bytes = read_bounded(&input.raw_transaction, claim_witness::MAX_CLAIM_BYTES).map_err(|failure| match failure {
-        InputError::Read => "bitcoin_claim_capture_read",
-        InputError::Size => "bitcoin_claim_capture_size",
-    })?;
-    let capture = claim_witness::Capture { bytes: &bytes, sha256: input.sha256.0 };
-    let block = input.inclusion.map(|input| {
-        load_spend_block(input, "bitcoin_claim_block_hash", "bitcoin_claim_block_read", "bitcoin_claim_block_size")
-    }).transpose()?;
-    let (checked, completion) = claim_witness::review_with_completion(claim, capture,
-        block.as_ref().map(OwnedBlockCapture::capture), completion_pin)
-        .map_err(witness_error)?;
+    let bytes = read_bounded(&input.raw_transaction, claim_witness::MAX_CLAIM_BYTES).map_err(
+        |failure| match failure {
+            InputError::Read => "bitcoin_claim_capture_read",
+            InputError::Size => "bitcoin_claim_capture_size",
+        },
+    )?;
+    let capture = claim_witness::Capture {
+        bytes: &bytes,
+        sha256: input.sha256.0,
+    };
+    let block = input
+        .inclusion
+        .map(|input| {
+            load_spend_block(
+                input,
+                "bitcoin_claim_block_hash",
+                "bitcoin_claim_block_read",
+                "bitcoin_claim_block_size",
+            )
+        })
+        .transpose()?;
+    let (checked, completion) = claim_witness::review_with_completion(
+        claim,
+        capture,
+        block.as_ref().map(OwnedBlockCapture::capture),
+        completion_pin,
+    )
+    .map_err(witness_error)?;
     let inclusion = checked.inclusion.map(spend_inclusion);
     let mut report = json!({
         "status":"verified_claim_signatures",
@@ -1030,40 +1338,78 @@ fn review_claim_witness(
             claim_witness::Completion::DifferentNonce => "different_nonce",
         });
     }
-    let spend = ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion };
+    let spend = ObservedSpend {
+        txid: checked.txid,
+        wtxid: checked.wtxid,
+        inclusion: checked.inclusion,
+    };
     let comparison = if input.compare_completion_placement {
-        let pin = completion_pin.ok_or("bitcoin_claim_adaptor_completion_requires_pre_signature")?;
+        let pin =
+            completion_pin.ok_or("bitcoin_claim_adaptor_completion_requires_pre_signature")?;
         report["adaptor_completion_comparison"] = json!("requested");
-        Some(CompletionBinding { template_sha256: claim.report().raw_template_sha256,
-            pre_signature_sha256: Sha256::digest(pin.wire).into(), adaptor_point: pin.adaptor_point })
+        Some(CompletionBinding {
+            template_sha256: claim.report().raw_template_sha256,
+            pre_signature_sha256: Sha256::digest(pin.wire).into(),
+            adaptor_point: pin.adaptor_point,
+        })
     } else {
         None
     };
-    let archive_completion = completion.filter(|_| input.verify_completion_placement).map(|check| CompletionRequest {
-        check, comparison, capture: spend.identity(),
-    });
-    let witness = (completion == Some(claim_witness::Completion::Matched)).then(|| BitcoinWitness {
-        capture: spend.identity(), capture_sha256: checked.transaction_sha256, archive_position: None,
-    });
-    Ok(CheckedClaimWitness { report, spend, archive_completion, witness })
+    let archive_completion = completion
+        .filter(|_| input.verify_completion_placement)
+        .map(|check| CompletionRequest {
+            check,
+            comparison,
+            capture: spend.identity(),
+        });
+    let witness =
+        (completion == Some(claim_witness::Completion::Matched)).then(|| BitcoinWitness {
+            capture: spend.identity(),
+            capture_sha256: checked.transaction_sha256,
+            archive_position: None,
+        });
+    Ok(CheckedClaimWitness {
+        report,
+        spend,
+        archive_completion,
+        witness,
+    })
 }
 
 fn review_refund_witness(
-    funding: &funding_proof::MatchedOutput, input: ObservedRefundInput,
+    funding: &funding_proof::MatchedOutput,
+    input: ObservedRefundInput,
 ) -> Result<(Value, ObservedSpend), &'static str> {
-    let bytes = read_bounded(&input.raw_transaction, refund_witness::MAX_REFUND_BYTES).map_err(|failure| match failure {
-        InputError::Read => "bitcoin_refund_capture_read",
-        InputError::Size => "bitcoin_refund_capture_size",
-    })?;
-    let block = input.inclusion.map(|input| {
-        load_spend_block(input, "bitcoin_refund_block_hash", "bitcoin_refund_block_read", "bitcoin_refund_block_size")
-    }).transpose()?;
+    let bytes = read_bounded(&input.raw_transaction, refund_witness::MAX_REFUND_BYTES).map_err(
+        |failure| match failure {
+            InputError::Read => "bitcoin_refund_capture_read",
+            InputError::Size => "bitcoin_refund_capture_size",
+        },
+    )?;
+    let block = input
+        .inclusion
+        .map(|input| {
+            load_spend_block(
+                input,
+                "bitcoin_refund_block_hash",
+                "bitcoin_refund_block_read",
+                "bitcoin_refund_block_size",
+            )
+        })
+        .transpose()?;
     let checked = refund_witness::review(
         funding,
-        refund_witness::Terms { recipient_output_key: input.recipient_output_key.0, fee_sat: input.fee_sat },
-        spend_capture::Capture { bytes: &bytes, sha256: input.sha256.0 },
+        refund_witness::Terms {
+            recipient_output_key: input.recipient_output_key.0,
+            fee_sat: input.fee_sat,
+        },
+        spend_capture::Capture {
+            bytes: &bytes,
+            sha256: input.sha256.0,
+        },
         block.as_ref().map(OwnedBlockCapture::capture),
-    ).map_err(refund_witness_error)?;
+    )
+    .map_err(refund_witness_error)?;
     let inclusion = checked.inclusion.map(spend_inclusion);
     let (kind, locktime) = match checked.locktime {
         RefundLocktime::BlockHeight(value) => ("block_height", value),
@@ -1080,7 +1426,14 @@ fn review_refund_witness(
         "canonicality":"not_established", "finality":"not_established",
         "relay_policy":"not_established", "action_permission":"none",
     });
-    Ok((report, ObservedSpend { txid: checked.txid, wtxid: checked.wtxid, inclusion: checked.inclusion }))
+    Ok((
+        report,
+        ObservedSpend {
+            txid: checked.txid,
+            wtxid: checked.wtxid,
+            inclusion: checked.inclusion,
+        },
+    ))
 }
 
 fn spend_inclusion(included: spend_capture::Inclusion) -> Value {
@@ -1099,20 +1452,33 @@ struct OwnedBlockCapture {
 impl OwnedBlockCapture {
     fn capture(&self) -> spend_capture::BlockCapture<'_> {
         spend_capture::BlockCapture {
-            hash: self.hash, capture: spend_capture::Capture { bytes: &self.bytes, sha256: self.sha256 },
+            hash: self.hash,
+            capture: spend_capture::Capture {
+                bytes: &self.bytes,
+                sha256: self.sha256,
+            },
         }
     }
 }
 
 fn load_spend_block(
-    input: SpendInclusionInput, hash_error: &'static str, read_error: &'static str, size_error: &'static str,
+    input: SpendInclusionInput,
+    hash_error: &'static str,
+    read_error: &'static str,
+    size_error: &'static str,
 ) -> Result<OwnedBlockCapture, &'static str> {
     let hash = hex(&input.block_hash.0).parse().map_err(|_| hash_error)?;
-    let bytes = read_bounded(&input.raw_block, spend_capture::MAX_BLOCK_BYTES).map_err(|error| match error {
-        InputError::Read => read_error,
-        InputError::Size => size_error,
-    })?;
-    Ok(OwnedBlockCapture { hash, bytes, sha256: input.sha256.0 })
+    let bytes = read_bounded(&input.raw_block, spend_capture::MAX_BLOCK_BYTES).map_err(
+        |error| match error {
+            InputError::Read => read_error,
+            InputError::Size => size_error,
+        },
+    )?;
+    Ok(OwnedBlockCapture {
+        hash,
+        bytes,
+        sha256: input.sha256.0,
+    })
 }
 
 enum SpendKind {
@@ -1121,16 +1487,28 @@ enum SpendKind {
 }
 
 fn placement_report(
-    window: refund_context::Window, placement: Option<refund_context::SpendPlacement>,
-    inclusion: spend_capture::Inclusion, kind: SpendKind,
+    window: refund_context::Window,
+    placement: Option<refund_context::SpendPlacement>,
+    inclusion: spend_capture::Inclusion,
+    kind: SpendKind,
 ) -> Value {
     use refund_context::FundingOrder;
 
     let (outside, before_funding, height, successors, index) = match kind {
-        SpendKind::Claim => ("claim_outside_selected_window", "claim_before_funding",
-            "claim_height", "claim_successors", "funding_index_in_claim_block"),
-        SpendKind::Refund => ("refund_outside_selected_window", "refund_before_funding",
-            "refund_height", "refund_successors", "funding_index_in_refund_block"),
+        SpendKind::Claim => (
+            "claim_outside_selected_window",
+            "claim_before_funding",
+            "claim_height",
+            "claim_successors",
+            "funding_index_in_claim_block",
+        ),
+        SpendKind::Refund => (
+            "refund_outside_selected_window",
+            "refund_before_funding",
+            "refund_height",
+            "refund_successors",
+            "funding_index_in_refund_block",
+        ),
     };
     let mut report = json!({
         "scope":"selected_linked_window",
@@ -1217,17 +1595,31 @@ fn review_nom_point_lock(
     alice_wire: &[u8],
     input: NomPointLockInput,
 ) -> Result<(claim_template::PreSignatureReview, Value, NomFundingContext), &'static str> {
-    let bytes = read_bounded(&input.create_block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
-        InputError::Read => "bitcoin_nom_create_read",
-        InputError::Size => "bitcoin_nom_create_size",
-    })?;
+    let bytes = read_bounded(&input.create_block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(
+        |failure| match failure {
+            InputError::Read => "bitcoin_nom_create_read",
+            InputError::Size => "bitcoin_nom_create_size",
+        },
+    )?;
     let terms = nom_point_lock::Terms {
-        chain_id: input.chain_id, entry_id: input.entry_id.0, recipient: input.recipient.0,
-        deposit: Deposit { funder: input.funder.0, expires_at: input.expires_at },
-        asset: Asset { token: input.token.0, amount: input.amount.0 },
+        chain_id: input.chain_id,
+        entry_id: input.entry_id.0,
+        recipient: input.recipient.0,
+        deposit: Deposit {
+            funder: input.funder.0,
+            expires_at: input.expires_at,
+        },
+        asset: Asset {
+            token: input.token.0,
+            amount: input.amount.0,
+        },
     };
-    let capture = nom_point_lock::Capture { bytes: &bytes, expected_sha256: input.create_sha256.0 };
-    let matched = nom_point_lock::match_create(template, point, alice_wire, &terms, capture).map_err(nom_point_lock_error)?;
+    let capture = nom_point_lock::Capture {
+        bytes: &bytes,
+        expected_sha256: input.create_sha256.0,
+    };
+    let matched = nom_point_lock::match_create(template, point, alice_wire, &terms, capture)
+        .map_err(nom_point_lock_error)?;
     let checked = matched.report();
     let mut document = json!({
         "status":"matched_account_signed_create", "point_type":2,
@@ -1242,16 +1634,29 @@ fn review_nom_point_lock(
     if input.confirmation.is_some() && input.archived_confirmation.is_some() {
         return Err("bitcoin_nom_confirmation_ambiguous");
     }
-    if input.confirmation.is_none() && input.archived_confirmation.is_none()
-        && input.observed_unlock.as_ref().is_some_and(|unlock| unlock.confirmation.is_some())
+    if input.confirmation.is_none()
+        && input.archived_confirmation.is_none()
+        && input
+            .observed_unlock
+            .as_ref()
+            .is_some_and(|unlock| unlock.confirmation.is_some())
     {
         return Err("bitcoin_nom_unlock_requires_pinned_view");
     }
-    if input.confirmation.is_none() && input.archived_confirmation.is_none() && input.observed_reclaim.is_some() {
+    if input.confirmation.is_none()
+        && input.archived_confirmation.is_none()
+        && input.observed_reclaim.is_some()
+    {
         return Err("bitcoin_nom_reclaim_requires_pinned_view");
     }
-    let unlock = input.observed_unlock.map(|input| read_nom_unlock(&matched, input)).transpose()?;
-    let reclaim = input.observed_reclaim.map(LoadedNomReclaim::read).transpose()?;
+    let unlock = input
+        .observed_unlock
+        .map(|input| read_nom_unlock(&matched, input))
+        .transpose()?;
+    let reclaim = input
+        .observed_reclaim
+        .map(LoadedNomReclaim::read)
+        .transpose()?;
     if let Some(unlock) = &unlock {
         document["observed_unlock"] = nom_unlock_report(unlock.verified.report());
     }
@@ -1260,16 +1665,23 @@ fn review_nom_point_lock(
             unlock: unlock.as_ref().and_then(LoadedNomUnlock::evidence),
             reclaim: reclaim.as_ref().map(LoadedNomReclaim::evidence),
         };
-        let (anchor, confirmed, window) = review_nom_confirmation(&matched, terms.chain_id, input, resolution)?;
+        let (anchor, confirmed, window) =
+            review_nom_confirmation(&matched, terms.chain_id, input, resolution)?;
         attach_nom_confirmation(&mut document, anchor, &confirmed, window);
         if let Some(unlock) = &confirmed.unlock {
-            attach_unlock_confirmation(&mut document["observed_unlock"], json!({
-                "checkpoint":hex(&confirmed.checkpoint.digest),"tip":momentum(confirmed.checkpoint.tip),
-            }), unlock);
+            attach_unlock_confirmation(
+                &mut document["observed_unlock"],
+                json!({
+                    "checkpoint":hex(&confirmed.checkpoint.digest),"tip":momentum(confirmed.checkpoint.tip),
+                }),
+                unlock,
+            );
         }
         if let Some(reclaim) = &confirmed.reclaim {
-            let view = bitcoin_settlement::NomView::History { checkpoint: confirmed.checkpoint,
-                producer_selection: confirmed.producer_selection };
+            let view = bitcoin_settlement::NomView::History {
+                checkpoint: confirmed.checkpoint,
+                producer_selection: confirmed.producer_selection,
+            };
             document["observed_reclaim"] = nom_reclaim_report(view, reclaim);
         }
         Some((anchor, confirmed))
@@ -1306,15 +1718,26 @@ fn review_nom_point_lock(
         Ok(ArchivedNomResolution { anchor, view, unlock: checked.unlock, reclaim: checked.reclaim })
     }).transpose()?;
     let context = NomFundingContext {
-        expires_at: terms.deposit.expires_at, confirmed, archived, adaptor_point: checked.bitcoin.adaptor_point,
+        expires_at: terms.deposit.expires_at,
+        confirmed,
+        archived,
+        adaptor_point: checked.bitcoin.adaptor_point,
         terms: CrossChainTerms {
-            nom_chain_id: terms.chain_id, nom_entry_id: checked.create.hash, nom_capture_sha256: checked.capture_sha256,
-            claim_template_sha256: template.report().raw_template_sha256, alice_pre_signature_sha256: checked.bitcoin.wire_sha256,
+            nom_chain_id: terms.chain_id,
+            nom_entry_id: checked.create.hash,
+            nom_capture_sha256: checked.capture_sha256,
+            claim_template_sha256: template.report().raw_template_sha256,
+            alice_pre_signature_sha256: checked.bitcoin.wire_sha256,
         },
         unlock_witness: unlock.as_ref().map(|unlock| {
             let observed = unlock.verified.report();
-            NomWitness { chain_id: terms.chain_id, entry_id: checked.create.hash, create_sha256: checked.capture_sha256,
-                unlock_hash: observed.account.hash, capture_sha256: observed.capture_sha256 }
+            NomWitness {
+                chain_id: terms.chain_id,
+                entry_id: checked.create.hash,
+                create_sha256: checked.capture_sha256,
+                unlock_hash: observed.account.hash,
+                capture_sha256: observed.capture_sha256,
+            }
         }),
     };
     Ok((checked.bitcoin, document, context))
@@ -1333,9 +1756,17 @@ struct LoadedUnlockReceives {
 impl LoadedNomUnlock {
     fn evidence(&self) -> Option<nom_point_lock::unlock::Evidence<'_>> {
         let confirmation = self.confirmation.as_ref()?;
-        Some(nom_point_lock::unlock::Evidence { send: &self.verified,
-            contract_receive: confirmation.contract_receive.as_ref().map(LoadedNomReceive::capture),
-            recipient_receive: confirmation.recipient_receive.as_ref().map(LoadedNomReceive::capture) })
+        Some(nom_point_lock::unlock::Evidence {
+            send: &self.verified,
+            contract_receive: confirmation
+                .contract_receive
+                .as_ref()
+                .map(LoadedNomReceive::capture),
+            recipient_receive: confirmation
+                .recipient_receive
+                .as_ref()
+                .map(LoadedNomReceive::capture),
+        })
     }
 }
 
@@ -1346,15 +1777,24 @@ struct LoadedNomReceive {
 
 impl LoadedNomReceive {
     fn read(input: NomReceiveInput) -> Result<Self, &'static str> {
-        let raw = read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
-            InputError::Read => "bitcoin_nom_receive_read",
-            InputError::Size => "bitcoin_nom_receive_size",
-        })?;
-        Ok(Self { raw, sha256: input.sha256.0 })
+        let raw =
+            read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| {
+                match failure {
+                    InputError::Read => "bitcoin_nom_receive_read",
+                    InputError::Size => "bitcoin_nom_receive_size",
+                }
+            })?;
+        Ok(Self {
+            raw,
+            sha256: input.sha256.0,
+        })
     }
 
     fn capture(&self) -> nom_point_lock::Capture<'_> {
-        nom_point_lock::Capture { bytes: &self.raw, expected_sha256: self.sha256 }
+        nom_point_lock::Capture {
+            bytes: &self.raw,
+            expected_sha256: self.sha256,
+        }
     }
 }
 
@@ -1367,35 +1807,71 @@ struct LoadedNomReclaim {
 
 impl LoadedNomReclaim {
     fn read(input: NomReclaimInput) -> Result<Self, &'static str> {
-        let raw = read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
-            InputError::Read => "bitcoin_nom_reclaim_read",
-            InputError::Size => "bitcoin_nom_reclaim_size",
-        })?;
-        Ok(Self { send: LoadedNomReceive { raw, sha256: input.sha256.0 }, block_hash: input.block_hash.0,
-            contract_receive: input.contract_receive.map(LoadedNomReceive::read).transpose()?,
-            funder_receive: input.funder_receive.map(LoadedNomReceive::read).transpose()? })
+        let raw =
+            read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| {
+                match failure {
+                    InputError::Read => "bitcoin_nom_reclaim_read",
+                    InputError::Size => "bitcoin_nom_reclaim_size",
+                }
+            })?;
+        Ok(Self {
+            send: LoadedNomReceive {
+                raw,
+                sha256: input.sha256.0,
+            },
+            block_hash: input.block_hash.0,
+            contract_receive: input
+                .contract_receive
+                .map(LoadedNomReceive::read)
+                .transpose()?,
+            funder_receive: input
+                .funder_receive
+                .map(LoadedNomReceive::read)
+                .transpose()?,
+        })
     }
 
     fn evidence(&self) -> nom_point_lock::reclaim::Evidence<'_> {
-        nom_point_lock::reclaim::Evidence { send: self.send.capture(), block_hash: self.block_hash,
-            contract_receive: self.contract_receive.as_ref().map(LoadedNomReceive::capture),
-            funder_receive: self.funder_receive.as_ref().map(LoadedNomReceive::capture) }
+        nom_point_lock::reclaim::Evidence {
+            send: self.send.capture(),
+            block_hash: self.block_hash,
+            contract_receive: self
+                .contract_receive
+                .as_ref()
+                .map(LoadedNomReceive::capture),
+            funder_receive: self.funder_receive.as_ref().map(LoadedNomReceive::capture),
+        }
     }
 }
 
-fn read_nom_unlock(matched: &nom_point_lock::MatchedCreate, input: NomUnlockInput) -> Result<LoadedNomUnlock, &'static str> {
+fn read_nom_unlock(
+    matched: &nom_point_lock::MatchedCreate,
+    input: NomUnlockInput,
+) -> Result<LoadedNomUnlock, &'static str> {
     use nom_point_lock::unlock::Error;
-    let bytes = read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| match failure {
-        InputError::Read => "bitcoin_nom_unlock_read",
-        InputError::Size => "bitcoin_nom_unlock_size",
-    })?;
-    let verified = matched.verify_unlock(input.block_hash.0, nom_point_lock::Capture { bytes: &bytes, expected_sha256: input.sha256.0 })
+    let bytes =
+        read_bounded(&input.block, nom_point_lock::MAX_CAPTURE_BYTES).map_err(|failure| {
+            match failure {
+                InputError::Read => "bitcoin_nom_unlock_read",
+                InputError::Size => "bitcoin_nom_unlock_size",
+            }
+        })?;
+    let verified = matched
+        .verify_unlock(
+            input.block_hash.0,
+            nom_point_lock::Capture {
+                bytes: &bytes,
+                expected_sha256: input.sha256.0,
+            },
+        )
         .map_err(|error| match error {
             Error::CaptureSize => "bitcoin_nom_unlock_size",
             Error::CaptureDigest => "bitcoin_nom_unlock_digest",
             Error::Rpc(_) => "bitcoin_nom_unlock_parse",
             Error::AccountProfile => "bitcoin_nom_unlock_account_profile",
-            Error::Authorization | Error::AccountSignature(_) => "bitcoin_nom_unlock_account_authorization",
+            Error::Authorization | Error::AccountSignature(_) => {
+                "bitcoin_nom_unlock_account_authorization"
+            }
             Error::CallEncoding => "bitcoin_nom_unlock_encoding",
             Error::Entry => "bitcoin_nom_unlock_entry",
             Error::Recipient => "bitcoin_nom_unlock_recipient",
@@ -1403,13 +1879,22 @@ fn read_nom_unlock(matched: &nom_point_lock::MatchedCreate, input: NomUnlockInpu
         })?;
     let confirmation = if let Some(captures) = input.confirmation {
         Some(LoadedUnlockReceives {
-            contract_receive: captures.contract_receive.map(LoadedNomReceive::read).transpose()?,
-            recipient_receive: captures.recipient_receive.map(LoadedNomReceive::read).transpose()?,
+            contract_receive: captures
+                .contract_receive
+                .map(LoadedNomReceive::read)
+                .transpose()?,
+            recipient_receive: captures
+                .recipient_receive
+                .map(LoadedNomReceive::read)
+                .transpose()?,
         })
     } else {
         None
     };
-    Ok(LoadedNomUnlock { verified, confirmation })
+    Ok(LoadedNomUnlock {
+        verified,
+        confirmation,
+    })
 }
 
 fn nom_unlock_report(checked: nom_point_lock::unlock::Report) -> Value {
@@ -1431,22 +1916,33 @@ fn nom_account(account: AccountHeader) -> Value {
     json!({"address":hex(&account.address),"height":account.height,"hash":hex(&account.hash)})
 }
 
-fn attach_unlock_confirmation(document: &mut Value, mut selected: Value, checked: &nom_point_lock::unlock::SelectedReview) {
+fn attach_unlock_confirmation(
+    document: &mut Value,
+    mut selected: Value,
+    checked: &nom_point_lock::unlock::SelectedReview,
+) {
     use nom_point_lock::unlock::Progress;
     use payout::Observation::*;
 
     selected["canonicality"] = json!("not_established");
     selected["finality"] = json!("not_established");
     selected["action_permission"] = json!("none");
-    selected["contract_receive_sha256"] = json!(checked.contract_receive_sha256.map(|digest| hex(&digest)));
-    selected["recipient_receive_sha256"] = json!(checked.recipient_receive_sha256.map(|digest| hex(&digest)));
+    selected["contract_receive_sha256"] =
+        json!(checked.contract_receive_sha256.map(|digest| hex(&digest)));
+    selected["recipient_receive_sha256"] =
+        json!(checked.recipient_receive_sha256.map(|digest| hex(&digest)));
     let status = match checked.progress {
         Progress::FundingNotEstablished => "funding_not_established",
         Progress::SendOutsideView => {
             document["confirmation"] = json!("send_outside_view");
             "send_outside_view"
         }
-        Progress::InView { included_at, confirming_timestamp, before_expiry, payout } => {
+        Progress::InView {
+            included_at,
+            confirming_timestamp,
+            before_expiry,
+            payout,
+        } => {
             document["confirmation"] = json!("send_in_selected_view");
             selected["send_included_at"] = momentum(included_at);
             selected["confirming_timestamp"] = json!(confirming_timestamp);
@@ -1454,12 +1950,18 @@ fn attach_unlock_confirmation(document: &mut Value, mut selected: Value, checked
             let payout_status = match payout {
                 OutsideView(_) => "contract_receive_outside_view",
                 AwaitingContractReceive => "awaiting_contract_receive",
-                MethodErrorInView { parent, included_at } => {
+                MethodErrorInView {
+                    parent,
+                    included_at,
+                } => {
                     document["receive_execution"] = json!("method_error_in_selected_view");
-                    selected["contract_receive"] = json!({"account":nom_account(parent),"included_at":momentum(included_at)});
+                    selected["contract_receive"] =
+                        json!({"account":nom_account(parent),"included_at":momentum(included_at)});
                     "method_error_in_view"
                 }
-                PayoutInView(paid) | RecipientOutsideView { payout: paid, .. } | RecipientInView { payout: paid, .. } => {
+                PayoutInView(paid)
+                | RecipientOutsideView { payout: paid, .. }
+                | RecipientInView { payout: paid, .. } => {
                     document["receive_execution"] = json!("success_in_selected_view");
                     document["payout"] = json!("contract_send_in_selected_view");
                     selected["contract_receive"] = json!({"account":nom_account(paid.parent),"included_at":momentum(paid.included_at)});
@@ -1469,7 +1971,11 @@ fn attach_unlock_confirmation(document: &mut Value, mut selected: Value, checked
                             selected["recipient_receive"] = json!({"account":nom_account(receipt)});
                             "recipient_receive_outside_view"
                         }
-                        RecipientInView { receipt, included_at, .. } => {
+                        RecipientInView {
+                            receipt,
+                            included_at,
+                            ..
+                        } => {
                             selected["recipient_receive"] = json!({"account":nom_account(receipt),"included_at":momentum(included_at)});
                             "recipient_receive_in_view"
                         }
@@ -1484,7 +1990,10 @@ fn attach_unlock_confirmation(document: &mut Value, mut selected: Value, checked
     document["selected_view"] = selected;
 }
 
-fn nom_reclaim_report(view: bitcoin_settlement::NomView, checked: &nom_point_lock::reclaim::SelectedReview) -> Value {
+fn nom_reclaim_report(
+    view: bitcoin_settlement::NomView,
+    checked: &nom_point_lock::reclaim::SelectedReview,
+) -> Value {
     use payout::Observation::*;
     use reclaim::Progress;
 
@@ -1496,8 +2005,12 @@ fn nom_reclaim_report(view: bitcoin_settlement::NomView, checked: &nom_point_loc
         "canonicality":"not_established","finality":"not_established","action_permission":"none",
     });
     match view {
-        bitcoin_settlement::NomView::History { checkpoint, .. } => report["checkpoint"] = json!(hex(&checkpoint.digest)),
-        bitcoin_settlement::NomView::Archive { manifest_sha256, .. } => {
+        bitcoin_settlement::NomView::History { checkpoint, .. } => {
+            report["checkpoint"] = json!(hex(&checkpoint.digest))
+        }
+        bitcoin_settlement::NomView::Archive {
+            manifest_sha256, ..
+        } => {
             report["archive_manifest_sha256"] = json!(hex(&manifest_sha256));
         }
     }
@@ -1505,16 +2018,25 @@ fn nom_reclaim_report(view: bitcoin_settlement::NomView, checked: &nom_point_loc
         Progress::AwaitingFundingAcceptance => "funding_not_established",
         Progress::AwaitingReclaimSend => "awaiting_reclaim_send",
         Progress::SendOutsideView(_) => "reclaim_outside_view",
-        Progress::InView { send_included_at, refund } => {
+        Progress::InView {
+            send_included_at,
+            refund,
+        } => {
             report["send_included_at"] = momentum(send_included_at);
             match refund {
                 OutsideView(_) => "contract_receive_outside_view",
                 AwaitingContractReceive => "awaiting_contract_receive",
-                MethodErrorInView { parent, included_at } => {
-                    report["contract_receive"] = json!({"account":nom_account(parent),"included_at":momentum(included_at)});
+                MethodErrorInView {
+                    parent,
+                    included_at,
+                } => {
+                    report["contract_receive"] =
+                        json!({"account":nom_account(parent),"included_at":momentum(included_at)});
                     "method_error_in_view"
                 }
-                PayoutInView(paid) | RecipientOutsideView { payout: paid, .. } | RecipientInView { payout: paid, .. } => {
+                PayoutInView(paid)
+                | RecipientOutsideView { payout: paid, .. }
+                | RecipientInView { payout: paid, .. } => {
                     report["contract_receive"] = json!({"account":nom_account(paid.parent),"included_at":momentum(paid.included_at)});
                     report["refund_send"] = nom_account(paid.child);
                     match refund {
@@ -1522,7 +2044,11 @@ fn nom_reclaim_report(view: bitcoin_settlement::NomView, checked: &nom_point_loc
                             report["funder_receive"] = json!({"account":nom_account(receipt)});
                             "funder_receive_outside_view"
                         }
-                        RecipientInView { receipt, included_at, .. } => {
+                        RecipientInView {
+                            receipt,
+                            included_at,
+                            ..
+                        } => {
                             report["funder_receive"] = json!({"account":nom_account(receipt),"included_at":momentum(included_at)});
                             "funder_receive_in_view"
                         }
@@ -1541,24 +2067,42 @@ fn review_nom_confirmation(
     chain_id: u64,
     input: NomConfirmationInput,
     resolution: nom_point_lock::ResolutionEvidence<'_>,
-) -> Result<(AnchorPin, nom_point_lock::ConfirmationReview, Option<PatchWindowPin>), &'static str> {
+) -> Result<
+    (
+        AnchorPin,
+        nom_point_lock::ConfirmationReview,
+        Option<PatchWindowPin>,
+    ),
+    &'static str,
+> {
     let (anchor, pins) = input.history.selection(chain_id);
-    let producers = config::computed_producer_pins(anchor, &pins).map_err(|_| "bitcoin_nom_producer_pins")?;
+    let producers =
+        config::computed_producer_pins(anchor, &pins).map_err(|_| "bitcoin_nom_producer_pins")?;
     if producers.digest() != input.producer_selection.0 {
         return Err("bitcoin_nom_producer_selection");
     }
     let head = input.expected_head.0;
-    let history = ViewHistory::open_pinned_for_review(&input.view_history, anchor, producers, Some(head))
-        .map_err(|_| "bitcoin_nom_view_history")?;
+    let history =
+        ViewHistory::open_pinned_for_review(&input.view_history, anchor, producers, Some(head))
+            .map_err(|_| "bitcoin_nom_view_history")?;
     let receive = input.receive.map(LoadedNomReceive::read).transpose()?;
     let capture = receive.as_ref().map(LoadedNomReceive::capture);
-    let window = input.entry_patch_window.as_deref().map(PatchWindow::load).transpose()?;
+    let window = input
+        .entry_patch_window
+        .as_deref()
+        .map(PatchWindow::load)
+        .transpose()?;
     let patches = window.as_ref().map(PatchWindow::patches);
-    let confirmed = matched.review_in_history_with_resolution(&history, head, capture, patches.as_deref(), resolution)
+    let confirmed = matched
+        .review_in_history_with_resolution(&history, head, capture, patches.as_deref(), resolution)
         .map_err(nom_confirmation_error)?;
-    let pin = window.as_ref().zip(patches.as_ref()).map(|(window, patches)| PatchWindowPin {
-        digest: window.digest, count: patches.len(),
-    });
+    let pin = window
+        .as_ref()
+        .zip(patches.as_ref())
+        .map(|(window, patches)| PatchWindowPin {
+            digest: window.digest,
+            count: patches.len(),
+        });
     Ok((anchor, confirmed, pin))
 }
 
@@ -1568,14 +2112,21 @@ struct PatchWindowPin {
 }
 
 fn attach_nom_confirmation(
-    document: &mut Value, anchor: AnchorPin, checked: &nom_point_lock::ConfirmationReview, window: Option<PatchWindowPin>,
+    document: &mut Value,
+    anchor: AnchorPin,
+    checked: &nom_point_lock::ConfirmationReview,
+    window: Option<PatchWindowPin>,
 ) {
-    attach_create_confirmation(document, checked.observation, json!({
-        "source_id":hex(&anchor.source_id), "anchor":momentum(anchor.anchor),
-        "checkpoint":hex(&checked.checkpoint.digest), "snapshot":hex(&checked.checkpoint.snapshot),
-        "tip":momentum(checked.checkpoint.tip), "producer_selection":hex(&checked.producer_selection),
-        "receive_capture_sha256":checked.receive_capture_sha256.map(|hash| hex(&hash)),
-    }));
+    attach_create_confirmation(
+        document,
+        checked.observation,
+        json!({
+            "source_id":hex(&anchor.source_id), "anchor":momentum(anchor.anchor),
+            "checkpoint":hex(&checked.checkpoint.digest), "snapshot":hex(&checked.checkpoint.snapshot),
+            "tip":momentum(checked.checkpoint.tip), "producer_selection":hex(&checked.producer_selection),
+            "receive_capture_sha256":checked.receive_capture_sha256.map(|hash| hex(&hash)),
+        }),
+    );
     if let (Some(entry), Some(window)) = (&checked.entry_state, window) {
         document["selected_view"]["entry_state"] = json!({
             "scope":"producer_pinned_selected_view",
@@ -1592,18 +2143,40 @@ fn attach_nom_confirmation(
 fn attach_create_confirmation(document: &mut Value, observation: Observation, mut selected: Value) {
     let (status, send, receive, executed) = match observation {
         Observation::SendOutsideView(_) => ("send_outside_view", None, None, false),
-        Observation::AwaitingReceive { send_included_at } =>
-            ("awaiting_receive", Some(send_included_at), None, false),
-        Observation::ReceiveOutsideView { send_included_at, receive } =>
-            ("receive_outside_view", Some(send_included_at),
-                Some(json!({"height":receive.height,"hash":hex(&receive.hash)})), false),
-        Observation::AcceptedInView { send_included_at, receive, receive_included_at } =>
-            ("accepted_in_view", Some(send_included_at),
-                Some(json!({"height":receive.height,"hash":hex(&receive.hash),
-                    "included_at":momentum(receive_included_at)})), true),
+        Observation::AwaitingReceive { send_included_at } => {
+            ("awaiting_receive", Some(send_included_at), None, false)
+        }
+        Observation::ReceiveOutsideView {
+            send_included_at,
+            receive,
+        } => (
+            "receive_outside_view",
+            Some(send_included_at),
+            Some(json!({"height":receive.height,"hash":hex(&receive.hash)})),
+            false,
+        ),
+        Observation::AcceptedInView {
+            send_included_at,
+            receive,
+            receive_included_at,
+        } => (
+            "accepted_in_view",
+            Some(send_included_at),
+            Some(json!({"height":receive.height,"hash":hex(&receive.hash),
+                    "included_at":momentum(receive_included_at)})),
+            true,
+        ),
     };
-    document["confirmation"] = json!(if send.is_some() { "send_in_selected_view" } else { "send_outside_view" });
-    document["receive_execution"] = json!(if executed { "success_in_selected_view" } else { "not_established" });
+    document["confirmation"] = json!(if send.is_some() {
+        "send_in_selected_view"
+    } else {
+        "send_outside_view"
+    });
+    document["receive_execution"] = json!(if executed {
+        "success_in_selected_view"
+    } else {
+        "not_established"
+    });
     selected["status"] = json!(status);
     selected["send_included_at"] = json!(send.map(momentum));
     selected["receive"] = json!(receive);
@@ -1628,7 +2201,9 @@ fn nom_confirmation_error(failure: nom_point_lock::ConfirmationError) -> &'stati
         ConfirmError::Selection => "bitcoin_nom_view_selection",
         ConfirmError::ReceiveCapture => "bitcoin_nom_receive_digest",
         ConfirmError::Funding(funding::Error::ExecutionStatus) => "bitcoin_nom_receive_status",
-        ConfirmError::Funding(funding::Error::ExpiredAtConfirmation) => "bitcoin_nom_receive_expiry",
+        ConfirmError::Funding(funding::Error::ExpiredAtConfirmation) => {
+            "bitcoin_nom_receive_expiry"
+        }
         ConfirmError::Funding(_) => "bitcoin_nom_receive_context",
         ConfirmError::EntryPatch(error) => entry_patch::patch_error(error),
         ConfirmError::Unlock(error) => {
@@ -1648,10 +2223,13 @@ fn nom_confirmation_error(failure: nom_point_lock::ConfirmationError) -> &'stati
             match error {
                 Capture => "bitcoin_nom_reclaim_capture_digest_or_size",
                 MissingContractReceive => "bitcoin_nom_reclaim_contract_receive_required",
-                Reclaim(reclaim::Error::FundingAfterReclaim | reclaim::Error::ContractOrder) =>
-                    "bitcoin_nom_reclaim_funding_order",
+                Reclaim(reclaim::Error::FundingAfterReclaim | reclaim::Error::ContractOrder) => {
+                    "bitcoin_nom_reclaim_funding_order"
+                }
                 Reclaim(reclaim::Error::ReclaimNotDue) => "bitcoin_nom_reclaim_before_expiry",
-                Reclaim(reclaim::Error::Authorization | reclaim::Error::Send(_)) => "bitcoin_nom_reclaim_account_authorization",
+                Reclaim(reclaim::Error::Authorization | reclaim::Error::Send(_)) => {
+                    "bitcoin_nom_reclaim_account_authorization"
+                }
                 Reclaim(reclaim::Error::Payout(_)) => "bitcoin_nom_reclaim_payout",
                 Reclaim(_) => "bitcoin_nom_reclaim_profile",
             }
@@ -1669,7 +2247,9 @@ fn nom_point_lock_error(failure: nom_point_lock::Error) -> &'static str {
         NomError::CaptureDigest => "bitcoin_nom_create_digest",
         NomError::Create(funding::Error::SendProfile) => "bitcoin_nom_create_profile",
         NomError::Create(funding::Error::CreateArguments) => "bitcoin_nom_create_arguments",
-        NomError::Create(funding::Error::Authorization | funding::Error::Send(_)) => "bitcoin_nom_create_authorization",
+        NomError::Create(funding::Error::Authorization | funding::Error::Send(_)) => {
+            "bitcoin_nom_create_authorization"
+        }
         NomError::Create(_) => "bitcoin_nom_create",
     }
 }
@@ -1693,26 +2273,52 @@ fn claim_error(failure: claim_template::Error) -> &'static str {
 }
 
 fn review_window(
-    pin: HeaderWindowInput, funding: &funding_proof::MatchedOutput,
-    claim: Option<spend_capture::Inclusion>, refund: Option<spend_capture::Inclusion>,
+    pin: HeaderWindowInput,
+    funding: &funding_proof::MatchedOutput,
+    claim: Option<spend_capture::Inclusion>,
+    refund: Option<spend_capture::Inclusion>,
 ) -> Result<ProofView, &'static str> {
     let anchor = refund_context::Anchor {
         height: pin.anchor_height,
-        block_hash: hex(&pin.anchor_hash.0).parse().map_err(|_| "bitcoin_header_anchor")?,
+        block_hash: hex(&pin.anchor_hash.0)
+            .parse()
+            .map_err(|_| "bitcoin_header_anchor")?,
     };
-    let tip = hex(&pin.tip_hash.0).parse().map_err(|_| "bitcoin_header_tip")?;
-    let bytes = read_bounded(&pin.headers, refund_context::MAX_HEADER_WINDOW_BYTES).map_err(|failure| match failure {
-        InputError::Read => "bitcoin_header_window_read",
-        InputError::Size => "bitcoin_header_window_size",
-    })?;
-    let selected = refund_context::review_spends_with_policy(&bytes, anchor, tip, funding, claim, refund, pin.validation)
-        .map_err(refund_error)?;
-    let archive = pin.block_archive.map(|pins| review_block_archive(&pins, &bytes, &selected.window, funding)).transpose()?;
-    Ok(ProofView { selected, headers: bytes, archive })
+    let tip = hex(&pin.tip_hash.0)
+        .parse()
+        .map_err(|_| "bitcoin_header_tip")?;
+    let bytes =
+        read_bounded(&pin.headers, refund_context::MAX_HEADER_WINDOW_BYTES).map_err(|failure| {
+            match failure {
+                InputError::Read => "bitcoin_header_window_read",
+                InputError::Size => "bitcoin_header_window_size",
+            }
+        })?;
+    let selected = refund_context::review_spends_with_policy(
+        &bytes,
+        anchor,
+        tip,
+        funding,
+        claim,
+        refund,
+        pin.validation,
+    )
+    .map_err(refund_error)?;
+    let archive = pin
+        .block_archive
+        .map(|pins| review_block_archive(&pins, &bytes, &selected.window, funding))
+        .transpose()?;
+    Ok(ProofView {
+        selected,
+        headers: bytes,
+        archive,
+    })
 }
 
 fn review_block_archive(
-    pins: &[ArchiveBlockInput], headers: &[u8], window: &refund_context::Window,
+    pins: &[ArchiveBlockInput],
+    headers: &[u8],
+    window: &refund_context::Window,
     funding: &funding_proof::MatchedOutput,
 ) -> Result<funding_spends::Review, &'static str> {
     let coverage = (window.tip.height - window.funding_height) as usize + 1;
@@ -1722,24 +2328,39 @@ fn review_block_archive(
     let mut remaining = funding_spends::MAX_ARCHIVE_BYTES;
     let mut captures = Vec::with_capacity(pins.len());
     for pin in pins {
-        let hash = hex(&pin.block_hash.0).parse().map_err(|_| "bitcoin_spend_archive_block_hash")?;
+        let hash = hex(&pin.block_hash.0)
+            .parse()
+            .map_err(|_| "bitcoin_spend_archive_block_hash")?;
         let limit = remaining.min(spend_capture::MAX_BLOCK_BYTES);
         let bytes = read_bounded(&pin.raw_block, limit).map_err(|error| match error {
             InputError::Read => "bitcoin_spend_archive_read",
             InputError::Size => "bitcoin_spend_archive_size",
         })?;
         remaining -= bytes.len();
-        captures.push((pin.height, OwnedBlockCapture { hash, bytes, sha256: pin.sha256.0 }));
+        captures.push((
+            pin.height,
+            OwnedBlockCapture {
+                hash,
+                bytes,
+                sha256: pin.sha256.0,
+            },
+        ));
     }
-    let blocks: Vec<_> = captures.iter().map(|(height, block)| funding_spends::BlockPin {
-        height: *height, block: block.capture(),
-    }).collect();
+    let blocks: Vec<_> = captures
+        .iter()
+        .map(|(height, block)| funding_spends::BlockPin {
+            height: *height,
+            block: block.capture(),
+        })
+        .collect();
     funding_spends::review(funding, window, headers, &blocks).map_err(spend_archive_error)
 }
 
 fn spend_archive_report(
-    window: refund_context::Window, checked: &funding_spends::Review,
-    claim: Option<funding_spends::TransactionIdentity>, refund: Option<funding_spends::TransactionIdentity>,
+    window: refund_context::Window,
+    checked: &funding_spends::Review,
+    claim: Option<funding_spends::TransactionIdentity>,
+    refund: Option<funding_spends::TransactionIdentity>,
 ) -> Value {
     use funding_spends::CaptureMatch;
 
@@ -1782,8 +2403,14 @@ fn spend_archive_error(error: funding_spends::Error) -> &'static str {
         ArchiveError::Coverage => "bitcoin_spend_archive_coverage",
         ArchiveError::Size => "bitcoin_spend_archive_size",
         ArchiveError::BlockPosition(_) => "bitcoin_spend_archive_position",
-        ArchiveError::Block { error: BlockError::BlockDigest, .. } => "bitcoin_spend_archive_digest",
-        ArchiveError::Block { error: BlockError::BlockWitnessCommitment, .. } => "bitcoin_spend_archive_witness_commitment",
+        ArchiveError::Block {
+            error: BlockError::BlockDigest,
+            ..
+        } => "bitcoin_spend_archive_digest",
+        ArchiveError::Block {
+            error: BlockError::BlockWitnessCommitment,
+            ..
+        } => "bitcoin_spend_archive_witness_commitment",
         ArchiveError::Block { .. } => "bitcoin_spend_archive_block",
         ArchiveError::FundingPosition => "bitcoin_spend_archive_funding_position",
         ArchiveError::FundingCapture => "bitcoin_spend_archive_funding_capture",

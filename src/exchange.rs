@@ -1,15 +1,23 @@
 //! Relate both funding and payout paths without advancing the recovery journal.
 
-use crate::{Hash, JournalEvidence, RecoveryJournal, funding, payout, view::{self, Leg, MomentumId, Relation, View},
-    view_history::{self, Checkpoint, ViewHistory}};
+use crate::{
+    Hash, JournalEvidence, RecoveryJournal, funding, payout,
+    view::{self, Leg, MomentumId, Relation, View},
+    view_history::{self, Checkpoint, ViewHistory},
+};
 
 mod capture;
 mod collection;
 pub mod resolution;
-pub use capture::{CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence,
-    ResolutionRpcLegEvidence, RetainedCapture, RetainedResolution, RpcEvidence, RpcLegEvidence};
 pub use capture::collection_attempt::AttemptError as CollectionAttemptError;
-pub use collection::{AccountReadProgress, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks, RecoveryPreview};
+pub use capture::{
+    CaptureArchive, CaptureError, ReclaimReceipts, ResolutionRpcEvidence, ResolutionRpcLegEvidence,
+    RetainedCapture, RetainedResolution, RpcEvidence, RpcLegEvidence,
+};
+pub use collection::{
+    AccountReadProgress, Collection, CollectionError, CollectionPlan, LegBlocks, ReclaimBlocks,
+    RecoveryPreview,
+};
 
 #[derive(Clone, Copy)]
 pub struct LegEvidence<'a> {
@@ -38,7 +46,11 @@ pub struct Error {
 pub enum Progress {
     AwaitingFundingAcceptance,
     AwaitingRetainedUnlock,
-    Payout { unlock_hash: Hash, unlock_included_at: Option<MomentumId>, observation: payout::Observation },
+    Payout {
+        unlock_hash: Hash,
+        unlock_included_at: Option<MomentumId>,
+        observation: payout::Observation,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,16 +130,30 @@ struct Confirmations {
 impl From<LegObservation> for Confirmations {
     fn from(leg: LegObservation) -> Self {
         let mut result = Self::default();
-        if let funding::Observation::AcceptedInView { receive_included_at, .. } = leg.funding {
+        if let funding::Observation::AcceptedInView {
+            receive_included_at,
+            ..
+        } = leg.funding
+        {
             result.funding = Some(receive_included_at);
         }
-        if let Progress::Payout { unlock_included_at, observation, .. } = leg.unlock {
+        if let Progress::Payout {
+            unlock_included_at,
+            observation,
+            ..
+        } = leg.unlock
+        {
             result.unlock = unlock_included_at;
             match observation {
-                payout::Observation::PayoutInView(paid) | payout::Observation::RecipientOutsideView { payout: paid, .. } => {
+                payout::Observation::PayoutInView(paid)
+                | payout::Observation::RecipientOutsideView { payout: paid, .. } => {
                     result.payout = Some(paid.included_at);
                 }
-                payout::Observation::RecipientInView { payout, included_at, .. } => {
+                payout::Observation::RecipientInView {
+                    payout,
+                    included_at,
+                    ..
+                } => {
                     result.payout = Some(payout.included_at);
                     result.recipient = Some(included_at);
                 }
@@ -166,11 +192,19 @@ pub fn observed_exchange(
     long: Option<LegEvidence<'_>>,
 ) -> Result<Observation, Error> {
     let check = |leg, evidence: Option<LegEvidence<'_>>| {
-        evidence.map(|proof| observe_leg(journal.evidence(), view, leg, funding, assets, proof)
-                .map(|(observation, _)| observation))
-            .transpose().map_err(|cause| Error { leg, cause })
+        evidence
+            .map(|proof| {
+                observe_leg(journal.evidence(), view, leg, funding, assets, proof)
+                    .map(|(observation, _)| observation)
+            })
+            .transpose()
+            .map_err(|cause| Error { leg, cause })
     };
-    Ok(Observation { tip: view.tip(), short: check(Leg::Short, short)?, long: check(Leg::Long, long)? })
+    Ok(Observation {
+        tip: view.tip(),
+        short: check(Leg::Short, short)?,
+        long: check(Leg::Long, long)?,
+    })
 }
 
 /// Replay the same evidence at a recorded baseline and the retained head.
@@ -184,9 +218,24 @@ pub fn reconcile_exchange(
     short: Option<LegEvidence<'_>>,
     long: Option<LegEvidence<'_>>,
 ) -> Result<Reconciliation, ReconcileError> {
-    let pair = history.checked_pair(previous_digest).map_err(ReconcileError::History)?.ok_or(ReconcileError::EmptyHistory)?;
-    let transition = observe_transition(journal, &pair.before, pair.after.as_ref().unwrap_or(&pair.before), funding, assets, short, long)?;
-    Ok(Reconciliation { previous: pair.previous, head: pair.head, transition })
+    let pair = history
+        .checked_pair(previous_digest)
+        .map_err(ReconcileError::History)?
+        .ok_or(ReconcileError::EmptyHistory)?;
+    let transition = observe_transition(
+        journal,
+        &pair.before,
+        pair.after.as_ref().unwrap_or(&pair.before),
+        funding,
+        assets,
+        short,
+        long,
+    )?;
+    Ok(Reconciliation {
+        previous: pair.previous,
+        head: pair.head,
+        transition,
+    })
 }
 
 fn observe_transition(
@@ -199,11 +248,19 @@ fn observe_transition(
     long: Option<LegEvidence<'_>>,
 ) -> Result<Transition, ReconcileError> {
     let relation = after.relation_to(before).map_err(ReconcileError::View)?;
-    let previous = observed_exchange(journal, before, funding, assets, short, long).map_err(ReconcileError::Previous)?;
-    let current = if relation == Relation::Same { previous } else {
-        observed_exchange(journal, after, funding, assets, short, long).map_err(ReconcileError::Current)?
+    let previous = observed_exchange(journal, before, funding, assets, short, long)
+        .map_err(ReconcileError::Previous)?;
+    let current = if relation == Relation::Same {
+        previous
+    } else {
+        observed_exchange(journal, after, funding, assets, short, long)
+            .map_err(ReconcileError::Current)?
     };
-    Ok(Transition { relation, previous, current })
+    Ok(Transition {
+        relation,
+        previous,
+        current,
+    })
 }
 
 fn observe_leg(
@@ -214,13 +271,33 @@ fn observe_leg(
     assets: &payout::Opening,
     evidence: LegEvidence<'_>,
 ) -> Result<(LegObservation, MomentumId), LegError> {
-    let (funding, acknowledgment) = funding::observe_with_acknowledgment(journal.terms, view, leg, funding_terms, assets,
-        evidence.create, evidence.create_receive).map_err(LegError::Funding)?;
+    let (funding, acknowledgment) = funding::observe_with_acknowledgment(
+        journal.terms,
+        view,
+        leg,
+        funding_terms,
+        assets,
+        evidence.create,
+        evidence.create_receive,
+    )
+    .map_err(LegError::Funding)?;
     let result = |unlock| (LegObservation { funding, unlock }, acknowledgment);
-    let funding::Observation::AcceptedInView { receive, receive_included_at, .. } = funding else {
+    let funding::Observation::AcceptedInView {
+        receive,
+        receive_included_at,
+        ..
+    } = funding
+    else {
         return Ok(result(Progress::AwaitingFundingAcceptance));
     };
-    let checked = match payout::checked_payout(journal, view, leg, assets, evidence.unlock_receive, evidence.recipient_receive) {
+    let checked = match payout::checked_payout(
+        journal,
+        view,
+        leg,
+        assets,
+        evidence.unlock_receive,
+        evidence.recipient_receive,
+    ) {
         Ok(checked) => checked,
         Err(payout::Error::View(view::Error::MissingSend)) => {
             return Ok(result(Progress::AwaitingRetainedUnlock));
@@ -232,8 +309,13 @@ fn observe_leg(
         if receive_included_at.height > included.height {
             return Err(LegError::FundingAfterUnlock);
         }
-        let expires_at = match leg { Leg::Short => funding_terms.short.expires_at, Leg::Long => funding_terms.long.expires_at };
-        let confirmed_at = view.momentum_timestamp(included).ok_or(LegError::ContractOrder)?;
+        let expires_at = match leg {
+            Leg::Short => funding_terms.short.expires_at,
+            Leg::Long => funding_terms.long.expires_at,
+        };
+        let confirmed_at = view
+            .momentum_timestamp(included)
+            .ok_or(LegError::ContractOrder)?;
         if confirmed_at >= expires_at {
             return Err(LegError::UnlockExpired);
         }

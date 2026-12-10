@@ -9,8 +9,11 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, log::{LockedFile, open_directory, private_file_options, private_regular, same_inode},
-    scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Receipt, contains_capture}};
+use crate::{
+    Hash,
+    log::{LockedFile, open_directory, private_file_options, private_regular, same_inode},
+    scan::{MAX_REPLY_BYTES, MAX_REQUEST_BYTES, Receipt, contains_capture},
+};
 
 const MAGIC: &[u8] = b"PTLC-NOM-RPC-EXCHANGE-v1\0";
 const HEADER: usize = MAGIC.len() + 5 * 32 + 2 * 4;
@@ -31,7 +34,10 @@ pub struct FileFingerprint {
 
 impl FileFingerprint {
     pub(crate) fn of(bytes: &[u8]) -> Self {
-        Self { sha256: Sha256::digest(bytes).into(), bytes: bytes.len() }
+        Self {
+            sha256: Sha256::digest(bytes).into(),
+            bytes: bytes.len(),
+        }
     }
 }
 
@@ -40,7 +46,8 @@ fn invalid() -> io::Error {
 }
 
 fn check_exchange(receipt: &Receipt, request: &[u8], reply: &[u8]) -> io::Result<()> {
-    if request.len() > MAX_REQUEST_BYTES || reply.len() > MAX_REPLY_BYTES
+    if request.len() > MAX_REQUEST_BYTES
+        || reply.len() > MAX_REPLY_BYTES
         || receipt.source_id == [0; 32]
         || <Hash>::from(Sha256::digest(request)) != receipt.request_digest
         || <Hash>::from(Sha256::digest(reply)) != receipt.reply_digest
@@ -71,7 +78,9 @@ fn field<const N: usize>(bytes: &[u8]) -> io::Result<[u8; N]> {
 
 fn decode(bytes: &[u8], selected: &Hash) -> io::Result<StoredExchange> {
     let bytes = bytes.strip_prefix(MAGIC).ok_or_else(invalid)?;
-    let (header, payload) = bytes.split_at_checked(HEADER - MAGIC.len()).ok_or_else(invalid)?;
+    let (header, payload) = bytes
+        .split_at_checked(HEADER - MAGIC.len())
+        .ok_or_else(invalid)?;
     let receipt = Receipt {
         source_id: field(&header[..32])?,
         request_digest: field(&header[32..64])?,
@@ -86,7 +95,11 @@ fn decode(bytes: &[u8], selected: &Hash) -> io::Result<StoredExchange> {
         return Err(invalid());
     }
     check_exchange(&receipt, request, reply)?;
-    Ok(StoredExchange { receipt, request: request.to_vec(), reply: reply.to_vec() })
+    Ok(StoredExchange {
+        receipt,
+        request: request.to_vec(),
+        reply: reply.to_vec(),
+    })
 }
 
 /// Retains one immutable file per matched exchange digest.
@@ -124,7 +137,8 @@ impl PrivateDirectory {
 
     fn check_directory(&self) -> io::Result<()> {
         let directory = fs::symlink_metadata(&self.path)?;
-        if !directory.is_dir() || directory.mode() & 0o077 != 0
+        if !directory.is_dir()
+            || directory.mode() & 0o077 != 0
             || !same_inode(&directory, &self.directory.metadata()?)
         {
             return Err(invalid());
@@ -146,7 +160,10 @@ impl PrivateDirectory {
         if !create && !private_regular(&fs::symlink_metadata(path)?) {
             return Err(invalid());
         }
-        let file = private_file_options().write(true).create_new(create).open(path)?;
+        let file = private_file_options()
+            .write(true)
+            .create_new(create)
+            .open(path)?;
         self.lock_opened(path, file, false)
     }
 
@@ -161,14 +178,24 @@ impl PrivateDirectory {
     fn lock_opened(&self, path: &Path, file: File, shared: bool) -> io::Result<LockedFile> {
         let file = match LockedFile::try_acquire(file, shared) {
             Ok(file) => file,
-            Err(TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::WouldBlock, "RPC exchange is being retained")),
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "RPC exchange is being retained",
+                ));
+            }
             Err(TryLockError::Error(error)) => return Err(error),
         };
         self.check_file(path, &file)?;
         Ok(file)
     }
 
-    pub(crate) fn read_file(&self, path: &Path, file: &LockedFile, maximum: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_file(
+        &self,
+        path: &Path,
+        file: &LockedFile,
+        maximum: usize,
+    ) -> io::Result<Vec<u8>> {
         let mut reader = &**file;
         let mut bytes = Vec::new();
         reader.seek(SeekFrom::Start(0))?;
@@ -214,7 +241,9 @@ impl PrivateDirectory {
 impl ExchangeArchive {
     /// Open an existing private local directory provisioned by the caller.
     pub fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self { directory: PrivateDirectory::open(path)? })
+        Ok(Self {
+            directory: PrivateDirectory::open(path)?,
+        })
     }
 
     /// Recover and verify both exact messages referenced by a journal receipt.

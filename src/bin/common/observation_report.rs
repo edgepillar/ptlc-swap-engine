@@ -1,4 +1,7 @@
-use ptlc_swap_engine::{Status, view::{AccountMembership, MomentumId, Relation}};
+use ptlc_swap_engine::{
+    Status,
+    view::{AccountMembership, MomentumId, Relation},
+};
 use serde_json::{Value, json};
 
 use super::config::hex;
@@ -20,8 +23,13 @@ pub(super) fn momentum(id: MomentumId) -> Value {
 pub(super) fn membership_status(value: AccountMembership) -> Value {
     match value {
         AccountMembership::Unobserved => json!({"status":"outside_selected_view"}),
-        AccountMembership::Included { momentum: id } => json!({"status":"in_selected_view","momentum":momentum(id)}),
-        AccountMembership::DifferentBlock { momentum: id, block_hash } => {
+        AccountMembership::Included { momentum: id } => {
+            json!({"status":"in_selected_view","momentum":momentum(id)})
+        }
+        AccountMembership::DifferentBlock {
+            momentum: id,
+            block_hash,
+        } => {
             json!({"status":"different_block_at_position","momentum":momentum(id),"block_hash":hex(&block_hash)})
         }
     }

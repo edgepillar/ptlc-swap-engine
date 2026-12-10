@@ -1,6 +1,9 @@
 use ptlc_swap_engine::{
     PreparedTerms, RecoveryJournal,
-    exchange::{LegEvidence, Progress, resolution::{self, ArchiveError, Evidence, LegResolution, Resolution}},
+    exchange::{
+        LegEvidence, Progress,
+        resolution::{self, ArchiveError, Evidence, LegResolution, Resolution},
+    },
     funding,
     payout::CreditEvidence,
     view::{MomentumId, PinnedArchive},
@@ -9,7 +12,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-use super::{Agreement, CheckedHandoffCapture, HandoffCapture, Hex, RecordedSettlement, config, hex, momentum};
+use super::{
+    Agreement, CheckedHandoffCapture, HandoffCapture, Hex, RecordedSettlement, config, hex,
+    momentum,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,13 +85,18 @@ impl CheckedLeg {
             return Err("settlement_credit_link");
         }
         let funding::Observation::AcceptedInView {
-            send_included_at, receive, receive_included_at,
+            send_included_at,
+            receive,
+            receive_included_at,
         } = end.unlock.funding
         else {
             return Err("settlement_funding");
         };
-        let Progress::Payout { unlock_hash, unlock_included_at: Some(unlock_momentum), .. } =
-            end.unlock.unlock
+        let Progress::Payout {
+            unlock_hash,
+            unlock_included_at: Some(unlock_momentum),
+            ..
+        } = end.unlock.unlock
         else {
             return Err("settlement_unclaimed");
         };
@@ -110,9 +121,14 @@ impl CheckedLeg {
 }
 
 impl FixedRecipientSettlement {
-    pub(super) fn review_recorded(&self, archive: &PinnedArchive, chain_id: u64, earlier: MomentumId, end: MomentumId,
-        recorded: &RecordedSettlement) -> Result<Value, &'static str>
-    {
+    pub(super) fn review_recorded(
+        &self,
+        archive: &PinnedArchive,
+        chain_id: u64,
+        earlier: MomentumId,
+        end: MomentumId,
+        recorded: &RecordedSettlement,
+    ) -> Result<Value, &'static str> {
         if self.journal_checkpoint.0 != recorded.journal_checkpoint {
             return Err("handoff_settlement_journal_checkpoint");
         }
@@ -122,7 +138,11 @@ impl FixedRecipientSettlement {
     }
 
     pub(super) fn review(
-        &self, archive: &PinnedArchive, chain_id: u64, earlier: MomentumId, end: MomentumId,
+        &self,
+        archive: &PinnedArchive,
+        chain_id: u64,
+        earlier: MomentumId,
+        end: MomentumId,
     ) -> Result<Value, &'static str> {
         let (terms, funding, assets) = self.agreement.terms_and_openings();
         if terms.chain_id != chain_id {
@@ -130,19 +150,31 @@ impl FixedRecipientSettlement {
         }
         let prepared = PreparedTerms::new(&terms).map_err(|_| "settlement_terms")?;
         let journal = RecoveryJournal::open_for_review_with_checkpoint(
-            &self.journal, &prepared, Some(self.journal_checkpoint.0),
-        ).map_err(config::journal_error)?;
+            &self.journal,
+            &prepared,
+            Some(self.journal_checkpoint.0),
+        )
+        .map_err(config::journal_error)?;
         if journal.checkpoint().map_err(config::journal_error)? != self.journal_checkpoint.0 {
             return Err("settlement_journal_checkpoint");
         }
         let short = self.short.read()?;
         let long = self.long.read()?;
-        let observe = |tip| resolution::observe_archived(
-            archive, tip, &journal, &funding, &assets, Some(short.evidence()), Some(long.evidence()),
-        ).map_err(|error| match error {
-            ArchiveError::Prefix(_) => "settlement_prefix",
-            ArchiveError::Resolution(_) => "settlement_resolution",
-        });
+        let observe = |tip| {
+            resolution::observe_archived(
+                archive,
+                tip,
+                &journal,
+                &funding,
+                &assets,
+                Some(short.evidence()),
+                Some(long.evidence()),
+            )
+            .map_err(|error| match error {
+                ArchiveError::Prefix(_) => "settlement_prefix",
+                ArchiveError::Resolution(_) => "settlement_resolution",
+            })
+        };
         let before = observe(earlier)?;
         let after = observe(end)?;
         let missing = "settlement_leg_missing";
@@ -157,7 +189,10 @@ impl FixedRecipientSettlement {
     }
 }
 
-fn check_recorded_outcome(settled: &Value, recorded: &RecordedSettlement) -> Result<(), &'static str> {
+fn check_recorded_outcome(
+    settled: &Value,
+    recorded: &RecordedSettlement,
+) -> Result<(), &'static str> {
     if settled["terms_binding"] != hex(&recorded.terms_binding) {
         return Err("handoff_settlement_terms_binding");
     }
@@ -172,7 +207,10 @@ fn check_recorded_outcome(settled: &Value, recorded: &RecordedSettlement) -> Res
     if long["block_hash"] != hex(&recorded.long_block_hash) {
         return Err("handoff_settlement_long_block");
     }
-    if !long["momentum"]["height"].as_u64().is_some_and(|height| height > recorded.reviewed_tip.height) {
+    if !long["momentum"]["height"]
+        .as_u64()
+        .is_some_and(|height| height > recorded.reviewed_tip.height)
+    {
         return Err("handoff_settlement_long_placement");
     }
     Ok(())
@@ -186,10 +224,21 @@ mod tests {
 
     fn recorded_example() -> (RecordedSettlement, Value) {
         let recorded = RecordedSettlement {
-            reviewed_tip: MomentumId { height: 11, hash: [1; 32] },
-            journal_checkpoint: [2; 32], terms_binding: [3; 32],
-            short: ShortSendConfirmation { block_hash: [4; 32], included_at: MomentumId { height: 10, hash: [5; 32] },
-                timestamp: 900, expires_at: 910 },
+            reviewed_tip: MomentumId {
+                height: 11,
+                hash: [1; 32],
+            },
+            journal_checkpoint: [2; 32],
+            terms_binding: [3; 32],
+            short: ShortSendConfirmation {
+                block_hash: [4; 32],
+                included_at: MomentumId {
+                    height: 10,
+                    hash: [5; 32],
+                },
+                timestamp: 900,
+                expires_at: 910,
+            },
             long_block_hash: [6; 32],
         };
         let report = json!({
@@ -207,10 +256,16 @@ mod tests {
         assert_eq!(check_recorded_outcome(&report, &recorded), Ok(()));
         let mut other_short = report.clone();
         other_short["short"]["unlock"]["momentum"]["hash"] = json!(hex(&[8; 32]));
-        assert_eq!(check_recorded_outcome(&other_short, &recorded), Err("handoff_settlement_short_confirmation"));
+        assert_eq!(
+            check_recorded_outcome(&other_short, &recorded),
+            Err("handoff_settlement_short_confirmation")
+        );
         let mut other_long = report;
         other_long["long"]["unlock"]["block_hash"] = json!(hex(&[9; 32]));
-        assert_eq!(check_recorded_outcome(&other_long, &recorded), Err("handoff_settlement_long_block"));
+        assert_eq!(
+            check_recorded_outcome(&other_long, &recorded),
+            Err("handoff_settlement_long_block")
+        );
     }
 
     #[test]
@@ -218,9 +273,15 @@ mod tests {
         let (recorded, report) = recorded_example();
         let mut other_terms = report.clone();
         other_terms["terms_binding"] = json!(hex(&[8; 32]));
-        assert_eq!(check_recorded_outcome(&other_terms, &recorded), Err("handoff_settlement_terms_binding"));
+        assert_eq!(
+            check_recorded_outcome(&other_terms, &recorded),
+            Err("handoff_settlement_terms_binding")
+        );
         let mut early = report;
         early["long"]["unlock"]["momentum"] = momentum(recorded.reviewed_tip);
-        assert_eq!(check_recorded_outcome(&early, &recorded), Err("handoff_settlement_long_placement"));
+        assert_eq!(
+            check_recorded_outcome(&early, &recorded),
+            Err("handoff_settlement_long_placement")
+        );
     }
 }

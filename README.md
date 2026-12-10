@@ -2600,12 +2600,14 @@ lexically before those checks. The caller controls the ancestor paths.
 
 ## Offline tests
 
-Use [the CI-pinned sibling `ptlc-crypto-core` revision](https://github.com/edgepillar/ptlc-crypto-core/tree/8f75d9ee1b69cd48b478d46ed21eadedf1652bc6)
-with its dependency sources available locally. The tracked `Cargo.lock`
-holds the dependency resolution from the [previous main qualification](https://github.com/edgepillar/ptlc-swap-engine/actions/runs/47543294302).
+Cargo fetches [`ptlc-crypto-core`](https://github.com/edgepillar/ptlc-crypto-core/tree/e15047b2528740d420e305d327646985052407fe)
+from the Git revision pinned in `Cargo.toml`; no sibling checkout is required.
+Make the dependency sources available locally first, for example with
+`cargo fetch --locked`. Apart from the core's Git source entry, the tracked
+`Cargo.lock` holds the dependency resolution from the [previous main qualification](https://github.com/edgepillar/ptlc-swap-engine/actions/runs/47543294302).
 Use the source and workspace pins in the [recovery review](NOM_RECOVERY_REVIEW.md#source-selection)
 when reproducing its historical results. Set `TMPDIR` to a
-dedicated scratch directory. The tests use the core's synthetic account-block
+dedicated scratch directory. The tests use copies of the core's synthetic account-block
 fixtures and local JSON projections of the same signed fields. The recovery
 journal tests kill a child holding the journal lock after each durable
 transition from short charge through handoff. They also replay a sealed scan

@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 
 use super::{NomView, ReceivePlacement, Review};
-use crate::{bitcoin_comparison::completion_placement_relation, config::hex, observation_report::momentum};
+use crate::{
+    bitcoin_comparison::completion_placement_relation, config::hex, observation_report::momentum,
+};
 
 pub(crate) fn compare(left: &Review, right: &Review) -> Result<Value, &'static str> {
     if left.terms != right.terms || left.adaptor_point != right.adaptor_point {
@@ -9,12 +11,19 @@ pub(crate) fn compare(left: &Review, right: &Review) -> Result<Value, &'static s
     }
     let same_policy = left.policy == right.policy;
     let relation = (left.nom.anchor == right.nom.anchor)
-        .then(|| left.nom.view.checkpoint_relation(right.nom.view)).flatten();
+        .then(|| left.nom.view.checkpoint_relation(right.nom.view))
+        .flatten();
     let same_nom_selection = relation.is_some();
     let (status, condition_relation) = match (same_policy, same_nom_selection) {
         (false, _) => ("policy_changed", None),
         (true, false) => ("nom_selection_changed", None),
-        (true, true) => ("compared", Some(condition_relation(left.conditions_met(), right.conditions_met()))),
+        (true, true) => (
+            "compared",
+            Some(condition_relation(
+                left.conditions_met(),
+                right.conditions_met(),
+            )),
+        ),
     };
     Ok(json!({
         "scope":"caller_selected_bitcoin_regtest_and_nom_view_pairs","status":status,
@@ -38,10 +47,17 @@ fn condition_relation(left_met: bool, right_met: bool) -> &'static str {
     }
 }
 
-fn receive_relation(left: Option<ReceivePlacement>, right: Option<ReceivePlacement>) -> &'static str {
+fn receive_relation(
+    left: Option<ReceivePlacement>,
+    right: Option<ReceivePlacement>,
+) -> &'static str {
     match (left, right) {
         (Some(a), Some(b)) if a == b => "same_position",
-        (Some(a), Some(b)) if a.receipt_hash == b.receipt_hash && a.payout_hash == b.payout_hash => "same_receive_different_position",
+        (Some(a), Some(b))
+            if a.receipt_hash == b.receipt_hash && a.payout_hash == b.payout_hash =>
+        {
+            "same_receive_different_position"
+        }
         (Some(_), Some(_)) => "different_receives_in_selected_views",
         (Some(_), None) => "verified_receive_only_in_left",
         (None, Some(_)) => "verified_receive_only_in_right",
@@ -55,7 +71,10 @@ fn side(review: &Review) -> Value {
         "conditions_met":review.conditions_met(),"bitcoin":review.bitcoin_side(),"nom":review.nom_side(),
         "nom_source_id":hex(&nom.anchor.source_id),"nom_anchor":momentum(nom.anchor.anchor),
     });
-    if let NomView::History { producer_selection, .. } = nom.view {
+    if let NomView::History {
+        producer_selection, ..
+    } = nom.view
+    {
         report["nom_producer_selection"] = json!(hex(&producer_selection));
     }
     report

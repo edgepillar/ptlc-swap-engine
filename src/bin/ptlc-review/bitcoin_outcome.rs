@@ -1,7 +1,11 @@
 //! Classify verified placements, including asymmetric outcomes, in two selected views.
 
 use ptlc_swap_engine::{
-    bitcoin::{funding_spends::Spend, nom_point_lock::{reclaim, unlock}, refund_context::{RefundClock, Window}},
+    bitcoin::{
+        funding_spends::Spend,
+        nom_point_lock::{reclaim, unlock},
+        refund_context::{RefundClock, Window},
+    },
     payout::Observation,
     reclaim::Progress as ReclaimProgress,
     view::MomentumId,
@@ -77,18 +81,40 @@ struct NomReceive {
 }
 
 fn nom_receive(observation: Observation) -> Option<NomReceive> {
-    let Observation::RecipientInView { payout, receipt, included_at } = observation else { return None };
-    Some(NomReceive { send: payout.child.hash, receive: receipt.hash, included_at })
+    let Observation::RecipientInView {
+        payout,
+        receipt,
+        included_at,
+    } = observation
+    else {
+        return None;
+    };
+    Some(NomReceive {
+        send: payout.child.hash,
+        receive: receipt.hash,
+        included_at,
+    })
 }
 
-pub(super) fn review(options: Options, bitcoin: BitcoinEvidence<'_>, nom: NomEvidence<'_>)
-    -> Result<(Value, Option<Selection>), &'static str>
-{
-    let policy = Policy { minimum_bitcoin_successors: options.minimum_bitcoin_successors,
-        minimum_nom_successors: options.minimum_nom_successors };
-    let claim = bitcoin.claim.and_then(|placement| placement.spend).map(|spend| (spend, None));
-    let bitcoin_outcome = select(claim, bitcoin.refund.map(|(spend, clock)| (spend, Some(clock))))?;
-    let bitcoin_depth = bitcoin_outcome.and_then(|(_, (spend, _))| bitcoin.window.tip.height.checked_sub(spend.height));
+pub(super) fn review(
+    options: Options,
+    bitcoin: BitcoinEvidence<'_>,
+    nom: NomEvidence<'_>,
+) -> Result<(Value, Option<Selection>), &'static str> {
+    let policy = Policy {
+        minimum_bitcoin_successors: options.minimum_bitcoin_successors,
+        minimum_nom_successors: options.minimum_nom_successors,
+    };
+    let claim = bitcoin
+        .claim
+        .and_then(|placement| placement.spend)
+        .map(|spend| (spend, None));
+    let bitcoin_outcome = select(
+        claim,
+        bitcoin.refund.map(|(spend, clock)| (spend, Some(clock))),
+    )?;
+    let bitcoin_depth = bitcoin_outcome
+        .and_then(|(_, (spend, _))| bitcoin.window.tip.height.checked_sub(spend.height));
     let bitcoin_met = bitcoin_depth.is_some_and(|depth| depth >= policy.minimum_bitcoin_successors);
     let bitcoin_placement = bitcoin_outcome.map(|(_, (spend, clock))| json!({
         "block_hash":spend.block.to_string(),"height":spend.height,"txid":spend.txid.to_string(),"wtxid":spend.wtxid.to_string(),
@@ -97,7 +123,11 @@ pub(super) fn review(options: Options, bitcoin: BitcoinEvidence<'_>, nom: NomEvi
     }));
 
     let claim_credit = match nom.unlock.map(|view| view.progress) {
-        Some(unlock::Progress::InView { before_expiry: true, payout, .. }) => nom_receive(payout),
+        Some(unlock::Progress::InView {
+            before_expiry: true,
+            payout,
+            ..
+        }) => nom_receive(payout),
         _ => None,
     };
     let refund_credit = match nom.reclaim.map(|view| view.progress) {
@@ -105,7 +135,12 @@ pub(super) fn review(options: Options, bitcoin: BitcoinEvidence<'_>, nom: NomEvi
         _ => None,
     };
     let nom_outcome = select(claim_credit, refund_credit)?;
-    let nom_depth = nom_outcome.and_then(|(_, receive)| nom.view.tip().height.checked_sub(receive.included_at.height));
+    let nom_depth = nom_outcome.and_then(|(_, receive)| {
+        nom.view
+            .tip()
+            .height
+            .checked_sub(receive.included_at.height)
+    });
     let nom_met = nom_depth.is_some_and(|depth| depth >= policy.minimum_nom_successors);
     let bitcoin_kind = bitcoin_outcome.map(|(kind, _)| kind);
     let nom_kind = nom_outcome.map(|(kind, _)| kind);
@@ -140,10 +175,19 @@ pub(super) fn review(options: Options, bitcoin: BitcoinEvidence<'_>, nom: NomEvi
     let comparison = options.compare_outcomes.then(|| {
         report["comparison_requested"] = json!(true);
         Selection {
-            policy, terms: nom.terms, adaptor_point: nom.adaptor_point, pattern,
+            policy,
+            terms: nom.terms,
+            adaptor_point: nom.adaptor_point,
+            pattern,
             bitcoin: bitcoin_outcome.map(|(kind, (spend, _))| (kind, spend)),
-            bitcoin_archive: bitcoin.archive_sha256, bitcoin_depth, bitcoin_met,
-            nom: nom_outcome, nom_anchor: nom.anchor, nom_view: nom.view, nom_depth, nom_met,
+            bitcoin_archive: bitcoin.archive_sha256,
+            bitcoin_depth,
+            bitcoin_met,
+            nom: nom_outcome,
+            nom_anchor: nom.anchor,
+            nom_view: nom.view,
+            nom_depth,
+            nom_met,
         }
     });
     Ok((report, comparison))

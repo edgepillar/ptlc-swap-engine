@@ -10,7 +10,11 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::{Hash, archive::PrivateDirectory, log::{LockedFile, open_directory, same_inode}};
+use crate::{
+    Hash,
+    archive::PrivateDirectory,
+    log::{LockedFile, open_directory, same_inode},
+};
 
 #[cfg(test)]
 mod tests;
@@ -105,7 +109,9 @@ pub enum Error {
 }
 
 impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self { Self::Storage(error) }
+    fn from(error: io::Error) -> Self {
+        Self::Storage(error)
+    }
 }
 
 pub struct History {
@@ -131,15 +137,26 @@ impl ReplayHistory {
     }
 
     /// Match the exact replayed proof and incoming comparison receipts for one checkpoint.
-    pub fn verify_receipts(&self, index: usize, proof: &[u8], comparison: Option<&[u8]>) -> Result<(), Error> {
-        let checkpoint = self.0.checkpoints.get(index).ok_or(Error::ReceiptReplayMismatch)?;
+    pub fn verify_receipts(
+        &self,
+        index: usize,
+        proof: &[u8],
+        comparison: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        let checkpoint = self
+            .0
+            .checkpoints
+            .get(index)
+            .ok_or(Error::ReceiptReplayMismatch)?;
         let directory = &self.0.directory;
         if read_retained(directory, PROOF, checkpoint.proof_sha256)? != proof {
             return Err(Error::ReceiptReplayMismatch);
         }
         match (checkpoint.comparison_sha256, comparison) {
             (None, None) => Ok(()),
-            (Some(digest), Some(raw)) if read_retained(directory, COMPARISON, digest)? == raw => Ok(()),
+            (Some(digest), Some(raw)) if read_retained(directory, COMPARISON, digest)? == raw => {
+                Ok(())
+            }
             _ => Err(Error::ReceiptReplayMismatch),
         }
     }
@@ -164,12 +181,21 @@ impl History {
         let mut log_bytes = MAGIC.to_vec();
         log_bytes.extend(proof_sha256);
         let initial = Checkpoint {
-            digest: Sha256::digest(&log_bytes).into(), proof_sha256, comparison_sha256: None,
+            digest: Sha256::digest(&log_bytes).into(),
+            proof_sha256,
+            comparison_sha256: None,
         };
         log.write_all(&log_bytes)?;
         log.sync_all()?;
         directory.sync()?;
-        let history = Self { directory, path, log, log_bytes, checkpoints: vec![initial], uncertain: false };
+        let history = Self {
+            directory,
+            path,
+            log,
+            log_bytes,
+            checkpoints: vec![initial],
+            uncertain: false,
+        };
         history.check()?;
         Ok(history)
     }
@@ -206,7 +232,8 @@ impl History {
         let required = select_checkpoint(&checkpoints, required)?;
         check_log_bytes(&directory, &path, &log, &log_bytes)?;
         Ok(TailInspection {
-            log_sha256: Sha256::digest(&log_bytes).into(), required,
+            log_sha256: Sha256::digest(&log_bytes).into(),
+            required,
             verified_head: checkpoints[checkpoints.len() - 1],
             verified_transitions: checkpoints.len() - 1,
             verified_bytes: log_bytes.len() - trailing_bytes,
@@ -216,13 +243,22 @@ impl History {
 
     /// Copy the pinned complete prefix of a torn log into a new private directory.
     /// The source stays read-only and an existing destination is refused.
-    pub fn recover_copy(source: &Path, destination: &Path, required_head: Hash, expected_log: Hash)
-        -> Result<RecoveredCopy, Error>
-    {
-        Self::recover_copy_with(source, destination, required_head, expected_log, |step| match step {
-            RecoveryCopyStep::WriteLog(log, prefix) => log.write_all(prefix),
-            RecoveryCopyStep::Checked | RecoveryCopyStep::Published => Ok(()),
-        })
+    pub fn recover_copy(
+        source: &Path,
+        destination: &Path,
+        required_head: Hash,
+        expected_log: Hash,
+    ) -> Result<RecoveredCopy, Error> {
+        Self::recover_copy_with(
+            source,
+            destination,
+            required_head,
+            expected_log,
+            |step| match step {
+                RecoveryCopyStep::WriteLog(log, prefix) => log.write_all(prefix),
+                RecoveryCopyStep::Checked | RecoveryCopyStep::Published => Ok(()),
+            },
+        )
     }
 
     fn recover_copy_with(
@@ -250,8 +286,13 @@ impl History {
             return Err(Error::HeadMismatch);
         }
 
-        let name = destination.file_name().ok_or(Error::InvalidRecoveryDestination)?;
-        let parent = destination.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name = destination
+            .file_name()
+            .ok_or(Error::InvalidRecoveryDestination)?;
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let parent = fs::canonicalize(parent)?;
         if parent.starts_with(fs::canonicalize(source.path(""))?) {
             return Err(Error::InvalidRecoveryDestination);
@@ -259,10 +300,16 @@ impl History {
         let parent_directory = open_directory(&parent)?;
         let destination = parent.join(name);
         check_log_bytes(&source, &path, &log, &bytes)?;
-        DirBuilder::new().mode(0o700).create(&destination).map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists { Error::RecoveryDestinationExists }
-            else { Error::Storage(error) }
-        })?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&destination)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    Error::RecoveryDestinationExists
+                } else {
+                    Error::Storage(error)
+                }
+            })?;
         let target = PrivateDirectory::open(&destination)?;
         let target_path = target.path(LOG_NAME);
         // Reserve the normal log name so initialization cannot claim it while the copy is staged.
@@ -279,7 +326,10 @@ impl History {
         on_step(RecoveryCopyStep::WriteLog(&mut pending, prefix))?;
         pending.sync_all()?;
         target.sync()?;
-        if !same_inode(&fs::symlink_metadata(&parent)?, &parent_directory.metadata()?) {
+        if !same_inode(
+            &fs::symlink_metadata(&parent)?,
+            &parent_directory.metadata()?,
+        ) {
             return Err(Error::InvalidRecoveryDestination);
         }
         parent_directory.sync_all()?;
@@ -293,8 +343,12 @@ impl History {
         check_log_bytes(&target, &target_path, &pending, prefix)?;
         on_step(RecoveryCopyStep::Published)?;
         Ok(RecoveredCopy {
-            source_log_sha256, copy_log_sha256: Sha256::digest(prefix).into(), head,
-            transitions: checkpoints.len() - 1, copied_bytes, source_trailing_bytes,
+            source_log_sha256,
+            copy_log_sha256: Sha256::digest(prefix).into(),
+            head,
+            transitions: checkpoints.len() - 1,
+            copied_bytes,
+            source_trailing_bytes,
         })
     }
 
@@ -303,9 +357,15 @@ impl History {
     pub fn compare(left: &Path, right: &Path, required: Hash) -> Result<Comparison, Error> {
         let left = Self::open_using(left, true)?;
         let right = Self::open_using(right, true)?;
-        let mut shared = left.checkpoints.iter().zip(&right.checkpoints).take_while(|(a, b)| a == b);
-        let required = shared.find(|(entry, _)| entry.digest == required)
-            .map(|(entry, _)| *entry).ok_or(Error::MissingCheckpoint)?;
+        let mut shared = left
+            .checkpoints
+            .iter()
+            .zip(&right.checkpoints)
+            .take_while(|(a, b)| a == b);
+        let required = shared
+            .find(|(entry, _)| entry.digest == required)
+            .map(|(entry, _)| *entry)
+            .ok_or(Error::MissingCheckpoint)?;
         let common = shared.last().map_or(required, |(entry, _)| *entry);
         let left_review = left.summary()?;
         let right_review = right.summary()?;
@@ -315,17 +375,34 @@ impl History {
             (false, true) => Relation::RightIsPrefix,
             (false, false) => Relation::Diverged,
         };
-        Ok(Comparison { relation, required, common, left: left_review, right: right_review })
+        Ok(Comparison {
+            relation,
+            required,
+            common,
+            left: left_review,
+            right: right_review,
+        })
     }
 
     fn open_using(directory: &Path, read_only: bool) -> Result<Self, Error> {
         let directory = PrivateDirectory::open(directory)?;
         let path = directory.path(LOG_NAME);
-        let log = if read_only { directory.open_read(&path)? } else { directory.open_file(&path, false)? };
+        let log = if read_only {
+            directory.open_read(&path)?
+        } else {
+            directory.open_file(&path, false)?
+        };
         require_complete_copy(&directory)?;
         let log_bytes = directory.read_file(&path, &log, MAX_LOG_BYTES)?;
         let (checkpoints, _) = read_checkpoints(&directory, &log_bytes, false)?;
-        let history = Self { directory, path, log, log_bytes, checkpoints, uncertain: false };
+        let history = Self {
+            directory,
+            path,
+            log,
+            log_bytes,
+            checkpoints,
+            uncertain: false,
+        };
         if !read_only {
             history.log.sync_all()?;
             history.directory.sync()?;
@@ -359,10 +436,14 @@ impl History {
         let comparison = receipt_digest(transition.comparison)?;
         if head.digest != expected {
             if let [.., penultimate, current] = self.checkpoints.as_slice() {
-                if penultimate.digest == expected && penultimate.proof_sha256 == before
+                if penultimate.digest == expected
+                    && penultimate.proof_sha256 == before
                     && *current == advance(*penultimate, next, comparison)
                 {
-                    return Ok(Append { checkpoint: *current, already_recorded: true });
+                    return Ok(Append {
+                        checkpoint: *current,
+                        already_recorded: true,
+                    });
                 }
             }
             return Err(Error::HeadMismatch);
@@ -375,7 +456,11 @@ impl History {
         }
         let prior_path = self.directory.digest_path(&before, PROOF);
         let prior = self.directory.open_read(&prior_path)?;
-        if self.directory.read_file(&prior_path, &prior, MAX_RECEIPT_BYTES)? != transition.previous_proof {
+        if self
+            .directory
+            .read_file(&prior_path, &prior, MAX_RECEIPT_BYTES)?
+            != transition.previous_proof
+        {
             return Err(Error::InvalidReceipt);
         }
         if next == before {
@@ -385,7 +470,12 @@ impl History {
         } else {
             retain(&self.directory, PROOF, next, transition.next_proof)?;
         }
-        retain(&self.directory, COMPARISON, comparison, transition.comparison)?;
+        retain(
+            &self.directory,
+            COMPARISON,
+            comparison,
+            transition.comparison,
+        )?;
         self.check()?;
         let checkpoint = advance(head, next, comparison);
         let mut record = [0; RECORD_BYTES];
@@ -394,18 +484,27 @@ impl History {
         record[64..].copy_from_slice(&checkpoint.digest);
 
         self.uncertain = true;
-        self.log.seek(SeekFrom::End(0)).map_err(|_| Error::WriteOutcomeUnknown)?;
+        self.log
+            .seek(SeekFrom::End(0))
+            .map_err(|_| Error::WriteOutcomeUnknown)?;
         write_record(&mut self.log, &record).map_err(|_| Error::WriteOutcomeUnknown)?;
-        self.log.sync_all().map_err(|_| Error::WriteOutcomeUnknown)?;
+        self.log
+            .sync_all()
+            .map_err(|_| Error::WriteOutcomeUnknown)?;
         self.log_bytes.extend(record);
         self.check_bytes().map_err(|_| Error::WriteOutcomeUnknown)?;
         self.checkpoints.push(checkpoint);
         self.uncertain = false;
-        Ok(Append { checkpoint, already_recorded: false })
+        Ok(Append {
+            checkpoint,
+            already_recorded: false,
+        })
     }
 
     fn check(&self) -> Result<(), Error> {
-        if self.uncertain { return Err(Error::WriteOutcomeUnknown) }
+        if self.uncertain {
+            return Err(Error::WriteOutcomeUnknown);
+        }
         self.check_bytes()
     }
 
@@ -414,9 +513,11 @@ impl History {
     }
 }
 
-fn read_checkpoints(directory: &PrivateDirectory, bytes: &[u8], allow_incomplete: bool)
-    -> Result<(Vec<Checkpoint>, usize), Error>
-{
+fn read_checkpoints(
+    directory: &PrivateDirectory,
+    bytes: &[u8],
+    allow_incomplete: bool,
+) -> Result<(Vec<Checkpoint>, usize), Error> {
     let payload = bytes.strip_prefix(MAGIC).ok_or(Error::InvalidHistory)?;
     let (proof, records) = payload.split_at_checked(32).ok_or(Error::InvalidHistory)?;
     let proof_sha256 = proof.try_into().map_err(|_| Error::InvalidHistory)?;
@@ -428,12 +529,16 @@ fn read_checkpoints(directory: &PrivateDirectory, bytes: &[u8], allow_incomplete
 
     check_retained(directory, PROOF, proof_sha256)?;
     let mut head = Checkpoint {
-        digest: Sha256::digest(&bytes[..MAGIC.len() + 32]).into(), proof_sha256, comparison_sha256: None,
+        digest: Sha256::digest(&bytes[..MAGIC.len() + 32]).into(),
+        proof_sha256,
+        comparison_sha256: None,
     };
     let mut checkpoints = vec![head];
     for record in records {
         let next = record[..32].try_into().map_err(|_| Error::InvalidHistory)?;
-        let comparison = record[32..64].try_into().map_err(|_| Error::InvalidHistory)?;
+        let comparison = record[32..64]
+            .try_into()
+            .map_err(|_| Error::InvalidHistory)?;
         head = advance(head, next, comparison);
         if record[64..] != head.digest {
             return Err(Error::InvalidHistory);
@@ -446,10 +551,19 @@ fn read_checkpoints(directory: &PrivateDirectory, bytes: &[u8], allow_incomplete
 }
 
 fn select_checkpoint(checkpoints: &[Checkpoint], required: Hash) -> Result<Checkpoint, Error> {
-    checkpoints.iter().find(|entry| entry.digest == required).copied().ok_or(Error::MissingCheckpoint)
+    checkpoints
+        .iter()
+        .find(|entry| entry.digest == required)
+        .copied()
+        .ok_or(Error::MissingCheckpoint)
 }
 
-fn check_log_bytes(directory: &PrivateDirectory, path: &Path, log: &LockedFile, expected: &[u8]) -> Result<(), Error> {
+fn check_log_bytes(
+    directory: &PrivateDirectory,
+    path: &Path,
+    log: &LockedFile,
+    expected: &[u8],
+) -> Result<(), Error> {
     if directory.read_file(path, log, MAX_LOG_BYTES)? != expected {
         return Err(Error::InvalidHistory);
     }
@@ -471,7 +585,11 @@ fn advance(previous: Checkpoint, next: Hash, comparison: Hash) -> Checkpoint {
     digest.update(previous.proof_sha256);
     digest.update(next);
     digest.update(comparison);
-    Checkpoint { digest: digest.finalize().into(), proof_sha256: next, comparison_sha256: Some(comparison) }
+    Checkpoint {
+        digest: digest.finalize().into(),
+        proof_sha256: next,
+        comparison_sha256: Some(comparison),
+    }
 }
 
 fn receipt_digest(bytes: &[u8]) -> Result<Hash, Error> {
@@ -481,7 +599,12 @@ fn receipt_digest(bytes: &[u8]) -> Result<Hash, Error> {
     Ok(Sha256::digest(bytes).into())
 }
 
-fn retain(directory: &PrivateDirectory, kind: &str, digest: Hash, bytes: &[u8]) -> Result<(), Error> {
+fn retain(
+    directory: &PrivateDirectory,
+    kind: &str,
+    digest: Hash,
+    bytes: &[u8],
+) -> Result<(), Error> {
     let path = directory.digest_path(&digest, kind);
     directory.retain(&path, bytes, MAX_RECEIPT_BYTES)?;
     Ok(())
@@ -501,7 +624,11 @@ fn read_retained(directory: &PrivateDirectory, kind: &str, digest: Hash) -> Resu
     Ok(bytes)
 }
 
-fn copy_retained_receipts(source: &PrivateDirectory, target: &PrivateDirectory, checkpoints: &[Checkpoint]) -> Result<(), Error> {
+fn copy_retained_receipts(
+    source: &PrivateDirectory,
+    target: &PrivateDirectory,
+    checkpoints: &[Checkpoint],
+) -> Result<(), Error> {
     let mut receipts = BTreeSet::new();
     for checkpoint in checkpoints {
         receipts.insert((PROOF, checkpoint.proof_sha256));

@@ -35,8 +35,8 @@ account-block construction and selected validation checks. Live protocol
 execution and independent review have separate evidence requirements.
 [Pinned dev fixture evidence](../evidence/stock-dev-account-fixtures.json).
 
-The codec test uses the [published Rust original-byte corpus](https://github.com/edgepillar/ptlc-crypto-core/blob/8f75d9ee1b69cd48b478d46ed21eadedf1652bc6/tests/nom_original_v1.json)
-at the engine's pinned core revision. Go verifies the block hashes and
+The codec test uses the engine's byte-identical copy of the [published Rust original-byte corpus](https://github.com/edgepillar/ptlc-crypto-core/blob/e15047b2528740d420e305d327646985052407fe/tests/nom_original_v1.json)
+at the engine's pinned core revision, `fixtures/nom_original_v1.json`. Go verifies the block hashes and
 account signatures of the 12 selected originals. Re-serialization keeps
 eight byte sequences and produces canonical bytes for four accepted
 protobuf variants. Rust's existing original-byte tests verify the SHA-256
