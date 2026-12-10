@@ -3,12 +3,14 @@
 //! client for a go-zenon node.
 //!
 //! The MVP targets local development networks with synthetic keys. Blocks pay
-//! with fused plasma only; proof-of-work plasma is out of scope.
+//! with fused plasma, or with proof of work when the account's fused plasma
+//! falls short.
 
 pub mod abi;
 pub mod block;
 pub mod client;
 pub(crate) mod encode;
+pub mod pow;
 
 pub use encode::amount_from_u128;
 

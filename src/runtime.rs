@@ -19,12 +19,21 @@
 //! Each round also receives the PTLC contract's payouts and refunds to the
 //! account. The MVP runs on local development networks only: it refuses
 //! chain identifier 1, a node on another chain or genesis than the agreement
-//! names, and a block that would need proof-of-work plasma.
+//! names, and a block that would need more proof of work than
+//! [`pow::MAX_DIFFICULTY`].
+//!
+//! A block that the account's fused plasma cannot pay for carries proof of
+//! work instead. The search runs on every core before the block is journaled.
+//! The journal records the `Prepared` event at the round's time plus the time
+//! the search took, so the session refuses a block that is ready only after
+//! its deadline.
 
 pub mod devnet;
 pub mod keystore;
 pub mod mailbox;
 pub mod tcp;
+
+use std::{num::NonZeroUsize, thread, time::Instant};
 
 use serde_json::Value;
 
@@ -37,6 +46,7 @@ use crate::{
         amount_from_u128,
         block::{BlockError, SignedBlock, Template, USER_RECEIVE, USER_SEND},
         client::{NomClient, NomError, ObservedBlock},
+        pow,
     },
     peer::envelope::{Envelope, EnvelopeError},
     rpc::{as_amount, as_bech32, decode64},
@@ -86,8 +96,8 @@ pub enum RuntimeError {
     /// The node is on mainnet, or on another chain or genesis than the
     /// agreement names.
     Network,
-    /// The block would need proof-of-work plasma, or more fused plasma than
-    /// the account has.
+    /// Fused plasma cannot pay for the block, and the proof of work it would
+    /// need exceeds `pow::MAX_DIFFICULTY`.
     Plasma,
     /// The session refused an event that this runtime produced.
     Fault(Fault),
@@ -283,8 +293,9 @@ impl<T: Transport> Runtime<T> {
         self.session().role()
     }
 
-    /// A test aid: sign the next block with a single unit of fused plasma, so
-    /// that the node refuses it and the runtime has to replace it.
+    /// A test aid: sign the next block with a single unit of fused plasma, or
+    /// with difficulty 1 when it pays with work, so that the node refuses it
+    /// and the runtime has to replace it.
     pub fn underpay_next_block(&mut self) {
         self.underpay = true;
     }
@@ -558,13 +569,27 @@ impl<T: Transport> Runtime<T> {
             &unpaid.to_address,
             &unpaid.data,
         )?;
-        let mut fused = quote.fused_with_margin().ok_or(RuntimeError::Plasma)?;
-        if std::mem::take(&mut self.underpay) {
-            fused = 1;
-        }
-        account
-            .sign(unpaid.with_fused_plasma(fused))
-            .map_err(RuntimeError::Block)
+        let underpay = std::mem::take(&mut self.underpay);
+        let paid = match quote.fused_with_margin() {
+            Some(fused) => unpaid.with_fused_plasma(if underpay { 1 } else { fused }),
+            None => {
+                let mut work = quote.work_with_margin().ok_or(RuntimeError::Plasma)?;
+                if underpay {
+                    work.difficulty = 1;
+                }
+                let data = pow::data_hash(&address, &unpaid.position.previous_hash);
+                let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+                let started = Instant::now();
+                let nonce = pow::solve(&data, work.difficulty, 0, threads);
+                self.notes.push(format!(
+                    "paid with proof of work: difficulty {} in {:.1} s",
+                    work.difficulty,
+                    started.elapsed().as_secs_f64()
+                ));
+                unpaid.with_work(work.fused, work.difficulty, nonce)
+            }
+        };
+        account.sign(paid).map_err(RuntimeError::Block)
     }
 
     fn publish(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
@@ -588,6 +613,7 @@ impl<T: Transport> Runtime<T> {
         if !self.ready_to_prepare()? {
             return Ok(false);
         }
+        let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
         let changed = self.record(
             Event::Prepared {
@@ -595,7 +621,7 @@ impl<T: Transport> Runtime<T> {
                 hash: block.hash(),
                 signed: signed.clone(),
             },
-            now,
+            later(now, started),
         )?;
         self.notes
             .push(format!("prepared {intent:?} {}", short(&block.hash())));
@@ -650,6 +676,7 @@ impl<T: Transport> Runtime<T> {
         if refusals < REPLACE_AFTER || !self.ready_to_prepare_except(Some(intent))? {
             return Ok(false);
         }
+        let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
         let changed = self.record(
             Event::Replaced {
@@ -658,7 +685,7 @@ impl<T: Transport> Runtime<T> {
                 hash: block.hash(),
                 signed: signed.clone(),
             },
-            now,
+            later(now, started),
         )?;
         self.refusals.retain(|(refused, _)| *refused != intent);
         self.notes.push(format!(
@@ -951,6 +978,12 @@ impl<T: Transport> Runtime<T> {
             .push(format!("receiving payout {}", short(&from)));
         Ok(true)
     }
+}
+
+/// The round's time `now` advanced by the whole seconds since `started`, the
+/// time a block took to build. Proof of work can take seconds.
+fn later(now: i64, started: Instant) -> i64 {
+    now.saturating_add(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX))
 }
 
 fn json(block: &ObservedBlock) -> Option<Value> {

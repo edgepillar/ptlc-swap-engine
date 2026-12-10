@@ -132,6 +132,31 @@ impl PlasmaQuote {
         }
         Some(self.available.min(self.required_fused.saturating_mul(2)))
     }
+
+    /// The payment when fused plasma falls short: all the account's
+    /// available plasma, fused, plus proof of work at twice the quoted
+    /// difficulty, for the same pricing reason as `fused_with_margin`. The
+    /// node quotes that difficulty on the assumption that the block carries
+    /// the available plasma. `None` when fused plasma suffices or the work
+    /// would exceed [`pow::MAX_DIFFICULTY`](super::pow::MAX_DIFFICULTY).
+    pub fn work_with_margin(&self) -> Option<Work> {
+        if self.required_difficulty == 0 {
+            return None;
+        }
+        let difficulty = self.required_difficulty.checked_mul(2)?;
+        (difficulty <= super::pow::MAX_DIFFICULTY).then_some(Work {
+            fused: self.available,
+            difficulty,
+        })
+    }
+}
+
+/// A block payment that includes proof of work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Work {
+    /// Fused plasma the block also carries.
+    pub fused: u64,
+    pub difficulty: u64,
 }
 
 pub struct NomClient {
