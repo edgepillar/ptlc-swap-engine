@@ -188,6 +188,9 @@ fn the_bitcoin_agreement_has_its_own_rules_and_digest() {
     let json = serde_json::to_value(Terms::V1b(valid.clone())).unwrap();
     assert_eq!(json["profile"], "v1b");
     assert_eq!(json["bitcoin"]["network"], "regtest");
+    assert_eq!(BitcoinNetwork::ALL, [BitcoinNetwork::Regtest]);
+    assert_eq!(BitcoinNetwork::Regtest.network(), bitcoin::Network::Regtest);
+    assert_eq!(BitcoinNetwork::Regtest.chain(), "regtest");
     assert_eq!(
         serde_json::from_value::<Terms>(json).unwrap(),
         Terms::V1b(valid)

@@ -124,6 +124,8 @@ v1b also needs Bitcoin Core on regtest with `-txindex=1`. Alice needs a wallet w
     "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
    ```
 
+   `bitcoin.network` names the Bitcoin network. It is optional, and `regtest`, the only accepted value, is the default. The agreement records the network. The runtime uses it to encode the funding address and to check the chain name that `getblockchaininfo` reports.
+
 3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie`. Alice also passes `--bitcoin-wallet <name>`.
 
 What the two parties do:

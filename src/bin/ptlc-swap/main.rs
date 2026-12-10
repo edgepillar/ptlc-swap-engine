@@ -167,15 +167,19 @@ fn card(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The P2TR output key of a regtest `bcrt1p` address.
+/// The P2TR output key of an address on a network the engine accepts.
 fn bitcoin_output_key(address: &str) -> Result<[u8; 32], Failure> {
     let script = address
         .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
         .ok()
-        .and_then(|address| address.require_network(bitcoin::Network::Regtest).ok())
-        .map(|address| address.script_pubkey())
+        .filter(|address| {
+            BitcoinNetwork::ALL
+                .iter()
+                .any(|network| address.is_valid_for_network(network.network()))
+        })
+        .map(|address| address.assume_checked().script_pubkey())
         .filter(|script| script.is_p2tr())
-        .ok_or("--bitcoin-address needs a regtest P2TR address")?;
+        .ok_or("--bitcoin-address needs a P2TR address on an accepted network (regtest)")?;
     Ok(script.as_bytes()[2..34]
         .try_into()
         .map_err(|_| "P2TR key length")?)
@@ -208,6 +212,9 @@ enum TermsFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BitcoinTerms {
+    /// The Bitcoin network; regtest when absent.
+    #[serde(default)]
+    network: BitcoinNetwork,
     /// The genesis block hash as `getblockhash 0` prints it.
     genesis: String,
     amount_sat: u64,
@@ -313,7 +320,7 @@ fn offer(options: &Options) -> Result<(), Failure> {
                     expiry: nom.expiry,
                 },
                 bitcoin: BitcoinLeg {
-                    network: BitcoinNetwork::Regtest,
+                    network: bitcoin.network,
                     genesis: hex32(&bitcoin.genesis)?,
                     alice_key: alice.bitcoin_key,
                     bob_key: bob.bitcoin_key,
@@ -613,6 +620,55 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("ptlc-swap: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bitcoin::{Address, Network, ScriptBuf, key::TweakedPublicKey, secp256k1::XOnlyPublicKey};
+
+    use super::*;
+
+    /// The x-coordinate of the secp256k1 generator: a public key only.
+    const KEY: [u8; 32] = [
+        0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b,
+        0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8,
+        0x17, 0x98,
+    ];
+
+    fn p2tr(network: Network) -> String {
+        let key = XOnlyPublicKey::from_slice(&KEY).unwrap();
+        Address::p2tr_tweaked(TweakedPublicKey::dangerous_assume_tweaked(key), network).to_string()
+    }
+
+    #[test]
+    fn a_bitcoin_address_is_p2tr_on_an_accepted_network() {
+        assert_eq!(bitcoin_output_key(&p2tr(Network::Regtest)).ok(), Some(KEY));
+        for network in [Network::Bitcoin, Network::Testnet, Network::Signet] {
+            assert!(bitcoin_output_key(&p2tr(network)).is_err(), "{network}");
+        }
+        let p2wsh = Address::p2wsh(&ScriptBuf::new(), Network::Regtest).to_string();
+        assert!(bitcoin_output_key(&p2wsh).is_err());
+        assert!(bitcoin_output_key("not an address").is_err());
+    }
+
+    #[test]
+    fn bitcoin_terms_name_an_accepted_network_or_default_to_regtest() {
+        let terms =
+            r#""genesis": "00", "amount_sat": 1, "locktime": 1, "fee_sat": 0, "confirmations": 1"#;
+        let parse = |json: String| serde_json::from_str::<BitcoinTerms>(&json);
+        let default = parse(format!("{{{terms}}}"))
+            .ok()
+            .map(|terms| terms.network);
+        assert_eq!(default, Some(BitcoinNetwork::Regtest));
+        let named = parse(format!(r#"{{"network": "regtest", {terms}}}"#));
+        assert_eq!(
+            named.ok().map(|terms| terms.network),
+            Some(BitcoinNetwork::Regtest)
+        );
+        for network in ["signet", "testnet", "main", "bitcoin"] {
+            assert!(parse(format!(r#"{{"network": "{network}", {terms}}}"#)).is_err());
         }
     }
 }

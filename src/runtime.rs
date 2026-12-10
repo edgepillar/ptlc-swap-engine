@@ -219,7 +219,7 @@ fn keys_match(keys: &Keystore, terms: &Terms, role: Role) -> bool {
 impl<T: Transport> Runtime<T> {
     /// Bind the journal, keys, nodes and transport after checking that they
     /// belong together, then deliver every journaled message again. A v1b
-    /// session needs a Bitcoin node on regtest with the agreement's genesis.
+    /// session needs a Bitcoin node on the agreement's network and genesis.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -242,7 +242,7 @@ impl<T: Transport> Runtime<T> {
         }
         if let Terms::V1b(agreement) = &terms {
             let node = bitcoin.as_ref().ok_or(RuntimeError::Network)?;
-            if node.chain_info()?.chain != "regtest"
+            if node.chain_info()?.chain != agreement.bitcoin.network.chain()
                 || node.genesis_hash()? != agreement.bitcoin.genesis
             {
                 return Err(RuntimeError::Network);
@@ -750,7 +750,7 @@ impl<T: Transport> Runtime<T> {
                 let script = agreement.contract().commitment().script_pubkey();
                 let address = bitcoin::Address::from_script(
                     bitcoin::Script::from_bytes(&script),
-                    bitcoin::Network::Regtest,
+                    agreement.bitcoin.network.network(),
                 )
                 .map_err(|_| RuntimeError::Network)?;
                 self.bitcoin()?

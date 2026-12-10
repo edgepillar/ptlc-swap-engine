@@ -317,10 +317,34 @@ fn seconds(margin: u64) -> i64 {
 }
 
 /// The Bitcoin networks the MVP runs on: local development networks only.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+///
+/// Each network names its address encoding and the chain name a node
+/// reports. The runtime takes both from the agreement, so supporting another
+/// network means adding a variant here.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BitcoinNetwork {
+    #[default]
     Regtest,
+}
+
+impl BitcoinNetwork {
+    /// Every network the engine accepts.
+    pub const ALL: [Self; 1] = [Self::Regtest];
+
+    /// The `bitcoin` crate's network, for address encoding.
+    pub fn network(self) -> ::bitcoin::Network {
+        match self {
+            Self::Regtest => ::bitcoin::Network::Regtest,
+        }
+    }
+
+    /// The chain name a node on this network reports in `getblockchaininfo`.
+    pub fn chain(self) -> &'static str {
+        match self {
+            Self::Regtest => "regtest",
+        }
+    }
 }
 
 /// The NoM leg of v1b: funded by Bob to Alice and locked to `T` with
