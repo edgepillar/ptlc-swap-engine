@@ -255,10 +255,14 @@ fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Op
     Some(Runtime::new(journal, keys, client(), None, transport(mailbox)).unwrap())
 }
 
+/// Every runtime note of the running test, for assertions.
+static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn round<T: Transport>(name: &str, runtime: &mut Runtime<T>) -> Progress {
     let progress = runtime.round(unix_now()).unwrap();
     for note in runtime.take_notes() {
         println!("{name}: {note}");
+        NOTES.lock().unwrap().push(format!("{name}: {note}"));
     }
     progress
 }
@@ -366,4 +370,25 @@ fn alice_does_not_unlock_after_her_deadline_and_both_reclaim() {
     );
     assert_eq!(ends(&alice), (LegEnd::Reclaimed, LegEnd::NotFunded));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::LeftOpen, LegEnd::Reclaimed));
+}
+
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn a_refused_block_is_replaced_and_the_swap_settles() {
+    let _devnet = DEVNET.lock().unwrap();
+    NOTES.lock().unwrap().clear();
+    let mut swap = propose();
+    // Alice's first block, her long Create, pays one unit of plasma, so the
+    // node refuses it until the runtime replaces it.
+    swap.alice.underpay_next_block();
+    let (alice, bob, _) = run(swap, |mailbox| mailbox, |_| false);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
+    let notes = NOTES.lock().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.starts_with("alice: replaced refused CreateLong")),
+        "no replacement among {notes:?}"
+    );
 }
