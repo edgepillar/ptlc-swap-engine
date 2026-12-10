@@ -579,3 +579,23 @@ fn client_publishes_signed_blocks_and_checks_the_envelope() {
     assert_eq!(requests[0]["method"], "ledger.publishRawTransaction");
     assert_eq!(requests[0]["params"], json!([block.rpc_json()]));
 }
+
+#[test]
+fn plasma_quotes_pay_a_margin_within_the_budget() {
+    use super::client::PlasmaQuote;
+    let quote = |available, required_fused, required_difficulty| PlasmaQuote {
+        available,
+        base: 21_000,
+        required_difficulty,
+        required_fused,
+    };
+    assert_eq!(quote(100_000, 21_000, 0).fused_with_margin(), Some(42_000));
+    assert_eq!(quote(30_000, 21_000, 0).fused_with_margin(), Some(30_000));
+    assert_eq!(quote(21_000, 21_000, 0).fused_with_margin(), Some(21_000));
+    assert_eq!(quote(20_999, 21_000, 0).fused_with_margin(), None);
+    assert_eq!(quote(100_000, 21_000, 1).fused_with_margin(), None);
+    assert_eq!(
+        quote(u64::MAX, u64::MAX, 0).fused_with_margin(),
+        Some(u64::MAX)
+    );
+}

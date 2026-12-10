@@ -573,7 +573,7 @@ fn devnet_fuse(options: &Options) -> Result<(), Failure> {
         data,
     );
     let block = sponsor
-        .sign(template.with_fused_plasma(quote.required_fused))
+        .sign(template.with_fused_plasma(quote.fused_with_margin().unwrap_or(quote.required_fused)))
         .map_err(|error| fail("sign", error))?;
     client
         .publish(&block)

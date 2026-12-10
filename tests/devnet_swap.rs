@@ -109,7 +109,7 @@ fn ensure_plasma(alice: &Account, bob: &Account) {
         .plasma_quote(&alice.address(), USER_SEND, &PLASMA_CONTRACT, &data)
         .unwrap();
     let block = alice
-        .sign(template.with_fused_plasma(quote.required_fused))
+        .sign(template.with_fused_plasma(quote.fused_with_margin().unwrap_or(quote.required_fused)))
         .unwrap();
     client.publish(&block).unwrap();
     for _ in 0..60 {

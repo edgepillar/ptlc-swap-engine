@@ -120,6 +120,20 @@ pub struct PlasmaQuote {
     pub required_fused: u64,
 }
 
+impl PlasmaQuote {
+    /// The fused plasma to put in the block: twice the quote, capped at what
+    /// the account has. Dynamic plasma pricing can raise the price between
+    /// the quote and the block's inclusion, and a journaled block cannot be
+    /// re-signed. `None` when the block would need proof of work or more
+    /// plasma than the account has.
+    pub fn fused_with_margin(&self) -> Option<u64> {
+        if self.required_difficulty != 0 || self.available < self.required_fused {
+            return None;
+        }
+        Some(self.available.min(self.required_fused.saturating_mul(2)))
+    }
+}
+
 pub struct NomClient {
     endpoint: Endpoint,
     limits: Limits,
