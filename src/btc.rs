@@ -1,0 +1,236 @@
+//! A Bitcoin Core JSON-RPC client for the v1b runtime.
+//!
+//! It authenticates with the node's cookie file and uses the standard
+//! library HTTP client, so it reaches a local `bitcoind` only. Transaction
+//! identifiers cross this API in internal byte order, as `Txid` stores them.
+
+use std::{
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use bitcoin::{Txid, hashes::Hash as _};
+use serde_json::{Value, json};
+
+use crate::{
+    http::{self, Endpoint, HttpError, Limits},
+    nom::Hash,
+    session::wire::hex,
+};
+
+/// Bitcoin Core's error code for an unknown transaction.
+const NO_SUCH_TRANSACTION: i64 = -5;
+/// Codes for a transaction the node already holds.
+const ALREADY_KNOWN: [i64; 2] = [-27, -26];
+
+#[derive(Debug)]
+pub enum BitcoinRpcError {
+    Http(HttpError),
+    /// The cookie file is missing, not private, or malformed.
+    Cookie,
+    /// The answer is not a well-formed JSON-RPC response.
+    Response,
+    Rpc {
+        code: i64,
+        message: String,
+    },
+}
+
+impl From<HttpError> for BitcoinRpcError {
+    fn from(error: HttpError) -> Self {
+        Self::Http(error)
+    }
+}
+
+/// The tip as the node reports it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChainInfo {
+    pub chain: String,
+    pub blocks: u64,
+    pub median_time: u32,
+}
+
+pub struct BitcoinClient {
+    endpoint: Endpoint,
+    wallet: Option<Endpoint>,
+    authorization: String,
+    limits: Limits,
+    next_id: AtomicU64,
+}
+
+fn txid_text(txid: &Hash) -> String {
+    Txid::from_byte_array(*txid).to_string()
+}
+
+impl BitcoinClient {
+    /// Connect to `url` with the cookie in `cookie_file`. With `wallet`,
+    /// wallet calls go to that loaded wallet.
+    pub fn new(
+        url: &str,
+        cookie_file: &Path,
+        wallet: Option<&str>,
+    ) -> Result<Self, BitcoinRpcError> {
+        let info = fs::symlink_metadata(cookie_file).map_err(|_| BitcoinRpcError::Cookie)?;
+        if !info.is_file() || info.mode() & 0o077 != 0 {
+            return Err(BitcoinRpcError::Cookie);
+        }
+        let mut cookie = String::new();
+        File::open(cookie_file)
+            .and_then(|file| file.take(256).read_to_string(&mut cookie))
+            .map_err(|_| BitcoinRpcError::Cookie)?;
+        let cookie = cookie.trim_end();
+        if !cookie.starts_with("__cookie__:") || cookie.len() > 200 {
+            return Err(BitcoinRpcError::Cookie);
+        }
+        let base = url.trim_end_matches('/');
+        let wallet = wallet
+            .map(|name| {
+                if !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+                {
+                    return Err(BitcoinRpcError::Response);
+                }
+                Endpoint::parse(&format!("{base}/wallet/{name}")).map_err(BitcoinRpcError::from)
+            })
+            .transpose()?;
+        Ok(Self {
+            endpoint: Endpoint::parse(url)?,
+            wallet,
+            authorization: format!("Basic {}", STANDARD.encode(cookie)),
+            limits: Limits::default(),
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    fn call_at(
+        &self,
+        endpoint: &Endpoint,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, BitcoinRpcError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let body = serde_json::to_vec(&json!({
+            "jsonrpc": "1.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .map_err(|_| BitcoinRpcError::Response)?;
+        let response = http::post_json(
+            endpoint,
+            &[("Authorization", self.authorization.as_str())],
+            &body,
+            &self.limits,
+        )?;
+        // Bitcoin Core answers RPC errors with HTTP 500 and a JSON body.
+        if !matches!(response.status, 200 | 404 | 500) {
+            return Err(BitcoinRpcError::Response);
+        }
+        let answer: Value =
+            serde_json::from_slice(&response.body).map_err(|_| BitcoinRpcError::Response)?;
+        if answer["id"] != json!(id) {
+            return Err(BitcoinRpcError::Response);
+        }
+        match &answer["error"] {
+            Value::Null => Ok(answer["result"].clone()),
+            error => Err(BitcoinRpcError::Rpc {
+                code: error["code"].as_i64().unwrap_or(0),
+                message: error["message"].as_str().unwrap_or_default().to_owned(),
+            }),
+        }
+    }
+
+    /// Call any node method.
+    pub fn call(&self, method: &str, params: Value) -> Result<Value, BitcoinRpcError> {
+        self.call_at(&self.endpoint, method, params)
+    }
+
+    /// Call any method of the configured wallet.
+    pub fn wallet_call(&self, method: &str, params: Value) -> Result<Value, BitcoinRpcError> {
+        let endpoint = self.wallet.as_ref().ok_or(BitcoinRpcError::Response)?;
+        self.call_at(endpoint, method, params)
+    }
+
+    pub fn chain_info(&self) -> Result<ChainInfo, BitcoinRpcError> {
+        let info = self.call("getblockchaininfo", json!([]))?;
+        Ok(ChainInfo {
+            chain: info["chain"]
+                .as_str()
+                .ok_or(BitcoinRpcError::Response)?
+                .to_owned(),
+            blocks: info["blocks"].as_u64().ok_or(BitcoinRpcError::Response)?,
+            median_time: info["mediantime"]
+                .as_u64()
+                .and_then(|time| u32::try_from(time).ok())
+                .ok_or(BitcoinRpcError::Response)?,
+        })
+    }
+
+    /// The genesis block hash as `getblockhash 0` prints it.
+    pub fn genesis_hash(&self) -> Result<[u8; 32], BitcoinRpcError> {
+        let text = self.call("getblockhash", json!([0]))?;
+        hex::decode(text.as_str().ok_or(BitcoinRpcError::Response)?)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(BitcoinRpcError::Response)
+    }
+
+    /// The depth of a transaction: `Some(0)` in the mempool, `None` when the
+    /// node knows it neither in a block nor in its mempool. Needs `-txindex`
+    /// for transactions of other wallets.
+    pub fn transaction_depth(&self, txid: &Hash) -> Result<Option<u32>, BitcoinRpcError> {
+        match self.call("getrawtransaction", json!([txid_text(txid), true])) {
+            Ok(transaction) => Ok(Some(
+                transaction["confirmations"]
+                    .as_u64()
+                    .map_or(0, |depth| u32::try_from(depth).unwrap_or(u32::MAX)),
+            )),
+            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the output is spent by a transaction in a block or in the
+    /// mempool. Only meaningful once its transaction is known.
+    pub fn output_spent(&self, txid: &Hash, vout: u32) -> Result<bool, BitcoinRpcError> {
+        Ok(self
+            .call("gettxout", json!([txid_text(txid), vout, true]))?
+            .is_null())
+    }
+
+    /// Broadcast a transaction. A node that already holds it is not an error.
+    pub fn send_raw(&self, transaction: &[u8]) -> Result<(), BitcoinRpcError> {
+        match self.call("sendrawtransaction", json!([hex::encode(transaction)])) {
+            Ok(_) => Ok(()),
+            Err(BitcoinRpcError::Rpc { code, .. }) if ALREADY_KNOWN.contains(&code) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Have the wallet build and sign a transaction that pays `amount_sat` to
+    /// `address` as its first output, with change after it.
+    pub fn fund_address(&self, address: &str, amount_sat: u64) -> Result<Vec<u8>, BitcoinRpcError> {
+        let amount = format!(
+            "{}.{:08}",
+            amount_sat / 100_000_000,
+            amount_sat % 100_000_000
+        );
+        let outputs =
+            json!([{ address: amount.parse::<f64>().map_err(|_| BitcoinRpcError::Response)? }]);
+        let raw = self.wallet_call("createrawtransaction", json!([[], outputs]))?;
+        let funded = self.wallet_call(
+            "fundrawtransaction",
+            json!([raw, {"changePosition": 1, "lockUnspents": true}]),
+        )?;
+        let signed = self.wallet_call("signrawtransactionwithwallet", json!([funded["hex"]]))?;
+        if signed["complete"] != json!(true) {
+            return Err(BitcoinRpcError::Response);
+        }
+        hex::decode(signed["hex"].as_str().ok_or(BitcoinRpcError::Response)?)
+            .ok_or(BitcoinRpcError::Response)
+    }
+}
