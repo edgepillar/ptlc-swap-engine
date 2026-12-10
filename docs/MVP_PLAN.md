@@ -1,6 +1,6 @@
 # Swap engine MVP plan
 
-Status: **accepted**. The decisions below were approved on 2026-12-09. This document changes no code.
+Status: **delivered**. The decisions below were approved on 2026-12-09. Milestones M0 to M5 were merged on 2026-12-10, in pull requests #39 to #52.
 
 The scope is local development networks only: a go-zenon devnet and Bitcoin Core regtest, with synthetic keys. Mainnet, real funds and production key custody stay out of scope until an independent review. The core library still records application use as NO-GO.
 
@@ -201,12 +201,27 @@ M0 and the pure parts of M1 do not depend on each other and can proceed in paral
 - **Model:** an in-memory NoM and Bitcoin chain that applies the contract rules above, for fast scenario and crash-point tests.
 - **Devnet:** upstream `test/devnet` (`up.sh all-on`) with Bitcoin Core regtest, run in a manual and nightly workflow. Logs and journals are uploaded as workflow artifacts.
 
-## Assumptions to verify on the devnet
+## Devnet assumptions
 
-1. **Receive order.** The contract receives sends in send order, so a Reclaim sent after expiry cannot overtake an Unlock send confirmed before it. If this does not hold, Alice's margin must also cover receive latency, and Bob's Reclaim must wait for pending Unlock receives.
-2. **Confirming-momentum rule.** The rule tested on RC3 also holds on `dev`.
-3. **Entry visibility.** `embedded.ptlc.getById` returns an entry only after a successful Create receive.
-4. **Regtest clock.** Regtest median time past stays close enough to wall time for the chosen margins.
+Before relying on the deadlines, the plan listed four assumptions to verify. All four hold on go-zenon `dev` at [`e4d3b59`](https://github.com/zenon-network/go-zenon/tree/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254), the revision the devnet workflow pins.
+
+1. **Receive order. It holds, and consensus enforces it.**
+   - A momentum that confirms a send to an embedded contract appends that send to the contract's FIFO queue ([`ledger_store.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/chain/momentum/ledger_store.go#L102-L111)).
+   - The account-block verifier refuses a contract receive whose send is not at the front of that queue ([`account_block.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/verifier/account_block.go#L534-L581)).
+   - A Reclaim confirmed after an Unlock therefore cannot be received first, and Alice's margin need not cover receive latency.
+2. **Confirming-momentum rule. It holds, and consensus enforces it.**
+   - A contract receive acknowledges the momentum that confirmed its send ([`supervisor.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/vm/supervisor.go#L538-L581)). The verifier refuses any other momentum ([`account_block.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/verifier/account_block.go#L416-L451)).
+   - The PTLC contract takes its time from that momentum. Unlock needs it to be before the expiry ([`ptlc.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/vm/embedded/implementation/ptlc.go#L457-L463)); Reclaim needs it at or after the expiry ([`ptlc.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/vm/embedded/implementation/ptlc.go#L411-L417)).
+   - The one exception is a Burn send from an embedded contract under the embedded refund spork. It does not cover user PTLC sends ([`embedded_refund.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/verifier/embedded_refund.go#L55-L65)).
+3. **Entry visibility. It holds, with one refinement.**
+   - Only a successful Create receive stores an entry ([`ptlc.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/vm/embedded/implementation/ptlc.go#L331-L345)). A failed receive resets the contract storage ([`vm.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/vm/vm.go#L483-L490)).
+   - The refinement: `embedded.ptlc.getById` reads the account-pool frontier ([`ptlc.go`](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/rpc/api/embedded/ptlc.go#L43-L61)), so an entry can appear before a momentum includes its receive.
+   - By rules 1 and 2, the receive's outcome is already fixed once its send is confirmed.
+4. **Regtest clock. It holds for the demo margins.**
+   - Measured on Bitcoin Core 32.1 regtest with the demo's mining pattern. Right after the 101-block setup, median time past was 2 s ahead of wall time. With one block every 2 s, it fell 10 to 12 s behind within 15 s and stayed there.
+   - A lagging median time past only delays Alice's refund, which gives Bob more time to claim. The 2 s lead stays within `skew` (10 s).
+
+**Continuous check.** Each live v1a scenario in `tests/devnet_swap.rs` checks rules 1 and 2 for every PTLC contract receive it caused. The nightly devnet run therefore fails if a go-zenon change breaks either rule.
 
 ## Decisions
 
