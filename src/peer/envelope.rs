@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     nom::Hash,
-    session::{Role, agreement::Agreement, message::Body, wire::hex},
+    session::{Role, agreement::Terms, message::Body, wire::hex},
 };
 
 /// The envelope format version.
@@ -66,7 +66,7 @@ fn signed_bytes(
     bytes
 }
 
-fn check_offer(body: &Body, agreement: &Agreement, from: Role) -> Result<(), EnvelopeError> {
+fn check_offer(body: &Body, agreement: &Terms, from: Role) -> Result<(), EnvelopeError> {
     match body {
         Body::Offer { agreement: offered } if **offered != *agreement || from != Role::Alice => {
             Err(EnvelopeError::Offer)
@@ -79,7 +79,7 @@ impl Envelope {
     /// Sign a message from `role` in the session of `agreement`.
     pub fn seal(
         identity: &SigningKey,
-        agreement: &Agreement,
+        agreement: &Terms,
         role: Role,
         sequence: u64,
         body: Body,
@@ -92,7 +92,7 @@ impl Envelope {
         let digest = agreement.digest();
         let bytes = signed_bytes(
             VERSION,
-            &agreement.session,
+            agreement.session(),
             &digest,
             sequence,
             &sender,
@@ -100,7 +100,7 @@ impl Envelope {
         );
         Ok(Self {
             version: VERSION,
-            session: agreement.session,
+            session: *agreement.session(),
             agreement: digest,
             sequence,
             sender,
@@ -111,11 +111,11 @@ impl Envelope {
 
     /// Verify a message from `from` in the session of `agreement` and return
     /// its body.
-    pub fn open(&self, agreement: &Agreement, from: Role) -> Result<&Body, EnvelopeError> {
+    pub fn open(&self, agreement: &Terms, from: Role) -> Result<&Body, EnvelopeError> {
         if self.version != VERSION {
             return Err(EnvelopeError::Version);
         }
-        if self.session != agreement.session {
+        if self.session != *agreement.session() {
             return Err(EnvelopeError::Session);
         }
         if self.agreement != agreement.digest() {
@@ -142,7 +142,7 @@ impl Envelope {
     /// Verify an Offer that would start a new session and return its
     /// agreement. The caller still checks the agreement against its own keys
     /// and policy before it accepts.
-    pub fn open_offer(&self) -> Result<&Agreement, EnvelopeError> {
+    pub fn open_offer(&self) -> Result<&Terms, EnvelopeError> {
         let Body::Offer { agreement } = &self.body else {
             return Err(EnvelopeError::Offer);
         };

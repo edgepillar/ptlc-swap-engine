@@ -44,7 +44,7 @@ use ptlc_swap_engine::{
     },
     session::{
         LegEnd, Role,
-        agreement::{Agreement, Leg, Party, Profile, Timing, VERSION},
+        agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
         journal::SessionJournal,
         message::Body,
     },
@@ -180,8 +180,8 @@ fn propose() -> Swap {
     let alice_directory = directory("alice");
     let bob_directory = directory("bob");
     let mailbox = directory("mailbox");
-    let alice_keys = Keystore::generate(&alice_directory, Role::Alice, &alice_seed).unwrap();
-    let bob_card = Keystore::generate(&bob_directory, Role::Bob, &bob_seed)
+    let alice_keys = Keystore::generate(&alice_directory, Role::Alice, &alice_seed, None).unwrap();
+    let bob_card = Keystore::generate(&bob_directory, Role::Bob, &bob_seed, None)
         .unwrap()
         .card();
     let alice_card = alice_keys.card();
@@ -190,7 +190,6 @@ fn propose() -> Swap {
     let short_expiry = unix_now() + 240;
     let agreement = Agreement {
         version: VERSION,
-        profile: Profile::V1a,
         session: random().unwrap(),
         chain_id: head.chain_id,
         genesis: client.genesis_hash().unwrap(),
@@ -218,11 +217,14 @@ fn propose() -> Swap {
         },
         timing: timing(),
     };
-    let journal = SessionJournal::create(&alice_directory, Role::Alice, agreement.clone()).unwrap();
+    let journal =
+        SessionJournal::create(&alice_directory, Role::Alice, Terms::V1a(agreement.clone()))
+            .unwrap();
     let alice = Runtime::new(
         journal,
         alice_keys,
         client,
+        None,
         Mailbox::open(&mailbox, Role::Alice).unwrap(),
     )
     .unwrap();
@@ -245,12 +247,12 @@ fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Op
         .unwrap()
         .into_iter()
         .find_map(|envelope| envelope.open_offer().ok().cloned())?;
-    assert_eq!(offer, swap.agreement);
-    assert_eq!(offer.bob.identity, card.identity);
-    assert_eq!(offer.short.lock_key, card.lock_key);
+    assert_eq!(offer, Terms::V1a(swap.agreement.clone()));
+    assert_eq!(offer.party(Role::Bob).identity, card.identity);
+    assert_eq!(swap.agreement.short.lock_key, card.lock_key);
     let journal = SessionJournal::create(&swap.bob_directory, Role::Bob, offer).unwrap();
     let mailbox = Mailbox::open(&swap.mailbox, Role::Bob).unwrap();
-    Some(Runtime::new(journal, keys, client(), transport(mailbox)).unwrap())
+    Some(Runtime::new(journal, keys, client(), None, transport(mailbox)).unwrap())
 }
 
 fn round<T: Transport>(name: &str, runtime: &mut Runtime<T>) -> Progress {
@@ -337,6 +339,7 @@ fn alice_reclaims_when_bob_never_funds() {
         journal,
         keys,
         client(),
+        None,
         Mailbox::open(&swap.mailbox, Role::Bob).unwrap(),
     )
     .unwrap();

@@ -1,11 +1,13 @@
-//! `ptlc-swap`: run one side of a v1a NoM to NoM swap on a local devnet.
+//! `ptlc-swap`: run one side of a v1a (NoM to NoM) or v1b (NoM to Bitcoin)
+//! swap on local development networks.
 //!
 //! ```text
-//! ptlc-swap keygen --dir D --role alice|bob --account-seed-file F
+//! ptlc-swap keygen --dir D --role alice|bob --account-seed-file F [--bitcoin-address A]
 //! ptlc-swap card   --dir D
 //! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
 //! ptlc-swap accept --dir D --peer ALICE_CARD TRANSPORT
 //! ptlc-swap run    --dir D --rpc URL TRANSPORT [--poll S] [--for S]
+//!                  [--bitcoin-rpc URL --bitcoin-cookie FILE --bitcoin-wallet NAME]
 //!                  [--abort-after-records N | --abort-after-prepared SEND]
 //! ptlc-swap status --dir D
 //! ```
@@ -27,6 +29,7 @@ use std::{
 };
 
 use ptlc_swap_engine::{
+    btc::BitcoinClient,
     http::Limits,
     nom::client::NomClient,
     runtime::{
@@ -37,7 +40,10 @@ use ptlc_swap_engine::{
     },
     session::{
         Intent, LegEnd, Role, Summary,
-        agreement::{Agreement, Leg, Party, Profile, Timing, VERSION},
+        agreement::{
+            Agreement, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, Leg, NomLeg,
+            Party, Terms, Timing, VERSION,
+        },
         journal::SessionJournal,
     },
 };
@@ -129,8 +135,13 @@ fn keygen(options: &Options) -> Result<(), Failure> {
         .mode(0o700)
         .create(&directory)
         .map_err(|error| fail("session directory", error))?;
-    let keys =
-        Keystore::generate(&directory, role, &seed).map_err(|error| fail("keystore", error))?;
+    let output_key = options
+        .0
+        .get("bitcoin-address")
+        .map(|address| bitcoin_output_key(address))
+        .transpose()?;
+    let keys = Keystore::generate(&directory, role, &seed, output_key)
+        .map_err(|error| fail("keystore", error))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&keys.card()).unwrap_or_default()
@@ -147,16 +158,54 @@ fn card(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The P2TR output key of a regtest `bcrt1p` address.
+fn bitcoin_output_key(address: &str) -> Result<[u8; 32], Failure> {
+    let script = address
+        .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
+        .ok()
+        .and_then(|address| address.require_network(bitcoin::Network::Regtest).ok())
+        .map(|address| address.script_pubkey())
+        .filter(|script| script.is_p2tr())
+        .ok_or("--bitcoin-address needs a regtest P2TR address")?;
+    Ok(script.as_bytes()[2..34]
+        .try_into()
+        .map_err(|_| "P2TR key length")?)
+}
+
 /// The terms Alice proposes. Keys, accounts and `T` come from the cards.
 #[derive(Deserialize)]
+#[serde(tag = "profile", deny_unknown_fields)]
+enum TermsFile {
+    #[serde(rename = "v1a")]
+    V1a {
+        chain_id: u64,
+        genesis: String,
+        confirmations: u64,
+        long: LegTerms,
+        short: LegTerms,
+        timing: Timing,
+    },
+    #[serde(rename = "v1b")]
+    V1b {
+        chain_id: u64,
+        genesis: String,
+        confirmations: u64,
+        nom: LegTerms,
+        bitcoin: BitcoinTerms,
+        timing: BitcoinTiming,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Terms {
-    chain_id: u64,
+struct BitcoinTerms {
+    /// The genesis block hash as `getblockhash 0` prints it.
     genesis: String,
-    confirmations: u64,
-    long: LegTerms,
-    short: LegTerms,
-    timing: Timing,
+    amount_sat: u64,
+    /// The refund locktime `L` in Unix seconds.
+    locktime: u32,
+    fee_sat: u64,
+    confirmations: u32,
 }
 
 #[derive(Deserialize)]
@@ -196,40 +245,115 @@ fn offer(options: &Options) -> Result<(), Failure> {
     let keys = Keystore::open(&directory).map_err(|error| fail("keystore", error))?;
     let alice = keys.card();
     let bob: Card = read_json(&options.path("peer")?)?;
-    let terms: Terms = read_json(&options.path("terms")?)?;
+    let file: TermsFile = read_json(&options.path("terms")?)?;
     if alice.role != Role::Alice || bob.role != Role::Bob {
         return Err("an offer goes from Alice's keystore to Bob's card".into());
     }
-    let agreement = Agreement {
-        version: VERSION,
-        profile: Profile::V1a,
-        session: random().map_err(|error| fail("random", error))?,
-        chain_id: terms.chain_id,
-        genesis: hex32(&terms.genesis)?,
-        confirmations: terms.confirmations,
-        alice: Party {
-            identity: alice.identity,
-            account: alice.account,
-        },
-        bob: Party {
-            identity: bob.identity,
-            account: bob.account,
-        },
-        adaptor: alice.adaptor.ok_or("Alice's card has no adaptor point")?,
-        long: leg(&terms.long, alice.lock_key)?,
-        short: leg(&terms.short, bob.lock_key)?,
-        timing: terms.timing,
+    let session = random().map_err(|error| fail("random", error))?;
+    let alice_party = Party {
+        identity: alice.identity,
+        account: alice.account,
     };
-    agreement
-        .validate()
-        .map_err(|error| fail("agreement", error))?;
-    SessionJournal::create(&directory, Role::Alice, agreement.clone())
+    let bob_party = Party {
+        identity: bob.identity,
+        account: bob.account,
+    };
+    let adaptor = alice.adaptor.ok_or("Alice's card has no adaptor point")?;
+    let terms = match file {
+        TermsFile::V1a {
+            chain_id,
+            genesis,
+            confirmations,
+            long,
+            short,
+            timing,
+        } => Terms::V1a(Agreement {
+            version: VERSION,
+            session,
+            chain_id,
+            genesis: hex32(&genesis)?,
+            confirmations,
+            alice: alice_party,
+            bob: bob_party,
+            adaptor,
+            long: leg(&long, alice.lock_key)?,
+            short: leg(&short, bob.lock_key)?,
+            timing,
+        }),
+        TermsFile::V1b {
+            chain_id,
+            genesis,
+            confirmations,
+            nom,
+            bitcoin,
+            timing,
+        } => {
+            let nom = leg(&nom, [0; 32])?;
+            Terms::V1b(BitcoinAgreement {
+                version: VERSION,
+                session,
+                chain_id,
+                genesis: hex32(&genesis)?,
+                confirmations,
+                alice: alice_party,
+                bob: bob_party,
+                adaptor,
+                nom: NomLeg {
+                    token: nom.token,
+                    amount: nom.amount,
+                    expiry: nom.expiry,
+                },
+                bitcoin: BitcoinLeg {
+                    network: BitcoinNetwork::Regtest,
+                    genesis: hex32(&bitcoin.genesis)?,
+                    alice_key: alice.bitcoin_key,
+                    bob_key: bob.bitcoin_key,
+                    amount_sat: bitcoin.amount_sat,
+                    locktime: bitcoin.locktime,
+                    bob_output_key: bob
+                        .bitcoin_output_key
+                        .ok_or("Bob's card names no Bitcoin address")?,
+                    alice_output_key: alice
+                        .bitcoin_output_key
+                        .ok_or("Alice's keystore names no Bitcoin address")?,
+                    fee_sat: bitcoin.fee_sat,
+                    confirmations: bitcoin.confirmations,
+                },
+                timing,
+            })
+        }
+    };
+    terms.validate().map_err(|error| fail("agreement", error))?;
+    SessionJournal::create(&directory, Role::Alice, terms.clone())
         .map_err(|error| fail("journal", error))?;
     println!(
         "{}",
-        serde_json::to_string_pretty(&agreement).unwrap_or_default()
+        serde_json::to_string_pretty(&terms).unwrap_or_default()
     );
     Ok(())
+}
+
+/// Whether an offer names exactly these two cards.
+fn names_cards(terms: &Terms, alice: &Card, bob: &Card) -> bool {
+    let parties = terms.party(Role::Alice).identity == alice.identity
+        && terms.party(Role::Alice).account == alice.account
+        && terms.party(Role::Bob).identity == bob.identity
+        && terms.party(Role::Bob).account == bob.account
+        && Some(*terms.adaptor()) == alice.adaptor;
+    parties
+        && match terms {
+            Terms::V1a(agreement) => {
+                agreement.short.lock_key == bob.lock_key
+                    && agreement.long.lock_key == alice.lock_key
+            }
+            Terms::V1b(agreement) => {
+                let leg = &agreement.bitcoin;
+                leg.alice_key == alice.bitcoin_key
+                    && leg.bob_key == bob.bitcoin_key
+                    && Some(leg.alice_output_key) == alice.bitcoin_output_key
+                    && Some(leg.bob_output_key) == bob.bitcoin_output_key
+            }
+        }
 }
 
 fn accept(options: &Options) -> Result<(), Failure> {
@@ -241,24 +365,17 @@ fn accept(options: &Options) -> Result<(), Failure> {
     let deadline = Instant::now() + Duration::from_secs(options.seconds("wait", 120)?);
     loop {
         for envelope in mailbox.receive().map_err(|error| fail("mailbox", error))? {
-            let Ok(agreement) = envelope.open_offer() else {
+            let Ok(terms) = envelope.open_offer() else {
                 continue;
             };
-            let ours = agreement.bob.identity == bob.identity
-                && agreement.bob.account == bob.account
-                && agreement.short.lock_key == bob.lock_key
-                && agreement.alice.identity == alice.identity
-                && agreement.alice.account == alice.account
-                && Some(agreement.adaptor) == alice.adaptor
-                && agreement.long.lock_key == alice.lock_key;
-            if !ours {
+            if !names_cards(terms, &alice, &bob) {
                 continue;
             }
-            SessionJournal::create(&directory, Role::Bob, agreement.clone())
+            SessionJournal::create(&directory, Role::Bob, terms.clone())
                 .map_err(|error| fail("journal", error))?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(agreement).unwrap_or_default()
+                serde_json::to_string_pretty(terms).unwrap_or_default()
             );
             return Ok(());
         }
@@ -311,8 +428,19 @@ fn run(options: &Options) -> Result<(), Failure> {
     let mailbox = transport(options, role)?;
     let poll = Duration::from_secs(options.seconds("poll", 2)?);
     let limit = Instant::now() + Duration::from_secs(options.seconds("for", 3_600)?);
-    let mut runtime =
-        Runtime::new(journal, keys, client, mailbox).map_err(|error| fail("runtime", error))?;
+    let bitcoin = match options.0.get("bitcoin-rpc") {
+        Some(url) => Some(
+            BitcoinClient::new(
+                url,
+                &options.path("bitcoin-cookie")?,
+                options.0.get("bitcoin-wallet").map(String::as_str),
+            )
+            .map_err(|error| fail("bitcoin node", error))?,
+        ),
+        None => None,
+    };
+    let mut runtime = Runtime::new(journal, keys, client, bitcoin, mailbox)
+        .map_err(|error| fail("runtime", error))?;
     // Crash test aids for kill harnesses; see `Runtime::abort_after`.
     if let Some(count) = options.0.get("abort-after-records") {
         let count = count
@@ -363,7 +491,7 @@ fn status(options: &Options) -> Result<(), Failure> {
         "{:?}: {} (agreement {})",
         session.role(),
         describe(&session.summary()),
-        hex(&session.agreement().digest())
+        hex(&session.digest())
     );
     Ok(())
 }

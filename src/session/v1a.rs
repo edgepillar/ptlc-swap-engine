@@ -21,7 +21,7 @@ use ptlc_crypto_core::{
 use super::{
     Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, Publish, Summary, Watch,
     Witness,
-    agreement::Agreement,
+    agreement::{Agreement, Terms},
     message::{AbortReason, Body},
 };
 use crate::nom::{Address, Hash, amount_from_u128};
@@ -160,7 +160,7 @@ pub fn entry_matches(agreement: &Agreement, leg: LegId, id: &Hash, entry: &Entry
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum Presence {
+pub(super) enum Presence {
     #[default]
     Unseen,
     Live,
@@ -170,13 +170,13 @@ enum Presence {
 /// A chain send of this role: its hash once prepared and the timestamp of its
 /// confirming momentum once confirmed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct ChainSend {
-    hash: Option<Hash>,
-    confirmed: Option<i64>,
+pub(super) struct ChainSend {
+    pub(super) hash: Option<Hash>,
+    pub(super) confirmed: Option<i64>,
 }
 
 impl ChainSend {
-    fn prepare(&mut self, hash: Hash) -> Result<(), Fault> {
+    pub(super) fn prepare(&mut self, hash: Hash) -> Result<(), Fault> {
         match self.hash {
             None => self.hash = Some(hash),
             Some(prepared) if prepared == hash => {}
@@ -185,7 +185,7 @@ impl ChainSend {
         Ok(())
     }
 
-    fn confirm(&mut self, timestamp: i64) -> Result<(), Fault> {
+    pub(super) fn confirm(&mut self, timestamp: i64) -> Result<(), Fault> {
         if self.hash.is_none() {
             return Err(Fault::Unrequested);
         }
@@ -197,28 +197,28 @@ impl ChainSend {
         Ok(())
     }
 
-    fn confirmed_before(&self, expiry: i64) -> bool {
+    pub(super) fn confirmed_before(&self, expiry: i64) -> bool {
         self.confirmed.is_some_and(|timestamp| timestamp < expiry)
     }
 
-    fn confirmed_from(&self, expiry: i64) -> bool {
+    pub(super) fn confirmed_from(&self, expiry: i64) -> bool {
         self.confirmed.is_some_and(|timestamp| timestamp >= expiry)
     }
 }
 
 /// The leg this role funds.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Funded {
-    create: ChainSend,
-    presence: Presence,
-    reclaim: ChainSend,
+pub(super) struct Funded {
+    pub(super) create: ChainSend,
+    pub(super) presence: Presence,
+    pub(super) reclaim: ChainSend,
     /// The contract's entry differs from the agreement: a runtime defect.
     /// The session still reclaims it, but never offers it to the peer.
-    fault: bool,
+    pub(super) fault: bool,
 }
 
 impl Funded {
-    fn observe(&mut self, entry: Option<&EntryView>, matches: bool) {
+    pub(super) fn observe(&mut self, entry: Option<&EntryView>, matches: bool) {
         match (self.presence, entry) {
             (Presence::Unseen, Some(_)) => {
                 self.fault |= !matches;
@@ -230,12 +230,12 @@ impl Funded {
     }
 
     /// The contract refuses a Create confirmed at or after its expiry.
-    fn refused(&self, expiry: i64) -> bool {
+    pub(super) fn refused(&self, expiry: i64) -> bool {
         self.presence == Presence::Unseen && self.create.confirmed_from(expiry)
     }
 
     /// Republish the Create until confirmed, then watch for its entry.
-    fn create_actions(&self, leg: LegId, expiry: i64, id: Hash, out: &mut Vec<Action>) {
+    pub(super) fn create_actions(&self, leg: LegId, expiry: i64, id: Hash, out: &mut Vec<Action>) {
         if self.refused(expiry) {
             return;
         }
@@ -250,7 +250,7 @@ impl Funded {
     }
 
     /// Reclaim a live entry: publish until confirmed, then watch it disappear.
-    fn reclaim_actions(&self, leg: LegId, id: Hash, out: &mut Vec<Action>) {
+    pub(super) fn reclaim_actions(&self, leg: LegId, id: Hash, out: &mut Vec<Action>) {
         let publish = Publish::Reclaim { leg, entry_id: id };
         if self.reclaim.confirmed.is_none() {
             out.push(Action::Publish(publish));
@@ -263,7 +263,7 @@ impl Funded {
         }
     }
 
-    fn end(&self, expiry: i64, acting: bool) -> LegEnd {
+    pub(super) fn end(&self, expiry: i64, acting: bool) -> LegEnd {
         match (self.create.hash, self.presence) {
             (None, _) => LegEnd::NotFunded,
             (Some(_), Presence::Unseen) if self.refused(expiry) => LegEnd::NotFunded,
@@ -301,7 +301,7 @@ impl Received {
         }
     }
 
-    fn observe(&mut self, entry: Option<&EntryView>, matches: bool) {
+    pub(super) fn observe(&mut self, entry: Option<&EntryView>, matches: bool) {
         match (self.presence, entry) {
             (Presence::Unseen, Some(_)) if !matches => {
                 self.fault.get_or_insert(AbortReason::InvalidEntry);
@@ -347,7 +347,7 @@ impl Received {
         out
     }
 
-    fn end(&self, expiry: i64, acting: bool) -> LegEnd {
+    pub(super) fn end(&self, expiry: i64, acting: bool) -> LegEnd {
         match (self.entry_id, self.presence) {
             (None, _) | (Some(_), Presence::Unseen) if acting => LegEnd::Open,
             (None, _) | (Some(_), Presence::Unseen) => LegEnd::NotFunded,
@@ -367,18 +367,18 @@ fn requests(actions: &[Action], wanted: impl Fn(&Action) -> bool) -> Result<(), 
     }
 }
 
-fn requests_publish(actions: &[Action], intent: Intent) -> Result<(), Fault> {
+pub(super) fn requests_publish(actions: &[Action], intent: Intent) -> Result<(), Fault> {
     requests(
         actions,
         |action| matches!(action, Action::Publish(publish) if publish.intent() == intent),
     )
 }
 
-fn requests_send(actions: &[Action], draft: Draft) -> Result<(), Fault> {
+pub(super) fn requests_send(actions: &[Action], draft: Draft) -> Result<(), Fault> {
     requests(actions, |action| *action == Action::Send(draft))
 }
 
-fn touches(actions: &[Action], leg: LegId) -> bool {
+pub(super) fn touches(actions: &[Action], leg: LegId) -> bool {
     actions.iter().any(|action| match action {
         Action::Publish(Publish::Create { leg: l })
         | Action::Publish(Publish::Unlock { leg: l, .. })
@@ -386,11 +386,21 @@ fn touches(actions: &[Action], leg: LegId) -> bool {
         | Action::Watch(Watch::Entry { leg: l, .. })
         | Action::Watch(Watch::Unlocks { leg: l, .. }) => *l == leg,
         Action::Watch(Watch::Confirmation { intent, .. }) => match intent {
-            Intent::CreateLong | Intent::UnlockLong | Intent::ReclaimLong => leg == LegId::Long,
+            Intent::CreateLong
+            | Intent::UnlockLong
+            | Intent::ReclaimLong
+            | Intent::FundBitcoin
+            | Intent::ClaimBitcoin
+            | Intent::RefundBitcoin => leg == LegId::Long,
             Intent::CreateShort | Intent::UnlockShort | Intent::ReclaimShort => leg == LegId::Short,
         },
-        Action::Send(Draft::LongFunded { .. }) => leg == LegId::Long,
-        Action::Send(Draft::ShortFunded { .. }) => leg == LegId::Short,
+        // In v1b the Bitcoin leg is reported as the long leg.
+        Action::Publish(
+            Publish::FundBitcoin | Publish::ClaimBitcoin { .. } | Publish::RefundBitcoin,
+        )
+        | Action::Watch(Watch::BitcoinTx { .. } | Watch::Funding { .. } | Watch::BitcoinTip)
+        | Action::Send(Draft::LongFunded { .. } | Draft::BtcFunded) => leg == LegId::Long,
+        Action::Send(Draft::ShortFunded { .. } | Draft::NomFunded { .. }) => leg == LegId::Short,
         Action::Send(_) | Action::Watch(Watch::Peer) => false,
     })
 }
@@ -482,7 +492,10 @@ impl Alice {
                     _ => Err(Fault::Unrequested),
                 }
             }
-            Event::UnlockSend { .. } => Err(Fault::Unexpected),
+            Event::UnlockSend { .. }
+            | Event::BitcoinTx { .. }
+            | Event::Funding { .. }
+            | Event::BitcoinTip { .. } => Err(Fault::Unexpected),
         }
     }
 
@@ -491,7 +504,7 @@ impl Alice {
         match body {
             Body::Offer { agreement } => {
                 requests_send(&actions, Draft::Offer)?;
-                if **agreement != self.agreement {
+                if **agreement != Terms::V1a(self.agreement.clone()) {
                     return Err(Fault::Conflict);
                 }
                 self.offer_sent = true;
@@ -515,7 +528,10 @@ impl Alice {
                 requests_send(&actions, Draft::Abort { reason: *reason })?;
                 self.abort_sent = true;
             }
-            Body::Accept | Body::ShortFunded { .. } => return Err(Fault::Unexpected),
+            Body::Accept
+            | Body::ShortFunded { .. }
+            | Body::BtcFunded { .. }
+            | Body::NomFunded { .. } => return Err(Fault::Unexpected),
         }
         Ok(())
     }
@@ -532,7 +548,10 @@ impl Alice {
             Body::Abort { reason } => {
                 self.peer_abort.get_or_insert(*reason);
             }
-            Body::Offer { .. } | Body::LongFunded { .. } => return Err(Fault::Unexpected),
+            Body::Offer { .. }
+            | Body::LongFunded { .. }
+            | Body::BtcFunded { .. }
+            | Body::NomFunded { .. } => return Err(Fault::Unexpected),
         }
         Ok(())
     }
@@ -734,7 +753,10 @@ impl Bob {
                 data,
                 confirmed_at,
             } => self.unlock_seen(hash, sender, amount, data, *confirmed_at),
-            Event::UnlockSend { .. } => Err(Fault::Unexpected),
+            Event::UnlockSend { .. }
+            | Event::BitcoinTx { .. }
+            | Event::Funding { .. }
+            | Event::BitcoinTip { .. } => Err(Fault::Unexpected),
         }
     }
 
@@ -764,7 +786,10 @@ impl Bob {
                 requests_send(&actions, Draft::Abort { reason: *reason })?;
                 self.abort_sent = true;
             }
-            Body::Offer { .. } | Body::LongFunded { .. } => return Err(Fault::Unexpected),
+            Body::Offer { .. }
+            | Body::LongFunded { .. }
+            | Body::BtcFunded { .. }
+            | Body::NomFunded { .. } => return Err(Fault::Unexpected),
         }
         Ok(())
     }
@@ -780,7 +805,11 @@ impl Bob {
             Body::Abort { reason } => {
                 self.peer_abort.get_or_insert(*reason);
             }
-            Body::Offer { .. } | Body::Accept | Body::ShortFunded { .. } => {
+            Body::Offer { .. }
+            | Body::Accept
+            | Body::ShortFunded { .. }
+            | Body::BtcFunded { .. }
+            | Body::NomFunded { .. } => {
                 return Err(Fault::Unexpected);
             }
         }

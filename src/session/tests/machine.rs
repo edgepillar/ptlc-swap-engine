@@ -17,7 +17,7 @@ const RECLAIM_LONG: Hash = [0x63; 32];
 const RECLAIM_SHORT: Hash = [0x64; 32];
 
 fn session(role: Role) -> Session {
-    Session::new(role, agreement()).unwrap()
+    Session::new(role, terms()).unwrap()
 }
 
 fn id(leg: LegId) -> Hash {
@@ -136,7 +136,7 @@ fn alice_path() -> Vec<(Event, Vec<Action>)> {
     vec![
         (
             sent(Body::Offer {
-                agreement: Box::new(agreement()),
+                agreement: Box::new(terms()),
             }),
             vec![W(Watch::Peer)],
         ),

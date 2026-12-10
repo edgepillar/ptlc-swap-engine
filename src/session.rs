@@ -26,12 +26,13 @@ pub mod agreement;
 pub mod journal;
 pub mod message;
 pub mod v1a;
+pub mod v1b;
 pub(crate) mod wire;
 
 use serde::{Deserialize, Serialize};
 
 use crate::nom::{Address, Hash, TokenStandard, client::PtlcEntry};
-use agreement::{Agreement, AgreementError};
+use agreement::{Agreement, AgreementError, BitcoinAgreement, Terms};
 use message::{AbortReason, Body};
 use wire::hex;
 
@@ -59,7 +60,8 @@ impl Role {
     }
 }
 
-/// The two NoM legs of a v1a swap.
+/// The two NoM legs of a v1a swap. In v1b, `Short` names the NoM leg that
+/// Bob funds to Alice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LegId {
@@ -79,6 +81,12 @@ pub enum Intent {
     UnlockShort,
     ReclaimLong,
     ReclaimShort,
+    /// v1b: Alice's funding transaction for the Bitcoin output.
+    FundBitcoin,
+    /// v1b: Bob's claim through the claim leaf.
+    ClaimBitcoin,
+    /// v1b: Alice's refund through the refund leaf.
+    RefundBitcoin,
 }
 
 /// A PTLC entry as the contract reports it.
@@ -163,6 +171,27 @@ pub enum Event {
         data: Vec<u8>,
         confirmed_at: Option<i64>,
     },
+    /// v1b: the depth of a Bitcoin transaction of ours, zero while it waits
+    /// in the mempool.
+    BitcoinTx {
+        intent: Intent,
+        /// `None` when the node knows the transaction neither in a block nor
+        /// in its mempool, for example after a conflicting spend won.
+        confirmations: Option<u32>,
+    },
+    /// v1b: the funding output as the node sees it: the depth of its
+    /// transaction and whether a transaction in a block or the mempool
+    /// spends it.
+    Funding {
+        #[serde(with = "hex")]
+        txid: Hash,
+        vout: u32,
+        confirmations: u32,
+        spent: bool,
+    },
+    /// v1b: the median time past of the Bitcoin tip, which BIP65 compares
+    /// with the refund locktime.
+    BitcoinTip { median_time: u32 },
 }
 
 /// A peer message the runtime should build, sign and deliver.
@@ -181,6 +210,13 @@ pub enum Draft {
     Abort {
         reason: AbortReason,
     },
+    /// v1b: build the claim template on the journaled funding output and
+    /// pre-sign its claim-leaf digest with Alice's Bitcoin key.
+    BtcFunded,
+    /// v1b: announce the NoM entry locked to `T`.
+    NomFunded {
+        entry_id: Hash,
+    },
 }
 
 /// The Unlock witness, or how the runtime obtains it.
@@ -190,6 +226,9 @@ pub enum Witness {
     CompleteWithSecret { pre_signature: [u8; 65] },
     /// A signature completed from the `t` that the peer's Unlock revealed.
     Signature([u8; 64]),
+    /// v1b: the secret `t` itself from the keystore, which a
+    /// `PointTypeSecp256k1Point` entry takes as its witness.
+    Scalar,
 }
 
 /// A chain send the runtime should prepare once and publish.
@@ -208,6 +247,15 @@ pub enum Publish {
         leg: LegId,
         entry_id: Hash,
     },
+    /// v1b: fund the Bitcoin output from Alice's wallet.
+    FundBitcoin,
+    /// v1b: claim the Bitcoin output with Alice's completed signature and
+    /// Bob's own.
+    ClaimBitcoin {
+        alice_signature: [u8; 64],
+    },
+    /// v1b: refund the Bitcoin output to Alice.
+    RefundBitcoin,
 }
 
 impl Publish {
@@ -227,6 +275,9 @@ impl Publish {
             Self::Reclaim {
                 leg: LegId::Short, ..
             } => Intent::ReclaimShort,
+            Self::FundBitcoin => Intent::FundBitcoin,
+            Self::ClaimBitcoin { .. } => Intent::ClaimBitcoin,
+            Self::RefundBitcoin => Intent::RefundBitcoin,
         }
     }
 }
@@ -243,6 +294,13 @@ pub enum Watch {
     /// The funder's counterparty sends to the contract that may unlock this
     /// entry: report each as [`Event::UnlockSend`].
     Unlocks { leg: LegId, id: Hash },
+    /// v1b: the depth of a prepared Bitcoin transaction: report
+    /// [`Event::BitcoinTx`].
+    BitcoinTx { intent: Intent, txid: Hash },
+    /// v1b: the funding output: report [`Event::Funding`].
+    Funding { txid: Hash, vout: u32 },
+    /// v1b: the median time past of the tip: report [`Event::BitcoinTip`].
+    BitcoinTip,
 }
 
 /// A request from a state machine.
@@ -268,7 +326,8 @@ pub enum LegEnd {
     Reclaimed,
 }
 
-/// The state of both legs from one role's point of view.
+/// The state of both legs from one role's point of view. In v1b, `long`
+/// describes the Bitcoin leg and `short` the NoM leg.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Summary {
     pub long: LegEnd,
@@ -294,31 +353,77 @@ pub enum Fault {
 pub enum Session {
     Alice(v1a::Alice),
     Bob(v1a::Bob),
+    BitcoinAlice(v1b::Alice),
+    BitcoinBob(v1b::Bob),
 }
 
 impl Session {
-    /// Start a session from a validated agreement. Bob's runtime checks the
-    /// offer against its own keys and policy before it starts his session.
-    pub fn new(role: Role, agreement: Agreement) -> Result<Self, AgreementError> {
-        agreement.validate()?;
-        Ok(match role {
-            Role::Alice => Self::Alice(v1a::Alice::new(agreement)),
-            Role::Bob => Self::Bob(v1a::Bob::new(agreement)),
+    /// Start a session from validated terms. Bob's runtime checks the offer
+    /// against its own keys and policy before it starts his session.
+    pub fn new(role: Role, terms: Terms) -> Result<Self, AgreementError> {
+        terms.validate()?;
+        Ok(match (terms, role) {
+            (Terms::V1a(agreement), Role::Alice) => Self::Alice(v1a::Alice::new(agreement)),
+            (Terms::V1a(agreement), Role::Bob) => Self::Bob(v1a::Bob::new(agreement)),
+            (Terms::V1b(agreement), Role::Alice) => Self::BitcoinAlice(v1b::Alice::new(agreement)),
+            (Terms::V1b(agreement), Role::Bob) => Self::BitcoinBob(v1b::Bob::new(agreement)),
         })
     }
 
     pub fn role(&self) -> Role {
         match self {
-            Self::Alice(_) => Role::Alice,
-            Self::Bob(_) => Role::Bob,
+            Self::Alice(_) | Self::BitcoinAlice(_) => Role::Alice,
+            Self::Bob(_) | Self::BitcoinBob(_) => Role::Bob,
         }
     }
 
-    pub fn agreement(&self) -> &Agreement {
+    /// The terms this session runs.
+    pub fn terms(&self) -> Terms {
         match self {
-            Self::Alice(alice) => alice.agreement(),
-            Self::Bob(bob) => bob.agreement(),
+            Self::Alice(alice) => Terms::V1a(alice.agreement().clone()),
+            Self::Bob(bob) => Terms::V1a(bob.agreement().clone()),
+            Self::BitcoinAlice(alice) => Terms::V1b(alice.agreement().clone()),
+            Self::BitcoinBob(bob) => Terms::V1b(bob.agreement().clone()),
         }
+    }
+
+    /// The v1a agreement, if this is a v1a session.
+    pub fn nom_pair(&self) -> Option<&Agreement> {
+        match self {
+            Self::Alice(alice) => Some(alice.agreement()),
+            Self::Bob(bob) => Some(bob.agreement()),
+            _ => None,
+        }
+    }
+
+    /// The v1b agreement, if this is a v1b session.
+    pub fn bitcoin_pair(&self) -> Option<&BitcoinAgreement> {
+        match self {
+            Self::BitcoinAlice(alice) => Some(alice.agreement()),
+            Self::BitcoinBob(bob) => Some(bob.agreement()),
+            _ => None,
+        }
+    }
+
+    /// v1b: Alice's prepared funding transaction.
+    pub fn bitcoin_funding(&self) -> Option<&[u8]> {
+        match self {
+            Self::BitcoinAlice(alice) => alice.funding(),
+            _ => None,
+        }
+    }
+
+    /// v1b: the funding transaction and claim template Bob verified.
+    pub fn bitcoin_claim(&self) -> Option<v1b::ClaimParts<'_>> {
+        match self {
+            Self::BitcoinBob(bob) => bob.claim_parts(),
+            _ => None,
+        }
+    }
+
+    /// The digest of the terms, which binds every message and journal.
+    pub fn digest(&self) -> Hash {
+        self.terms().digest()
     }
 
     /// Apply one event at time `now`. A refused event leaves the state as it
@@ -329,6 +434,8 @@ impl Session {
         match &mut next {
             Self::Alice(alice) => alice.apply(event, now)?,
             Self::Bob(bob) => bob.apply(event, now)?,
+            Self::BitcoinAlice(alice) => alice.apply(event, now)?,
+            Self::BitcoinBob(bob) => bob.apply(event, now)?,
         }
         let changed = next != *self;
         *self = next;
@@ -340,6 +447,8 @@ impl Session {
         match self {
             Self::Alice(alice) => alice.actions(),
             Self::Bob(bob) => bob.actions(),
+            Self::BitcoinAlice(alice) => alice.actions(),
+            Self::BitcoinBob(bob) => bob.actions(),
         }
     }
 
@@ -347,6 +456,8 @@ impl Session {
         match self {
             Self::Alice(alice) => alice.summary(),
             Self::Bob(bob) => bob.summary(),
+            Self::BitcoinAlice(alice) => alice.summary(),
+            Self::BitcoinBob(bob) => bob.summary(),
         }
     }
 }

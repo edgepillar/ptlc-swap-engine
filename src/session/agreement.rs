@@ -2,7 +2,9 @@
 //!
 //! An agreement fixes the chain, both accounts and identity keys, the adaptor
 //! point `T`, both legs and the timing margins. Its digest binds every later
-//! message of the session.
+//! message of the session. [`Terms`] holds the agreement of either profile:
+//! [`Agreement`] for v1a (NoM to NoM) and [`BitcoinAgreement`] for v1b (NoM
+//! to Bitcoin).
 
 use ed25519_dalek::VerifyingKey;
 use ptlc_crypto_core::{AdaptorPoint, VerificationKey};
@@ -22,13 +24,6 @@ pub const VERSION: u8 = 1;
 const MAX_EXPIRY: i64 = 1 << 40;
 /// The largest single timing margin accepted: 365 days.
 const MAX_MARGIN: u64 = 365 * 24 * 60 * 60;
-
-/// The swap profile. Only v1a (NoM to NoM) is implemented so far.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum Profile {
-    #[serde(rename = "v1a")]
-    V1a,
-}
 
 /// One party's public identity and NoM account.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -81,7 +76,6 @@ pub struct Timing {
 #[serde(deny_unknown_fields)]
 pub struct Agreement {
     pub version: u8,
-    pub profile: Profile,
     /// Random session identifier chosen by Alice.
     #[serde(with = "hex")]
     pub session: Hash,
@@ -118,6 +112,8 @@ pub enum AgreementError {
     Amount,
     Expiry,
     Timing,
+    /// The Bitcoin leg: keys, amount, fee, locktime or network.
+    Bitcoin,
 }
 
 fn valid_account(account: &Address) -> bool {
@@ -128,46 +124,85 @@ fn valid_identity(identity: &[u8; 32]) -> bool {
     VerifyingKey::from_bytes(identity).is_ok_and(|key| !key.is_weak())
 }
 
+/// The fields both profiles share.
+struct Common<'a> {
+    version: u8,
+    session: &'a Hash,
+    chain_id: u64,
+    genesis: &'a Hash,
+    confirmations: u64,
+    alice: &'a Party,
+    bob: &'a Party,
+    adaptor: &'a [u8; 33],
+}
+
+fn check_common(common: Common<'_>) -> Result<(), AgreementError> {
+    use AgreementError as E;
+    if common.version != VERSION {
+        return Err(E::Version);
+    }
+    if common.session == &[0; 32] {
+        return Err(E::Session);
+    }
+    if common.chain_id == 0 || common.genesis == &[0; 32] {
+        return Err(E::Network);
+    }
+    if common.confirmations == 0 || common.confirmations > 1000 {
+        return Err(E::Confirmations);
+    }
+    if !valid_account(&common.alice.account)
+        || !valid_account(&common.bob.account)
+        || common.alice.account == common.bob.account
+    {
+        return Err(E::Account);
+    }
+    if !valid_identity(&common.alice.identity)
+        || !valid_identity(&common.bob.identity)
+        || common.alice.identity == common.bob.identity
+    {
+        return Err(E::Identity);
+    }
+    AdaptorPoint::from_bytes(*common.adaptor).map_err(|_| E::Adaptor)?;
+    Ok(())
+}
+
+fn check_nom_leg(token: &TokenStandard, amount: u128, expiry: i64) -> Result<(), AgreementError> {
+    if token == &[0; 10] {
+        return Err(AgreementError::Token);
+    }
+    if amount == 0 {
+        return Err(AgreementError::Amount);
+    }
+    if expiry <= 0 || expiry > MAX_EXPIRY {
+        return Err(AgreementError::Expiry);
+    }
+    Ok(())
+}
+
+fn agreement_digest(canonical: &[u8]) -> Hash {
+    let mut hash = Sha256::new();
+    hash.update(b"Zenon/PTLC/swap/agreement/v1\0");
+    hash.update(canonical);
+    hash.finalize().into()
+}
+
 impl Agreement {
     /// Check every rule that does not depend on the current time.
     pub fn validate(&self) -> Result<(), AgreementError> {
         use AgreementError as E;
-        if self.version != VERSION {
-            return Err(E::Version);
-        }
-        if self.session == [0; 32] {
-            return Err(E::Session);
-        }
-        if self.chain_id == 0 || self.genesis == [0; 32] {
-            return Err(E::Network);
-        }
-        if self.confirmations == 0 || self.confirmations > 1000 {
-            return Err(E::Confirmations);
-        }
-        if !valid_account(&self.alice.account)
-            || !valid_account(&self.bob.account)
-            || self.alice.account == self.bob.account
-        {
-            return Err(E::Account);
-        }
-        if !valid_identity(&self.alice.identity)
-            || !valid_identity(&self.bob.identity)
-            || self.alice.identity == self.bob.identity
-        {
-            return Err(E::Identity);
-        }
-        AdaptorPoint::from_bytes(self.adaptor).map_err(|_| E::Adaptor)?;
+        check_common(Common {
+            version: self.version,
+            session: &self.session,
+            chain_id: self.chain_id,
+            genesis: &self.genesis,
+            confirmations: self.confirmations,
+            alice: &self.alice,
+            bob: &self.bob,
+            adaptor: &self.adaptor,
+        })?;
         for leg in [&self.long, &self.short] {
             VerificationKey::from_bytes(leg.lock_key).map_err(|_| E::LockKey)?;
-            if leg.token == [0; 10] {
-                return Err(E::Token);
-            }
-            if leg.amount == 0 {
-                return Err(E::Amount);
-            }
-            if leg.expiry <= 0 || leg.expiry > MAX_EXPIRY {
-                return Err(E::Expiry);
-            }
+            check_nom_leg(&leg.token, leg.amount, leg.expiry)?;
         }
         if self.long.lock_key == self.short.lock_key {
             return Err(E::LockKey);
@@ -199,9 +234,7 @@ impl Agreement {
     pub fn canonical(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(400);
         bytes.push(self.version);
-        bytes.push(match self.profile {
-            Profile::V1a => 1,
-        });
+        bytes.push(1);
         bytes.extend(self.session);
         bytes.extend(self.chain_id.to_be_bytes());
         bytes.extend(self.genesis);
@@ -230,10 +263,7 @@ impl Agreement {
 
     /// The digest that binds every message and journal of this session.
     pub fn digest(&self) -> Hash {
-        let mut hash = Sha256::new();
-        hash.update(b"Zenon/PTLC/swap/agreement/v1\0");
-        hash.update(self.canonical());
-        hash.finalize().into()
+        agreement_digest(&self.canonical())
     }
 
     pub fn party(&self, role: Role) -> &Party {
@@ -284,4 +314,317 @@ impl Agreement {
 /// Margins are bounded by `MAX_MARGIN`, so the conversion is exact.
 fn seconds(margin: u64) -> i64 {
     margin as i64
+}
+
+/// The Bitcoin networks the MVP runs on: local development networks only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BitcoinNetwork {
+    Regtest,
+}
+
+/// The NoM leg of v1b: funded by Bob to Alice and locked to `T` with
+/// `PointTypeSecp256k1Point`, so Alice's Unlock publishes `t`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NomLeg {
+    #[serde(with = "hex")]
+    pub token: TokenStandard,
+    #[serde(with = "decimal")]
+    pub amount: u128,
+    /// Entry expiry `E` in Unix seconds, compared with momentum timestamps.
+    pub expiry: i64,
+}
+
+/// The Bitcoin leg of v1b: Alice funds a BIP341 output with the NUMS internal
+/// key and two leaves. The claim leaf needs Alice's and Bob's signatures; the
+/// refund leaf needs Alice's signature once the median time past passes `L`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BitcoinLeg {
+    pub network: BitcoinNetwork,
+    /// The genesis block hash, as `getblockhash 0` prints it.
+    #[serde(with = "hex")]
+    pub genesis: [u8; 32],
+    /// Alice's x-only key in both leaves.
+    #[serde(with = "hex")]
+    pub alice_key: [u8; 32],
+    /// Bob's x-only key in the claim leaf.
+    #[serde(with = "hex")]
+    pub bob_key: [u8; 32],
+    pub amount_sat: u64,
+    /// The refund locktime `L` in Unix seconds, compared with median time past.
+    pub locktime: u32,
+    /// The P2TR output key that receives Bob's claim.
+    #[serde(with = "hex")]
+    pub bob_output_key: [u8; 32],
+    /// The P2TR output key that receives Alice's refund.
+    #[serde(with = "hex")]
+    pub alice_output_key: [u8; 32],
+    /// The fee of the claim and of the refund.
+    pub fee_sat: u64,
+    /// Confirmations of the funding transaction before Bob relies on it.
+    pub confirmations: u32,
+}
+
+/// Timing margins of v1b in seconds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BitcoinTiming {
+    /// Worst-case time for a NoM send to reach the required confirmations.
+    pub confirm: u64,
+    /// Bound on the difference between local clocks and chain timestamps.
+    pub skew: u64,
+    /// Time Alice needs between the NoM entry becoming visible and `E`.
+    pub alice_window: u64,
+    /// Worst-case time for the funding to reach its confirmations.
+    pub btc_confirm: u64,
+    /// Time Bob needs, beyond one NoM confirmation margin after `E`, to get
+    /// his claim confirmed before `L`. It covers skew.
+    pub btc_window: u64,
+}
+
+/// The complete v1b agreement.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BitcoinAgreement {
+    pub version: u8,
+    #[serde(with = "hex")]
+    pub session: Hash,
+    pub chain_id: u64,
+    #[serde(with = "hex")]
+    pub genesis: Hash,
+    pub confirmations: u64,
+    pub alice: Party,
+    pub bob: Party,
+    #[serde(with = "hex")]
+    pub adaptor: [u8; 33],
+    pub nom: NomLeg,
+    pub bitcoin: BitcoinLeg,
+    pub timing: BitcoinTiming,
+}
+
+/// The smallest claim or refund output: the P2TR dust limit.
+const MIN_OUTPUT_SAT: u64 = 330;
+/// Locktimes from this value on are Unix times (BIP65).
+const LOCKTIME_THRESHOLD: u32 = 500_000_000;
+
+impl BitcoinAgreement {
+    pub fn validate(&self) -> Result<(), AgreementError> {
+        use AgreementError as E;
+        check_common(Common {
+            version: self.version,
+            session: &self.session,
+            chain_id: self.chain_id,
+            genesis: &self.genesis,
+            confirmations: self.confirmations,
+            alice: &self.alice,
+            bob: &self.bob,
+            adaptor: &self.adaptor,
+        })?;
+        check_nom_leg(&self.nom.token, self.nom.amount, self.nom.expiry)?;
+        let leg = &self.bitcoin;
+        crate::bitcoin::Contract::new(leg.alice_key, leg.bob_key, leg.locktime, leg.amount_sat)
+            .map_err(|_| E::Bitcoin)?;
+        let keys_valid = [leg.bob_output_key, leg.alice_output_key]
+            .into_iter()
+            .all(|key| VerificationKey::from_bytes(key).is_ok());
+        let outputs_valid = leg.fee_sat > 0
+            && leg
+                .amount_sat
+                .checked_sub(leg.fee_sat)
+                .is_some_and(|output| output >= MIN_OUTPUT_SAT);
+        if leg.genesis == [0; 32]
+            || leg.locktime < LOCKTIME_THRESHOLD
+            || !keys_valid
+            || !outputs_valid
+            || leg.confirmations == 0
+            || leg.confirmations > 100
+        {
+            return Err(E::Bitcoin);
+        }
+        let BitcoinTiming {
+            confirm,
+            skew,
+            alice_window,
+            btc_confirm,
+            btc_window,
+        } = self.timing;
+        if [confirm, skew, alice_window, btc_confirm, btc_window]
+            .iter()
+            .any(|margin| *margin > MAX_MARGIN)
+            || confirm == 0
+            || btc_confirm == 0
+            || alice_window <= confirm + skew
+            || btc_window <= skew
+        {
+            return Err(E::Timing);
+        }
+        // Bob must be able to answer a NoM Unlock confirmed just before `E`
+        // with a claim confirmed before Alice's refund becomes valid.
+        if self.nom.expiry + seconds(confirm) + seconds(btc_window) > i64::from(leg.locktime) {
+            return Err(E::Expiry);
+        }
+        Ok(())
+    }
+
+    pub fn canonical(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(500);
+        bytes.push(self.version);
+        bytes.push(2);
+        bytes.extend(self.session);
+        bytes.extend(self.chain_id.to_be_bytes());
+        bytes.extend(self.genesis);
+        bytes.extend(self.confirmations.to_be_bytes());
+        for party in [&self.alice, &self.bob] {
+            bytes.extend(party.identity);
+            bytes.extend(party.account);
+        }
+        bytes.extend(self.adaptor);
+        bytes.extend(self.nom.token);
+        bytes.extend(self.nom.amount.to_be_bytes());
+        bytes.extend(self.nom.expiry.to_be_bytes());
+        let leg = &self.bitcoin;
+        bytes.push(match leg.network {
+            BitcoinNetwork::Regtest => 1,
+        });
+        bytes.extend(leg.genesis);
+        bytes.extend(leg.alice_key);
+        bytes.extend(leg.bob_key);
+        bytes.extend(leg.amount_sat.to_be_bytes());
+        bytes.extend(leg.locktime.to_be_bytes());
+        bytes.extend(leg.bob_output_key);
+        bytes.extend(leg.alice_output_key);
+        bytes.extend(leg.fee_sat.to_be_bytes());
+        bytes.extend(leg.confirmations.to_be_bytes());
+        for margin in [
+            self.timing.confirm,
+            self.timing.skew,
+            self.timing.alice_window,
+            self.timing.btc_confirm,
+            self.timing.btc_window,
+        ] {
+            bytes.extend(margin.to_be_bytes());
+        }
+        bytes
+    }
+
+    pub fn digest(&self) -> Hash {
+        agreement_digest(&self.canonical())
+    }
+
+    pub fn party(&self, role: Role) -> &Party {
+        match role {
+            Role::Alice => &self.alice,
+            Role::Bob => &self.bob,
+        }
+    }
+
+    /// The Bitcoin contract both leaves commit to.
+    pub fn contract(&self) -> crate::bitcoin::Contract {
+        let leg = &self.bitcoin;
+        crate::bitcoin::Contract::new(leg.alice_key, leg.bob_key, leg.locktime, leg.amount_sat)
+            .expect("a validated Bitcoin leg")
+    }
+
+    /// Alice funds Bitcoin only before this time: her funding must confirm
+    /// and still leave Bob's own funding check passing.
+    pub fn alice_fund_deadline(&self) -> i64 {
+        let timing = &self.timing;
+        self.nom.expiry
+            - seconds(timing.btc_confirm)
+            - seconds(timing.confirm)
+            - seconds(timing.alice_window)
+    }
+
+    /// Bob funds the NoM leg only before `E - confirm - alice_window`.
+    pub fn bob_fund_deadline(&self) -> i64 {
+        self.nom.expiry - seconds(self.timing.confirm) - seconds(self.timing.alice_window)
+    }
+
+    /// Alice publishes the NoM Unlock only before `E - confirm - skew`.
+    pub fn alice_unlock_deadline(&self) -> i64 {
+        self.nom.expiry - seconds(self.timing.confirm) - seconds(self.timing.skew)
+    }
+
+    /// Bob reclaims the NoM leg only from `E + skew` on.
+    pub fn reclaim_from(&self) -> i64 {
+        self.nom.expiry + seconds(self.timing.skew)
+    }
+}
+
+/// The agreement of either profile, tagged by `profile` in JSON.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "profile")]
+pub enum Terms {
+    /// NoM to NoM.
+    #[serde(rename = "v1a")]
+    V1a(Agreement),
+    /// NoM to Bitcoin.
+    #[serde(rename = "v1b")]
+    V1b(BitcoinAgreement),
+}
+
+impl Terms {
+    pub fn validate(&self) -> Result<(), AgreementError> {
+        match self {
+            Self::V1a(agreement) => agreement.validate(),
+            Self::V1b(agreement) => agreement.validate(),
+        }
+    }
+
+    /// The canonical encoding, which begins with the version and a profile
+    /// byte, so the two profiles never share a digest.
+    pub fn canonical(&self) -> Vec<u8> {
+        match self {
+            Self::V1a(agreement) => agreement.canonical(),
+            Self::V1b(agreement) => agreement.canonical(),
+        }
+    }
+
+    pub fn digest(&self) -> Hash {
+        agreement_digest(&self.canonical())
+    }
+
+    pub fn session(&self) -> &Hash {
+        match self {
+            Self::V1a(agreement) => &agreement.session,
+            Self::V1b(agreement) => &agreement.session,
+        }
+    }
+
+    pub fn chain_id(&self) -> u64 {
+        match self {
+            Self::V1a(agreement) => agreement.chain_id,
+            Self::V1b(agreement) => agreement.chain_id,
+        }
+    }
+
+    pub fn genesis(&self) -> &Hash {
+        match self {
+            Self::V1a(agreement) => &agreement.genesis,
+            Self::V1b(agreement) => &agreement.genesis,
+        }
+    }
+
+    pub fn confirmations(&self) -> u64 {
+        match self {
+            Self::V1a(agreement) => agreement.confirmations,
+            Self::V1b(agreement) => agreement.confirmations,
+        }
+    }
+
+    pub fn party(&self, role: Role) -> &Party {
+        match self {
+            Self::V1a(agreement) => agreement.party(role),
+            Self::V1b(agreement) => agreement.party(role),
+        }
+    }
+
+    pub fn adaptor(&self) -> &[u8; 33] {
+        match self {
+            Self::V1a(agreement) => &agreement.adaptor,
+            Self::V1b(agreement) => &agreement.adaptor,
+        }
+    }
 }

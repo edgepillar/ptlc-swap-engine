@@ -6,6 +6,7 @@
 pub mod account_rpc;
 pub mod archive;
 pub mod bitcoin;
+pub mod btc;
 pub mod exchange;
 pub mod funding;
 pub mod http;

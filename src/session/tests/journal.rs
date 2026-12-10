@@ -38,7 +38,7 @@ fn alice_events() -> Vec<Event> {
     vec![
         Event::Sent {
             body: Body::Offer {
-                agreement: Box::new(agreement()),
+                agreement: Box::new(terms()),
             },
         },
         Event::Received { body: Body::Accept },
@@ -89,7 +89,7 @@ fn file(directory: &Path) -> PathBuf {
 
 fn journaled() -> Journaled {
     let directory = directory();
-    let mut journal = SessionJournal::create(&directory, Role::Alice, agreement()).unwrap();
+    let mut journal = SessionJournal::create(&directory, Role::Alice, terms()).unwrap();
     let mut states = vec![journal.session().clone()];
     let mut lengths = vec![fs::metadata(file(&directory)).unwrap().len() as usize];
     for event in alice_events() {
@@ -265,14 +265,14 @@ fn the_journal_is_private_and_exclusive() {
     ));
     drop(open);
     assert!(matches!(
-        SessionJournal::create(&journaled.directory, Role::Alice, agreement()),
+        SessionJournal::create(&journaled.directory, Role::Alice, terms()),
         Err(JournalError::Storage(_))
     ));
 
     let shared = directory();
     fs::set_permissions(&shared, Permissions::from_mode(0o750)).unwrap();
     assert!(matches!(
-        SessionJournal::create(&shared, Role::Alice, agreement()),
+        SessionJournal::create(&shared, Role::Alice, terms()),
         Err(JournalError::Invalid)
     ));
 
@@ -289,7 +289,7 @@ fn the_journal_is_private_and_exclusive() {
     let mut bad = agreement();
     bad.timing.confirm = 0;
     assert!(matches!(
-        SessionJournal::create(&directory(), Role::Bob, bad),
+        SessionJournal::create(&directory(), Role::Bob, Terms::V1a(bad)),
         Err(JournalError::Agreement(_))
     ));
 }

@@ -1,8 +1,10 @@
 //! MVP key custody: one file of synthetic secrets per session directory.
 //!
 //! `keys-v1.json` holds the NoM account seed, the Ed25519 identity seed that
-//! signs peer messages, the BIP340 lock key for the leg this role funds and,
-//! for Alice, the adaptor secret `t`. The file is created with mode 0600 in a
+//! signs peer messages, the BIP340 lock key for the leg this role funds, the
+//! Bitcoin key for the v1b output's leaves and, for Alice, the adaptor secret
+//! `t`. It may also name the P2TR output key that receives this role's
+//! bitcoin in v1b. The file is created with mode 0600 in a
 //! private directory and read back into zeroizing buffers. This is not
 //! production custody.
 
@@ -58,6 +60,11 @@ struct KeyFile {
     lock_secret: [u8; 32],
     #[serde(with = "hex_option")]
     adaptor_secret: Option<[u8; 32]>,
+    #[serde(with = "hex")]
+    bitcoin_secret: [u8; 32],
+    /// Public: the P2TR output key for this role's bitcoin.
+    #[serde(with = "hex_option")]
+    bitcoin_output_key: Option<[u8; 32]>,
 }
 
 impl Drop for KeyFile {
@@ -65,6 +72,7 @@ impl Drop for KeyFile {
         self.account_seed.zeroize();
         self.identity_seed.zeroize();
         self.lock_secret.zeroize();
+        self.bitcoin_secret.zeroize();
         if let Some(secret) = &mut self.adaptor_secret {
             secret.zeroize();
         }
@@ -87,6 +95,12 @@ pub struct Card {
     /// Alice's adaptor point `T`.
     #[serde(with = "hex_option")]
     pub adaptor: Option<[u8; 33]>,
+    /// The x-only key of this role in the v1b Bitcoin output.
+    #[serde(with = "hex")]
+    pub bitcoin_key: [u8; 32],
+    /// The P2TR output key that receives this role's bitcoin in v1b.
+    #[serde(with = "hex_option")]
+    pub bitcoin_output_key: Option<[u8; 32]>,
 }
 
 pub struct Keystore {
@@ -95,6 +109,9 @@ pub struct Keystore {
     identity: ed25519_dalek::SigningKey,
     lock: SigningKey,
     adaptor_secret: Option<Zeroizing<[u8; 32]>>,
+    bitcoin: SigningKey,
+    bitcoin_secret: Zeroizing<[u8; 32]>,
+    bitcoin_output_key: Option<[u8; 32]>,
 }
 
 /// Fill a buffer from the operating system's random source.
@@ -128,6 +145,7 @@ impl Keystore {
         directory: &Path,
         role: Role,
         account_seed: &[u8; 32],
+        bitcoin_output_key: Option<[u8; 32]>,
     ) -> Result<Self, KeystoreError> {
         private_directory(directory)?;
         let file = KeyFile {
@@ -140,6 +158,8 @@ impl Keystore {
                 Role::Alice => Some(scalar()?),
                 Role::Bob => None,
             },
+            bitcoin_secret: scalar()?,
+            bitcoin_output_key,
         };
         let bytes = Zeroizing::new(serde_json::to_vec(&file).map_err(|_| KeystoreError::Invalid)?);
         let mut output = OpenOptions::new()
@@ -185,12 +205,20 @@ impl Keystore {
         if let Some(secret) = &file.adaptor_secret {
             SecretKey::from_slice(secret).map_err(|_| KeystoreError::Key)?;
         }
+        let bitcoin = SigningKey::from_mut_bytes(&mut file.bitcoin_secret.clone())
+            .map_err(|_| KeystoreError::Key)?;
+        if let Some(key) = file.bitcoin_output_key {
+            ptlc_crypto_core::VerificationKey::from_bytes(key).map_err(|_| KeystoreError::Key)?;
+        }
         Ok(Self {
             role: file.role,
             account: Account::from_seed(&mut file.account_seed.clone()),
             identity: ed25519_dalek::SigningKey::from_bytes(&file.identity_seed),
             lock,
             adaptor_secret: file.adaptor_secret.map(Zeroizing::new),
+            bitcoin,
+            bitcoin_secret: Zeroizing::new(file.bitcoin_secret),
+            bitcoin_output_key: file.bitcoin_output_key,
         })
     }
 
@@ -229,6 +257,24 @@ impl Keystore {
             account: self.account.address(),
             lock_key: self.lock.verification_key().to_bytes(),
             adaptor: self.adaptor(),
+            bitcoin_key: self.bitcoin.verification_key().to_bytes(),
+            bitcoin_output_key: self.bitcoin_output_key,
         }
+    }
+
+    /// The v1b Bitcoin key, for adaptor pre-signatures.
+    pub fn bitcoin(&self) -> &SigningKey {
+        &self.bitcoin
+    }
+
+    /// The v1b Bitcoin secret, for plain BIP340 signatures.
+    pub fn bitcoin_secret(&self) -> &[u8; 32] {
+        &self.bitcoin_secret
+    }
+
+    /// The adaptor secret `t` itself, which a `PointTypeSecp256k1Point`
+    /// Unlock publishes: Alice only.
+    pub fn adaptor_scalar(&self) -> Option<Zeroizing<[u8; 32]>> {
+        self.adaptor_secret.clone()
     }
 }

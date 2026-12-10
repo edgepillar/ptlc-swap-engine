@@ -1,8 +1,9 @@
 use super::*;
 use crate::session::{
     LegId,
+    agreement::Terms,
     message::AbortReason,
-    tests::{LONG_ID, agreement, identity, pre_signature},
+    tests::{LONG_ID, identity, pre_signature, terms},
 };
 
 fn long_funded() -> Body {
@@ -14,7 +15,7 @@ fn long_funded() -> Body {
 
 #[test]
 fn sealed_messages_open_for_their_session_and_sender() {
-    let agreement = agreement();
+    let agreement = terms();
     let alice = identity(Role::Alice);
     let envelope = Envelope::seal(&alice, &agreement, Role::Alice, 3, long_funded()).unwrap();
     assert_eq!(envelope.open(&agreement, Role::Alice), Ok(&long_funded()));
@@ -39,7 +40,7 @@ fn sealed_messages_open_for_their_session_and_sender() {
 
 #[test]
 fn every_field_is_covered_by_the_signature() {
-    let agreement = agreement();
+    let agreement = terms();
     let envelope = Envelope::seal(
         &identity(Role::Alice),
         &agreement,
@@ -80,8 +81,9 @@ fn every_field_is_covered_by_the_signature() {
     }
 
     // The same message moved to another agreement does not verify.
-    let mut other = agreement.clone();
+    let mut other = crate::session::tests::agreement();
     other.long.amount += 1;
+    let other = Terms::V1a(other);
     assert_eq!(
         envelope.open(&other, Role::Alice),
         Err(EnvelopeError::Agreement)
@@ -90,7 +92,7 @@ fn every_field_is_covered_by_the_signature() {
 
 #[test]
 fn offers_come_from_alice_and_carry_the_agreement() {
-    let agreement = agreement();
+    let agreement = terms();
     let alice = identity(Role::Alice);
     let offer = Body::Offer {
         agreement: Box::new(agreement.clone()),
@@ -103,8 +105,9 @@ fn offers_come_from_alice_and_carry_the_agreement() {
         Envelope::seal(&bob, &agreement, Role::Bob, 0, offer),
         Err(EnvelopeError::Offer)
     );
-    let mut other = agreement.clone();
+    let mut other = crate::session::tests::agreement();
     other.long.amount += 1;
+    let other = Terms::V1a(other);
     assert_eq!(
         Envelope::seal(
             &alice,
@@ -121,8 +124,9 @@ fn offers_come_from_alice_and_carry_the_agreement() {
     let accept = Envelope::seal(&bob, &agreement, Role::Bob, 0, Body::Accept).unwrap();
     assert_eq!(accept.open_offer(), Err(EnvelopeError::Offer));
 
-    let mut invalid = agreement.clone();
+    let mut invalid = crate::session::tests::agreement();
     invalid.timing.confirm = 0;
+    let invalid = Terms::V1a(invalid);
     let unchecked = Envelope::seal(
         &alice,
         &invalid,
@@ -143,14 +147,8 @@ fn encodings_are_bounded_and_strict() {
         Err(EnvelopeError::Size)
     );
     assert_eq!(Envelope::from_json(b"{}"), Err(EnvelopeError::Encoding));
-    let envelope = Envelope::seal(
-        &identity(Role::Bob),
-        &agreement(),
-        Role::Bob,
-        0,
-        Body::Accept,
-    )
-    .unwrap();
+    let envelope =
+        Envelope::seal(&identity(Role::Bob), &terms(), Role::Bob, 0, Body::Accept).unwrap();
     let mut value: serde_json::Value =
         serde_json::from_slice(&envelope.to_json().unwrap()).unwrap();
     value["extra"] = serde_json::json!(true);
