@@ -1,0 +1,441 @@
+//! Minimal blocking HTTP/1.1 client for JSON-RPC over plain TCP.
+//!
+//! Each request opens one connection, sends a single `POST` with
+//! `Connection: close` and reads a bounded response. Bodies framed by
+//! `Content-Length`, by chunked transfer coding or by connection close are
+//! accepted. TLS, redirects, proxies and content codings are out of scope, so
+//! endpoints are limited to `http://` URLs on trusted local networks.
+
+use std::{
+    fmt,
+    io::{self, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+    time::Duration,
+};
+
+const MAX_HEAD_BYTES: usize = 16 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
+
+#[derive(Debug)]
+pub enum HttpError {
+    /// The URL is not an `http://host[:port][/path]` endpoint.
+    Url,
+    /// A request header name or value is not a single safe line.
+    Header,
+    Connect(io::Error),
+    Io(io::Error),
+    /// The response violates the HTTP/1.1 framing this client accepts.
+    Malformed,
+    /// The response body exceeds the configured limit.
+    TooLarge,
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Url => f.write_str("unsupported HTTP endpoint"),
+            Self::Header => f.write_str("invalid request header"),
+            Self::Connect(error) => write!(f, "connection failed: {error}"),
+            Self::Io(error) => write!(f, "transfer failed: {error}"),
+            Self::Malformed => f.write_str("malformed HTTP response"),
+            Self::TooLarge => f.write_str("HTTP response exceeds the limit"),
+        }
+    }
+}
+
+impl std::error::Error for HttpError {}
+
+/// A parsed `http://` endpoint.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Endpoint {
+    host: String,
+    port: u16,
+    path: String,
+}
+
+impl Endpoint {
+    /// Parse `http://host[:port][/path]`. IPv6 hosts use brackets. User
+    /// information, fragments and non-ASCII paths are refused.
+    pub fn parse(url: &str) -> Result<Self, HttpError> {
+        let rest = url.strip_prefix("http://").ok_or(HttpError::Url)?;
+        let (authority, path) = match rest.find('/') {
+            Some(index) => rest.split_at(index),
+            None => (rest, "/"),
+        };
+        if path
+            .bytes()
+            .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
+        {
+            return Err(HttpError::Url);
+        }
+        let (host, port) = match authority.strip_prefix('[') {
+            Some(bracketed) => {
+                let (host, tail) = bracketed.split_once(']').ok_or(HttpError::Url)?;
+                if !host.contains(':') {
+                    return Err(HttpError::Url);
+                }
+                (host, port_after(tail)?)
+            }
+            None => match authority.split_once(':') {
+                Some((host, port)) => (host, port.parse().map_err(|_| HttpError::Url)?),
+                None => (authority, 80),
+            },
+        };
+        let valid_host = !host.is_empty()
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'));
+        if !valid_host || port == 0 {
+            return Err(HttpError::Url);
+        }
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+            path: path.to_owned(),
+        })
+    }
+
+    fn authority(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+fn port_after(tail: &str) -> Result<u16, HttpError> {
+    match tail {
+        "" => Ok(80),
+        _ => tail
+            .strip_prefix(':')
+            .and_then(|port| port.parse().ok())
+            .ok_or(HttpError::Url),
+    }
+}
+
+/// Timeouts and the largest accepted response body.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub connect_timeout: Duration,
+    pub io_timeout: Duration,
+    pub max_body: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(5),
+            io_timeout: Duration::from_secs(30),
+            max_body: 8 << 20,
+        }
+    }
+}
+
+/// Status code and body of one response.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// Send one JSON `POST` and read the complete response.
+pub fn post_json(
+    endpoint: &Endpoint,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    limits: &Limits,
+) -> Result<Response, HttpError> {
+    let mut request = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n",
+        endpoint.path,
+        endpoint.authority(),
+        body.len()
+    );
+    for (name, value) in headers {
+        let name_ok = !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        let value_ok = value
+            .bytes()
+            .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte));
+        if !name_ok || !value_ok {
+            return Err(HttpError::Header);
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    let mut stream = connect(endpoint, limits)?;
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|()| stream.write_all(body))
+        .and_then(|()| stream.flush())
+        .map_err(HttpError::Io)?;
+    read_response(&mut stream, limits.max_body)
+}
+
+fn connect(endpoint: &Endpoint, limits: &Limits) -> Result<TcpStream, HttpError> {
+    let addresses = (endpoint.host.as_str(), endpoint.port)
+        .to_socket_addrs()
+        .map_err(HttpError::Connect)?;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address for host");
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, limits.connect_timeout) {
+            Ok(stream) => {
+                stream
+                    .set_read_timeout(Some(limits.io_timeout))
+                    .and_then(|()| stream.set_write_timeout(Some(limits.io_timeout)))
+                    .map_err(HttpError::Io)?;
+                return Ok(stream);
+            }
+            Err(error) => last = error,
+        }
+    }
+    Err(HttpError::Connect(last))
+}
+
+enum Framing {
+    Empty,
+    Length(usize),
+    Chunked,
+    Close,
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn fill(reader: &mut impl Read, buffer: &mut [u8]) -> Result<usize, HttpError> {
+    loop {
+        match reader.read(buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result.map_err(HttpError::Io),
+        }
+    }
+}
+
+/// Read one response from `reader`. Bytes after a framed body are ignored.
+pub(crate) fn read_response(
+    reader: &mut impl Read,
+    max_body: usize,
+) -> Result<Response, HttpError> {
+    let mut buffer = Vec::new();
+    let mut scratch = [0; 8192];
+    let mut searched = 0;
+    let head_end = loop {
+        // Rescan only the bytes a terminator ending in the new data can use.
+        if let Some(index) = find(&buffer[searched..], b"\r\n\r\n") {
+            break searched + index;
+        }
+        searched = buffer.len().saturating_sub(3);
+        if buffer.len() > MAX_HEAD_BYTES {
+            return Err(HttpError::Malformed);
+        }
+        let read = fill(reader, &mut scratch)?;
+        if read == 0 {
+            return Err(HttpError::Malformed);
+        }
+        buffer.extend_from_slice(&scratch[..read]);
+    };
+    if head_end > MAX_HEAD_BYTES {
+        return Err(HttpError::Malformed);
+    }
+    let head = std::str::from_utf8(&buffer[..head_end]).map_err(|_| HttpError::Malformed)?;
+    let (status, framing) = parse_head(head)?;
+    let rest = &buffer[head_end + 4..];
+    let body = match framing {
+        Framing::Empty => Vec::new(),
+        Framing::Length(length) => {
+            if length > max_body {
+                return Err(HttpError::TooLarge);
+            }
+            let mut body = rest[..rest.len().min(length)].to_vec();
+            while body.len() < length {
+                let read = fill(reader, &mut scratch)?;
+                if read == 0 {
+                    return Err(HttpError::Malformed);
+                }
+                let take = read.min(length - body.len());
+                body.extend_from_slice(&scratch[..take]);
+            }
+            body
+        }
+        Framing::Chunked => {
+            let mut decoder = Dechunker::default();
+            decoder.feed(rest, max_body)?;
+            while !decoder.done() {
+                let read = fill(reader, &mut scratch)?;
+                if read == 0 {
+                    return Err(HttpError::Malformed);
+                }
+                decoder.feed(&scratch[..read], max_body)?;
+            }
+            decoder.body
+        }
+        Framing::Close => {
+            if rest.len() > max_body {
+                return Err(HttpError::TooLarge);
+            }
+            let mut body = rest.to_vec();
+            loop {
+                let read = fill(reader, &mut scratch)?;
+                if read == 0 {
+                    break body;
+                }
+                if read > max_body - body.len() {
+                    return Err(HttpError::TooLarge);
+                }
+                body.extend_from_slice(&scratch[..read]);
+            }
+        }
+    };
+    Ok(Response { status, body })
+}
+
+fn parse_head(head: &str) -> Result<(u16, Framing), HttpError> {
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().ok_or(HttpError::Malformed)?;
+    let code = status_line
+        .strip_prefix("HTTP/1.1 ")
+        .or_else(|| status_line.strip_prefix("HTTP/1.0 "))
+        .and_then(|rest| rest.get(..3))
+        .filter(|code| code.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or(HttpError::Malformed)?;
+    if status_line.len() > 12 && status_line.as_bytes()[12] != b' ' {
+        return Err(HttpError::Malformed);
+    }
+    let status: u16 = code.parse().map_err(|_| HttpError::Malformed)?;
+    let mut length = None;
+    let mut chunked = false;
+    for line in lines {
+        let (name, value) = line.split_once(':').ok_or(HttpError::Malformed)?;
+        if name.is_empty() || name.bytes().any(|byte| !byte.is_ascii_graphic()) {
+            return Err(HttpError::Malformed);
+        }
+        let value = value.trim_matches([' ', '\t']);
+        if name.eq_ignore_ascii_case("content-length") {
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(HttpError::Malformed);
+            }
+            let parsed: usize = value.parse().map_err(|_| HttpError::TooLarge)?;
+            if length.is_some_and(|previous| previous != parsed) {
+                return Err(HttpError::Malformed);
+            }
+            length = Some(parsed);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if !value.eq_ignore_ascii_case("chunked") || chunked {
+                return Err(HttpError::Malformed);
+            }
+            chunked = true;
+        }
+    }
+    let framing = match (status, length, chunked) {
+        (100..=199 | 204 | 304, _, _) => Framing::Empty,
+        (_, Some(_), true) => return Err(HttpError::Malformed),
+        (_, Some(length), false) => Framing::Length(length),
+        (_, None, true) => Framing::Chunked,
+        (_, None, false) => Framing::Close,
+    };
+    Ok((status, framing))
+}
+
+#[derive(Default)]
+enum ChunkState {
+    #[default]
+    Size,
+    Data(usize),
+    DataCr,
+    DataLf,
+    Trailer,
+    Done,
+}
+
+/// Incremental decoder for the chunked transfer coding.
+#[derive(Default)]
+struct Dechunker {
+    state: ChunkState,
+    line: Vec<u8>,
+    body: Vec<u8>,
+}
+
+impl Dechunker {
+    fn done(&self) -> bool {
+        matches!(self.state, ChunkState::Done)
+    }
+
+    fn feed(&mut self, mut input: &[u8], max_body: usize) -> Result<(), HttpError> {
+        while let Some((&byte, tail)) = input.split_first() {
+            match self.state {
+                ChunkState::Done => return Ok(()),
+                ChunkState::Data(remaining) => {
+                    let take = remaining.min(input.len());
+                    self.body.extend_from_slice(&input[..take]);
+                    input = &input[take..];
+                    self.state = match remaining - take {
+                        0 => ChunkState::DataCr,
+                        left => ChunkState::Data(left),
+                    };
+                    continue;
+                }
+                ChunkState::DataCr | ChunkState::DataLf => {
+                    let expected = if matches!(self.state, ChunkState::DataCr) {
+                        b'\r'
+                    } else {
+                        b'\n'
+                    };
+                    if byte != expected {
+                        return Err(HttpError::Malformed);
+                    }
+                    self.state = match self.state {
+                        ChunkState::DataCr => ChunkState::DataLf,
+                        _ => ChunkState::Size,
+                    };
+                }
+                ChunkState::Size | ChunkState::Trailer => {
+                    if byte != b'\n' {
+                        if self.line.len() >= MAX_CHUNK_LINE_BYTES {
+                            return Err(HttpError::Malformed);
+                        }
+                        self.line.push(byte);
+                    } else {
+                        let line = self.line.strip_suffix(b"\r").ok_or(HttpError::Malformed)?;
+                        self.state = if matches!(self.state, ChunkState::Trailer) {
+                            if line.is_empty() {
+                                ChunkState::Done
+                            } else {
+                                ChunkState::Trailer
+                            }
+                        } else {
+                            match chunk_size(line)? {
+                                0 => ChunkState::Trailer,
+                                size if size > max_body - self.body.len() => {
+                                    return Err(HttpError::TooLarge);
+                                }
+                                size => ChunkState::Data(size),
+                            }
+                        };
+                        self.line.clear();
+                    }
+                }
+            }
+            input = tail;
+        }
+        Ok(())
+    }
+}
+
+fn chunk_size(line: &[u8]) -> Result<usize, HttpError> {
+    let digits = line.split(|byte| *byte == b';').next().unwrap_or_default();
+    if digits.is_empty() || digits.len() > 8 || !digits.iter().all(u8::is_ascii_hexdigit) {
+        return Err(HttpError::Malformed);
+    }
+    let text = std::str::from_utf8(digits).map_err(|_| HttpError::Malformed)?;
+    usize::from_str_radix(text, 16).map_err(|_| HttpError::Malformed)
+}
+
+#[cfg(test)]
+mod tests;

@@ -34,6 +34,15 @@ Cargo-locked core source. The core is distributed by the same contributors
 under the same MIT OR Apache-2.0 terms.
 [Pinned core fixtures](https://github.com/edgepillar/ptlc-crypto-core/tree/e15047b2528740d420e305d327646985052407fe/tests).
 
+`fixtures/nom_block_parity_v1.json` holds public synthetic vectors produced
+by running go-zenon `e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254`: its
+`ABIPtlc` and `ABIPlasma` method packer, `AccountBlock.ComputeHash` and the
+`ToNomMarshalJson` wire form. Go's standard library signed the block hashes
+with Ed25519 seeds derived from public labels. The file contains output data
+only, no go-zenon source. Its SHA-256 is
+`0aec0d50a30a87b5127d7453ca23964fb032393a7159d6f29f3fa2efa9f52736`, which the
+NoM unit tests check.
+
 The RPC codec uses [`base64` 0.22.1](https://crates.io/crates/base64/0.22.1)
 (MIT or Apache-2.0) and [`bech32` 0.11.0](https://crates.io/crates/bech32/0.11.0)
 (MIT) as Cargo dependencies. Their original licenses remain with the crates.

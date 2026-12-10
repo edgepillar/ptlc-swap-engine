@@ -1,0 +1,394 @@
+//! JSON-RPC client for the go-zenon methods the engine uses.
+
+use std::{
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+
+use super::{
+    Address, Hash, TokenStandard,
+    block::{Position, SignedBlock},
+    encode,
+};
+use crate::{
+    http::{self, Endpoint, HttpError, Limits},
+    rpc::{as_amount, as_bech32, as_hex, decode64},
+};
+
+/// go-zenon reports a missing PTLC entry with this error message.
+const MISSING_DATA: &str = "data non existent";
+
+#[derive(Debug)]
+pub enum NomError {
+    Http(HttpError),
+    /// The node answered with a non-200 HTTP status.
+    Status(u16),
+    /// The answer is not a well-formed JSON-RPC response for the request.
+    Response,
+    /// The node returned a JSON-RPC error object.
+    Rpc {
+        code: i64,
+        message: String,
+    },
+    /// The node serves a different chain than the configured one.
+    ChainMismatch {
+        expected: u64,
+        actual: u64,
+    },
+}
+
+impl fmt::Display for NomError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http(error) => write!(f, "NoM RPC transport: {error}"),
+            Self::Status(status) => write!(f, "NoM RPC HTTP status {status}"),
+            Self::Response => f.write_str("malformed NoM RPC response"),
+            Self::Rpc { code, message } => write!(f, "NoM RPC error {code}: {message}"),
+            Self::ChainMismatch { expected, actual } => {
+                write!(f, "node serves chain {actual}, expected {expected}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for NomError {}
+
+impl From<HttpError> for NomError {
+    fn from(error: HttpError) -> Self {
+        Self::Http(error)
+    }
+}
+
+impl From<crate::RpcError> for NomError {
+    fn from(_: crate::RpcError) -> Self {
+        Self::Response
+    }
+}
+
+/// The frontier momentum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MomentumHead {
+    pub chain_id: u64,
+    pub hash: Hash,
+    pub height: u64,
+    pub timestamp: u64,
+}
+
+/// The momentum that confirmed an account block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Confirmation {
+    pub confirmations: u64,
+    pub momentum_height: u64,
+    pub momentum_hash: Hash,
+    pub momentum_timestamp: i64,
+}
+
+/// An account block as the node reports it. `json` keeps the exact object
+/// for the engine's account-signature verification.
+#[derive(Debug)]
+pub struct ObservedBlock {
+    pub hash: Hash,
+    pub height: u64,
+    pub confirmation: Option<Confirmation>,
+    pub json: Box<RawValue>,
+}
+
+/// A live PTLC entry at the contract frontier.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PtlcEntry {
+    pub id: Hash,
+    pub creator: Address,
+    pub token: TokenStandard,
+    pub amount: [u8; 32],
+    pub expiration_time: i64,
+    pub point_type: u8,
+    pub point_lock: Vec<u8>,
+    pub destination: Address,
+}
+
+/// The node's plasma quote for one prospective block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlasmaQuote {
+    pub available: u64,
+    pub base: u64,
+    pub required_difficulty: u64,
+    /// Fused plasma that pays for the block without proof of work.
+    pub required_fused: u64,
+}
+
+pub struct NomClient {
+    endpoint: Endpoint,
+    limits: Limits,
+    next_id: AtomicU64,
+}
+
+#[derive(Deserialize)]
+struct ErrorObject {
+    code: i64,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    jsonrpc: String,
+    id: Value,
+    #[serde(default)]
+    result: Option<Box<RawValue>>,
+    #[serde(default)]
+    error: Option<ErrorObject>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MomentumJson {
+    chain_identifier: u64,
+    hash: String,
+    height: u64,
+    timestamp: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmationJson {
+    num_confirmations: u64,
+    momentum_height: u64,
+    momentum_hash: String,
+    momentum_timestamp: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlockJson {
+    hash: String,
+    height: u64,
+    #[serde(default)]
+    confirmation_detail: Option<ConfirmationJson>,
+}
+
+#[derive(Deserialize)]
+struct BlockListJson {
+    list: Option<Vec<Box<RawValue>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryJson {
+    id: String,
+    time_locked: String,
+    token_standard: String,
+    amount: String,
+    expiration_time: i64,
+    point_type: u8,
+    point_lock: Option<String>,
+    destination: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuoteJson {
+    available_plasma: u64,
+    base_plasma: u64,
+    required_difficulty: u64,
+    required_fused_plasma: u64,
+}
+
+fn parse<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T, NomError> {
+    serde_json::from_str(raw.get()).map_err(|_| NomError::Response)
+}
+
+fn observed(raw: Box<RawValue>) -> Result<ObservedBlock, NomError> {
+    let block: BlockJson = parse(&raw)?;
+    let confirmation = block
+        .confirmation_detail
+        .map(|detail| {
+            Ok::<_, NomError>(Confirmation {
+                confirmations: detail.num_confirmations,
+                momentum_height: detail.momentum_height,
+                momentum_hash: as_hex(&detail.momentum_hash)?,
+                momentum_timestamp: detail.momentum_timestamp,
+            })
+        })
+        .transpose()?;
+    Ok(ObservedBlock {
+        hash: as_hex(&block.hash)?,
+        height: block.height,
+        confirmation,
+        json: raw,
+    })
+}
+
+impl NomClient {
+    pub fn new(url: &str, limits: Limits) -> Result<Self, HttpError> {
+        Ok(Self {
+            endpoint: Endpoint::parse(url)?,
+            limits,
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    /// Call `method` and return its result, or `None` for a JSON `null`.
+    pub fn call(&self, method: &str, params: Value) -> Result<Option<Box<RawValue>>, NomError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let body = serde_json::to_vec(&request).map_err(|_| NomError::Response)?;
+        let response = http::post_json(&self.endpoint, &[], &body, &self.limits)?;
+        if response.status != 200 {
+            return Err(NomError::Status(response.status));
+        }
+        let envelope: Envelope =
+            serde_json::from_slice(&response.body).map_err(|_| NomError::Response)?;
+        if envelope.jsonrpc != "2.0" || envelope.id != json!(id) {
+            return Err(NomError::Response);
+        }
+        match (envelope.error, envelope.result) {
+            (Some(error), _) => Err(NomError::Rpc {
+                code: error.code,
+                message: error.message,
+            }),
+            (None, result) => Ok(result.filter(|raw| raw.get() != "null")),
+        }
+    }
+
+    fn call_some(&self, method: &str, params: Value) -> Result<Box<RawValue>, NomError> {
+        self.call(method, params)?.ok_or(NomError::Response)
+    }
+
+    pub fn frontier_momentum(&self) -> Result<MomentumHead, NomError> {
+        let raw = self.call_some("ledger.getFrontierMomentum", json!([]))?;
+        let momentum: MomentumJson = parse(&raw)?;
+        Ok(MomentumHead {
+            chain_id: momentum.chain_identifier,
+            hash: as_hex(&momentum.hash)?,
+            height: momentum.height,
+            timestamp: momentum.timestamp,
+        })
+    }
+
+    /// The account's frontier block, or `None` for an account without blocks.
+    pub fn frontier_account_block(
+        &self,
+        address: &Address,
+    ) -> Result<Option<ObservedBlock>, NomError> {
+        self.call(
+            "ledger.getFrontierAccountBlock",
+            json!([encode::address(address)]),
+        )?
+        .map(observed)
+        .transpose()
+    }
+
+    /// The position for the account's next block on the configured chain.
+    pub fn next_position(&self, chain_id: u64, address: &Address) -> Result<Position, NomError> {
+        let momentum = self.frontier_momentum()?;
+        if momentum.chain_id != chain_id {
+            return Err(NomError::ChainMismatch {
+                expected: chain_id,
+                actual: momentum.chain_id,
+            });
+        }
+        let (previous_hash, height) = match self.frontier_account_block(address)? {
+            Some(frontier) => (
+                frontier.hash,
+                frontier.height.checked_add(1).ok_or(NomError::Response)?,
+            ),
+            None => ([0; 32], 1),
+        };
+        Ok(Position {
+            chain_id,
+            previous_hash,
+            height,
+            momentum_hash: momentum.hash,
+            momentum_height: momentum.height,
+        })
+    }
+
+    /// A committed block with its confirmation detail, or `None` if unknown.
+    pub fn account_block(&self, hash: &Hash) -> Result<Option<ObservedBlock>, NomError> {
+        self.call("ledger.getAccountBlockByHash", json!([encode::hex(hash)]))?
+            .map(observed)
+            .transpose()
+    }
+
+    /// One page of sends to `address` that it has not received yet.
+    pub fn unreceived_blocks(
+        &self,
+        address: &Address,
+        page: u32,
+        size: u32,
+    ) -> Result<Vec<ObservedBlock>, NomError> {
+        let raw = self.call_some(
+            "ledger.getUnreceivedBlocksByAddress",
+            json!([encode::address(address), page, size]),
+        )?;
+        let list: BlockListJson = parse(&raw)?;
+        list.list
+            .unwrap_or_default()
+            .into_iter()
+            .map(observed)
+            .collect()
+    }
+
+    /// The live PTLC entry, or `None` once it is unlocked, reclaimed or unknown.
+    pub fn ptlc_entry(&self, id: &Hash) -> Result<Option<PtlcEntry>, NomError> {
+        let raw = match self.call("embedded.ptlc.getById", json!([encode::hex(id)])) {
+            Err(NomError::Rpc { message, .. }) if message == MISSING_DATA => return Ok(None),
+            result => result?.ok_or(NomError::Response)?,
+        };
+        let entry: EntryJson = parse(&raw)?;
+        let point_lock = entry
+            .point_lock
+            .as_deref()
+            .map(decode64)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Some(PtlcEntry {
+            id: as_hex(&entry.id)?,
+            creator: as_bech32(&entry.time_locked, "z")?,
+            token: as_bech32(&entry.token_standard, "zts")?,
+            amount: as_amount(&entry.amount)?,
+            expiration_time: entry.expiration_time,
+            point_type: entry.point_type,
+            point_lock,
+            destination: as_bech32(&entry.destination, "z")?,
+        }))
+    }
+
+    /// The node's plasma quote for a block of `block_type` to `to_address`.
+    pub fn plasma_quote(
+        &self,
+        address: &Address,
+        block_type: u64,
+        to_address: &Address,
+        data: &[u8],
+    ) -> Result<PlasmaQuote, NomError> {
+        let raw = self.call_some(
+            "embedded.plasma.getRequiredPoWForAccountBlock",
+            json!([{
+                "address": encode::address(address),
+                "blockType": block_type,
+                "toAddress": encode::address(to_address),
+                "data": STANDARD.encode(data),
+            }]),
+        )?;
+        let quote: QuoteJson = parse(&raw)?;
+        Ok(PlasmaQuote {
+            available: quote.available_plasma,
+            base: quote.base_plasma,
+            required_difficulty: quote.required_difficulty,
+            required_fused: quote.required_fused_plasma,
+        })
+    }
+
+    /// Submit a signed block. Success means the node accepted it for its
+    /// pool; inclusion is observed separately.
+    pub fn publish(&self, block: &SignedBlock) -> Result<(), NomError> {
+        match self.call("ledger.publishRawTransaction", json!([block.rpc_json()]))? {
+            None => Ok(()),
+            Some(_) => Err(NomError::Response),
+        }
+    }
+}

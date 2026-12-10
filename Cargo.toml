@@ -11,12 +11,13 @@ publish = false
 base64 = "=0.22.1"
 bech32 = "=0.11.0"
 bitcoin = { version = "=0.32.102", default-features = false, features = ["std"] }
-ed25519-dalek = { version = "=2.2.0", default-features = false }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"] }
 ptlc-crypto-core = { git = "https://github.com/edgepillar/ptlc-crypto-core", rev = "e15047b2528740d420e305d327646985052407fe", features = ["nom-original"] }
 serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.151", default-features = false, features = ["raw_value", "std"] }
 sha2 = { version = "=0.10.9", default-features = false }
 sha3 = { version = "=0.10.8", default-features = false }
+zeroize = { version = "=1.8.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "=0.2.191", default-features = false }

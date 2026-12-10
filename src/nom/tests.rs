@@ -1,0 +1,581 @@
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ptlc_crypto_core::{
+    AdaptorPoint, CompletionSecret,
+    nom_unlock::{FixedUnlock, UnlockCall},
+    signing::SigningKey,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sha3::Sha3_256;
+
+use super::{
+    abi::{self, AbiError, PointType},
+    block::{Account, BlockError, Position, Template, USER_RECEIVE, USER_SEND, address_of},
+    client::{NomClient, NomError},
+    *,
+};
+use crate::{
+    http::Limits,
+    rpc::{as_amount, as_bech32, as_hex},
+};
+
+/// Vectors from go-zenon `e4d3b59`: its ABI packer, block hash, JSON form and
+/// Ed25519 signatures over public synthetic seeds.
+const PARITY: &[u8] = include_bytes!("../../fixtures/nom_block_parity_v1.json");
+const PARITY_SHA256: &str = "0aec0d50a30a87b5127d7453ca23964fb032393a7159d6f29f3fa2efa9f52736";
+/// Unlock sends signed and confirmed on the RC3 devnet.
+const RC3_SENDS: &[u8] = include_bytes!("../../fixtures/nom_send_v1.json");
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2));
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+fn fixed<const N: usize>(text: &str) -> [u8; N] {
+    unhex(text).try_into().unwrap()
+}
+
+fn parity() -> Value {
+    assert_eq!(hex_digest(PARITY), PARITY_SHA256);
+    let value: Value = serde_json::from_slice(PARITY).unwrap();
+    assert_eq!(value["schema"], "ptlc-swap-engine-nom-block-parity-v1");
+    assert_eq!(value["public_synthetic"], true);
+    value
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    encode::hex(&Sha256::digest(bytes))
+}
+
+fn template_from_rpc(rpc: &Value) -> Template {
+    let text = |name: &str| rpc[name].as_str().unwrap();
+    let number = |name: &str| rpc[name].as_u64().unwrap();
+    Template {
+        position: Position {
+            chain_id: number("chainIdentifier"),
+            previous_hash: as_hex(text("previousHash")).unwrap(),
+            height: number("height"),
+            momentum_hash: as_hex(rpc["momentumAcknowledged"]["hash"].as_str().unwrap()).unwrap(),
+            momentum_height: rpc["momentumAcknowledged"]["height"].as_u64().unwrap(),
+        },
+        block_type: number("blockType"),
+        to_address: as_bech32(text("toAddress"), "z").unwrap(),
+        amount: as_amount(text("amount")).unwrap(),
+        token: as_bech32(text("tokenStandard"), "zts").unwrap(),
+        from_block_hash: as_hex(text("fromBlockHash")).unwrap(),
+        data: rpc["data"]
+            .as_str()
+            .map(|data| STANDARD.decode(data).unwrap())
+            .unwrap_or_default(),
+        fused_plasma: number("fusedPlasma"),
+        difficulty: number("difficulty"),
+        nonce: as_hex(text("nonce")).unwrap(),
+    }
+}
+
+fn data_from_call(call: &Value) -> Vec<u8> {
+    let text = |name: &str| call[name].as_str().unwrap();
+    match text("method") {
+        "Create" => abi::create(
+            call["expiration_time"].as_i64().unwrap(),
+            PointType::from_byte(call["point_type"].as_u64().unwrap() as u8).unwrap(),
+            &unhex(text("point_lock_hex")),
+            &as_bech32(text("destination"), "z").unwrap(),
+        )
+        .unwrap(),
+        "Unlock" => {
+            let witness = unhex(text("witness_hex"));
+            let point_type = if witness.len() == 32 {
+                PointType::Secp256k1Point
+            } else {
+                PointType::Bip340
+            };
+            abi::unlock(&fixed(text("id_hex")), point_type, &witness).unwrap()
+        }
+        "Reclaim" => abi::reclaim(&fixed(text("id_hex"))),
+        "Fuse" => abi::fuse(&as_bech32(text("beneficiary"), "z").unwrap()),
+        other => panic!("unexpected method {other}"),
+    }
+}
+
+#[test]
+fn constants_match_their_published_forms() {
+    let suite = parity();
+    assert_eq!(encode::address(&PTLC_CONTRACT), suite["ptlc_contract"]);
+    assert_eq!(encode::address(&PLASMA_CONTRACT), suite["plasma_contract"]);
+    assert_eq!(encode::token(&ZNN), "zts1znnxxxxxxxxxxxxx9z4ulx");
+    assert_eq!(encode::token(&QSR), "zts1qsrxxxxxxxxxxxxxmrhjll");
+    for (selector, signature) in [
+        (abi::CREATE, "Create(int64,uint8,bytes,address)"),
+        (abi::UNLOCK, "Unlock(hash,bytes)"),
+        (abi::RECLAIM, "Reclaim(hash)"),
+        (abi::FUSE, "Fuse(address)"),
+    ] {
+        assert_eq!(
+            selector[..],
+            Sha3_256::digest(signature)[..4],
+            "{signature}"
+        );
+    }
+}
+
+#[test]
+fn blocks_match_go_zenon_bytes_hashes_signatures_and_json() {
+    let suite = parity();
+    let vectors = suite["vectors"].as_array().unwrap();
+    assert_eq!(vectors.len(), 7);
+    for vector in vectors {
+        let name = vector["name"].as_str().unwrap();
+        let rpc = &vector["rpc_json"];
+        let template = template_from_rpc(rpc);
+        assert_eq!(encode::hex(&template.data), vector["data_hex"], "{name}");
+        if !vector["call"].is_null() {
+            assert_eq!(data_from_call(&vector["call"]), template.data, "{name}");
+        }
+        let account = Account::from_seed(&mut fixed(vector["seed_hex"].as_str().unwrap()));
+        assert_eq!(
+            encode::hex(&account.public_key()),
+            vector["public_key_hex"],
+            "{name}"
+        );
+        assert_eq!(
+            encode::address(&account.address()),
+            vector["address"],
+            "{name}"
+        );
+        let block = account.sign(template).unwrap();
+        assert_eq!(encode::hex(&block.hash()), vector["hash_hex"], "{name}");
+        assert_eq!(
+            encode::hex(&block.signature()),
+            vector["signature_hex"],
+            "{name}"
+        );
+        assert_eq!(&block.rpc_json(), rpc, "{name}");
+    }
+}
+
+#[test]
+fn rc3_unlock_sends_keep_their_data_and_hashes() {
+    let suite: Value = serde_json::from_slice(RC3_SENDS).unwrap();
+    for vector in suite["vectors"].as_array().unwrap() {
+        let fields = &vector["block"];
+        let text = |name: &str| fields[name].as_str().unwrap();
+        let number = |name: &str| text(name).parse::<u64>().unwrap();
+        let data = unhex(text("data_hex"));
+        let mut signature = [0; 64];
+        signature.copy_from_slice(&data[data.len() - 64..]);
+        let entry: Hash = data[4..36].try_into().unwrap();
+        assert_eq!(
+            abi::unlock(&entry, PointType::Bip340, &signature).unwrap(),
+            data
+        );
+        let position = Position {
+            chain_id: number("chain_id"),
+            previous_hash: fixed(text("previous_hash_hex")),
+            height: number("height"),
+            momentum_hash: fixed(text("momentum_hash_hex")),
+            momentum_height: number("momentum_height"),
+        };
+        let template = Template::send(
+            position,
+            fixed(text("to_address_hex")),
+            fixed(text("amount_hex")),
+            fixed(text("token_standard_hex")),
+            data,
+        )
+        .with_fused_plasma(number("fused_plasma"));
+        let sender: Address = fixed(text("address_hex"));
+        assert_eq!(
+            address_of(&fixed(vector["account_key"].as_str().unwrap())),
+            sender
+        );
+        assert_eq!(encode::hex(&template.hash_for(&sender)), vector["hash"]);
+    }
+}
+
+#[test]
+fn encoded_unlock_carries_an_extractable_adaptor_completion() {
+    let chain = 69;
+    let entry: Hash = Sha3_256::digest(b"synthetic create send").into();
+    let recipient = Account::from_seed(&mut [7; 32]).address();
+    let mut key_bytes = [0; 32];
+    key_bytes[31] = 3;
+    let lock_key = SigningKey::from_mut_bytes(&mut key_bytes).unwrap();
+    let mut adaptor_secret = [0; 32];
+    adaptor_secret[31] = 2;
+    let adaptor = AdaptorPoint::from_bytes(fixed(
+        "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+    ))
+    .unwrap();
+    let unlock = FixedUnlock::new(chain, entry, recipient).unwrap();
+    let pre = lock_key
+        .pre_sign(&adaptor, unlock.message(), &[9; 32])
+        .unwrap();
+    let verification_key = lock_key.verification_key();
+    let witness = CompletionSecret::from_mut_bytes(&mut adaptor_secret).unwrap();
+    let completion = pre
+        .verify(&verification_key, &adaptor, unlock.message())
+        .unwrap()
+        .complete(&witness)
+        .unwrap();
+    let data = abi::unlock(&entry, PointType::Bip340, &completion).unwrap();
+    let call = UnlockCall {
+        chain_id: chain,
+        contract: PTLC_CONTRACT,
+        sender: recipient,
+        data: &data,
+    };
+    assert!(
+        unlock
+            .extract_from_call(&verification_key, &adaptor, &pre, &call)
+            .is_ok()
+    );
+    let mut altered = data.clone();
+    *altered.last_mut().unwrap() ^= 1;
+    let call = UnlockCall {
+        data: &altered,
+        ..call
+    };
+    assert!(
+        unlock
+            .extract_from_call(&verification_key, &adaptor, &pre, &call)
+            .is_err()
+    );
+}
+
+#[test]
+fn call_data_refuses_mismatched_lengths_and_packs_negative_integers() {
+    let destination = Account::from_seed(&mut [1; 32]).address();
+    assert_eq!(
+        abi::create(1, PointType::Bip340, &[0; 33], &destination),
+        Err(AbiError::LockLength)
+    );
+    assert_eq!(
+        abi::create(1, PointType::Secp256k1Point, &[2; 32], &destination),
+        Err(AbiError::LockLength)
+    );
+    assert_eq!(
+        abi::unlock(&[1; 32], PointType::Bip340, &[0; 32]),
+        Err(AbiError::WitnessLength)
+    );
+    assert_eq!(
+        abi::unlock(&[1; 32], PointType::Secp256k1Point, &[0; 64]),
+        Err(AbiError::WitnessLength)
+    );
+    let data = abi::create(-1, PointType::Ed25519, &[5; 32], &destination).unwrap();
+    assert_eq!(data[4..36], [0xff; 32]);
+    assert_eq!(data.len(), 4 + 6 * 32);
+    assert_eq!(PointType::from_byte(3), None);
+}
+
+fn position(height: u64) -> Position {
+    Position {
+        chain_id: 69,
+        previous_hash: if height == 1 { [0; 32] } else { [4; 32] },
+        height,
+        momentum_hash: [5; 32],
+        momentum_height: 10,
+    }
+}
+
+#[test]
+fn templates_outside_the_user_block_profiles_are_refused() {
+    let account = Account::from_seed(&mut [3; 32]);
+    let send = Template::send(
+        position(1),
+        PTLC_CONTRACT,
+        amount_from_u128(1),
+        ZNN,
+        abi::reclaim(&[1; 32]),
+    );
+    assert!(account.sign(send.clone()).is_ok());
+    let receive = Template::receive(position(2), [8; 32]);
+    assert!(account.sign(receive.clone()).is_ok());
+    let refused = [
+        Template {
+            block_type: 1,
+            ..send.clone()
+        },
+        Template {
+            from_block_hash: [1; 32],
+            ..send.clone()
+        },
+        Template {
+            data: vec![0; block::MAX_DATA + 1],
+            ..send.clone()
+        },
+        Template {
+            position: position(0),
+            ..send.clone()
+        },
+        Template {
+            position: Position {
+                previous_hash: [4; 32],
+                ..position(1)
+            },
+            ..send.clone()
+        },
+        Template {
+            position: Position {
+                previous_hash: [0; 32],
+                ..position(2)
+            },
+            ..send
+        },
+        Template {
+            data: vec![1],
+            ..receive.clone()
+        },
+        Template {
+            amount: amount_from_u128(1),
+            ..receive.clone()
+        },
+        Template {
+            token: QSR,
+            ..receive.clone()
+        },
+        Template {
+            to_address: PTLC_CONTRACT,
+            ..receive.clone()
+        },
+        Template {
+            from_block_hash: [0; 32],
+            ..receive
+        },
+    ];
+    for template in refused {
+        assert_eq!(account.sign(template).err(), Some(BlockError::Profile));
+    }
+    assert_eq!(
+        Template::receive(position(2), [8; 32]).block_type,
+        USER_RECEIVE
+    );
+    assert_eq!(
+        Template::send(position(2), [1; 20], [0; 32], ZNN, vec![]).block_type,
+        USER_SEND
+    );
+}
+
+#[test]
+fn amounts_render_in_base_ten() {
+    assert_eq!(encode::amount(&[0; 32]), "0");
+    assert_eq!(encode::amount(&amount_from_u128(150_000_000)), "150000000");
+    assert_eq!(
+        encode::amount(&amount_from_u128(u128::MAX)),
+        u128::MAX.to_string()
+    );
+    let mut largest = [0xff; 32];
+    largest[0] = 0x7f;
+    let text = encode::amount(&largest);
+    assert_eq!(text.len(), 77);
+    assert_eq!(as_amount(&text).unwrap(), largest);
+}
+
+/// Serve one canned JSON-RPC body per connection and return the requests.
+fn serve(responses: Vec<String>) -> (String, thread::JoinHandle<Vec<Value>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for response in responses {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let id = request["id"].clone();
+            requests.push(request);
+            let response = response.replace("\"ID\"", &id.to_string());
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{response}",
+                response.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+    (url, handle)
+}
+
+fn result(value: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": "ID", "result": value}).to_string()
+}
+
+fn rpc_error(message: &str) -> String {
+    json!({"jsonrpc": "2.0", "id": "ID", "error": {"code": -32000, "message": message}}).to_string()
+}
+
+#[test]
+fn client_derives_the_next_position_and_checks_the_chain() {
+    let momentum = json!({"chainIdentifier": 69, "hash": encode::hex(&[0xab; 32]), "height": 77, "timestamp": 1765300000});
+    let frontier =
+        json!({"hash": encode::hex(&[0xcd; 32]), "height": 4, "confirmationDetail": null});
+    let (url, server) = serve(vec![
+        result(momentum.clone()),
+        result(frontier),
+        result(momentum.clone()),
+        result(Value::Null),
+        result(momentum),
+    ]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    let account = Account::from_seed(&mut [2; 32]).address();
+    let position = client.next_position(69, &account).unwrap();
+    assert_eq!(
+        position,
+        Position {
+            chain_id: 69,
+            previous_hash: [0xcd; 32],
+            height: 5,
+            momentum_hash: [0xab; 32],
+            momentum_height: 77
+        }
+    );
+    let first = client.next_position(69, &account).unwrap();
+    assert_eq!((first.previous_hash, first.height), ([0; 32], 1));
+    assert!(matches!(
+        client.next_position(70, &account),
+        Err(NomError::ChainMismatch {
+            expected: 70,
+            actual: 69
+        })
+    ));
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0]["method"], "ledger.getFrontierMomentum");
+    assert_eq!(requests[1]["method"], "ledger.getFrontierAccountBlock");
+    assert_eq!(requests[1]["params"], json!([encode::address(&account)]));
+    assert!(requests.iter().all(|request| request["jsonrpc"] == "2.0"));
+}
+
+#[test]
+fn client_reads_blocks_entries_and_plasma_quotes() {
+    let block = json!({
+        "hash": encode::hex(&[1; 32]),
+        "height": 9,
+        "confirmationDetail": {
+            "numConfirmations": 3,
+            "momentumHeight": 120,
+            "momentumHash": encode::hex(&[2; 32]),
+            "momentumTimestamp": 1765300100
+        }
+    });
+    let creator = Account::from_seed(&mut [4; 32]).address();
+    let entry = json!({
+        "id": encode::hex(&[3; 32]),
+        "timeLocked": encode::address(&creator),
+        "tokenStandard": encode::token(&QSR),
+        "amount": "100000000",
+        "expirationTime": 1765303600,
+        "pointType": 2,
+        "pointLock": STANDARD.encode([2; 33]),
+        "destination": encode::address(&PLASMA_CONTRACT)
+    });
+    let quote = json!({"availablePlasma": 105000, "basePlasma": 73500, "requiredDifficulty": 0, "requiredFusedPlasma": 73500});
+    let (url, server) = serve(vec![
+        result(block.clone()),
+        result(Value::Null),
+        result(json!({"list": [block], "count": 1, "more": false})),
+        result(entry),
+        rpc_error("data non existent"),
+        rpc_error("permission denied"),
+        result(quote),
+    ]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    let observed = client.account_block(&[1; 32]).unwrap().unwrap();
+    assert_eq!((observed.hash, observed.height), ([1; 32], 9));
+    let confirmation = observed.confirmation.unwrap();
+    assert_eq!(
+        (confirmation.confirmations, confirmation.momentum_timestamp),
+        (3, 1765300100)
+    );
+    assert!(client.account_block(&[1; 32]).unwrap().is_none());
+    assert_eq!(client.unreceived_blocks(&creator, 0, 10).unwrap().len(), 1);
+    let entry = client.ptlc_entry(&[3; 32]).unwrap().unwrap();
+    assert_eq!(
+        (
+            entry.creator,
+            entry.token,
+            entry.point_type,
+            entry.point_lock.len(),
+            entry.expiration_time
+        ),
+        (creator, QSR, 2, 33, 1765303600)
+    );
+    assert_eq!(entry.amount, amount_from_u128(100_000_000));
+    assert!(client.ptlc_entry(&[3; 32]).unwrap().is_none());
+    assert!(matches!(
+        client.ptlc_entry(&[3; 32]),
+        Err(NomError::Rpc { code: -32000, .. })
+    ));
+    let data = abi::reclaim(&[3; 32]);
+    let quote = client
+        .plasma_quote(&creator, USER_SEND, &PTLC_CONTRACT, &data)
+        .unwrap();
+    assert_eq!((quote.base, quote.required_fused), (73500, 73500));
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests[2]["params"],
+        json!([encode::address(&creator), 0, 10])
+    );
+    assert_eq!(requests[3]["method"], "embedded.ptlc.getById");
+    assert_eq!(
+        requests[6]["params"],
+        json!([{
+            "address": encode::address(&creator),
+            "blockType": 2,
+            "toAddress": encode::address(&PTLC_CONTRACT),
+            "data": STANDARD.encode(&data)
+        }])
+    );
+}
+
+#[test]
+fn client_publishes_signed_blocks_and_checks_the_envelope() {
+    let account = Account::from_seed(&mut [6; 32]);
+    let block = account
+        .sign(
+            Template::send(
+                position(1),
+                PTLC_CONTRACT,
+                [0; 32],
+                [0; 10],
+                abi::reclaim(&[1; 32]),
+            )
+            .with_fused_plasma(73500),
+        )
+        .unwrap();
+    let (url, server) = serve(vec![
+        result(Value::Null),
+        rpc_error("account-block previous hash mismatch"),
+        json!({"jsonrpc": "2.0", "id": 999, "result": null}).to_string(),
+        "not json".to_owned(),
+    ]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    client.publish(&block).unwrap();
+    assert!(matches!(client.publish(&block), Err(NomError::Rpc { .. })));
+    assert!(matches!(client.publish(&block), Err(NomError::Response)));
+    assert!(matches!(client.publish(&block), Err(NomError::Response)));
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0]["method"], "ledger.publishRawTransaction");
+    assert_eq!(requests[0]["params"], json!([block.rpc_json()]));
+}
