@@ -38,7 +38,7 @@ jobs:
         run: |
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
           cargo +1.100.0 fetch --locked
           git diff --exit-code -- Cargo.lock
           sha256sum Cargo.lock
@@ -56,6 +56,9 @@ jobs:
       - name: Check formatting
         working-directory: ptlc-swap-engine
         run: cargo +1.100.0 fmt --check
+      - name: Check lints
+        working-directory: ptlc-swap-engine
+        run: cargo +1.100.0 clippy --locked --offline --all-targets -- -D warnings
       - name: Run offline regressions
         working-directory: ptlc-swap-engine
         run: |
