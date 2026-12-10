@@ -122,3 +122,13 @@ impl Transport for Mailbox {
         Ok(envelopes)
     }
 }
+
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn send(&mut self, envelope: &Envelope) -> io::Result<()> {
+        (**self).send(envelope)
+    }
+
+    fn receive(&mut self) -> io::Result<Vec<Envelope>> {
+        (**self).receive()
+    }
+}

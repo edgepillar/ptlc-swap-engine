@@ -4,11 +4,14 @@
 //! ptlc-swap keygen --dir D --role alice|bob --account-seed-file F
 //! ptlc-swap card   --dir D
 //! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
-//! ptlc-swap accept --dir D --peer ALICE_CARD --mailbox M
-//! ptlc-swap run    --dir D --rpc URL --mailbox M [--poll S] [--for S]
+//! ptlc-swap accept --dir D --peer ALICE_CARD TRANSPORT
+//! ptlc-swap run    --dir D --rpc URL TRANSPORT [--poll S] [--for S]
 //!                  [--abort-after-records N | --abort-after-prepared SEND]
 //! ptlc-swap status --dir D
 //! ```
+//!
+//! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
+//! `--listen HOST:PORT --peer-address HOST:PORT` for TCP.
 //!
 //! Each session lives in its own private directory with its keystore and
 //! journal. Synthetic keys and local development networks only.
@@ -30,6 +33,7 @@ use ptlc_swap_engine::{
         AbortAfter, Runtime, RuntimeError,
         keystore::{Card, Keystore, random},
         mailbox::{Mailbox, Transport},
+        tcp::TcpTransport,
     },
     session::{
         Intent, LegEnd, Role, Summary,
@@ -233,8 +237,7 @@ fn accept(options: &Options) -> Result<(), Failure> {
     let keys = Keystore::open(&directory).map_err(|error| fail("keystore", error))?;
     let bob = keys.card();
     let alice: Card = read_json(&options.path("peer")?)?;
-    let mut mailbox = Mailbox::open(&options.path("mailbox")?, Role::Bob)
-        .map_err(|error| fail("mailbox", error))?;
+    let mut mailbox = transport(options, Role::Bob)?;
     let deadline = Instant::now() + Duration::from_secs(options.seconds("wait", 120)?);
     loop {
         for envelope in mailbox.receive().map_err(|error| fail("mailbox", error))? {
@@ -285,6 +288,19 @@ fn describe(summary: &Summary) -> String {
     )
 }
 
+/// The directory mailbox from `--mailbox`, or TCP from `--listen` and
+/// `--peer-address`.
+fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failure> {
+    if let Some(root) = options.0.get("mailbox") {
+        let mailbox =
+            Mailbox::open(Path::new(root), role).map_err(|error| fail("mailbox", error))?;
+        return Ok(Box::new(mailbox));
+    }
+    let tcp = TcpTransport::bind(options.get("listen")?, options.get("peer-address")?)
+        .map_err(|error| fail("listen", error))?;
+    Ok(Box::new(tcp))
+}
+
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
@@ -292,8 +308,7 @@ fn run(options: &Options) -> Result<(), Failure> {
     let role = journal.session().role();
     let client = NomClient::new(options.get("rpc")?, Limits::default())
         .map_err(|error| fail("rpc endpoint", error))?;
-    let mailbox =
-        Mailbox::open(&options.path("mailbox")?, role).map_err(|error| fail("mailbox", error))?;
+    let mailbox = transport(options, role)?;
     let poll = Duration::from_secs(options.seconds("poll", 2)?);
     let limit = Instant::now() + Duration::from_secs(options.seconds("for", 3_600)?);
     let mut runtime =
