@@ -265,8 +265,8 @@ fn check_window(
     if !(minimum..=MAX_HEADER_WINDOW_BYTES).contains(&bytes.len()) {
         return Err(Error::WindowSize);
     }
-    let headers = bytes.chunks_exact(HEADER_BYTES);
-    if !headers.remainder().is_empty() {
+    let (headers, remainder) = bytes.as_chunks::<HEADER_BYTES>();
+    if !remainder.is_empty() {
         return Err(Error::HeaderEncoding);
     }
     let count = headers.len() as u32;
@@ -282,7 +282,7 @@ fn check_window(
     let mut funding_height = None;
     let mut positions = Positions::default();
     let mut timestamps = [0; MEDIAN_HEADERS];
-    for (offset, raw) in headers.enumerate() {
+    for (offset, raw) in headers.iter().enumerate() {
         let header: Header = deserialize(raw).map_err(|_| Error::HeaderEncoding)?;
         let hash = header.block_hash();
         match previous {

@@ -435,23 +435,22 @@ impl History {
         let next = receipt_digest(transition.next_proof)?;
         let comparison = receipt_digest(transition.comparison)?;
         if head.digest != expected {
-            if let [.., penultimate, current] = self.checkpoints.as_slice() {
-                if penultimate.digest == expected
-                    && penultimate.proof_sha256 == before
-                    && *current == advance(*penultimate, next, comparison)
-                {
-                    return Ok(Append {
-                        checkpoint: *current,
-                        already_recorded: true,
-                    });
-                }
+            if let [.., penultimate, current] = self.checkpoints.as_slice()
+                && penultimate.digest == expected
+                && penultimate.proof_sha256 == before
+                && *current == advance(*penultimate, next, comparison)
+            {
+                return Ok(Append {
+                    checkpoint: *current,
+                    already_recorded: true,
+                });
             }
             return Err(Error::HeadMismatch);
         }
         if head.proof_sha256 != before {
             return Err(Error::PriorReceiptMismatch);
         }
-        if self.checkpoints.len() - 1 >= MAX_TRANSITIONS {
+        if self.checkpoints.len() > MAX_TRANSITIONS {
             return Err(Error::Capacity);
         }
         let prior_path = self.directory.digest_path(&before, PROOF);
@@ -521,8 +520,8 @@ fn read_checkpoints(
     let payload = bytes.strip_prefix(MAGIC).ok_or(Error::InvalidHistory)?;
     let (proof, records) = payload.split_at_checked(32).ok_or(Error::InvalidHistory)?;
     let proof_sha256 = proof.try_into().map_err(|_| Error::InvalidHistory)?;
-    let records = records.chunks_exact(RECORD_BYTES);
-    let trailing_bytes = records.remainder().len();
+    let (records, trailing) = records.as_chunks::<RECORD_BYTES>();
+    let trailing_bytes = trailing.len();
     if trailing_bytes != 0 && !allow_incomplete {
         return Err(Error::InvalidHistory);
     }

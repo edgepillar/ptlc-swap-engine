@@ -81,6 +81,10 @@ pub enum ScanError {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
 pub enum Outcome {
     Recovered {
         signature: Signature,

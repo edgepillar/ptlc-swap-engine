@@ -1588,7 +1588,7 @@ fn bitcoin_regtest_observation_replays_exact_loopback_blocks_and_refuses_tip_cha
     let frontier =
         json!({"chain":"regtest","blocks":tip_height,"bestblockhash":selected["tip_hash"]});
     let mut calls = vec![("getblockchaininfo", json!([]), frontier.clone())];
-    for bytes in headers.chunks_exact(80).rev() {
+    for bytes in headers.as_chunks::<80>().0.iter().rev() {
         let header: Header = deserialize(bytes).unwrap();
         calls.push((
             "getblockheader",

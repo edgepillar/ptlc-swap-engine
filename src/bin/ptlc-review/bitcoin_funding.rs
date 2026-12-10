@@ -1947,7 +1947,8 @@ fn attach_unlock_confirmation(
             selected["send_included_at"] = momentum(included_at);
             selected["confirming_timestamp"] = json!(confirming_timestamp);
             selected["before_expiry"] = json!(before_expiry);
-            let payout_status = match payout {
+
+            match payout {
                 OutsideView(_) => "contract_receive_outside_view",
                 AwaitingContractReceive => "awaiting_contract_receive",
                 MethodErrorInView {
@@ -1982,8 +1983,7 @@ fn attach_unlock_confirmation(
                         _ => "payout_in_view",
                     }
                 }
-            };
-            payout_status
+            }
         }
     };
     selected["status"] = json!(status);

@@ -739,10 +739,10 @@ impl PinnedArchive {
         let end = self
             .membership_through(end, &header)
             .map_err(Failure::Archive)?;
-        if let AccountMembership::Included { momentum } = end {
-            if !acknowledgment_in_archive || acknowledged.height >= momentum.height {
-                return Err(Failure::Acknowledgment);
-            }
+        if let AccountMembership::Included { momentum } = end
+            && (!acknowledgment_in_archive || acknowledged.height >= momentum.height)
+        {
+            return Err(Failure::Acknowledgment);
         }
         let send = ArchivedAccountSend {
             header,

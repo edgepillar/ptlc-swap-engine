@@ -309,6 +309,10 @@ fn completed(result: &Output) -> Value {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "A test fixture builder that mirrors the handoff record fields"
+)]
 fn funded_leg(
     template: &Value,
     terms: &mut Value,
@@ -892,7 +896,7 @@ fn rc3_plain_create_allows_offline_handoff_before_short_receive() {
     };
     let unobserved = completed(&check_inclusion(&make_archive(
         103,
-        &[empty_successor.clone()],
+        std::slice::from_ref(&empty_successor),
     )));
     assert_eq!(
         unobserved["signed_account_send"]["through_end"]["status"],

@@ -1,3 +1,8 @@
+#![allow(
+    clippy::result_large_err,
+    reason = "Phase 1 code, frozen: the change would alter its public API"
+)]
+
 use std::{
     env,
     io::{self, Write},

@@ -316,12 +316,11 @@ fn verify_parent(
     {
         return Err(Error::Link);
     }
-    if let Some(child) = &child {
-        if child.header.height.checked_add(1) != Some(fields.height)
-            || fields.previous_hash != child.header.hash
-        {
-            return Err(Error::Link);
-        }
+    if let Some(child) = &child
+        && (child.header.height.checked_add(1) != Some(fields.height)
+            || fields.previous_hash != child.header.hash)
+    {
+        return Err(Error::Link);
     }
     Ok(Parent {
         header: header(&wire, &fields)?,
@@ -479,10 +478,9 @@ pub(crate) fn checked_transfer(
     // The parent commits the child and their chain entries are applied together.
     if let Some((child_included, header)) =
         view.account_position(&child.header).map_err(Error::View)?
+        && (child_included != parent_included || header != &child.header)
     {
-        if child_included != parent_included || header != &child.header {
-            return Err(Error::Confirmation);
-        }
+        return Err(Error::Confirmation);
     }
     let payout = ConfirmedPayout {
         parent: result.header,

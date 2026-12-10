@@ -535,7 +535,7 @@ impl ViewHistory {
             uncertain: false,
         };
         let mut found = required_checkpoint.is_none();
-        for record in records.chunks_exact(RECORD) {
+        for record in records.as_chunks::<RECORD>().0 {
             let snapshot: Hash = record[..32].try_into().map_err(|_| Error::InvalidHistory)?;
             let digest = checkpoint_digest(&history.tail, &snapshot);
             if record[32..] != digest {
@@ -676,7 +676,9 @@ impl ViewHistory {
             .ok_or(Error::InvalidHistory)?;
         if records.len() != self.checkpoints.len() * RECORD
             || records
-                .chunks_exact(RECORD)
+                .as_chunks::<RECORD>()
+                .0
+                .iter()
                 .zip(&self.checkpoints)
                 .any(|(raw, entry)| raw[..32] != entry.snapshot || raw[32..] != entry.digest)
         {
@@ -768,20 +770,20 @@ impl ViewHistory {
         let view = self.verify(first_request_id, transcript)?;
         let raw = snapshot_bytes(first_request_id, transcript);
         let snapshot = Sha256::digest(&raw).into();
-        if let Some((current, _)) = self.latest.as_ref() {
-            if current.snapshot == snapshot {
-                if self.load_snapshot(&snapshot)? != raw {
-                    return Err(Error::InvalidSnapshot);
-                }
-                return Ok((
-                    AppendCandidate {
-                        checkpoint: *current,
-                        view,
-                        already_recorded: true,
-                    },
-                    raw,
-                ));
+        if let Some((current, _)) = self.latest.as_ref()
+            && current.snapshot == snapshot
+        {
+            if self.load_snapshot(&snapshot)? != raw {
+                return Err(Error::InvalidSnapshot);
             }
+            return Ok((
+                AppendCandidate {
+                    checkpoint: *current,
+                    view,
+                    already_recorded: true,
+                },
+                raw,
+            ));
         }
         if self.checkpoints.len() == MAX_RECORDS {
             return Err(Error::Capacity);

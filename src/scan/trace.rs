@@ -145,10 +145,11 @@ impl ObservationSource for Replay<'_> {
     }
 
     fn read(&mut self, exact_request: &[u8], limit: usize) -> io::Result<Vec<u8>> {
-        if let Some((request, reply)) = self.exchanges.pop_front() {
-            if request == exact_request && reply.len() <= limit {
-                return Ok(reply.to_vec());
-            }
+        if let Some((request, reply)) = self.exchanges.pop_front()
+            && request == exact_request
+            && reply.len() <= limit
+        {
+            return Ok(reply.to_vec());
         }
         self.mismatched = true;
         Err(io::Error::new(
