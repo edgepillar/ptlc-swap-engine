@@ -10,6 +10,8 @@
 //!                  [--bitcoin-rpc URL --bitcoin-cookie FILE --bitcoin-wallet NAME]
 //!                  [--abort-after-records N | --abort-after-prepared SEND]
 //! ptlc-swap status --dir D
+//! ptlc-swap devnet-seed --mnemonic-file F --index N --out FILE
+//! ptlc-swap devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N
 //! ```
 //!
 //! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
@@ -21,7 +23,8 @@
 use std::{
     collections::BTreeMap,
     env, fs,
-    os::unix::fs::DirBuilderExt,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     thread::sleep,
@@ -31,9 +34,13 @@ use std::{
 use ptlc_swap_engine::{
     btc::BitcoinClient,
     http::Limits,
-    nom::client::NomClient,
+    nom::{
+        PLASMA_CONTRACT, QSR, abi, amount_from_u128,
+        block::{Account, Template, USER_SEND},
+        client::NomClient,
+    },
     runtime::{
-        AbortAfter, Runtime, RuntimeError,
+        AbortAfter, Runtime, RuntimeError, devnet,
         keystore::{Card, Keystore, random},
         mailbox::{Mailbox, Transport},
         tcp::TcpTransport,
@@ -48,8 +55,10 @@ use ptlc_swap_engine::{
     },
 };
 use serde::Deserialize;
+use zeroize::Zeroize;
 
-const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status --dir DIR [options]";
+const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status --dir DIR [options], \
+                     or devnet-seed|devnet-fuse [options]";
 
 type Failure = String;
 
@@ -496,6 +505,88 @@ fn status(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Derive a devnet test account's seed from the devnet mnemonic and write
+/// it, in hexadecimal, to a new private file.
+fn devnet_seed(options: &Options) -> Result<(), Failure> {
+    let mnemonic = fs::read_to_string(options.path("mnemonic-file")?)
+        .map_err(|error| fail("mnemonic", error))?;
+    let index: u32 = options
+        .get("index")?
+        .parse()
+        .map_err(|_| "--index needs a number")?;
+    let seed = devnet::bip39_seed(&mnemonic, "").ok_or("the mnemonic must be ASCII words")?;
+    let mut account = devnet::account_seed(&seed, index);
+    let address = Account::from_seed(&mut account.clone()).address();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(options.path("out")?)
+        .map_err(|error| fail("seed file", error))?;
+    file.write_all(hex(&account).as_bytes())
+        .map_err(|error| fail("seed file", error))?;
+    account.zeroize();
+    println!("{}", hex(&address));
+    Ok(())
+}
+
+/// Fuse QSR from a sponsor account for another account that lacks plasma,
+/// then wait until the plasma is available.
+fn devnet_fuse(options: &Options) -> Result<(), Failure> {
+    let read_seed = |name: &str| -> Result<[u8; 32], Failure> {
+        let text = fs::read_to_string(options.path(name)?).map_err(|error| fail(name, error))?;
+        hex32(&text)
+    };
+    let sponsor = Account::from_seed(&mut read_seed("sponsor-seed-file")?);
+    let beneficiary = Account::from_seed(&mut read_seed("for-seed-file")?).address();
+    let qsr: u128 = options
+        .get("qsr")?
+        .parse()
+        .map_err(|_| "--qsr needs a whole number")?;
+    let client = NomClient::new(options.get("rpc")?, Limits::default())
+        .map_err(|error| fail("rpc endpoint", error))?;
+    let enough = |client: &NomClient| -> Result<bool, Failure> {
+        let quote = client
+            .plasma_quote(&beneficiary, USER_SEND, &sponsor.address(), &[])
+            .map_err(|error| fail("plasma", error))?;
+        Ok(quote.required_difficulty == 0 && quote.available >= 4 * quote.required_fused)
+    };
+    if enough(&client)? {
+        return Ok(());
+    }
+    let chain_id = client
+        .frontier_momentum()
+        .map_err(|error| fail("momentum", error))?
+        .chain_id;
+    let data = abi::fuse(&beneficiary);
+    let position = client
+        .next_position(chain_id, &sponsor.address())
+        .map_err(|error| fail("position", error))?;
+    let quote = client
+        .plasma_quote(&sponsor.address(), USER_SEND, &PLASMA_CONTRACT, &data)
+        .map_err(|error| fail("plasma", error))?;
+    let template = Template::send(
+        position,
+        PLASMA_CONTRACT,
+        amount_from_u128(qsr * 100_000_000),
+        QSR,
+        data,
+    );
+    let block = sponsor
+        .sign(template.with_fused_plasma(quote.required_fused))
+        .map_err(|error| fail("sign", error))?;
+    client
+        .publish(&block)
+        .map_err(|error| fail("publish", error))?;
+    for _ in 0..90 {
+        if enough(&client)? {
+            return Ok(());
+        }
+        sleep(Duration::from_secs(1));
+    }
+    Err("the fused plasma did not arrive".into())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -513,6 +604,8 @@ fn main() -> ExitCode {
         "accept" => accept(&options),
         "run" => run(&options),
         "status" => status(&options),
+        "devnet-seed" => devnet_seed(&options),
+        "devnet-fuse" => devnet_fuse(&options),
         _ => Err(USAGE.into()),
     });
     match result {
