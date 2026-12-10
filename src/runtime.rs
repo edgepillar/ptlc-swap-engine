@@ -38,8 +38,8 @@ use crate::{
     peer::envelope::{Envelope, EnvelopeError},
     rpc::{as_amount, as_bech32, decode64},
     session::{
-        Action, Draft, EntryView, Event, Fault, LegId, Publish, Role, Session, Summary, Watch,
-        Witness,
+        Action, Draft, EntryView, Event, Fault, Intent, LegId, Publish, Role, Session, Summary,
+        Watch, Witness,
         journal::{JournalError, SessionJournal},
         message::Body,
         v1a::{self, SignError},
@@ -120,6 +120,20 @@ pub struct Runtime<T: Transport> {
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
     notes: Vec<String>,
+    /// A crash test aid: abort the process right after this journal write.
+    abort_after: Option<AbortAfter>,
+    /// Events journaled by this process.
+    written: usize,
+}
+
+/// When a kill harness wants the process to stop, simulating a crash between
+/// a durable journal write and the action that follows it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AbortAfter {
+    /// After the n-th event this process journals, counting from one.
+    Records(usize),
+    /// After journaling the prepared bytes of this send.
+    Prepared(Intent),
 }
 
 fn short(hash: &Hash) -> String {
@@ -170,6 +184,8 @@ impl<T: Transport> Runtime<T> {
             scan_from: 1,
             receiving: None,
             notes: Vec::new(),
+            abort_after: None,
+            written: 0,
         };
         let sent = runtime.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
@@ -191,8 +207,28 @@ impl<T: Transport> Runtime<T> {
         self.session().role()
     }
 
+    /// Abort the process at a chosen journal write, as a crash test aid. The
+    /// abort skips every destructor and buffered write, like `SIGKILL`.
+    pub fn abort_after(&mut self, point: AbortAfter) {
+        self.abort_after = Some(point);
+    }
+
     fn record(&mut self, event: Event, now: i64) -> Result<bool, RuntimeError> {
-        Ok(self.journal.record(&event, now)?)
+        let changed = self.journal.record(&event, now)?;
+        if changed {
+            self.written += 1;
+            let reached = match self.abort_after {
+                Some(AbortAfter::Records(count)) => self.written == count,
+                Some(AbortAfter::Prepared(intent)) => {
+                    matches!(event, Event::Prepared { intent: prepared, .. } if prepared == intent)
+                }
+                None => false,
+            };
+            if reached {
+                std::process::abort();
+            }
+        }
+        Ok(changed)
     }
 
     /// Run one round at time `now`.
@@ -322,13 +358,13 @@ impl<T: Transport> Runtime<T> {
                     continue;
                 }
             };
-            match self.journal.record(&Event::Received { body }, now) {
+            match self.record(Event::Received { body }, now) {
                 Ok(applied) => changed |= applied,
                 // A message this role never receives changes nothing.
-                Err(JournalError::Fault(fault)) => {
+                Err(RuntimeError::Fault(fault)) => {
                     self.notes.push(format!("ignored a message: {fault:?}"));
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             }
         }
         Ok(changed)
