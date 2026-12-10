@@ -145,3 +145,88 @@ fn mailboxes_deliver_each_message_once() {
     assert_eq!(restarted.receive().unwrap(), [offer, funded]);
     assert_eq!(bob.receive().unwrap(), []);
 }
+
+mod tcp {
+    use std::net::TcpListener;
+
+    use super::*;
+    use crate::runtime::tcp::TcpTransport;
+
+    fn listener() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        (listener, address)
+    }
+
+    fn receive_until(transport: &mut TcpTransport, count: usize) -> Vec<Envelope> {
+        let mut received = Vec::new();
+        for _ in 0..100 {
+            received.extend(transport.receive().unwrap());
+            if received.len() >= count {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        received
+    }
+
+    #[test]
+    fn envelopes_cross_tcp_in_both_directions() {
+        let (alice_listener, alice_address) = listener();
+        let (bob_listener, bob_address) = listener();
+        let mut alice = TcpTransport::new(alice_listener, &bob_address).unwrap();
+        let mut bob = TcpTransport::new(bob_listener, &alice_address).unwrap();
+        let offer = envelope(
+            Role::Alice,
+            0,
+            Body::Offer {
+                agreement: Box::new(agreement()),
+            },
+        );
+        alice.send(&offer).unwrap();
+        assert_eq!(receive_until(&mut bob, 1), [offer]);
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        bob.send(&accept).unwrap();
+        assert_eq!(receive_until(&mut alice, 1), [accept]);
+        assert_eq!(bob.receive().unwrap(), []);
+    }
+
+    #[test]
+    fn envelopes_wait_for_a_peer_that_starts_late() {
+        // Reserve a port, then close it so the first delivery fails.
+        let (reserved, bob_address) = listener();
+        drop(reserved);
+        let (alice_listener, alice_address) = listener();
+        let mut alice = TcpTransport::new(alice_listener, &bob_address).unwrap();
+        let first = envelope(Role::Alice, 0, Body::Accept);
+        let second = envelope(
+            Role::Alice,
+            1,
+            Body::Abort {
+                reason: AbortReason::Timing,
+            },
+        );
+        alice.send(&first).unwrap();
+        alice.send(&second).unwrap();
+
+        let mut bob = TcpTransport::bind(&bob_address, &alice_address).unwrap();
+        assert_eq!(bob.receive().unwrap(), []);
+        // The next call on Alice's side delivers both, in order.
+        alice.receive().unwrap();
+        assert_eq!(receive_until(&mut bob, 2), [first, second]);
+    }
+
+    #[test]
+    fn malformed_lines_are_skipped() {
+        use std::io::Write;
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let mut stream = std::net::TcpStream::connect(&bob_address).unwrap();
+        stream.write_all(b"{not json}\n").unwrap();
+        stream.write_all(&accept.to_json().unwrap()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        drop(stream);
+        assert_eq!(receive_until(&mut bob, 1), [accept]);
+    }
+}

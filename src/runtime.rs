@@ -23,6 +23,7 @@
 
 pub mod keystore;
 pub mod mailbox;
+pub mod tcp;
 
 use serde_json::Value;
 

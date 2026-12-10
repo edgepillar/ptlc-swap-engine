@@ -55,6 +55,18 @@ ptlc-swap run   --dir bob   --rpc http://127.0.0.1:35997 --mailbox mail
 - `offer` validates the agreement and starts Alice's journal. Alice's `run` signs the Offer and delivers it to the directory mailbox.
 - `accept` waits for an Offer that names exactly Bob's keys and the keys on Alice's card, then starts Bob's journal.
 
+### Over TCP
+
+When the parties run on different hosts or containers, replace `--mailbox mail` with a listening address and the peer's address, in `accept` and in `run`:
+
+```sh
+ptlc-swap run    --dir alice --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7701 --peer-address bob:7702 &
+ptlc-swap accept --dir bob   --peer alice.card --listen 0.0.0.0:7702 --peer-address alice:7701
+ptlc-swap run    --dir bob   --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7702 --peer-address alice:7701
+```
+
+Each envelope travels as one JSON line. A message the peer cannot take yet stays queued and is sent on a later round. The signature on each envelope authenticates it, so the transport adds no authentication of its own.
+
 ## 4. What `run` does
 
 `run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step. The timing rules come from the agreement:
