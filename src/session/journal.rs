@@ -143,14 +143,38 @@ pub struct SessionJournal {
 #[derive(Default)]
 struct Effects {
     sent: Vec<Body>,
-    prepared: Vec<(Intent, Vec<u8>)>,
+    prepared: Vec<PreparedSend>,
+}
+
+/// A journaled chain send of this role.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PreparedSend {
+    pub intent: Intent,
+    pub hash: Hash,
+    pub signed: Vec<u8>,
+    /// Whether a confirmation of it was journaled.
+    pub confirmed: bool,
 }
 
 impl Effects {
     fn note(&mut self, event: &Event) {
         match event {
             Event::Sent { body } => self.sent.push(body.clone()),
-            Event::Prepared { intent, signed, .. } => self.prepared.push((*intent, signed.clone())),
+            Event::Prepared {
+                intent,
+                hash,
+                signed,
+            } => self.prepared.push(PreparedSend {
+                intent: *intent,
+                hash: *hash,
+                signed: signed.clone(),
+                confirmed: false,
+            }),
+            Event::Confirmed { intent, .. } => {
+                for send in &mut self.prepared {
+                    send.confirmed |= send.intent == *intent;
+                }
+            }
             _ => {}
         }
     }
@@ -319,8 +343,13 @@ impl SessionJournal {
         self.effects
             .prepared
             .iter()
-            .find(|(prepared, _)| *prepared == intent)
-            .map(|(_, signed)| signed.as_slice())
+            .find(|send| send.intent == intent)
+            .map(|send| send.signed.as_slice())
+    }
+
+    /// Every chain send this role journaled, in order.
+    pub fn prepared_sends(&self) -> &[PreparedSend] {
+        &self.effects.prepared
     }
 
     /// Bytes of an interrupted write that opening the journal removed.

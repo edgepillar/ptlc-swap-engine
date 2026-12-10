@@ -72,3 +72,31 @@ pub(crate) mod decimal {
             .map_err(|_| D::Error::custom("invalid decimal amount"))
     }
 }
+
+/// Lowercase hexadecimal for an optional byte array; `null` when absent.
+pub(crate) mod hex_option {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub(crate) fn serialize<S: Serializer, T: AsRef<[u8]>>(
+        bytes: &Option<T>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => serializer.serialize_some(&super::hex::encode(bytes.as_ref())),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>, T: TryFrom<Vec<u8>>>(
+        deserializer: D,
+    ) -> Result<Option<T>, D::Error> {
+        let Some(text) = Option::<String>::deserialize(deserializer)? else {
+            return Ok(None);
+        };
+        let bytes =
+            super::hex::decode(&text).ok_or_else(|| D::Error::custom("invalid hexadecimal"))?;
+        T::try_from(bytes)
+            .map(Some)
+            .map_err(|_| D::Error::custom("invalid byte length"))
+    }
+}

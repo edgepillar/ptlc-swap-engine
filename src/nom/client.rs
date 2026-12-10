@@ -175,6 +175,11 @@ struct BlockListJson {
 }
 
 #[derive(Deserialize)]
+struct MomentumListJson {
+    list: Vec<MomentumJson>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EntryJson {
     id: String,
@@ -268,6 +273,19 @@ impl NomClient {
         })
     }
 
+    /// The hash of the genesis momentum, which names the network.
+    pub fn genesis_hash(&self) -> Result<Hash, NomError> {
+        let raw = self.call_some("ledger.getMomentumsByHeight", json!([1, 1]))?;
+        let list: MomentumListJson = parse(&raw)?;
+        let [genesis] = list.list.as_slice() else {
+            return Err(NomError::Response);
+        };
+        if genesis.height != 1 {
+            return Err(NomError::Response);
+        }
+        Ok(as_hex(&genesis.hash)?)
+    }
+
     /// The account's frontier block, or `None` for an account without blocks.
     pub fn frontier_account_block(
         &self,
@@ -332,6 +350,26 @@ impl NomClient {
             .collect()
     }
 
+    /// Up to `count` blocks of the account from `height` on, including blocks
+    /// the node holds that no momentum has confirmed yet.
+    pub fn account_blocks_by_height(
+        &self,
+        address: &Address,
+        height: u64,
+        count: u64,
+    ) -> Result<Vec<ObservedBlock>, NomError> {
+        let raw = self.call_some(
+            "ledger.getAccountBlocksByHeight",
+            json!([encode::address(address), height, count]),
+        )?;
+        let list: BlockListJson = parse(&raw)?;
+        list.list
+            .unwrap_or_default()
+            .into_iter()
+            .map(observed)
+            .collect()
+    }
+
     /// The live PTLC entry, or `None` once it is unlocked, reclaimed or unknown.
     pub fn ptlc_entry(&self, id: &Hash) -> Result<Option<PtlcEntry>, NomError> {
         let raw = match self.call("embedded.ptlc.getById", json!([encode::hex(id)])) {
@@ -386,7 +424,18 @@ impl NomClient {
     /// Submit a signed block. Success means the node accepted it for its
     /// pool; inclusion is observed separately.
     pub fn publish(&self, block: &SignedBlock) -> Result<(), NomError> {
-        match self.call("ledger.publishRawTransaction", json!([block.rpc_json()]))? {
+        self.publish_value(block.rpc_json())
+    }
+
+    /// Submit a block in the wire form `SignedBlock::rpc_json` produced, for
+    /// example bytes journaled before an earlier attempt.
+    pub fn publish_raw(&self, block: &[u8]) -> Result<(), NomError> {
+        let value: Value = serde_json::from_slice(block).map_err(|_| NomError::Response)?;
+        self.publish_value(value)
+    }
+
+    fn publish_value(&self, block: Value) -> Result<(), NomError> {
+        match self.call("ledger.publishRawTransaction", json!([block]))? {
             None => Ok(()),
             Some(_) => Err(NomError::Response),
         }

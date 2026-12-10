@@ -8,7 +8,7 @@
 pub mod abi;
 pub mod block;
 pub mod client;
-mod encode;
+pub(crate) mod encode;
 
 pub use encode::amount_from_u128;
 
