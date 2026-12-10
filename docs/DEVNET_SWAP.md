@@ -165,7 +165,7 @@ Each run builds the go-zenon devnet image at a pinned `dev` commit. It installs 
 
 ## Live tests
 
-`tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read.
+`tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read. Each `devnet_swap.rs` scenario also checks the contract's receive order and confirming-momentum rule; see [the devnet assumptions](MVP_PLAN.md#devnet-assumptions).
 
 `tests/devnet_crash.rs` is the kill harness. It starts `run` with one of two test aids:
 - `--abort-after-records N` aborts the process right after its N-th journal write;

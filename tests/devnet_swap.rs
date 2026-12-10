@@ -14,6 +14,10 @@
 //! he has too little. Each scenario takes the full path a user takes: keys
 //! from `Keystore::generate`, the Offer through the mailbox, and one
 //! `Runtime` per party against the same node.
+//!
+//! Every scenario also checks the two contract rules the deadlines rely on,
+//! for each PTLC contract receive the scenario caused; see
+//! [`contract_rules_hold`].
 
 use std::{
     env,
@@ -32,7 +36,7 @@ use std::{
 use ptlc_swap_engine::{
     http::Limits,
     nom::{
-        PLASMA_CONTRACT, QSR, ZNN, abi, amount_from_u128,
+        PLASMA_CONTRACT, PTLC_CONTRACT, QSR, ZNN, abi, amount_from_u128,
         block::{Account, Template, USER_SEND},
         client::NomClient,
     },
@@ -50,7 +54,12 @@ use ptlc_swap_engine::{
     },
 };
 
+use bitcoin::hex::FromHex;
+use serde_json::Value;
+
 const ONE: u128 = 100_000_000;
+/// go-zenon's `BlockTypeContractReceive`.
+const CONTRACT_RECEIVE: u64 = 5;
 const POLL: Duration = Duration::from_secs(2);
 static DEVNET: Mutex<()> = Mutex::new(());
 
@@ -271,6 +280,69 @@ fn ends(progress: &Progress) -> (LegEnd, LegEnd) {
     (progress.summary.long, progress.summary.short)
 }
 
+/// The PTLC contract's frontier height, or 0 before its first block.
+fn contract_height() -> u64 {
+    client()
+        .frontier_account_block(&PTLC_CONTRACT)
+        .unwrap()
+        .map_or(0, |block| block.height)
+}
+
+/// Check every PTLC contract receive above `from` against the two contract
+/// rules the deadlines rely on, and return how many receives it checked.
+///
+/// - **Confirming momentum.** A receive acknowledges the momentum that
+///   confirmed its send. The contract therefore judges an Unlock or a
+///   Reclaim by the time of that momentum, not by when the receive happens.
+/// - **Receive order.** The contract receives sends in the order momentums
+///   confirmed them, so a Reclaim confirmed after an Unlock cannot overtake
+///   it.
+///
+/// go-zenon enforces both in its account-block verifier. This check catches
+/// a devnet whose node no longer does.
+fn contract_rules_hold(from: u64) -> usize {
+    let client = client();
+    let mut height = from + 1;
+    let mut previous = 0;
+    let mut checked = 0;
+    loop {
+        let blocks = client
+            .account_blocks_by_height(&PTLC_CONTRACT, height, 50)
+            .unwrap();
+        if blocks.is_empty() {
+            return checked;
+        }
+        for block in blocks {
+            height = block.height + 1;
+            let json: Value = serde_json::from_str(block.json.get()).unwrap();
+            if json["blockType"] != CONTRACT_RECEIVE {
+                continue;
+            }
+            let send = json["fromBlockHash"].as_str().unwrap();
+            let send = client
+                .account_block(&<[u8; 32]>::from_hex(send).unwrap())
+                .unwrap()
+                .expect("the node knows every received send");
+            let confirmed = send
+                .confirmation
+                .expect("a received send is confirmed")
+                .momentum_height;
+            assert_eq!(
+                json["momentumAcknowledged"]["height"], confirmed,
+                "contract receive {} does not acknowledge its send's momentum",
+                block.height
+            );
+            assert!(
+                confirmed >= previous,
+                "contract receive {} takes a send confirmed at {confirmed} after one confirmed at {previous}",
+                block.height
+            );
+            previous = confirmed;
+            checked += 1;
+        }
+    }
+}
+
 /// Run both parties until both finish, with Bob's transport built by
 /// `transport`. `bob_stops` ends Bob's runtime for good once it holds.
 fn run<T: Transport>(
@@ -279,6 +351,7 @@ fn run<T: Transport>(
     bob_stops: impl Fn(&Runtime<T>) -> bool,
 ) -> (Progress, Option<Progress>, Swap) {
     let limit = swap.agreement.long.expiry + 300;
+    let contract_from = contract_height();
     let mut transport = Some(transport);
     let mut bob: Option<Runtime<T>> = None;
     let mut bob_progress = None;
@@ -303,6 +376,10 @@ fn run<T: Transport>(
         }
         let bob_finished = bob_stopped || bob_progress.is_some_and(|progress| progress.finished());
         if alice.finished() && bob_finished {
+            // Every scenario creates and ends at least one entry.
+            let checked = contract_rules_hold(contract_from);
+            assert!(checked >= 2, "only {checked} contract receives to check");
+            println!("contract rules hold for {checked} receives");
             return (alice, bob_progress, swap);
         }
         assert!(unix_now() < limit, "the swap did not finish in time");
