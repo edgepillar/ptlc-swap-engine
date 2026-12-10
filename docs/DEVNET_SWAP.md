@@ -137,4 +137,4 @@ Every Bitcoin transaction is built, reviewed against the agreement and journaled
 - `--abort-after-records N` aborts the process right after its N-th journal write;
 - `--abort-after-prepared SEND`, for example `reclaim_short`, aborts it right after that send's bytes are journaled.
 
-Either way the abort comes after a durable write and before the action that follows. The harness then starts `run` again and checks that every job still ends in settlement or in the expected refunds.
+Either way the abort comes after a durable write and before the action that follows. The harness then starts `run` again and checks that every job still ends in settlement or in the expected refunds. With a regtest node configured, it runs the same jobs for v1b.
