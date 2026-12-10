@@ -706,3 +706,87 @@ fn bob_keeps_looking_for_the_unlock_after_the_short_entry_disappears() {
     funded.apply(&short_unlock(Some(T0)), T0).unwrap();
     assert!(publishes(&funded, Intent::UnlockLong));
 }
+
+fn replaced(intent: Intent, old: Hash, hash: Hash) -> Event {
+    Event::Replaced {
+        intent,
+        old,
+        hash,
+        signed: hash.to_vec(),
+    }
+}
+
+#[test]
+fn refused_sends_are_replaced_only_before_they_take_effect() {
+    const NEW: Hash = [0x71; 32];
+    // A pending Create takes a new block, and the entry is watched under it.
+    let mut alice = advanced(Role::Alice, 3);
+    assert_eq!(
+        alice.apply(&replaced(Intent::CreateLong, LONG_ID, NEW), T0),
+        Ok(true)
+    );
+    assert!(alice.actions().contains(&W(Watch::Entry {
+        leg: LegId::Long,
+        id: NEW,
+    })));
+    // The replacement must name the block it replaces.
+    assert_eq!(
+        alice
+            .clone()
+            .apply(&replaced(Intent::CreateLong, LONG_ID, [0x72; 32]), T0),
+        Err(Fault::Unrequested)
+    );
+    assert_eq!(
+        alice
+            .clone()
+            .apply(&replaced(Intent::CreateLong, NEW, NEW), T0),
+        Err(Fault::Conflict)
+    );
+
+    // Once confirmed, or once its entry exists, a send is no longer replaced.
+    let mut confirmed = advanced(Role::Alice, 3);
+    confirmed
+        .apply(&confirmed_event(Intent::CreateLong), T0)
+        .unwrap();
+    assert_eq!(
+        confirmed.apply(&replaced(Intent::CreateLong, LONG_ID, NEW), T0),
+        Err(Fault::Unrequested)
+    );
+    let live = advanced(Role::Alice, 5);
+    assert_eq!(
+        live.clone()
+            .apply(&replaced(Intent::CreateLong, LONG_ID, NEW), T0),
+        Err(Fault::Unrequested)
+    );
+
+    // Alice's Unlock is replaced only while she may still unlock.
+    let unlock = advanced(Role::Alice, 9);
+    assert_eq!(
+        unlock
+            .clone()
+            .apply(&replaced(Intent::UnlockShort, UNLOCK_SHORT, NEW), T0),
+        Ok(true)
+    );
+    let deadline = agreement().alice_unlock_deadline();
+    assert_eq!(
+        unlock
+            .clone()
+            .apply(&replaced(Intent::UnlockShort, UNLOCK_SHORT, NEW), deadline),
+        Err(Fault::Unrequested)
+    );
+
+    // Bob's long Unlock is replaced like any other pending send.
+    let mut bob = advanced(Role::Bob, 9);
+    assert_eq!(
+        bob.apply(&replaced(Intent::UnlockLong, UNLOCK_LONG, NEW), T0),
+        Ok(true)
+    );
+    assert!(bob.actions().contains(&W(Watch::Confirmation {
+        intent: Intent::UnlockLong,
+        hash: NEW,
+    })));
+}
+
+fn confirmed_event(intent: Intent) -> Event {
+    confirmed(intent, T0)
+}

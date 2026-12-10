@@ -469,6 +469,15 @@ impl Alice {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Replaced {
+                intent: Intent::UnlockShort,
+                old,
+                hash,
+                ..
+            } => {
+                requests_publish(&self.actions(), Intent::UnlockShort)?;
+                self.unlock.replace(*old, *hash)
+            }
             Event::Confirmed {
                 intent: Intent::UnlockShort,
                 momentum_timestamp,
@@ -808,6 +817,19 @@ impl Bob {
                     Intent::CreateShort => self.nom.create.prepare(*hash),
                     Intent::ReclaimShort => self.nom.reclaim.prepare(*hash),
                     Intent::ClaimBitcoin => self.claim.prepare(*hash),
+                    _ => Err(Fault::Unexpected),
+                }
+            }
+            Event::Replaced {
+                intent, old, hash, ..
+            } => {
+                requests_publish(&self.actions(), *intent)?;
+                match intent {
+                    Intent::CreateShort if self.nom.presence != Presence::Unseen => {
+                        Err(Fault::Conflict)
+                    }
+                    Intent::CreateShort => self.nom.create.replace(*old, *hash),
+                    Intent::ReclaimShort => self.nom.reclaim.replace(*old, *hash),
                     _ => Err(Fault::Unexpected),
                 }
             }

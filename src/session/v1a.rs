@@ -185,6 +185,18 @@ impl ChainSend {
         Ok(())
     }
 
+    /// Swap a refused, unconfirmed block for its replacement.
+    pub(super) fn replace(&mut self, old: Hash, hash: Hash) -> Result<(), Fault> {
+        if self.hash != Some(old) {
+            return Err(Fault::Unrequested);
+        }
+        if self.confirmed.is_some() || hash == old {
+            return Err(Fault::Conflict);
+        }
+        self.hash = Some(hash);
+        Ok(())
+    }
+
     pub(super) fn confirm(&mut self, timestamp: i64) -> Result<(), Fault> {
         if self.hash.is_none() {
             return Err(Fault::Unrequested);
@@ -467,6 +479,20 @@ impl Alice {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Replaced {
+                intent, old, hash, ..
+            } => {
+                requests_publish(&self.actions(), *intent)?;
+                match intent {
+                    Intent::CreateLong if self.long.presence != Presence::Unseen => {
+                        Err(Fault::Conflict)
+                    }
+                    Intent::CreateLong => self.long.create.replace(*old, *hash),
+                    Intent::UnlockShort => self.short.unlock.replace(*old, *hash),
+                    Intent::ReclaimLong => self.long.reclaim.replace(*old, *hash),
+                    _ => Err(Fault::Unexpected),
+                }
+            }
             Event::Confirmed {
                 intent,
                 momentum_timestamp,
@@ -717,6 +743,20 @@ impl Bob {
                     Intent::CreateShort => self.short.create.prepare(*hash),
                     Intent::UnlockLong => self.long.unlock.prepare(*hash),
                     Intent::ReclaimShort => self.short.reclaim.prepare(*hash),
+                    _ => Err(Fault::Unexpected),
+                }
+            }
+            Event::Replaced {
+                intent, old, hash, ..
+            } => {
+                requests_publish(&self.actions(), *intent)?;
+                match intent {
+                    Intent::CreateShort if self.short.presence != Presence::Unseen => {
+                        Err(Fault::Conflict)
+                    }
+                    Intent::CreateShort => self.short.create.replace(*old, *hash),
+                    Intent::UnlockLong => self.long.unlock.replace(*old, *hash),
+                    Intent::ReclaimShort => self.short.reclaim.replace(*old, *hash),
                     _ => Err(Fault::Unexpected),
                 }
             }

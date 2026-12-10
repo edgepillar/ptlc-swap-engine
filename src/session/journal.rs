@@ -170,6 +170,19 @@ impl Effects {
                 signed: signed.clone(),
                 confirmed: false,
             }),
+            Event::Replaced {
+                intent,
+                old,
+                hash,
+                signed,
+            } => {
+                for send in &mut self.prepared {
+                    if send.intent == *intent && send.hash == *old {
+                        send.hash = *hash;
+                        send.signed = signed.clone();
+                    }
+                }
+            }
             Event::Confirmed { intent, .. } => {
                 for send in &mut self.prepared {
                     send.confirmed |= send.intent == *intent;
