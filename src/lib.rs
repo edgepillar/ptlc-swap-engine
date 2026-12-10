@@ -16,6 +16,7 @@ pub mod payout;
 pub mod peer;
 pub mod reclaim;
 mod rpc;
+pub mod runtime;
 pub mod scan;
 pub mod session;
 pub mod view;

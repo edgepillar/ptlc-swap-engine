@@ -1,0 +1,124 @@
+//! A directory mailbox for two parties on one host.
+//!
+//! The mailbox root holds `to-alice` and `to-bob`. A sender writes each
+//! envelope to the peer's directory under a name made of the session prefix
+//! and its sequence number, through a temporary file and a rename, so a
+//! reader never sees a partial message. Messages stay in place: a receiver
+//! remembers which names it has read, and the session ignores repeats after a
+//! restart.
+
+use std::{
+    collections::BTreeSet,
+    fs::{self, DirBuilder, OpenOptions},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    peer::envelope::{Envelope, MAX_ENVELOPE},
+    session::{Role, wire::hex},
+};
+
+/// Moves envelopes between the two parties.
+pub trait Transport {
+    fn send(&mut self, envelope: &Envelope) -> io::Result<()>;
+    /// Envelopes that arrived since the last call. A malformed message is
+    /// skipped.
+    fn receive(&mut self) -> io::Result<Vec<Envelope>>;
+}
+
+pub struct Mailbox {
+    root: PathBuf,
+    role: Role,
+    read: BTreeSet<String>,
+}
+
+fn inbox(role: Role) -> &'static str {
+    match role {
+        Role::Alice => "to-alice",
+        Role::Bob => "to-bob",
+    }
+}
+
+impl Mailbox {
+    /// Open the mailbox at `root` for `role`, creating its directories.
+    pub fn open(root: &Path, role: Role) -> io::Result<Self> {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        for role in [Role::Alice, Role::Bob] {
+            builder.create(root.join(inbox(role)))?;
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            role,
+            read: BTreeSet::new(),
+        })
+    }
+
+    fn name(envelope: &Envelope) -> String {
+        format!(
+            "{}-{:08}.json",
+            hex::encode(&envelope.session[..8]),
+            envelope.sequence
+        )
+    }
+}
+
+impl Transport for Mailbox {
+    fn send(&mut self, envelope: &Envelope) -> io::Result<()> {
+        let bytes = envelope
+            .to_json()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}")))?;
+        let directory = self.root.join(inbox(self.role.peer()));
+        let name = Self::name(envelope);
+        let path = directory.join(&name);
+        match fs::read(&path) {
+            Ok(existing) if existing == bytes => return Ok(()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "a different message has this sequence number",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let temporary = directory.join(format!(".{name}.tmp"));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &path)
+    }
+
+    fn receive(&mut self) -> io::Result<Vec<Envelope>> {
+        let directory = self.root.join(inbox(self.role));
+        let mut names: Vec<String> = fs::read_dir(&directory)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".json") && !name.starts_with('.'))
+            .filter(|name| !self.read.contains(name))
+            .collect();
+        names.sort();
+        let mut envelopes = Vec::new();
+        for name in names {
+            let mut bytes = Vec::new();
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(directory.join(&name))?
+                .take(MAX_ENVELOPE as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            self.read.insert(name);
+            if let Ok(envelope) = Envelope::from_json(&bytes) {
+                envelopes.push(envelope);
+            }
+        }
+        Ok(envelopes)
+    }
+}
