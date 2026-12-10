@@ -1,5 +1,5 @@
-//! Crash recovery of the `ptlc-swap` command on a local go-zenon devnet
-//! (MVP M4, v1a).
+//! Crash recovery of the `ptlc-swap` command on a local go-zenon devnet and,
+//! for v1b, Bitcoin Core regtest (MVP M4).
 //!
 //! Ignored by default. Each job runs a complete swap between two `ptlc-swap
 //! run` processes. One of them aborts right after a chosen journal write,
@@ -16,6 +16,12 @@
 //! Each pair runs its jobs in turn, and pairs run in parallel. The sponsor
 //! fuses plasma for any account that lacks it. Every Alice needs ZNN and
 //! every Bob needs QSR.
+//!
+//! With `PTLC_BITCOIN_RPC` and `PTLC_BITCOIN_COOKIE` set, the v1b jobs run
+//! too, against a regtest node with `-txindex=1` and a mature wallet named
+//! `alice`; the test mines a block every two seconds meanwhile.
+//! `PTLC_CRASH_PROFILES=v1a` or `=v1b` limits the run to one profile, and
+//! `PTLC_CRASH_JOBS` selects jobs by exact name.
 
 use std::{
     collections::VecDeque,
@@ -30,13 +36,14 @@ use std::{
     process::{self, Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, sleep},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ptlc_swap_engine::{
+    btc::BitcoinClient,
     http::Limits,
     nom::{
         PLASMA_CONTRACT, QSR, abi, amount_from_u128,
@@ -148,8 +155,53 @@ impl Role {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Profile {
+    V1a,
+    V1b,
+}
+
+impl Profile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::V1a => "v1a",
+            Self::V1b => "v1b",
+        }
+    }
+}
+
+fn bitcoin_rpc() -> Option<(String, String)> {
+    Some((
+        env::var("PTLC_BITCOIN_RPC").ok()?,
+        env::var("PTLC_BITCOIN_COOKIE").ok()?,
+    ))
+}
+
+fn bitcoin(wallet: Option<&str>) -> BitcoinClient {
+    let (url, cookie) = bitcoin_rpc().expect("set PTLC_BITCOIN_RPC and PTLC_BITCOIN_COOKIE");
+    BitcoinClient::new(&url, Path::new(&cookie), wallet).unwrap()
+}
+
+/// A new P2TR address of a regtest wallet, created if needed.
+fn wallet_address(wallet: &str) -> String {
+    let node = bitcoin(None);
+    if node
+        .call("loadwallet", serde_json::json!([wallet]))
+        .is_err()
+    {
+        let _ = node.call("createwallet", serde_json::json!([wallet]));
+    }
+    bitcoin(Some(wallet))
+        .wallet_call("getnewaddress", serde_json::json!(["", "bech32m"]))
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 #[derive(Clone, Debug)]
 struct Job {
+    profile: Profile,
     /// The role that aborts, and the `run` options that make it abort.
     abort: (Role, Vec<String>),
     /// Also abort the other role, for the refund job.
@@ -162,7 +214,12 @@ struct Job {
 
 impl Job {
     fn name(&self) -> String {
-        format!("{} {}", self.abort.0.name(), self.abort.1.join(" "))
+        format!(
+            "{} {} {}",
+            self.profile.name(),
+            self.abort.0.name(),
+            self.abort.1.join(" ")
+        )
     }
 }
 
@@ -172,6 +229,8 @@ struct Party {
     child: Option<Child>,
     logs: Vec<PathBuf>,
     abort: Option<Vec<String>>,
+    /// Bitcoin node options for v1b.
+    bitcoin: Vec<String>,
     aborted: usize,
     finished: bool,
 }
@@ -189,6 +248,7 @@ impl Party {
             .arg(&self.directory)
             .arg("--mailbox")
             .arg(mailbox)
+            .args(&self.bitcoin)
             .stdout(Stdio::from(output.try_clone().unwrap()))
             .stderr(Stdio::from(output));
         if let Some(options) = self.abort.take() {
@@ -232,22 +292,38 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
         child: None,
         logs: Vec::new(),
         abort: None,
+        bitcoin: Vec::new(),
         aborted: 0,
         finished: false,
     });
-    for (party, seed) in parties.iter().zip([pair.0, pair.1]) {
+    for (party, seed) in parties.iter_mut().zip([pair.0, pair.1]) {
         let seed_file = root.join(format!("{}.seed", party.role.name()));
         write_private(&seed_file, seed.as_bytes());
-        let card = cli(
-            &[
-                "keygen",
-                "--role",
-                party.role.name(),
-                "--account-seed-file",
-                seed_file.to_str().unwrap(),
-            ],
-            &party.directory,
-        );
+        let mut arguments = vec![
+            "keygen".to_owned(),
+            "--role".to_owned(),
+            party.role.name().to_owned(),
+            "--account-seed-file".to_owned(),
+            seed_file.to_str().unwrap().to_owned(),
+        ];
+        if job.profile == Profile::V1b {
+            let wallet = party.role.name();
+            arguments.extend(["--bitcoin-address".to_owned(), wallet_address(wallet)]);
+            let (url, cookie) = bitcoin_rpc().unwrap();
+            party.bitcoin = vec![
+                "--bitcoin-rpc".into(),
+                url,
+                "--bitcoin-cookie".into(),
+                cookie,
+            ];
+            if party.role == Role::Alice {
+                party
+                    .bitcoin
+                    .extend(["--bitcoin-wallet".to_owned(), "alice".to_owned()]);
+            }
+        }
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let card = cli(&arguments, &party.directory);
         fs::write(root.join(format!("{}.card", party.role.name())), card).unwrap();
     }
     for (role, options) in std::iter::once(&job.abort).chain(job.second_abort.iter()) {
@@ -256,15 +332,34 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
 
     let client = client();
     let short_expiry = unix_now() + 240;
-    let terms = serde_json::json!({
-        "profile": "v1a",
-        "chain_id": client.frontier_momentum().unwrap().chain_id,
-        "genesis": client.genesis_hash().unwrap().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
-        "confirmations": 1,
-        "long": {"token": "14e66318c6318c6318c6", "amount": "200000000", "expiry": short_expiry + 120},
-        "short": {"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": short_expiry},
-        "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40},
-    });
+    let chain_id = client.frontier_momentum().unwrap().chain_id;
+    let genesis = hex(&client.genesis_hash().unwrap());
+    let terms = match job.profile {
+        Profile::V1a => serde_json::json!({
+            "profile": "v1a",
+            "chain_id": chain_id,
+            "genesis": genesis,
+            "confirmations": 1,
+            "long": {"token": "14e66318c6318c6318c6", "amount": "200000000", "expiry": short_expiry + 120},
+            "short": {"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": short_expiry},
+            "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40},
+        }),
+        Profile::V1b => serde_json::json!({
+            "profile": "v1b",
+            "chain_id": chain_id,
+            "genesis": genesis,
+            "confirmations": 1,
+            "nom": {"token": "04066318c6318c6318c6", "amount": "2500000000", "expiry": short_expiry},
+            "bitcoin": {
+                "genesis": hex(&bitcoin(None).genesis_hash().unwrap()),
+                "amount_sat": 150000,
+                "locktime": short_expiry + 120,
+                "fee_sat": 1000,
+                "confirmations": 2,
+            },
+            "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60},
+        }),
+    };
     // Alice may not unlock from `E_short - confirm - skew` on.
     let unlock_deadline = short_expiry - 50;
     let terms_file = root.join("terms.json");
@@ -377,12 +472,36 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
     parties.iter().map(|party| party.aborted).sum()
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The profiles to run: v1a always, v1b when a Bitcoin node is configured,
+/// limited by `PTLC_CRASH_PROFILES`.
+fn profiles() -> Vec<Profile> {
+    let wanted = env::var("PTLC_CRASH_PROFILES").unwrap_or_else(|_| "v1a,v1b".into());
+    [Profile::V1a, Profile::V1b]
+        .into_iter()
+        .filter(|profile| wanted.split(',').any(|name| name == profile.name()))
+        .filter(|profile| *profile == Profile::V1a || bitcoin_rpc().is_some())
+        .collect()
+}
+
 fn jobs() -> Vec<Job> {
+    profiles().into_iter().flat_map(profile_jobs).collect()
+}
+
+fn profile_jobs(profile: Profile) -> Vec<Job> {
     let settled = ["long redeemed, short redeemed, done"; 2];
+    let (alice_refund, bob_refund) = match profile {
+        Profile::V1a => ("reclaim_long", "reclaim_short"),
+        Profile::V1b => ("refund_bitcoin", "reclaim_short"),
+    };
     let mut jobs: Vec<Job> = Vec::new();
     for role in [Role::Alice, Role::Bob] {
         for count in 1..=SETTLEMENT_RECORDS {
             jobs.push(Job {
+                profile,
                 abort: (
                     role,
                     vec!["--abort-after-records".into(), count.to_string()],
@@ -394,13 +513,14 @@ fn jobs() -> Vec<Job> {
         }
     }
     jobs.push(Job {
+        profile,
         abort: (
             Role::Bob,
-            vec!["--abort-after-prepared".into(), "reclaim_short".into()],
+            vec!["--abort-after-prepared".into(), bob_refund.into()],
         ),
         second_abort: Some((
             Role::Alice,
-            vec!["--abort-after-prepared".into(), "reclaim_long".into()],
+            vec!["--abort-after-prepared".into(), alice_refund.into()],
         )),
         late_short_funded: true,
         expected: [
@@ -409,6 +529,31 @@ fn jobs() -> Vec<Job> {
         ],
     });
     jobs
+}
+
+/// Mines a regtest block every two seconds until dropped.
+struct Miner(Arc<AtomicBool>);
+
+impl Miner {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let address = wallet_address("alice");
+        thread::spawn(move || {
+            let node = bitcoin(None);
+            while !flag.load(Ordering::Relaxed) {
+                let _ = node.call("generatetoaddress", serde_json::json!([1, address]));
+                sleep(Duration::from_secs(2));
+            }
+        });
+        Self(stop)
+    }
+}
+
+impl Drop for Miner {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 #[test]
@@ -440,6 +585,10 @@ fn every_journal_write_survives_an_abort() {
         Err(_) => jobs(),
     };
     let total = selected.len();
+    let _miner = selected
+        .iter()
+        .any(|job| job.profile == Profile::V1b)
+        .then(Miner::start);
     let queue = Arc::new(Mutex::new(selected.into_iter().collect::<VecDeque<_>>()));
     let outcomes = Arc::new(Mutex::new(Vec::new()));
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -469,10 +618,11 @@ fn every_journal_write_survives_an_abort() {
     assert_eq!(outcomes.len(), total);
     let reached = outcomes.iter().filter(|(_, aborts)| *aborts > 0).count();
     println!("{reached} of {total} jobs aborted at their point");
-    // In the full run, every write of an uninterrupted settlement is reached.
-    if total == jobs().len() {
+    // In a full run, every write of an uninterrupted settlement is reached.
+    if env::var("PTLC_CRASH_JOBS").is_err() {
+        let profiles = profiles().len();
         assert!(
-            reached >= 20,
+            reached >= 20 * profiles,
             "only {reached} jobs reached their abort point"
         );
     }
