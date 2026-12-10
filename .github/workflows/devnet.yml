@@ -1,0 +1,113 @@
+name: Devnet acceptance
+
+# Runs both swap profiles end to end on the upstream go-zenon devnet and, for
+# v1b, Bitcoin Core regtest: the demos on every change to this workflow or the
+# demo scripts, everything nightly, and a chosen suite on demand. Synthetic
+# devnet keys only; see docs/DEVNET_SWAP.md.
+
+"on":
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA to run (defaults to the selected ref)
+        required: false
+        type: string
+      suite:
+        description: Which suite to run
+        required: true
+        default: demos
+        type: choice
+        options: [demos, live, crash, all]
+  pull_request:
+    paths:
+      - .github/workflows/devnet.yml
+      - scripts/demo.sh
+      - scripts/acceptance.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devnet-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_ZENON_SHA: e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254
+  GO_VERSION: '1.27.4'
+  BITCOIN_VERSION: '32.1'
+  # From https://bitcoincore.org/bin/bitcoin-core-32.1/SHA256SUMS.
+  BITCOIN_SHA256: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  SUITE: ${{ inputs.suite || (github.event_name == 'schedule' && 'all') || 'demos' }}
+
+jobs:
+  devnet:
+    name: Devnet acceptance (${{ inputs.suite || (github.event_name == 'schedule' && 'all') || 'demos' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: ptlc-swap-engine
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: zenon-network/go-zenon
+          ref: ${{ env.GO_ZENON_SHA }}
+          path: go-zenon
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Check the selected revisions
+        shell: bash
+        run: |
+          test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
+          if [[ -n "${{ inputs.source_sha }}" ]]; then
+            [[ "${{ inputs.source_sha }}" =~ ^[0-9a-f]{40}$ ]]
+            test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "${{ inputs.source_sha }}"
+          fi
+          {
+            printf 'Source commit: `%s`\n' "$(git -C ptlc-swap-engine rev-parse HEAD)"
+            printf 'go-zenon commit: `%s`\n' "$GO_ZENON_SHA"
+            printf 'Suite: `%s`\n' "$SUITE"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Install Rust and Bitcoin Core
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          archive="bitcoin-$BITCOIN_VERSION-x86_64-linux-gnu.tar.gz"
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$archive" \
+            "https://bitcoincore.org/bin/bitcoin-core-$BITCOIN_VERSION/$archive"
+          echo "$BITCOIN_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/bitcoin-$BITCOIN_VERSION/bin" >> "$GITHUB_PATH"
+      - name: Build the devnet image
+        working-directory: go-zenon
+        run: FAST=1 test/devnet/build-image.sh
+      - name: Run the acceptance suite
+        working-directory: ptlc-swap-engine
+        env:
+          GO_ZENON: ${{ github.workspace }}/go-zenon
+          ACCEPTANCE_WORK: ${{ runner.temp }}/acceptance
+        run: scripts/acceptance.sh "$SUITE"
+      - name: Collect node logs
+        if: always()
+        working-directory: go-zenon
+        run: |
+          mkdir -p "$RUNNER_TEMP/acceptance/logs/devnet"
+          for node in pillar pillar2 pillar3 rpc observer; do
+            docker logs "znnd-devnet-$node" > "$RUNNER_TEMP/acceptance/logs/devnet/$node.log" 2>&1 || true
+          done
+          test/devnet/down.sh "$RUNNER_TEMP/acceptance/logs/devnet/down" >/dev/null 2>&1 || true
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: devnet-acceptance-${{ github.run_id }}
+          path: ${{ runner.temp }}/acceptance/logs
+          if-no-files-found: warn

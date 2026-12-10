@@ -146,6 +146,23 @@ Every Bitcoin transaction is built, reviewed against the agreement and journaled
 | Alice refunds once | the median time past exceeds `L` |
 | The agreement requires | `E + confirm + btc_window <= L` |
 
+## Continuous acceptance
+
+`scripts/acceptance.sh demos|live|crash|all` runs the acceptance suites:
+- `demos` runs both demos on a fresh devnet.
+- `live` runs the ignored live tests.
+- `crash` runs the kill harness for both profiles.
+- `all` runs the three in that order.
+
+`live` and `crash` derive the funded devnet accounts and fuse plasma, then start their own regtest node.
+
+The `Devnet acceptance` workflow runs this script on GitHub:
+- **Nightly:** every suite.
+- **On demand:** the suite you choose.
+- **On a change to the workflow or the demo scripts:** the demos.
+
+Each run builds the go-zenon devnet image at a pinned `dev` commit. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
+
 ## Live tests
 
 `tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read.
