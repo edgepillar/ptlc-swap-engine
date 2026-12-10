@@ -57,6 +57,20 @@ use mailbox::Transport;
 const UNLOCK_SELECTOR: [u8; 4] = [0xd3, 0x37, 0x91, 0xd3];
 /// Blocks read per request when looking for Unlock sends.
 const SCAN_PAGE: u64 = 64;
+/// Refusals of a journaled NoM block, in as many rounds, before the runtime
+/// replaces it.
+const REPLACE_AFTER: u32 = 3;
+
+/// What became of one publication of journaled bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Delivery {
+    /// The node took the block or already holds it.
+    Accepted,
+    /// The node answered and refused the block, and does not hold it.
+    Refused,
+    /// The node could not be reached.
+    Failed,
+}
 
 #[derive(Debug)]
 pub enum RuntimeError {
@@ -136,6 +150,10 @@ pub struct Runtime<T: Transport> {
     scan_from: u64,
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
+    /// Consecutive refusals of each journaled NoM block, by intent.
+    refusals: Vec<(Intent, u32)>,
+    /// A test aid: sign the next block with too little plasma.
+    underpay: bool,
     notes: Vec<String>,
     /// A crash test aid: abort the process right after this journal write.
     abort_after: Option<AbortAfter>,
@@ -239,6 +257,8 @@ impl<T: Transport> Runtime<T> {
             transport,
             scan_from: 1,
             receiving: None,
+            refusals: Vec::new(),
+            underpay: false,
             notes: Vec::new(),
             abort_after: None,
             written: 0,
@@ -261,6 +281,12 @@ impl<T: Transport> Runtime<T> {
 
     fn role(&self) -> Role {
         self.session().role()
+    }
+
+    /// A test aid: sign the next block with a single unit of fused plasma, so
+    /// that the node refuses it and the runtime has to replace it.
+    pub fn underpay_next_block(&mut self) {
+        self.underpay = true;
     }
 
     /// Abort the process at a chosen journal write, as a crash test aid. The
@@ -487,6 +513,11 @@ impl<T: Transport> Runtime<T> {
     /// Whether every send the session still requests and this runtime
     /// prepared is known to the node, so a new block can follow it.
     fn ready_to_prepare(&self) -> Result<bool, RuntimeError> {
+        self.ready_to_prepare_except(None)
+    }
+
+    /// As `ready_to_prepare`, leaving out the send that is being replaced.
+    fn ready_to_prepare_except(&self, replaced: Option<Intent>) -> Result<bool, RuntimeError> {
         if self.receiving.is_some() {
             return Ok(false);
         }
@@ -502,6 +533,7 @@ impl<T: Transport> Runtime<T> {
         for send in self.journal.prepared_sends() {
             if !send.confirmed
                 && !on_bitcoin(send.intent)
+                && Some(send.intent) != replaced
                 && requested.contains(&send.intent)
                 && self.client.account_block(&send.hash)?.is_none()
             {
@@ -513,7 +545,7 @@ impl<T: Transport> Runtime<T> {
 
     /// Fill and sign a block of this account on its current frontier.
     fn sign(
-        &self,
+        &mut self,
         template: impl FnOnce(crate::nom::block::Position) -> Template,
     ) -> Result<SignedBlock, RuntimeError> {
         let account = self.keys.account();
@@ -526,7 +558,10 @@ impl<T: Transport> Runtime<T> {
             &unpaid.to_address,
             &unpaid.data,
         )?;
-        let fused = quote.fused_with_margin().ok_or(RuntimeError::Plasma)?;
+        let mut fused = quote.fused_with_margin().ok_or(RuntimeError::Plasma)?;
+        if std::mem::take(&mut self.underpay) {
+            fused = 1;
+        }
         account
             .sign(unpaid.with_fused_plasma(fused))
             .map_err(RuntimeError::Block)
@@ -534,14 +569,18 @@ impl<T: Transport> Runtime<T> {
 
     fn publish(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
         let intent = publish.intent();
-        if let Some(signed) = self.journal.prepared(intent) {
-            let signed = signed.to_vec();
+        let prepared = self
+            .journal
+            .prepared_sends()
+            .iter()
+            .find(|send| send.intent == intent)
+            .cloned();
+        if let Some(send) = prepared {
             if on_bitcoin(intent) {
-                self.rebroadcast(&signed);
-            } else {
-                self.republish(&signed);
+                self.rebroadcast(&send.signed);
+                return Ok(false);
             }
-            return Ok(false);
+            return self.republish_or_replace(publish, send.hash, &send.signed, now);
         }
         if on_bitcoin(intent) {
             return self.publish_bitcoin(publish, now);
@@ -549,10 +588,7 @@ impl<T: Transport> Runtime<T> {
         if !self.ready_to_prepare()? {
             return Ok(false);
         }
-        let (amount, token, data) = self.nom_call(publish)?;
-        let block =
-            self.sign(|position| Template::send(position, PTLC_CONTRACT, amount, token, data))?;
-        let signed = serde_json::to_vec(&block.rpc_json()).map_err(|_| RuntimeError::Network)?;
+        let (block, signed) = self.build_block(publish)?;
         let changed = self.record(
             Event::Prepared {
                 intent,
@@ -563,6 +599,73 @@ impl<T: Transport> Runtime<T> {
         )?;
         self.notes
             .push(format!("prepared {intent:?} {}", short(&block.hash())));
+        self.republish(&signed);
+        Ok(changed)
+    }
+
+    /// Fill and sign the block for a send to the PTLC contract.
+    fn build_block(&mut self, publish: Publish) -> Result<(SignedBlock, Vec<u8>), RuntimeError> {
+        let (amount, token, data) = self.nom_call(publish)?;
+        let block =
+            self.sign(|position| Template::send(position, PTLC_CONTRACT, amount, token, data))?;
+        let signed = serde_json::to_vec(&block.rpc_json()).map_err(|_| RuntimeError::Network)?;
+        Ok((block, signed))
+    }
+
+    /// Publish a journaled block again. After `REPLACE_AFTER` rounds in which
+    /// the node refused it and does not hold it, sign a replacement on the
+    /// current frontier. The two blocks cannot both execute: the replacement
+    /// takes the refused block's height, or a later one once that height is
+    /// taken.
+    fn republish_or_replace(
+        &mut self,
+        publish: Publish,
+        old: Hash,
+        signed: &[u8],
+        now: i64,
+    ) -> Result<bool, RuntimeError> {
+        let intent = publish.intent();
+        let refusals = match self.republish(signed) {
+            Delivery::Accepted => {
+                self.refusals.retain(|(refused, _)| *refused != intent);
+                return Ok(false);
+            }
+            Delivery::Failed => return Ok(false),
+            Delivery::Refused => {
+                let entry = match self
+                    .refusals
+                    .iter()
+                    .position(|(refused, _)| *refused == intent)
+                {
+                    Some(index) => &mut self.refusals[index].1,
+                    None => {
+                        self.refusals.push((intent, 0));
+                        &mut self.refusals.last_mut().expect("just pushed").1
+                    }
+                };
+                *entry += 1;
+                *entry
+            }
+        };
+        if refusals < REPLACE_AFTER || !self.ready_to_prepare_except(Some(intent))? {
+            return Ok(false);
+        }
+        let (block, signed) = self.build_block(publish)?;
+        let changed = self.record(
+            Event::Replaced {
+                intent,
+                old,
+                hash: block.hash(),
+                signed: signed.clone(),
+            },
+            now,
+        )?;
+        self.refusals.retain(|(refused, _)| *refused != intent);
+        self.notes.push(format!(
+            "replaced refused {intent:?} {} with {}",
+            short(&old),
+            short(&block.hash())
+        ));
         self.republish(&signed);
         Ok(changed)
     }
@@ -708,18 +811,26 @@ impl<T: Transport> Runtime<T> {
     /// Publish journaled bytes. A node that already holds the block, or that
     /// refuses it now, does not stop the round: the session keeps the
     /// request and the next round tries again.
-    fn republish(&mut self, signed: &[u8]) {
-        if let Err(error) = self.client.publish_raw(signed) {
-            let hash = serde_json::from_slice::<Value>(signed)
-                .ok()
-                .and_then(|block| block["hash"].as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let known = crate::rpc::as_hex::<32>(&hash)
-                .ok()
-                .and_then(|hash| self.client.account_block(&hash).ok().flatten())
-                .is_some();
-            if !known {
+    fn republish(&mut self, signed: &[u8]) -> Delivery {
+        let Err(error) = self.client.publish_raw(signed) else {
+            return Delivery::Accepted;
+        };
+        let hash = serde_json::from_slice::<Value>(signed)
+            .ok()
+            .and_then(|block| block["hash"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let known = crate::rpc::as_hex::<32>(&hash)
+            .ok()
+            .map(|hash| self.client.account_block(&hash));
+        match known {
+            Some(Ok(Some(_))) => Delivery::Accepted,
+            Some(Ok(None)) if matches!(error, NomError::Rpc { .. }) => {
                 self.notes.push(format!("publish refused: {error:?}"));
+                Delivery::Refused
+            }
+            _ => {
+                self.notes.push(format!("publish failed: {error:?}"));
+                Delivery::Failed
             }
         }
     }

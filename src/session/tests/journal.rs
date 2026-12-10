@@ -327,3 +327,29 @@ fn refused_and_unchanged_events_write_nothing() {
             .any(|action| matches!(action, crate::session::Action::Publish(_)))
     );
 }
+
+#[test]
+fn a_replaced_send_keeps_only_its_new_bytes() {
+    let journaled = journaled();
+    let mut journal = SessionJournal::open(&journaled.directory).unwrap();
+    let event = Event::Replaced {
+        intent: Intent::UnlockShort,
+        old: [0x61; 32],
+        hash: [0x62; 32],
+        signed: b"replacement".to_vec(),
+    };
+    assert!(journal.record(&event, T0).unwrap());
+    drop(journal);
+    let reopened = SessionJournal::open(&journaled.directory).unwrap();
+    assert_eq!(
+        reopened.prepared(Intent::UnlockShort),
+        Some(&b"replacement"[..])
+    );
+    let unlocks: Vec<_> = reopened
+        .prepared_sends()
+        .iter()
+        .filter(|send| send.intent == Intent::UnlockShort)
+        .collect();
+    assert_eq!(unlocks.len(), 1);
+    assert_eq!(unlocks[0].hash, [0x62; 32]);
+}

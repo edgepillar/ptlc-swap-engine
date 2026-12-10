@@ -144,6 +144,20 @@ pub enum Event {
         #[serde(with = "hex")]
         signed: Vec<u8>,
     },
+    /// A prepared NoM send that the node refused and does not hold, replaced
+    /// by a new block for the same intent. An account height holds one block,
+    /// so at most one of the two can ever execute. The session accepts it
+    /// only while it still requests the send, before the send is confirmed
+    /// and, for a Create, before its entry appears.
+    Replaced {
+        intent: Intent,
+        #[serde(with = "hex")]
+        old: Hash,
+        #[serde(with = "hex")]
+        hash: Hash,
+        #[serde(with = "hex")]
+        signed: Vec<u8>,
+    },
     /// A send of ours reached the required confirmations in a momentum with
     /// this timestamp.
     Confirmed {
