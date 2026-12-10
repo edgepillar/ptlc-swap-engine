@@ -489,7 +489,9 @@ fn run(options: &Options) -> Result<(), Failure> {
             // The node may be restarting, or fused plasma may be recharging;
             // the journal keeps every decision.
             Err(RuntimeError::Chain(error)) => println!("{name}: node error {error:?}"),
-            Err(RuntimeError::Plasma) => println!("{name}: waiting for fused plasma"),
+            Err(RuntimeError::Plasma) => println!(
+                "{name}: waiting for plasma: the block needs more work than the engine does"
+            ),
             Err(error) => return Err(fail("runtime", error)),
         }
         if Instant::now() > limit {

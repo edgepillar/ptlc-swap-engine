@@ -170,7 +170,7 @@ The engine uses these go-zenon `dev` methods:
 - **Write:** `ledger.publishRawTransaction`.
 - **Plasma:** `embedded.plasma.getRequiredPoWForAccountBlock`.
 
-The MVP requires fused plasma and refuses a block that would need PoW. The demo fuses QSR for both accounts during setup.
+A block pays with fused plasma when the account has enough; the demo fuses QSR for both accounts during setup. Otherwise the block pays with the account's available plasma plus proof of work at twice the node's quoted difficulty (decision 7). The engine refuses a block that would need more work than `pow::MAX_DIFFICULTY`.
 
 Block hashes are computed with core `nom_send`. A parity test also compares complete blocks with fixtures produced by the upstream e2e driver.
 
@@ -233,12 +233,12 @@ Before relying on the deadlines, the plan listed four assumptions to verify. All
 | 4 | HTTP client | Standard-library loopback client; add TLS when remote nodes are in scope |
 | 5 | v1b locktime | Unix time, one clock domain |
 | 6 | Existing review and evidence code | Freeze it now. After M2, move `evidence/` and the review documents to a release archive and cut the README to a short developer guide |
+| 7 | Proof-of-work plasma (added 2026-12-10, after M5) | Pay with proof of work when fused plasma falls short. The audit asked for it, and it lets an account act without fusing QSR. The search runs on every core before the block is journaled. The `Prepared` event carries the time the search took, so the session refuses a block that is ready only after its deadline |
 
 ## Out of scope
 
 - Mainnet and real funds.
 - Production key custody and wallets.
-- PoW plasma.
 - Discovery, order books and routing.
 - ProxyUnlock fee payers and wildcard destinations.
 - Reclaim-lock (`CreateWithReclaimLock`) profiles.

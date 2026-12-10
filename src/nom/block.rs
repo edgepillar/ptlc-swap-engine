@@ -148,11 +148,20 @@ impl Template {
         }
     }
 
-    /// Pay with fused plasma only. Proof-of-work plasma is out of MVP scope.
+    /// Pay with fused plasma only.
     pub fn with_fused_plasma(mut self, plasma: u64) -> Self {
         self.fused_plasma = plasma;
         self.difficulty = 0;
         self.nonce = [0; 8];
+        self
+    }
+
+    /// Pay with `fused` plasma plus proof of work: a `nonce` that meets
+    /// `difficulty` on this block's position; see [`super::pow`].
+    pub fn with_work(mut self, fused: u64, difficulty: u64, nonce: [u8; 8]) -> Self {
+        self.fused_plasma = fused;
+        self.difficulty = difficulty;
+        self.nonce = nonce;
         self
     }
 

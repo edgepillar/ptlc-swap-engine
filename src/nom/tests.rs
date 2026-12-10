@@ -599,3 +599,40 @@ fn plasma_quotes_pay_a_margin_within_the_budget() {
         Some(u64::MAX)
     );
 }
+
+#[test]
+fn short_plasma_pays_with_twice_the_quoted_work() {
+    use super::{
+        client::{PlasmaQuote, Work},
+        pow::MAX_DIFFICULTY,
+    };
+    let quote = |available, required_difficulty| PlasmaQuote {
+        available,
+        base: 21_000,
+        required_difficulty,
+        required_fused: 21_000,
+    };
+    assert_eq!(quote(30_000, 0).work_with_margin(), None);
+    assert_eq!(
+        quote(0, 31_500_000).work_with_margin(),
+        Some(Work {
+            fused: 0,
+            difficulty: 63_000_000
+        })
+    );
+    assert_eq!(
+        quote(1_000, 30_000_000).work_with_margin(),
+        Some(Work {
+            fused: 1_000,
+            difficulty: 60_000_000
+        })
+    );
+    assert_eq!(
+        quote(0, MAX_DIFFICULTY / 2)
+            .work_with_margin()
+            .map(|work| work.difficulty),
+        Some(MAX_DIFFICULTY)
+    );
+    assert_eq!(quote(0, MAX_DIFFICULTY / 2 + 1).work_with_margin(), None);
+    assert_eq!(quote(0, u64::MAX).work_with_margin(), None);
+}
