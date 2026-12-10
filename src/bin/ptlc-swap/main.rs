@@ -6,6 +6,7 @@
 //! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
 //! ptlc-swap accept --dir D --peer ALICE_CARD --mailbox M
 //! ptlc-swap run    --dir D --rpc URL --mailbox M [--poll S] [--for S]
+//!                  [--abort-after-records N | --abort-after-prepared SEND]
 //! ptlc-swap status --dir D
 //! ```
 //!
@@ -26,12 +27,12 @@ use ptlc_swap_engine::{
     http::Limits,
     nom::client::NomClient,
     runtime::{
-        Runtime, RuntimeError,
+        AbortAfter, Runtime, RuntimeError,
         keystore::{Card, Keystore, random},
         mailbox::{Mailbox, Transport},
     },
     session::{
-        LegEnd, Role, Summary,
+        Intent, LegEnd, Role, Summary,
         agreement::{Agreement, Leg, Party, Profile, Timing, VERSION},
         journal::SessionJournal,
     },
@@ -297,6 +298,18 @@ fn run(options: &Options) -> Result<(), Failure> {
     let limit = Instant::now() + Duration::from_secs(options.seconds("for", 3_600)?);
     let mut runtime =
         Runtime::new(journal, keys, client, mailbox).map_err(|error| fail("runtime", error))?;
+    // Crash test aids for kill harnesses; see `Runtime::abort_after`.
+    if let Some(count) = options.0.get("abort-after-records") {
+        let count = count
+            .parse()
+            .map_err(|_| "--abort-after-records needs a count")?;
+        runtime.abort_after(AbortAfter::Records(count));
+    }
+    if let Some(intent) = options.0.get("abort-after-prepared") {
+        let intent: Intent = serde_json::from_value(serde_json::Value::String(intent.clone()))
+            .map_err(|_| "--abort-after-prepared needs a send such as create_short")?;
+        runtime.abort_after(AbortAfter::Prepared(intent));
+    }
     let name = format!("{role:?}").to_lowercase();
     let mut last = String::new();
     loop {

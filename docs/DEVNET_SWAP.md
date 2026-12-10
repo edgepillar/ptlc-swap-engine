@@ -80,4 +80,10 @@ It never signs a second block for the same step.
 
 ## Live tests
 
-`tests/devnet_nom.rs` and `tests/devnet_swap.rs` are ignored integration tests against such a devnet. See their module documentation for the environment variables they read.
+`tests/devnet_nom.rs`, `tests/devnet_swap.rs` and `tests/devnet_crash.rs` are ignored integration tests against such a devnet. See their module documentation for the environment variables they read.
+
+`tests/devnet_crash.rs` is the kill harness. It starts `run` with one of two test aids:
+- `--abort-after-records N` aborts the process right after its N-th journal write;
+- `--abort-after-prepared SEND`, for example `reclaim_short`, aborts it right after that send's bytes are journaled.
+
+Either way the abort comes after a durable write and before the action that follows. The harness then starts `run` again and checks that every job still ends in settlement or in the expected refunds.
