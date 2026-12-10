@@ -526,11 +526,9 @@ impl<T: Transport> Runtime<T> {
             &unpaid.to_address,
             &unpaid.data,
         )?;
-        if quote.required_difficulty != 0 || quote.available < quote.required_fused {
-            return Err(RuntimeError::Plasma);
-        }
+        let fused = quote.fused_with_margin().ok_or(RuntimeError::Plasma)?;
         account
-            .sign(unpaid.with_fused_plasma(quote.required_fused))
+            .sign(unpaid.with_fused_plasma(fused))
             .map_err(RuntimeError::Block)
     }
 

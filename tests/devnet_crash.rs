@@ -127,7 +127,11 @@ fn ensure_plasma(sponsor: &Account, beneficiary: &Account) {
     client
         .publish(
             &sponsor
-                .sign(template.with_fused_plasma(quote.required_fused))
+                .sign(
+                    template.with_fused_plasma(
+                        quote.fused_with_margin().unwrap_or(quote.required_fused),
+                    ),
+                )
                 .unwrap(),
         )
         .unwrap();

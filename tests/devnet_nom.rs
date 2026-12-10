@@ -110,9 +110,14 @@ impl Devnet {
                 &unpaid.data,
             )
             .unwrap();
-        assert_eq!(quote.required_difficulty, 0, "the block would need PoW");
         let signed = account
-            .sign(unpaid.with_fused_plasma(quote.required_fused))
+            .sign(
+                unpaid.with_fused_plasma(
+                    quote
+                        .fused_with_margin()
+                        .expect("the block would need PoW or more plasma"),
+                ),
+            )
             .unwrap();
         assert_eq!(
             signed.hash(),
