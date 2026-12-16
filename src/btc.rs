@@ -90,6 +90,16 @@ fn txid_text(txid: &Hash) -> String {
     Txid::from_byte_array(*txid).to_string()
 }
 
+/// An amount as the decimal string of bitcoins that Bitcoin Core reads
+/// exactly. A float cannot hold every amount with eight decimals.
+fn btc_text(amount_sat: u64) -> String {
+    format!(
+        "{}.{:08}",
+        amount_sat / 100_000_000,
+        amount_sat % 100_000_000
+    )
+}
+
 impl BitcoinClient {
     /// Connect to `url` with the cookie in `cookie_file`. With `wallet`,
     /// wallet calls go to that loaded wallet.
@@ -261,20 +271,75 @@ impl BitcoinClient {
     /// Have the wallet build and sign a transaction that pays `amount_sat` to
     /// `address` as its first output, with change after it.
     pub fn fund_address(&self, address: &str, amount_sat: u64) -> Result<Vec<u8>, BitcoinRpcError> {
-        // Bitcoin Core reads an amount from a decimal string exactly. A
-        // float cannot hold every amount with eight decimals.
-        let amount = format!(
-            "{}.{:08}",
-            amount_sat / 100_000_000,
-            amount_sat % 100_000_000
-        );
-        let outputs = json!([{ address: amount }]);
+        let outputs = json!([{ address: btc_text(amount_sat) }]);
         let raw = self.wallet_call("createrawtransaction", json!([[], outputs]))?;
         let funded = self.wallet_call(
             "fundrawtransaction",
             json!([raw, {"changePosition": 1, "lockUnspents": true}]),
         )?;
         let signed = self.wallet_call("signrawtransactionwithwallet", json!([funded["hex"]]))?;
+        if signed["complete"] != json!(true) {
+            return Err(BitcoinRpcError::Response);
+        }
+        hex::decode(signed["hex"].as_str().ok_or(BitcoinRpcError::Response)?)
+            .ok_or(BitcoinRpcError::Response)
+    }
+
+    /// The mempool transaction that spends the output, if any.
+    pub fn mempool_spender(&self, txid: &Hash, vout: u32) -> Result<Option<Hash>, BitcoinRpcError> {
+        let spends = self.call(
+            "gettxspendingprevout",
+            json!([[{"txid": txid_text(txid), "vout": vout}]]),
+        )?;
+        let Some(spender) = spends[0]["spendingtxid"].as_str() else {
+            return Ok(None);
+        };
+        let txid: Txid = spender.parse().map_err(|_| BitcoinRpcError::Response)?;
+        Ok(Some(txid.to_byte_array()))
+    }
+
+    /// A transaction's bytes, from the mempool or the transaction index.
+    pub fn raw_transaction(&self, txid: &Hash) -> Result<Option<Vec<u8>>, BitcoinRpcError> {
+        match self.call("getrawtransaction", json!([txid_text(txid), false])) {
+            Ok(text) => hex::decode(text.as_str().ok_or(BitcoinRpcError::Response)?)
+                .map(Some)
+                .ok_or(BitcoinRpcError::Response),
+            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A new P2TR change address of the wallet.
+    pub fn change_address(&self) -> Result<String, BitcoinRpcError> {
+        self.wallet_call("getrawchangeaddress", json!(["bech32m"]))?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(BitcoinRpcError::Response)
+    }
+
+    /// Have the wallet sign `transaction`, whose inputs spend the outputs
+    /// listed in `spent` as (txid, vout, script, amount). The wallet must
+    /// hold every key.
+    pub fn sign_with_wallet(
+        &self,
+        transaction: &[u8],
+        spent: &[(Hash, u32, &[u8], u64)],
+    ) -> Result<Vec<u8>, BitcoinRpcError> {
+        let previous: Vec<Value> = spent
+            .iter()
+            .map(|(txid, vout, script, amount_sat)| {
+                json!({
+                    "txid": txid_text(txid),
+                    "vout": vout,
+                    "scriptPubKey": hex::encode(script),
+                    "amount": btc_text(*amount_sat),
+                })
+            })
+            .collect();
+        let signed = self.wallet_call(
+            "signrawtransactionwithwallet",
+            json!([hex::encode(transaction), previous]),
+        )?;
         if signed["complete"] != json!(true) {
             return Err(BitcoinRpcError::Response);
         }

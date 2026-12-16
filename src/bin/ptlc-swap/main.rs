@@ -8,6 +8,8 @@
 //! ptlc-swap accept --dir D --peer ALICE_CARD --expect LIMITS TRANSPORT
 //! ptlc-swap run    --dir D --rpc URL TRANSPORT [--poll S] [--for S]
 //!                  [--bitcoin-rpc URL --bitcoin-cookie FILE --bitcoin-wallet NAME]
+//!                  [--claim-bump-feerate SAT_PER_VB [--claim-bump-after S]
+//!                   [--claim-bump-max-sat N]]
 //!                  [--abort-after-records N | --abort-after-prepared SEND]
 //! ptlc-swap status --dir D
 //! ptlc-swap devnet-seed --mnemonic-file F --index N --out FILE
@@ -17,6 +19,13 @@
 //! LIMITS is Bob's JSON file of what he will pay and receive, how long his
 //! funds may stay locked and how much time he needs to answer Alice's Unlock;
 //! `accept` refuses an Offer outside it (see `session::expectation`).
+//!
+//! In v1b, `--claim-bump-feerate` lets Bob bump a claim that waits in the
+//! mempool: after `--claim-bump-after` seconds (600 by default) his wallet
+//! spends the claim's output with a child that lifts the pair to that
+//! feerate, doubling it at each later step. A child pays at most
+//! `--claim-bump-max-sat`, by default half the claim's output. The wallet
+//! named by `--bitcoin-wallet` must hold the key of Bob's output.
 //!
 //! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
 //! `--listen HOST:PORT --peer-address HOST:PORT` for TCP.
@@ -44,7 +53,9 @@ use ptlc_swap_engine::{
         client::NomClient,
     },
     runtime::{
-        AbortAfter, Runtime, RuntimeError, devnet,
+        AbortAfter, Runtime, RuntimeError,
+        bump::ClaimBump,
+        devnet,
         keystore::{Card, Keystore, random},
         mailbox::{Mailbox, Transport},
         tcp::TcpTransport,
@@ -468,8 +479,34 @@ fn run(options: &Options) -> Result<(), Failure> {
         ),
         None => None,
     };
+    let terms = journal.session().terms();
     let mut runtime = Runtime::new(journal, keys, client, bitcoin, mailbox)
         .map_err(|error| fail("runtime", error))?;
+    if let Some(feerate) = options.0.get("claim-bump-feerate") {
+        let (Terms::V1b(agreement), Role::Bob) = (&terms, role) else {
+            return Err("only Bob's side of a v1b swap has a claim to bump".into());
+        };
+        if !options.0.contains_key("bitcoin-wallet") {
+            return Err("--claim-bump-feerate needs --bitcoin-wallet".into());
+        }
+        let output = agreement.bitcoin.amount_sat - agreement.bitcoin.fee_sat;
+        let max_fee_sat = match options.0.get("claim-bump-max-sat") {
+            Some(most) => most
+                .parse()
+                .map_err(|_| "--claim-bump-max-sat needs a number of satoshis")?,
+            None => output / 2,
+        };
+        runtime.bump_claims(ClaimBump {
+            after: i64::try_from(options.seconds("claim-bump-after", 600)?)
+                .map_err(|_| "--claim-bump-after is too large")?,
+            feerate: feerate
+                .parse()
+                .ok()
+                .filter(|feerate| *feerate > 0)
+                .ok_or("--claim-bump-feerate needs a feerate in sat/vB")?,
+            max_fee_sat,
+        });
+    }
     // Crash test aids for kill harnesses; see `Runtime::abort_after`.
     if let Some(count) = options.0.get("abort-after-records") {
         let count = count

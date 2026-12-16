@@ -28,6 +28,7 @@
 //! the search took, so the session refuses a block that is ready only after
 //! its deadline.
 
+pub mod bump;
 pub mod devnet;
 pub mod keystore;
 pub mod mailbox;
@@ -249,6 +250,10 @@ pub struct Runtime<T: Transport> {
     abort_after: Option<AbortAfter>,
     /// Events journaled by this process.
     written: usize,
+    /// How Bob bumps a claim that waits unconfirmed, if he does.
+    claim_bump: Option<bump::ClaimBump>,
+    /// The claim seen in the mempool, and since when this process saw it there.
+    claim_waiting: Option<(Hash, i64)>,
 }
 
 /// When a kill harness wants the process to stop, simulating a crash between
@@ -357,6 +362,8 @@ impl<T: Transport> Runtime<T> {
             notes: Vec::new(),
             abort_after: None,
             written: 0,
+            claim_bump: None,
+            claim_waiting: None,
         };
         let sent = runtime.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
@@ -390,6 +397,13 @@ impl<T: Transport> Runtime<T> {
     /// another account.
     pub fn withhold(&mut self, intent: Intent) {
         self.withheld.push(intent);
+    }
+
+    /// Bump Bob's Bitcoin claim with a child when it waits unconfirmed, as
+    /// `policy` says. The Bitcoin client needs the wallet that holds the
+    /// claim's output key.
+    pub fn bump_claims(&mut self, policy: bump::ClaimBump) {
+        self.claim_bump = Some(policy);
     }
 
     /// Abort the process at a chosen journal write, as a crash test aid. The
@@ -512,6 +526,14 @@ impl<T: Transport> Runtime<T> {
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
                 let confirmations = self.bitcoin()?.transaction_depth(&txid)?;
+                // A bump only helps: the claim itself already waits in the
+                // mempool. A failed one is noted and tried again next round.
+                if intent == Intent::ClaimBitcoin
+                    && let Err(error) = self.bump_claim(&txid, confirmations, now)
+                {
+                    self.notes
+                        .push(format!("could not bump the claim: {error:?}"));
+                }
                 self.record(
                     Event::BitcoinTx {
                         intent,
@@ -548,6 +570,94 @@ impl<T: Transport> Runtime<T> {
 
     fn bitcoin(&self) -> Result<&BitcoinClient, RuntimeError> {
         self.bitcoin.as_ref().ok_or(RuntimeError::Network)
+    }
+
+    /// Bump the claim `txid` with a child once it has waited in the mempool
+    /// for a step of the policy, unless a child already lifts it far enough.
+    fn bump_claim(
+        &mut self,
+        txid: &Hash,
+        depth: Option<u32>,
+        now: i64,
+    ) -> Result<(), RuntimeError> {
+        use bitcoin::{
+            Transaction,
+            consensus::{deserialize, serialize},
+            hashes::Hash as _,
+        };
+        let Some(policy) = self.claim_bump else {
+            return Ok(());
+        };
+        if depth != Some(0) {
+            self.claim_waiting = None;
+            return Ok(());
+        }
+        let since = match self.claim_waiting {
+            Some((waiting, since)) if waiting == *txid => since,
+            _ => {
+                self.claim_waiting = Some((*txid, now));
+                now
+            }
+        };
+        let Some(target) = policy.target(now - since) else {
+            return Ok(());
+        };
+        let review = || RuntimeError::BitcoinTransaction(BitcoinError::Review);
+        let agreement = self.session().bitcoin_pair().ok_or(RuntimeError::Keys)?;
+        let (fee_sat, network) = (agreement.bitcoin.fee_sat, agreement.bitcoin.network);
+        let bytes = self
+            .journal
+            .prepared(Intent::ClaimBitcoin)
+            .ok_or(RuntimeError::Keys)?;
+        let claim: Transaction = deserialize(bytes).map_err(|_| review())?;
+        let claim_txid = claim.compute_txid();
+        // The claim template has one output: Bob's.
+        let ([output], true) = (claim.output.as_slice(), claim_txid.to_byte_array() == *txid)
+        else {
+            return Err(review());
+        };
+        let (value, parent_vsize) = (output.value.to_sat(), claim.vsize() as u64);
+        let node = self.bitcoin()?;
+        let mut paid = 0;
+        if let Some(existing) = node.mempool_spender(txid, 0)?
+            && let Some(child) = node.raw_transaction(&existing)?
+            && let Ok(child) = deserialize::<Transaction>(&child)
+            && let Some(fee) = bump::fee_of_child(&child, claim_txid, 0, value)
+        {
+            let lifted = bump::package_feerate(parent_vsize, fee_sat, child.vsize() as u64, fee);
+            if lifted >= target {
+                return Ok(());
+            }
+            paid = fee;
+        }
+        let address = node.change_address()?;
+        let script = address
+            .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
+            .ok()
+            .and_then(|address| address.require_network(network.network()).ok())
+            .ok_or(RuntimeError::Network)?
+            .script_pubkey();
+        let template = bump::child(claim_txid, 0, value, script.clone(), 0).ok_or_else(review)?;
+        let child_vsize = bump::signed_vsize(&template);
+        let fee = bump::capped_fee(&policy, parent_vsize, fee_sat, child_vsize, value, target)
+            .ok_or_else(review)?;
+        // A replacement must pay more than the child it replaces.
+        if fee <= paid {
+            return Ok(());
+        }
+        let unsigned = bump::child(claim_txid, 0, value, script, fee).ok_or_else(review)?;
+        let signed = node.sign_with_wallet(
+            &serialize(&unsigned),
+            &[(*txid, 0, output.script_pubkey.as_bytes(), value)],
+        )?;
+        node.send_raw(&signed)?;
+        let child: Transaction = deserialize(&signed).map_err(|_| review())?;
+        self.notes.push(format!(
+            "bumped the claim to {} sat/vB with child {} paying {fee} sat",
+            bump::package_feerate(parent_vsize, fee_sat, child.vsize() as u64, fee),
+            &child.compute_txid().to_string()[..12],
+        ));
+        Ok(())
     }
 
     fn build(&self, draft: Draft) -> Result<Body, RuntimeError> {
