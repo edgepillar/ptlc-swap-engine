@@ -439,6 +439,18 @@ impl<T: Transport> Runtime<T> {
             Action::Watch(Watch::Peer) => self.receive_messages(now),
             Action::Watch(Watch::Entry { leg, id }) => {
                 let entry = self.client.ptlc_entry(&id)?;
+                // `getById` reads the account-pool frontier, so an entry
+                // shows before any momentum holds its Create. An entry
+                // counts as live only once its Create send has the
+                // agreement's confirmations, as the peer's own sends must.
+                // Until then this watch reports nothing. An entry that has
+                // gone is reported at once.
+                if entry.is_some() {
+                    let create = self.client.account_block(&id)?;
+                    if !deep_enough(create.as_ref(), self.terms.confirmations()) {
+                        return Ok(false);
+                    }
+                }
                 let entry = entry.as_ref().map(EntryView::from);
                 self.record(Event::Entry { leg, id, entry }, now)
             }
@@ -1070,6 +1082,13 @@ impl<T: Transport> Runtime<T> {
             .push(format!("receiving payout {}", short(&from)));
         Ok(true)
     }
+}
+
+/// Whether `block` is confirmed by at least `required` momentums.
+pub(crate) fn deep_enough(block: Option<&ObservedBlock>, required: u64) -> bool {
+    block
+        .and_then(|block| block.confirmation.as_ref())
+        .is_some_and(|confirmation| confirmation.confirmations >= required)
 }
 
 /// The round's time `now` advanced by the whole seconds since `started`, the
