@@ -28,7 +28,14 @@ After M5:
 - v1b takes its Bitcoin network from the agreement;
 - each live v1a scenario checks the PTLC contract's receive order and confirming-momentum rule, which the deadlines rely on.
 
-`docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations.
+After the Phase 2 review, the engine treats the counterparty as an adversary. Bob:
+- finds an Unlock in any form any account sends, including a ProxyUnlock;
+- funds only within limits he wrote beforehand;
+- bumps a slow Bitcoin claim with a child.
+
+Both parties count a Bitcoin spend only at the agreement's depth. v1b has a random-schedule model that includes reorganizations.
+
+`docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout
 
