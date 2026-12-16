@@ -1,0 +1,179 @@
+//! Proof of work for an account block that fused plasma cannot pay for.
+//!
+//! go-zenon accepts a block whose `difficulty` and `nonce` meet this rule
+//! ([`pow.go` at e4d3b59](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/pow/pow.go)):
+//!
+//! - The data hash is SHA3-256 of the issuer address followed by the previous
+//!   block hash. The work therefore binds one position in one account chain
+//!   and pays for any block body at that position.
+//! - The digest is SHA3-256 of the 8-byte nonce followed by the data hash.
+//! - The digest's first 8 bytes, read little-endian, must reach
+//!   `2^64 - floor(2^64 / difficulty)`.
+//!
+//! One unit of plasma costs [`DIFFICULTY_PER_PLASMA`] difficulty, and a search
+//! takes about `difficulty` attempts on average.
+
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+};
+
+use sha3::{Digest, Sha3_256};
+
+use super::{Address, Hash};
+
+/// The difficulty that buys one unit of plasma.
+pub const DIFFICULTY_PER_PLASMA: u64 = 1500;
+
+/// The most work the engine does for one block, about 667,000 plasma. On one
+/// core that is several minutes; the runtime spreads the search over all
+/// cores.
+pub const MAX_DIFFICULTY: u64 = 1_000_000_000;
+
+/// The hash the work commits to: the issuer and its previous block.
+pub fn data_hash(address: &Address, previous: &Hash) -> Hash {
+    Sha3_256::new()
+        .chain_update(address)
+        .chain_update(previous)
+        .finalize()
+        .into()
+}
+
+/// The least digest prefix a nonce must reach: `2^64 - floor(2^64 /
+/// difficulty)`. Difficulty 0 accepts every nonce.
+pub fn threshold(difficulty: u64) -> u64 {
+    if difficulty == 0 {
+        return 0;
+    }
+    let whole = 1u128 << 64;
+    u64::try_from(whole - whole / u128::from(difficulty)).expect("below 2^64 for difficulty >= 1")
+}
+
+/// Whether `nonce` is valid work on `data` at `difficulty`.
+pub fn meets(nonce: &[u8; 8], data: &Hash, difficulty: u64) -> bool {
+    prefix(nonce, data) >= threshold(difficulty)
+}
+
+fn prefix(nonce: &[u8; 8], data: &Hash) -> u64 {
+    let digest = Sha3_256::new()
+        .chain_update(nonce)
+        .chain_update(data)
+        .finalize();
+    let mut first = [0; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(first)
+}
+
+/// Find a nonce that meets `difficulty` on `data`. The search counts up from
+/// `start` on `threads` threads, at least one, and encodes each count
+/// little-endian as the nonce. It runs until a thread succeeds, so callers
+/// bound `difficulty` first.
+pub fn solve(data: &Hash, difficulty: u64, start: u64, threads: usize) -> [u8; 8] {
+    let lanes = u64::try_from(threads.max(1)).unwrap_or(1);
+    let target = threshold(difficulty);
+    let found = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let workers: Vec<_> = (0..lanes)
+            .map(|lane| {
+                let found = &found;
+                scope.spawn(move || {
+                    let mut count = start.wrapping_add(lane);
+                    loop {
+                        let nonce = count.to_le_bytes();
+                        if prefix(&nonce, data) >= target {
+                            found.store(true, Ordering::Relaxed);
+                            return Some(nonce);
+                        }
+                        if found.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        count = count.wrapping_add(lanes);
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .filter_map(|worker| worker.join().expect("a work thread does not panic"))
+            .next()
+    })
+    .expect("a thread stops only after one finds a nonce")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_threshold_is_two_to_the_64_less_its_share() {
+        assert_eq!(threshold(0), 0);
+        assert_eq!(threshold(1), 0);
+        assert_eq!(threshold(2), 1 << 63);
+        assert_eq!(threshold(4), 3 << 62);
+        assert_eq!(threshold(3), 12_297_829_382_473_034_411);
+        // A plain send's 21,000 plasma.
+        assert_eq!(
+            threshold(21_000 * DIFFICULTY_PER_PLASMA),
+            18_446_743_488_098_628_642
+        );
+        assert_eq!(threshold(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn the_data_hash_binds_address_and_previous_block() {
+        let address = [1; 20];
+        let previous = [2; 32];
+        let mut joined = address.to_vec();
+        joined.extend(previous);
+        let expected: Hash = Sha3_256::digest(&joined).into();
+        assert_eq!(data_hash(&address, &previous), expected);
+        assert_ne!(data_hash(&address, &[3; 32]), expected);
+        assert_ne!(data_hash(&[4; 20], &previous), expected);
+    }
+
+    /// Nonces that go-zenon's `pow.GetPoWNonce` at e4d3b59 found for
+    /// synthetic positions, checked here and by its `pow.CheckPoWNonce`.
+    #[test]
+    fn go_zenon_work_meets_its_difficulty_only_at_its_position() {
+        let hash = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+                .collect()
+        };
+        let address: Address = [1; 20];
+        let previous: Hash = [2; 32];
+        let nonce: [u8; 8] = hash("5587b225ac450f04").try_into().unwrap();
+        let send = 21_000 * DIFFICULTY_PER_PLASMA;
+        assert!(meets(&nonce, &data_hash(&address, &previous), send));
+        // go-zenon refuses both changes too.
+        assert!(!meets(&nonce, &data_hash(&address, &[3; 32]), send));
+        let mut changed = nonce;
+        changed[7] = 0x05;
+        assert!(!meets(&changed, &data_hash(&address, &previous), send));
+
+        let address: Address = hash("cbe6f9ba4371f700ba7bfdd26347990488ed30ee")
+            .try_into()
+            .unwrap();
+        let previous: Hash =
+            hash("9d0432a857ad7852ce151ba19c55b7a67d39d54afc65c3e47d6171697db7c6ef")
+                .try_into()
+                .unwrap();
+        let nonce: [u8; 8] = hash("3053f20dcfc20258").try_into().unwrap();
+        assert!(meets(&nonce, &data_hash(&address, &previous), 1 << 20));
+    }
+
+    #[test]
+    fn found_work_meets_its_difficulty_and_binds_its_data() {
+        let data = data_hash(&[7; 20], &[9; 32]);
+        for threads in [1, 3] {
+            let nonce = solve(&data, 50_000, 0, threads);
+            assert!(meets(&nonce, &data, 50_000), "{threads} threads");
+            assert!(meets(&nonce, &data, 0));
+        }
+        let nonce = solve(&data, 1 << 20, 0, 4);
+        assert!(meets(&nonce, &data, 1 << 20));
+        let mut nonces = (0..64u64).map(|count| count.to_le_bytes());
+        assert!(nonces.any(|nonce| !meets(&nonce, &data, 1 << 20)));
+    }
+}

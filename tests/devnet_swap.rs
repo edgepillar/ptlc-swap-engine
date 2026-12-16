@@ -37,8 +37,9 @@ use ptlc_swap_engine::{
     http::Limits,
     nom::{
         PLASMA_CONTRACT, PTLC_CONTRACT, QSR, ZNN, abi, amount_from_u128,
-        block::{Account, Template, USER_SEND},
+        block::{Account, Template, USER_RECEIVE, USER_SEND},
         client::NomClient,
+        pow,
     },
     peer::envelope::Envelope,
     runtime::{
@@ -133,6 +134,67 @@ fn ensure_plasma(alice: &Account, bob: &Account) {
     panic!("Bob's plasma did not arrive");
 }
 
+/// Wait until the node confirms the block `hash`.
+fn await_confirmation(hash: &[u8; 32]) {
+    let client = client();
+    for _ in 0..60 {
+        if client
+            .account_block(hash)
+            .unwrap()
+            .is_some_and(|block| block.confirmation.is_some())
+        {
+            return;
+        }
+        sleep(POLL);
+    }
+    panic!("the block was not confirmed");
+}
+
+/// Send `amount` of `token` from Alice to a new account without plasma,
+/// which receives it paying with proof of work.
+fn fund_new_account(alice: &Account, bob: &Account, token: [u8; 10], amount: u128) {
+    let client = client();
+    let chain_id = client.frontier_momentum().unwrap().chain_id;
+    let quote = client
+        .plasma_quote(&alice.address(), USER_SEND, &bob.address(), &[])
+        .unwrap();
+    let position = client.next_position(chain_id, &alice.address()).unwrap();
+    let send = Template::send(
+        position,
+        bob.address(),
+        amount_from_u128(amount),
+        token,
+        Vec::new(),
+    );
+    let send = alice
+        .sign(send.with_fused_plasma(quote.fused_with_margin().unwrap()))
+        .unwrap();
+    client.publish(&send).unwrap();
+    await_confirmation(&send.hash());
+
+    let position = client.next_position(chain_id, &bob.address()).unwrap();
+    let quote = client
+        .plasma_quote(&bob.address(), USER_RECEIVE, &[0; 20], &[])
+        .unwrap();
+    assert_eq!(quote.available, 0, "the new account has no fused plasma");
+    let work = quote.work_with_margin().unwrap();
+    let nonce = pow::solve(
+        &pow::data_hash(&bob.address(), &position.previous_hash),
+        work.difficulty,
+        0,
+        thread::available_parallelism().map_or(1, |threads| threads.get()),
+    );
+    let receive = bob
+        .sign(Template::receive(position, send.hash()).with_work(
+            work.fused,
+            work.difficulty,
+            nonce,
+        ))
+        .unwrap();
+    client.publish(&receive).unwrap();
+    await_confirmation(&receive.hash());
+}
+
 /// A transport that delivers Bob's `ShortFunded` only at a given time.
 struct Delayed {
     inner: Mailbox,
@@ -186,6 +248,12 @@ fn propose() -> Swap {
         &Account::from_seed(&mut alice_seed.clone()),
         &Account::from_seed(&mut bob_seed.clone()),
     );
+    propose_to(bob_seed)
+}
+
+/// As [`propose`], with Bob's account from `bob_seed` as it stands.
+fn propose_to(bob_seed: [u8; 32]) -> Swap {
+    let alice_seed = seed("PTLC_DEVNET_ALICE_SEED");
     let alice_directory = directory("alice");
     let bob_directory = directory("bob");
     let mailbox = directory("mailbox");
@@ -467,5 +535,34 @@ fn a_refused_block_is_replaced_and_the_swap_settles() {
             .iter()
             .any(|note| note.starts_with("alice: replaced refused CreateLong")),
         "no replacement among {notes:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn a_party_without_fused_plasma_pays_with_work() {
+    let _devnet = DEVNET.lock().unwrap();
+    NOTES.lock().unwrap().clear();
+    // A new Bob holds only the QSR for his leg and never fuses plasma, so
+    // each of his blocks pays with proof of work: the receive of his QSR, his
+    // short Create, his long Unlock and the receive of his payout.
+    let bob_seed = random().unwrap();
+    fund_new_account(
+        &Account::from_seed(&mut seed("PTLC_DEVNET_ALICE_SEED")),
+        &Account::from_seed(&mut bob_seed.clone()),
+        QSR,
+        30 * ONE,
+    );
+    let (alice, bob, _) = run(propose_to(bob_seed), |mailbox| mailbox, |_| false);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
+    let notes = NOTES.lock().unwrap();
+    let worked = notes
+        .iter()
+        .filter(|note| note.starts_with("bob: paid with proof of work"))
+        .count();
+    assert!(
+        worked >= 3,
+        "Bob paid {worked} blocks with work among {notes:?}"
     );
 }
