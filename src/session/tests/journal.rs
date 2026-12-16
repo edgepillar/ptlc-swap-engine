@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::session::{
     Event, Fault, Intent, Session,
-    journal::{JournalError, SessionJournal},
+    journal::{JournalError, SessionJournal, replay},
     message::Body,
 };
 
@@ -217,11 +217,9 @@ fn damaged_journals_are_refused() {
     for frame in 1..frames {
         let start = journaled.lengths[frame - 1];
         let end = journaled.lengths[frame];
-        positions.extend([start, start + 4, (start + end) / 2, end - 1]);
-        // A longer last frame reads as an interrupted write instead.
-        if frame + 1 < frames {
-            positions.push(start + 3);
-        }
+        // A lengthened size field, here at `start + 3`, is refused too, even
+        // in the last frame.
+        positions.extend([start, start + 3, start + 4, (start + end) / 2, end - 1]);
     }
     for position in positions {
         let mut damaged = bytes.clone();
@@ -352,4 +350,46 @@ fn a_replaced_send_keeps_only_its_new_bytes() {
         .collect();
     assert_eq!(unlocks.len(), 1);
     assert_eq!(unlocks[0].hash, [0x62; 32]);
+}
+
+/// Replay, without the file system, every truncation of the journal and
+/// every flip of the lowest and highest bit of every byte. A replay must
+/// never reach a state that was not recorded.
+#[test]
+fn every_cut_and_bit_flip_replays_only_to_a_recorded_state() {
+    let journaled = journaled();
+    let bytes = fs::read(file(&journaled.directory)).unwrap();
+    let lengths = &journaled.lengths;
+
+    // A cut keeps exactly the complete frames before it. Without the
+    // agreement frame there is no session.
+    for cut in 0..=bytes.len() {
+        let result = replay(&bytes[..cut]);
+        match lengths.iter().rposition(|length| *length <= cut) {
+            None => assert!(matches!(result, Err(JournalError::Invalid)), "cut {cut}"),
+            Some(frames) => {
+                let replayed = result.unwrap_or_else(|error| panic!("cut {cut}: {error:?}"));
+                assert_eq!(replayed.length, lengths[frames], "cut {cut}");
+                assert_eq!(replayed.session, journaled.states[frames], "cut {cut}");
+            }
+        }
+    }
+
+    // Every flipped bit is refused. A lengthened size field must not make
+    // complete frames read as an interrupted write and be discarded.
+    for position in 0..bytes.len() {
+        for mask in [0x01, 0x80] {
+            let mut damaged = bytes.clone();
+            damaged[position] ^= mask;
+            match replay(&damaged) {
+                Err(JournalError::Invalid) => {}
+                Err(error) => panic!("byte {position} mask {mask:#04x}: {error:?}"),
+                Ok(replayed) => panic!(
+                    "byte {position} mask {mask:#04x} replayed {} of {} bytes",
+                    replayed.length,
+                    bytes.len()
+                ),
+            }
+        }
+    }
 }
