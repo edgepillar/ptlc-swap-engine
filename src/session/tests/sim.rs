@@ -26,6 +26,41 @@ use crate::{
 /// Seconds between two rounds of the simulation.
 pub(super) const STEP: i64 = 10;
 
+/// A seeded xorshift64* generator for reproducible random schedules.
+#[derive(Clone, Debug)]
+pub(super) struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    /// A value in `low..=high`.
+    pub fn range(&mut self, low: i64, high: i64) -> i64 {
+        let span = u64::try_from(high - low).unwrap() + 1;
+        low + i64::try_from(self.next() % span).unwrap()
+    }
+
+    /// True once in `n` draws on average.
+    pub fn one_in(&mut self, n: u64) -> bool {
+        self.next().is_multiple_of(n)
+    }
+}
+
+/// How an entry left the contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Outcome {
+    Unlocked,
+    Reclaimed,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Op {
     Create { leg: LegId },
@@ -39,7 +74,8 @@ pub(super) struct ChainSend {
     pub sender: Address,
     op: Op,
     pub data: Vec<u8>,
-    published: i64,
+    /// The timestamp of the momentum that will confirm the send.
+    due: i64,
     pub confirmed: Option<i64>,
 }
 
@@ -47,8 +83,12 @@ pub(super) struct Chain {
     agreement: Agreement,
     /// Seconds from publication to the confirming momentum.
     pub delay: i64,
+    /// When set, each send waits a random delay in `low..=high` instead.
+    pub random_delay: Option<(Rng, i64, i64)>,
     pub sends: Vec<ChainSend>,
     pub entries: BTreeMap<Hash, EntryView>,
+    /// How each entry the contract held was removed.
+    pub outcomes: BTreeMap<Hash, Outcome>,
     /// Applied to each entry the model creates: a funder that cheats.
     pub tamper: Option<fn(&mut EntryView)>,
 }
@@ -79,8 +119,10 @@ impl Chain {
         Self {
             agreement,
             delay: 20,
+            random_delay: None,
             sends: Vec::new(),
             entries: BTreeMap::new(),
+            outcomes: BTreeMap::new(),
             tamper: None,
         }
     }
@@ -110,24 +152,40 @@ impl Chain {
             Op::Unlock { id, signature } => abi::unlock(id, PointType::Bip340, signature).unwrap(),
             Op::Reclaim { id } => abi::reclaim(id),
         };
+        let delay = match &mut self.random_delay {
+            Some((rng, low, high)) => rng.range(*low, *high),
+            None => self.delay,
+        };
+        // An account's blocks are confirmed in order.
+        let after = self
+            .sends
+            .iter()
+            .filter(|send| send.sender == sender)
+            .map(|send| send.due)
+            .max()
+            .unwrap_or(i64::MIN);
         self.sends.push(ChainSend {
             hash,
             sender,
             op,
             data,
-            published: now,
+            due: (now + delay).max(after),
             confirmed: None,
         });
     }
 
-    /// Confirm every send whose momentum is due and execute it.
+    /// Confirm every send whose momentum is due and execute them in the order
+    /// momentums confirmed them, as the contract receives them.
     pub fn advance(&mut self, now: i64) {
-        for index in 0..self.sends.len() {
-            let send = &self.sends[index];
-            if send.confirmed.is_some() || send.published + self.delay > now {
-                continue;
-            }
-            let timestamp = send.published + self.delay;
+        let mut due: Vec<usize> = (0..self.sends.len())
+            .filter(|index| {
+                let send = &self.sends[*index];
+                send.confirmed.is_none() && send.due <= now
+            })
+            .collect();
+        due.sort_by_key(|index| (self.sends[*index].due, *index));
+        for index in due {
+            let timestamp = self.sends[index].due;
             self.sends[index].confirmed = Some(timestamp);
             let send = self.sends[index].clone();
             self.execute(&send, timestamp);
@@ -161,6 +219,7 @@ impl Chain {
                     )
                 {
                     self.entries.remove(id);
+                    self.outcomes.insert(*id, Outcome::Unlocked);
                 }
             }
             Op::Reclaim { id } => {
@@ -169,6 +228,7 @@ impl Chain {
                 };
                 if timestamp >= entry.expiration_time && entry.creator == send.sender {
                     self.entries.remove(id);
+                    self.outcomes.insert(*id, Outcome::Reclaimed);
                 }
             }
         }
@@ -197,7 +257,7 @@ pub(super) type Offline = fn(&[Action], i64) -> bool;
 pub(super) struct Runtime {
     pub directory: PathBuf,
     pub journal: Option<SessionJournal>,
-    started: bool,
+    pub started: bool,
     inbox: Vec<(i64, Body)>,
     /// Journaled records since the session started.
     pub records: usize,
@@ -206,6 +266,8 @@ pub(super) struct Runtime {
     pub crashed_state: Option<Session>,
     pub restarts: usize,
     pub offline: Offline,
+    /// The runtime does nothing from the first time until the second.
+    pub pause: Option<(i64, i64)>,
     /// Extra delivery delay for messages to this runtime, by body kind.
     pub hold: fn(&Body) -> i64,
 }
@@ -222,6 +284,7 @@ impl Runtime {
             crashed_state: None,
             restarts: 0,
             offline: |_, _| false,
+            pause: None,
             hold: |_| 0,
         }
     }
@@ -238,6 +301,8 @@ pub(super) struct Sim {
     pub alice: Runtime,
     pub bob: Runtime,
     pub message_delay: i64,
+    /// When set, each message waits up to this much longer, at random.
+    pub random_message_delay: Option<(Rng, i64)>,
 }
 
 impl Sim {
@@ -256,6 +321,7 @@ impl Sim {
             alice,
             bob: Runtime::new(),
             message_delay: 5,
+            random_message_delay: None,
         }
     }
 
@@ -280,7 +346,11 @@ impl Sim {
     }
 
     fn deliver(&mut self, to: Role, body: Body) {
-        let at = self.now + self.message_delay + (self.runtime(to).hold)(&body);
+        let jitter = match &mut self.random_message_delay {
+            Some((rng, most)) => rng.range(0, *most),
+            None => 0,
+        };
+        let at = self.now + self.message_delay + jitter + (self.runtime(to).hold)(&body);
         let runtime = self.runtime(to);
         // A started session already holds its agreement.
         if runtime.started && matches!(body, Body::Offer { .. }) {
@@ -350,8 +420,13 @@ impl Sim {
         if runtime.journal.is_none() {
             self.restart(role);
         }
+        let now = self.now;
         let runtime = self.runtime(role);
-        if (runtime.offline)(&runtime.session().actions(), self.now) {
+        if runtime
+            .pause
+            .is_some_and(|(from, to)| (from..to).contains(&now))
+            || (runtime.offline)(&runtime.session().actions(), now)
+        {
             return;
         }
         if !self.feed(role, Event::Tick).1 {
