@@ -4,42 +4,57 @@ This document states what the swap engine guarantees, what those guarantees assu
 
 `docs/MVP_PLAN.md` holds the plan and its decisions. `docs/DEVNET_SWAP.md` explains each command and gives the timing rules of both profiles.
 
+## Threat model
+
+The counterparty is an adversary. It may run any software, publish any transaction the chains accept, delay or withhold any message, and choose the terms of its Offer. The engine protects the party that runs it. It does not need the peer to follow the protocol, to run this engine, or to publish its sends in any particular way.
+
+The engine trusts its own two nodes: the go-zenon node and `bitcoind`. It also trusts the host it runs on.
+
 ## Guarantees
 
-Assume both parties run the engine unmodified and the assumptions below hold. Then:
+Assume a party runs the engine unmodified and the assumptions below hold, whatever its counterparty does. Then:
 
-1. **Atomicity.** A party pays only if it is paid:
-   - In v1a, the short leg is unlocked exactly when the long leg is.
-   - In v1b, Alice's NoM Unlock succeeds exactly when Bob's Bitcoin claim is confirmed.
+1. **Atomicity.** The party pays only if it is paid:
+   - In v1a, Bob's short leg is unlocked only if he can unlock Alice's long leg in time. Alice's long leg is unlocked only after she has unlocked the short leg.
+   - In v1b, Bob's NoM entry is unlocked only if he can claim the bitcoin before Alice can refund it. Alice's output is claimed only after she has unlocked the entry.
    - Otherwise each funder gets its own funds back.
-2. **Crash safety.** A process killed at any point and restarted ends in the same outcome as an uninterrupted run:
+2. **Bob's limits.** Bob funds only an agreement within the limits he wrote before the Offer arrived (`accept --expect`). The limits cover:
+   - what he pays and receives, net of the Bitcoin fee;
+   - how long his funds may stay locked;
+   - the least time he has to answer Alice's Unlock, measured from the expiry that the contract enforces, not from the deadline an honest Alice keeps;
+   - the confirmation depths.
+3. **Crash safety.** A process killed at any point and restarted ends in the same outcome as an uninterrupted run:
    - The runtime journals every decision before acting on it.
    - It journals every block or transaction it signs before the block or transaction leaves the process.
    - It never signs a different block for an intent it already published.
-3. **Authenticated messages.** Every peer message is signed and bound to the session, the agreement digest and the sender. A message that fails verification changes nothing.
+4. **Authenticated messages.** Every peer message is signed and bound to the session, the agreement digest and the sender. A message that fails verification changes nothing.
 
 ## Assumptions
 
 | Assumption | Why it matters | What the code does |
 | --- | --- | --- |
-| The local clock stays within `skew` of the chain's momentum time. | The session takes deadlines from the local clock. The contract judges each send by its confirming momentum. | A NoM Reclaim waits until the frontier momentum reaches the expiry. Alice's Unlock goes out only while the frontier is before her deadline (`runtime::chain_permits`). Other deadlines still use the local clock. |
-| A NoM send is confirmed within `confirm` seconds. A Bitcoin transaction is confirmed within `btc_confirm` seconds. | The margins between deadlines are built from these. | None. A slower chain can make a late Unlock fail after it has revealed `t`. |
-| Bob is online between Alice's Unlock and the long expiry (v1a), or until his claim is confirmed before `L` (v1b). | Bob must learn `t` and use it in time. | Bob reads unconfirmed Unlock sends, so he learns `t` in the first round after Alice publishes it. |
-| Each party's NoM node and `bitcoind` report the chain truthfully. | Entries, confirmations and spends come from one node per chain, which is not cross-checked. | The engine refuses chain identifier 1, a different genesis and a non-regtest Bitcoin chain. It checks every entry against the agreement. |
-| One NoM confirmation and `bitcoin.confirmations` Bitcoin confirmations are final. | No reorganization is handled. | None. |
-| A party without fused plasma can finish a proof-of-work search inside its window. | A search takes seconds to minutes, depending on the machine. | The runtime records how long the search took. The session then refuses a block that is ready only after its deadline. |
-| Bitcoin fees in the agreement are enough to confirm in time. | Claims and refunds have a fixed fee and are never bumped. | None. Only regtest is accepted. |
+| The local clock stays within `skew` of the chain's momentum time. | The session takes deadlines from the local clock. The contract judges each send by its confirming momentum. | `runtime::chain_permits` checks three sends against the frontier momentum: a Create goes out only before the funder's deadline, a Reclaim only once the expiry has passed, and Alice's Unlock only before her deadline. |
+| A NoM send is confirmed within `confirm` seconds. A Bitcoin transaction is confirmed within `btc_confirm` seconds. | The honest party's own margins are built from these. | None. A slower chain can make a late send of one's own fail. |
+| Bob is online from Alice's last possible Unlock (`E_short` or `E`) until his own answer is confirmed: until `E_long` in v1a, or `L` in v1b. | Bob must learn `t` and use it in time. | Bob reads Unlock and ProxyUnlock sends from any account in the PTLC contract's receives, and Alice's own unconfirmed sends. He learns `t` in the first round after it is published. `answer_at_least` lets him demand enough time. |
+| Each party's NoM node and `bitcoind` report the chain truthfully. | Entries, confirmations and spends come from one node per chain, which is not cross-checked. | The engine refuses chain identifier 1, a different genesis, a non-regtest Bitcoin chain and a `bitcoind` without a synced transaction index. It checks every entry against the agreement. It also bounds the time a request may take. |
+| The agreement's `confirmations` momentums and `bitcoin.confirmations` blocks are final. | No reorganization is handled. | The peer's entry counts only once its Create has `confirmations` momentums. Bob funds only after Alice's funding has `bitcoin.confirmations` blocks. |
+| A party without fused plasma can finish a proof-of-work search inside its window. | A search takes seconds to minutes, depending on the machine. | The runtime records how long the search took, so the session refuses a block that is ready only after its deadline. |
+| The Bitcoin fee in the agreement is enough to confirm in time. | Claims and refunds have a fixed fee and are never bumped. | Bob bounds the fee with `fee_sat_at_least` and `fee_sat_at_most`. Only regtest is accepted. |
 
 ## Enforced properties and their tests
 
 | Property | Code | Tests |
 | --- | --- | --- |
-| The contract receives sends in confirmation order and judges them by the confirming momentum | Relied on by the deadlines; go-zenon enforces it | Every live v1a scenario (`tests/devnet_swap.rs`, `contract_rules_hold`) |
+| An Unlock is found whoever publishes it, including as a ProxyUnlock from another account, in any encoding the contract reads | `Runtime::scan_unlocks`, `abi::decode_unlock` | `bob_learns_t_from_a_proxy_unlock_by_another_account` and `bob_claims_after_a_proxy_unlock_by_another_account` (live); unit tests; parity with go-zenon's ABI on 4,600 calls |
+| Bob's limits hold against an adversarial Offer | `session::expectation` | Every limit at its boundary; `a_fee_that_burns_bob_s_output_is_refused`; `inflated_margins_cannot_shrink_bob_s_window` |
+| The contract receives sends in confirmation order and judges them by the confirming momentum | Relied on by the deadlines; go-zenon enforces it | Every live v1a scenario (`contract_rules_hold`) |
 | Atomicity under random confirmation and message delays, pauses and crashes | `session::v1a` | `random_schedules_keep_the_swap_atomic` |
 | Every crash point recovers | `session::journal`, runtime | `every_crash_point_still_*` (model); `tests/devnet_crash.rs` (live, both profiles) |
 | A journal is truncated only after an interrupted write; any other damage is refused | `session::journal::replay` | `every_cut_and_bit_flip_replays_only_to_a_recorded_state` |
-| A peer that reaches the TCP port cannot stall a round | `runtime::tcp` (`Bounded`, per-call budgets) | `a_trickling_connection_cannot_stall_a_round`, `idle_connections_cannot_stall_a_round` |
+| A peer's entry counts only once its Create is deep enough | `runtime::deep_enough` | `an_entry_counts_once_its_create_is_deep_enough` |
+| No connection or node response can stall a round | `runtime::tcp` (`Bounded`), `http` (`Deadline`) | `a_trickling_connection_cannot_stall_a_round`, `idle_connections_cannot_stall_a_round`, `a_trickling_server_cannot_hold_a_request` |
 | A NoM or Bitcoin node error fails one action, not the round | `runtime::attempt` | `a_node_error_fails_one_action_not_the_round` |
+| A payout is found behind any number of other sends | `runtime::first_payout` | `a_payout_is_found_behind_pages_of_other_sends` |
 | A Bitcoin spend counts only once a block holds it | `BitcoinClient::output_spent` and the Funding watch | `only_a_spend_in_a_block_counts`, `bob_publishes_a_dropped_claim_again` |
 | Proof of work matches go-zenon | `nom::pow` | Unit vectors mined by go-zenon; `a_party_without_fused_plasma_pays_with_work` (live) |
 
@@ -50,6 +65,9 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
 - **Keys.** They live in plain 0600 files. There is no hardware or wallet custody.
 - **A dropped Unlock.** It can block a funder's Reclaim. Suppose the peer's Unlock send was seen unconfirmed and then dropped by the node without being sent again. The session keeps treating it as pending and does not reclaim that leg. Funds are not lost to the peer, but the leg stays locked until the operator acts.
 - **Reclaim and Unlock race.** A summary can name a lost race as a reclaim. A funder's Reclaim may be confirmed after the expiry while the peer's earlier Unlock is still being received. The contract executes the Unlock and refuses the Reclaim, but the funder's summary may report the leg as reclaimed. This misreports only the outcome; the funds move as the contract decides.
+- **Replaced blocks.** After three refusals, the runtime signs a replacement on the current frontier. If another node confirms the refused original instead, the session does not follow it, and that entry has to be reclaimed by hand. With a single local node this cannot happen.
+- **Funding size.** Alice's funding transaction must fit in 4,096 bytes, because Bob receives it in one peer message of at most 16 KiB.
+- **Restart cost.** After a restart, the runtime reads the unlocker's account chain from its first block again.
 - **Transport.**
   - The TCP transport accepts anyone who reaches its port. A flood of connections can delay peer messages, but not chain actions.
   - The directory mailbox assumes both parties share a host they trust.

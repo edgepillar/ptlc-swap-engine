@@ -240,7 +240,7 @@ Before relying on the deadlines, the plan listed four assumptions to verify. All
 - Mainnet and real funds.
 - Production key custody and wallets.
 - Discovery, order books and routing.
-- ProxyUnlock fee payers and wildcard destinations.
+- Sending ProxyUnlock through fee payers, and wildcard destinations. The engine still reads a counterparty's ProxyUnlock from any account, since it unlocks an entry just as an Unlock does (see `docs/SAFETY.md`).
 - Reclaim-lock (`CreateWithReclaimLock`) profiles.
 - MuSig2 keys on NoM.
 - A graphical interface.
