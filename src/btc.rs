@@ -230,11 +230,14 @@ impl BitcoinClient {
         }
     }
 
-    /// Whether the output is spent by a transaction in a block or in the
-    /// mempool. Only meaningful once its transaction is known.
+    /// Whether a transaction in a block spends the output. A spend that
+    /// waits in the mempool does not count: it can still drop out, for
+    /// example when a node restarts without its mempool. Only meaningful once
+    /// the output's own transaction is in a block, because the answer is
+    /// `true` for an output that is not.
     pub fn output_spent(&self, txid: &Hash, vout: u32) -> Result<bool, BitcoinRpcError> {
         Ok(self
-            .call("gettxout", json!([txid_text(txid), vout, true]))?
+            .call("gettxout", json!([txid_text(txid), vout, false]))?
             .is_null())
     }
 
@@ -352,6 +355,68 @@ mod tests {
         write_cookie(&cookie, "__cookie__:after");
         assert_eq!(client.call("getblockcount", json!([])).unwrap(), "ok");
         assert_eq!(client.call("getblockcount", json!([])).unwrap(), "ok");
+    }
+
+    /// A node that answers one call: `gettxout` for a confirmed output, with
+    /// `null` when no block spends it, as Bitcoin Core does.
+    fn utxo_node(cookie: &str, spent: bool) -> (String, thread::JoinHandle<Value>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let expected = format!("Basic {}", STANDARD.encode(cookie));
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut authorization, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("Authorization: ") {
+                    authorization = value.to_owned();
+                }
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = value.parse().unwrap();
+                }
+            }
+            assert_eq!(authorization, expected);
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let result = if spent {
+                Value::Null
+            } else {
+                json!({"confirmations": 3})
+            };
+            let answer = json!({"result": result, "error": null, "id": request["id"]}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+            request
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn only_a_spend_in_a_block_counts() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        for spent in [false, true] {
+            let (url, node) = utxo_node("__cookie__:node", spent);
+            let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+            assert_eq!(client.output_spent(&[7; 32], 1).unwrap(), spent);
+            let request = node.join().unwrap();
+            assert_eq!(request["method"], "gettxout");
+            // The mempool is left out: a waiting spend may still drop out.
+            assert_eq!(request["params"][1], 1);
+            assert_eq!(request["params"][2], false);
+        }
     }
 
     #[test]

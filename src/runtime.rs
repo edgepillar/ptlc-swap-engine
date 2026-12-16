@@ -452,7 +452,10 @@ impl<T: Transport> Runtime<T> {
                 let Some(confirmations) = node.transaction_depth(&txid)? else {
                     return Ok(false);
                 };
-                let spent = node.output_spent(&txid, vout)?;
+                // Only a spend in a block counts. The parties keep publishing
+                // their own spend until one is confirmed. A claim that dropped
+                // out of the mempool must not read as Alice's refund.
+                let spent = confirmations > 0 && node.output_spent(&txid, vout)?;
                 self.record(
                     Event::Funding {
                         txid,

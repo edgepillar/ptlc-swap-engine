@@ -617,6 +617,40 @@ fn publishes(session: &Session, intent: Intent) -> bool {
         .any(|action| matches!(action, P(publish) if publish.intent() == intent))
 }
 
+/// A claim that drops out of the mempool, for example when bitcoind restarts
+/// without it, while no block spends the output. Bob publishes it again and
+/// does not finish. The runtime reports a spend only once a block holds it.
+#[test]
+fn bob_publishes_a_dropped_claim_again() {
+    let mut bob = advanced(Role::Bob, bob_path().len() - 3);
+    let (_, txid, vout) = funding();
+    let claim = P(Publish::ClaimBitcoin {
+        alice_signature: completed_claim_signature(),
+    });
+    let depth = |confirmations| Event::BitcoinTx {
+        intent: Intent::ClaimBitcoin,
+        confirmations,
+    };
+    let output = |spent| Event::Funding {
+        txid,
+        vout,
+        confirmations: 3,
+        spent,
+    };
+    assert_eq!(bob.apply(&depth(None), T0), Ok(true));
+    bob.apply(&output(false), T0).unwrap();
+    assert!(bob.actions().contains(&claim));
+    let summary = bob.summary();
+    assert_eq!(summary.long, LegEnd::Open);
+    assert!(!summary.done);
+
+    // Once a block holds the claim, Bob is paid.
+    assert_eq!(bob.apply(&depth(Some(1)), T0), Ok(true));
+    bob.apply(&output(true), T0).unwrap();
+    assert!(!bob.actions().contains(&claim));
+    assert_eq!(bob.summary().long, LegEnd::Redeemed);
+}
+
 #[test]
 fn each_v1b_deadline_holds_on_both_sides() {
     let agreement = bitcoin_agreement();
