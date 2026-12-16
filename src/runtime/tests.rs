@@ -301,3 +301,58 @@ mod tcp {
         assert_eq!(receive_until(&mut bob, 1), [accept]);
     }
 }
+
+mod rounds {
+    use crate::{
+        btc::BitcoinRpcError,
+        nom::client::NomError,
+        runtime::{RuntimeError, attempt},
+        session::{Action, Watch},
+    };
+
+    fn actions() -> Vec<Action> {
+        vec![Action::Watch(Watch::Peer); 3]
+    }
+
+    #[test]
+    fn a_node_error_fails_one_action_not_the_round() {
+        let mut trouble = None;
+        let mut calls = 0;
+        let changed = attempt(actions(), &mut trouble, |_| {
+            calls += 1;
+            match calls {
+                1 => Err(RuntimeError::Chain(NomError::Response)),
+                2 => Ok(false),
+                _ => Ok(true),
+            }
+        });
+        assert!(changed.unwrap());
+        assert_eq!(calls, 3);
+        assert!(matches!(trouble, Some(RuntimeError::Chain(_))));
+
+        // Every action still runs, and the first node error is kept.
+        let mut calls = 0;
+        let changed = attempt(actions(), &mut trouble, |_| {
+            calls += 1;
+            Err(RuntimeError::Bitcoin(BitcoinRpcError::Response))
+        });
+        assert!(!changed.unwrap());
+        assert_eq!(calls, 3);
+        assert!(matches!(trouble, Some(RuntimeError::Chain(_))));
+    }
+
+    #[test]
+    fn any_other_error_stops_the_round() {
+        let mut trouble = None;
+        let mut calls = 0;
+        let result = attempt(actions(), &mut trouble, |_| {
+            calls += 1;
+            Err(RuntimeError::Keys)
+        });
+        assert!(matches!(result, Err(RuntimeError::Keys)));
+        assert_eq!(calls, 1);
+        assert!(trouble.is_none());
+        assert!(!RuntimeError::Keys.is_transient());
+        assert!(RuntimeError::Chain(NomError::Response).is_transient());
+    }
+}
