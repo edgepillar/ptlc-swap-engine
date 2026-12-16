@@ -509,6 +509,20 @@ impl<T: Transport> Runtime<T> {
                     None => Ok(false),
                 }
             }
+            Action::Watch(Watch::Verdict { intent, hash }) => match reclaim_verdict(
+                self.client.account_block(&hash)?.as_ref(),
+                &crate::nom::encode::address(&self.keys.account().address()),
+            ) {
+                Some(executed) => {
+                    self.notes.push(if executed {
+                        format!("the contract executed {intent:?}")
+                    } else {
+                        format!("the contract did not execute {intent:?}")
+                    });
+                    self.record(Event::Verdict { intent, executed }, now)
+                }
+                None => Ok(false),
+            },
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
                 let confirmations = self.bitcoin()?.transaction_depth(&txid)?;
@@ -1197,6 +1211,40 @@ impl<T: Transport> Runtime<T> {
             .push(format!("receiving payout {}", short(&from)));
         Ok(true)
     }
+}
+
+/// Whether the contract executed a Reclaim of ours whose entry is gone, from
+/// the node's view of the Reclaim send. A Reclaim carries no funds, so the
+/// contract's receive block holds a send back to `funder` exactly when the
+/// contract executed the call. A Reclaim the node does not hold, or holds
+/// unconfirmed, did not remove the entry: the contract receives only
+/// confirmed sends, and it will refuse this one. `None` while the contract
+/// has not received the confirmed send yet: the node links a send to its
+/// receive only once a momentum holds the receive.
+pub(crate) fn reclaim_verdict(block: Option<&ObservedBlock>, funder: &str) -> Option<bool> {
+    let Some(block) = block else {
+        return Some(false);
+    };
+    if block.confirmation.is_none() {
+        return Some(false);
+    }
+    let sent = json(block)?;
+    let received = &sent["pairedAccountBlock"];
+    if received.is_null() {
+        return None;
+    }
+    Some(
+        received["descendantBlocks"]
+            .as_array()
+            .is_some_and(|returned| {
+                returned.iter().any(|payout| {
+                    payout["toAddress"].as_str() == Some(funder)
+                        && payout["amount"]
+                            .as_str()
+                            .is_some_and(|amount| amount != "0")
+                })
+            }),
+    )
 }
 
 /// Whether `block` is confirmed by at least `required` momentums.

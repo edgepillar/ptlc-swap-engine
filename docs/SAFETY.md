@@ -51,6 +51,8 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
 | Atomicity under random confirmation and message delays, pauses and crashes | `session::v1a` | `random_schedules_keep_the_swap_atomic` |
 | Every crash point recovers | `session::journal`, runtime | `every_crash_point_still_*` (model); `tests/devnet_crash.rs` (live, both profiles) |
 | A journal is truncated only after an interrupted write; any other damage is refused | `session::journal::replay` | `every_cut_and_bit_flip_replays_only_to_a_recorded_state` |
+| An Unlock that the node dropped does not hold back the funder's Reclaim. Only an Unlock confirmed before the expiry does | `unlock_in_time` in `session::v1a` and `session::v1b`, with `runtime::chain_permits` | `bob_reclaims_after_the_node_drops_alices_unlock` (model); `bob_reclaims_unless_an_unlock_was_confirmed_in_time`; `bob_reclaims_the_nom_leg_unless_alice_s_unlock_was_confirmed_in_time` |
+| A leg is reported as reclaimed only if the contract executed the Reclaim, so a Reclaim that lost a race to the peer's Unlock is reported as redeemed | `runtime::reclaim_verdict`, `Funded::end` | `the_contract_s_receive_decides_the_reclaim`, `funders_reclaim_only_from_expiry_plus_skew`; the live refund scenarios and the kill harness |
 | A peer's entry counts only once its Create is deep enough | `runtime::deep_enough` | `an_entry_counts_once_its_create_is_deep_enough` |
 | No connection or node response can stall a round | `runtime::tcp` (`Bounded`), `http` (`Deadline`) | `a_trickling_connection_cannot_stall_a_round`, `idle_connections_cannot_stall_a_round`, `a_trickling_server_cannot_hold_a_request` |
 | A NoM or Bitcoin node error fails one action, not the round | `runtime::attempt` | `a_node_error_fails_one_action_not_the_round` |
@@ -63,8 +65,6 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
 ## Known limitations
 
 - **Keys.** They live in plain 0600 files. There is no hardware or wallet custody.
-- **A dropped Unlock.** It can block a funder's Reclaim. Suppose the peer's Unlock send was seen unconfirmed and then dropped by the node without being sent again. The session keeps treating it as pending and does not reclaim that leg. Funds are not lost to the peer, but the leg stays locked until the operator acts.
-- **Reclaim and Unlock race.** A summary can name a lost race as a reclaim. A funder's Reclaim may be confirmed after the expiry while the peer's earlier Unlock is still being received. The contract executes the Unlock and refuses the Reclaim, but the funder's summary may report the leg as reclaimed. This misreports only the outcome; the funds move as the contract decides.
 - **Replaced blocks.** After three refusals, the runtime signs a replacement on the current frontier. If another node confirms the refused original instead, the session does not follow it, and that entry has to be reclaimed by hand. With a single local node this cannot happen.
 - **Funding size.** Alice's funding transaction must fit in 4,096 bytes, because Bob receives it in one peer message of at most 16 KiB.
 - **Restart cost.** After a restart, the runtime reads the unlocker's account chain from its first block again.

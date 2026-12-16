@@ -9,8 +9,9 @@
 //! The timing rules are those of the MVP plan: Bob funds only while
 //! `now < E_short - confirm - alice_window`, Alice unlocks only while
 //! `now < E_short - confirm - skew`, and a funder reclaims only from
-//! `expiry + skew` on. Bob does not reclaim the short leg while an Unlock send
-//! for it is unconfirmed or was confirmed before `E_short`.
+//! `expiry + skew` on. Bob does not reclaim the short leg once an Unlock send
+//! for it was confirmed before `E_short`. A funder reports a leg as reclaimed
+//! only when the contract executed its Reclaim.
 
 use ptlc_crypto_core::{
     AdaptorPoint, CompletionSecret, PreSignature, VerificationKey,
@@ -228,6 +229,9 @@ pub(super) struct Funded {
     pub(super) create: ChainSend,
     pub(super) presence: Presence,
     pub(super) reclaim: ChainSend,
+    /// Whether the contract executed the Reclaim, learned after the entry is
+    /// gone. The peer's Unlock may have been received first.
+    pub(super) reclaim_executed: Option<bool>,
     /// The contract's entry differs from the agreement: a runtime defect.
     /// The session still reclaims it, but never offers it to the peer.
     pub(super) fault: bool,
@@ -279,14 +283,43 @@ impl Funded {
         }
     }
 
+    /// Once the entry is gone, learn whether a Reclaim of ours removed it.
+    pub(super) fn verdict_actions(&self, leg: LegId, out: &mut Vec<Action>) {
+        if self.presence == Presence::Gone
+            && self.reclaim_executed.is_none()
+            && let Some(hash) = self.reclaim.hash
+        {
+            let intent = match leg {
+                LegId::Long => Intent::ReclaimLong,
+                LegId::Short => Intent::ReclaimShort,
+            };
+            out.push(Action::Watch(Watch::Verdict { intent, hash }));
+        }
+    }
+
+    pub(super) fn record_verdict(&mut self, executed: bool) -> Result<(), Fault> {
+        if self.presence != Presence::Gone || self.reclaim.hash.is_none() {
+            return Err(Fault::Unrequested);
+        }
+        match self.reclaim_executed {
+            None => self.reclaim_executed = Some(executed),
+            Some(known) if known == executed => {}
+            Some(_) => return Err(Fault::Conflict),
+        }
+        Ok(())
+    }
+
     pub(super) fn end(&self, expiry: i64, acting: bool) -> LegEnd {
         match (self.create.hash, self.presence) {
             (None, _) => LegEnd::NotFunded,
             (Some(_), Presence::Unseen) if self.refused(expiry) => LegEnd::NotFunded,
             (Some(_), Presence::Unseen | Presence::Live) if acting => LegEnd::Open,
             (Some(_), Presence::Unseen | Presence::Live) => LegEnd::LeftOpen,
-            (Some(_), Presence::Gone) if self.reclaim.confirmed_from(expiry) => LegEnd::Reclaimed,
-            (Some(_), Presence::Gone) => LegEnd::Redeemed,
+            (Some(_), Presence::Gone) => match (self.reclaim.hash, self.reclaim_executed) {
+                (_, Some(true)) => LegEnd::Reclaimed,
+                (Some(_), None) => LegEnd::Open,
+                (None, _) | (_, Some(false)) => LegEnd::Redeemed,
+            },
         }
     }
 }
@@ -401,15 +434,19 @@ pub(super) fn touches(actions: &[Action], leg: LegId) -> bool {
         | Action::Publish(Publish::Reclaim { leg: l, .. })
         | Action::Watch(Watch::Entry { leg: l, .. })
         | Action::Watch(Watch::Unlocks { leg: l, .. }) => *l == leg,
-        Action::Watch(Watch::Confirmation { intent, .. }) => match intent {
-            Intent::CreateLong
-            | Intent::UnlockLong
-            | Intent::ReclaimLong
-            | Intent::FundBitcoin
-            | Intent::ClaimBitcoin
-            | Intent::RefundBitcoin => leg == LegId::Long,
-            Intent::CreateShort | Intent::UnlockShort | Intent::ReclaimShort => leg == LegId::Short,
-        },
+        Action::Watch(Watch::Confirmation { intent, .. } | Watch::Verdict { intent, .. }) => {
+            match intent {
+                Intent::CreateLong
+                | Intent::UnlockLong
+                | Intent::ReclaimLong
+                | Intent::FundBitcoin
+                | Intent::ClaimBitcoin
+                | Intent::RefundBitcoin => leg == LegId::Long,
+                Intent::CreateShort | Intent::UnlockShort | Intent::ReclaimShort => {
+                    leg == LegId::Short
+                }
+            }
+        }
         // In v1b the Bitcoin leg is reported as the long leg.
         Action::Publish(
             Publish::FundBitcoin | Publish::ClaimBitcoin { .. } | Publish::RefundBitcoin,
@@ -506,6 +543,11 @@ impl Alice {
                 Intent::ReclaimLong => self.long.reclaim.confirm(*momentum_timestamp),
                 _ => Err(Fault::Unexpected),
             },
+            Event::Verdict {
+                intent: Intent::ReclaimLong,
+                executed,
+            } => self.long.record_verdict(*executed),
+            Event::Verdict { .. } => Err(Fault::Unexpected),
             Event::Entry { leg, id, entry } => {
                 let matches = entry
                     .as_ref()
@@ -628,7 +670,7 @@ impl Alice {
                     id: long_id,
                 }));
             }
-            Presence::Gone => {}
+            Presence::Gone => self.long.verdict_actions(LegId::Long, &mut out),
         }
 
         if self.short.fault.is_some() {
@@ -773,6 +815,11 @@ impl Bob {
                 Intent::ReclaimShort => self.short.reclaim.confirm(*momentum_timestamp),
                 _ => Err(Fault::Unexpected),
             },
+            Event::Verdict {
+                intent: Intent::ReclaimShort,
+                executed,
+            } => self.short.record_verdict(*executed),
+            Event::Verdict { .. } => Err(Fault::Unexpected),
             Event::Entry { leg, id, entry } => {
                 let matches = entry
                     .as_ref()
@@ -943,13 +990,21 @@ impl Bob {
         self.fund_closed.then_some(AbortReason::Timing)
     }
 
-    /// An Unlock send that is unconfirmed, or confirmed before `E_short`, may
-    /// still be executed: Bob does not reclaim while one exists.
-    fn unlock_pending(&self) -> bool {
+    /// An Unlock send confirmed before `E_short` will be executed, so Bob
+    /// does not reclaim once he has seen one.
+    ///
+    /// An unconfirmed one does not hold him back: the node may have dropped
+    /// it. The runtime publishes his Reclaim only once its frontier momentum
+    /// is at or past `E_short`, and momentum timestamps increase, so a send
+    /// still unconfirmed then can only be judged expired. If his view lags
+    /// and the Unlock was in fact confirmed in time, the contract executes it
+    /// first and refuses the Reclaim, and the verdict reports that.
+    fn unlock_in_time(&self) -> bool {
         let expiry = self.agreement.short.expiry;
-        self.unlocks
-            .iter()
-            .any(|seen| seen.confirmed_at.is_none_or(|timestamp| timestamp < expiry))
+        self.unlocks.iter().any(|seen| {
+            seen.confirmed_at
+                .is_some_and(|timestamp| timestamp < expiry)
+        })
     }
 
     pub(super) fn actions(&self) -> Vec<Action> {
@@ -986,7 +1041,7 @@ impl Bob {
                 if self.short_pre_signature.is_none() && !self.short.fault {
                     out.push(Action::Send(Draft::ShortFunded { entry_id: short_id }));
                 }
-                if self.reclaim_open && !self.unlock_pending() {
+                if self.reclaim_open && !self.unlock_in_time() {
                     self.short.reclaim_actions(LegId::Short, short_id, &mut out);
                 }
                 out.push(Action::Watch(Watch::Entry {
@@ -994,14 +1049,13 @@ impl Bob {
                     id: short_id,
                 }));
             }
-            Presence::Gone => {}
+            Presence::Gone => self.short.verdict_actions(LegId::Short, &mut out),
         }
 
         // Alice can reveal `t` only after Bob's pre-signature reached her.
         // Keep looking for her Unlock until it is found or useless: the long
         // Unlock window closed, or Bob reclaimed the short leg himself.
-        let reclaimed = self.short.presence == Presence::Gone
-            && self.short.reclaim.confirmed_from(short_expiry);
+        let reclaimed = self.short.reclaim_executed == Some(true);
         if self.short_pre_signature.is_some()
             && self.long_signature.is_none()
             && !self.unlock_closed

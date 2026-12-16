@@ -568,6 +568,83 @@ mod entries {
     }
 }
 
+mod verdicts {
+    use serde_json::{Value, json, value::to_raw_value};
+
+    use crate::{
+        nom::{
+            Address, PTLC_CONTRACT,
+            client::{Confirmation, ObservedBlock},
+            encode,
+        },
+        runtime::reclaim_verdict,
+    };
+
+    const FUNDER: Address = [
+        0x00, 0x61, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    ];
+    const OTHER: Address = [
+        0x00, 0x62, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    ];
+
+    fn reclaim(confirmed: bool, paired: Value) -> ObservedBlock {
+        ObservedBlock {
+            hash: [0x63; 32],
+            height: 4,
+            confirmation: confirmed.then_some(Confirmation {
+                confirmations: 1,
+                momentum_height: 10,
+                momentum_hash: [0x10; 32],
+                momentum_timestamp: 1_000,
+            }),
+            json: to_raw_value(&json!({
+                "address": encode::address(&FUNDER),
+                "toAddress": encode::address(&PTLC_CONTRACT),
+                "amount": "0",
+                "pairedAccountBlock": paired,
+            }))
+            .unwrap(),
+        }
+    }
+
+    fn receive(descendants: Value) -> Value {
+        json!({"blockType": 5, "descendantBlocks": descendants})
+    }
+
+    fn payout(to: Address, amount: &str) -> Value {
+        json!({"toAddress": encode::address(&to), "amount": amount})
+    }
+
+    /// The contract's receive block shows whether it executed the Reclaim:
+    /// only an executed Reclaim pays the funder.
+    #[test]
+    fn the_contract_s_receive_decides_the_reclaim() {
+        let funder = encode::address(&FUNDER);
+        let verdict = |block: Option<&ObservedBlock>| reclaim_verdict(block, &funder);
+        let paid = receive(json!([payout(FUNDER, "100000000")]));
+        assert_eq!(verdict(Some(&reclaim(true, paid))), Some(true));
+        // A receive that sends nothing back refused the call.
+        assert_eq!(
+            verdict(Some(&reclaim(true, receive(json!([]))))),
+            Some(false)
+        );
+        assert_eq!(
+            verdict(Some(&reclaim(true, receive(json!([payout(OTHER, "5")]))))),
+            Some(false)
+        );
+        assert_eq!(
+            verdict(Some(&reclaim(true, receive(json!([payout(FUNDER, "0")]))))),
+            Some(false)
+        );
+        // A confirmed Reclaim that the contract has not received yet.
+        assert_eq!(verdict(Some(&reclaim(true, Value::Null))), None);
+        // Once the entry is gone, a Reclaim that the node dropped or has not
+        // confirmed can only be refused.
+        assert_eq!(verdict(Some(&reclaim(false, Value::Null))), Some(false));
+        assert_eq!(verdict(None), Some(false));
+    }
+}
+
 mod payouts {
     use serde_json::{json, value::to_raw_value};
 

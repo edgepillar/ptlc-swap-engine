@@ -165,6 +165,10 @@ pub enum Event {
         intent: Intent,
         momentum_timestamp: i64,
     },
+    /// Whether the contract executed a Reclaim of ours: `false` once it
+    /// refused it, or once the entry is gone while the Reclaim is still
+    /// unconfirmed, so that the contract can only refuse it.
+    Verdict { intent: Intent, executed: bool },
     /// The contract's current view of one entry; `None` when it does not exist.
     Entry {
         leg: LegId,
@@ -306,6 +310,9 @@ pub enum Watch {
     Entry { leg: LegId, id: Hash },
     /// Confirmation of a prepared send: report [`Event::Confirmed`].
     Confirmation { intent: Intent, hash: Hash },
+    /// Whether the contract executed this Reclaim of ours once its entry is
+    /// gone: report [`Event::Verdict`].
+    Verdict { intent: Intent, hash: Hash },
     /// The funder's counterparty sends to the contract that may unlock this
     /// entry: report each as [`Event::UnlockSend`].
     Unlocks { leg: LegId, id: Hash },

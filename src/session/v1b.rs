@@ -833,6 +833,10 @@ impl Bob {
                 Intent::ReclaimShort => self.nom.reclaim.confirm(*momentum_timestamp),
                 _ => Err(Fault::Unexpected),
             },
+            Event::Verdict {
+                intent: Intent::ReclaimShort,
+                executed,
+            } => self.nom.record_verdict(*executed),
             Event::BitcoinTx {
                 intent: Intent::ClaimBitcoin,
                 confirmations,
@@ -988,11 +992,15 @@ impl Bob {
         self.fund_closed.then_some(AbortReason::Timing)
     }
 
-    fn unlock_pending(&self) -> bool {
+    /// As in v1a: an Unlock confirmed before `E` will be executed, while an
+    /// unconfirmed one, which the node may have dropped, does not hold back
+    /// Bob's Reclaim.
+    fn unlock_in_time(&self) -> bool {
         let expiry = self.agreement.nom.expiry;
-        self.unlocks
-            .iter()
-            .any(|seen| seen.confirmed_at.is_none_or(|timestamp| timestamp < expiry))
+        self.unlocks.iter().any(|seen| {
+            seen.confirmed_at
+                .is_some_and(|timestamp| timestamp < expiry)
+        })
     }
 
     pub(super) fn actions(&self) -> Vec<Action> {
@@ -1027,7 +1035,7 @@ impl Bob {
                 if !self.nom_funded_sent && !self.nom.fault {
                     out.push(Action::Send(Draft::NomFunded { entry_id: id }));
                 }
-                if self.reclaim_open && !self.unlock_pending() {
+                if self.reclaim_open && !self.unlock_in_time() {
                     self.nom.reclaim_actions(LegId::Short, id, &mut out);
                 }
                 out.push(Action::Watch(Watch::Entry {
@@ -1035,10 +1043,9 @@ impl Bob {
                     id,
                 }));
             }
-            Presence::Gone => {}
+            Presence::Gone => self.nom.verdict_actions(LegId::Short, &mut out),
         }
-        let reclaimed =
-            self.nom.presence == Presence::Gone && self.nom.reclaim.confirmed_from(expiry);
+        let reclaimed = self.nom.reclaim_executed == Some(true);
         if self.nom_funded_sent
             && self.alice_signature.is_none()
             && !self.output_spent
