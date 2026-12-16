@@ -147,10 +147,34 @@ fn mailboxes_deliver_each_message_once() {
 }
 
 mod tcp {
-    use std::net::TcpListener;
+    use std::{
+        io::Write,
+        net::{TcpListener, TcpStream},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+        time::{Duration, Instant},
+    };
 
     use super::*;
-    use crate::runtime::tcp::TcpTransport;
+    use crate::runtime::tcp::{CONNECTION_BUDGET, MAX_CONNECTIONS, RECEIVE_BUDGET, TcpTransport};
+
+    /// Scheduling slack on a loaded test machine.
+    const SLACK: Duration = Duration::from_millis(750);
+
+    fn timed_receive(transport: &mut TcpTransport) -> (Vec<Envelope>, Duration) {
+        let started = Instant::now();
+        let received = transport.receive().unwrap();
+        (received, started.elapsed())
+    }
+
+    fn deliver(address: &str, envelope: &Envelope) {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(&envelope.to_json().unwrap()).unwrap();
+        stream.write_all(b"\n").unwrap();
+    }
 
     fn listener() -> (TcpListener, String) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -227,6 +251,53 @@ mod tcp {
         stream.write_all(&accept.to_json().unwrap()).unwrap();
         stream.write_all(b"\n").unwrap();
         drop(stream);
+        assert_eq!(receive_until(&mut bob, 1), [accept]);
+    }
+
+    #[test]
+    fn a_trickling_connection_cannot_stall_a_round() {
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        // One space every 200 ms, never a newline: each read succeeds well
+        // within a per-call timeout.
+        let stop = Arc::new(AtomicBool::new(false));
+        let trickle = {
+            let (stop, address) = (stop.clone(), bob_address.clone());
+            thread::spawn(move || {
+                let mut stream = TcpStream::connect(&address).unwrap();
+                while !stop.load(Ordering::Relaxed) && stream.write_all(b" ").is_ok() {
+                    thread::sleep(Duration::from_millis(200));
+                }
+            })
+        };
+        thread::sleep(Duration::from_millis(100));
+        let (received, took) = timed_receive(&mut bob);
+        assert_eq!(received, []);
+        assert!(took < CONNECTION_BUDGET + SLACK, "the round took {took:?}");
+        stop.store(true, Ordering::Relaxed);
+        trickle.join().unwrap();
+
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        deliver(&bob_address, &accept);
+        assert_eq!(receive_until(&mut bob, 1), [accept]);
+    }
+
+    #[test]
+    fn idle_connections_cannot_stall_a_round() {
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let idle: Vec<_> = (0..MAX_CONNECTIONS + 4)
+            .map(|_| TcpStream::connect(&bob_address).unwrap())
+            .collect();
+        thread::sleep(Duration::from_millis(100));
+        let (received, took) = timed_receive(&mut bob);
+        assert_eq!(received, []);
+        assert!(took < RECEIVE_BUDGET + SLACK, "the round took {took:?}");
+
+        // Once they close, a genuine envelope gets through.
+        drop(idle);
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        deliver(&bob_address, &accept);
         assert_eq!(receive_until(&mut bob, 1), [accept]);
     }
 }
