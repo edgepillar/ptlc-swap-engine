@@ -82,6 +82,28 @@ fn link(previous: &Hash, length: &[u8; 4], payload: &[u8]) -> Hash {
     hash.finalize().into()
 }
 
+/// Whether bytes that read as an interrupted write in fact hold a complete
+/// frame whose size field was damaged. Such a frame has a shorter payload
+/// that ends a JSON object, as every journaled payload does, followed by its
+/// digest linked to `tail`. An interrupted write cannot hold one, because
+/// the digest is written last. Without this check, a single damaged size
+/// field would read as an interrupted write, and opening would discard every
+/// complete frame after it.
+fn holds_a_complete_frame(bytes: &[u8], tail: &Hash) -> bool {
+    let Some(rest) = bytes.get(4..) else {
+        return false;
+    };
+    let most = rest.len().saturating_sub(32).min(MAX_RECORD);
+    (1..=most)
+        .filter(|size| rest[size - 1] == b'}')
+        .any(|size| {
+            let Ok(length) = u32::try_from(size) else {
+                return false;
+            };
+            rest[size..size + 32] == link(tail, &length.to_be_bytes(), &rest[..size])
+        })
+}
+
 fn header(role: Role, digest: &Hash) -> Vec<u8> {
     let mut header = Vec::with_capacity(HEADER);
     header.extend(MAGIC);
@@ -123,6 +145,84 @@ fn read_frame(bytes: &[u8]) -> Result<Frame<'_>, JournalError> {
         payload,
         digest,
         rest,
+    })
+}
+
+/// What the bytes of a journal replay to.
+pub(in crate::session) struct Replayed {
+    pub(in crate::session) session: Session,
+    effects: Effects,
+    tail: Hash,
+    /// The bytes up to the end of the last complete frame. Any bytes after
+    /// it are an interrupted write.
+    pub(in crate::session) length: usize,
+}
+
+/// Replay a journal's bytes without touching the file system. A torn last
+/// frame ends the replay. Any other damage, including a damaged size field
+/// that makes complete frames read as torn, is refused, as are a frame that
+/// changes nothing and a header that does not match the agreement.
+pub(in crate::session) fn replay(bytes: &[u8]) -> Result<Replayed, JournalError> {
+    let (head, mut unread) = bytes
+        .split_at_checked(HEADER)
+        .ok_or(JournalError::Invalid)?;
+    let role = match head.strip_prefix(MAGIC) {
+        Some([1, ..]) => Role::Alice,
+        Some([2, ..]) => Role::Bob,
+        _ => return Err(JournalError::Invalid),
+    };
+    let mut tail: Hash = Sha256::digest(head).into();
+    let mut session: Option<Session> = None;
+    let mut effects = Effects::default();
+    loop {
+        if unread.is_empty() {
+            break;
+        }
+        let (payload, digest, rest) = match read_frame(unread)? {
+            Frame::Complete {
+                payload,
+                digest,
+                rest,
+            } => (payload, digest, rest),
+            Frame::Torn if holds_a_complete_frame(unread, &tail) => {
+                return Err(JournalError::Invalid);
+            }
+            Frame::Torn => break,
+        };
+        let length = (payload.len() as u32).to_be_bytes();
+        let expected = link(&tail, &length, payload);
+        if digest != expected {
+            return Err(JournalError::Invalid);
+        }
+        match &mut session {
+            None => {
+                let terms: Terms =
+                    serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
+                let started = Session::new(role, terms).map_err(JournalError::Agreement)?;
+                if head != header(role, &started.digest()) {
+                    return Err(JournalError::Invalid);
+                }
+                session = Some(started);
+            }
+            Some(session) => {
+                let record: Record =
+                    serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
+                // Only events that changed the session were journaled.
+                if session.apply(&record.event, record.now) != Ok(true) {
+                    return Err(JournalError::Invalid);
+                }
+                effects.note(&record.event);
+            }
+        }
+        tail = expected;
+        unread = rest;
+    }
+    let session = session.ok_or(JournalError::Invalid)?;
+    Ok(Replayed {
+        session,
+        effects,
+        tail,
+        length: bytes.len() - unread.len(),
     })
 }
 
@@ -265,60 +365,13 @@ impl SessionJournal {
         if bytes.len() > MAX_JOURNAL {
             return Err(JournalError::Invalid);
         }
-        let (head, mut unread) = bytes
-            .split_at_checked(HEADER)
-            .ok_or(JournalError::Invalid)?;
-        let role = match head.strip_prefix(MAGIC) {
-            Some([1, ..]) => Role::Alice,
-            Some([2, ..]) => Role::Bob,
-            _ => return Err(JournalError::Invalid),
-        };
-        let mut tail: Hash = Sha256::digest(head).into();
-        let mut session: Option<Session> = None;
-        let mut effects = Effects::default();
-        loop {
-            if unread.is_empty() {
-                break;
-            }
-            let (payload, digest, rest) = match read_frame(unread)? {
-                Frame::Complete {
-                    payload,
-                    digest,
-                    rest,
-                } => (payload, digest, rest),
-                Frame::Torn => break,
-            };
-            let length = (payload.len() as u32).to_be_bytes();
-            let expected = link(&tail, &length, payload);
-            if digest != expected {
-                return Err(JournalError::Invalid);
-            }
-            match &mut session {
-                None => {
-                    let terms: Terms =
-                        serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
-                    let started = Session::new(role, terms).map_err(JournalError::Agreement)?;
-                    if head != header(role, &started.digest()) {
-                        return Err(JournalError::Invalid);
-                    }
-                    session = Some(started);
-                }
-                Some(session) => {
-                    let record: Record =
-                        serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
-                    // Only events that changed the session were journaled.
-                    if session.apply(&record.event, record.now) != Ok(true) {
-                        return Err(JournalError::Invalid);
-                    }
-                    effects.note(&record.event);
-                }
-            }
-            tail = expected;
-            unread = rest;
-        }
-        let session = session.ok_or(JournalError::Invalid)?;
-        let length = bytes.len() - unread.len();
-        let discarded = unread.len();
+        let Replayed {
+            session,
+            effects,
+            tail,
+            length,
+        } = replay(&bytes)?;
+        let discarded = bytes.len() - length;
         if discarded > 0 {
             file.set_len(length as u64)?;
             file.sync_all()?;
