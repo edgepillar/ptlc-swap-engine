@@ -29,24 +29,21 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
   - It relies on the peer's entry once the peer's Create has them.
   - The contract's verdict on a Reclaim is read from the momentum store.
   - An entry that disappears from `getById`, which reads the account pool, is taken as final.
-- **Bitcoin.**
+- **Bitcoin** (#79).
   - Bob waits for `bitcoin.confirmations` blocks on Alice's funding before he funds.
-  - The claim and the refund count as settled at one confirmation.
-  - The session latches `output_spent` the first time a block spends the funding output, and never clears it.
+  - A spend of the funding output counts only once it is `bitcoin.confirmations` blocks deep. Until then each party follows the node through a reorganization and keeps its own claim or refund going.
+  - The other party's spend is counted from when the party first saw it. Bob needs no txid for Alice's refund, which her refund leaf lets her sign in any form.
+  - The v1b model replays one-block reorganizations that keep or drop a spend. A live test invalidates the block that holds Bob's claim.
 
-**Problem.** A reorganization that removes the spending block leaves the session's view stale. Suppose it removes Bob's claim and the claim does not return to the mempool. Then Bob's session reads the output as spent by Alice's refund, and stops publishing the claim. From `L` on, Alice can then refund an output whose NoM leg she has already unlocked.
+**Remaining.**
+- **NoM entries.** An entry that disappears is taken as gone at once.
+  - Design: count it as gone only once the contract's receive that removed it has `confirmations` momentums. Until then, keep the Reclaim or the Unlock going.
+- **Deep reorganizations.** A funding transaction or a settled spend that disappears after it was deep is not detected.
+  - Design: keep watching the funding output for `bitcoin.confirmations` more blocks after it settles. Report a deep reorganization as a fault instead of acting on it.
 
-**Design.**
-1. **Bob knows his claim's txid.** Alice's pre-signature covers the whole claim template, and a txid excludes the witness. So the claim's txid is fixed by the agreement and the funding outpoint.
-2. **Every other spend is Alice's refund.** The refund leaf takes any transaction Alice signs, so its txid is not known in advance. Bob finds it by reading the blocks from the funding height to the tip. A swap spans few blocks, so this is bounded.
-3. **A spend counts once it is deep.** A spend counts as settled only once it has `bitcoin.confirmations` blocks. Until then, each party keeps publishing its own spend and keeps watching both.
-4. **Replace the latch.** `output_spent` becomes "settled at the required depth", and stays undecided while the deepest spend is shallower.
-5. **The same rule for NoM.** NoM entries and sends follow the same rule with the agreement's `confirmations`.
-
-**Tests.** Regtest scenarios that use `invalidateblock` and `reconsiderblock`:
-- a claim removed by a one-block reorganization is published again and confirmed;
-- a refund removed the same way does not hide a later claim;
-- a reorganization deeper than `bitcoin.confirmations` is reported, not silently accepted.
+**Tests.**
+- A NoM model scenario in which a removed entry comes back.
+- A regtest scenario that invalidates two blocks.
 
 ## 3. Fees
 
@@ -65,17 +62,12 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 ## 4. Funding message size
 
-**State.** `BtcFunded` carries Alice's whole funding transaction. The transaction must fit in 4,096 bytes, because a peer message is at most 16 KiB. A wallet that spends many small outputs can exceed this.
+**State** (#78). A funding transaction may have up to 30,000 bytes, about two hundred inputs. The peer envelope and the journal record are 64 KiB each, and `BtcFunded` carries the transaction in hexadecimal. Alice's runtime refuses a larger transaction before it journals or broadcasts it.
 
-**Design.**
-- `BtcFunded` carries the funding txid and output index instead of the transaction.
-- Bob's runtime reads the output's amount and script from his own node, which already runs with `-txindex`, and reports them to the session.
-- The session checks them against the agreement before it relies on the output.
+**Design, if larger transactions are needed.**
+- `BtcFunded` would carry the funding txid and output index instead of the transaction.
+- Bob's runtime would read the output's amount and script from his own node, which already runs with `-txindex`. The session would check them against the agreement before relying on the output.
 - This changes the v1b message format.
-
-**Tests.**
-- A funding transaction of more than 16 KiB settles a regtest swap.
-- An outpoint whose amount or script differs from the agreement is refused.
 
 ## 5. Keys
 
@@ -97,8 +89,15 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **State.** The TCP transport accepts anyone who reaches its port. Each message is signed and bound to the session. A flood of connections can delay peer messages, but not chain actions.
 
-**Design.** Limit connections per remote address, and close a connection whose first message fails verification.
+**Loss.** A connection that the read budget cuts short loses its message, while the sender believes it was delivered. The session then waits until a deadline passes. That costs time, not funds.
+
+**Design.**
+- Deliver every journaled message again at a fixed interval until the session ends. A repeated message changes nothing.
+- Then limit the time spent on each remote address within one receive call.
 
 ## Order
 
-The selected order is 2, 4, 7, 6, 5, then 1. Items 2 and 4 change what the parties rely on. Items 7, 6 and 5 change the exposure of a running party. Item 1 is a decision for the owner, not a code change.
+The Bitcoin part of item 2, and items 3 and 4, are done for the claim and the funding message. The selected order for the rest is:
+1. the NoM part of item 2;
+2. items 7, 6 and 5, which change the exposure of a running party;
+3. item 1, which is a decision for the owner, not a code change.
