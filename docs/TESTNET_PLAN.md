@@ -86,11 +86,13 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **Loss.** A connection that the read budget cuts short loses its message, while the sender believes it was delivered. Every journaled message now goes out again each minute until the session ends (#80), so the message arrives later.
 
-**Remaining.** Limit the time spent on each remote address within one receive call, so that one address cannot use up the budget of a round.
+**Budget per address** (#85). The connections from one address share one read budget per round; further ones are read only briefly. Idle connections from one address therefore cannot keep a delivery waiting for more than a round.
+
+**Remaining.** A flood from many addresses can still delay peer messages. An allow list of peer addresses would close that, at the cost of a fixed peer address.
 
 ## Order
 
-The Bitcoin part of item 2, item 3, item 4 and the redelivery part of item 7 are done. The selected order for the rest is:
+The Bitcoin part of item 2, and items 3, 4 and 7, are done, apart from the remaining parts each item lists. The selected order for the rest is:
 1. the NoM part of item 2;
-2. the rest of item 7, then items 6 and 5, which change the exposure of a running party;
+2. items 6 and 5, which change the exposure of a running party;
 3. item 1, which is a decision for the owner, not a code change.
