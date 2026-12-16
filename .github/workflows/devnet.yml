@@ -86,18 +86,17 @@ jobs:
           echo "$BITCOIN_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/bitcoin-$BITCOIN_VERSION/bin" >> "$GITHUB_PATH"
-      - name: Pull Docker Hub images through Google's mirror
+      - name: Fetch the base images from the ECR Public mirror
         # Anonymous Docker Hub pulls from shared runners hit its rate limit.
-        # mirror.gcr.io serves the same official images, so the Go and
-        # Alpine images the devnet build uses come from there.
+        # Amazon ECR Public mirrors Docker's official images under
+        # docker/library. The devnet build finds them under their usual
+        # names and does not pull them again.
         shell: bash
         run: |
-          config=/etc/docker/daemon.json
-          current="$(sudo cat "$config" 2>/dev/null || echo '{}')"
-          jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' <<<"$current" \
-            | sudo tee "$config" >/dev/null
-          sudo systemctl restart docker
-          docker info --format '{{.RegistryConfig.Mirrors}}'
+          for image in "golang:$GO_VERSION-alpine" alpine:latest; do
+            docker pull --quiet "public.ecr.aws/docker/library/$image"
+            docker tag "public.ecr.aws/docker/library/$image" "$image"
+          done
       - name: Build the devnet image
         working-directory: go-zenon
         run: FAST=1 test/devnet/build-image.sh
