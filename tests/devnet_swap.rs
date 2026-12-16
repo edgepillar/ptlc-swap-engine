@@ -248,11 +248,28 @@ fn propose() -> Swap {
         &Account::from_seed(&mut alice_seed.clone()),
         &Account::from_seed(&mut bob_seed.clone()),
     );
-    propose_to(bob_seed)
+    propose_to(bob_seed, Windows::default())
+}
+
+/// When the legs expire, relative to the start, and the agreement's timing.
+struct Windows {
+    short_after: i64,
+    long_after_short: i64,
+    timing: Timing,
+}
+
+impl Default for Windows {
+    fn default() -> Self {
+        Self {
+            short_after: 240,
+            long_after_short: 120,
+            timing: timing(),
+        }
+    }
 }
 
 /// As [`propose`], with Bob's account from `bob_seed` as it stands.
-fn propose_to(bob_seed: [u8; 32]) -> Swap {
+fn propose_to(bob_seed: [u8; 32], windows: Windows) -> Swap {
     let alice_seed = seed("PTLC_DEVNET_ALICE_SEED");
     let alice_directory = directory("alice");
     let bob_directory = directory("bob");
@@ -264,7 +281,7 @@ fn propose_to(bob_seed: [u8; 32]) -> Swap {
     let alice_card = alice_keys.card();
     let client = client();
     let head = client.frontier_momentum().unwrap();
-    let short_expiry = unix_now() + 240;
+    let short_expiry = unix_now() + windows.short_after;
     let agreement = Agreement {
         version: VERSION,
         session: random().unwrap(),
@@ -284,7 +301,7 @@ fn propose_to(bob_seed: [u8; 32]) -> Swap {
             token: ZNN,
             amount: 2 * ONE,
             lock_key: alice_card.lock_key,
-            expiry: short_expiry + 120,
+            expiry: short_expiry + windows.long_after_short,
         },
         short: Leg {
             token: QSR,
@@ -292,7 +309,7 @@ fn propose_to(bob_seed: [u8; 32]) -> Swap {
             lock_key: bob_card.lock_key,
             expiry: short_expiry,
         },
-        timing: timing(),
+        timing: windows.timing,
     };
     let journal =
         SessionJournal::create(&alice_directory, Role::Alice, Terms::V1a(agreement.clone()))
@@ -553,7 +570,19 @@ fn a_party_without_fused_plasma_pays_with_work() {
         QSR,
         30 * ONE,
     );
-    let (alice, bob, _) = run(propose_to(bob_seed), |mailbox| mailbox, |_| false);
+    // A search on a slow CI machine took a minute and can take several, so
+    // Bob gets about 500 s to fund and 400 s to answer Alice's Unlock.
+    let windows = Windows {
+        short_after: 1_140,
+        long_after_short: 500,
+        timing: Timing {
+            confirm: 40,
+            skew: 10,
+            alice_window: 600,
+            bob_window: 400,
+        },
+    };
+    let (alice, bob, _) = run(propose_to(bob_seed, windows), |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
     let notes = NOTES.lock().unwrap();
