@@ -5,7 +5,7 @@
 //! ptlc-swap keygen --dir D --role alice|bob --account-seed-file F [--bitcoin-address A]
 //! ptlc-swap card   --dir D
 //! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
-//! ptlc-swap accept --dir D --peer ALICE_CARD TRANSPORT
+//! ptlc-swap accept --dir D --peer ALICE_CARD --expect LIMITS TRANSPORT
 //! ptlc-swap run    --dir D --rpc URL TRANSPORT [--poll S] [--for S]
 //!                  [--bitcoin-rpc URL --bitcoin-cookie FILE --bitcoin-wallet NAME]
 //!                  [--abort-after-records N | --abort-after-prepared SEND]
@@ -13,6 +13,10 @@
 //! ptlc-swap devnet-seed --mnemonic-file F --index N --out FILE
 //! ptlc-swap devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N
 //! ```
+//!
+//! LIMITS is Bob's JSON file of what he will pay and receive, how long his
+//! funds may stay locked and how much time he needs to answer Alice's Unlock;
+//! `accept` refuses an Offer outside it (see `session::expectation`).
 //!
 //! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
 //! `--listen HOST:PORT --peer-address HOST:PORT` for TCP.
@@ -51,6 +55,7 @@ use ptlc_swap_engine::{
             Agreement, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, Leg, NomLeg,
             Party, Terms, Timing, VERSION,
         },
+        expectation::Expectation,
         journal::SessionJournal,
     },
 };
@@ -377,6 +382,8 @@ fn accept(options: &Options) -> Result<(), Failure> {
     let keys = Keystore::open(&directory).map_err(|error| fail("keystore", error))?;
     let bob = keys.card();
     let alice: Card = read_json(&options.path("peer")?)?;
+    // Alice writes the agreement; Bob's own limits decide whether he takes it.
+    let limits: Expectation = read_json(&options.path("expect")?)?;
     let mut mailbox = transport(options, Role::Bob)?;
     let deadline = Instant::now() + Duration::from_secs(options.seconds("wait", 120)?);
     loop {
@@ -386,6 +393,12 @@ fn accept(options: &Options) -> Result<(), Failure> {
             };
             if !names_cards(terms, &alice, &bob) {
                 continue;
+            }
+            if let Err(mismatch) = limits.check(terms, unix_now()) {
+                return Err(format!(
+                    "refused the Offer: {mismatch}\n{}",
+                    serde_json::to_string_pretty(terms).unwrap_or_default()
+                ));
             }
             SessionJournal::create(&directory, Role::Bob, terms.clone())
                 .map_err(|error| fail("journal", error))?;

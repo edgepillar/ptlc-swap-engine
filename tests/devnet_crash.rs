@@ -364,10 +364,30 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
             "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60},
         }),
     };
+    // Bob's limits match these terms: he answers Alice's Unlock within 170 s.
+    let limits = match job.profile {
+        Profile::V1a => serde_json::json!({
+            "profile": "v1a",
+            "receive": {"token": "14e66318c6318c6318c6", "amount": "200000000"},
+            "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
+            "lock_at_most": 360,
+            "answer_at_least": 170,
+        }),
+        Profile::V1b => serde_json::json!({
+            "profile": "v1b",
+            "receive_sat": 150000,
+            "pay": {"token": "04066318c6318c6318c6", "amount": "2500000000"},
+            "lock_at_most": 360,
+            "answer_at_least": 170,
+            "bitcoin_confirmations_at_least": 2,
+        }),
+    };
     // Alice may not unlock from `E_short - confirm - skew` on.
     let unlock_deadline = short_expiry - 50;
     let terms_file = root.join("terms.json");
     fs::write(&terms_file, terms.to_string()).unwrap();
+    let limits_file = root.join("bob.limits");
+    fs::write(&limits_file, limits.to_string()).unwrap();
     cli(
         &[
             "offer",
@@ -385,6 +405,8 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
         Command::new(BINARY)
             .args(["accept", "--wait", "120", "--peer"])
             .arg(root.join("alice.card"))
+            .arg("--expect")
+            .arg(&limits_file)
             .arg("--mailbox")
             .arg(&mailbox)
             .arg("--dir")

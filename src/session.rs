@@ -23,6 +23,7 @@
 //! [`Fault::Unrequested`], and the runtime discards those bytes unpublished.
 
 pub mod agreement;
+pub mod expectation;
 pub mod journal;
 pub mod message;
 pub mod v1a;

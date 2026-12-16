@@ -64,15 +64,30 @@ Alice writes the terms. Tokens are 20 hexadecimal digits, amounts are decimal st
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
 ```
 
+Bob writes his own limits before any Offer arrives:
+- `receive`: what he takes in, with the least amount;
+- `pay`: what he funds, with the most;
+- `lock_at_most`: the longest his funds may stay locked if Alice never unlocks, in seconds from `accept`;
+- `answer_at_least`: the least time, in seconds, between Alice's last possible Unlock and the long expiry. This is Bob's worst case for unlocking the long leg.
+
+For v1b, `receive_sat` gives the satoshis Bob takes in, `answer_at_least` ends at the refund locktime `L`, and `bitcoin_confirmations_at_least` gives the least depth of Alice's funding.
+
+```json
+{"profile": "v1a",
+ "receive": {"token": "14e66318c6318c6318c6", "amount": "200000000"},
+ "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
+ "lock_at_most": 360, "answer_at_least": 170}
+```
+
 ```sh
 ptlc-swap offer --dir alice --peer bob.card --terms terms.json
 ptlc-swap run   --dir alice --rpc http://127.0.0.1:35997 --mailbox mail &
-ptlc-swap accept --dir bob --peer alice.card --mailbox mail
+ptlc-swap accept --dir bob --peer alice.card --expect bob.limits --mailbox mail
 ptlc-swap run   --dir bob   --rpc http://127.0.0.1:35997 --mailbox mail
 ```
 
 - `offer` validates the agreement and starts Alice's journal. Alice's `run` signs the Offer and delivers it to the directory mailbox.
-- `accept` waits for an Offer that names exactly Bob's keys and the keys on Alice's card, then starts Bob's journal.
+- `accept` waits for an Offer that names exactly Bob's keys and the keys on Alice's card. It refuses an Offer outside Bob's limits and says which limit it breaks. Otherwise it starts Bob's journal.
 
 ### Over TCP
 
@@ -80,7 +95,7 @@ When the parties run on different hosts or containers, replace `--mailbox mail` 
 
 ```sh
 ptlc-swap run    --dir alice --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7701 --peer-address bob:7702 &
-ptlc-swap accept --dir bob   --peer alice.card --listen 0.0.0.0:7702 --peer-address alice:7701
+ptlc-swap accept --dir bob   --peer alice.card --expect bob.limits --listen 0.0.0.0:7702 --peer-address alice:7701
 ptlc-swap run    --dir bob   --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7702 --peer-address alice:7701
 ```
 
