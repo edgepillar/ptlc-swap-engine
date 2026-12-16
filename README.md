@@ -28,7 +28,7 @@ After M5:
 - v1b takes its Bitcoin network from the agreement;
 - each live v1a scenario checks the PTLC contract's receive order and confirming-momentum rule, which the deadlines rely on.
 
-`docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions.
+`docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations.
 
 ## Layout
 
