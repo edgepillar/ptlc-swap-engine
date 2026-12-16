@@ -1,7 +1,12 @@
 //! Both roles against the in-memory NoM model: settlement, timeouts, the
 //! timing rules and a crash after every journaled event.
 
-use super::{sim::Sim, *};
+use std::collections::BTreeMap;
+
+use super::{
+    sim::{Outcome, Rng, Sim},
+    *,
+};
 use crate::session::{
     Action, LegEnd, Publish, Summary,
     message::{AbortReason, Body},
@@ -228,4 +233,128 @@ fn every_crash_point_still_refunds() {
                     .any(|action| matches!(action, Action::Publish(Publish::Unlock { .. })))
         };
     });
+}
+
+/// How a leg ended on the model chain.
+fn leg_outcome(sim: &Sim, funder: Address) -> Option<Outcome> {
+    let create = sim.chain.sends.iter().find(|send| {
+        send.sender == funder && sim.chain.outcomes.contains_key(&send.hash)
+            || send.sender == funder && sim.chain.entries.contains_key(&send.hash)
+    })?;
+    sim.chain.outcomes.get(&create.hash).copied()
+}
+
+/// Random schedules within the agreement's timing assumptions. Each run
+/// draws:
+/// - a start time up to the short leg's last minutes;
+/// - a confirmation delay for every send, up to `confirm`;
+/// - a delay for every message, up to a bound drawn from 5 s to 3,000 s,
+///   which is long enough to miss any funding deadline;
+/// - for each party, possibly a pause: either up to 3,000 s anywhere, or one
+///   that ends around Alice's unlock deadline or Bob's funding deadline, so
+///   the delayed action races the expiry;
+/// - for each party, possibly a crash after one of its first journal writes.
+///
+/// Every run must finish with nothing left in the contract. A leg must be
+/// unlocked exactly when the other one is: neither party may pay without
+/// being paid. `PTLC_SIM_RUNS` sets the number of runs.
+#[test]
+fn random_schedules_keep_the_swap_atomic() {
+    let runs: u64 = std::env::var("PTLC_SIM_RUNS")
+        .ok()
+        .and_then(|runs| runs.parse().ok())
+        .unwrap_or(60);
+    let confirm = i64::try_from(agreement().timing.confirm).unwrap();
+    let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+    for seed in 1..=runs {
+        let mut rng = Rng::new(seed);
+        let start = rng.range(START, E_SHORT - 400);
+        let mut sim = Sim::new(start);
+        sim.chain.random_delay = Some((Rng::new(seed ^ 0xc0f1), 1, confirm));
+        let most = [5, 60, 600, 3_000][usize::try_from(rng.range(0, 3)).unwrap()];
+        sim.random_message_delay = Some((Rng::new(seed ^ 0xde1a), most));
+        let terms = agreement();
+        for (role, edge) in [
+            (Role::Alice, terms.alice_unlock_deadline()),
+            (Role::Bob, terms.bob_fund_deadline()),
+        ] {
+            if rng.one_in(2) {
+                let from = rng.range(start, E_LONG);
+                sim.runtime(role).pause = Some((from, from + rng.range(0, 3_000)));
+            } else if rng.one_in(2) {
+                // The pause ends just around the deadline that matters most
+                // to this party, so its delayed action races the expiry.
+                let to = edge + rng.range(-120, 30);
+                sim.runtime(role).pause = Some((rng.range(start, to.max(start)), to));
+            }
+            if rng.one_in(3) {
+                sim.runtime(role).crash_at = Some(usize::try_from(rng.range(1, 16)).unwrap());
+            }
+        }
+        sim.run(E_LONG + 5_000);
+
+        let context = format!(
+            "seed {seed}: start {start}, messages up to {most} s, pauses {:?} {:?}, crashes {:?} {:?}",
+            sim.alice.pause, sim.bob.pause, sim.alice.crash_at, sim.bob.crash_at
+        );
+        // Alice may start too late to fund. Then she sends no Offer, and Bob
+        // has no session to start.
+        let never_offered = !sim.bob.started
+            && sim.alice.session().summary() == done(LegEnd::NotFunded, LegEnd::NotFunded);
+        if !sim.done() && !never_offered {
+            let state = |runtime: &super::sim::Runtime| match &runtime.journal {
+                Some(journal) => format!(
+                    "{:?} actions {:?}",
+                    journal.session().summary(),
+                    journal.session().actions()
+                ),
+                None => format!(
+                    "not running: records {}, restarts {}, crashed in {:?}",
+                    runtime.records,
+                    runtime.restarts,
+                    runtime
+                        .crashed_state
+                        .as_ref()
+                        .map(|session| session.summary())
+                ),
+            };
+            panic!(
+                "{context}: unfinished at {}\nalice: {}\nbob: {}\nentries {:?}\noutcomes {:?}\nsends {:?}",
+                sim.now,
+                state(&sim.alice),
+                state(&sim.bob),
+                sim.chain.entries.keys().map(|id| id[0]).collect::<Vec<_>>(),
+                sim.chain.outcomes,
+                sim.chain
+                    .sends
+                    .iter()
+                    .map(|send| (send.sender[0], send.confirmed))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(
+            sim.chain.entries.is_empty(),
+            "{context}: funds left in the contract"
+        );
+        let long = leg_outcome(&sim, ALICE_ACCOUNT);
+        let short = leg_outcome(&sim, BOB_ACCOUNT);
+        assert_eq!(
+            long == Some(Outcome::Unlocked),
+            short == Some(Outcome::Unlocked),
+            "{context}: long {long:?}, short {short:?}"
+        );
+        *seen.entry(format!("{long:?}/{short:?}")).or_default() += 1;
+    }
+    eprintln!("random schedule outcomes (long/short): {seen:?}");
+    // The schedules reach both settlement and refunds.
+    let settled = seen
+        .get("Some(Unlocked)/Some(Unlocked)")
+        .copied()
+        .unwrap_or(0);
+    let refunded: u64 = seen
+        .iter()
+        .filter(|(ends, _)| !ends.contains("Unlocked"))
+        .map(|(_, count)| count)
+        .sum();
+    assert!(settled > 0 && refunded > 0, "outcomes {seen:?}");
 }
