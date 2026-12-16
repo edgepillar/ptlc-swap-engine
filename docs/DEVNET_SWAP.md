@@ -38,7 +38,7 @@ On some hosts, `all-on` stops producing momentums at height 2, while `fast` keep
 
 ## 2. Create each party's keys
 
-Each party needs a devnet account. With fused plasma, its blocks pay with plasma. Without it, the runtime pays each block with proof of work, which takes a few seconds per block on a laptop. The funder of each leg also needs that leg's token. Put the account's 32-byte Ed25519 seed, in hexadecimal, into a file with mode 0600, then run:
+Each party needs a devnet account. With fused plasma, its blocks pay with plasma. Without it, the runtime pays each block with proof of work. A search takes a few seconds on a recent laptop and a minute or more on a small CI machine, and its time varies widely from block to block. Choose `alice_window` and `bob_window` so that the party without plasma can fund, or answer Alice's Unlock, even after a slow search. The runtime refuses a block that is ready only after its deadline. The funder of each leg also needs that leg's token. Put the account's 32-byte Ed25519 seed, in hexadecimal, into a file with mode 0600, then run:
 
 ```sh
 ptlc-swap keygen --dir alice --role alice --account-seed-file alice.seed > alice.card
