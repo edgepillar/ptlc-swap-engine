@@ -156,7 +156,7 @@ v1b also needs Bitcoin Core on regtest with `-txindex=1`. Alice needs a wallet w
 
    `bitcoin.network` names the Bitcoin network. It is optional, and `regtest`, the only accepted value, is the default. The agreement records the network. The runtime uses it to encode the funding address and to check the chain name that `getblockchaininfo` reports.
 
-3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie`. Alice also passes `--bitcoin-wallet <name>`. Bob passes it too when he bumps his claim (see below).
+3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie`. Alice also passes `--bitcoin-wallet <name>`. Bob passes it too when he bumps his claim. Either party can bump its own spend (see below).
 
 What the two parties do:
 
@@ -165,12 +165,12 @@ What the two parties do:
 - **Bob checks and funds.** He verifies all three and the funding depth. He then funds a NoM entry locked to `T` with `PointTypeSecp256k1Point`, payable to Alice.
 - **Alice unlocks.** Her NoM Unlock publishes `t`.
 - **Bob claims.** He completes Alice's pre-signature with `t`, adds his own signature and broadcasts the claim.
-- **Bob bumps a slow claim.** Alice's pre-signature fixes the claim's fee, so Bob cannot replace the claim with a better-paying one. The claim pays Bob's own output, though. With `--claim-bump-feerate SAT_PER_VB`:
-  - If the claim waits in the mempool for `--claim-bump-after` seconds (600 by default), Bob's wallet spends its output with a child. The child pays enough to lift the claim and the child together to that feerate.
+- **A party bumps a slow claim or refund.** Alice's pre-signature fixes the claim's fee, so Bob cannot replace the claim with a better-paying one. But the claim pays Bob's own output, and the refund pays Alice's. With `--bump-feerate SAT_PER_VB`:
+  - If a party's claim or refund waits in the mempool for `--bump-after` seconds (600 by default), its wallet spends the output with a child. The child pays enough to lift the transaction and the child together to that feerate.
   - At each later step the feerate doubles, and a new child replaces the last one.
-  - A child pays at most `--claim-bump-max-sat`, by default half the claim's output.
-  - The wallet named by `--bitcoin-wallet` must hold the key of Bob's output.
-  - The claim must be confirmed before the median time past exceeds `L`. From then on, a refund that pays more than the claim and its child can replace them.
+  - A child pays at most `--bump-max-sat`, by default half the output.
+  - The wallet named by `--bitcoin-wallet` must hold the key of the party's output.
+  - The claim must be confirmed before the median time past exceeds `L`. From then on, a refund that pays more than the claim and its child can replace them. A slow refund costs Alice only time.
 - **Refunds.** Bob reclaims his entry from `E + skew`. Alice refunds once the median time past exceeds `L`, if the output is still unspent.
 
 Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast.

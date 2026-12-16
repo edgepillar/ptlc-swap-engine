@@ -1,14 +1,16 @@
-//! Child-pays-for-parent for Bob's Bitcoin claim (v1b).
+//! Child-pays-for-parent for a party's own Bitcoin spend (v1b): Bob's claim
+//! or Alice's refund.
 //!
 //! Alice's pre-signature fixes the claim's fee, so Bob cannot raise it by
-//! replacing the claim. The claim pays Bob's own output key, though. When
-//! the claim waits in the mempool too long, Bob spends that output with a
-//! child that pays for both: miners select the pair at its package feerate.
-//! Each later step doubles the feerate, and a new child replaces the last.
+//! replacing the claim. Each spend pays its party's own output key, though.
+//! When the spend waits in the mempool too long, the party spends that
+//! output with a child that pays for both: miners select the pair at its
+//! package feerate. Each later step doubles the feerate, and a new child
+//! replaces the last.
 //!
 //! The claim must be confirmed before Alice may refund, once the median time
 //! past exceeds `L`. From then on, a refund that pays more than the claim
-//! and its child can replace them.
+//! and its child can replace them. A slow refund costs Alice only time.
 
 use bitcoin::{
     Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
@@ -18,10 +20,11 @@ use bitcoin::{
 /// The P2TR dust limit: the child's output must keep at least this much.
 pub const DUST_SAT: u64 = 330;
 
-/// When and how far Bob bumps a claim that waits unconfirmed.
+/// When and how far a party bumps its own claim or refund while it waits
+/// unconfirmed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ClaimBump {
-    /// Seconds the claim may wait in the mempool before each step.
+pub struct Bump {
+    /// Seconds the spend may wait in the mempool before each step.
     pub after: i64,
     /// The package feerate of the first step, in sat/vB. Each later step
     /// doubles it.
@@ -30,8 +33,8 @@ pub struct ClaimBump {
     pub max_fee_sat: u64,
 }
 
-impl ClaimBump {
-    /// The package feerate wanted once the claim has waited `waited`
+impl Bump {
+    /// The package feerate wanted once the spend has waited `waited`
     /// seconds, or `None` before the first step.
     pub fn target(&self, waited: i64) -> Option<u64> {
         if self.after <= 0 || waited < self.after {
@@ -122,7 +125,7 @@ pub fn fee_of_child(child: &Transaction, parent: Txid, vout: u32, value: u64) ->
 /// The child's fee for `target`, within the policy's cap and the dust limit.
 /// `None` when even the smallest child cannot be built.
 pub fn capped_fee(
-    policy: &ClaimBump,
+    policy: &Bump,
     parent_vsize: u64,
     parent_fee: u64,
     child_vsize: u64,
@@ -140,7 +143,7 @@ mod tests {
 
     use super::*;
 
-    const POLICY: ClaimBump = ClaimBump {
+    const POLICY: Bump = Bump {
         after: 60,
         feerate: 5,
         max_fee_sat: 20_000,
@@ -159,7 +162,7 @@ mod tests {
         assert_eq!(POLICY.target(120), Some(10));
         assert_eq!(POLICY.target(240), Some(40));
         assert_eq!(POLICY.target(i64::MAX), Some(u64::MAX));
-        let never = ClaimBump { after: 0, ..POLICY };
+        let never = Bump { after: 0, ..POLICY };
         assert_eq!(never.target(1_000), None);
     }
 

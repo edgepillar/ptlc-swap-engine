@@ -44,7 +44,7 @@ use ptlc_swap_engine::{
     peer::envelope::Envelope,
     runtime::{
         Progress, Runtime,
-        bump::ClaimBump,
+        bump::Bump,
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
     },
@@ -56,6 +56,7 @@ use ptlc_swap_engine::{
         },
         journal::SessionJournal,
         message::Body,
+        v1b,
     },
 };
 use serde_json::json;
@@ -125,42 +126,39 @@ fn wallet_key(wallet: &str) -> [u8; 32] {
     bytes.try_into().unwrap()
 }
 
-/// Mines a regtest block every two seconds until dropped, except while
-/// paused.
+/// Mines a regtest block every two seconds until dropped.
 struct Miner {
     stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
 }
 
 impl Miner {
     fn start() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let paused = Arc::new(AtomicBool::new(false));
-        let (stopping, pausing) = (stop.clone(), paused.clone());
-        let address = bitcoin(Some("alice"))
-            .wallet_call("getnewaddress", json!(["", "bech32m"]))
-            .unwrap();
+        let stopping = stop.clone();
+        let address = mining_address();
         thread::spawn(move || {
             let node = bitcoin(None);
             while !stopping.load(Ordering::Relaxed) {
-                if !pausing.load(Ordering::Relaxed) {
-                    let _ = node.call("generatetoaddress", json!([1, address]));
-                }
+                let _ = node.call("generatetoaddress", json!([1, address]));
                 sleep(POLL);
             }
         });
-        Self { stop, paused }
+        Self { stop }
     }
+}
 
-    /// Stop mining, and wait out a block being mined right now.
-    fn pause(&self) {
-        self.paused.store(true, Ordering::Relaxed);
-        sleep(POLL);
-    }
+fn mining_address() -> serde_json::Value {
+    bitcoin(Some("alice"))
+        .wallet_call("getnewaddress", json!(["", "bech32m"]))
+        .unwrap()
+}
 
-    fn resume(&self) {
-        self.paused.store(false, Ordering::Relaxed);
-    }
+/// Mine one block now. Tests that must control when blocks arrive mine
+/// from their own loop, between the parties' rounds, instead of a Miner.
+fn mine_one(address: &serde_json::Value) {
+    bitcoin(None)
+        .call("generatetoaddress", json!([1, address]))
+        .unwrap();
 }
 
 impl Drop for Miner {
@@ -538,7 +536,9 @@ fn claim_txid(runtime: &Runtime<Mailbox>) -> Option<[u8; 32]> {
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_bumps_a_stuck_claim_with_a_child() {
     let _serial = SERIAL.lock().unwrap();
-    let miner = Miner::start();
+    // Blocks come only from this loop, after the node deprioritized the
+    // claim: Bob prepares it inside a round.
+    let address = mining_address();
     let mut swap = propose();
     let fee = i64::try_from(swap.agreement.bitcoin.fee_sat).unwrap();
     let limit = i64::from(swap.agreement.bitcoin.locktime);
@@ -548,7 +548,7 @@ fn bob_bumps_a_stuck_claim_with_a_child() {
         round("alice", &mut swap.alice);
         if bob.is_none() {
             let mut runtime = accept(&swap, |mailbox| mailbox);
-            runtime.bump_claims(ClaimBump {
+            runtime.bump_spends(Bump {
                 after: 6,
                 feerate: 20,
                 max_fee_sat: 50_000,
@@ -556,17 +556,6 @@ fn bob_bumps_a_stuck_claim_with_a_child() {
             bob = Some(runtime);
         }
         let runtime = bob.as_mut().unwrap();
-        // Hold the miner while Bob publishes his claim, so that no block
-        // takes it before the node deprioritizes it.
-        let claiming = !stalled
-            && runtime
-                .session()
-                .actions()
-                .iter()
-                .any(|action| matches!(action, Action::Publish(Publish::ClaimBitcoin { .. })));
-        if claiming {
-            miner.pause();
-        }
         let progress = runtime
             .round(unix_now())
             .unwrap_or_else(|error| panic!("bob: {error:?}"));
@@ -586,9 +575,7 @@ fn bob_bumps_a_stuck_claim_with_a_child() {
             );
             stalled = true;
         }
-        if claiming {
-            miner.resume();
-        }
+        mine_one(&address);
         if progress.finished() {
             break progress;
         }
@@ -653,4 +640,91 @@ fn bob_follows_a_reorganization_that_removes_his_claim() {
     assert!(reorganized, "Bob never claimed");
     assert!(republished, "Bob did not publish the claim again");
     assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
+}
+
+/// Alice's refund waits in the mempool, as if its fixed fee were too low:
+/// the node mines it only with a negative priority of its whole fee. Bob
+/// accepted and disappeared, so Alice refunds once she may. Her runtime
+/// spends the refund's output with a child that pays for both, and the pair
+/// is mined.
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn alice_bumps_a_stuck_refund_with_a_child() {
+    let _serial = SERIAL.lock().unwrap();
+    // Blocks come only from this loop, after the node deprioritized the
+    // refund: Alice prepares it inside a round.
+    let address = mining_address();
+    let node = bitcoin(None);
+    let mut swap = propose();
+    swap.alice.bump_spends(Bump {
+        after: 6,
+        feerate: 20,
+        max_fee_sat: 50_000,
+    });
+    let fee = i64::try_from(swap.agreement.bitcoin.fee_sat).unwrap();
+    let limit = i64::from(swap.agreement.bitcoin.locktime) + 600;
+    let mut bob: Option<Runtime<Mailbox>> = None;
+    let (mut bob_gone, mut stalled, mut bumped) = (false, false, false);
+    let alice_progress = loop {
+        let progress = swap
+            .alice
+            .round(unix_now())
+            .unwrap_or_else(|error| panic!("alice: {error:?}"));
+        for note in swap.alice.take_notes() {
+            println!("alice: {note}");
+            bumped |= note.starts_with("bumped the refund");
+        }
+        if let (false, Some(funding)) = (stalled, swap.alice.session().bitcoin_funding()) {
+            let (txid, vout) = v1b::funding_outpoint(&swap.agreement, funding).unwrap();
+            let txid: String = txid
+                .iter()
+                .rev()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let spends = node
+                .call(
+                    "gettxspendingprevout",
+                    json!([[{"txid": txid, "vout": vout}]]),
+                )
+                .unwrap();
+            if let Some(refund) = spends[0]["spendingtxid"].as_str() {
+                node.call("prioritisetransaction", json!([refund, 0, -fee]))
+                    .unwrap();
+                println!(
+                    "test: the node mines refund {} only with its child",
+                    &refund[..12]
+                );
+                stalled = true;
+            }
+        }
+        // Bob accepts, and disappears once he only watches.
+        if bob.is_none() && !bob_gone {
+            bob = Some(accept(&swap, |mailbox| mailbox));
+        }
+        if let Some(runtime) = bob.as_mut() {
+            if runtime
+                .session()
+                .actions()
+                .iter()
+                .all(|action| matches!(action, Action::Watch(_)))
+            {
+                bob = None;
+                bob_gone = true;
+            } else {
+                round("bob", runtime);
+            }
+        }
+        mine_one(&address);
+        if progress.finished() {
+            break progress;
+        }
+        assert!(unix_now() < limit, "the refund was not mined in time");
+        sleep(POLL);
+    };
+    assert!(stalled, "Alice never refunded");
+    assert!(bumped, "Alice never bumped the refund");
+    assert_eq!(
+        ends(&alice_progress),
+        (LegEnd::Reclaimed, LegEnd::NotFunded)
+    );
 }

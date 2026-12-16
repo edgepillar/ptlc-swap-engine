@@ -252,10 +252,12 @@ pub struct Runtime<T: Transport> {
     delivered_at: Option<i64>,
     /// Events journaled by this process.
     written: usize,
-    /// How Bob bumps a claim that waits unconfirmed, if he does.
-    claim_bump: Option<bump::ClaimBump>,
-    /// The claim seen in the mempool, and since when this process saw it there.
-    claim_waiting: Option<(Hash, i64)>,
+    /// How this party bumps its own claim or refund while it waits
+    /// unconfirmed, if it does.
+    bump: Option<bump::Bump>,
+    /// The spend seen in the mempool, and since when this process saw it
+    /// there.
+    spend_waiting: Option<(Hash, i64)>,
 }
 
 /// When a kill harness wants the process to stop, simulating a crash between
@@ -365,8 +367,8 @@ impl<T: Transport> Runtime<T> {
             abort_after: None,
             delivered_at: None,
             written: 0,
-            claim_bump: None,
-            claim_waiting: None,
+            bump: None,
+            spend_waiting: None,
         };
         let sent = runtime.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
@@ -402,11 +404,11 @@ impl<T: Transport> Runtime<T> {
         self.withheld.push(intent);
     }
 
-    /// Bump Bob's Bitcoin claim with a child when it waits unconfirmed, as
-    /// `policy` says. The Bitcoin client needs the wallet that holds the
-    /// claim's output key.
-    pub fn bump_claims(&mut self, policy: bump::ClaimBump) {
-        self.claim_bump = Some(policy);
+    /// Bump this party's own Bitcoin spend, Bob's claim or Alice's refund,
+    /// with a child when it waits unconfirmed, as `policy` says. The Bitcoin
+    /// client needs the wallet that holds the spend's output key.
+    pub fn bump_spends(&mut self, policy: bump::Bump) {
+        self.bump = Some(policy);
     }
 
     /// Abort the process at a chosen journal write, as a crash test aid. The
@@ -544,14 +546,6 @@ impl<T: Transport> Runtime<T> {
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
                 let confirmations = self.bitcoin()?.transaction_depth(&txid)?;
-                // A bump only helps: the claim itself already waits in the
-                // mempool. A failed one is noted and tried again next round.
-                if intent == Intent::ClaimBitcoin
-                    && let Err(error) = self.bump_claim(&txid, confirmations, now)
-                {
-                    self.notes
-                        .push(format!("could not bump the claim: {error:?}"));
-                }
                 self.record(
                     Event::BitcoinTx {
                         intent,
@@ -659,10 +653,11 @@ impl<T: Transport> Runtime<T> {
         })
     }
 
-    /// Bump the claim `txid` with a child once it has waited in the mempool
+    /// Bump our spend `txid` with a child once it has waited in the mempool
     /// for a step of the policy, unless a child already lifts it far enough.
-    fn bump_claim(
+    fn bump_spend(
         &mut self,
+        intent: Intent,
         txid: &Hash,
         depth: Option<u32>,
         now: i64,
@@ -672,17 +667,17 @@ impl<T: Transport> Runtime<T> {
             consensus::{deserialize, serialize},
             hashes::Hash as _,
         };
-        let Some(policy) = self.claim_bump else {
+        let Some(policy) = self.bump else {
             return Ok(());
         };
         if depth != Some(0) {
-            self.claim_waiting = None;
+            self.spend_waiting = None;
             return Ok(());
         }
-        let since = match self.claim_waiting {
+        let since = match self.spend_waiting {
             Some((waiting, since)) if waiting == *txid => since,
             _ => {
-                self.claim_waiting = Some((*txid, now));
+                self.spend_waiting = Some((*txid, now));
                 now
             }
         };
@@ -692,24 +687,21 @@ impl<T: Transport> Runtime<T> {
         let review = || RuntimeError::BitcoinTransaction(BitcoinError::Review);
         let agreement = self.session().bitcoin_pair().ok_or(RuntimeError::Keys)?;
         let (fee_sat, network) = (agreement.bitcoin.fee_sat, agreement.bitcoin.network);
-        let bytes = self
-            .journal
-            .prepared(Intent::ClaimBitcoin)
-            .ok_or(RuntimeError::Keys)?;
-        let claim: Transaction = deserialize(bytes).map_err(|_| review())?;
-        let claim_txid = claim.compute_txid();
-        // The claim template has one output: Bob's.
-        let ([output], true) = (claim.output.as_slice(), claim_txid.to_byte_array() == *txid)
+        let bytes = self.journal.prepared(intent).ok_or(RuntimeError::Keys)?;
+        let spend: Transaction = deserialize(bytes).map_err(|_| review())?;
+        let spend_txid = spend.compute_txid();
+        // The claim and the refund each have one output, to this party.
+        let ([output], true) = (spend.output.as_slice(), spend_txid.to_byte_array() == *txid)
         else {
             return Err(review());
         };
-        let (value, parent_vsize) = (output.value.to_sat(), claim.vsize() as u64);
+        let (value, parent_vsize) = (output.value.to_sat(), spend.vsize() as u64);
         let node = self.bitcoin()?;
         let mut paid = 0;
         if let Some(existing) = node.mempool_spender(txid, 0)?
             && let Some(child) = node.raw_transaction(&existing)?
             && let Ok(child) = deserialize::<Transaction>(&child)
-            && let Some(fee) = bump::fee_of_child(&child, claim_txid, 0, value)
+            && let Some(fee) = bump::fee_of_child(&child, spend_txid, 0, value)
         {
             let lifted = bump::package_feerate(parent_vsize, fee_sat, child.vsize() as u64, fee);
             if lifted >= target {
@@ -724,7 +716,7 @@ impl<T: Transport> Runtime<T> {
             .and_then(|address| address.require_network(network.network()).ok())
             .ok_or(RuntimeError::Network)?
             .script_pubkey();
-        let template = bump::child(claim_txid, 0, value, script.clone(), 0).ok_or_else(review)?;
+        let template = bump::child(spend_txid, 0, value, script.clone(), 0).ok_or_else(review)?;
         let child_vsize = bump::signed_vsize(&template);
         let fee = bump::capped_fee(&policy, parent_vsize, fee_sat, child_vsize, value, target)
             .ok_or_else(review)?;
@@ -732,15 +724,19 @@ impl<T: Transport> Runtime<T> {
         if fee <= paid {
             return Ok(());
         }
-        let unsigned = bump::child(claim_txid, 0, value, script, fee).ok_or_else(review)?;
+        let unsigned = bump::child(spend_txid, 0, value, script, fee).ok_or_else(review)?;
         let signed = node.sign_with_wallet(
             &serialize(&unsigned),
             &[(*txid, 0, output.script_pubkey.as_bytes(), value)],
         )?;
         node.send_raw(&signed)?;
         let child: Transaction = deserialize(&signed).map_err(|_| review())?;
+        let spend_name = match intent {
+            Intent::RefundBitcoin => "refund",
+            _ => "claim",
+        };
         self.notes.push(format!(
-            "bumped the claim to {} sat/vB with child {} paying {fee} sat",
+            "bumped the {spend_name} to {} sat/vB with child {} paying {fee} sat",
             bump::package_feerate(parent_vsize, fee_sat, child.vsize() as u64, fee),
             &child.compute_txid().to_string()[..12],
         ));
@@ -963,6 +959,19 @@ impl<T: Transport> Runtime<T> {
         if let Some(send) = prepared {
             if on_bitcoin(intent) {
                 self.rebroadcast(&send.signed);
+                // The session publishes its claim or refund again while no
+                // block spends the output. A bump only helps: the spend
+                // itself already waits in the mempool. A failed one is
+                // noted and tried again next round.
+                if self.bump.is_some()
+                    && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin)
+                {
+                    let depth = self.bitcoin()?.transaction_depth(&send.hash)?;
+                    if let Err(error) = self.bump_spend(intent, &send.hash, depth, now) {
+                        self.notes
+                            .push(format!("could not bump {intent:?}: {error:?}"));
+                    }
+                }
                 return Ok(false);
             }
             return self.republish_or_replace(publish, send.hash, &send.signed, now);
