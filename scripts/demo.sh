@@ -99,6 +99,14 @@ if [ "$PROFILE" = v1a ]; then
  "short": {"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": $EXPIRY},
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
 JSON
+  # Bob's own limits: what he pays and receives, how long his funds may stay
+  # locked, and the time he needs to answer Alice's Unlock.
+  cat > "$WORK/bob.limits" <<JSON
+{"profile": "v1a",
+ "receive": {"token": "14e66318c6318c6318c6", "amount": "200000000"},
+ "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
+ "lock_at_most": 360, "answer_at_least": 120, "confirmations_at_least": 1}
+JSON
 else
   cat > "$WORK/terms.json" <<JSON
 {"profile": "v1b", "chain_id": $CHAIN, "genesis": "$GENESIS", "confirmations": 1,
@@ -106,6 +114,12 @@ else
  "bitcoin": {"genesis": "$BTC_GENESIS", "amount_sat": 150000, "locktime": $((EXPIRY + 120)),
              "fee_sat": 1000, "confirmations": 2},
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
+JSON
+  cat > "$WORK/bob.limits" <<JSON
+{"profile": "v1b", "receive_sat": 149000, "fee_sat_at_least": 500, "fee_sat_at_most": 2000,
+ "pay": {"token": "04066318c6318c6318c6", "amount": "2500000000"},
+ "lock_at_most": 360, "answer_at_least": 120,
+ "confirmations_at_least": 1, "bitcoin_confirmations_at_least": 2}
 JSON
 fi
 
@@ -116,7 +130,8 @@ say "Alice offers, Bob accepts, both run"
   ${BTC_RUN:-} ${ALICE_BTC:+--bitcoin-wallet alice} &
 ALICE=$!
 PIDS="$PIDS $ALICE"
-"$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --mailbox "$WORK/mail" --wait 60 >/dev/null
+"$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --expect "$WORK/bob.limits" \
+  --mailbox "$WORK/mail" --wait 60 >/dev/null
 # shellcheck disable=SC2086
 "$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-}
 wait "$ALICE"

@@ -3,6 +3,7 @@
 
 mod agreement;
 pub(crate) mod bitcoin_swap;
+mod expectation;
 mod journal;
 mod machine;
 mod scenarios;
