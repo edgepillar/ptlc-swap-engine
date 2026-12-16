@@ -39,7 +39,7 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
 | Each party's NoM node and `bitcoind` report the chain truthfully. | Entries, confirmations and spends come from one node per chain, which is not cross-checked. | The engine refuses chain identifier 1, a different genesis, a non-regtest Bitcoin chain and a `bitcoind` without a synced transaction index. It checks every entry against the agreement. It also bounds the time a request may take. |
 | The agreement's `confirmations` momentums and `bitcoin.confirmations` blocks are final. | No reorganization is handled. | The peer's entry counts only once its Create has `confirmations` momentums. Bob funds only after Alice's funding has `bitcoin.confirmations` blocks. |
 | A party without fused plasma can finish a proof-of-work search inside its window. | A search takes seconds to minutes, depending on the machine. | The runtime records how long the search took, so the session refuses a block that is ready only after its deadline. |
-| The Bitcoin fee in the agreement is enough to confirm in time. | Claims and refunds have a fixed fee and are never bumped. | Bob bounds the fee with `fee_sat_at_least` and `fee_sat_at_most`. Only regtest is accepted. |
+| The Bitcoin fee in the agreement is enough to confirm in time, or Bob's bumps are. | The claim and the refund have a fixed fee. Only Bob's claim can be bumped, through its output. | Bob bounds the fee with `fee_sat_at_least` and `fee_sat_at_most`. With `--claim-bump-feerate`, he spends a claim that waits in the mempool with a child, doubling the package feerate at each step up to a cap (`runtime::bump`). Only regtest is accepted. |
 
 ## Enforced properties and their tests
 
@@ -54,6 +54,7 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
 | A peer's entry counts only once its Create is deep enough | `runtime::deep_enough` | `an_entry_counts_once_its_create_is_deep_enough` |
 | No connection or node response can stall a round | `runtime::tcp` (`Bounded`), `http` (`Deadline`) | `a_trickling_connection_cannot_stall_a_round`, `idle_connections_cannot_stall_a_round`, `a_trickling_server_cannot_hold_a_request` |
 | A NoM or Bitcoin node error fails one action, not the round | `runtime::attempt` | `a_node_error_fails_one_action_not_the_round` |
+| Bob's child lifts a claim that the node will not mine at its own fee | `runtime::bump`, `Runtime::bump_claim` | Unit tests of the steps, the fee and the child; `bob_bumps_a_stuck_claim_with_a_child` (live) |
 | A payout is found behind any number of other sends | `runtime::first_payout` | `a_payout_is_found_behind_pages_of_other_sends` |
 | A Bitcoin spend counts only once a block holds it | `BitcoinClient::output_spent` and the Funding watch | `only_a_spend_in_a_block_counts`, `bob_publishes_a_dropped_claim_again` |
 | Proof of work matches go-zenon | `nom::pow` | Unit vectors mined by go-zenon; `a_party_without_fused_plasma_pays_with_work` (live) |
@@ -71,4 +72,5 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
 - **Transport.**
   - The TCP transport accepts anyone who reaches its port. A flood of connections can delay peer messages, but not chain actions.
   - The directory mailbox assumes both parties share a host they trust.
-- **Scope.** There is no reorganization handling, fee bumping, PSBT funding, remote node over TLS, or network other than the go-zenon devnet and regtest.
+- **Refund fee.** Alice's refund keeps the agreement's fee and is not bumped. A slow refund costs Alice only time if she has not unlocked: without her Unlock, Bob has no `t` to claim with. If she has unlocked, Bob may claim the output while her refund waits, which completes the swap.
+- **Scope.** There is no reorganization handling, PSBT funding, remote node over TLS, or network other than the go-zenon devnet and regtest.

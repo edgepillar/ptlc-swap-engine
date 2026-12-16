@@ -133,7 +133,8 @@ PIDS="$PIDS $ALICE"
 "$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --expect "$WORK/bob.limits" \
   --mailbox "$WORK/mail" --wait 60 >/dev/null
 # shellcheck disable=SC2086
-"$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-}
+"$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-} \
+  ${BOB_BTC:+--bitcoin-wallet bob --claim-bump-feerate 10}
 wait "$ALICE"
 
 say "result"

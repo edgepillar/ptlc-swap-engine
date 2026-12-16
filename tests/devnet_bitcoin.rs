@@ -44,11 +44,12 @@ use ptlc_swap_engine::{
     peer::envelope::Envelope,
     runtime::{
         Progress, Runtime,
+        bump::ClaimBump,
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
     },
     session::{
-        Action, Intent, LegEnd, LegId, Publish, Role, Witness,
+        Action, Intent, LegEnd, LegId, Publish, Role, Watch, Witness,
         agreement::{
             BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, NomLeg, Party, Terms,
             VERSION,
@@ -124,30 +125,47 @@ fn wallet_key(wallet: &str) -> [u8; 32] {
     bytes.try_into().unwrap()
 }
 
-/// Mines a regtest block every two seconds until dropped.
-struct Miner(Arc<AtomicBool>);
+/// Mines a regtest block every two seconds until dropped, except while
+/// paused.
+struct Miner {
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+}
 
 impl Miner {
     fn start() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let (stopping, pausing) = (stop.clone(), paused.clone());
         let address = bitcoin(Some("alice"))
             .wallet_call("getnewaddress", json!(["", "bech32m"]))
             .unwrap();
         thread::spawn(move || {
             let node = bitcoin(None);
-            while !flag.load(Ordering::Relaxed) {
-                let _ = node.call("generatetoaddress", json!([1, address]));
+            while !stopping.load(Ordering::Relaxed) {
+                if !pausing.load(Ordering::Relaxed) {
+                    let _ = node.call("generatetoaddress", json!([1, address]));
+                }
                 sleep(POLL);
             }
         });
-        Self(stop)
+        Self { stop, paused }
+    }
+
+    /// Stop mining, and wait out a block being mined right now.
+    fn pause(&self) {
+        self.paused.store(true, Ordering::Relaxed);
+        sleep(POLL);
+    }
+
+    fn resume(&self) {
+        self.paused.store(false, Ordering::Relaxed);
     }
 }
 
 impl Drop for Miner {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -287,11 +305,12 @@ fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Ru
     let keys = Keystore::open(&swap.bob_directory).unwrap();
     let journal = SessionJournal::create(&swap.bob_directory, Role::Bob, offer).unwrap();
     let mailbox = Mailbox::open(&swap.mailbox, Role::Bob).unwrap();
+    // The `bob` wallet holds the claim's output key; a bump spends it.
     Runtime::new(
         journal,
         keys,
         nom(),
-        Some(bitcoin(None)),
+        Some(bitcoin(Some("bob"))),
         transport(mailbox),
     )
     .unwrap()
@@ -493,5 +512,90 @@ fn bob_claims_after_a_proxy_unlock_by_another_account() {
         sleep(POLL);
     };
     assert!(relayed, "Alice never asked to unlock the NoM entry");
+    assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
+}
+
+/// The claim Bob's session watches, once he has prepared it.
+fn claim_txid(runtime: &Runtime<Mailbox>) -> Option<[u8; 32]> {
+    runtime
+        .session()
+        .actions()
+        .into_iter()
+        .find_map(|action| match action {
+            Action::Watch(Watch::BitcoinTx {
+                intent: Intent::ClaimBitcoin,
+                txid,
+            }) => Some(txid),
+            _ => None,
+        })
+}
+
+/// Bob's claim waits in the mempool, as if its fixed fee were too low: the
+/// node mines it only with a negative priority of its whole fee. Bob's
+/// runtime spends the claim's output with a child that pays for both, and
+/// the pair is mined before Alice could refund.
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn bob_bumps_a_stuck_claim_with_a_child() {
+    let _serial = SERIAL.lock().unwrap();
+    let miner = Miner::start();
+    let mut swap = propose();
+    let fee = i64::try_from(swap.agreement.bitcoin.fee_sat).unwrap();
+    let limit = i64::from(swap.agreement.bitcoin.locktime);
+    let mut bob: Option<Runtime<Mailbox>> = None;
+    let (mut stalled, mut bumped) = (false, false);
+    let bob_progress = loop {
+        round("alice", &mut swap.alice);
+        if bob.is_none() {
+            let mut runtime = accept(&swap, |mailbox| mailbox);
+            runtime.bump_claims(ClaimBump {
+                after: 6,
+                feerate: 20,
+                max_fee_sat: 50_000,
+            });
+            bob = Some(runtime);
+        }
+        let runtime = bob.as_mut().unwrap();
+        // Hold the miner while Bob publishes his claim, so that no block
+        // takes it before the node deprioritizes it.
+        let claiming = !stalled
+            && runtime
+                .session()
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Publish(Publish::ClaimBitcoin { .. })));
+        if claiming {
+            miner.pause();
+        }
+        let progress = runtime
+            .round(unix_now())
+            .unwrap_or_else(|error| panic!("bob: {error:?}"));
+        for note in runtime.take_notes() {
+            println!("bob: {note}");
+            bumped |= note.starts_with("bumped the claim");
+        }
+        if let (false, Some(txid)) = (stalled, claim_txid(runtime)) {
+            let txid: Vec<u8> = txid.iter().rev().copied().collect();
+            let txid: String = txid.iter().map(|byte| format!("{byte:02x}")).collect();
+            bitcoin(None)
+                .call("prioritisetransaction", json!([txid, 0, -fee]))
+                .unwrap();
+            println!(
+                "test: the node mines claim {} only with its child",
+                &txid[..12]
+            );
+            stalled = true;
+        }
+        if claiming {
+            miner.resume();
+        }
+        if progress.finished() {
+            break progress;
+        }
+        assert!(unix_now() < limit, "the claim was not mined before L");
+        sleep(POLL);
+    };
+    assert!(stalled, "Bob never claimed");
+    assert!(bumped, "Bob never bumped the claim");
     assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
 }
