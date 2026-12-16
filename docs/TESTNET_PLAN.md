@@ -49,16 +49,11 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **State.**
 - Bob bounds the agreement's fee (`fee_sat_at_least`, `fee_sat_at_most`).
-- Bob bumps a claim that waits in the mempool with a child that spends his own output. The package feerate doubles at each step, up to a cap (`runtime::bump`).
-- Alice's refund keeps its fixed fee.
+- Each party bumps its own claim or refund while it waits in the mempool, with a child that spends the party's own output (#75, #82). The package feerate doubles at each step, up to a cap (`runtime::bump`).
+- The first step starts from the node's `estimatesmartfee` when that is higher than the configured feerate (#84).
+- Live tests deprioritize a claim and a refund with `prioritisetransaction`, and the parties' children get each mined.
 
-**Design.**
-- Bump the refund the same way, through Alice's own output. A slow refund costs Alice time, not funds.
-- On a public network, take the first-step feerate from `estimatesmartfee`, with the configured value as a floor.
-
-**Tests.**
-- A regtest refund deprioritized by `prioritisetransaction` is lifted by a child.
-- An estimate below the floor is not used.
+**Remaining.** On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before `L`.
 
 ## 4. Funding message size
 
@@ -89,15 +84,13 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **State.** The TCP transport accepts anyone who reaches its port. Each message is signed and bound to the session. A flood of connections can delay peer messages, but not chain actions.
 
-**Loss.** A connection that the read budget cuts short loses its message, while the sender believes it was delivered. The session then waits until a deadline passes. That costs time, not funds.
+**Loss.** A connection that the read budget cuts short loses its message, while the sender believes it was delivered. Every journaled message now goes out again each minute until the session ends (#80), so the message arrives later.
 
-**Design.**
-- Deliver every journaled message again at a fixed interval until the session ends. A repeated message changes nothing.
-- Then limit the time spent on each remote address within one receive call.
+**Remaining.** Limit the time spent on each remote address within one receive call, so that one address cannot use up the budget of a round.
 
 ## Order
 
-The Bitcoin part of item 2, and items 3 and 4, are done for the claim and the funding message. The selected order for the rest is:
+The Bitcoin part of item 2, item 3, item 4 and the redelivery part of item 7 are done. The selected order for the rest is:
 1. the NoM part of item 2;
-2. items 7, 6 and 5, which change the exposure of a running party;
+2. the rest of item 7, then items 6 and 5, which change the exposure of a running party;
 3. item 1, which is a decision for the owner, not a code change.
