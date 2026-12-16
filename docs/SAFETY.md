@@ -59,7 +59,7 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
 | A NoM or Bitcoin node error fails one action, not the round | `runtime::attempt` | `a_node_error_fails_one_action_not_the_round` |
 | Bob's child lifts a claim that the node will not mine at its own fee | `runtime::bump`, `Runtime::bump_claim` | Unit tests of the steps, the fee and the child; `bob_bumps_a_stuck_claim_with_a_child` (live) |
 | A payout is found behind any number of other sends | `runtime::first_payout` | `a_payout_is_found_behind_pages_of_other_sends` |
-| A Bitcoin spend counts only once it is `bitcoin.confirmations` blocks deep, and a shallower one that a reorganization removes puts the party back to work | `BitcoinClient::output_spent`, the Funding watch and `Output` in `session::v1b` | `only_a_spend_in_a_block_counts`, `bob_publishes_a_dropped_claim_again`, `bob_takes_alice_s_refund_as_final_only_when_it_is_deep` |
+| A Bitcoin spend counts only once it is `bitcoin.confirmations` blocks deep, and a shallower one that a reorganization removes puts the party back to work | `BitcoinClient::output_spent`, the Funding watch and `Output` in `session::v1b` | `only_a_spend_in_a_block_counts`, `bob_publishes_a_dropped_claim_again`, `bob_takes_alice_s_refund_as_final_only_when_it_is_deep`; `bob_follows_a_reorganization_that_removes_his_claim` (live) |
 | Proof of work matches go-zenon | `nom::pow` | Unit vectors mined by go-zenon; `a_party_without_fused_plasma_pays_with_work` (live) |
 
 The nightly `Devnet acceptance` workflow runs the demos, the live tests and the kill harness on an upstream go-zenon devnet and Bitcoin Core regtest.
