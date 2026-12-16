@@ -32,7 +32,7 @@ use super::{
     message::Body,
 };
 use crate::{
-    log::{LockedFile, open_directory, private_file_options, private_regular, same_inode},
+    files::{LockedFile, open_directory, private_file_options, private_regular, same_inode},
     nom::Hash,
 };
 

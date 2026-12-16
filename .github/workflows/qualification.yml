@@ -19,8 +19,8 @@ env:
   SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
 
 jobs:
-  rust-and-python:
-    name: Rust and Python regressions
+  rust:
+    name: Rust regressions
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -29,9 +29,6 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           path: ptlc-swap-engine
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.11.14'
       - name: Bind and fetch build inputs
         shell: bash
         working-directory: ptlc-swap-engine
@@ -48,7 +45,7 @@ jobs:
           [[ "${core%% *}" =~ ^git\+https://github\.com/edgepillar/ptlc-crypto-core\?rev=([0-9a-f]{40})#([0-9a-f]{40})$ ]]
           test "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}"
           core_sha="${BASH_REMATCH[1]}"
-          for file in nom_original_v1.json nom_send_v1.json; do
+          for file in nom_send_v1.json; do
             cmp "fixtures/$file" "$(dirname "${core#* }")/tests/$file"
           done
           printf 'Source commit: `%s`\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -63,7 +60,6 @@ jobs:
         working-directory: ptlc-swap-engine
         run: |
           cargo +1.100.0 test --locked --offline
-          python3 -B -m unittest discover -s devnet
       - name: Retain the resolved Cargo lockfile
         if: ${{ always() && hashFiles('ptlc-swap-engine/Cargo.lock') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -71,102 +67,3 @@ jobs:
           name: cargo-lock-${{ env.SOURCE_SHA }}
           path: ptlc-swap-engine/Cargo.lock
           if-no-files-found: error
-
-  account-fixtures:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: RC3 account fixtures
-            go_zenon_sha: d44923bb3407adb8fe7649d33e6b4e47af861cd7
-            go_version: '1.25.14'
-          - name: Pinned dev account fixtures
-            go_zenon_sha: e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254
-            go_version: '1.27.4'
-    env:
-      GO_ZENON_SHA: ${{ matrix.go_zenon_sha }}
-      FIXTURE_GO_VERSION: ${{ matrix.go_version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          path: ptlc-swap-engine
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: zenon-network/go-zenon
-          ref: ${{ env.GO_ZENON_SHA }}
-          path: go-zenon
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.FIXTURE_GO_VERSION }}
-          cache: false
-      - name: Stage the local test overlays
-        run: |
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$GO_ZENON_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
-          test "$(go env GOVERSION)" = "go$FIXTURE_GO_VERSION"
-          printf 'go-zenon commit: %s\nGo version: %s\n' "$GO_ZENON_SHA" "$(go env GOVERSION)"
-          core_sha="$(sed -n -E 's|^source = "git\+https://github\.com/edgepillar/ptlc-crypto-core\?rev=([0-9a-f]{40})#.*|\1|p' ptlc-swap-engine/Cargo.lock)"
-          [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]]
-          printf 'NoM fixture core commit: %s\n' "$core_sha"
-          for file in genesis_candidate v1a_genesis v1a_create v1a_action v1b_nom_actions nom_original_codec; do
-            install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
-              "go-zenon/chain/genesis/research_ptlc_${file}_test.go"
-          done
-          install -m 0644 ptlc-swap-engine/fixtures/nom_original_v1.json \
-            go-zenon/chain/genesis/research_ptlc_nom_original_v1.json
-          if [[ "$GO_ZENON_SHA" == d44923bb3407adb8fe7649d33e6b4e47af861cd7 ]]; then
-            install -d go-zenon/cmd/ptlc-patch-export
-            for file in rc3_patch_export rc3_patch_export_test; do
-              install -m 0644 "ptlc-swap-engine/devnet/${file}.go.txt" \
-                "go-zenon/cmd/ptlc-patch-export/${file}.go"
-            done
-            for file in rc3_loopback_branch v1b_nom_refund_branch; do
-              install -m 0644 "ptlc-swap-engine/devnet/${file}_test.go.txt" \
-                "go-zenon/vm/embedded/tests/research_ptlc_${file}_test.go"
-            done
-            install -m 0644 ptlc-swap-engine/devnet/rc3_v1a_adaptor_receive_test.go.txt \
-              go-zenon/zenon/mock/research_ptlc_v1a_adaptor_receive_test.go
-            install -m 0644 ptlc-swap-engine/devnet/rc3_v1a_adaptor_receive.json \
-              go-zenon/zenon/mock/ptlc_v1a_adaptor_receive.json
-          fi
-      - name: Fetch module inputs
-        working-directory: go-zenon
-        run: |
-          GOWORK=off GOTOOLCHAIN=local go mod download
-          git diff --exit-code -- go.mod go.sum
-      - name: Run offline account fixture tests
-        working-directory: go-zenon
-        run: |
-          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 \
-            -run '^TestPtlc(NomOriginalCodecParity|V1aPreparedActions|V1bPreparedNom(Actions|Reclaim|RefundCredit))$' ./chain/genesis
-      - name: Run offline RC3 patch export tests
-        if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
-        working-directory: go-zenon
-        run: |
-          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 ./cmd/ptlc-patch-export
-      - name: Run RC3 adaptor receive boundary tests
-        if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
-        shell: bash
-        working-directory: go-zenon
-        run: |
-          PTLC_V1A_ADAPTOR_RECEIVE_FIXTURE="$PWD/zenon/mock/ptlc_v1a_adaptor_receive.json" \
-            GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 -timeout=45s \
-            -run '^TestPtlcV1aAdaptorReceiveBoundaries$' ./zenon/mock \
-            | sed -n -E '/^--- (PASS|FAIL): TestPtlc/p; /^PTLC_V1A_ADAPTOR_RECEIVE /p; /^FAIL/p'
-      - name: Run RC3 loopback branch tests
-        if: matrix.go_zenon_sha == 'd44923bb3407adb8fe7649d33e6b4e47af861cd7'
-        shell: bash
-        working-directory: go-zenon
-        run: |
-          # Publish test status and fixture results without peer transport diagnostics.
-          GOPROXY=off GOSUMDB=off GOWORK=off GOTOOLCHAIN=local go test -v -mod=readonly -count=1 -timeout=135s \
-            -run '^TestPtlc(ValidBranchesConvergeOverLoopbackPeers|V1bRefundFollowsLoopbackBranchSelection)$' ./vm/embedded/tests \
-            | sed -n -E '/^--- (PASS|FAIL): TestPtlc/p; /^PTLC_(LOOPBACK_PEER_REORG|V1B_REFUND_PEER_REORG) /p; /^FAIL/p'

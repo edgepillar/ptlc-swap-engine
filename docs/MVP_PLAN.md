@@ -24,6 +24,8 @@ One command per profile (`make demo-v1a`, `make demo-v1b`) runs the scenario on 
 
 ## What exists and what is missing
 
+This table describes the repository when the plan was written. The Phase 1 pieces it names now live in release `phase1-archive-v1`: `RecoveryJournal`, `funding.rs`, `exchange`, `local_http.rs`, `devnet/` and the review code. The engine did not reuse the recovery journal. Each session has its own journal (`session::journal`), and only the Bitcoin spend checks in `src/bitcoin` remain in use.
+
 | Need | Existing piece | Gap |
 | --- | --- | --- |
 | Adaptor signatures | Core `signing::SigningKey::pre_sign`, `PreSignature::verify`, `complete` and `extract` | None |

@@ -4,15 +4,9 @@ use ptlc_crypto_core::{VerificationKey, taproot::TwoLeafCommitment};
 
 pub mod claim_template;
 pub mod claim_witness;
-pub mod evidence_history;
 pub mod funding_proof;
-pub mod funding_spends;
-pub mod nom_point_lock;
-pub mod observe;
-pub mod refund_context;
 pub mod refund_witness;
 pub mod spend_capture;
-pub mod view_comparison;
 
 // BIP341's published point with unknown discrete logarithm.
 const NUMS_INTERNAL_KEY: [u8; 32] = [
