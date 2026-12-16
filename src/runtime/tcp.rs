@@ -160,7 +160,11 @@ impl Transport for TcpTransport {
             .to_json()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}")))?;
         line.push(b'\n');
-        self.outbox.push_back(line);
+        // The runtime delivers its messages again at an interval. While the
+        // peer cannot be reached, keep one copy of each.
+        if !self.outbox.contains(&line) {
+            self.outbox.push_back(line);
+        }
         self.flush();
         Ok(())
     }

@@ -248,6 +248,8 @@ pub struct Runtime<T: Transport> {
     notes: Vec<String>,
     /// A crash test aid: abort the process right after this journal write.
     abort_after: Option<AbortAfter>,
+    /// When this process last delivered every journaled message.
+    delivered_at: Option<i64>,
     /// Events journaled by this process.
     written: usize,
     /// How Bob bumps a claim that waits unconfirmed, if he does.
@@ -361,6 +363,7 @@ impl<T: Transport> Runtime<T> {
             withheld: Vec::new(),
             notes: Vec::new(),
             abort_after: None,
+            delivered_at: None,
             written: 0,
             claim_bump: None,
             claim_waiting: None,
@@ -433,6 +436,7 @@ impl<T: Transport> Runtime<T> {
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
         self.record(Event::Tick, now)?;
+        self.deliver_again(now);
         // A node error fails one action. The round still tries the others
         // and reports the first such error at its end.
         let mut trouble = None;
@@ -723,6 +727,25 @@ impl<T: Transport> Runtime<T> {
             },
             Draft::Abort { reason } => Body::Abort { reason },
         })
+    }
+
+    /// A transport can lose a message that its sender took as delivered, for
+    /// example a TCP connection that the peer's read budget cut short. So
+    /// every journaled message goes out again at an interval until the
+    /// session ends. A message the peer already has changes nothing there.
+    fn deliver_again(&mut self, now: i64) {
+        let done = self.session().summary().done;
+        if !redelivery_due(&mut self.delivered_at, now, done) {
+            return;
+        }
+        let sent = self.journal.sent().to_vec();
+        for (sequence, body) in sent.into_iter().enumerate() {
+            if let Err(error) = self.deliver(sequence as u64, body) {
+                self.notes
+                    .push(format!("could not deliver a message again: {error:?}"));
+                return;
+            }
+        }
     }
 
     fn deliver(&mut self, sequence: u64, body: Body) -> Result<(), RuntimeError> {
@@ -1340,6 +1363,27 @@ impl<T: Transport> Runtime<T> {
         self.notes
             .push(format!("receiving payout {}", short(&from)));
         Ok(true)
+    }
+}
+
+/// Seconds between two deliveries of every journaled message.
+pub(crate) const REDELIVER_AFTER: i64 = 60;
+
+/// Whether to deliver every journaled message again at `now`, given when
+/// this process last did. `Runtime::new` has just delivered them, so the
+/// first call only starts the interval. A finished session sends nothing.
+pub(crate) fn redelivery_due(delivered_at: &mut Option<i64>, now: i64, done: bool) -> bool {
+    match *delivered_at {
+        _ if done => false,
+        None => {
+            *delivered_at = Some(now);
+            false
+        }
+        Some(at) if now - at >= REDELIVER_AFTER => {
+            *delivered_at = Some(now);
+            true
+        }
+        Some(_) => false,
     }
 }
 

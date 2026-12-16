@@ -70,6 +70,7 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
 - **Funding size.** Alice's funding transaction must fit in 30,000 bytes, about two hundred inputs. Bob receives it in one peer message, and each party journals that message; both are limited to 64 KiB. Alice's runtime refuses a larger transaction before it journals or broadcasts it.
 - **Transport.**
   - The TCP transport accepts anyone who reaches its port. A flood of connections can delay peer messages, but not chain actions.
+  - Under such a flood, a connection cut short by the read budget loses its message. Every journaled message goes out again each minute until the session ends, so the message arrives later.
   - The directory mailbox assumes both parties share a host they trust.
 - **Refund fee.** Alice's refund keeps the agreement's fee and is not bumped. A slow refund costs Alice only time if she has not unlocked: without her Unlock, Bob has no `t` to claim with. If she has unlocked, Bob may claim the output while her refund waits, which completes the swap.
 - **Scope.** There is no reorganization handling, PSBT funding, remote node over TLS, or network other than the go-zenon devnet and regtest.

@@ -232,12 +232,17 @@ mod tcp {
         );
         alice.send(&first).unwrap();
         alice.send(&second).unwrap();
+        // Messages delivered again while the peer cannot be reached are
+        // kept once.
+        alice.send(&first).unwrap();
+        alice.send(&second).unwrap();
 
         let mut bob = TcpTransport::bind(&bob_address, &alice_address).unwrap();
         assert_eq!(bob.receive().unwrap(), []);
-        // The next call on Alice's side delivers both, in order.
+        // The next call on Alice's side delivers both, in order, once.
         alice.receive().unwrap();
         assert_eq!(receive_until(&mut bob, 2), [first, second]);
+        assert_eq!(bob.receive().unwrap(), []);
     }
 
     #[test]
@@ -707,6 +712,24 @@ mod tails {
             unconfirmed_tail(Some(5), |_, _| Err::<Vec<_>, _>("down")),
             Err("down")
         );
+    }
+}
+
+mod redelivery {
+    use crate::runtime::{REDELIVER_AFTER, redelivery_due};
+
+    /// Every journaled message goes out again once an interval has passed,
+    /// until the session ends.
+    #[test]
+    fn messages_go_out_again_at_an_interval_until_the_session_ends() {
+        let mut at = None;
+        // The runtime delivered everything when it started.
+        assert!(!redelivery_due(&mut at, 1_000, false));
+        assert!(!redelivery_due(&mut at, 1_000 + REDELIVER_AFTER - 1, false));
+        assert!(redelivery_due(&mut at, 1_000 + REDELIVER_AFTER, false));
+        assert!(!redelivery_due(&mut at, 1_000 + REDELIVER_AFTER + 1, false));
+        assert!(redelivery_due(&mut at, 1_000 + 2 * REDELIVER_AFTER, false));
+        assert!(!redelivery_due(&mut at, 1_000 + 9 * REDELIVER_AFTER, true));
     }
 }
 
