@@ -127,14 +127,14 @@ say "Alice offers, Bob accepts, both run"
 "$SWAP" offer --dir "$WORK/alice" --peer "$WORK/bob.card" --terms "$WORK/terms.json" >/dev/null
 # shellcheck disable=SC2086
 "$SWAP" run --dir "$WORK/alice" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 \
-  ${BTC_RUN:-} ${ALICE_BTC:+--bitcoin-wallet alice} &
+  ${BTC_RUN:-} ${ALICE_BTC:+--bitcoin-wallet alice --bump-feerate 10} &
 ALICE=$!
 PIDS="$PIDS $ALICE"
 "$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --expect "$WORK/bob.limits" \
   --mailbox "$WORK/mail" --wait 60 >/dev/null
 # shellcheck disable=SC2086
 "$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-} \
-  ${BOB_BTC:+--bitcoin-wallet bob --claim-bump-feerate 10}
+  ${BOB_BTC:+--bitcoin-wallet bob --bump-feerate 10}
 wait "$ALICE"
 
 say "result"
