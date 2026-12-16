@@ -49,12 +49,20 @@ fn both_parties_settle() {
     assert_eq!(unlocks_on_chain(&sim), 1);
 }
 
+/// Bob's funding deadline in the fixture agreement, computed once. The
+/// `offline` hooks run on every simulated round, and building the fixture
+/// derives its keys each time.
+fn bob_fund_deadline() -> i64 {
+    static DEADLINE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *DEADLINE.get_or_init(|| agreement().bob_fund_deadline())
+}
+
 #[test]
 fn alice_reclaims_when_bob_never_funds() {
     let mut sim = Sim::new(START);
     // Bob's runtime stops whenever it would fund, until his deadline passed.
     sim.bob.offline = |actions, now| {
-        now < agreement().bob_fund_deadline()
+        now < bob_fund_deadline()
             && actions.contains(&Action::Publish(Publish::Create { leg: LegId::Short }))
     };
     sim.run(UNTIL);

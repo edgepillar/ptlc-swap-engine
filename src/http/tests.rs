@@ -128,6 +128,15 @@ fn refuses_malformed_framing() {
     huge_head.extend(std::iter::repeat_n(b'a', MAX_HEAD_BYTES));
     huge_head.extend_from_slice(b"\r\n\r\n");
     assert!(matches!(parse(&huge_head, 64), Err(HttpError::Malformed)));
+    // Endless trailer lines, each short enough on its own.
+    let mut trailers = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec();
+    for _ in 0..(MAX_HEAD_BYTES / 6 + 1) {
+        trailers.extend_from_slice(b"X: y\r\n");
+    }
+    trailers.extend_from_slice(b"\r\n");
+    assert!(matches!(parse(&trailers, 64), Err(HttpError::Malformed)));
+    let short = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: y\r\n\r\n";
+    assert_eq!(parse_ok(short, 64), ok(200, b""));
 }
 
 #[test]
@@ -224,4 +233,38 @@ fn refuses_unsafe_headers_before_connecting() {
             Err(HttpError::Header)
         ));
     }
+}
+
+/// A server that sends one byte at a time, each well within the per-call
+/// timeout, cannot hold a request past its total budget.
+#[test]
+fn a_trickling_server_cannot_hold_a_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+            line.clear();
+        }
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+        for _ in 0..100 {
+            if stream.write_all(b"x").is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+    let limits = Limits {
+        io_timeout: Duration::from_secs(1),
+        request_timeout: Duration::from_millis(1_500),
+        ..Limits::default()
+    };
+    let started = Instant::now();
+    let result = post_json(&endpoint, &[], b"{}", &limits);
+    let took = started.elapsed();
+    assert!(matches!(result, Err(HttpError::Io(_))), "{result:?}");
+    assert!(took < Duration::from_secs(3), "the request took {took:?}");
+    drop(server);
 }

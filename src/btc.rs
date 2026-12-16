@@ -192,6 +192,14 @@ impl BitcoinClient {
         self.call_at(endpoint, method, params)
     }
 
+    /// Whether the node keeps a synced transaction index. Without one,
+    /// `getrawtransaction` cannot find a confirmed transaction outside the
+    /// mempool, so a confirmed claim or refund would read as unknown.
+    pub fn transaction_index_ready(&self) -> Result<bool, BitcoinRpcError> {
+        let indexes = self.call("getindexinfo", json!(["txindex"]))?;
+        Ok(indexes["txindex"]["synced"] == json!(true))
+    }
+
     pub fn chain_info(&self) -> Result<ChainInfo, BitcoinRpcError> {
         let info = self.call("getblockchaininfo", json!([]))?;
         Ok(ChainInfo {
@@ -253,13 +261,14 @@ impl BitcoinClient {
     /// Have the wallet build and sign a transaction that pays `amount_sat` to
     /// `address` as its first output, with change after it.
     pub fn fund_address(&self, address: &str, amount_sat: u64) -> Result<Vec<u8>, BitcoinRpcError> {
+        // Bitcoin Core reads an amount from a decimal string exactly. A
+        // float cannot hold every amount with eight decimals.
         let amount = format!(
             "{}.{:08}",
             amount_sat / 100_000_000,
             amount_sat % 100_000_000
         );
-        let outputs =
-            json!([{ address: amount.parse::<f64>().map_err(|_| BitcoinRpcError::Response)? }]);
+        let outputs = json!([{ address: amount }]);
         let raw = self.wallet_call("createrawtransaction", json!([[], outputs]))?;
         let funded = self.wallet_call(
             "fundrawtransaction",
@@ -417,6 +426,88 @@ mod tests {
             assert_eq!(request["params"][1], 1);
             assert_eq!(request["params"][2], false);
         }
+    }
+
+    /// A node that answers one call with `result` and returns the request.
+    fn answering(cookie: &str, result: Value) -> (String, thread::JoinHandle<Value>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let expected = format!("Basic {}", STANDARD.encode(cookie));
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut authorization, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("Authorization: ") {
+                    authorization = value.to_owned();
+                }
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = value.parse().unwrap();
+                }
+            }
+            assert_eq!(authorization, expected);
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let answer = json!({"result": result, "error": null, "id": request["id"]}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+            request
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn a_node_without_a_synced_transaction_index_is_reported() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        for (answer, ready) in [
+            (
+                json!({"txindex": {"synced": true, "best_block_height": 7}}),
+                true,
+            ),
+            (
+                json!({"txindex": {"synced": false, "best_block_height": 3}}),
+                false,
+            ),
+            (json!({}), false),
+        ] {
+            let (url, node) = answering("__cookie__:node", answer);
+            let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+            assert_eq!(client.transaction_index_ready().unwrap(), ready);
+            let request = node.join().unwrap();
+            assert_eq!(request["method"], "getindexinfo");
+        }
+    }
+
+    /// Bitcoin Core reads a decimal string exactly; a float would round
+    /// amounts with eight decimals near the supply cap.
+    #[test]
+    fn funding_amounts_go_out_as_exact_decimal_strings() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let (url, node) = answering("__cookie__:node", json!("00"));
+        let client = BitcoinClient::new(&url, &cookie, Some("alice")).unwrap();
+        // The fake node answers only `createrawtransaction`, so the call
+        // fails afterwards; the request is what matters here.
+        let _ = client.fund_address("bcrt1qaddress", 2_099_999_999_999_999);
+        let request = node.join().unwrap();
+        assert_eq!(request["method"], "createrawtransaction");
+        assert_eq!(
+            request["params"][1][0]["bcrt1qaddress"],
+            "20999999.99999999"
+        );
     }
 
     #[test]

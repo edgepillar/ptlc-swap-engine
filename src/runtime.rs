@@ -70,6 +70,10 @@ const SCAN_PAGE: u64 = 64;
 /// Refusals of a journaled NoM block, in as many rounds, before the runtime
 /// replaces it.
 const REPLACE_AFTER: u32 = 3;
+/// go-zenon's largest page of unreceived sends, and the most of them it
+/// lets a caller page through (`rpc/api/ledger.go`).
+const UNRECEIVED_PAGE: u32 = 50;
+const UNRECEIVED_PAGES: u32 = 10_000 / UNRECEIVED_PAGE;
 
 /// What became of one publication of journaled bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,8 +132,20 @@ impl RuntimeError {
 /// - Alice's Unlock reveals `t`, so it goes out only while the frontier is
 ///   still before her unlock deadline, even when the local clock runs behind.
 ///   This also holds for journaled bytes published again after a restart.
+/// - A Create goes out only while the frontier is still before this role's
+///   funding deadline, which the peer's own decision to fund relies on.
 pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_time: i64) -> bool {
     match (publish, terms) {
+        (Publish::Create { .. }, Terms::V1a(agreement)) => {
+            chain_time
+                < match role {
+                    Role::Alice => agreement.alice_fund_deadline(),
+                    Role::Bob => agreement.bob_fund_deadline(),
+                }
+        }
+        (Publish::Create { .. }, Terms::V1b(agreement)) => {
+            chain_time < agreement.bob_fund_deadline()
+        }
         (Publish::Reclaim { leg, .. }, Terms::V1a(agreement)) => {
             chain_time >= agreement.leg(leg).expiry
         }
@@ -218,6 +234,8 @@ pub struct Runtime<T: Transport> {
     scan_from: u64,
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
+    /// Rounds in a row in which the node did not hold `receiving`.
+    receive_misses: u32,
     /// Consecutive refusals of each journaled NoM block, by intent.
     refusals: Vec<(Intent, u32)>,
     /// A test aid: sign the next block with too little plasma.
@@ -287,7 +305,8 @@ fn keys_match(keys: &Keystore, terms: &Terms, role: Role) -> bool {
 impl<T: Transport> Runtime<T> {
     /// Bind the journal, keys, nodes and transport after checking that they
     /// belong together, then deliver every journaled message again. A v1b
-    /// session needs a Bitcoin node on the agreement's network and genesis.
+    /// session needs a Bitcoin node on the agreement's network and genesis,
+    /// with a synced transaction index (`-txindex=1`).
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -312,6 +331,7 @@ impl<T: Transport> Runtime<T> {
             let node = bitcoin.as_ref().ok_or(RuntimeError::Network)?;
             if node.chain_info()?.chain != agreement.bitcoin.network.chain()
                 || node.genesis_hash()? != agreement.bitcoin.genesis
+                || !node.transaction_index_ready()?
             {
                 return Err(RuntimeError::Network);
             }
@@ -325,6 +345,7 @@ impl<T: Transport> Runtime<T> {
             transport,
             scan_from: 1,
             receiving: None,
+            receive_misses: 0,
             refusals: Vec::new(),
             underpay: false,
             notes: Vec::new(),
@@ -676,7 +697,10 @@ impl<T: Transport> Runtime<T> {
 
     fn publish(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
         let intent = publish.intent();
-        if matches!(publish, Publish::Reclaim { .. } | Publish::Unlock { .. }) {
+        if matches!(
+            publish,
+            Publish::Create { .. } | Publish::Reclaim { .. } | Publish::Unlock { .. }
+        ) {
             let head = self.client.frontier_momentum()?;
             let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
             if !chain_permits(&self.terms, self.role(), publish, chain_time) {
@@ -1039,29 +1063,38 @@ impl<T: Transport> Runtime<T> {
     /// Returns whether any remain.
     fn receive_payouts(&mut self) -> Result<bool, RuntimeError> {
         if let Some(hash) = self.receiving {
-            let confirmed = self
-                .client
-                .account_block(&hash)?
-                .is_some_and(|block| block.confirmation.is_some());
-            if !confirmed {
-                return Ok(true);
+            match self.client.account_block(&hash)? {
+                Some(block) if block.confirmation.is_some() => {
+                    self.receiving = None;
+                    self.receive_misses = 0;
+                }
+                Some(_) => return Ok(true),
+                // As with a refused send, give the node a few rounds before
+                // signing the receive again on the current frontier.
+                None if self.receive_misses + 1 < REPLACE_AFTER => {
+                    self.receive_misses += 1;
+                    return Ok(true);
+                }
+                None => {
+                    self.notes
+                        .push(format!("the node dropped receive {}", short(&hash)));
+                    self.receiving = None;
+                    self.receive_misses = 0;
+                }
             }
-            self.receiving = None;
         }
         let address = self.keys.account().address();
-        let pending: Vec<ObservedBlock> = self
-            .client
-            .unreceived_blocks(&address, 0, 16)?
-            .into_iter()
-            .filter(|block| sender(block) == Some(PTLC_CONTRACT))
-            .collect();
-        let Some(payout) = pending.first() else {
+        let Some(from) = first_payout(|page| {
+            self.client
+                .unreceived_blocks(&address, page, UNRECEIVED_PAGE)
+                .map_err(RuntimeError::from)
+        })?
+        else {
             return Ok(false);
         };
         if !self.ready_to_prepare()? {
             return Ok(true);
         }
-        let from = payout.hash;
         let block = self.sign(|position| Template::receive(position, from))?;
         debug_assert_eq!(block.template().block_type, USER_RECEIVE);
         self.client.publish(&block)?;
@@ -1070,6 +1103,28 @@ impl<T: Transport> Runtime<T> {
             .push(format!("receiving payout {}", short(&from)));
         Ok(true)
     }
+}
+
+/// The first unreceived send from the PTLC contract, reading every page that
+/// `page` returns. Sends from other accounts, such as dust, may come first and
+/// must not hide a payout.
+pub(crate) fn first_payout(
+    mut page: impl FnMut(u32) -> Result<Vec<ObservedBlock>, RuntimeError>,
+) -> Result<Option<Hash>, RuntimeError> {
+    for index in 0..UNRECEIVED_PAGES {
+        let blocks = page(index)?;
+        let full = blocks.len() >= UNRECEIVED_PAGE as usize;
+        if let Some(payout) = blocks
+            .into_iter()
+            .find(|block| sender(block) == Some(PTLC_CONTRACT))
+        {
+            return Ok(Some(payout.hash));
+        }
+        if !full {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 /// The round's time `now` advanced by the whole seconds since `started`, the
