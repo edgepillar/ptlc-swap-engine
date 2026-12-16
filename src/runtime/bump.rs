@@ -37,17 +37,32 @@ impl Bump {
     /// The package feerate wanted once the spend has waited `waited`
     /// seconds, or `None` before the first step.
     pub fn target(&self, waited: i64) -> Option<u64> {
+        self.target_from(self.feerate, waited)
+    }
+
+    /// As [`Bump::target`], with the first step at `base` instead of the
+    /// configured feerate, for example the node's estimate.
+    pub fn target_from(&self, base: u64, waited: i64) -> Option<u64> {
         if self.after <= 0 || waited < self.after {
             return None;
         }
         let steps = u32::try_from(waited / self.after - 1).unwrap_or(u32::MAX);
         Some(
-            self.feerate
-                .checked_shl(steps.min(63))
-                .filter(|feerate| feerate >> steps.min(63) == self.feerate)
+            base.checked_shl(steps.min(63))
+                .filter(|feerate| feerate >> steps.min(63) == base)
                 .unwrap_or(u64::MAX),
         )
     }
+}
+
+/// A feerate in sat/vB, rounded up, from Bitcoin Core's estimate in BTC per
+/// kvB. `None` for no estimate or an unusable one. An estimate is not an
+/// amount, so a float is precise enough here.
+pub fn sat_per_vbyte(btc_per_kvb: f64) -> Option<u64> {
+    let feerate = (btc_per_kvb * 100_000.0).ceil();
+    (1.0..=1_000_000.0)
+        .contains(&feerate)
+        .then_some(feerate as u64)
 }
 
 /// The fee a child of `child_vsize` must pay to lift the package with a
@@ -164,6 +179,22 @@ mod tests {
         assert_eq!(POLICY.target(i64::MAX), Some(u64::MAX));
         let never = Bump { after: 0, ..POLICY };
         assert_eq!(never.target(1_000), None);
+        // A higher estimate moves every step.
+        assert_eq!(POLICY.target_from(13, 60), Some(13));
+        assert_eq!(POLICY.target_from(13, 120), Some(26));
+        assert_eq!(POLICY.target_from(13, 59), None);
+    }
+
+    #[test]
+    fn estimates_convert_to_whole_sats_per_vbyte() {
+        assert_eq!(sat_per_vbyte(0.00001), Some(1));
+        assert_eq!(sat_per_vbyte(0.000_123_45), Some(13));
+        assert_eq!(sat_per_vbyte(0.0002), Some(20));
+        // Below one sat per vbyte rounds up to the relay minimum.
+        assert_eq!(sat_per_vbyte(0.000_000_01), Some(1));
+        for unusable in [0.0, -0.0001, f64::NAN, f64::INFINITY, 100.0] {
+            assert_eq!(sat_per_vbyte(unusable), None, "{unusable}");
+        }
     }
 
     /// The child pays for the parent's share of the package feerate as well

@@ -298,6 +298,15 @@ impl BitcoinClient {
         self.call("getblock", json!([hash, 2]))
     }
 
+    /// The node's feerate estimate for confirmation within `blocks`, in
+    /// sat/vB. `None` while the node has too little data, as on regtest.
+    pub fn fee_estimate(&self, blocks: u16) -> Result<Option<u64>, BitcoinRpcError> {
+        let answer = self.call("estimatesmartfee", json!([blocks, "conservative"]))?;
+        Ok(answer["feerate"]
+            .as_f64()
+            .and_then(crate::runtime::bump::sat_per_vbyte))
+    }
+
     /// The mempool transaction that spends the output, if any.
     pub fn mempool_spender(&self, txid: &Hash, vout: u32) -> Result<Option<Hash>, BitcoinRpcError> {
         let spends = self.call(
