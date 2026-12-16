@@ -65,7 +65,7 @@ use mailbox::Transport;
 
 /// The first four bytes of the PTLC contract's Unlock call data.
 /// Blocks read per request when looking for Unlock sends.
-const SCAN_PAGE: u64 = 64;
+pub(crate) const SCAN_PAGE: u64 = 64;
 /// Refusals of a journaled NoM block, in as many rounds, before the runtime
 /// replaces it.
 const REPLACE_AFTER: u32 = 3;
@@ -229,8 +229,8 @@ pub struct Runtime<T: Transport> {
     client: NomClient,
     bitcoin: Option<BitcoinClient>,
     transport: T,
-    /// Next height to read in the unlocking account's chain.
-    scan_from: u64,
+    /// Next height to read in the unlocking account's chain, once known.
+    scan_from: Option<u64>,
     /// The entry whose unlocks the PTLC contract's receives are read for,
     /// and the next contract height to read.
     contract_scan: Option<(Hash, u64)>,
@@ -347,7 +347,7 @@ impl<T: Transport> Runtime<T> {
             client,
             bitcoin,
             transport,
-            scan_from: 1,
+            scan_from: None,
             contract_scan: None,
             receiving: None,
             receive_misses: 0,
@@ -1026,9 +1026,22 @@ impl<T: Transport> Runtime<T> {
             LegId::Long => self.terms.party(Role::Bob).account,
             LegId::Short => self.terms.party(Role::Alice).account,
         };
+        // This scan finds the unlocker's sends before they are confirmed.
+        // Confirmed ones come from the contract's receives. So a process
+        // starts reading at the unconfirmed top of the chain, not at its
+        // first block.
+        let mut next = match self.scan_from {
+            Some(next) => next,
+            None => {
+                let frontier = self.client.frontier_account_block(&unlocker)?;
+                unconfirmed_tail(frontier.map(|block| block.height), |start, count| {
+                    self.client
+                        .account_blocks_by_height(&unlocker, start, count)
+                })?
+            }
+        };
         let mut changed = false;
         let mut first_unconfirmed = None;
-        let mut next = self.scan_from;
         loop {
             let blocks = self
                 .client
@@ -1048,7 +1061,7 @@ impl<T: Transport> Runtime<T> {
             }
         }
         // Read unconfirmed blocks again until their confirmation is known.
-        self.scan_from = first_unconfirmed.unwrap_or(next);
+        self.scan_from = Some(first_unconfirmed.unwrap_or(next));
         Ok(changed)
     }
 
@@ -1204,6 +1217,38 @@ pub(crate) fn deep_enough(block: Option<&ObservedBlock>, required: u64) -> bool 
     block
         .and_then(|block| block.confirmation.as_ref())
         .is_some_and(|confirmation| confirmation.confirmations >= required)
+}
+
+/// The lowest height of the unconfirmed blocks at the top of an account
+/// chain whose frontier block is at `frontier`. When the chain has none, the
+/// height after the frontier. Momentums confirm an account's blocks in height
+/// order, so its unconfirmed blocks are always the top of its chain.
+/// `read(start, count)` returns the blocks from `start` on. It is called from
+/// the frontier down, one page at a time, until a page holds a confirmed
+/// block.
+pub(crate) fn unconfirmed_tail<E>(
+    frontier: Option<u64>,
+    mut read: impl FnMut(u64, u64) -> Result<Vec<ObservedBlock>, E>,
+) -> Result<u64, E> {
+    let Some(mut end) = frontier.filter(|height| *height > 0) else {
+        return Ok(1);
+    };
+    loop {
+        let start = end.saturating_sub(SCAN_PAGE - 1).max(1);
+        let blocks = read(start, end - start + 1)?;
+        let confirmed = blocks
+            .iter()
+            .filter(|block| block.confirmation.is_some())
+            .map(|block| block.height)
+            .max();
+        if let Some(height) = confirmed {
+            return Ok(height + 1);
+        }
+        if start == 1 {
+            return Ok(1);
+        }
+        end = start - 1;
+    }
 }
 
 /// The first unreceived send from the PTLC contract, reading every page that
