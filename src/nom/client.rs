@@ -63,8 +63,8 @@ impl From<HttpError> for NomError {
     }
 }
 
-impl From<crate::RpcError> for NomError {
-    fn from(_: crate::RpcError) -> Self {
+impl From<crate::rpc::RpcError> for NomError {
+    fn from(_: crate::rpc::RpcError) -> Self {
         Self::Response
     }
 }

@@ -41,9 +41,8 @@ After M5:
 | `src/peer` | Signed message envelopes |
 | `src/http` | Bounded HTTP/1.1 client |
 | `src/bin/ptlc-swap` | The command that runs one side of a swap |
-| `src/bitcoin`, recovery journal, scan, view and exchange modules; `ptlc-recover`, `ptlc-observe`, `ptlc-review` | Phase 1 recovery and review code, frozen |
-| `devnet/` | go-zenon test overlays used by CI, and the frozen RC3 runner |
-| `fixtures/` | Byte-parity and review fixtures used by the tests |
+| `src/bitcoin` | The two-leaf funding output, and the checks of its claim and refund spends |
+| `fixtures/` | Byte-parity vectors and Bitcoin spend vectors used by the tests |
 
 ## Build and test
 
@@ -54,10 +53,7 @@ cargo fetch --locked
 cargo test --locked --offline
 cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings
-python3 -B -m unittest discover -s devnet
 ```
-
-Some Phase 1 HTTP tests run `curl` against a loopback listener. Set `PTLC_TEST_CURL` to choose the executable.
 
 The tests named `tests/devnet_*.rs` are ignored by default. They run against a local devnet and, for v1b, regtest. Their module documentation lists the environment they need.
 
@@ -72,13 +68,15 @@ The `Devnet acceptance` workflow runs these demos, the live tests and the kill h
 
 ## Phase 1 archive
 
-Release [`evidence-archive-v1`](https://github.com/edgepillar/ptlc-swap-engine/releases/tag/evidence-archive-v1) holds the Phase 1 material:
-- the verification records in `evidence/`;
-- the review manifests in `qualification/`;
-- the review documents;
-- the full procedures of the recovery journal, the review commands and the RC3 devnet.
+Before the swap engine, this repository held offline recovery and review code for the fixed-recipient NoM profile. Two releases keep that work:
+- [`evidence-archive-v1`](https://github.com/edgepillar/ptlc-swap-engine/releases/tag/evidence-archive-v1): the verification records in `evidence/`, the review manifests in `qualification/`, the review documents, and the full procedures of the recovery journal, the review commands and the RC3 devnet.
+- [`phase1-archive-v1`](https://github.com/edgepillar/ptlc-swap-engine/releases/tag/phase1-archive-v1): the Phase 1 code itself, including:
+  - the recovery journal and the exchange, scan, view, funding and payout modules;
+  - the `ptlc-recover`, `ptlc-observe` and `ptlc-review` commands;
+  - the RC3 runner and go-zenon test overlays in `devnet/`;
+  - their fixtures and tests.
 
-The recovery and review code remains here unchanged. To read or reproduce those results, check out that tag.
+To read or reproduce those results, check out the matching tag.
 
 ## License
 

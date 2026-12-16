@@ -12,7 +12,7 @@ base64 = "=0.22.1"
 bech32 = "=0.11.0"
 bitcoin = { version = "=0.32.102", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"] }
-ptlc-crypto-core = { git = "https://github.com/edgepillar/ptlc-crypto-core", rev = "17f65fd69e92add4b484f2eb806fc5099fa2f7c5", features = ["nom-original"] }
+ptlc-crypto-core = { git = "https://github.com/edgepillar/ptlc-crypto-core", rev = "17f65fd69e92add4b484f2eb806fc5099fa2f7c5", features = ["nom-send"] }
 serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.151", default-features = false, features = ["raw_value", "std"] }
 sha2 = { version = "=0.10.9", default-features = false }
@@ -22,5 +22,3 @@ zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
 [target.'cfg(unix)'.dependencies]
 libc = { version = "=0.2.191", default-features = false }
 
-[dev-dependencies]
-ptlc-crypto-core = { git = "https://github.com/edgepillar/ptlc-crypto-core", rev = "17f65fd69e92add4b484f2eb806fc5099fa2f7c5", features = ["musig2"] }
