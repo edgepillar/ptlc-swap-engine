@@ -924,8 +924,15 @@ impl<T: Transport> Runtime<T> {
                     agreement.bitcoin.network.network(),
                 )
                 .map_err(|_| RuntimeError::Network)?;
-                self.bitcoin()?
-                    .fund_address(&address.to_string(), agreement.bitcoin.amount_sat)?
+                let funding = self
+                    .bitcoin()?
+                    .fund_address(&address.to_string(), agreement.bitcoin.amount_sat)?;
+                // Refuse a transaction Bob could not receive before it is
+                // journaled or broadcast.
+                if funding.len() > v1b::MAX_FUNDING_BYTES {
+                    return Err(RuntimeError::BitcoinTransaction(BitcoinError::Funding));
+                }
+                funding
             }
             Publish::ClaimBitcoin { alice_signature } => {
                 let parts = self.session().bitcoin_claim().ok_or(RuntimeError::Keys)?;

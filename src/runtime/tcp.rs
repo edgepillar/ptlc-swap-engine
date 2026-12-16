@@ -32,8 +32,9 @@ use std::{
 use super::mailbox::Transport;
 use crate::peer::envelope::{Envelope, MAX_ENVELOPE};
 
-/// Envelopes accepted from one connection.
-const MAX_LINES: usize = 64;
+/// Envelopes accepted from one connection. A session has fewer than ten
+/// messages; this keeps one connection's input near one MiB.
+const MAX_LINES: usize = 16;
 /// Connections read in one `receive` call.
 pub const MAX_CONNECTIONS: usize = 16;
 /// The longest one connection is read.

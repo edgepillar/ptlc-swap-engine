@@ -15,8 +15,9 @@ use crate::{
 
 /// The envelope format version.
 pub const VERSION: u8 = 1;
-/// The largest encoded envelope accepted.
-pub const MAX_ENVELOPE: usize = 16 * 1024;
+/// The largest encoded envelope accepted. It holds a `BtcFunded` with a
+/// funding transaction of `v1b::MAX_FUNDING_BYTES`.
+pub const MAX_ENVELOPE: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

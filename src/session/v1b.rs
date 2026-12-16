@@ -48,8 +48,11 @@ use crate::{
 const POINT_TYPE: u8 = 2;
 /// Valid NoM Unlock sends Bob tracks.
 const MAX_UNLOCKS: usize = 8;
-/// The largest funding transaction accepted in a message.
-pub const MAX_FUNDING_BYTES: usize = 4096;
+/// The largest funding transaction accepted. A `BtcFunded` message carries
+/// it in hexadecimal, and each party journals that message, so it must fit
+/// in one envelope and one journal record (64 KiB each) with room to spare.
+/// It allows a funding transaction with about two hundred inputs.
+pub const MAX_FUNDING_BYTES: usize = 30_000;
 const REFUND_SEQUENCE: Sequence = Sequence(0xffff_fffe);
 
 /// Why a Bitcoin transaction could not be built or signed.
