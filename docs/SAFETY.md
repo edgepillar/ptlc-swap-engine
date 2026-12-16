@@ -68,7 +68,6 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
 - **Keys.** They live in plain 0600 files. There is no hardware or wallet custody.
 - **Replaced blocks.** After three refusals, the runtime signs a replacement on the current frontier. If another node confirms the refused original instead, the session does not follow it, and that entry has to be reclaimed by hand. With a single local node this cannot happen.
 - **Funding size.** Alice's funding transaction must fit in 4,096 bytes, because Bob receives it in one peer message of at most 16 KiB.
-- **Restart cost.** After a restart, the runtime reads the unlocker's account chain from its first block again.
 - **Transport.**
   - The TCP transport accepts anyone who reaches its port. A flood of connections can delay peer messages, but not chain actions.
   - The directory mailbox assumes both parties share a host they trust.

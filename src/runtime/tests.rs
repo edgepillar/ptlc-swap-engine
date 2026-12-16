@@ -645,6 +645,71 @@ mod verdicts {
     }
 }
 
+mod tails {
+    use serde_json::{json, value::to_raw_value};
+
+    use crate::{
+        nom::client::{Confirmation, ObservedBlock},
+        runtime::{SCAN_PAGE, unconfirmed_tail},
+    };
+
+    /// A chain of `length` blocks whose first `confirmed` are confirmed.
+    fn chain(length: u64, confirmed: u64) -> impl Fn(u64, u64) -> Vec<ObservedBlock> {
+        move |start, count| {
+            (start..(start + count).min(length + 1))
+                .map(|height| ObservedBlock {
+                    hash: [0x70; 32],
+                    height,
+                    confirmation: (height <= confirmed).then_some(Confirmation {
+                        confirmations: 1,
+                        momentum_height: 10,
+                        momentum_hash: [0x10; 32],
+                        momentum_timestamp: 1_000,
+                    }),
+                    json: to_raw_value(&json!({})).unwrap(),
+                })
+                .collect()
+        }
+    }
+
+    fn tail(length: u64, confirmed: u64) -> (u64, Vec<(u64, u64)>) {
+        let blocks = chain(length, confirmed);
+        let mut reads = Vec::new();
+        let start = unconfirmed_tail(Some(length).filter(|length| *length > 0), |start, count| {
+            reads.push((start, count));
+            Ok::<_, ()>(blocks(start, count))
+        })
+        .unwrap();
+        (start, reads)
+    }
+
+    /// A restart reads only the unconfirmed top of a long chain, a page at a
+    /// time from the frontier down.
+    #[test]
+    fn a_scan_starts_at_the_unconfirmed_top_of_the_chain() {
+        // Every block confirmed: start after the frontier, with one read.
+        assert_eq!(
+            tail(10_000, 10_000),
+            (10_001, vec![(10_000 - SCAN_PAGE + 1, SCAN_PAGE)])
+        );
+        // Three unconfirmed blocks on top.
+        assert_eq!(tail(10_000, 9_997).0, 9_998);
+        // More unconfirmed blocks than one page.
+        let (start, reads) = tail(10_000, 9_900);
+        assert_eq!(start, 9_901);
+        assert_eq!(reads.len(), 2);
+        // Nothing confirmed, or no chain at all: from the first block.
+        assert_eq!(tail(100, 0).0, 1);
+        assert_eq!(tail(0, 0), (1, vec![]));
+        assert_eq!(tail(1, 1).0, 2);
+        // An error stops the search.
+        assert_eq!(
+            unconfirmed_tail(Some(5), |_, _| Err::<Vec<_>, _>("down")),
+            Err("down")
+        );
+    }
+}
+
 mod payouts {
     use serde_json::{json, value::to_raw_value};
 
