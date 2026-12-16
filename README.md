@@ -4,7 +4,7 @@ A two-party engine for point time-locked contract (PTLC) swaps on Zenon's Networ
 - **v1a** swaps NoM for NoM;
 - **v1b** swaps NoM for Bitcoin.
 
-It builds on [`ptlc-crypto-core`](https://github.com/edgepillar/ptlc-crypto-core) for adaptor signatures and NoM block checks.
+It builds on [`ptlc-crypto-core`](https://github.com/edgepillar/ptlc-crypto-core) `v0.1.0` for adaptor signatures and NoM block checks.
 
 > **Local development networks and synthetic keys only.** The engine refuses mainnet, keeps keys in plain files and has had no independent review. Application and core use remain **NO-GO**.
 
@@ -22,6 +22,13 @@ The engine follows the MVP plan in `docs/MVP_PLAN.md`:
 | M5 | TCP transport and `make demo-v1a` / `make demo-v1b` |
 
 Every milestone is accepted against an upstream go-zenon devnet. v1b is also accepted against Bitcoin Core regtest.
+
+After M5:
+- a block pays with proof of work when its account's fused plasma falls short;
+- v1b takes its Bitcoin network from the agreement;
+- each live v1a scenario checks the PTLC contract's receive order and confirming-momentum rule, which the deadlines rely on.
+
+`docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions.
 
 ## Layout
 
@@ -46,6 +53,7 @@ Cargo fetches `ptlc-crypto-core` from the Git revision pinned in `Cargo.toml`. N
 cargo fetch --locked
 cargo test --locked --offline
 cargo fmt --check
+cargo clippy --locked --offline --all-targets -- -D warnings
 python3 -B -m unittest discover -s devnet
 ```
 
