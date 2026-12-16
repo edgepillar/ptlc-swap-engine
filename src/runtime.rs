@@ -681,7 +681,15 @@ impl<T: Transport> Runtime<T> {
                 now
             }
         };
-        let Some(target) = policy.target(now - since) else {
+        if policy.target(now - since).is_none() {
+            return Ok(());
+        }
+        // On a network with fee data, start from the node's estimate for the
+        // next two blocks when it is higher. A failed estimate changes
+        // nothing.
+        let estimate = self.bitcoin()?.fee_estimate(2).ok().flatten();
+        let base = policy.feerate.max(estimate.unwrap_or(0));
+        let Some(target) = policy.target_from(base, now - since) else {
             return Ok(());
         };
         let review = || RuntimeError::BitcoinTransaction(BitcoinError::Review);
