@@ -86,7 +86,7 @@ fn read_cookie(path: &Path) -> Result<String, BitcoinRpcError> {
     Ok(format!("Basic {}", STANDARD.encode(cookie)))
 }
 
-fn txid_text(txid: &Hash) -> String {
+pub(crate) fn txid_text(txid: &Hash) -> String {
     Txid::from_byte_array(*txid).to_string()
 }
 
@@ -283,6 +283,19 @@ impl BitcoinClient {
         }
         hex::decode(signed["hex"].as_str().ok_or(BitcoinRpcError::Response)?)
             .ok_or(BitcoinRpcError::Response)
+    }
+
+    /// The hash of the best block, as Bitcoin Core prints it.
+    pub fn best_block_hash(&self) -> Result<String, BitcoinRpcError> {
+        self.call("getbestblockhash", json!([]))?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(BitcoinRpcError::Response)
+    }
+
+    /// A block with its transactions decoded (`getblock` verbosity 2).
+    pub fn block(&self, hash: &str) -> Result<Value, BitcoinRpcError> {
+        self.call("getblock", json!([hash, 2]))
     }
 
     /// The mempool transaction that spends the output, if any.

@@ -31,8 +31,8 @@ use ptlc_crypto_core::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, Publish, Summary, Watch,
-    Witness as UnlockWitness,
+    Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, OutputSpend, Publish, Summary,
+    Watch, Witness as UnlockWitness,
     agreement::BitcoinAgreement,
     message::{AbortReason, Body},
     v1a::{ChainSend, Funded, Presence, requests_publish, requests_send, touches},
@@ -365,9 +365,48 @@ impl BitcoinSend {
     fn confirmed(&self, depth: u32) -> bool {
         matches!(self.depth, Some(Some(observed)) if observed >= depth)
     }
+}
 
-    fn lost(&self) -> bool {
-        self.depth == Some(None)
+/// Which spend of the funding output is final.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Settled {
+    /// This role's own claim or refund has the required depth.
+    Ours,
+    /// Another transaction spends the output, at least the required depth
+    /// deep.
+    Theirs,
+}
+
+/// The funding output as the node last reported it. Unlike a latch, it
+/// follows the node through a reorganization: a spend counts as final only
+/// once it is `bitcoin.confirmations` blocks deep. The runtime finds the
+/// spend and its depth in one view of the chain, so the session never
+/// combines answers from before and after a new block.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Output {
+    /// A transaction in a block of the best chain spends the output.
+    spent: bool,
+    /// Which transaction that is and how deep, capped at the required
+    /// depth. `None` while unknown.
+    spend: Option<OutputSpend>,
+}
+
+impl Output {
+    fn observe(&mut self, spent: bool, spend: Option<OutputSpend>, required: u32) {
+        self.spent = spent;
+        self.spend = spend.filter(|_| spent).map(|spend| OutputSpend {
+            own: spend.own,
+            depth: spend.depth.min(required),
+        });
+    }
+
+    fn settled(&self, required: u32) -> Option<Settled> {
+        let spend = self.spend?;
+        (spend.depth >= required).then_some(if spend.own {
+            Settled::Ours
+        } else {
+            Settled::Theirs
+        })
     }
 }
 
@@ -389,7 +428,7 @@ pub struct Alice {
     /// The funding transaction as prepared, and its output index.
     funding: Option<(Vec<u8>, u32)>,
     btc_funded_sent: bool,
-    output_spent: bool,
+    output: Output,
     refund: BitcoinSend,
     entry_id: Option<Hash>,
     presence: Presence,
@@ -411,7 +450,7 @@ impl Alice {
             fund: BitcoinSend::default(),
             funding: None,
             btc_funded_sent: false,
-            output_spent: false,
+            output: Output::default(),
             refund: BitcoinSend::default(),
             entry_id: None,
             presence: Presence::Unseen,
@@ -484,16 +523,20 @@ impl Alice {
             Event::BitcoinTx {
                 intent: Intent::RefundBitcoin,
                 confirmations,
-            } => self.refund.observe(*confirmations, 1),
+            } => self.refund.observe(*confirmations, required),
             Event::Funding {
-                txid, vout, spent, ..
+                txid,
+                vout,
+                spent,
+                spend,
+                ..
             } => {
                 if self.funding.as_ref().map(|(_, index)| *index) != Some(*vout)
                     || self.fund.txid != Some(*txid)
                 {
                     return Err(Fault::Unrequested);
                 }
-                self.output_spent |= *spent;
+                self.output.observe(*spent, *spend, required);
                 Ok(())
             }
             Event::BitcoinTip { median_time } => {
@@ -596,8 +639,11 @@ impl Alice {
         let vout = *vout;
         let required = self.agreement.bitcoin.confirmations;
 
-        // The Bitcoin leg.
-        if !self.output_spent {
+        // The Bitcoin leg. Until a spend of the output is final, keep
+        // watching it, and while no block spends it, keep the refund going
+        // once it may.
+        let settled = self.output.settled(required);
+        if !self.output.spent {
             if !self.fund.confirmed(1) {
                 out.push(Action::Publish(Publish::FundBitcoin));
             }
@@ -614,18 +660,19 @@ impl Alice {
             } else {
                 out.push(Action::Watch(Watch::BitcoinTip));
             }
-            out.push(Action::Watch(Watch::Funding { txid, vout }));
         }
-        if let Some(refund) = self.refund.txid
-            && self.output_spent
-            && !self.refund.confirmed(1)
-            && !self.refund.lost()
-        {
-            // Learn whether the refund or Bob's claim spent the output.
-            out.push(Action::Watch(Watch::BitcoinTx {
-                intent: Intent::RefundBitcoin,
-                txid: refund,
-            }));
+        if settled.is_none() {
+            out.push(Action::Watch(Watch::Funding { txid, vout }));
+            if let Some(refund) = self.refund.txid
+                && self.output.spent
+            {
+                // Learn whether the refund or Bob's claim spent the output,
+                // and how deep.
+                out.push(Action::Watch(Watch::BitcoinTx {
+                    intent: Intent::RefundBitcoin,
+                    txid: refund,
+                }));
+            }
         }
 
         // The NoM leg.
@@ -637,7 +684,7 @@ impl Alice {
                 if self.btc_funded_sent
                     && !self.unlock_closed
                     && self.peer_abort.is_none()
-                    && !self.output_spent
+                    && !self.output.spent
                 {
                     out.push(Action::Watch(Watch::Peer));
                 }
@@ -685,14 +732,12 @@ impl Alice {
 
     pub(super) fn summary(&self) -> Summary {
         let actions = self.actions();
-        let bitcoin = if self.fund.txid.is_none() {
-            LegEnd::NotFunded
-        } else if self.output_spent && self.refund.confirmed(1) {
-            LegEnd::Reclaimed
-        } else if self.output_spent && (self.refund.txid.is_none() || self.refund.lost()) {
-            LegEnd::Redeemed
-        } else {
-            LegEnd::Open
+        let required = self.agreement.bitcoin.confirmations;
+        let bitcoin = match (self.fund.txid, self.output.settled(required)) {
+            (None, _) => LegEnd::NotFunded,
+            (Some(_), Some(Settled::Ours)) => LegEnd::Reclaimed,
+            (Some(_), Some(Settled::Theirs)) => LegEnd::Redeemed,
+            (Some(_), None) => LegEnd::Open,
         };
         let nom = match (self.entry_id, self.presence) {
             (Some(_), Presence::Gone)
@@ -747,7 +792,7 @@ pub struct Bob {
     offer_fault: Option<AbortReason>,
     /// The funding depth, capped at the required confirmations.
     funding_depth: u32,
-    output_spent: bool,
+    output: Output,
     nom: Funded,
     nom_funded_sent: bool,
     unlocks: Vec<SeenUnlock>,
@@ -774,7 +819,7 @@ impl Bob {
             offer: None,
             offer_fault: None,
             funding_depth: 0,
-            output_spent: false,
+            output: Output::default(),
             nom: Funded::default(),
             nom_funded_sent: false,
             unlocks: Vec::new(),
@@ -843,12 +888,15 @@ impl Bob {
             Event::BitcoinTx {
                 intent: Intent::ClaimBitcoin,
                 confirmations,
-            } => self.claim.observe(*confirmations, 1),
+            } => self
+                .claim
+                .observe(*confirmations, self.agreement.bitcoin.confirmations),
             Event::Funding {
                 txid,
                 vout,
                 confirmations,
                 spent,
+                spend,
             } => {
                 let Some(offer) = &self.offer else {
                     return Err(Fault::Unrequested);
@@ -858,7 +906,7 @@ impl Bob {
                 }
                 let required = self.agreement.bitcoin.confirmations;
                 self.funding_depth = self.funding_depth.max((*confirmations).min(required));
-                self.output_spent |= *spent;
+                self.output.observe(*spent, *spend, required);
                 Ok(())
             }
             Event::Entry {
@@ -989,7 +1037,7 @@ impl Bob {
         if let Some(reason) = self.peer_abort.or(self.offer_fault) {
             return Some(reason);
         }
-        if self.output_spent {
+        if self.output.spent {
             return Some(AbortReason::InvalidEntry);
         }
         self.fund_closed.then_some(AbortReason::Timing)
@@ -1049,9 +1097,12 @@ impl Bob {
             Presence::Gone => self.nom.verdict_actions(LegId::Short, &mut out),
         }
         let reclaimed = self.nom.reclaim_executed == Some(true);
+        let required = self.agreement.bitcoin.confirmations;
+        let settled = self.output.settled(required);
+        // While Alice's refund is not final, `t` can still win the bitcoin.
         if self.nom_funded_sent
             && self.alice_signature.is_none()
-            && !self.output_spent
+            && settled.is_none()
             && !reclaimed
             && !self.nom.refused(expiry)
         {
@@ -1061,45 +1112,38 @@ impl Bob {
             }));
         }
 
-        // The Bitcoin leg: claim once `t` is known, until the output is spent.
+        // The Bitcoin leg: once `t` is known, claim while no block spends
+        // the output, and watch until a spend of it is final.
         let Some(offer) = &self.offer else {
             return out;
         };
-        if let Some(alice_signature) = self.alice_signature {
-            if !self.output_spent {
+        if let (Some(alice_signature), None) = (self.alice_signature, settled) {
+            if !self.output.spent {
                 out.push(Action::Publish(Publish::ClaimBitcoin { alice_signature }));
             }
-            if let Some(txid) = self.claim.txid
-                && !self.claim.confirmed(1)
-                && !(self.output_spent && self.claim.lost())
-            {
+            if let Some(txid) = self.claim.txid {
                 out.push(Action::Watch(Watch::BitcoinTx {
                     intent: Intent::ClaimBitcoin,
                     txid,
                 }));
             }
-            if !self.output_spent {
-                out.push(Action::Watch(Watch::Funding {
-                    txid: offer.txid,
-                    vout: offer.vout,
-                }));
-            }
+            out.push(Action::Watch(Watch::Funding {
+                txid: offer.txid,
+                vout: offer.vout,
+            }));
         }
         out
     }
 
     pub(super) fn summary(&self) -> Summary {
         let actions = self.actions();
-        let bitcoin = if self.offer.is_none() {
-            LegEnd::NotFunded
-        } else if self.claim.confirmed(1) {
-            LegEnd::Redeemed
-        } else if self.output_spent && (self.claim.txid.is_none() || self.claim.lost()) {
-            LegEnd::Reclaimed
-        } else if touches(&actions, LegId::Long) {
-            LegEnd::Open
-        } else {
-            LegEnd::LeftOpen
+        let required = self.agreement.bitcoin.confirmations;
+        let bitcoin = match (&self.offer, self.output.settled(required)) {
+            (None, _) => LegEnd::NotFunded,
+            (Some(_), Some(Settled::Ours)) => LegEnd::Redeemed,
+            (Some(_), Some(Settled::Theirs)) => LegEnd::Reclaimed,
+            (Some(_), None) if touches(&actions, LegId::Long) => LegEnd::Open,
+            (Some(_), None) => LegEnd::LeftOpen,
         };
         Summary {
             long: bitcoin,

@@ -199,18 +199,32 @@ pub enum Event {
         confirmations: Option<u32>,
     },
     /// v1b: the funding output as the node sees it: the depth of its
-    /// transaction and whether a transaction in a block or the mempool
-    /// spends it.
+    /// transaction, whether a transaction in a block spends it, and which
+    /// one. A journal written before `spend` existed reads it as unknown.
     Funding {
         #[serde(with = "hex")]
         txid: Hash,
         vout: u32,
         confirmations: u32,
         spent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spend: Option<OutputSpend>,
     },
     /// v1b: the median time past of the Bitcoin tip, which BIP65 compares
     /// with the refund locktime.
     BitcoinTip { median_time: u32 },
+}
+
+/// v1b: the transaction that spends the funding output in the node's best
+/// chain, as the runtime found it in one view of that chain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputSpend {
+    /// The spend is this role's own claim (Bob) or refund (Alice).
+    pub own: bool,
+    /// Its depth. The runtime reports at most the agreement's
+    /// `bitcoin.confirmations`, which means at least that deep.
+    pub depth: u32,
 }
 
 /// A peer message the runtime should build, sign and deliver.

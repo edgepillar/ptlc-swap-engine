@@ -268,7 +268,7 @@ pub(super) struct Runtime {
     pub directory: PathBuf,
     pub journal: Option<SessionJournal>,
     pub started: bool,
-    inbox: Vec<(i64, Body)>,
+    pub inbox: Vec<(i64, Body)>,
     /// Journaled records since the session started.
     pub records: usize,
     /// Crash right after this many records, before acting on the last one.
@@ -283,7 +283,7 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             directory: directory(),
             journal: None,

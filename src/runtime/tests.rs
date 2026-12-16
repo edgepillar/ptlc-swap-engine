@@ -733,6 +733,30 @@ mod redelivery {
     }
 }
 
+mod spends {
+    use serde_json::json;
+
+    use crate::runtime::spender_in_block;
+
+    /// The runtime names the transaction in a block that spends the funding
+    /// output, from `getblock` with verbosity 2.
+    #[test]
+    fn the_spender_is_found_by_its_input() {
+        let funding = "aa".repeat(32);
+        let block = json!({
+            "tx": [
+                {"txid": "c0", "vin": [{"coinbase": "03ab"}]},
+                {"txid": "c1", "vin": [{"txid": funding, "vout": 0}]},
+                {"txid": "c2", "vin": [{"txid": "bb".repeat(32), "vout": 1}, {"txid": funding, "vout": 1}]},
+            ]
+        });
+        assert_eq!(spender_in_block(&block, &funding, 1), Some("c2".to_owned()));
+        assert_eq!(spender_in_block(&block, &funding, 0), Some("c1".to_owned()));
+        assert_eq!(spender_in_block(&block, &funding, 2), None);
+        assert_eq!(spender_in_block(&json!({}), &funding, 1), None);
+    }
+}
+
 mod payouts {
     use serde_json::{json, value::to_raw_value};
 
