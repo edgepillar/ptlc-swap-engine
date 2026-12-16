@@ -8,8 +8,11 @@ use std::{
     fs::{self, File},
     io::Read,
     os::unix::fs::MetadataExt,
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -30,7 +33,8 @@ const ALREADY_KNOWN: [i64; 2] = [-27, -26];
 #[derive(Debug)]
 pub enum BitcoinRpcError {
     Http(HttpError),
-    /// The cookie file is missing, not private, or malformed.
+    /// The cookie file is missing, not private, or malformed, or the node
+    /// refuses the cookie it holds.
     Cookie,
     /// The answer is not a well-formed JSON-RPC response.
     Response,
@@ -57,9 +61,29 @@ pub struct ChainInfo {
 pub struct BitcoinClient {
     endpoint: Endpoint,
     wallet: Option<Endpoint>,
-    authorization: String,
+    cookie_file: PathBuf,
+    /// The `Authorization` header from the cookie last read. A node writes a
+    /// new cookie each time it starts.
+    authorization: Mutex<String>,
     limits: Limits,
     next_id: AtomicU64,
+}
+
+/// The `Authorization` header for the private cookie file at `path`.
+fn read_cookie(path: &Path) -> Result<String, BitcoinRpcError> {
+    let info = fs::symlink_metadata(path).map_err(|_| BitcoinRpcError::Cookie)?;
+    if !info.is_file() || info.mode() & 0o077 != 0 {
+        return Err(BitcoinRpcError::Cookie);
+    }
+    let mut cookie = String::new();
+    File::open(path)
+        .and_then(|file| file.take(256).read_to_string(&mut cookie))
+        .map_err(|_| BitcoinRpcError::Cookie)?;
+    let cookie = cookie.trim_end();
+    if !cookie.starts_with("__cookie__:") || cookie.len() > 200 {
+        return Err(BitcoinRpcError::Cookie);
+    }
+    Ok(format!("Basic {}", STANDARD.encode(cookie)))
 }
 
 fn txid_text(txid: &Hash) -> String {
@@ -74,18 +98,7 @@ impl BitcoinClient {
         cookie_file: &Path,
         wallet: Option<&str>,
     ) -> Result<Self, BitcoinRpcError> {
-        let info = fs::symlink_metadata(cookie_file).map_err(|_| BitcoinRpcError::Cookie)?;
-        if !info.is_file() || info.mode() & 0o077 != 0 {
-            return Err(BitcoinRpcError::Cookie);
-        }
-        let mut cookie = String::new();
-        File::open(cookie_file)
-            .and_then(|file| file.take(256).read_to_string(&mut cookie))
-            .map_err(|_| BitcoinRpcError::Cookie)?;
-        let cookie = cookie.trim_end();
-        if !cookie.starts_with("__cookie__:") || cookie.len() > 200 {
-            return Err(BitcoinRpcError::Cookie);
-        }
+        let authorization = read_cookie(cookie_file)?;
         let base = url.trim_end_matches('/');
         let wallet = wallet
             .map(|name| {
@@ -101,7 +114,8 @@ impl BitcoinClient {
         Ok(Self {
             endpoint: Endpoint::parse(url)?,
             wallet,
-            authorization: format!("Basic {}", STANDARD.encode(cookie)),
+            cookie_file: cookie_file.to_owned(),
+            authorization: Mutex::new(authorization),
             limits: Limits::default(),
             next_id: AtomicU64::new(1),
         })
@@ -121,12 +135,34 @@ impl BitcoinClient {
             "params": params,
         }))
         .map_err(|_| BitcoinRpcError::Response)?;
-        let response = http::post_json(
-            endpoint,
-            &[("Authorization", self.authorization.as_str())],
-            &body,
-            &self.limits,
-        )?;
+        let mut reread = false;
+        let response = loop {
+            let authorization = self
+                .authorization
+                .lock()
+                .map_err(|_| BitcoinRpcError::Response)?
+                .clone();
+            let response = http::post_json(
+                endpoint,
+                &[("Authorization", authorization.as_str())],
+                &body,
+                &self.limits,
+            )?;
+            if response.status != 401 {
+                break response;
+            }
+            // A restarted node refuses the old cookie: read the file once
+            // more and retry with a new one.
+            let current = read_cookie(&self.cookie_file)?;
+            if reread || current == authorization {
+                return Err(BitcoinRpcError::Cookie);
+            }
+            *self
+                .authorization
+                .lock()
+                .map_err(|_| BitcoinRpcError::Response)? = current;
+            reread = true;
+        };
         // Bitcoin Core answers RPC errors with HTTP 500 and a JSON body.
         if !matches!(response.status, 200 | 404 | 500) {
             return Err(BitcoinRpcError::Response);
@@ -232,5 +268,101 @@ impl BitcoinClient {
         }
         hex::decode(signed["hex"].as_str().ok_or(BitcoinRpcError::Response)?)
             .ok_or(BitcoinRpcError::Response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::OpenOptions,
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        os::unix::fs::OpenOptionsExt,
+        thread,
+    };
+
+    use super::*;
+    use crate::session::tests::directory;
+
+    fn write_cookie(path: &Path, cookie: &str) {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        file.write_all(cookie.as_bytes()).unwrap();
+    }
+
+    /// A node that answers `requests` calls and accepts only `cookie`.
+    fn node(cookie: &str, requests: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let expected = format!("Basic {}", STANDARD.encode(cookie));
+        thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut authorization, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Authorization: ") {
+                        authorization = value.to_owned();
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        length = value.parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let id = serde_json::from_slice::<Value>(&body).unwrap()["id"].clone();
+                let (status, answer) = if authorization == expected {
+                    (
+                        "200 OK",
+                        json!({"result": "ok", "error": null, "id": id}).to_string(),
+                    )
+                } else {
+                    ("401 Unauthorized", String::new())
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_restarted_node_s_new_cookie_is_read_again() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:before");
+        let url = node("__cookie__:after", 3);
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        // The node restarted and wrote a new cookie.
+        write_cookie(&cookie, "__cookie__:after");
+        assert_eq!(client.call("getblockcount", json!([])).unwrap(), "ok");
+        assert_eq!(client.call("getblockcount", json!([])).unwrap(), "ok");
+    }
+
+    #[test]
+    fn a_cookie_the_node_refuses_is_reported_once() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:stale");
+        let url = node("__cookie__:other", 1);
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        assert!(matches!(
+            client.call("getblockcount", json!([])),
+            Err(BitcoinRpcError::Cookie)
+        ));
     }
 }

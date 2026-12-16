@@ -486,9 +486,10 @@ fn run(options: &Options) -> Result<(), Failure> {
                     return Ok(());
                 }
             }
-            // The node may be restarting, or fused plasma may be recharging;
-            // the journal keeps every decision.
-            Err(RuntimeError::Chain(error)) => println!("{name}: node error {error:?}"),
+            // A node may be restarting, or fused plasma may be recharging;
+            // the journal keeps every decision, and the round ran every
+            // action that did not need the failing node.
+            Err(error) if error.is_transient() => println!("{name}: node error {error:?}"),
             Err(RuntimeError::Plasma) => println!(
                 "{name}: waiting for plasma: the block needs more work than the engine does"
             ),

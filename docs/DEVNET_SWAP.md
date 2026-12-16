@@ -88,7 +88,11 @@ Each envelope travels as one JSON line. A message the peer cannot take yet stays
 
 ## 4. What `run` does
 
-`run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step. The timing rules come from the agreement:
+`run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step.
+
+A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. Other errors stop `run`; a restart resumes from the journal.
+
+The timing rules come from the agreement:
 
 | Rule | Value |
 | --- | --- |

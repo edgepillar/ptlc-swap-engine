@@ -107,6 +107,37 @@ pub enum RuntimeError {
     BitcoinTransaction(BitcoinError),
 }
 
+impl RuntimeError {
+    /// A NoM or Bitcoin node error that a later round may not meet again. It
+    /// fails one action of a round, not the round: actions on the other
+    /// chain, or the next ones on the same chain, still run. Each has its own
+    /// deadline.
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Self::Chain(_) | Self::Bitcoin(_))
+    }
+}
+
+/// Execute `actions` until one changes the session. A transient error fails
+/// only its own action: the others still run, and the first such error is
+/// kept in `trouble`. Any other error stops at once.
+pub(crate) fn attempt(
+    actions: Vec<Action>,
+    trouble: &mut Option<RuntimeError>,
+    mut execute: impl FnMut(Action) -> Result<bool, RuntimeError>,
+) -> Result<bool, RuntimeError> {
+    for action in actions {
+        match execute(action) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) if error.is_transient() => {
+                trouble.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 impl From<BitcoinRpcError> for RuntimeError {
     fn from(error: BitcoinRpcError) -> Self {
         Self::Bitcoin(error)
@@ -327,19 +358,29 @@ impl<T: Transport> Runtime<T> {
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
         self.record(Event::Tick, now)?;
+        // A node error fails one action. The round still tries the others
+        // and reports the first such error at its end.
+        let mut trouble = None;
         for _ in 0..32 {
-            let mut changed = false;
-            for action in self.session().actions() {
-                if self.execute(action, now)? {
-                    changed = true;
-                    break;
-                }
-            }
-            if !changed {
+            let actions = self.session().actions();
+            if !attempt(actions, &mut trouble, |action| self.execute(action, now))? {
                 break;
             }
         }
-        let payouts_pending = self.receive_payouts()? | self.payouts_owed()?;
+        let payouts = self
+            .receive_payouts()
+            .and_then(|receiving| Ok(receiving | self.payouts_owed()?));
+        let payouts_pending = match payouts {
+            Ok(pending) => pending,
+            Err(error) if error.is_transient() => {
+                trouble.get_or_insert(error);
+                true
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(error) = trouble {
+            return Err(error);
+        }
         Ok(Progress {
             summary: self.session().summary(),
             payouts_pending,
@@ -498,8 +539,19 @@ impl<T: Transport> Runtime<T> {
     }
 
     fn receive_messages(&mut self, now: i64) -> Result<bool, RuntimeError> {
+        // A transport that cannot receive, for example while a flood of
+        // connections exhausts file descriptors, brings no message this
+        // round. Chain actions must not wait for it.
+        let envelopes = match self.transport.receive() {
+            Ok(envelopes) => envelopes,
+            Err(error) => {
+                self.notes
+                    .push(format!("could not receive messages: {error}"));
+                return Ok(false);
+            }
+        };
         let mut changed = false;
-        for envelope in self.transport.receive()? {
+        for envelope in envelopes {
             let body = match envelope.open(&self.terms, self.role().peer()) {
                 // The Offer started this session already.
                 Ok(Body::Offer { .. }) => continue,
