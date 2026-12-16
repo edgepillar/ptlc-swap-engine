@@ -2,7 +2,7 @@
 //! test value.
 
 mod agreement;
-mod bitcoin_swap;
+pub(crate) mod bitcoin_swap;
 mod journal;
 mod machine;
 mod scenarios;

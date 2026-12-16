@@ -92,6 +92,10 @@ Each envelope travels as one JSON line. A message the peer cannot take yet stays
 
 A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. Other errors stop `run`; a restart resumes from the journal.
 
+The session decides with the local clock. Two NoM sends also wait for the chain's own clock, the frontier momentum's timestamp, because the contract judges each send by the momentum that confirms it:
+- **Reclaim.** A Reclaim goes out only once the chain has reached the entry's expiry. A local clock that runs ahead therefore cannot send a Reclaim that the contract refuses.
+- **Alice's Unlock.** Alice's Unlock reveals `t`. It goes out only while the chain is still before her unlock deadline, including after a restart. A local clock that runs behind therefore cannot publish it too late.
+
 The timing rules come from the agreement:
 
 | Rule | Value |

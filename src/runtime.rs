@@ -117,6 +117,33 @@ impl RuntimeError {
     }
 }
 
+/// Whether the chain's own clock lets this NoM send go out at `chain_time`,
+/// the frontier momentum's timestamp. The session decides with the local
+/// clock. The contract judges a send by the momentum that confirms it, which
+/// is never earlier than the frontier.
+/// - A Reclaim waits until the frontier reaches the entry's expiry, so the
+///   contract accepts it even when the local clock runs ahead by more than
+///   `skew`. The session does not send a confirmed Reclaim again, so a
+///   refused one would leave the entry locked.
+/// - Alice's Unlock reveals `t`, so it goes out only while the frontier is
+///   still before her unlock deadline, even when the local clock runs behind.
+///   This also holds for journaled bytes published again after a restart.
+pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_time: i64) -> bool {
+    match (publish, terms) {
+        (Publish::Reclaim { leg, .. }, Terms::V1a(agreement)) => {
+            chain_time >= agreement.leg(leg).expiry
+        }
+        (Publish::Reclaim { .. }, Terms::V1b(agreement)) => chain_time >= agreement.nom.expiry,
+        (Publish::Unlock { .. }, Terms::V1a(agreement)) if role == Role::Alice => {
+            chain_time < agreement.alice_unlock_deadline()
+        }
+        (Publish::Unlock { .. }, Terms::V1b(agreement)) if role == Role::Alice => {
+            chain_time < agreement.alice_unlock_deadline()
+        }
+        _ => true,
+    }
+}
+
 /// Execute `actions` until one changes the session. A transient error fails
 /// only its own action: the others still run, and the first such error is
 /// kept in `trouble`. Any other error stops at once.
@@ -646,6 +673,16 @@ impl<T: Transport> Runtime<T> {
 
     fn publish(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
         let intent = publish.intent();
+        if matches!(publish, Publish::Reclaim { .. } | Publish::Unlock { .. }) {
+            let head = self.client.frontier_momentum()?;
+            let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+            if !chain_permits(&self.terms, self.role(), publish, chain_time) {
+                self.notes.push(format!(
+                    "holding {intent:?}: the chain's time {chain_time} disagrees with the local clock {now}"
+                ));
+                return Ok(false);
+            }
+        }
         let prepared = self
             .journal
             .prepared_sends()
