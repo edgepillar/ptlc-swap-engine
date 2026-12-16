@@ -9,12 +9,24 @@
 //! again after its own restart. Delivery is at least once, and the session
 //! ignores repeats. Envelopes are signed, so the transport adds no
 //! authentication of its own.
+//!
+//! Anyone who reaches the listening port can connect, and the session's
+//! deadlines guard funds. So no connection may stall the runtime's round:
+//! - each connection is read for at most [`CONNECTION_BUDGET`] in total,
+//!   however slowly its bytes arrive;
+//! - one `receive` call reads at most [`MAX_CONNECTIONS`] connections within
+//!   [`RECEIVE_BUDGET`], and later connections wait in the backlog;
+//! - one delivery writes for at most [`TIMEOUT`] in total.
+//!
+//! A flood of connections can delay peer messages. It cannot delay the
+//! round's chain actions, and the actions that settle or refund a funded
+//! leg need no peer message.
 
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::mailbox::Transport;
@@ -22,7 +34,52 @@ use crate::peer::envelope::{Envelope, MAX_ENVELOPE};
 
 /// Envelopes accepted from one connection.
 const MAX_LINES: usize = 64;
-const TIMEOUT: Duration = Duration::from_secs(2);
+/// Connections read in one `receive` call.
+pub const MAX_CONNECTIONS: usize = 16;
+/// The longest one connection is read.
+pub const CONNECTION_BUDGET: Duration = Duration::from_secs(1);
+/// The longest one `receive` call reads.
+pub const RECEIVE_BUDGET: Duration = Duration::from_secs(2);
+/// The connect timeout, and the longest one delivery writes.
+pub const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A stream whose reads and writes all end by `deadline`. A plain socket
+/// timeout bounds each call, not their sum, so a peer that sends or accepts
+/// one byte at a time could otherwise hold a connection open indefinitely.
+struct Bounded {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Bounded {
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Bounded {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        self.stream.set_write_timeout(Some(left))?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
 
 pub struct TcpTransport {
     listener: TcpListener,
@@ -56,26 +113,29 @@ impl TcpTransport {
                 .to_socket_addrs()?
                 .next()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "peer address"))?;
-            let mut stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
-            stream.set_write_timeout(Some(TIMEOUT))?;
+            let stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
+            let mut stream = Bounded {
+                stream,
+                deadline: Instant::now() + TIMEOUT,
+            };
             for line in &self.outbox {
                 stream.write_all(line)?;
             }
             stream.flush()?;
-            stream.shutdown(Shutdown::Write)
+            stream.stream.shutdown(Shutdown::Write)
         })();
         if delivered.is_ok() {
             self.outbox.clear();
         }
     }
 
-    fn read_connection(stream: TcpStream) -> Vec<Envelope> {
-        if stream.set_nonblocking(false).is_err() || stream.set_read_timeout(Some(TIMEOUT)).is_err()
-        {
+    /// The envelopes one connection sends by `deadline`.
+    fn read_connection(stream: TcpStream, deadline: Instant) -> Vec<Envelope> {
+        if stream.set_nonblocking(false).is_err() {
             return Vec::new();
         }
         let limit = (MAX_LINES * (MAX_ENVELOPE + 1)) as u64;
-        let mut reader = BufReader::new(stream.take(limit));
+        let mut reader = BufReader::new(Bounded { stream, deadline }.take(limit));
         let mut envelopes = Vec::new();
         let mut line = Vec::new();
         while envelopes.len() < MAX_LINES {
@@ -106,10 +166,18 @@ impl Transport for TcpTransport {
 
     fn receive(&mut self) -> io::Result<Vec<Envelope>> {
         self.flush();
+        let budget = Instant::now() + RECEIVE_BUDGET;
         let mut envelopes = Vec::new();
-        loop {
+        for _ in 0..MAX_CONNECTIONS {
+            let now = Instant::now();
+            if now >= budget {
+                break;
+            }
             match self.listener.accept() {
-                Ok((stream, _)) => envelopes.extend(Self::read_connection(stream)),
+                Ok((stream, _)) => {
+                    let deadline = budget.min(now + CONNECTION_BUDGET);
+                    envelopes.extend(Self::read_connection(stream, deadline));
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error),
             }
