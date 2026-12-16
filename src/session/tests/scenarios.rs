@@ -102,6 +102,35 @@ fn both_reclaim_when_alice_never_unlocks() {
     assert_eq!(unlocks_on_chain(&sim), 0);
 }
 
+/// The node holds Alice's Unlock but never confirms it. Bob learns `t` from
+/// the unconfirmed send and unlocks the long leg. The dropped Unlock does not
+/// keep him from reclaiming the short leg past its expiry. Alice revealed `t`
+/// without being paid: the agreement assumes a send is confirmed within
+/// `confirm`, and this run breaks that assumption.
+#[test]
+fn bob_reclaims_after_the_node_drops_alices_unlock() {
+    let mut sim = Sim::new(START);
+    sim.chain.drop_unlocks_by = Some(ALICE_ACCOUNT);
+    sim.run(UNTIL);
+    assert!(sim.done(), "unfinished at {}", sim.now);
+    assert!(sim.chain.entries.is_empty());
+    assert_eq!(unlocks_on_chain(&sim), 1);
+    assert_eq!(
+        leg_outcome(&sim, ALICE_ACCOUNT),
+        Some(Outcome::Unlocked),
+        "Bob unlocks the long leg"
+    );
+    assert_eq!(leg_outcome(&sim, BOB_ACCOUNT), Some(Outcome::Reclaimed));
+    assert_eq!(
+        sim.summary(Role::Bob),
+        done(LegEnd::Redeemed, LegEnd::Reclaimed)
+    );
+    assert_eq!(
+        sim.summary(Role::Alice),
+        done(LegEnd::Redeemed, LegEnd::Reclaimed)
+    );
+}
+
 #[test]
 fn alice_does_not_unlock_after_her_deadline() {
     let mut sim = Sim::new(START);

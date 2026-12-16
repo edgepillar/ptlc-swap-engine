@@ -750,6 +750,57 @@ fn each_v1b_deadline_holds_on_both_sides() {
 }
 
 #[test]
+fn bob_reclaims_the_nom_leg_unless_alice_s_unlock_was_confirmed_in_time() {
+    let from = bitcoin_agreement().reclaim_from();
+    let waiting = advanced(Role::Bob, 8);
+    // An Unlock the node dropped after Bob saw it unconfirmed does not hold
+    // back his Reclaim. Bob still learned `t` from it.
+    let mut dropped = waiting.clone();
+    dropped.apply(&nom_unlock(None), T0).unwrap();
+    assert!(!publishes(&tick(&dropped, from - 1), Intent::ReclaimShort));
+    let dropped = tick(&dropped, from);
+    assert!(publishes(&dropped, Intent::ReclaimShort));
+    assert!(publishes(&dropped, Intent::ClaimBitcoin));
+
+    let mut in_time = waiting.clone();
+    in_time.apply(&nom_unlock(Some(E - 1)), T0).unwrap();
+    assert!(!publishes(&tick(&in_time, from), Intent::ReclaimShort));
+
+    // Once the entry is gone, the contract's verdict on the Reclaim names
+    // the outcome.
+    let reclaim = [0x57; 32];
+    let mut gone = tick(&waiting, from);
+    for event in [
+        Event::Prepared {
+            intent: Intent::ReclaimShort,
+            hash: reclaim,
+            signed: Vec::new(),
+        },
+        Event::Entry {
+            leg: LegId::Short,
+            id: NOM_ID,
+            entry: None,
+        },
+    ] {
+        assert_eq!(gone.apply(&event, from), Ok(true), "{event:?}");
+    }
+    assert!(gone.actions().contains(&W(Watch::Verdict {
+        intent: Intent::ReclaimShort,
+        hash: reclaim,
+    })));
+    assert_eq!(gone.summary().short, LegEnd::Open);
+    for (executed, end) in [(true, LegEnd::Reclaimed), (false, LegEnd::Redeemed)] {
+        let mut decided = gone.clone();
+        let verdict = Event::Verdict {
+            intent: Intent::ReclaimShort,
+            executed,
+        };
+        assert_eq!(decided.apply(&verdict, from), Ok(true));
+        assert_eq!(decided.summary().short, end);
+    }
+}
+
+#[test]
 fn bob_refuses_a_claim_offer_that_does_not_verify() {
     let accepted = advanced(Role::Bob, 1);
     let Body::BtcFunded {

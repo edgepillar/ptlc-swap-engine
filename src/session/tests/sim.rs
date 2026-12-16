@@ -89,6 +89,11 @@ pub(super) struct Chain {
     pub entries: BTreeMap<Hash, EntryView>,
     /// How each entry the contract held was removed.
     pub outcomes: BTreeMap<Hash, Outcome>,
+    /// Whether the contract executed each Reclaim send it received.
+    pub executed: BTreeMap<Hash, bool>,
+    /// The node holds this account's Unlock sends but never confirms them,
+    /// as if it dropped them after the peer saw them.
+    pub drop_unlocks_by: Option<Address>,
     /// Applied to each entry the model creates: a funder that cheats.
     pub tamper: Option<fn(&mut EntryView)>,
 }
@@ -123,6 +128,8 @@ impl Chain {
             sends: Vec::new(),
             entries: BTreeMap::new(),
             outcomes: BTreeMap::new(),
+            executed: BTreeMap::new(),
+            drop_unlocks_by: None,
             tamper: None,
         }
     }
@@ -180,7 +187,9 @@ impl Chain {
         let mut due: Vec<usize> = (0..self.sends.len())
             .filter(|index| {
                 let send = &self.sends[*index];
-                send.confirmed.is_none() && send.due <= now
+                let dropped = self.drop_unlocks_by == Some(send.sender)
+                    && matches!(send.op, Op::Unlock { .. });
+                send.confirmed.is_none() && send.due <= now && !dropped
             })
             .collect();
         due.sort_by_key(|index| (self.sends[*index].due, *index));
@@ -223,13 +232,14 @@ impl Chain {
                 }
             }
             Op::Reclaim { id } => {
-                let Some(entry) = self.entries.get(id) else {
-                    return;
-                };
-                if timestamp >= entry.expiration_time && entry.creator == send.sender {
+                let executed = self.entries.get(id).is_some_and(|entry| {
+                    timestamp >= entry.expiration_time && entry.creator == send.sender
+                });
+                if executed {
                     self.entries.remove(id);
                     self.outcomes.insert(*id, Outcome::Reclaimed);
                 }
+                self.executed.insert(send.hash, executed);
             }
         }
     }
@@ -586,6 +596,12 @@ impl Sim {
                     ),
                     None => (false, true),
                 }
+            }
+            // The contract receives a send when it is confirmed. One that is
+            // unconfirmed once its entry is gone can only be refused.
+            Action::Watch(Watch::Verdict { intent, hash }) => {
+                let executed = self.chain.executed.get(&hash).copied().unwrap_or(false);
+                self.feed(role, Event::Verdict { intent, executed })
             }
             Action::Watch(Watch::Unlocks { leg, id }) => {
                 let mut changed = false;

@@ -486,22 +486,65 @@ fn funders_reclaim_only_from_expiry_plus_skew() {
         ] {
             assert_eq!(open.apply(&event, from), Ok(true), "{role:?}");
         }
-        let summary = open.summary();
-        let end = match leg {
-            LegId::Long => summary.long,
-            LegId::Short => summary.short,
+        let end = |session: &Session| {
+            let summary = session.summary();
+            match leg {
+                LegId::Long => summary.long,
+                LegId::Short => summary.short,
+            }
         };
-        assert_eq!(end, LegEnd::Reclaimed, "{role:?}");
+        // The entry is gone, but the peer's Unlock may have been received
+        // first: the contract's verdict on the Reclaim decides.
+        let verdict = W(Watch::Verdict {
+            intent,
+            hash: reclaim,
+        });
+        assert!(open.actions().contains(&verdict), "{role:?}");
+        assert_eq!(end(&open), LegEnd::Open, "{role:?}");
+
+        let mut executed = open.clone();
+        assert_eq!(executed.apply(&verdict_event(intent, true), from), Ok(true));
+        assert!(!executed.actions().contains(&verdict), "{role:?}");
+        assert_eq!(end(&executed), LegEnd::Reclaimed, "{role:?}");
+        assert_eq!(
+            executed.clone().apply(&verdict_event(intent, false), from),
+            Err(Fault::Conflict)
+        );
+
+        let mut refused = open.clone();
+        assert_eq!(refused.apply(&verdict_event(intent, false), from), Ok(true));
+        assert_eq!(end(&refused), LegEnd::Redeemed, "{role:?}");
+
+        // No verdict is taken before the entry is gone.
+        let mut live = tick(&funded, from);
+        live.apply(&prepared(intent, reclaim), from).unwrap();
+        assert_eq!(
+            live.apply(&verdict_event(intent, true), from),
+            Err(Fault::Unrequested)
+        );
     }
 }
 
+fn verdict_event(intent: Intent, executed: bool) -> Event {
+    Event::Verdict { intent, executed }
+}
+
 #[test]
-fn bob_reclaims_only_when_no_unlock_can_still_execute() {
+fn bob_reclaims_unless_an_unlock_was_confirmed_in_time() {
     let from = agreement().reclaim_from(LegId::Short);
     let funded = advanced(Role::Bob, 7);
+    // The node may drop an Unlock that Bob saw unconfirmed. It cannot hold
+    // back his Reclaim, which the runtime publishes only once the chain is
+    // past the expiry. He still learned `t` from it.
     let mut unconfirmed = funded.clone();
     unconfirmed.apply(&short_unlock(None), T0).unwrap();
-    assert!(!publishes(&tick(&unconfirmed, from), Intent::ReclaimShort));
+    assert!(!publishes(
+        &tick(&unconfirmed, from - 1),
+        Intent::ReclaimShort
+    ));
+    let dropped = tick(&unconfirmed, from);
+    assert!(publishes(&dropped, Intent::ReclaimShort));
+    assert!(publishes(&dropped, Intent::UnlockLong));
 
     let mut in_time = unconfirmed.clone();
     in_time.apply(&short_unlock(Some(E_SHORT - 1)), T0).unwrap();
