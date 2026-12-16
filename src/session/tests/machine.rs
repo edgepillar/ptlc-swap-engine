@@ -325,6 +325,46 @@ fn bob_completes_the_long_signature_from_the_short_unlock() {
     assert_eq!(signature, Some(completed(LegId::Long)));
 }
 
+/// Alice need not unlock the short leg herself. A ProxyUnlock from any
+/// account, in any encoding the contract reads, pays her as well. Bob must
+/// extract `t` from it, or Alice would hold both legs.
+#[test]
+fn bob_extracts_t_from_a_proxy_unlock_by_any_account() {
+    let relayer = account(0x3c);
+    let signature = completed(LegId::Short);
+    let proxy =
+        abi::proxy_unlock(&SHORT_ID, &ALICE_ACCOUNT, PointType::Bip340, &signature).unwrap();
+    // go-zenon ignores the first 12 bytes of an address word.
+    let mut padded = proxy.clone();
+    padded[4 + 32..4 + 44].fill(0xff);
+    let send = |sender, data| Event::UnlockSend {
+        leg: LegId::Short,
+        hash: [0x3d; 32],
+        sender,
+        amount: [0; 32],
+        data,
+        confirmed_at: None,
+    };
+    let completes = |bob: &Session| {
+        bob.actions().contains(&P(Publish::Unlock {
+            leg: LegId::Long,
+            entry_id: LONG_ID,
+            witness: Witness::Signature(completed(LegId::Long)),
+        }))
+    };
+    for (sender, data) in [(relayer, proxy), (ALICE_ACCOUNT, padded)] {
+        let mut bob = advanced(Role::Bob, 7);
+        assert!(!completes(&bob));
+        assert_eq!(bob.apply(&send(sender, data), T0), Ok(true));
+        assert!(completes(&bob));
+    }
+    // A ProxyUnlock that names another destination cannot unlock the entry.
+    let elsewhere = abi::proxy_unlock(&SHORT_ID, &relayer, PointType::Bip340, &signature).unwrap();
+    let mut bob = advanced(Role::Bob, 7);
+    bob.apply(&send(ALICE_ACCOUNT, elsewhere), T0).unwrap();
+    assert!(!completes(&bob));
+}
+
 #[test]
 fn alice_funds_only_before_her_funding_deadline() {
     let deadline = agreement().alice_fund_deadline();

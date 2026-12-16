@@ -34,7 +34,13 @@ use std::{
 use ptlc_swap_engine::{
     btc::BitcoinClient,
     http::Limits,
-    nom::{QSR, client::NomClient},
+    nom::{
+        PTLC_CONTRACT, QSR, ZNN,
+        abi::{self, PointType},
+        block::{Account, Template, USER_SEND},
+        client::NomClient,
+        pow,
+    },
     peer::envelope::Envelope,
     runtime::{
         Progress, Runtime,
@@ -42,7 +48,7 @@ use ptlc_swap_engine::{
         mailbox::{Mailbox, Transport},
     },
     session::{
-        LegEnd, Role,
+        Action, Intent, LegEnd, LegId, Publish, Role, Witness,
         agreement::{
             BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, NomLeg, Party, Terms,
             VERSION,
@@ -176,12 +182,18 @@ impl Transport for Delayed {
 
 struct Swap {
     alice: Runtime<Mailbox>,
+    alice_directory: PathBuf,
     bob_directory: PathBuf,
     mailbox: PathBuf,
     agreement: BitcoinAgreement,
 }
 
 fn propose() -> Swap {
+    propose_expiring(300)
+}
+
+/// As [`propose`], with the NoM entry expiring `lead` seconds from now.
+fn propose_expiring(lead: i64) -> Swap {
     let alice_directory = directory("alice");
     let bob_directory = directory("bob");
     let mailbox = directory("mailbox");
@@ -202,7 +214,7 @@ fn propose() -> Swap {
     .card();
     let alice = alice_keys.card();
     let client = nom();
-    let expiry = unix_now() + 300;
+    let expiry = unix_now() + lead;
     let agreement = BitcoinAgreement {
         version: VERSION,
         session: random().unwrap(),
@@ -256,6 +268,7 @@ fn propose() -> Swap {
     .unwrap();
     Swap {
         alice,
+        alice_directory,
         bob_directory,
         mailbox,
         agreement,
@@ -380,4 +393,105 @@ fn both_refund_when_alice_misses_her_deadline() {
     );
     assert_eq!(ends(&alice), (LegEnd::Reclaimed, LegEnd::NotFunded));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::LeftOpen, LegEnd::Reclaimed));
+}
+
+/// Publish `data` to the PTLC contract from `account`, which pays with proof
+/// of work, and wait for the send's confirmation.
+fn send_with_work(account: &Account, data: Vec<u8>) {
+    let client = nom();
+    let chain_id = client.frontier_momentum().unwrap().chain_id;
+    let position = client.next_position(chain_id, &account.address()).unwrap();
+    let quote = client
+        .plasma_quote(&account.address(), USER_SEND, &PTLC_CONTRACT, &data)
+        .unwrap();
+    let work = quote
+        .work_with_margin()
+        .expect("a new account pays with work");
+    let nonce = pow::solve(
+        &pow::data_hash(&account.address(), &position.previous_hash),
+        work.difficulty,
+        0,
+        thread::available_parallelism().map_or(1, |threads| threads.get()),
+    );
+    let template = Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, data);
+    let block = account
+        .sign(template.with_work(work.fused, work.difficulty, nonce))
+        .unwrap();
+    client.publish(&block).unwrap();
+    for _ in 0..60 {
+        if client
+            .account_block(&block.hash())
+            .unwrap()
+            .is_some_and(|block| block.confirmation.is_some())
+        {
+            return;
+        }
+        sleep(POLL);
+    }
+    panic!("the relayed send was not confirmed");
+}
+
+/// Alice need not unlock the NoM entry from her own account. Here she
+/// withholds her Unlock, and a new account with no history publishes `t` as
+/// a ProxyUnlock, paying with proof of work. The contract pays Alice all the
+/// same. Bob must find the send among the contract's receives, extract `t`
+/// and claim the bitcoin before Alice can refund it.
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn bob_claims_after_a_proxy_unlock_by_another_account() {
+    let _serial = SERIAL.lock().unwrap();
+    let _miner = Miner::start();
+    // The relayer's search can take a minute on a slow machine.
+    let mut swap = propose_expiring(600);
+    swap.alice.withhold(Intent::UnlockShort);
+    let scalar = *Keystore::open(&swap.alice_directory)
+        .unwrap()
+        .adaptor_scalar()
+        .unwrap();
+    let relayer = Account::from_seed(&mut random().unwrap());
+    let limit = i64::from(swap.agreement.bitcoin.locktime) + 300;
+    let mut bob: Option<Runtime<Mailbox>> = None;
+    let mut relayed = false;
+    let bob_progress = loop {
+        round("alice", &mut swap.alice);
+        let request = swap
+            .alice
+            .session()
+            .actions()
+            .into_iter()
+            .find_map(|action| match action {
+                Action::Publish(Publish::Unlock {
+                    leg: LegId::Short,
+                    entry_id,
+                    witness: Witness::Scalar,
+                }) => Some(entry_id),
+                _ => None,
+            });
+        if let (false, Some(entry_id)) = (relayed, request) {
+            let data = abi::proxy_unlock(
+                &entry_id,
+                &swap.agreement.alice.account,
+                PointType::Secp256k1Point,
+                &scalar,
+            )
+            .unwrap();
+            send_with_work(&relayer, data);
+            println!("relayer: published Alice's NoM Unlock as a ProxyUnlock");
+            relayed = true;
+        }
+        // The Offer leaves in Alice's first round.
+        if bob.is_none() {
+            bob = Some(accept(&swap, |mailbox| mailbox));
+        }
+        if let Some(runtime) = bob.as_mut() {
+            let progress = round("bob", runtime);
+            if progress.finished() {
+                break progress;
+            }
+        }
+        assert!(unix_now() < limit, "Bob did not finish in time");
+        sleep(POLL);
+    };
+    assert!(relayed, "Alice never asked to unlock the NoM entry");
+    assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
 }

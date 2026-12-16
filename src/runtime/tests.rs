@@ -424,3 +424,75 @@ mod chain_clock {
         assert!(!chain_permits(&terms, Role::Alice, nom, deadline));
     }
 }
+
+mod unlocks {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::{json, value::to_raw_value};
+
+    use crate::{
+        nom::{
+            Address, PLASMA_CONTRACT, PTLC_CONTRACT,
+            abi::{self, PointType},
+            client::ObservedBlock,
+            encode,
+        },
+        runtime::unlock_event,
+        session::{
+            Event, LegId,
+            tests::{ALICE_ACCOUNT, LONG_ID, SHORT_ID},
+        },
+    };
+
+    fn send(from: Address, to: Address, data: &[u8]) -> ObservedBlock {
+        let block = json!({
+            "blockType": 2,
+            "address": encode::address(&from),
+            "toAddress": encode::address(&to),
+            "amount": "0",
+            "data": STANDARD.encode(data),
+        });
+        ObservedBlock {
+            hash: [0x44; 32],
+            height: 7,
+            confirmation: None,
+            json: to_raw_value(&block).unwrap(),
+        }
+    }
+
+    fn sender(event: Option<Event>) -> Option<Address> {
+        match event? {
+            Event::UnlockSend { sender, .. } => Some(sender),
+            _ => None,
+        }
+    }
+
+    /// A ProxyUnlock may come from any account, so the runtime reports it
+    /// whoever sent it; the session decides whether it pays Alice.
+    #[test]
+    fn any_account_s_unlock_of_the_entry_is_reported() {
+        let relayer = [
+            0x00, 0x3c, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ];
+        let witness = [0x55; 64];
+        let proxy =
+            abi::proxy_unlock(&SHORT_ID, &ALICE_ACCOUNT, PointType::Bip340, &witness).unwrap();
+        let unlock = abi::unlock(&SHORT_ID, PointType::Bip340, &witness).unwrap();
+        let event =
+            |from, to, data: &[u8]| unlock_event(LegId::Short, &SHORT_ID, &send(from, to, data));
+        assert_eq!(sender(event(relayer, PTLC_CONTRACT, &proxy)), Some(relayer));
+        assert_eq!(
+            sender(event(ALICE_ACCOUNT, PTLC_CONTRACT, &proxy)),
+            Some(ALICE_ACCOUNT)
+        );
+        assert_eq!(
+            sender(event(relayer, PTLC_CONTRACT, &unlock)),
+            Some(relayer)
+        );
+        // Another contract, another entry or another method is no unlock.
+        assert!(event(relayer, PLASMA_CONTRACT, &proxy).is_none());
+        let other =
+            abi::proxy_unlock(&LONG_ID, &ALICE_ACCOUNT, PointType::Bip340, &witness).unwrap();
+        assert!(event(relayer, PTLC_CONTRACT, &other).is_none());
+        assert!(event(ALICE_ACCOUNT, PTLC_CONTRACT, &abi::reclaim(&SHORT_ID)).is_none());
+    }
+}

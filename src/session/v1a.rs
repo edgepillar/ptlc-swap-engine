@@ -24,7 +24,11 @@ use super::{
     agreement::{Agreement, Terms},
     message::{AbortReason, Body},
 };
-use crate::nom::{Address, Hash, amount_from_u128};
+use crate::nom::{
+    Address, Hash,
+    abi::{self, PointType},
+    amount_from_u128,
+};
 
 const BIP340_POINT_TYPE: u8 = 1;
 /// Valid short Unlock sends Bob tracks; later ones add nothing he needs.
@@ -880,11 +884,30 @@ impl Bob {
         if *amount != [0; 32] || self.unlocks.len() == MAX_UNLOCKS {
             return Ok(());
         }
+        // Read the call as the contract does, so that no encoding it accepts
+        // hides the secret, then give ptlc-crypto-core its canonical packing.
+        // An Unlock pays its sender; a ProxyUnlock, from any account, pays
+        // the destination it names.
+        let Some(decoded) = abi::decode_unlock(data).filter(|call| call.id == short_id) else {
+            return Ok(());
+        };
+        let canonical = match decoded.destination {
+            None => abi::unlock(&decoded.id, PointType::Bip340, &decoded.witness),
+            Some(destination) => abi::proxy_unlock(
+                &decoded.id,
+                &destination,
+                PointType::Bip340,
+                &decoded.witness,
+            ),
+        };
+        let Ok(canonical) = canonical else {
+            return Ok(());
+        };
         let call = UnlockCall {
             chain_id: self.agreement.chain_id,
             contract: PTLC_CONTRACT,
             sender: *sender,
-            data,
+            data: &canonical,
         };
         let Some(secret) = extract(&self.agreement, LegId::Short, &short_id, &short_pre, &call)
         else {

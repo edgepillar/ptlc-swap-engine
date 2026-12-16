@@ -15,6 +15,8 @@ use super::{Address, Hash, TokenStandard, encode};
 
 pub const USER_SEND: u64 = 2;
 pub const USER_RECEIVE: u64 = 3;
+/// go-zenon's `BlockTypeContractReceive`: an embedded contract receiving a send.
+pub const CONTRACT_RECEIVE: u64 = 5;
 /// Largest call data the core verifier accepts.
 pub const MAX_DATA: usize = 4096;
 
