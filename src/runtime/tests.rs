@@ -394,6 +394,49 @@ mod chain_clock {
     }
 
     #[test]
+    fn funders_create_only_while_the_chain_is_before_their_deadline() {
+        let create = |leg| Publish::Create { leg };
+        let v1a = agreement();
+        let (alice_by, bob_by) = (v1a.alice_fund_deadline(), v1a.bob_fund_deadline());
+        let terms = Terms::V1a(v1a);
+        assert!(chain_permits(
+            &terms,
+            Role::Alice,
+            create(LegId::Long),
+            alice_by - 1
+        ));
+        assert!(!chain_permits(
+            &terms,
+            Role::Alice,
+            create(LegId::Long),
+            alice_by
+        ));
+        assert!(chain_permits(
+            &terms,
+            Role::Bob,
+            create(LegId::Short),
+            bob_by - 1
+        ));
+        assert!(!chain_permits(
+            &terms,
+            Role::Bob,
+            create(LegId::Short),
+            bob_by
+        ));
+
+        let v1b = bitcoin_agreement();
+        let by = v1b.bob_fund_deadline();
+        let terms = Terms::V1b(v1b);
+        assert!(chain_permits(
+            &terms,
+            Role::Bob,
+            create(LegId::Short),
+            by - 1
+        ));
+        assert!(!chain_permits(&terms, Role::Bob, create(LegId::Short), by));
+    }
+
+    #[test]
     fn alice_unlocks_only_while_the_chain_is_before_her_deadline() {
         let unlock = |leg, entry_id, witness| Publish::Unlock {
             leg,
@@ -409,12 +452,6 @@ mod chain_clock {
         // Bob's Unlock reveals nothing new: the chain's time never holds it.
         let long = unlock(LegId::Long, LONG_ID, Witness::Signature([0; 64]));
         assert!(chain_permits(&terms, Role::Bob, long, E_LONG + 1_000));
-        assert!(chain_permits(
-            &terms,
-            Role::Alice,
-            Publish::Create { leg: LegId::Long },
-            E_LONG
-        ));
 
         let v1b = bitcoin_agreement();
         let deadline = v1b.alice_unlock_deadline();
@@ -528,5 +565,52 @@ mod entries {
         assert!(!deep_enough(Some(&create(Some(1))), 2));
         assert!(deep_enough(Some(&create(Some(2))), 2));
         assert!(deep_enough(Some(&create(Some(9))), 2));
+    }
+}
+
+mod payouts {
+    use serde_json::{json, value::to_raw_value};
+
+    use crate::{
+        nom::{Address, PTLC_CONTRACT, client::ObservedBlock, encode},
+        runtime::first_payout,
+    };
+
+    fn send(from: Address, tag: u8) -> ObservedBlock {
+        ObservedBlock {
+            hash: [tag; 32],
+            height: 1,
+            confirmation: None,
+            json: to_raw_value(&json!({"address": encode::address(&from)})).unwrap(),
+        }
+    }
+
+    /// Dust from other accounts may fill whole pages before the payout.
+    #[test]
+    fn a_payout_is_found_behind_pages_of_other_sends() {
+        let dust = [
+            0x00, 0x77, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ];
+        let mut read = Vec::new();
+        let found = first_payout(|page| {
+            read.push(page);
+            Ok(match page {
+                0 => (0..50).map(|_| send(dust, 1)).collect(),
+                1 => vec![send(dust, 1), send(PTLC_CONTRACT, 9), send(dust, 1)],
+                _ => unreachable!("read past the payout"),
+            })
+        });
+        assert_eq!(found.unwrap(), Some([9; 32]));
+        assert_eq!(read, [0, 1]);
+
+        // A short page ends the search.
+        let mut read = Vec::new();
+        let none = first_payout(|page| {
+            read.push(page);
+            let count = if page == 0 { 50 } else { 3 };
+            Ok((0..count).map(|_| send(dust, 1)).collect())
+        });
+        assert_eq!(none.unwrap(), None);
+        assert_eq!(read, [0, 1]);
     }
 }

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
-description = "Offline recovery journal for fixed-recipient NoM swaps"
+description = "Two-party PTLC swap engine for Zenon NoM and Bitcoin on local development networks"
 publish = false
 
 [dependencies]

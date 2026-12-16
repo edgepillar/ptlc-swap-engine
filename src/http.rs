@@ -10,7 +10,7 @@ use std::{
     fmt,
     io::{self, Read, Write},
     net::{TcpStream, ToSocketAddrs},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
@@ -118,7 +118,12 @@ fn port_after(tail: &str) -> Result<u16, HttpError> {
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub connect_timeout: Duration,
+    /// The longest one read or write may wait.
     pub io_timeout: Duration,
+    /// The longest one request may take after connecting, however slowly
+    /// its bytes arrive. The runtime's round waits for it, and the round
+    /// drives actions that have deadlines.
+    pub request_timeout: Duration,
     pub max_body: usize,
 }
 
@@ -127,8 +132,48 @@ impl Default for Limits {
         Self {
             connect_timeout: Duration::from_secs(5),
             io_timeout: Duration::from_secs(30),
+            request_timeout: Duration::from_secs(60),
             max_body: 8 << 20,
         }
+    }
+}
+
+/// A stream whose calls each wait at most `io_timeout`, and whose calls
+/// together end by `deadline`. A per-call timeout alone would let a server
+/// that sends one byte at a time hold a request open indefinitely.
+struct Deadline {
+    stream: TcpStream,
+    io_timeout: Duration,
+    deadline: Instant,
+}
+
+impl Deadline {
+    fn timeout(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(left.min(self.io_timeout))
+    }
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let timeout = self.timeout()?;
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for Deadline {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let timeout = self.timeout()?;
+        self.stream.set_write_timeout(Some(timeout))?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
     }
 }
 
@@ -167,7 +212,11 @@ pub fn post_json(
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
-    let mut stream = connect(endpoint, limits)?;
+    let mut stream = Deadline {
+        stream: connect(endpoint, limits)?,
+        io_timeout: limits.io_timeout,
+        deadline: Instant::now() + limits.request_timeout,
+    };
     stream
         .write_all(request.as_bytes())
         .and_then(|()| stream.write_all(body))
@@ -360,6 +409,8 @@ struct Dechunker {
     state: ChunkState,
     line: Vec<u8>,
     body: Vec<u8>,
+    /// Trailer bytes read so far, bounded like a response head.
+    trailer: usize,
 }
 
 impl Dechunker {
@@ -396,6 +447,12 @@ impl Dechunker {
                     };
                 }
                 ChunkState::Size | ChunkState::Trailer => {
+                    if matches!(self.state, ChunkState::Trailer) {
+                        self.trailer += 1;
+                        if self.trailer > MAX_HEAD_BYTES {
+                            return Err(HttpError::Malformed);
+                        }
+                    }
                     if byte != b'\n' {
                         if self.line.len() >= MAX_CHUNK_LINE_BYTES {
                             return Err(HttpError::Malformed);
