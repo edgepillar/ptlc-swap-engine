@@ -49,6 +49,7 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
 | Bob's limits hold against an adversarial Offer | `session::expectation` | Every limit at its boundary; `a_fee_that_burns_bob_s_output_is_refused`; `inflated_margins_cannot_shrink_bob_s_window` |
 | The contract receives sends in confirmation order and judges them by the confirming momentum | Relied on by the deadlines; go-zenon enforces it | Every live v1a scenario (`contract_rules_hold`) |
 | Atomicity under random confirmation and message delays, pauses and crashes | `session::v1a` | `random_schedules_keep_the_swap_atomic` |
+| v1b atomicity under random block intervals and transaction delays, one-block reorganizations that keep or drop a spend, message delays, pauses and crashes | `session::v1b` | `random_v1b_schedules_keep_the_swap_atomic` (model) |
 | Every crash point recovers | `session::journal`, runtime | `every_crash_point_still_*` (model); `tests/devnet_crash.rs` (live, both profiles) |
 | A journal is truncated only after an interrupted write; any other damage is refused | `session::journal::replay` | `every_cut_and_bit_flip_replays_only_to_a_recorded_state` |
 | An Unlock that the node dropped does not hold back the funder's Reclaim. Only an Unlock confirmed before the expiry does | `unlock_in_time` in `session::v1a` and `session::v1b`, with `runtime::chain_permits` | `bob_reclaims_after_the_node_drops_alices_unlock` (model); `bob_reclaims_unless_an_unlock_was_confirmed_in_time`; `bob_reclaims_the_nom_leg_unless_alice_s_unlock_was_confirmed_in_time` |

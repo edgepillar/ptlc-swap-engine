@@ -24,11 +24,11 @@ use crate::{
     },
 };
 
-const E: i64 = 1_800_000_000;
-const L: u32 = (E + 3_600) as u32;
-const T0: i64 = E - 10_000;
-const ALICE_BTC: [u8; 32] = [0x71; 32];
-const BOB_BTC: [u8; 32] = [0x72; 32];
+pub(super) const E: i64 = 1_800_000_000;
+pub(super) const L: u32 = (E + 3_600) as u32;
+pub(super) const T0: i64 = E - 10_000;
+pub(super) const ALICE_BTC: [u8; 32] = [0x71; 32];
+pub(super) const BOB_BTC: [u8; 32] = [0x72; 32];
 const NOM_ID: Hash = [0x53; 32];
 const UNLOCK: Hash = [0x54; 32];
 
@@ -40,7 +40,7 @@ fn x_only(secret: &[u8; 32]) -> [u8; 32] {
         .serialize()
 }
 
-fn alice_bitcoin() -> ptlc_crypto_core::signing::SigningKey {
+pub(super) fn alice_bitcoin() -> ptlc_crypto_core::signing::SigningKey {
     ptlc_crypto_core::signing::SigningKey::from_mut_bytes(&mut ALICE_BTC.clone()).unwrap()
 }
 
@@ -140,7 +140,7 @@ fn nom_entry() -> EntryView {
     }
 }
 
-const SECRET_T: [u8; 32] = [0x41; 32];
+pub(super) const SECRET_T: [u8; 32] = [0x41; 32];
 
 fn nom_unlock(confirmed_at: Option<i64>) -> Event {
     Event::UnlockSend {
