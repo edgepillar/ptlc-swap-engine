@@ -177,7 +177,10 @@ Every Bitcoin transaction is built, reviewed against the agreement and journaled
 
 A spend of the funding output counts once it is `bitcoin.confirmations` blocks deep. Until then both parties keep watching the output:
 - **Removed by a reorganization.** If a reorganization removes a shallower spend, the party whose claim or refund it was publishes it again.
-- **The other party's spend.** Its depth is counted from when the party first saw it in a block. Bob's claim has a txid fixed by its template. Alice's refund leaf takes any transaction she signs, so Bob does not know her refund's txid in advance.
+- **Which spend, and how deep.** The runtime finds the spending transaction among the newest `bitcoin.confirmations` blocks. It reports whether that transaction is the party's own claim or refund, and its depth.
+  - A spend deeper than that is the party's own exactly when its own transaction is that deep.
+  - It reads all of this between two reads of the best block hash, and tries again in the next round if a block arrived meanwhile.
+  - Bob does not need to know the txid of Alice's refund, which her refund leaf lets her sign in any form.
 
 | Rule | Value |
 | --- | --- |

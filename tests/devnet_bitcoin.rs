@@ -604,60 +604,52 @@ fn bob_bumps_a_stuck_claim_with_a_child() {
 /// is `bitcoin.confirmations` deep. Bob does not finish early. He follows the
 /// node, publishes the claim again while no block spends the output, and
 /// finishes once the claim is deep in the new chain.
+///
+/// The test mines one block per round itself, between the parties' rounds,
+/// so that no block can arrive while it sets the reorganization up.
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_follows_a_reorganization_that_removes_his_claim() {
     let _serial = SERIAL.lock().unwrap();
-    let miner = Miner::start();
-    let mut swap = propose();
-    let limit = i64::from(swap.agreement.bitcoin.locktime);
     let node = bitcoin(None);
     let address = bitcoin(Some("alice"))
         .wallet_call("getnewaddress", json!(["", "bech32m"]))
         .unwrap();
+    let mine = || node.call("generatetoaddress", json!([1, address])).unwrap();
+    let mut swap = propose();
+    let limit = i64::from(swap.agreement.bitcoin.locktime);
     let mut bob: Option<Runtime<Mailbox>> = None;
     let (mut reorganized, mut republished) = (false, false);
-    let bob_progress =
-        loop {
-            round("alice", &mut swap.alice);
-            if bob.is_none() {
-                bob = Some(accept(&swap, |mailbox| mailbox));
-            }
-            let runtime = bob.as_mut().unwrap();
-            // Mine by hand from the moment Bob publishes his claim.
-            let claiming =
-                !reorganized
-                    && runtime.session().actions().iter().any(|action| {
-                        matches!(action, Action::Publish(Publish::ClaimBitcoin { .. }))
-                    });
-            if claiming {
-                miner.pause();
-            }
+    let bob_progress = loop {
+        round("alice", &mut swap.alice);
+        if bob.is_none() {
+            bob = Some(accept(&swap, |mailbox| mailbox));
+        }
+        let runtime = bob.as_mut().unwrap();
+        let progress = round("bob", runtime);
+        if let (false, Some(_)) = (reorganized, claim_txid(runtime)) {
+            // One block holds the claim: not deep enough for Bob to finish.
+            let block = mine()[0].as_str().unwrap().to_owned();
             let progress = round("bob", runtime);
-            if let (false, Some(_)) = (reorganized, claim_txid(runtime)) {
-                // One block holds the claim: not deep enough for Bob to finish.
-                let blocks = node.call("generatetoaddress", json!([1, address])).unwrap();
-                let block = blocks[0].as_str().unwrap().to_owned();
-                let progress = round("bob", runtime);
-                assert!(!progress.finished(), "Bob finished at one confirmation");
-                node.call("invalidateblock", json!([block])).unwrap();
-                println!("test: invalidated block {} holding the claim", &block[..12]);
-                reorganized = true;
-                round("bob", runtime);
-                republished =
-                    runtime.session().actions().iter().any(|action| {
-                        matches!(action, Action::Publish(Publish::ClaimBitcoin { .. }))
-                    });
-            }
-            if claiming {
-                miner.resume();
-            }
-            if progress.finished() {
-                break progress;
-            }
-            assert!(unix_now() < limit, "the claim was not mined again before L");
-            sleep(POLL);
-        };
+            assert!(!progress.finished(), "Bob finished at one confirmation");
+            node.call("invalidateblock", json!([block])).unwrap();
+            println!("test: invalidated block {} holding the claim", &block[..12]);
+            reorganized = true;
+            round("bob", runtime);
+            republished = runtime
+                .session()
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Publish(Publish::ClaimBitcoin { .. })));
+        } else {
+            mine();
+        }
+        if progress.finished() {
+            break progress;
+        }
+        assert!(unix_now() < limit, "the claim was not mined again before L");
+        sleep(POLL);
+    };
     assert!(reorganized, "Bob never claimed");
     assert!(republished, "Bob did not publish the claim again");
     assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));

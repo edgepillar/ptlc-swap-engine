@@ -14,9 +14,13 @@
 //! or mined is refused, and the node forgets it.
 //!
 //! With reorganizations on, a block that holds a spend may be replaced
-//! before the next block: the spend loses its block, and the node either
-//! keeps it in the mempool or forgets it. Such a reorganization is one
-//! block deep, within the agreement's `bitcoin.confirmations` of two.
+//! before the next block. The spend loses its block, and the node either
+//! forgets it or keeps it in the mempool until a later block. Such a
+//! reorganization is one block deep. A run draws `bitcoin.confirmations`
+//! from one to three, and reorganizations happen only with two or more.
+//!
+//! The Funding watch reports the spend as the runtime finds it: whether it
+//! is the watching role's own claim or refund, and its depth.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +42,7 @@ use super::{
 use crate::{
     nom::abi::{self, PointType},
     session::{
-        Action, Draft, Event, Intent, LegEnd, Publish, Session, Summary, Watch,
+        Action, Draft, Event, Intent, LegEnd, OutputSpend, Publish, Session, Summary, Watch,
         agreement::BitcoinAgreement, journal::SessionJournal, message::Body, v1b,
     },
 };
@@ -222,17 +226,20 @@ impl Btc {
         }
     }
 
-    /// Take the tip block away. Its spend goes back to the mempool, or the
-    /// node forgets it.
+    /// Take the tip block away. The node forgets its spend, or keeps it in
+    /// the mempool for a block after the replacement, so the spend reappears
+    /// one block higher.
     fn reorganize(&mut self) {
         let tip = self.tip();
         self.blocks.pop();
         let forget = self.rng.one_in(2);
+        let later = self.next + 1;
         for tx in &mut self.txs {
             if tx.height == Some(tip) {
                 tx.height = None;
                 if Self::spends(tx.kind) {
                     self.spender = None;
+                    tx.ready = tx.ready.max(later);
                 }
             }
         }
@@ -240,6 +247,14 @@ impl Btc {
             self.txs
                 .retain(|tx| !(Self::spends(tx.kind) && tx.height.is_none()));
         }
+    }
+
+    /// The spend of the funding output in the chain, and its depth.
+    fn spend(&self) -> Option<(Kind, u32)> {
+        self.txs.iter().find_map(|tx| {
+            let height = tx.height.filter(|_| Self::spends(tx.kind))?;
+            Some((tx.kind, u32::try_from(self.tip() - height + 1).unwrap()))
+        })
     }
 
     fn tip(&self) -> u64 {
@@ -373,8 +388,15 @@ pub(super) struct V1bSim {
 }
 
 impl V1bSim {
-    pub fn new(now: i64, seed: u64, bitcoin: ((i64, i64), (i64, i64)), most: i64) -> Self {
-        let agreement = bitcoin_agreement();
+    pub fn new(
+        now: i64,
+        seed: u64,
+        bitcoin: ((i64, i64), (i64, i64)),
+        most: i64,
+        required: u32,
+    ) -> Self {
+        let mut agreement = bitcoin_agreement();
+        agreement.bitcoin.confirmations = required;
         let mut alice = Runtime::new();
         alice.journal = Some(
             SessionJournal::create(&alice.directory, Role::Alice, Terms::V1b(agreement.clone()))
@@ -725,17 +747,31 @@ impl V1bSim {
                 )
             }
             // As the runtime does, report the output only once the node
-            // knows its transaction, and a spend only from a block.
+            // knows its transaction, and a spend only from a block, with
+            // whose it is and its depth up to the required one.
             Action::Watch(Watch::Funding { txid, vout }) => match self.btc.depth(&txid) {
                 Some(confirmations) => {
-                    let spent = confirmations > 0 && self.btc.spender.is_some();
+                    let own = match role {
+                        Role::Alice => Kind::Refund,
+                        Role::Bob => Kind::Claim,
+                    };
+                    let required = self.agreement.bitcoin.confirmations;
+                    let spend =
+                        self.btc
+                            .spend()
+                            .filter(|_| confirmations > 0)
+                            .map(|(kind, depth)| OutputSpend {
+                                own: kind == own,
+                                depth: depth.min(required),
+                            });
                     self.feed(
                         role,
                         Event::Funding {
                             txid,
                             vout,
                             confirmations,
-                            spent,
+                            spent: spend.is_some(),
+                            spend,
                         },
                     )
                 }
@@ -822,8 +858,10 @@ fn random_v1b_schedules_keep_the_swap_atomic() {
         let interval = (fastest, fastest + rng.range(0, 120));
         let delay = (0, btc_confirm - interval.1);
         let most = [5, 60, 600, 3_000][usize::try_from(rng.range(0, 3)).unwrap()];
-        let mut sim = V1bSim::new(start, seed, (interval, delay), most);
-        if rng.one_in(2) {
+        let required = u32::try_from(rng.range(1, 3)).unwrap();
+        let mut sim = V1bSim::new(start, seed, (interval, delay), most, required);
+        // A one-block reorganization is final only below two confirmations.
+        if required >= 2 && rng.one_in(2) {
             sim.btc.reorgs = 2;
         }
         if rng.one_in(2) {
@@ -836,14 +874,15 @@ fn random_v1b_schedules_keep_the_swap_atomic() {
         }
         for role in [Role::Alice, Role::Bob] {
             if rng.one_in(3) {
-                sim.runtime(role).crash_at = Some(usize::try_from(rng.range(1, 16)).unwrap());
+                sim.runtime(role).crash_at = Some(usize::try_from(rng.range(1, 40)).unwrap());
             }
         }
         sim.run(locktime + 10_000);
 
         let context = format!(
             "seed {seed}: start {start}, blocks {interval:?}, delays {delay:?}, messages up to \
-             {most} s, reorganizations left {}, pauses {:?} {:?}, crashes {:?} {:?}",
+             {most} s, {required} confirmations, reorganizations left {}, pauses {:?} {:?}, \
+             crashes {:?} {:?}",
             sim.btc.reorgs, sim.alice.pause, sim.bob.pause, sim.alice.crash_at, sim.bob.crash_at
         );
         let never_offered = !sim.bob.started
@@ -899,6 +938,11 @@ fn random_v1b_schedules_keep_the_swap_atomic() {
             if funded {
                 assert_eq!(sim.summary(Role::Alice).long, expected, "{context}");
             }
+            // Bob watches the output once he knows `t`, which he learns
+            // whenever Alice unlocked.
+            if nom == Some(Outcome::Unlocked) {
+                assert_eq!(sim.summary(Role::Bob).long, expected, "{context}");
+            }
         }
         *seen.entry(format!("{nom:?}/{bitcoin:?}")).or_default() += 1;
     }
@@ -915,7 +959,7 @@ fn random_v1b_schedules_keep_the_swap_atomic() {
 /// A short smoke run: a prompt schedule settles both legs.
 #[test]
 fn a_prompt_v1b_schedule_settles() {
-    let mut sim = V1bSim::new(T0, 7, ((60, 60), (0, 0)), 0);
+    let mut sim = V1bSim::new(T0, 7, ((60, 60), (0, 0)), 0, 2);
     sim.run(i64::from(L) + 10_000);
     assert!(sim.done(), "unfinished at {}", sim.now);
     assert_eq!(sim.nom.outcome, Some(Outcome::Unlocked));

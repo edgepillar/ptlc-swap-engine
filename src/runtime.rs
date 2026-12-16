@@ -52,8 +52,8 @@ use crate::{
     peer::envelope::{Envelope, EnvelopeError},
     rpc::{as_amount, as_bech32, decode64},
     session::{
-        Action, Draft, EntryView, Event, Fault, Intent, LegId, Publish, Role, Session, Summary,
-        Watch, Witness,
+        Action, Draft, EntryView, Event, Fault, Intent, LegId, OutputSpend, Publish, Role, Session,
+        Summary, Watch, Witness,
         agreement::Terms,
         journal::{JournalError, SessionJournal},
         message::Body,
@@ -558,19 +558,32 @@ impl<T: Transport> Runtime<T> {
             }
             Action::Watch(Watch::Funding { txid, vout }) => {
                 let node = self.bitcoin()?;
+                // Every answer below must describe one chain. Read the tip
+                // first and again at the end, and try again next round if a
+                // block arrived in between.
+                let tip = node.best_block_hash()?;
                 let Some(confirmations) = node.transaction_depth(&txid)? else {
                     return Ok(false);
                 };
                 // Only a spend in a block counts. The parties keep publishing
-                // their own spend until one is confirmed. A claim that dropped
-                // out of the mempool must not read as Alice's refund.
+                // their own spend until one is final. A claim that dropped out
+                // of the mempool must not read as Alice's refund.
                 let spent = confirmations > 0 && node.output_spent(&txid, vout)?;
+                let spend = if spent {
+                    Some(self.funding_spend(&tip, &txid, vout)?)
+                } else {
+                    None
+                };
+                if self.bitcoin()?.best_block_hash()? != tip {
+                    return Ok(false);
+                }
                 self.record(
                     Event::Funding {
                         txid,
                         vout,
                         confirmations,
                         spent,
+                        spend,
                     },
                     now,
                 )
@@ -584,6 +597,62 @@ impl<T: Transport> Runtime<T> {
 
     fn bitcoin(&self) -> Result<&BitcoinClient, RuntimeError> {
         self.bitcoin.as_ref().ok_or(RuntimeError::Network)
+    }
+
+    /// Which transaction spends the funding output on the chain that ends
+    /// at `tip`, and how deep: whether it is this role's own claim or
+    /// refund, and its depth up to the agreement's `bitcoin.confirmations`.
+    /// The newest blocks are read one by one. A spend deeper than that is
+    /// this role's own exactly when its own spend is that deep.
+    fn funding_spend(
+        &self,
+        tip: &str,
+        txid: &Hash,
+        vout: u32,
+    ) -> Result<OutputSpend, RuntimeError> {
+        use bitcoin::hashes::Hash as _;
+        let agreement = self.session().bitcoin_pair().ok_or(RuntimeError::Keys)?;
+        let required = agreement.bitcoin.confirmations;
+        let own_intent = match self.role() {
+            Role::Alice => Intent::RefundBitcoin,
+            Role::Bob => Intent::ClaimBitcoin,
+        };
+        let own = self
+            .journal
+            .prepared_sends()
+            .iter()
+            .find(|send| send.intent == own_intent)
+            .map(|send| send.hash);
+        let node = self.bitcoin()?;
+        let funding = crate::btc::txid_text(txid);
+        let mut hash = tip.to_owned();
+        for depth in 1..=required {
+            let block = node.block(&hash)?;
+            if let Some(spender) = spender_in_block(&block, &funding, vout) {
+                let spender = spender
+                    .parse::<bitcoin::Txid>()
+                    .map_err(|_| RuntimeError::Bitcoin(BitcoinRpcError::Response))?
+                    .to_byte_array();
+                return Ok(OutputSpend {
+                    own: Some(spender) == own,
+                    depth,
+                });
+            }
+            let Some(previous) = block["previousblockhash"].as_str() else {
+                break;
+            };
+            hash = previous.to_owned();
+        }
+        let own_deep = match own {
+            Some(own) => node
+                .transaction_depth(&own)?
+                .is_some_and(|depth| depth >= required),
+            None => false,
+        };
+        Ok(OutputSpend {
+            own: own_deep,
+            depth: required,
+        })
     }
 
     /// Bump the claim `txid` with a child once it has waited in the mempool
@@ -1375,6 +1444,19 @@ pub(crate) fn reclaim_verdict(block: Option<&ObservedBlock>, funder: &str) -> Op
                 })
             }),
     )
+}
+
+/// The txid of the transaction in `block`, as `getblock` prints it with
+/// verbosity 2, that spends `txid:vout`.
+pub(crate) fn spender_in_block(block: &Value, txid: &str, vout: u32) -> Option<String> {
+    block["tx"].as_array()?.iter().find_map(|transaction| {
+        let spends = transaction["vin"].as_array()?.iter().any(|input| {
+            input["txid"].as_str() == Some(txid) && input["vout"].as_u64() == Some(u64::from(vout))
+        });
+        spends
+            .then(|| transaction["txid"].as_str().map(str::to_owned))
+            .flatten()
+    })
 }
 
 /// Whether `block` is confirmed by at least `required` momentums.

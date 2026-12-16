@@ -31,8 +31,8 @@ use ptlc_crypto_core::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, Publish, Summary, Watch,
-    Witness as UnlockWitness,
+    Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, OutputSpend, Publish, Summary,
+    Watch, Witness as UnlockWitness,
     agreement::BitcoinAgreement,
     message::{AbortReason, Body},
     v1a::{ChainSend, Funded, Presence, requests_publish, requests_send, touches},
@@ -379,42 +379,34 @@ enum Settled {
 
 /// The funding output as the node last reported it. Unlike a latch, it
 /// follows the node through a reorganization: a spend counts as final only
-/// once it is `bitcoin.confirmations` blocks deep.
+/// once it is `bitcoin.confirmations` blocks deep. The runtime finds the
+/// spend and its depth in one view of the chain, so the session never
+/// combines answers from before and after a new block.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Output {
     /// A transaction in a block of the best chain spends the output.
     spent: bool,
-    /// The funding transaction's depth last reported.
-    depth: u32,
-    /// The funding depth when a spend other than this role's own was first
-    /// seen. The other spend is at least as deep as the blocks since.
-    other_since: Option<u32>,
+    /// Which transaction that is and how deep, capped at the required
+    /// depth. `None` while unknown.
+    spend: Option<OutputSpend>,
 }
 
 impl Output {
-    fn observe(&mut self, depth: u32, spent: bool, own: &BitcoinSend) {
-        self.depth = depth;
+    fn observe(&mut self, spent: bool, spend: Option<OutputSpend>, required: u32) {
         self.spent = spent;
-        self.refresh(own);
+        self.spend = spend.filter(|_| spent).map(|spend| OutputSpend {
+            own: spend.own,
+            depth: spend.depth.min(required),
+        });
     }
 
-    /// Only one transaction in the best chain can spend the output: it is
-    /// another's whenever this role's own spend is in no block.
-    fn refresh(&mut self, own: &BitcoinSend) {
-        let other = self.spent && !own.confirmed(1);
-        self.other_since = if other {
-            self.other_since.or(Some(self.depth))
+    fn settled(&self, required: u32) -> Option<Settled> {
+        let spend = self.spend?;
+        (spend.depth >= required).then_some(if spend.own {
+            Settled::Ours
         } else {
-            None
-        };
-    }
-
-    fn settled(&self, own: &BitcoinSend, required: u32) -> Option<Settled> {
-        if own.confirmed(required) {
-            return Some(Settled::Ours);
-        }
-        let since = self.other_since?;
-        (self.depth.saturating_sub(since) + 1 >= required).then_some(Settled::Theirs)
+            Settled::Theirs
+        })
     }
 }
 
@@ -531,23 +523,20 @@ impl Alice {
             Event::BitcoinTx {
                 intent: Intent::RefundBitcoin,
                 confirmations,
-            } => {
-                self.refund.observe(*confirmations, required)?;
-                self.output.refresh(&self.refund);
-                Ok(())
-            }
+            } => self.refund.observe(*confirmations, required),
             Event::Funding {
                 txid,
                 vout,
-                confirmations,
                 spent,
+                spend,
+                ..
             } => {
                 if self.funding.as_ref().map(|(_, index)| *index) != Some(*vout)
                     || self.fund.txid != Some(*txid)
                 {
                     return Err(Fault::Unrequested);
                 }
-                self.output.observe(*confirmations, *spent, &self.refund);
+                self.output.observe(*spent, *spend, required);
                 Ok(())
             }
             Event::BitcoinTip { median_time } => {
@@ -653,7 +642,7 @@ impl Alice {
         // The Bitcoin leg. Until a spend of the output is final, keep
         // watching it, and while no block spends it, keep the refund going
         // once it may.
-        let settled = self.output.settled(&self.refund, required);
+        let settled = self.output.settled(required);
         if !self.output.spent {
             if !self.fund.confirmed(1) {
                 out.push(Action::Publish(Publish::FundBitcoin));
@@ -744,7 +733,7 @@ impl Alice {
     pub(super) fn summary(&self) -> Summary {
         let actions = self.actions();
         let required = self.agreement.bitcoin.confirmations;
-        let bitcoin = match (self.fund.txid, self.output.settled(&self.refund, required)) {
+        let bitcoin = match (self.fund.txid, self.output.settled(required)) {
             (None, _) => LegEnd::NotFunded,
             (Some(_), Some(Settled::Ours)) => LegEnd::Reclaimed,
             (Some(_), Some(Settled::Theirs)) => LegEnd::Redeemed,
@@ -899,17 +888,15 @@ impl Bob {
             Event::BitcoinTx {
                 intent: Intent::ClaimBitcoin,
                 confirmations,
-            } => {
-                self.claim
-                    .observe(*confirmations, self.agreement.bitcoin.confirmations)?;
-                self.output.refresh(&self.claim);
-                Ok(())
-            }
+            } => self
+                .claim
+                .observe(*confirmations, self.agreement.bitcoin.confirmations),
             Event::Funding {
                 txid,
                 vout,
                 confirmations,
                 spent,
+                spend,
             } => {
                 let Some(offer) = &self.offer else {
                     return Err(Fault::Unrequested);
@@ -919,7 +906,7 @@ impl Bob {
                 }
                 let required = self.agreement.bitcoin.confirmations;
                 self.funding_depth = self.funding_depth.max((*confirmations).min(required));
-                self.output.observe(*confirmations, *spent, &self.claim);
+                self.output.observe(*spent, *spend, required);
                 Ok(())
             }
             Event::Entry {
@@ -1111,7 +1098,7 @@ impl Bob {
         }
         let reclaimed = self.nom.reclaim_executed == Some(true);
         let required = self.agreement.bitcoin.confirmations;
-        let settled = self.output.settled(&self.claim, required);
+        let settled = self.output.settled(required);
         // While Alice's refund is not final, `t` can still win the bitcoin.
         if self.nom_funded_sent
             && self.alice_signature.is_none()
@@ -1151,7 +1138,7 @@ impl Bob {
     pub(super) fn summary(&self) -> Summary {
         let actions = self.actions();
         let required = self.agreement.bitcoin.confirmations;
-        let bitcoin = match (&self.offer, self.output.settled(&self.claim, required)) {
+        let bitcoin = match (&self.offer, self.output.settled(required)) {
             (None, _) => LegEnd::NotFunded,
             (Some(_), Some(Settled::Ours)) => LegEnd::Redeemed,
             (Some(_), Some(Settled::Theirs)) => LegEnd::Reclaimed,
