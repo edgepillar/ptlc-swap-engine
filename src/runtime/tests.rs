@@ -356,3 +356,71 @@ mod rounds {
         assert!(RuntimeError::Chain(NomError::Response).is_transient());
     }
 }
+
+mod chain_clock {
+    use crate::{
+        runtime::chain_permits,
+        session::{
+            LegId, Publish, Role, Witness,
+            agreement::Terms,
+            tests::{
+                E_LONG, E_SHORT, LONG_ID, SHORT_ID, agreement, bitcoin_swap::bitcoin_agreement,
+            },
+        },
+    };
+
+    #[test]
+    fn reclaims_wait_for_the_chain_to_reach_the_expiry() {
+        let terms = Terms::V1a(agreement());
+        for (leg, id, expiry) in [
+            (LegId::Long, LONG_ID, E_LONG),
+            (LegId::Short, SHORT_ID, E_SHORT),
+        ] {
+            let reclaim = Publish::Reclaim { leg, entry_id: id };
+            for role in [Role::Alice, Role::Bob] {
+                assert!(!chain_permits(&terms, role, reclaim, expiry - 1));
+                assert!(chain_permits(&terms, role, reclaim, expiry));
+            }
+        }
+        let bitcoin = bitcoin_agreement();
+        let expiry = bitcoin.nom.expiry;
+        let terms = Terms::V1b(bitcoin);
+        let reclaim = Publish::Reclaim {
+            leg: LegId::Short,
+            entry_id: SHORT_ID,
+        };
+        assert!(!chain_permits(&terms, Role::Bob, reclaim, expiry - 1));
+        assert!(chain_permits(&terms, Role::Bob, reclaim, expiry));
+    }
+
+    #[test]
+    fn alice_unlocks_only_while_the_chain_is_before_her_deadline() {
+        let unlock = |leg, entry_id, witness| Publish::Unlock {
+            leg,
+            entry_id,
+            witness,
+        };
+        let v1a = agreement();
+        let deadline = v1a.alice_unlock_deadline();
+        let terms = Terms::V1a(v1a);
+        let short = unlock(LegId::Short, SHORT_ID, Witness::Signature([0; 64]));
+        assert!(chain_permits(&terms, Role::Alice, short, deadline - 1));
+        assert!(!chain_permits(&terms, Role::Alice, short, deadline));
+        // Bob's Unlock reveals nothing new: the chain's time never holds it.
+        let long = unlock(LegId::Long, LONG_ID, Witness::Signature([0; 64]));
+        assert!(chain_permits(&terms, Role::Bob, long, E_LONG + 1_000));
+        assert!(chain_permits(
+            &terms,
+            Role::Alice,
+            Publish::Create { leg: LegId::Long },
+            E_LONG
+        ));
+
+        let v1b = bitcoin_agreement();
+        let deadline = v1b.alice_unlock_deadline();
+        let terms = Terms::V1b(v1b);
+        let nom = unlock(LegId::Short, SHORT_ID, Witness::Scalar);
+        assert!(chain_permits(&terms, Role::Alice, nom, deadline - 1));
+        assert!(!chain_permits(&terms, Role::Alice, nom, deadline));
+    }
+}

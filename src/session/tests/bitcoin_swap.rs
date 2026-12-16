@@ -44,7 +44,7 @@ fn alice_bitcoin() -> ptlc_crypto_core::signing::SigningKey {
     ptlc_crypto_core::signing::SigningKey::from_mut_bytes(&mut ALICE_BTC.clone()).unwrap()
 }
 
-fn bitcoin_agreement() -> BitcoinAgreement {
+pub(crate) fn bitcoin_agreement() -> BitcoinAgreement {
     let pair = agreement();
     BitcoinAgreement {
         version: pair.version,
