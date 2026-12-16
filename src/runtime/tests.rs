@@ -496,3 +496,37 @@ mod unlocks {
         assert!(event(ALICE_ACCOUNT, PTLC_CONTRACT, &abi::reclaim(&SHORT_ID)).is_none());
     }
 }
+
+mod entries {
+    use serde_json::value::to_raw_value;
+
+    use crate::{
+        nom::client::{Confirmation, ObservedBlock},
+        runtime::deep_enough,
+    };
+
+    fn create(confirmations: Option<u64>) -> ObservedBlock {
+        ObservedBlock {
+            hash: [0x51; 32],
+            height: 3,
+            confirmation: confirmations.map(|confirmations| Confirmation {
+                confirmations,
+                momentum_height: 10,
+                momentum_hash: [0x10; 32],
+                momentum_timestamp: 1_000,
+            }),
+            json: to_raw_value(&serde_json::json!({})).unwrap(),
+        }
+    }
+
+    /// The contract shows an entry before any momentum holds its Create.
+    /// It counts only once the Create has the agreement's confirmations.
+    #[test]
+    fn an_entry_counts_once_its_create_is_deep_enough() {
+        assert!(!deep_enough(None, 1));
+        assert!(!deep_enough(Some(&create(None)), 1));
+        assert!(!deep_enough(Some(&create(Some(1))), 2));
+        assert!(deep_enough(Some(&create(Some(2))), 2));
+        assert!(deep_enough(Some(&create(Some(9))), 2));
+    }
+}
