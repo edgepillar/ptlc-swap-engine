@@ -5,11 +5,12 @@
 #   GO_ZENON=$HOME/go-zenon scripts/acceptance.sh demos|live|crash|all
 #
 # `demos` starts a fresh devnet with test/devnet/up.sh fast. `live` and
-# `crash` reuse the running devnet. They derive devnet test accounts 0, 1,
-# 3, 8 and 9 from the devnet mnemonic of the GO_ZENON checkout, fuse plasma
-# for 3, 8 and 9 from account 1, and start a private bitcoind on regtest
-# (RPC port 18443) with a funded `alice` wallet. Logs go to
-# $ACCEPTANCE_WORK/logs. Synthetic devnet keys only.
+# `crash` reuse a devnet that answers at PTLC_DEVNET_RPC, and otherwise start
+# one the same way, so each suite also runs on its own. They derive devnet
+# test accounts 0, 1, 3, 8 and 9 from the devnet mnemonic of the GO_ZENON
+# checkout, fuse plasma for 3, 8 and 9 from account 1, and start a private
+# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Logs go
+# to $ACCEPTANCE_WORK/logs. Synthetic devnet keys only.
 set -eu
 
 SUITE="${1:?usage: scripts/acceptance.sh demos|live|crash|all}"
@@ -36,6 +37,19 @@ demos() {
   make -C "$REPO" demo-v1a 2>&1 | tee "$WORK/logs/demo-v1a.log"
   say "demo v1b"
   DEMO_REUSE_DEVNET=1 make -C "$REPO" demo-v1b 2>&1 | tee "$WORK/logs/demo-v1b.log"
+}
+
+devnet() {
+  if curl -s -m 5 -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"ledger.getFrontierMomentum","params":[]}' \
+    "$PTLC_DEVNET_RPC" | grep -q '"result"'; then
+    return 0
+  fi
+  say "starting the devnet (fast variant)"
+  if ! docker image inspect go-zenon-devnet-fast:latest >/dev/null 2>&1; then
+    (cd "$GO_ZENON" && FAST=1 test/devnet/build-image.sh)
+  fi
+  (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null)
 }
 
 accounts() {
@@ -77,6 +91,7 @@ ignored() {
 }
 
 live() {
+  devnet
   accounts
   bitcoin
   (
@@ -93,6 +108,7 @@ live() {
 }
 
 crash() {
+  devnet
   accounts
   bitcoin
   (
