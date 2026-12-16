@@ -306,6 +306,32 @@ fn only_alice_s_unlock_of_this_entry_reveals_t() {
     let other = abi::unlock(&NOM_ID, PointType::Secp256k1Point, &[0x42; 32]).unwrap();
     assert!(!reveal(&NOM_ID, &ALICE_ACCOUNT, &[0; 32], &other));
     assert!(!reveal(&NOM_ID, &ALICE_ACCOUNT, &[0; 32], &data[..100]));
+
+    // A ProxyUnlock from any account that pays Alice reveals `t` as well.
+    let relayer = account(0x3c);
+    let proxy = abi::proxy_unlock(
+        &NOM_ID,
+        &ALICE_ACCOUNT,
+        PointType::Secp256k1Point,
+        &SECRET_T,
+    )
+    .unwrap();
+    assert!(reveal(&NOM_ID, &relayer, &[0; 32], &proxy));
+    assert!(reveal(&NOM_ID, &BOB_ACCOUNT, &[0; 32], &proxy));
+    let elsewhere =
+        abi::proxy_unlock(&NOM_ID, &relayer, PointType::Secp256k1Point, &SECRET_T).unwrap();
+    assert!(!reveal(&NOM_ID, &ALICE_ACCOUNT, &[0; 32], &elsewhere));
+
+    // An encoding the contract reads but does not pack canonically: the
+    // offset points at its own word, which go-zenon reads as the length.
+    let mut overlapping = abi::UNLOCK.to_vec();
+    overlapping.extend(NOM_ID);
+    let mut offset = [0; 32];
+    offset[31] = 32;
+    overlapping.extend(offset);
+    overlapping.extend(SECRET_T);
+    overlapping.extend([0x77; 32]);
+    assert!(reveal(&NOM_ID, &ALICE_ACCOUNT, &[0; 32], &overlapping));
 }
 
 fn alice_path() -> Vec<(Event, Vec<Action>)> {

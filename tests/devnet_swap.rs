@@ -36,7 +36,9 @@ use std::{
 use ptlc_swap_engine::{
     http::Limits,
     nom::{
-        PLASMA_CONTRACT, PTLC_CONTRACT, QSR, ZNN, abi, amount_from_u128,
+        PLASMA_CONTRACT, PTLC_CONTRACT, QSR, ZNN,
+        abi::{self, PointType},
+        amount_from_u128,
         block::{Account, Template, USER_RECEIVE, USER_SEND},
         client::NomClient,
         pow,
@@ -48,10 +50,11 @@ use ptlc_swap_engine::{
         mailbox::{Mailbox, Transport},
     },
     session::{
-        LegEnd, Role,
+        Action, Intent, LegEnd, LegId, Publish, Role, Witness,
         agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
         journal::SessionJournal,
         message::Body,
+        v1a,
     },
 };
 
@@ -195,6 +198,32 @@ fn fund_new_account(alice: &Account, bob: &Account, token: [u8; 10], amount: u12
     await_confirmation(&receive.hash());
 }
 
+/// Publish `data` to the PTLC contract from `account`, which pays with proof
+/// of work, and wait for the send's confirmation.
+fn send_with_work(account: &Account, data: Vec<u8>) {
+    let client = client();
+    let chain_id = client.frontier_momentum().unwrap().chain_id;
+    let position = client.next_position(chain_id, &account.address()).unwrap();
+    let quote = client
+        .plasma_quote(&account.address(), USER_SEND, &PTLC_CONTRACT, &data)
+        .unwrap();
+    let work = quote
+        .work_with_margin()
+        .expect("a new account pays with work");
+    let nonce = pow::solve(
+        &pow::data_hash(&account.address(), &position.previous_hash),
+        work.difficulty,
+        0,
+        thread::available_parallelism().map_or(1, |threads| threads.get()),
+    );
+    let template = Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, data);
+    let block = account
+        .sign(template.with_work(work.fused, work.difficulty, nonce))
+        .unwrap();
+    client.publish(&block).unwrap();
+    await_confirmation(&block.hash());
+}
+
 /// A transport that delivers Bob's `ShortFunded` only at a given time.
 struct Delayed {
     inner: Mailbox,
@@ -226,6 +255,7 @@ impl Transport for Delayed {
 
 struct Swap {
     alice: Runtime<Mailbox>,
+    alice_directory: PathBuf,
     bob_directory: PathBuf,
     mailbox: PathBuf,
     agreement: Agreement,
@@ -324,6 +354,7 @@ fn propose_to(bob_seed: [u8; 32], windows: Windows) -> Swap {
     .unwrap();
     Swap {
         alice,
+        alice_directory,
         bob_directory,
         mailbox,
         agreement,
@@ -594,4 +625,93 @@ fn a_party_without_fused_plasma_pays_with_work() {
         worked >= 3,
         "Bob paid {worked} blocks with work among {notes:?}"
     );
+}
+
+/// Alice need not unlock the short leg from her own account. Here she
+/// withholds her Unlock, and a new account with no history publishes her
+/// completed signature as a ProxyUnlock, paying with proof of work. The
+/// contract pays Alice all the same. Bob must find the send among the
+/// contract's receives, extract `t` and unlock the long leg in time.
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn bob_learns_t_from_a_proxy_unlock_by_another_account() {
+    let _devnet = DEVNET.lock().unwrap();
+    NOTES.lock().unwrap().clear();
+    let bob_seed = seed("PTLC_DEVNET_BOB_SEED");
+    ensure_plasma(
+        &Account::from_seed(&mut seed("PTLC_DEVNET_ALICE_SEED")),
+        &Account::from_seed(&mut bob_seed.clone()),
+    );
+    // The relayer's search can take a minute on a slow machine.
+    let windows = Windows {
+        short_after: 900,
+        long_after_short: 500,
+        timing: Timing {
+            confirm: 40,
+            skew: 10,
+            alice_window: 600,
+            bob_window: 400,
+        },
+    };
+    let mut swap = propose_to(bob_seed, windows);
+    swap.alice.withhold(Intent::UnlockShort);
+    let secret = Keystore::open(&swap.alice_directory)
+        .unwrap()
+        .adaptor_secret()
+        .unwrap();
+    let relayer = Account::from_seed(&mut random().unwrap());
+    let contract_from = contract_height();
+    let limit = swap.agreement.long.expiry + 300;
+    let mut bob: Option<Runtime<Mailbox>> = None;
+    let mut relayed = false;
+    let bob_progress = loop {
+        round("alice", &mut swap.alice);
+        let request = swap
+            .alice
+            .session()
+            .actions()
+            .into_iter()
+            .find_map(|action| match action {
+                Action::Publish(Publish::Unlock {
+                    leg: LegId::Short,
+                    entry_id,
+                    witness: Witness::CompleteWithSecret { pre_signature },
+                }) => Some((entry_id, pre_signature)),
+                _ => None,
+            });
+        if let (false, Some((entry_id, pre_signature))) = (relayed, request) {
+            let signature = v1a::complete(
+                &swap.agreement,
+                LegId::Short,
+                &entry_id,
+                &pre_signature,
+                &secret,
+            )
+            .unwrap();
+            let data = abi::proxy_unlock(
+                &entry_id,
+                &swap.agreement.alice.account,
+                PointType::Bip340,
+                &signature,
+            )
+            .unwrap();
+            send_with_work(&relayer, data);
+            println!("relayer: published Alice's short Unlock as a ProxyUnlock");
+            relayed = true;
+        }
+        if bob.is_none() {
+            bob = accept(&swap, |mailbox| mailbox);
+        }
+        if let Some(runtime) = bob.as_mut() {
+            let progress = round("bob", runtime);
+            if progress.finished() {
+                break progress;
+            }
+        }
+        assert!(unix_now() < limit, "Bob did not finish in time");
+        sleep(POLL);
+    };
+    assert!(relayed, "Alice never asked to unlock the short leg");
+    assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert!(contract_rules_hold(contract_from) >= 3);
 }

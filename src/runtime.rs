@@ -44,7 +44,7 @@ use crate::{
         Address, Hash, PTLC_CONTRACT, ZNN,
         abi::{self, AbiError, PointType},
         amount_from_u128,
-        block::{BlockError, SignedBlock, Template, USER_RECEIVE, USER_SEND},
+        block::{BlockError, CONTRACT_RECEIVE, SignedBlock, Template, USER_RECEIVE, USER_SEND},
         client::{NomClient, NomError, ObservedBlock},
         pow,
     },
@@ -64,7 +64,6 @@ use keystore::Keystore;
 use mailbox::Transport;
 
 /// The first four bytes of the PTLC contract's Unlock call data.
-const UNLOCK_SELECTOR: [u8; 4] = [0xd3, 0x37, 0x91, 0xd3];
 /// Blocks read per request when looking for Unlock sends.
 const SCAN_PAGE: u64 = 64;
 /// Refusals of a journaled NoM block, in as many rounds, before the runtime
@@ -216,12 +215,17 @@ pub struct Runtime<T: Transport> {
     transport: T,
     /// Next height to read in the unlocking account's chain.
     scan_from: u64,
+    /// The entry whose unlocks the PTLC contract's receives are read for,
+    /// and the next contract height to read.
+    contract_scan: Option<(Hash, u64)>,
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
     /// Consecutive refusals of each journaled NoM block, by intent.
     refusals: Vec<(Intent, u32)>,
     /// A test aid: sign the next block with too little plasma.
     underpay: bool,
+    /// A test aid: intents this runtime never prepares or publishes.
+    withheld: Vec<Intent>,
     notes: Vec<String>,
     /// A crash test aid: abort the process right after this journal write.
     abort_after: Option<AbortAfter>,
@@ -324,9 +328,11 @@ impl<T: Transport> Runtime<T> {
             bitcoin,
             transport,
             scan_from: 1,
+            contract_scan: None,
             receiving: None,
             refusals: Vec::new(),
             underpay: false,
+            withheld: Vec::new(),
             notes: Vec::new(),
             abort_after: None,
             written: 0,
@@ -356,6 +362,13 @@ impl<T: Transport> Runtime<T> {
     /// and the runtime has to replace it.
     pub fn underpay_next_block(&mut self) {
         self.underpay = true;
+    }
+
+    /// A test aid: never prepare or publish `intent`, as a counterparty does
+    /// that publishes it some other way, for example as a ProxyUnlock from
+    /// another account.
+    pub fn withhold(&mut self, intent: Intent) {
+        self.withheld.push(intent);
     }
 
     /// Abort the process at a chosen journal write, as a crash test aid. The
@@ -676,6 +689,9 @@ impl<T: Transport> Runtime<T> {
 
     fn publish(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
         let intent = publish.intent();
+        if self.withheld.contains(&intent) {
+            return Ok(false);
+        }
         if matches!(publish, Publish::Reclaim { .. } | Publish::Unlock { .. }) {
             let head = self.client.frontier_momentum()?;
             let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
@@ -954,8 +970,22 @@ impl<T: Transport> Runtime<T> {
         }
     }
 
-    /// Feed every Unlock send for `id` that the leg's recipient published.
+    /// Feed every Unlock or ProxyUnlock send for `id`, from any account.
+    ///
+    /// Two sources are read:
+    /// - **The recipient's own account chain.** Unconfirmed blocks included,
+    ///   so its Unlock is seen as soon as it is published.
+    /// - **The PTLC contract's receives** from the one that created the
+    ///   entry on. A ProxyUnlock may come from any account, so only the
+    ///   contract sees every send that can unlock the entry. A send is
+    ///   received once a momentum confirms it.
     fn scan_unlocks(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
+        let own = self.scan_unlocker(leg, id, now)?;
+        let contract = self.scan_contract(leg, id, now)?;
+        Ok(own | contract)
+    }
+
+    fn scan_unlocker(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
         let unlocker = match leg {
             LegId::Long => self.terms.party(Role::Bob).account,
             LegId::Short => self.terms.party(Role::Alice).account,
@@ -973,7 +1003,7 @@ impl<T: Transport> Runtime<T> {
                 if block.confirmation.is_none() {
                     first_unconfirmed.get_or_insert(block.height);
                 }
-                if let Some(event) = unlock_event(leg, &id, &unlocker, &block) {
+                if let Some(event) = unlock_event(leg, &id, &block) {
                     changed |= self.record(event, now)?;
                 }
             }
@@ -983,6 +1013,58 @@ impl<T: Transport> Runtime<T> {
         }
         // Read unconfirmed blocks again until their confirmation is known.
         self.scan_from = first_unconfirmed.unwrap_or(next);
+        Ok(changed)
+    }
+
+    fn scan_contract(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
+        let mut next = match self.contract_scan {
+            Some((scanned, next)) if scanned == id => next,
+            _ => {
+                // Start at the receive that created the entry: no send
+                // received before it can unlock it.
+                let created = self
+                    .client
+                    .account_block(&id)?
+                    .and_then(|block| json(&block))
+                    .and_then(|send| send["pairedAccountBlock"]["height"].as_u64());
+                let Some(height) = created else {
+                    return Ok(false);
+                };
+                height
+            }
+        };
+        let mut changed = false;
+        loop {
+            let blocks = self
+                .client
+                .account_blocks_by_height(&PTLC_CONTRACT, next, SCAN_PAGE)?;
+            let count = blocks.len() as u64;
+            for block in blocks {
+                next = next.max(block.height + 1);
+                let Some(receive) = json(&block) else {
+                    continue;
+                };
+                if receive["blockType"].as_u64() != Some(CONTRACT_RECEIVE) {
+                    continue;
+                }
+                let Some(from) = receive["fromBlockHash"]
+                    .as_str()
+                    .and_then(|hash| crate::rpc::as_hex::<32>(hash).ok())
+                else {
+                    continue;
+                };
+                let Some(send) = self.client.account_block(&from)? else {
+                    continue;
+                };
+                if let Some(event) = unlock_event(leg, &id, &send) {
+                    changed |= self.record(event, now)?;
+                }
+            }
+            if count < SCAN_PAGE {
+                break;
+            }
+        }
+        self.contract_scan = Some((id, next));
         Ok(changed)
     }
 
@@ -1088,25 +1170,27 @@ fn sender(block: &ObservedBlock) -> Option<Address> {
 
 /// The event for a user send from `unlocker` to the PTLC contract whose call
 /// is an Unlock of `id`.
-fn unlock_event(leg: LegId, id: &Hash, unlocker: &Address, block: &ObservedBlock) -> Option<Event> {
+/// An Unlock or ProxyUnlock of entry `id` in `block`, from any sender. The
+/// session decides whether it reveals the secret and whom it would pay.
+fn unlock_event(leg: LegId, id: &Hash, block: &ObservedBlock) -> Option<Event> {
     let json = json(block)?;
     if json["blockType"].as_u64()? != USER_SEND
-        || as_bech32::<20>(json["address"].as_str()?, "z").ok()? != *unlocker
         || as_bech32::<20>(json["toAddress"].as_str()?, "z").ok()? != PTLC_CONTRACT
     {
         return None;
     }
+    let sender = as_bech32::<20>(json["address"].as_str()?, "z").ok()?;
     let data = match json["data"].as_str() {
         Some(text) => decode64(text).ok()?,
         None => Vec::new(),
     };
-    if data.get(..4)? != UNLOCK_SELECTOR || data.get(4..36)? != id {
+    if abi::decode_unlock(&data)?.id != *id {
         return None;
     }
     Some(Event::UnlockSend {
         leg,
         hash: block.hash,
-        sender: *unlocker,
+        sender,
         amount: as_amount(json["amount"].as_str()?).ok()?,
         data,
         confirmed_at: block

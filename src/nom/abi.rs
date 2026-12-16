@@ -13,6 +13,9 @@ const WORD: usize = 32;
 pub const CREATE: [u8; 4] = [0x22, 0xce, 0xc8, 0xee];
 /// `Unlock(hash,bytes)`
 pub const UNLOCK: [u8; 4] = [0xd3, 0x37, 0x91, 0xd3];
+/// `ProxyUnlock(hash,address,bytes)`: anyone may send it, and the contract
+/// pays the destination it names.
+pub const PROXY_UNLOCK: [u8; 4] = [0x8b, 0xff, 0xc2, 0x16];
 /// `Reclaim(hash)`
 pub const RECLAIM: [u8; 4] = [0x7e, 0x00, 0x3c, 0x8d];
 /// `Fuse(address)` on the plasma contract.
@@ -113,6 +116,100 @@ pub fn unlock(id: &Hash, point_type: PointType, witness: &[u8]) -> Result<Vec<u8
     out.extend_from_slice(&uint_word(2 * WORD as u64));
     push_bytes(&mut out, witness);
     Ok(out)
+}
+
+/// `ProxyUnlock(id, destination, signature)`. Any account may send it; the
+/// witness must be the one for `destination`, which the contract pays.
+pub fn proxy_unlock(
+    id: &Hash,
+    destination: &Address,
+    point_type: PointType,
+    witness: &[u8],
+) -> Result<Vec<u8>, AbiError> {
+    if witness.len() != point_type.witness_len() {
+        return Err(AbiError::WitnessLength);
+    }
+    let mut out = PROXY_UNLOCK.to_vec();
+    out.extend_from_slice(id);
+    out.extend_from_slice(&address_word(destination));
+    out.extend_from_slice(&uint_word(3 * WORD as u64));
+    push_bytes(&mut out, witness);
+    Ok(out)
+}
+
+/// An `Unlock` or `ProxyUnlock` call, as the contract reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedUnlock {
+    pub id: Hash,
+    /// The destination a `ProxyUnlock` names. `None` for `Unlock`, which
+    /// pays its sender.
+    pub destination: Option<Address>,
+    pub witness: Vec<u8>,
+}
+
+impl DecodedUnlock {
+    /// The account the contract pays if the call succeeds.
+    pub fn paid(&self, sender: &Address) -> Address {
+        self.destination.unwrap_or(*sender)
+    }
+}
+
+/// Decode an `Unlock` or `ProxyUnlock` call by go-zenon's own rules
+/// (`vm/abi/unpack.go` at e4d3b59), which accept more than the canonical
+/// packing:
+/// - an address is the last 20 bytes of its word, and the first 12 bytes
+///   are not checked;
+/// - a `bytes` value may start at any in-bounds offset, and its length word
+///   may overlap other words.
+///
+/// A counterparty may publish any encoding the contract accepts, so a
+/// stricter reader could miss the secret that an Unlock reveals. The node
+/// also refuses calls whose length differs from the canonical packing, but
+/// this reader does not need that rule.
+pub fn decode_unlock(data: &[u8]) -> Option<DecodedUnlock> {
+    let (selector, args) = data.split_at_checked(4)?;
+    let proxy = if selector == UNLOCK {
+        false
+    } else if selector == PROXY_UNLOCK {
+        true
+    } else {
+        return None;
+    };
+    let word = |index: usize| args.get(index * WORD..(index + 1) * WORD);
+    let id: Hash = word(0)?.try_into().ok()?;
+    let (destination, bytes_at) = if proxy {
+        let address: Address = word(1)?[WORD - 20..].try_into().ok()?;
+        (Some(address), 2)
+    } else {
+        (None, 1)
+    };
+    Some(DecodedUnlock {
+        id,
+        destination,
+        witness: read_bytes(args, bytes_at)?.to_vec(),
+    })
+}
+
+/// The `bytes` argument whose head word is at `index`, as go-zenon's
+/// `lengthPrefixPointsTo` finds it.
+fn read_bytes(args: &[u8], index: usize) -> Option<&[u8]> {
+    let offset = word_value(args.get(index * WORD..(index + 1) * WORD)?)?;
+    let start = offset.checked_add(WORD)?;
+    let length = word_value(args.get(offset..start)?)?;
+    args.get(start..start.checked_add(length)?)
+}
+
+/// A word as an offset or length: go-zenon refuses values of 2^63 and up.
+fn word_value(word: &[u8]) -> Option<usize> {
+    let (high, low) = word.split_at_checked(WORD - 8)?;
+    if high.iter().any(|byte| *byte != 0) {
+        return None;
+    }
+    let value = u64::from_be_bytes(low.try_into().ok()?);
+    if value >> 63 != 0 {
+        return None;
+    }
+    usize::try_from(value).ok()
 }
 
 /// `Reclaim(id)`, sent by the entry's creator after its expiry.

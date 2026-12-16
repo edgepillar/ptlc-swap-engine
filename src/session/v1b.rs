@@ -42,7 +42,7 @@ use crate::{
         ScriptPath, claim_template, claim_witness, funding_proof, refund_witness,
         spend_capture::Capture,
     },
-    nom::{Hash, amount_from_u128},
+    nom::{Hash, abi, amount_from_u128},
 };
 
 const POINT_TYPE: u8 = 2;
@@ -307,7 +307,11 @@ pub fn entry_matches(agreement: &BitcoinAgreement, id: &Hash, entry: &EntryView)
         && entry.point_lock == agreement.adaptor
 }
 
-/// The secret `t` an Unlock of this entry reveals, when `tG = T`.
+/// The secret `t` that an Unlock or ProxyUnlock of this entry reveals, when
+/// `tG = T` and the contract would pay Alice. An Unlock pays its sender. A
+/// ProxyUnlock may come from any account and pays the destination it names.
+/// The call is read as the contract reads it (`abi::decode_unlock`), so no
+/// encoding the contract accepts hides `t`.
 pub fn revealed_secret(
     agreement: &BitcoinAgreement,
     id: &Hash,
@@ -315,23 +319,11 @@ pub fn revealed_secret(
     amount: &[u8; 32],
     data: &[u8],
 ) -> Option<CompletionSecret> {
-    const UNLOCK: [u8; 4] = [0xd3, 0x37, 0x91, 0xd3];
-    let word = |value: u8| {
-        let mut word = [0; 32];
-        word[31] = value;
-        word
-    };
-    if *sender != agreement.alice.account
-        || *amount != [0; 32]
-        || data.len() != 4 + 4 * 32
-        || data[..4] != UNLOCK
-        || data[4..36] != *id
-        || data[36..68] != word(64)
-        || data[68..100] != word(32)
-    {
+    let call = abi::decode_unlock(data)?;
+    if call.paid(sender) != agreement.alice.account || *amount != [0; 32] || call.id != *id {
         return None;
     }
-    let mut secret: [u8; 32] = data[100..132].try_into().ok()?;
+    let mut secret: [u8; 32] = call.witness.as_slice().try_into().ok()?;
     let key = SecretKey::from_slice(&secret).ok()?;
     let point = PublicKey::from_secret_key(&Secp256k1::signing_only(), &key).serialize();
     if point != agreement.adaptor {

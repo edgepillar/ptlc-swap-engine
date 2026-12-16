@@ -636,3 +636,77 @@ fn short_plasma_pays_with_twice_the_quoted_work() {
     assert_eq!(quote(0, MAX_DIFFICULTY / 2 + 1).work_with_margin(), None);
     assert_eq!(quote(0, u64::MAX).work_with_margin(), None);
 }
+
+#[test]
+fn unlock_calls_decode_as_the_contract_reads_them() {
+    use super::abi::{self, DecodedUnlock, PointType, decode_unlock};
+    let id = [0x11; 32];
+    let alice = [
+        0x00, 0xa1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
+    ];
+    let scalar = [0x22; 32];
+    let signature = [0x33; 64];
+    let word = |value: u64| {
+        let mut word = [0; 32];
+        word[24..].copy_from_slice(&value.to_be_bytes());
+        word
+    };
+    let unlock = abi::unlock(&id, PointType::Secp256k1Point, &scalar).unwrap();
+    assert_eq!(
+        decode_unlock(&unlock),
+        Some(DecodedUnlock {
+            id,
+            destination: None,
+            witness: scalar.to_vec()
+        })
+    );
+    let proxy = abi::proxy_unlock(&id, &alice, PointType::Bip340, &signature).unwrap();
+    assert_eq!(proxy.len(), 4 + 6 * 32);
+    let expected = DecodedUnlock {
+        id,
+        destination: Some(alice),
+        witness: signature.to_vec(),
+    };
+    assert_eq!(decode_unlock(&proxy), Some(expected.clone()));
+    assert_eq!(expected.paid(&[9; 20]), alice);
+    assert_eq!(decode_unlock(&unlock).unwrap().paid(&alice), alice);
+
+    // go-zenon reads an address from the last 20 bytes of its word.
+    let mut padded = proxy.clone();
+    padded[4 + 32..4 + 44].fill(0xee);
+    assert_eq!(decode_unlock(&padded), Some(expected));
+
+    // An offset that points at its own word, which then reads as the length,
+    // and an offset that is not a multiple of 32.
+    let mut overlapping = abi::UNLOCK.to_vec();
+    overlapping.extend(id);
+    overlapping.extend(word(32));
+    overlapping.extend(scalar);
+    assert_eq!(decode_unlock(&overlapping).unwrap().witness, scalar);
+    let mut unaligned = abi::UNLOCK.to_vec();
+    unaligned.extend(id);
+    // The length word starts at byte 65, after one byte of padding.
+    unaligned.extend(word(65));
+    unaligned.push(0);
+    unaligned.extend(word(32));
+    unaligned.extend(scalar);
+    assert_eq!(decode_unlock(&unaligned).unwrap().witness, scalar);
+
+    // Refusals: another method, no witness, offsets or lengths past the end,
+    // and words of 2^63 or more.
+    assert_eq!(decode_unlock(&abi::reclaim(&id)), None);
+    assert_eq!(decode_unlock(&unlock[..4 + 32]), None);
+    assert_eq!(decode_unlock(&unlock[..unlock.len() - 1]), None);
+    let mut far = unlock.clone();
+    far[4 + 32..4 + 64].copy_from_slice(&word(1 << 20));
+    assert_eq!(decode_unlock(&far), None);
+    let mut long = unlock.clone();
+    long[4 + 64..4 + 96].copy_from_slice(&word(33));
+    assert_eq!(decode_unlock(&long), None);
+    let mut huge = unlock.clone();
+    huge[4 + 32..4 + 64].copy_from_slice(&word(1 << 63));
+    assert_eq!(decode_unlock(&huge), None);
+    let mut wide = unlock;
+    wide[4 + 32] = 1;
+    assert_eq!(decode_unlock(&wide), None);
+}
