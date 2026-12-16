@@ -64,19 +64,24 @@ Alice writes the terms. Tokens are 20 hexadecimal digits, amounts are decimal st
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
 ```
 
-Bob writes his own limits before any Offer arrives:
-- `receive`: what he takes in, with the least amount;
-- `pay`: what he funds, with the most;
-- `lock_at_most`: the longest his funds may stay locked if Alice never unlocks, in seconds from `accept`;
-- `answer_at_least`: the least time, in seconds, between Alice's last possible Unlock and the long expiry. This is Bob's worst case for unlocking the long leg.
+Bob writes his own limits before any Offer arrives. They are measured against what the chain allows, not against what an honest Alice would do:
+- **`receive`.** What Bob takes in, with the least amount.
+- **`pay`.** What Bob funds, with the most.
+- **`lock_at_most`.** The longest Bob's funds may stay locked if Alice never unlocks: seconds from `accept` until Bob may reclaim, at `E_short + skew`.
+- **`answer_at_least`.** The least time from `E_short` to `E_long`. The contract accepts Alice's Unlock until `E_short`, whatever her own deadline says, so this is Bob's worst case for unlocking the long leg.
+- **`confirmations_at_least`.** The least NoM confirmations the agreement requires.
 
-For v1b, `receive_sat` gives the satoshis Bob takes in, `answer_at_least` ends at the refund locktime `L`, and `bitcoin_confirmations_at_least` gives the least depth of Alice's funding.
+v1b limits differ in four ways:
+- `receive_sat` gives the satoshis Bob's claim pays him: the output less the fee.
+- `fee_sat_at_least` and `fee_sat_at_most` bound the claim fee. The least keeps the claim relayable; the most limits what goes to miners.
+- `answer_at_least` runs from the NoM expiry `E` to the refund locktime `L`.
+- `bitcoin_confirmations_at_least` gives the least depth of Alice's funding.
 
 ```json
 {"profile": "v1a",
  "receive": {"token": "14e66318c6318c6318c6", "amount": "200000000"},
  "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
- "lock_at_most": 360, "answer_at_least": 170}
+ "lock_at_most": 360, "answer_at_least": 120, "confirmations_at_least": 1}
 ```
 
 ```sh

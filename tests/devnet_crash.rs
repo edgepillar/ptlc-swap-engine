@@ -364,21 +364,26 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
             "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60},
         }),
     };
-    // Bob's limits match these terms: he answers Alice's Unlock within 170 s.
+    // Bob's limits match these terms: 120 s from the short expiry to the
+    // long expiry or the refund locktime, and his reclaim within 360 s.
     let limits = match job.profile {
         Profile::V1a => serde_json::json!({
             "profile": "v1a",
             "receive": {"token": "14e66318c6318c6318c6", "amount": "200000000"},
             "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
             "lock_at_most": 360,
-            "answer_at_least": 170,
+            "answer_at_least": 120,
+            "confirmations_at_least": 1,
         }),
         Profile::V1b => serde_json::json!({
             "profile": "v1b",
-            "receive_sat": 150000,
+            "receive_sat": 149000,
+            "fee_sat_at_least": 500,
+            "fee_sat_at_most": 2000,
             "pay": {"token": "04066318c6318c6318c6", "amount": "2500000000"},
             "lock_at_most": 360,
-            "answer_at_least": 170,
+            "answer_at_least": 120,
+            "confirmations_at_least": 1,
             "bitcoin_confirmations_at_least": 2,
         }),
     };

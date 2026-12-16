@@ -105,7 +105,7 @@ JSON
 {"profile": "v1a",
  "receive": {"token": "14e66318c6318c6318c6", "amount": "200000000"},
  "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
- "lock_at_most": 360, "answer_at_least": 170}
+ "lock_at_most": 360, "answer_at_least": 120, "confirmations_at_least": 1}
 JSON
 else
   cat > "$WORK/terms.json" <<JSON
@@ -116,9 +116,10 @@ else
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
 JSON
   cat > "$WORK/bob.limits" <<JSON
-{"profile": "v1b", "receive_sat": 150000,
+{"profile": "v1b", "receive_sat": 149000, "fee_sat_at_least": 500, "fee_sat_at_most": 2000,
  "pay": {"token": "04066318c6318c6318c6", "amount": "2500000000"},
- "lock_at_most": 360, "answer_at_least": 170, "bitcoin_confirmations_at_least": 2}
+ "lock_at_most": 360, "answer_at_least": 120,
+ "confirmations_at_least": 1, "bitcoin_confirmations_at_least": 2}
 JSON
 fi
 
