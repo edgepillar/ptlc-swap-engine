@@ -749,6 +749,90 @@ fn each_v1b_deadline_holds_on_both_sides() {
     assert_eq!(summary.long, LegEnd::Reclaimed);
 }
 
+/// The largest funding transaction travels in one envelope, and both
+/// parties can journal the messages and the transaction that carry it.
+#[test]
+fn the_largest_funding_transaction_fits_an_envelope_and_the_journals() {
+    use crate::{
+        peer::envelope::Envelope,
+        session::{journal::SessionJournal, tests::identity},
+    };
+
+    let agreement = bitcoin_agreement();
+    let terms = Terms::V1b(agreement.clone());
+    let (small, _, _) = funding();
+    let mut transaction: Transaction = deserialize(&small).unwrap();
+    // Pad the input's witness until the transaction has the largest size.
+    let mut pad = v1b::MAX_FUNDING_BYTES - small.len();
+    loop {
+        transaction.input[0].witness = Witness::from_slice(&[vec![0x01; pad]]);
+        let size = serialize(&transaction).len();
+        if size == v1b::MAX_FUNDING_BYTES {
+            break;
+        }
+        pad = pad + v1b::MAX_FUNDING_BYTES - size;
+    }
+    let funding = serialize(&transaction);
+    let txid = transaction.compute_txid().to_byte_array();
+    assert_eq!(funding.len(), v1b::MAX_FUNDING_BYTES);
+    let mut too_large = transaction.clone();
+    too_large.input[0].witness = Witness::from_slice(&[vec![0x01; pad + 1]]);
+    assert_eq!(
+        v1b::funding_outpoint(&agreement, &serialize(&too_large)),
+        None
+    );
+
+    let (vout, template, pre_signature) =
+        v1b::pre_sign_claim(&agreement, &funding, &alice_bitcoin(), &[0xaa; 32]).unwrap();
+    let offer = Body::BtcFunded {
+        funding: funding.clone(),
+        vout,
+        template,
+        pre_signature,
+    };
+    let envelope = Envelope::seal(
+        &identity(Role::Alice),
+        &terms,
+        Role::Alice,
+        2,
+        offer.clone(),
+    )
+    .unwrap();
+    assert!(envelope.to_json().is_ok());
+
+    let mut alice =
+        SessionJournal::create(&super::directory(), Role::Alice, terms.clone()).unwrap();
+    for event in [
+        Event::Sent {
+            body: Body::Offer {
+                agreement: Box::new(terms.clone()),
+            },
+        },
+        Event::Received { body: Body::Accept },
+        Event::Prepared {
+            intent: Intent::FundBitcoin,
+            hash: txid,
+            signed: funding,
+        },
+        Event::BitcoinTx {
+            intent: Intent::FundBitcoin,
+            confirmations: Some(5),
+        },
+        Event::Sent {
+            body: offer.clone(),
+        },
+    ] {
+        assert!(matches!(alice.record(&event, T0), Ok(true)), "{event:?}");
+    }
+    let mut bob = SessionJournal::create(&super::directory(), Role::Bob, terms).unwrap();
+    for event in [
+        Event::Sent { body: Body::Accept },
+        Event::Received { body: offer },
+    ] {
+        assert!(matches!(bob.record(&event, T0), Ok(true)), "{event:?}");
+    }
+}
+
 #[test]
 fn bob_reclaims_the_nom_leg_unless_alice_s_unlock_was_confirmed_in_time() {
     let from = bitcoin_agreement().reclaim_from();
