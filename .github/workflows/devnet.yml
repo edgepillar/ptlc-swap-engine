@@ -86,16 +86,30 @@ jobs:
           echo "$BITCOIN_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/bitcoin-$BITCOIN_VERSION/bin" >> "$GITHUB_PATH"
-      - name: Fetch the base images from the ECR Public mirror
-        # Anonymous Docker Hub pulls from shared runners hit its rate limit.
-        # Amazon ECR Public mirrors Docker's official images under
-        # docker/library. The devnet build finds them under their usual
-        # names and does not pull them again.
+      - name: Fetch the base images
+        # Anonymous pulls from shared runners hit registry rate limits:
+        # Docker Hub's, and at times Amazon ECR Public's. Try ECR Public,
+        # Google's mirror and Docker Hub in turn, and wait longer after
+        # each round. The devnet build then finds the images under their
+        # usual names and does not pull them again.
         shell: bash
         run: |
+          fetch() {
+            local image=$1 attempt source
+            for attempt in 1 2 3 4 5; do
+              for source in public.ecr.aws/docker/library mirror.gcr.io/library docker.io/library; do
+                if docker pull --quiet "$source/$image"; then
+                  docker tag "$source/$image" "$image"
+                  echo "$image from $source"
+                  return 0
+                fi
+              done
+              sleep $((attempt * 20))
+            done
+            return 1
+          }
           for image in "golang:$GO_VERSION-alpine" alpine:latest; do
-            docker pull --quiet "public.ecr.aws/docker/library/$image"
-            docker tag "public.ecr.aws/docker/library/$image" "$image"
+            fetch "$image"
           done
       - name: Build the devnet image
         working-directory: go-zenon
