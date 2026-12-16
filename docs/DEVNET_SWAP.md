@@ -175,6 +175,10 @@ What the two parties do:
 
 Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast.
 
+A spend of the funding output counts once it is `bitcoin.confirmations` blocks deep. Until then both parties keep watching the output:
+- **Removed by a reorganization.** If a reorganization removes a shallower spend, the party whose claim or refund it was publishes it again.
+- **The other party's spend.** Its depth is counted from when the party first saw it in a block. Bob's claim has a txid fixed by its template. Alice's refund leaf takes any transaction she signs, so Bob does not know her refund's txid in advance.
+
 | Rule | Value |
 | --- | --- |
 | Alice funds Bitcoin only before | `E - btc_confirm - confirm - alice_window` |

@@ -435,11 +435,22 @@ fn alice_path() -> Vec<(Event, Vec<Action>)> {
             },
             vec![tip, output],
         ),
+        // Bob's claim spends the output. It counts once it is
+        // `bitcoin.confirmations` blocks deep.
         (
             Event::Funding {
                 txid,
                 vout,
                 confirmations: 9,
+                spent: true,
+            },
+            vec![output],
+        ),
+        (
+            Event::Funding {
+                txid,
+                vout,
+                confirmations: 10,
                 spent: true,
             },
             vec![],
@@ -481,6 +492,10 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
     });
     let claim = P(Publish::ClaimBitcoin {
         alice_signature: completed_claim_signature(),
+    });
+    let claim_depth = W(Watch::BitcoinTx {
+        intent: Intent::ClaimBitcoin,
+        txid: [0x55; 32],
     });
     vec![
         (Event::Sent { body: Body::Accept }, vec![W(Watch::Peer)]),
@@ -557,22 +572,14 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
                 hash: [0x55; 32],
                 signed: Vec::new(),
             },
-            vec![
-                entry,
-                claim,
-                W(Watch::BitcoinTx {
-                    intent: Intent::ClaimBitcoin,
-                    txid: [0x55; 32],
-                }),
-                output,
-            ],
+            vec![entry, claim, claim_depth, output],
         ),
         (
             Event::BitcoinTx {
                 intent: Intent::ClaimBitcoin,
                 confirmations: Some(1),
             },
-            vec![entry, claim, output],
+            vec![entry, claim, claim_depth, output],
         ),
         (
             Event::Funding {
@@ -580,6 +587,14 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
                 vout,
                 confirmations: 3,
                 spent: true,
+            },
+            vec![entry, claim_depth, output],
+        ),
+        // The claim counts once it is `bitcoin.confirmations` blocks deep.
+        (
+            Event::BitcoinTx {
+                intent: Intent::ClaimBitcoin,
+                confirmations: Some(2),
             },
             vec![entry],
         ),
@@ -648,7 +663,7 @@ fn publishes(session: &Session, intent: Intent) -> bool {
 /// does not finish. The runtime reports a spend only once a block holds it.
 #[test]
 fn bob_publishes_a_dropped_claim_again() {
-    let mut bob = advanced(Role::Bob, bob_path().len() - 3);
+    let mut bob = advanced(Role::Bob, bob_path().len() - 4);
     let (_, txid, vout) = funding();
     let claim = P(Publish::ClaimBitcoin {
         alice_signature: completed_claim_signature(),
@@ -670,11 +685,67 @@ fn bob_publishes_a_dropped_claim_again() {
     assert_eq!(summary.long, LegEnd::Open);
     assert!(!summary.done);
 
-    // Once a block holds the claim, Bob is paid.
+    // A block holds the claim. Bob stops publishing it, but is paid only
+    // once it is `bitcoin.confirmations` blocks deep.
     assert_eq!(bob.apply(&depth(Some(1)), T0), Ok(true));
     bob.apply(&output(true), T0).unwrap();
     assert!(!bob.actions().contains(&claim));
+    assert_eq!(bob.summary().long, LegEnd::Open);
+
+    // A reorganization takes the block away and the claim drops out:
+    // Bob publishes it again.
+    let mut reorganized = bob.clone();
+    reorganized.apply(&output(false), T0).unwrap();
+    reorganized.apply(&depth(None), T0).unwrap();
+    assert!(reorganized.actions().contains(&claim));
+    assert_eq!(reorganized.summary().long, LegEnd::Open);
+
+    assert_eq!(bob.apply(&depth(Some(2)), T0), Ok(true));
     assert_eq!(bob.summary().long, LegEnd::Redeemed);
+}
+
+/// Another transaction spends the output: Alice's refund, which her
+/// refund leaf lets her sign in any form. Bob takes it as final only once
+/// it is `bitcoin.confirmations` blocks deep, counted from when he first saw
+/// it. Until then a reorganization can still let his claim through.
+#[test]
+fn bob_takes_alice_s_refund_as_final_only_when_it_is_deep() {
+    let mut bob = advanced(Role::Bob, bob_path().len() - 4);
+    let (_, txid, vout) = funding();
+    let claim = P(Publish::ClaimBitcoin {
+        alice_signature: completed_claim_signature(),
+    });
+    let output = |confirmations, spent| Event::Funding {
+        txid,
+        vout,
+        confirmations,
+        spent,
+    };
+    let no_claim = Event::BitcoinTx {
+        intent: Intent::ClaimBitcoin,
+        confirmations: None,
+    };
+    bob.apply(&no_claim, T0).unwrap();
+    bob.apply(&output(5, true), T0).unwrap();
+    assert!(!bob.actions().contains(&claim));
+    assert_eq!(bob.summary().long, LegEnd::Open);
+
+    let mut reorganized = bob.clone();
+    reorganized.apply(&output(5, false), T0).unwrap();
+    assert!(reorganized.actions().contains(&claim));
+    // A spend seen again counts from the new sighting.
+    reorganized.apply(&output(6, true), T0).unwrap();
+    reorganized.apply(&output(6, true), T0).unwrap();
+    assert_eq!(reorganized.summary().long, LegEnd::Open);
+
+    bob.apply(&output(6, true), T0).unwrap();
+    let summary = bob.summary();
+    assert_eq!(summary.long, LegEnd::Reclaimed);
+    assert!(
+        !bob.actions()
+            .iter()
+            .any(|action| matches!(action, W(Watch::Funding { .. } | Watch::BitcoinTx { .. })))
+    );
 }
 
 #[test]
@@ -745,6 +816,13 @@ fn each_v1b_deadline_holds_on_both_sides() {
     ] {
         assert_eq!(refund.apply(&event, T0), Ok(true), "{event:?}");
     }
+    // The refund counts once it is `bitcoin.confirmations` blocks deep.
+    assert_eq!(refund.summary().long, LegEnd::Open);
+    let deep = Event::BitcoinTx {
+        intent: Intent::RefundBitcoin,
+        confirmations: Some(2),
+    };
+    assert_eq!(refund.apply(&deep, T0), Ok(true));
     let summary = refund.summary();
     assert_eq!(summary.long, LegEnd::Reclaimed);
 }
