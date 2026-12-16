@@ -159,7 +159,11 @@ mod tcp {
     };
 
     use super::*;
-    use crate::runtime::tcp::{CONNECTION_BUDGET, MAX_CONNECTIONS, RECEIVE_BUDGET, TcpTransport};
+    use crate::runtime::tcp::{CONNECTION_BUDGET, RECEIVE_BUDGET, REPEAT_BUDGET, TcpTransport};
+
+    /// More idle connections than one round could read at a full budget
+    /// each, and fewer than a listen backlog holds.
+    const IDLE: usize = 40;
 
     /// Scheduling slack on a loaded test machine.
     const SLACK: Duration = Duration::from_millis(750);
@@ -291,7 +295,7 @@ mod tcp {
     fn idle_connections_cannot_stall_a_round() {
         let (bob_listener, bob_address) = listener();
         let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
-        let idle: Vec<_> = (0..MAX_CONNECTIONS + 4)
+        let idle: Vec<_> = (0..IDLE)
             .map(|_| TcpStream::connect(&bob_address).unwrap())
             .collect();
         thread::sleep(Duration::from_millis(100));
@@ -304,6 +308,27 @@ mod tcp {
         let accept = envelope(Role::Bob, 0, Body::Accept);
         deliver(&bob_address, &accept);
         assert_eq!(receive_until(&mut bob, 1), [accept]);
+    }
+
+    /// Idle connections from one address use up only that address's read
+    /// budget. A genuine delivery queued behind them, even from the same
+    /// address, arrives in the same round.
+    #[test]
+    fn idle_connections_cannot_hide_a_delivery_behind_them() {
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let _idle: Vec<_> = (0..IDLE)
+            .map(|_| TcpStream::connect(&bob_address).unwrap())
+            .collect();
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        deliver(&bob_address, &accept);
+        thread::sleep(Duration::from_millis(100));
+        let (received, took) = timed_receive(&mut bob);
+        assert_eq!(received, [accept]);
+        assert!(
+            took < CONNECTION_BUDGET + REPEAT_BUDGET * IDLE as u32 + SLACK,
+            "the round took {took:?}"
+        );
     }
 }
 
