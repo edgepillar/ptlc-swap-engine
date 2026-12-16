@@ -32,8 +32,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - **Bitcoin** (#79).
   - Bob waits for `bitcoin.confirmations` blocks on Alice's funding before he funds.
   - A spend of the funding output counts only once it is `bitcoin.confirmations` blocks deep. Until then each party follows the node through a reorganization and keeps its own claim or refund going.
-  - The other party's spend is counted from when the party first saw it. Bob needs no txid for Alice's refund, which her refund leaf lets her sign in any form.
-  - The v1b model replays one-block reorganizations that keep or drop a spend. A live test invalidates the block that holds Bob's claim.
+  - The runtime names the spend and its depth from one view of the chain. It finds the spender in the newest `bitcoin.confirmations` blocks, and reads the tip before and after. Bob needs no txid for Alice's refund, which her refund leaf lets her sign in any form.
+  - The v1b model replays one-block reorganizations that move a spend higher or drop it, with one to three required confirmations. A live test invalidates the block that holds Bob's claim.
 
 **Remaining.**
 - **NoM entries.** An entry that disappears is taken as gone at once.
