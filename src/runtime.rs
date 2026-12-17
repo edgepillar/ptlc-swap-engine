@@ -250,6 +250,9 @@ pub struct Runtime<T: Transport> {
     abort_after: Option<AbortAfter>,
     /// When this process last delivered every journaled message.
     delivered_at: Option<i64>,
+    /// Each watched entry missing from the contract's account pool, with
+    /// the contract's frontier height when that was first seen.
+    gone_at: Vec<(Hash, u64)>,
     /// Events journaled by this process.
     written: usize,
     /// How this party bumps its own claim or refund while it waits
@@ -366,6 +369,7 @@ impl<T: Transport> Runtime<T> {
             notes: Vec::new(),
             abort_after: None,
             delivered_at: None,
+            gone_at: Vec::new(),
             written: 0,
             bump: None,
             spend_waiting: None,
@@ -494,16 +498,20 @@ impl<T: Transport> Runtime<T> {
             Action::Watch(Watch::Entry { leg, id }) => {
                 let entry = self.client.ptlc_entry(&id)?;
                 // `getById` reads the account-pool frontier, so an entry
-                // shows before any momentum holds its Create. An entry
-                // counts as live only once its Create send has the
-                // agreement's confirmations, as the peer's own sends must.
-                // Until then this watch reports nothing. An entry that has
-                // gone is reported at once.
+                // shows before any momentum holds its Create, and goes
+                // before any momentum holds the receive that removed it. An
+                // entry counts as live only once its Create send has the
+                // agreement's confirmations, as the peer's own sends must,
+                // and as gone only once that receive has them. Until then
+                // this watch reports nothing.
                 if entry.is_some() {
+                    self.gone_at.retain(|(gone, _)| *gone != id);
                     let create = self.client.account_block(&id)?;
                     if !deep_enough(create.as_ref(), self.terms.confirmations()) {
                         return Ok(false);
                     }
+                } else if !self.removal_deep_enough(&id)? {
+                    return Ok(false);
                 }
                 let entry = entry.as_ref().map(EntryView::from);
                 self.record(Event::Entry { leg, id, entry }, now)
@@ -595,6 +603,30 @@ impl<T: Transport> Runtime<T> {
 
     fn bitcoin(&self) -> Result<&BitcoinClient, RuntimeError> {
         self.bitcoin.as_ref().ok_or(RuntimeError::Network)
+    }
+
+    /// Whether the receive that removed entry `id` from the contract's
+    /// account pool has the agreement's confirmations. The contract's
+    /// blocks are confirmed in height order, and the receive is at or below
+    /// the contract's frontier when the entry was first seen missing. So it
+    /// is deep enough once the block at that height is.
+    fn removal_deep_enough(&mut self, id: &Hash) -> Result<bool, RuntimeError> {
+        let height = match self.gone_at.iter().find(|(gone, _)| gone == id) {
+            Some((_, height)) => *height,
+            None => {
+                let Some(frontier) = self.client.frontier_account_block(&PTLC_CONTRACT)? else {
+                    return Ok(true);
+                };
+                self.gone_at.push((*id, frontier.height));
+                frontier.height
+            }
+        };
+        let block = self
+            .client
+            .account_blocks_by_height(&PTLC_CONTRACT, height, 1)?
+            .into_iter()
+            .next();
+        Ok(deep_enough(block.as_ref(), self.terms.confirmations()))
     }
 
     /// Which transaction spends the funding output on the chain that ends
