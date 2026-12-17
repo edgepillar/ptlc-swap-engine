@@ -85,10 +85,13 @@ if [ "$PROFILE" = v1b ]; then
 fi
 
 say "creating both parties' keys"
+# Bob's keystore is sealed with a synthetic demo passphrase.
+(umask 077 && printf 'synthetic demo passphrase\n' > "$WORK/bob.passphrase")
+BOB_KEYS="--passphrase-file $WORK/bob.passphrase"
 # shellcheck disable=SC2086
 "$SWAP" keygen --dir "$WORK/alice" --role alice --account-seed-file "$WORK/alice.seed" $ALICE_BTC > "$WORK/alice.card"
 # shellcheck disable=SC2086
-"$SWAP" keygen --dir "$WORK/bob" --role bob --account-seed-file "$WORK/bob.seed" $BOB_BTC > "$WORK/bob.card"
+"$SWAP" keygen --dir "$WORK/bob" --role bob --account-seed-file "$WORK/bob.seed" $BOB_BTC $BOB_KEYS > "$WORK/bob.card"
 
 NOW=$(date +%s)
 EXPIRY=$((NOW + 300))
@@ -130,10 +133,11 @@ say "Alice offers, Bob accepts, both run"
   ${BTC_RUN:-} ${ALICE_BTC:+--bitcoin-wallet alice --bump-feerate 10} &
 ALICE=$!
 PIDS="$PIDS $ALICE"
-"$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --expect "$WORK/bob.limits" \
+# shellcheck disable=SC2086
+"$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --expect "$WORK/bob.limits" $BOB_KEYS \
   --mailbox "$WORK/mail" --wait 60 >/dev/null
 # shellcheck disable=SC2086
-"$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-} \
+"$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-} $BOB_KEYS \
   ${BOB_BTC:+--bitcoin-wallet bob --bump-feerate 10}
 wait "$ALICE"
 

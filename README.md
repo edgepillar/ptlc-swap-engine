@@ -6,7 +6,7 @@ A two-party engine for point time-locked contract (PTLC) swaps on Zenon's Networ
 
 It builds on [`ptlc-crypto-core`](https://github.com/edgepillar/ptlc-crypto-core) `v0.1.0` for adaptor signatures and NoM block checks.
 
-> **Local development networks and synthetic keys only.** The engine refuses mainnet, keeps keys in plain files and has had no independent review. Application and core use remain **NO-GO**.
+> **Local development networks and synthetic keys only.** The engine refuses mainnet, keeps keys in local files (sealed with a passphrase only on request) and has had no independent review. Application and core use remain **NO-GO**.
 
 ## Status
 

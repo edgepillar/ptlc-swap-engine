@@ -24,6 +24,63 @@ use crate::{
 
 const SEED: [u8; 32] = [0x44; 32];
 
+const PASSPHRASE: &[u8] = b"correct horse battery staple";
+
+/// A sealed keystore opens only with its passphrase, holds no secret in
+/// the clear, and refuses changes to its role or costs.
+#[test]
+fn sealed_keystores_open_only_with_their_passphrase() {
+    let alice_directory = directory();
+    let sealed =
+        Keystore::generate_sealed(&alice_directory, Role::Alice, &SEED, None, PASSPHRASE).unwrap();
+    let file = alice_directory.join("keys-sealed-v1.json");
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    assert!(!alice_directory.join("keys-v1.json").exists());
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!text.contains(&crate::session::wire::hex::encode(&SEED)));
+
+    let reopened = Keystore::open_sealed(&alice_directory, PASSPHRASE).unwrap();
+    assert_eq!(reopened.card(), sealed.card());
+    assert!(matches!(
+        Keystore::open(&alice_directory),
+        Err(KeystoreError::Sealed)
+    ));
+    assert!(matches!(
+        Keystore::open_sealed(&alice_directory, b"another passphrase"),
+        Err(KeystoreError::Passphrase)
+    ));
+    // A directory holds one keystore.
+    assert!(matches!(
+        Keystore::generate(&alice_directory, Role::Alice, &SEED, None),
+        Err(KeystoreError::Storage(_))
+    ));
+    assert!(matches!(
+        Keystore::generate_sealed(&directory(), Role::Bob, &SEED, None, b"too short"),
+        Err(KeystoreError::Passphrase)
+    ));
+
+    // The role and the costs are authenticated, and costs are bounded
+    // before any work.
+    for (from, to) in [
+        ("\"role\":\"alice\"", "\"role\":\"bob\""),
+        ("\"passes\":3", "\"passes\":2"),
+        ("\"memory_kib\":65536", "\"memory_kib\":4194304"),
+    ] {
+        let tampered = text.replacen(from, to, 1);
+        assert_ne!(tampered, text, "{from}");
+        fs::write(&file, &tampered).unwrap();
+        assert!(
+            matches!(
+                Keystore::open_sealed(&alice_directory, PASSPHRASE),
+                Err(KeystoreError::Passphrase | KeystoreError::Invalid)
+            ),
+            "{from}"
+        );
+    }
+    fs::write(&file, &text).unwrap();
+    assert!(Keystore::open_sealed(&alice_directory, PASSPHRASE).is_ok());
+}
+
 #[test]
 fn keystores_round_trip_and_stay_private() {
     let alice_directory = directory();

@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! ptlc-swap keygen --dir D --role alice|bob --account-seed-file F [--bitcoin-address A]
+//!                  [--passphrase-file P]
 //! ptlc-swap card   --dir D
 //! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
 //! ptlc-swap accept --dir D --peer ALICE_CARD --expect LIMITS TRANSPORT
@@ -26,6 +27,10 @@
 //! pays at most `--bump-max-sat`, by default half the output. The wallet
 //! named by `--bitcoin-wallet` must hold the key of the party's output.
 //!
+//! With `--passphrase-file P`, `keygen` seals the keystore with the first
+//! line of P, and `card`, `offer`, `accept` and `run` open it with that
+//! line. P must be a regular file only its owner can read.
+//!
 //! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
 //! `--listen HOST:PORT --peer-address HOST:PORT` for TCP.
 //!
@@ -36,7 +41,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     thread::sleep,
@@ -55,7 +60,7 @@ use ptlc_swap_engine::{
         AbortAfter, Runtime, RuntimeError,
         bump::Bump,
         devnet,
-        keystore::{Card, Keystore, random},
+        keystore::{Card, Keystore, KeystoreError, MIN_PASSPHRASE, random},
         mailbox::{Mailbox, Transport},
         tcp::TcpTransport,
     },
@@ -70,7 +75,7 @@ use ptlc_swap_engine::{
     },
 };
 use serde::Deserialize;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status --dir DIR [options], \
                      or devnet-seed|devnet-fuse [options]";
@@ -145,6 +150,44 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Failure> {
     serde_json::from_slice(&bytes).map_err(|error| fail(&path.display().to_string(), error))
 }
 
+/// The first line of `--passphrase-file`, if given. The file must be a
+/// regular file only its owner can read.
+fn passphrase(options: &Options) -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
+    let Some(path) = options.0.get("passphrase-file") else {
+        return Ok(None);
+    };
+    let path = Path::new(path);
+    let info = fs::symlink_metadata(path).map_err(|error| fail("passphrase file", error))?;
+    if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > 1024 {
+        return Err(
+            "the passphrase file must be a small regular file only its owner can read".into(),
+        );
+    }
+    let mut bytes = Zeroizing::new(fs::read(path).map_err(|error| fail("passphrase file", error))?);
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(bytes.len());
+    bytes.truncate(end);
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    Ok(Some(bytes))
+}
+
+/// The session's keystore, sealed or not.
+fn open_keys(options: &Options, directory: &Path) -> Result<Keystore, Failure> {
+    match passphrase(options)? {
+        Some(passphrase) => Keystore::open_sealed(directory, &passphrase),
+        None => Keystore::open(directory),
+    }
+    .map_err(|error| match error {
+        KeystoreError::Sealed => "the keystore is sealed: give --passphrase-file".to_owned(),
+        KeystoreError::Passphrase => "the passphrase does not open the keystore".to_owned(),
+        error => fail("keystore", error),
+    })
+}
+
 fn keygen(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let role = match options.get("role")? {
@@ -164,8 +207,18 @@ fn keygen(options: &Options) -> Result<(), Failure> {
         .get("bitcoin-address")
         .map(|address| bitcoin_output_key(address))
         .transpose()?;
-    let keys = Keystore::generate(&directory, role, &seed, output_key)
-        .map_err(|error| fail("keystore", error))?;
+    let keys = match passphrase(options)? {
+        Some(passphrase) => {
+            Keystore::generate_sealed(&directory, role, &seed, output_key, &passphrase)
+        }
+        None => Keystore::generate(&directory, role, &seed, output_key),
+    }
+    .map_err(|error| match error {
+        KeystoreError::Passphrase => {
+            format!("the passphrase needs at least {MIN_PASSPHRASE} bytes")
+        }
+        error => fail("keystore", error),
+    })?;
     println!(
         "{}",
         serde_json::to_string_pretty(&keys.card()).unwrap_or_default()
@@ -174,7 +227,7 @@ fn keygen(options: &Options) -> Result<(), Failure> {
 }
 
 fn card(options: &Options) -> Result<(), Failure> {
-    let keys = Keystore::open(&options.path("dir")?).map_err(|error| fail("keystore", error))?;
+    let keys = open_keys(options, &options.path("dir")?)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&keys.card()).unwrap_or_default()
@@ -273,7 +326,7 @@ fn leg(terms: &LegTerms, lock_key: [u8; 32]) -> Result<Leg, Failure> {
 
 fn offer(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
-    let keys = Keystore::open(&directory).map_err(|error| fail("keystore", error))?;
+    let keys = open_keys(options, &directory)?;
     let alice = keys.card();
     let bob: Card = read_json(&options.path("peer")?)?;
     let file: TermsFile = read_json(&options.path("terms")?)?;
@@ -389,7 +442,7 @@ fn names_cards(terms: &Terms, alice: &Card, bob: &Card) -> bool {
 
 fn accept(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
-    let keys = Keystore::open(&directory).map_err(|error| fail("keystore", error))?;
+    let keys = open_keys(options, &directory)?;
     let bob = keys.card();
     let alice: Card = read_json(&options.path("peer")?)?;
     // Alice writes the agreement; Bob's own limits decide whether he takes it.
@@ -460,7 +513,7 @@ fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failur
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
-    let keys = Keystore::open(&directory).map_err(|error| fail("keystore", error))?;
+    let keys = open_keys(options, &directory)?;
     let role = journal.session().role();
     let client = NomClient::new(options.get("rpc")?, Limits::default())
         .map_err(|error| fail("rpc endpoint", error))?;

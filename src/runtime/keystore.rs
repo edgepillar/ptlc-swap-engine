@@ -1,12 +1,18 @@
-//! MVP key custody: one file of synthetic secrets per session directory.
+//! MVP key custody: one file of secrets per session directory.
 //!
 //! `keys-v1.json` holds the NoM account seed, the Ed25519 identity seed that
 //! signs peer messages, the BIP340 lock key for the leg this role funds, the
 //! Bitcoin key for the v1b output's leaves and, for Alice, the adaptor secret
 //! `t`. It may also name the P2TR output key that receives this role's
 //! bitcoin in v1b. The file is created with mode 0600 in a
-//! private directory and read back into zeroizing buffers. This is not
-//! production custody.
+//! private directory and read back into zeroizing buffers.
+//!
+//! A sealed keystore, `keys-sealed-v1.json`, holds the same document
+//! encrypted at rest. A key derived from a passphrase with Argon2id, at the
+//! second recommended costs of RFC 9106 (64 MiB, three passes, four lanes),
+//! encrypts it with XChaCha20-Poly1305 under a random nonce. The role, the
+//! costs and the salt are authenticated with it. A directory holds one
+//! keystore or the other. Neither is hardware or wallet custody.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -15,7 +21,12 @@ use std::{
     path::Path,
 };
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
+use chacha20poly1305::{
+    KeyInit, XChaCha20Poly1305, XNonce,
+    aead::{Aead, Payload},
+};
 use ptlc_crypto_core::{CompletionSecret, signing::SigningKey};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -29,7 +40,10 @@ use crate::{
 };
 
 const NAME: &str = "keys-v1.json";
+const SEALED: &str = "keys-sealed-v1.json";
 const MAX_FILE: u64 = 4096;
+/// The shortest passphrase a new sealed keystore accepts.
+pub const MIN_PASSPHRASE: usize = 12;
 
 #[derive(Debug)]
 pub enum KeystoreError {
@@ -38,6 +52,11 @@ pub enum KeystoreError {
     Invalid,
     /// A secret is not a valid key.
     Key,
+    /// The keystore is sealed: open it with its passphrase.
+    Sealed,
+    /// The passphrase is wrong, or the sealed keystore was changed. Also a
+    /// new passphrase shorter than [`MIN_PASSPHRASE`].
+    Passphrase,
     Storage(io::Error),
 }
 
@@ -77,6 +96,131 @@ impl Drop for KeyFile {
             secret.zeroize();
         }
     }
+}
+
+/// The Argon2id costs and salt of a sealed keystore.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Kdf {
+    memory_kib: u32,
+    passes: u32,
+    lanes: u32,
+    #[serde(with = "hex")]
+    salt: [u8; 16],
+}
+
+impl Kdf {
+    /// RFC 9106, section 4, the second recommended option.
+    const RECOMMENDED: (u32, u32, u32) = (65_536, 3, 4);
+
+    /// Costs a sealed keystore may name: no more than 1 GiB, ten passes and
+    /// sixteen lanes, so a file cannot make opening it unbounded.
+    fn bounded(&self) -> bool {
+        self.memory_kib <= 1 << 20
+            && (1..=10).contains(&self.passes)
+            && (1..=16).contains(&self.lanes)
+    }
+
+    /// The bytes the ciphertext authenticates besides the document.
+    fn header(&self, role: Role) -> Vec<u8> {
+        let mut bytes = b"Zenon/PTLC/swap/keystore/v1\0".to_vec();
+        bytes.push(match role {
+            Role::Alice => 0,
+            Role::Bob => 1,
+        });
+        for cost in [self.memory_kib, self.passes, self.lanes] {
+            bytes.extend(cost.to_be_bytes());
+        }
+        bytes.extend(self.salt);
+        bytes
+    }
+
+    fn key(&self, passphrase: &[u8]) -> Result<Zeroizing<[u8; 32]>, KeystoreError> {
+        if !self.bounded() {
+            return Err(KeystoreError::Invalid);
+        }
+        let params = Params::new(self.memory_kib, self.passes, self.lanes, Some(32))
+            .map_err(|_| KeystoreError::Invalid)?;
+        let mut key = Zeroizing::new([0; 32]);
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into(passphrase, &self.salt, key.as_mut())
+            .map_err(|_| KeystoreError::Invalid)?;
+        Ok(key)
+    }
+}
+
+/// A sealed keystore as stored.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealedFile {
+    version: u8,
+    role: Role,
+    kdf: Kdf,
+    #[serde(with = "hex")]
+    nonce: [u8; 24],
+    #[serde(with = "hex")]
+    ciphertext: Vec<u8>,
+}
+
+fn seal(file: &KeyFile, passphrase: &[u8]) -> Result<Vec<u8>, KeystoreError> {
+    let (memory_kib, passes, lanes) = Kdf::RECOMMENDED;
+    let mut salt = [0; 16];
+    salt.copy_from_slice(&random()?[..16]);
+    let kdf = Kdf {
+        memory_kib,
+        passes,
+        lanes,
+        salt,
+    };
+    let mut nonce = [0; 24];
+    nonce.copy_from_slice(&random()?[..24]);
+    let key = kdf.key(passphrase)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref()).map_err(|_| KeystoreError::Key)?;
+    let document = Zeroizing::new(serde_json::to_vec(file).map_err(|_| KeystoreError::Invalid)?);
+    let header = kdf.header(file.role);
+    let ciphertext = cipher
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: &document,
+                aad: &header,
+            },
+        )
+        .map_err(|_| KeystoreError::Key)?;
+    serde_json::to_vec(&SealedFile {
+        version: 1,
+        role: file.role,
+        kdf,
+        nonce,
+        ciphertext,
+    })
+    .map_err(|_| KeystoreError::Invalid)
+}
+
+fn unseal(bytes: &[u8], passphrase: &[u8]) -> Result<KeyFile, KeystoreError> {
+    let sealed: SealedFile = serde_json::from_slice(bytes).map_err(|_| KeystoreError::Invalid)?;
+    if sealed.version != 1 {
+        return Err(KeystoreError::Invalid);
+    }
+    let key = sealed.kdf.key(passphrase)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref()).map_err(|_| KeystoreError::Key)?;
+    let header = sealed.kdf.header(sealed.role);
+    let document = Zeroizing::new(
+        cipher
+            .decrypt(
+                &XNonce::from(sealed.nonce),
+                Payload {
+                    msg: &sealed.ciphertext,
+                    aad: &header,
+                },
+            )
+            .map_err(|_| KeystoreError::Passphrase)?,
+    );
+    let file: KeyFile = serde_json::from_slice(&document).map_err(|_| KeystoreError::Invalid)?;
+    if file.role != sealed.role {
+        return Err(KeystoreError::Invalid);
+    }
+    Ok(file)
 }
 
 /// The public half of a keystore, which a party gives its peer before an
@@ -129,6 +273,26 @@ fn private_directory(directory: &Path) -> Result<(), KeystoreError> {
     Ok(())
 }
 
+/// A private regular file of at most `MAX_FILE` bytes, read into a
+/// zeroizing buffer.
+fn read_private(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
+    let info = fs::symlink_metadata(path)?;
+    if !info.is_file() || info.mode() & 0o077 != 0 || info.nlink() != 1 {
+        return Err(KeystoreError::Invalid);
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(KeystoreError::Invalid);
+    }
+    Ok(bytes)
+}
+
 fn scalar() -> io::Result<[u8; 32]> {
     loop {
         let candidate = random()?;
@@ -147,7 +311,44 @@ impl Keystore {
         account_seed: &[u8; 32],
         bitcoin_output_key: Option<[u8; 32]>,
     ) -> Result<Self, KeystoreError> {
+        Self::create(directory, role, account_seed, bitcoin_output_key, None)
+    }
+
+    /// As [`Keystore::generate`], sealed with `passphrase`, which must have
+    /// at least [`MIN_PASSPHRASE`] bytes.
+    pub fn generate_sealed(
+        directory: &Path,
+        role: Role,
+        account_seed: &[u8; 32],
+        bitcoin_output_key: Option<[u8; 32]>,
+        passphrase: &[u8],
+    ) -> Result<Self, KeystoreError> {
+        if passphrase.len() < MIN_PASSPHRASE {
+            return Err(KeystoreError::Passphrase);
+        }
+        Self::create(
+            directory,
+            role,
+            account_seed,
+            bitcoin_output_key,
+            Some(passphrase),
+        )
+    }
+
+    fn create(
+        directory: &Path,
+        role: Role,
+        account_seed: &[u8; 32],
+        bitcoin_output_key: Option<[u8; 32]>,
+        passphrase: Option<&[u8]>,
+    ) -> Result<Self, KeystoreError> {
         private_directory(directory)?;
+        // A directory holds one keystore.
+        for name in [NAME, SEALED] {
+            if fs::symlink_metadata(directory.join(name)).is_ok() {
+                return Err(KeystoreError::Storage(io::ErrorKind::AlreadyExists.into()));
+            }
+        }
         let file = KeyFile {
             version: 1,
             role,
@@ -161,41 +362,49 @@ impl Keystore {
             bitcoin_secret: scalar()?,
             bitcoin_output_key,
         };
-        let bytes = Zeroizing::new(serde_json::to_vec(&file).map_err(|_| KeystoreError::Invalid)?);
+        let (name, bytes) = match passphrase {
+            Some(passphrase) => (SEALED, Zeroizing::new(seal(&file, passphrase)?)),
+            None => (
+                NAME,
+                Zeroizing::new(serde_json::to_vec(&file).map_err(|_| KeystoreError::Invalid)?),
+            ),
+        };
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(directory.join(NAME))?;
+            .open(directory.join(name))?;
         output.write_all(&bytes)?;
         output.sync_all()?;
         File::open(directory)?.sync_all()?;
         Self::from_file(&file)
     }
 
+    /// Open the keystore of a session. A sealed one needs
+    /// [`Keystore::open_sealed`].
     pub fn open(directory: &Path) -> Result<Self, KeystoreError> {
         private_directory(directory)?;
-        let path = directory.join(NAME);
-        let info = fs::symlink_metadata(&path)?;
-        if !info.is_file() || info.mode() & 0o077 != 0 || info.nlink() != 1 {
-            return Err(KeystoreError::Invalid);
+        if fs::symlink_metadata(directory.join(SEALED)).is_ok() {
+            return Err(KeystoreError::Sealed);
         }
-        let mut bytes = Zeroizing::new(Vec::new());
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)?
-            .take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_FILE {
-            return Err(KeystoreError::Invalid);
-        }
+        let bytes = read_private(&directory.join(NAME))?;
         let file: KeyFile = serde_json::from_slice(&bytes).map_err(|_| KeystoreError::Invalid)?;
+        Self::checked(&file)
+    }
+
+    /// Open a sealed keystore with its passphrase.
+    pub fn open_sealed(directory: &Path, passphrase: &[u8]) -> Result<Self, KeystoreError> {
+        private_directory(directory)?;
+        let bytes = read_private(&directory.join(SEALED))?;
+        Self::checked(&unseal(&bytes, passphrase)?)
+    }
+
+    fn checked(file: &KeyFile) -> Result<Self, KeystoreError> {
         if file.version != 1 || file.adaptor_secret.is_some() != (file.role == Role::Alice) {
             return Err(KeystoreError::Invalid);
         }
-        Self::from_file(&file)
+        Self::from_file(file)
     }
 
     fn from_file(file: &KeyFile) -> Result<Self, KeystoreError> {
