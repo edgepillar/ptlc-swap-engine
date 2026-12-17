@@ -36,12 +36,12 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
   - The v1b model replays one-block reorganizations that move a spend higher or drop it, with one to three required confirmations. A live test invalidates the block that holds Bob's claim.
 
 **Remaining.**
-- **Deep reorganizations.** A funding transaction or a settled spend that disappears after it was deep is not detected.
-  - Design: keep watching the funding output for `bitcoin.confirmations` more blocks after it settles. Report a deep reorganization as a fault instead of acting on it.
+- **Deep reorganizations.** A Bitcoin transaction whose block, the one that held it `bitcoin.confirmations` deep, no longer holds it is reported. The runtime then holds every new send that commits funds or reveals `t`; claims, refunds and Reclaims go on. A live test shows Alice keeping `t` after her funding block is taken away.
+  - Still open: depths are not remembered across a restart, a settled session no longer watches, and NoM momentums are not checked.
 
 **Tests.**
 - A NoM model scenario in which a removed entry comes back.
-- A regtest scenario that invalidates two blocks.
+- Done: a regtest scenario that invalidates a block two or more deep (`alice_holds_her_unlock_after_a_deep_reorganization`).
 
 ## 3. Fees
 

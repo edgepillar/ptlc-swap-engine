@@ -728,3 +728,73 @@ fn alice_bumps_a_stuck_refund_with_a_child() {
         (LegEnd::Reclaimed, LegEnd::NotFunded)
     );
 }
+
+/// Once Bob has funded his entry and told Alice, the test takes away the
+/// block that holds Alice's funding, which is `bitcoin.confirmations`
+/// deep: a reorganization deeper than the agreement assumes. Alice's
+/// runtime reports it and holds her Unlock, so `t` stays secret. Bob
+/// reclaims his entry and Alice refunds her output, which is mined again.
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn alice_holds_her_unlock_after_a_deep_reorganization() {
+    let _serial = SERIAL.lock().unwrap();
+    let address = mining_address();
+    let node = bitcoin(None);
+    let mut swap = propose();
+    let limit = i64::from(swap.agreement.bitcoin.locktime) + 600;
+    let mut bob: Option<Runtime<Mailbox>> = None;
+    let mut bob_progress: Option<Progress> = None;
+    let (mut reorganized, mut held) = (false, false);
+    let alice_progress = loop {
+        let progress = swap
+            .alice
+            .round(unix_now())
+            .unwrap_or_else(|error| panic!("alice: {error:?}"));
+        for note in swap.alice.take_notes() {
+            println!("alice: {note}");
+            held |= note.starts_with("holding UnlockShort");
+        }
+        if bob.is_none() {
+            bob = Some(accept(&swap, |mailbox| mailbox));
+        }
+        let runtime = bob.as_mut().unwrap();
+        if !bob_progress.is_some_and(|progress| progress.finished()) {
+            bob_progress = Some(round("bob", runtime));
+        }
+        // Bob watches for Alice's Unlock once he has told her about his
+        // entry. Alice reads that message in her next round.
+        let told = runtime
+            .session()
+            .actions()
+            .iter()
+            .any(|action| matches!(action, Action::Watch(Watch::Unlocks { .. })));
+        if !reorganized && told {
+            let funding = swap.alice.session().bitcoin_funding().unwrap();
+            let (txid, _) = v1b::funding_outpoint(&swap.agreement, funding).unwrap();
+            let txid: String = txid
+                .iter()
+                .rev()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let funding = node.call("getrawtransaction", json!([txid, true])).unwrap();
+            let block = funding["blockhash"].as_str().unwrap().to_owned();
+            assert!(funding["confirmations"].as_u64().unwrap() >= 2);
+            node.call("invalidateblock", json!([block])).unwrap();
+            println!(
+                "test: invalidated block {} holding Alice's funding",
+                &block[..12]
+            );
+            reorganized = true;
+        }
+        mine_one(&address);
+        if progress.finished() && bob_progress.is_some_and(|progress| progress.finished()) {
+            break progress;
+        }
+        assert!(unix_now() < limit, "the swap did not finish in time");
+        sleep(POLL);
+    };
+    assert!(reorganized, "Bob never funded his entry");
+    assert!(held, "Alice published her Unlock after the reorganization");
+    assert_eq!(alice_progress.summary.long, LegEnd::Reclaimed);
+    assert_eq!(bob_progress.unwrap().summary.short, LegEnd::Reclaimed);
+}
