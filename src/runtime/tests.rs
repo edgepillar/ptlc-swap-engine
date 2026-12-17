@@ -310,6 +310,31 @@ mod tcp {
         assert_eq!(receive_until(&mut bob, 1), [accept]);
     }
 
+    /// With an allow list, a delivery from any other address is closed
+    /// unread, and one from an allowed address arrives.
+    #[test]
+    fn only_allowed_addresses_are_read() {
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let (bob_listener, bob_address) = listener();
+        let elsewhere = "192.0.2.1".parse().unwrap();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9")
+            .unwrap()
+            .accept_only(vec![elsewhere]);
+        deliver(&bob_address, &accept);
+        thread::sleep(Duration::from_millis(100));
+        let (received, took) = timed_receive(&mut bob);
+        assert_eq!(received, []);
+        assert!(took < REPEAT_BUDGET + SLACK, "the round took {took:?}");
+
+        let (bob_listener, bob_address) = listener();
+        let local = "127.0.0.1".parse().unwrap();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9")
+            .unwrap()
+            .accept_only(vec![elsewhere, local]);
+        deliver(&bob_address, &accept);
+        assert_eq!(receive_until(&mut bob, 1), [accept]);
+    }
+
     /// Idle connections from one address use up only that address's read
     /// budget. A genuine delivery queued behind them, even from the same
     /// address, arrives in the same round.

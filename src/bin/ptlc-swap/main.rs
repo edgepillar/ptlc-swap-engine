@@ -27,7 +27,8 @@
 //! named by `--bitcoin-wallet` must hold the key of the party's output.
 //!
 //! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
-//! `--listen HOST:PORT --peer-address HOST:PORT` for TCP.
+//! `--listen HOST:PORT --peer-address HOST:PORT [--accept-from IP,...]` for
+//! TCP. With `--accept-from`, only connections from those addresses are read.
 //!
 //! Each session lives in its own private directory with its keystore and
 //! journal. Synthetic keys and local development networks only.
@@ -452,8 +453,16 @@ fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failur
             Mailbox::open(Path::new(root), role).map_err(|error| fail("mailbox", error))?;
         return Ok(Box::new(mailbox));
     }
-    let tcp = TcpTransport::bind(options.get("listen")?, options.get("peer-address")?)
+    let mut tcp = TcpTransport::bind(options.get("listen")?, options.get("peer-address")?)
         .map_err(|error| fail("listen", error))?;
+    if let Some(list) = options.0.get("accept-from") {
+        let addresses = list
+            .split(',')
+            .map(|address| address.trim().parse())
+            .collect::<Result<Vec<std::net::IpAddr>, _>>()
+            .map_err(|_| "--accept-from needs IP addresses separated by commas")?;
+        tcp = tcp.accept_only(addresses);
+    }
     Ok(Box::new(tcp))
 }
 

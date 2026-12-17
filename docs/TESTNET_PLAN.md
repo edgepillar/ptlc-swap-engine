@@ -88,7 +88,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **Budget per address** (#85). The connections from one address share one read budget per round; further ones are read only briefly. Idle connections from one address therefore cannot keep a delivery waiting for more than a round.
 
-**Remaining.** A flood from many addresses can still delay peer messages. An allow list of peer addresses would close that, at the cost of a fixed peer address.
+**Allow list.** With `--accept-from`, connections from addresses outside the list are closed unread, at the cost of a fixed peer address. Without it, a flood from many addresses can still delay peer messages.
 
 ## Order
 
