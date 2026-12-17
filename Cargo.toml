@@ -12,6 +12,8 @@ argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "z
 base64 = "=0.22.1"
 bech32 = "=0.11.0"
 bitcoin = { version = "=0.32.102", default-features = false, features = ["std"] }
+# Only to wipe the BLAKE2 state that Argon2id hashes the passphrase with.
+blake2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"] }
 ptlc-crypto-core = { git = "https://github.com/edgepillar/ptlc-crypto-core", rev = "17f65fd69e92add4b484f2eb806fc5099fa2f7c5", features = ["nom-send"] }

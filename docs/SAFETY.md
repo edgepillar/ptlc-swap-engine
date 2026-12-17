@@ -66,7 +66,10 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
 
 ## Known limitations
 
-- **Keys.** They live in 0600 files, sealed with a passphrase when `keygen` is given one (Argon2id, then XChaCha20-Poly1305). There is no hardware or wallet custody, and a running process holds the keys in memory.
+- **Keys.** They live in 0600 files, sealed with a passphrase when `keygen` is given one (Argon2id, then XChaCha20-Poly1305).
+  - The key derivation's working memory, the key document and the passphrase are wiped after use.
+  - Copies that hexadecimal encoding and JSON parsing make along the way are not.
+  - There is no hardware or wallet custody, and a running process holds the keys in memory.
 - **Replaced blocks.** After three refusals, the runtime signs a replacement on the current frontier. If another node confirms the refused original instead, the session does not follow it, and that entry has to be reclaimed by hand. With a single local node this cannot happen.
 - **Funding size.** Alice's funding transaction must fit in 30,000 bytes, about two hundred inputs. Bob receives it in one peer message, and each party journals that message; both are limited to 64 KiB. Alice's runtime refuses a larger transaction before it journals or broadcasts it.
 - **Transport.**

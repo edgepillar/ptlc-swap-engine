@@ -59,26 +59,110 @@ fn sealed_keystores_open_only_with_their_passphrase() {
         Err(KeystoreError::Passphrase)
     ));
 
-    // The role and the costs are authenticated, and costs are bounded
-    // before any work.
-    for (from, to) in [
-        ("\"role\":\"alice\"", "\"role\":\"bob\""),
-        ("\"passes\":3", "\"passes\":2"),
-        ("\"memory_kib\":65536", "\"memory_kib\":4194304"),
-    ] {
-        let tampered = text.replacen(from, to, 1);
-        assert_ne!(tampered, text, "{from}");
-        fs::write(&file, &tampered).unwrap();
-        assert!(
-            matches!(
-                Keystore::open_sealed(&alice_directory, PASSPHRASE),
-                Err(KeystoreError::Passphrase | KeystoreError::Invalid)
-            ),
-            "{from}"
-        );
+    // A changed role fails authentication before the document is read.
+    // Costs other than the ones keygen writes are refused before any work.
+    // Any other change fails authentication, or leaves an unknown version.
+    let original: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let flip = |value: &serde_json::Value| {
+        let text = value.as_str().unwrap();
+        let first = if text.starts_with('0') { "1" } else { "0" };
+        serde_json::Value::from(format!("{first}{}", &text[1..]))
+    };
+    type Case = (&'static str, serde_json::Value, fn(&KeystoreError) -> bool);
+    let mut cases: Vec<Case> = Vec::new();
+    let mut changed = original.clone();
+    changed["role"] = "bob".into();
+    cases.push(("role", changed, |error| {
+        matches!(error, KeystoreError::Passphrase)
+    }));
+    for (field, value) in [("passes", 2), ("memory_kib", 4_194_304), ("lanes", 1)] {
+        let mut changed = original.clone();
+        changed["kdf"][field] = value.into();
+        cases.push((field, changed, |error| {
+            matches!(error, KeystoreError::Invalid)
+        }));
+    }
+    for field in ["nonce", "ciphertext"] {
+        let mut changed = original.clone();
+        changed[field] = flip(&original[field]);
+        cases.push((field, changed, |error| {
+            matches!(error, KeystoreError::Passphrase)
+        }));
+    }
+    let mut changed = original.clone();
+    changed["kdf"]["salt"] = flip(&original["kdf"]["salt"]);
+    cases.push(("salt", changed, |error| {
+        matches!(error, KeystoreError::Passphrase)
+    }));
+    let mut changed = original.clone();
+    changed["version"] = 2.into();
+    cases.push(("version", changed, |error| {
+        matches!(error, KeystoreError::Invalid)
+    }));
+    for (name, changed, expected) in cases {
+        fs::write(&file, changed.to_string()).unwrap();
+        match Keystore::open_sealed(&alice_directory, PASSPHRASE) {
+            Err(error) => assert!(expected(&error), "{name}: {error:?}"),
+            Ok(_) => panic!("{name}: a changed keystore opened"),
+        }
     }
     fs::write(&file, &text).unwrap();
     assert!(Keystore::open_sealed(&alice_directory, PASSPHRASE).is_ok());
+
+    // A plain keystore is not opened as a sealed one, and is not sealed over.
+    let plain_directory = directory();
+    Keystore::generate(&plain_directory, Role::Bob, &SEED, None).unwrap();
+    assert!(matches!(
+        Keystore::open_sealed(&plain_directory, PASSPHRASE),
+        Err(KeystoreError::NotSealed)
+    ));
+    assert!(matches!(
+        Keystore::generate_sealed(&plain_directory, Role::Bob, &SEED, None, PASSPHRASE),
+        Err(KeystoreError::Storage(_))
+    ));
+}
+
+/// The passphrase is the first line of a small private file, read without
+/// following a symbolic link.
+#[test]
+fn passphrase_files_are_private_small_and_read_to_their_first_line() {
+    use std::os::unix::fs::{OpenOptionsExt as _, symlink};
+
+    use super::keystore::read_passphrase;
+
+    let folder = directory();
+    let write = |name: &str, bytes: &[u8], mode: u32| {
+        let path = folder.join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+        path
+    };
+    let unix = write("unix", b"correct horse battery staple\nsecond line", 0o600);
+    let dos = write("dos", b"correct horse battery staple\r\n", 0o600);
+    assert_eq!(read_passphrase(&unix).unwrap().as_slice(), PASSPHRASE);
+    assert_eq!(read_passphrase(&dos).unwrap().as_slice(), PASSPHRASE);
+
+    let shared = write("shared", b"correct horse battery staple\n", 0o640);
+    assert!(matches!(
+        read_passphrase(&shared),
+        Err(KeystoreError::Invalid)
+    ));
+    let large = write("large", &[b'a'; 1025], 0o600);
+    assert!(matches!(
+        read_passphrase(&large),
+        Err(KeystoreError::Invalid)
+    ));
+    let link = folder.join("link");
+    symlink(&unix, &link).unwrap();
+    assert!(matches!(
+        read_passphrase(&link),
+        Err(KeystoreError::Storage(_))
+    ));
 }
 
 #[test]

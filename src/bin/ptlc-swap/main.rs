@@ -41,7 +41,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     thread::sleep,
@@ -60,7 +60,7 @@ use ptlc_swap_engine::{
         AbortAfter, Runtime, RuntimeError,
         bump::Bump,
         devnet,
-        keystore::{Card, Keystore, KeystoreError, MIN_PASSPHRASE, random},
+        keystore::{Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase},
         mailbox::{Mailbox, Transport},
         tcp::TcpTransport,
     },
@@ -151,28 +151,20 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Failure> {
 }
 
 /// The first line of `--passphrase-file`, if given. The file must be a
-/// regular file only its owner can read.
+/// small regular file only its owner can read.
 fn passphrase(options: &Options) -> Result<Option<Zeroizing<Vec<u8>>>, Failure> {
     let Some(path) = options.0.get("passphrase-file") else {
         return Ok(None);
     };
-    let path = Path::new(path);
-    let info = fs::symlink_metadata(path).map_err(|error| fail("passphrase file", error))?;
-    if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > 1024 {
-        return Err(
-            "the passphrase file must be a small regular file only its owner can read".into(),
-        );
-    }
-    let mut bytes = Zeroizing::new(fs::read(path).map_err(|error| fail("passphrase file", error))?);
-    let end = bytes
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .unwrap_or(bytes.len());
-    bytes.truncate(end);
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    Ok(Some(bytes))
+    read_passphrase(Path::new(path))
+        .map(Some)
+        .map_err(|error| match error {
+            KeystoreError::Invalid => {
+                "the passphrase file must be a small regular file only its owner can read"
+                    .to_owned()
+            }
+            error => fail("passphrase file", error),
+        })
 }
 
 /// The session's keystore, sealed or not.
@@ -183,6 +175,9 @@ fn open_keys(options: &Options, directory: &Path) -> Result<Keystore, Failure> {
     }
     .map_err(|error| match error {
         KeystoreError::Sealed => "the keystore is sealed: give --passphrase-file".to_owned(),
+        KeystoreError::NotSealed => {
+            "the keystore is not sealed: leave out --passphrase-file".to_owned()
+        }
         KeystoreError::Passphrase => "the passphrase does not open the keystore".to_owned(),
         error => fail("keystore", error),
     })

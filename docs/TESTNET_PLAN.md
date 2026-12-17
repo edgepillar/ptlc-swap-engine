@@ -71,7 +71,10 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - **Encryption.** XChaCha20-Poly1305 encrypts the keystore under a random nonce.
 - **Crates.** They come from RustCrypto: `argon2` 0.6.0 and `chacha20poly1305` 0.11.0, both under MIT or Apache-2.0. Their nineteen added dependencies are under the same terms, and no existing version changed.
 
-**Remaining.** Hardware or wallet custody, and keeping keys out of a running process's memory.
+**Remaining.**
+- Hardware or wallet custody.
+- Keeping keys out of a running process's memory.
+- Wiping the copies that hexadecimal encoding and JSON parsing make.
 
 ## 6. Remote nodes
 

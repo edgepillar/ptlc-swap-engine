@@ -21,7 +21,7 @@ use std::{
     path::Path,
 };
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
@@ -44,6 +44,8 @@ const SEALED: &str = "keys-sealed-v1.json";
 const MAX_FILE: u64 = 4096;
 /// The shortest passphrase a new sealed keystore accepts.
 pub const MIN_PASSPHRASE: usize = 12;
+/// The largest passphrase file read.
+const MAX_PASSPHRASE_FILE: usize = 1024;
 
 #[derive(Debug)]
 pub enum KeystoreError {
@@ -54,6 +56,8 @@ pub enum KeystoreError {
     Key,
     /// The keystore is sealed: open it with its passphrase.
     Sealed,
+    /// A passphrase was given, but the keystore is not sealed.
+    NotSealed,
     /// The passphrase is wrong, or the sealed keystore was changed. Also a
     /// new passphrase shorter than [`MIN_PASSPHRASE`].
     Passphrase,
@@ -113,12 +117,10 @@ impl Kdf {
     /// RFC 9106, section 4, the second recommended option.
     const RECOMMENDED: (u32, u32, u32) = (65_536, 3, 4);
 
-    /// Costs a sealed keystore may name: no more than 1 GiB, ten passes and
-    /// sixteen lanes, so a file cannot make opening it unbounded.
-    fn bounded(&self) -> bool {
-        self.memory_kib <= 1 << 20
-            && (1..=10).contains(&self.passes)
-            && (1..=16).contains(&self.lanes)
+    /// A version 1 sealed keystore names exactly the costs `keygen` writes,
+    /// so a changed file cannot make opening it cost more.
+    fn pinned(&self) -> bool {
+        (self.memory_kib, self.passes, self.lanes) == Self::RECOMMENDED
     }
 
     /// The bytes the ciphertext authenticates besides the document.
@@ -136,14 +138,22 @@ impl Kdf {
     }
 
     fn key(&self, passphrase: &[u8]) -> Result<Zeroizing<[u8; 32]>, KeystoreError> {
-        if !self.bounded() {
+        if !self.pinned() {
             return Err(KeystoreError::Invalid);
         }
         let params = Params::new(self.memory_kib, self.passes, self.lanes, Some(32))
             .map_err(|_| KeystoreError::Invalid)?;
+        // The working memory is wiped when it is dropped: the key could be
+        // recomputed from its last blocks.
+        let mut memory = Zeroizing::new(vec![Block::default(); params.block_count()]);
         let mut key = Zeroizing::new([0; 32]);
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(passphrase, &self.salt, key.as_mut())
+            .hash_password_into_with_memory(
+                passphrase,
+                &self.salt,
+                key.as_mut(),
+                memory.as_mut_slice(),
+            )
             .map_err(|_| KeystoreError::Invalid)?;
         Ok(key)
     }
@@ -176,7 +186,7 @@ fn seal(file: &KeyFile, passphrase: &[u8]) -> Result<Vec<u8>, KeystoreError> {
     nonce.copy_from_slice(&random()?[..24]);
     let key = kdf.key(passphrase)?;
     let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref()).map_err(|_| KeystoreError::Key)?;
-    let document = Zeroizing::new(serde_json::to_vec(file).map_err(|_| KeystoreError::Invalid)?);
+    let document = document(file)?;
     let header = kdf.header(file.role);
     let ciphertext = cipher
         .encrypt(
@@ -195,6 +205,50 @@ fn seal(file: &KeyFile, passphrase: &[u8]) -> Result<Vec<u8>, KeystoreError> {
         ciphertext,
     })
     .map_err(|_| KeystoreError::Invalid)
+}
+
+/// The key document, written into a buffer large enough that it never
+/// moves, so no partial copy is left behind unwiped.
+fn document(file: &KeyFile) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_FILE as usize));
+    serde_json::to_writer(&mut *bytes, file).map_err(|_| KeystoreError::Invalid)?;
+    Ok(bytes)
+}
+
+/// The first line of the passphrase file at `path`, without its line
+/// ending. The file is opened without following a symbolic link, must be a
+/// regular file only its owner can read, and is read up to 1,024 bytes
+/// into a buffer that is wiped.
+pub fn read_passphrase(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > MAX_PASSPHRASE_FILE as u64 {
+        return Err(KeystoreError::Invalid);
+    }
+    let mut buffer = Zeroizing::new([0; MAX_PASSPHRASE_FILE + 1]);
+    let mut filled = 0;
+    loop {
+        let read = file.read(&mut buffer[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+        if filled > MAX_PASSPHRASE_FILE {
+            return Err(KeystoreError::Invalid);
+        }
+    }
+    let line = &buffer[..filled];
+    let mut end = line
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(filled);
+    if end > 0 && line[end - 1] == b'\r' {
+        end -= 1;
+    }
+    Ok(Zeroizing::new(line[..end].to_vec()))
 }
 
 fn unseal(bytes: &[u8], passphrase: &[u8]) -> Result<KeyFile, KeystoreError> {
@@ -345,8 +399,10 @@ impl Keystore {
         private_directory(directory)?;
         // A directory holds one keystore.
         for name in [NAME, SEALED] {
-            if fs::symlink_metadata(directory.join(name)).is_ok() {
-                return Err(KeystoreError::Storage(io::ErrorKind::AlreadyExists.into()));
+            match fs::symlink_metadata(directory.join(name)) {
+                Ok(_) => return Err(KeystoreError::Storage(io::ErrorKind::AlreadyExists.into())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(KeystoreError::Storage(error)),
             }
         }
         let file = KeyFile {
@@ -364,10 +420,7 @@ impl Keystore {
         };
         let (name, bytes) = match passphrase {
             Some(passphrase) => (SEALED, Zeroizing::new(seal(&file, passphrase)?)),
-            None => (
-                NAME,
-                Zeroizing::new(serde_json::to_vec(&file).map_err(|_| KeystoreError::Invalid)?),
-            ),
+            None => (NAME, document(&file)?),
         };
         let mut output = OpenOptions::new()
             .write(true)
@@ -396,6 +449,11 @@ impl Keystore {
     /// Open a sealed keystore with its passphrase.
     pub fn open_sealed(directory: &Path, passphrase: &[u8]) -> Result<Self, KeystoreError> {
         private_directory(directory)?;
+        if fs::symlink_metadata(directory.join(SEALED)).is_err()
+            && fs::symlink_metadata(directory.join(NAME)).is_ok()
+        {
+            return Err(KeystoreError::NotSealed);
+        }
         let bytes = read_private(&directory.join(SEALED))?;
         Self::checked(&unseal(&bytes, passphrase)?)
     }
