@@ -8,9 +8,13 @@ description = "Two-party PTLC swap engine for Zenon NoM and Bitcoin on local dev
 publish = false
 
 [dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 base64 = "=0.22.1"
 bech32 = "=0.11.0"
 bitcoin = { version = "=0.32.102", default-features = false, features = ["std"] }
+# Only to wipe the BLAKE2 state that Argon2id hashes the passphrase with.
+blake2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"] }
 ptlc-crypto-core = { git = "https://github.com/edgepillar/ptlc-crypto-core", rev = "17f65fd69e92add4b484f2eb806fc5099fa2f7c5", features = ["nom-send"] }
 serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }
@@ -22,3 +26,11 @@ zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
 [target.'cfg(unix)'.dependencies]
 libc = { version = "=0.2.191", default-features = false }
 
+
+# Opening a sealed keystore runs Argon2id over 64 MiB. Optimize it in
+# debug builds too, so that tests and debug runs do not wait on it.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

@@ -53,6 +53,11 @@ ptlc-swap keygen --dir bob   --role bob   --account-seed-file bob.seed   > bob.c
 
 The card holds only the public half. The parties exchange cards before the offer.
 
+**Sealed keystore.** With `--passphrase-file P`, `keygen` writes `keys-sealed-v1.json` instead:
+- **The passphrase.** It is the first line of `P`, at least 12 bytes. `P` must be a regular file only its owner can read.
+- **Encryption.** A key derived with Argon2id (64 MiB, three passes, four lanes) encrypts the keystore with XChaCha20-Poly1305. The role, the costs and the salt are authenticated with it. A keystore that names other costs is refused before any work.
+- **Opening it.** `card`, `offer`, `accept` and `run` then need the same `--passphrase-file`. Without it they stop and say the keystore is sealed.
+
 ## 3. Offer and accept
 
 Alice writes the terms. Tokens are 20 hexadecimal digits, amounts are decimal strings in base units, and expiries are Unix seconds:

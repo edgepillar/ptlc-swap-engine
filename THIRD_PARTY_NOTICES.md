@@ -39,6 +39,11 @@ The RPC codec uses [`base64` 0.22.1](https://crates.io/crates/base64/0.22.1)
 (MIT or Apache-2.0) and [`bech32` 0.11.0](https://crates.io/crates/bech32/0.11.0)
 (MIT) as Cargo dependencies. Their original licenses remain with the crates.
 
+A sealed keystore uses [`argon2` 0.6.0](https://crates.io/crates/argon2/0.6.0) and
+[`chacha20poly1305` 0.11.0](https://crates.io/crates/chacha20poly1305/0.11.0) from the
+RustCrypto project, both under MIT or Apache-2.0, as Cargo dependencies. Their
+original licenses remain with the crates.
+
 The Phase 1 recovery and review code, its fixtures and the go-zenon test
 overlays it used, with their notices, are kept in release
 [`phase1-archive-v1`](https://github.com/edgepillar/ptlc-swap-engine/releases/tag/phase1-archive-v1).

@@ -66,11 +66,15 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 ## 5. Keys
 
-**State.** Keystores are plain files with mode 0600.
+**State.** Keystores are files with mode 0600. With `--passphrase-file`, the keystore is sealed at rest.
+- **Key derivation.** Argon2id at the second recommended costs of RFC 9106 derives the key.
+- **Encryption.** XChaCha20-Poly1305 encrypts the keystore under a random nonce.
+- **Crates.** They come from RustCrypto: `argon2` 0.6.0 and `chacha20poly1305` 0.11.0, both under MIT or Apache-2.0. Their nineteen added dependencies are under the same terms, and no existing version changed.
 
-**Design.** Encrypt the keystore at rest with a key derived from a passphrase.
-
-**Unresolved.** The key-derivation function and its crate, which need a license and maintenance review.
+**Remaining.**
+- Hardware or wallet custody.
+- Keeping keys out of a running process's memory.
+- Wiping the copies that hexadecimal encoding and JSON parsing make.
 
 ## 6. Remote nodes
 
@@ -92,7 +96,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 ## Order
 
-The Bitcoin part of item 2, and items 3, 4 and 7, are done, apart from the remaining parts each item lists. The selected order for the rest is:
+The Bitcoin part of item 2, and items 3, 4, 5 and 7, are done, apart from the remaining parts each item lists. The selected order for the rest is:
 1. the NoM part of item 2;
-2. items 6 and 5, which change the exposure of a running party;
+2. item 6, which needs a TLS crate and its review;
 3. item 1, which is a decision for the owner, not a code change.
