@@ -28,7 +28,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
   - A party relies on its own sends once they have the agreement's `confirmations` momentums.
   - It relies on the peer's entry once the peer's Create has them.
   - The contract's verdict on a Reclaim is read from the momentum store.
-  - An entry that disappears from `getById`, which reads the account pool, is taken as final.
+  - An entry that disappears from `getById`, which reads the account pool, counts as gone only once the receive that removed it has `confirmations` momentums. The contract's blocks are confirmed in height order, so the runtime waits for the block at the contract's frontier height when it first saw the entry missing.
 - **Bitcoin** (#79).
   - Bob waits for `bitcoin.confirmations` blocks on Alice's funding before he funds.
   - A spend of the funding output counts only once it is `bitcoin.confirmations` blocks deep. Until then each party follows the node through a reorganization and keeps its own claim or refund going.
@@ -36,8 +36,6 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
   - The v1b model replays one-block reorganizations that move a spend higher or drop it, with one to three required confirmations. A live test invalidates the block that holds Bob's claim.
 
 **Remaining.**
-- **NoM entries.** An entry that disappears is taken as gone at once.
-  - Design: count it as gone only once the contract's receive that removed it has `confirmations` momentums. Until then, keep the Reclaim or the Unlock going.
 - **Deep reorganizations.** A funding transaction or a settled spend that disappears after it was deep is not detected.
   - Design: keep watching the funding output for `bitcoin.confirmations` more blocks after it settles. Report a deep reorganization as a fault instead of acting on it.
 
@@ -95,7 +93,6 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 ## Order
 
-The Bitcoin part of item 2, and items 3, 4, 5 and 7, are done, apart from the remaining parts each item lists. The selected order for the rest is:
-1. the NoM part of item 2;
-2. item 6, which needs a TLS crate and its review;
-3. item 1, which is a decision for the owner, not a code change.
+Items 2, 3, 4, 5 and 7 are done, apart from the remaining parts each item lists. Two items are decisions for the owner:
+1. item 6, which lifts the engine's local-only boundary and needs a TLS crate and its review;
+2. item 1, enabling a public network.
