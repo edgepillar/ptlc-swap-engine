@@ -34,7 +34,9 @@ trap cleanup EXIT
 
 demos() {
   say "demo v1a"
-  make -C "$REPO" demo-v1a 2>&1 | tee "$WORK/logs/demo-v1a.log"
+  # v1a runs over TCP and v1b over the mailbox, so both transports run end
+  # to end.
+  DEMO_TRANSPORT=tcp make -C "$REPO" demo-v1a 2>&1 | tee "$WORK/logs/demo-v1a.log"
   say "demo v1b"
   DEMO_REUSE_DEVNET=1 make -C "$REPO" demo-v1b 2>&1 | tee "$WORK/logs/demo-v1b.log"
 }

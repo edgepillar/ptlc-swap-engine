@@ -12,6 +12,10 @@
 # Bob from Alice's account. For v1b it also starts a private bitcoind on
 # regtest and mines a block every two seconds.
 #
+# DEMO_TRANSPORT=tcp runs the parties over TCP on two free loopback ports,
+# each accepting connections only from the loopback address, instead of the
+# directory mailbox.
+#
 # Synthetic devnet keys only. Never point it at mainnet.
 set -eu
 
@@ -126,18 +130,35 @@ JSON
 JSON
 fi
 
+case "${DEMO_TRANSPORT:-mailbox}" in
+  mailbox)
+    ALICE_LINK="--mailbox $WORK/mail"
+    BOB_LINK="--mailbox $WORK/mail"
+    ;;
+  tcp)
+    set -- $(python3 -c 'import socket
+ports = []
+for _ in range(2):
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); ports.append(s); print(s.getsockname()[1])')
+    ALICE_LINK="--listen 127.0.0.1:$1 --peer-address 127.0.0.1:$2 --accept-from 127.0.0.1"
+    BOB_LINK="--listen 127.0.0.1:$2 --peer-address 127.0.0.1:$1 --accept-from 127.0.0.1"
+    say "using TCP on ports $1 (Alice) and $2 (Bob)"
+    ;;
+  *) echo "unknown DEMO_TRANSPORT ${DEMO_TRANSPORT}" >&2; exit 2 ;;
+esac
+
 say "Alice offers, Bob accepts, both run"
 "$SWAP" offer --dir "$WORK/alice" --peer "$WORK/bob.card" --terms "$WORK/terms.json" >/dev/null
 # shellcheck disable=SC2086
-"$SWAP" run --dir "$WORK/alice" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 \
+"$SWAP" run --dir "$WORK/alice" --rpc "$RPC" $ALICE_LINK --for 900 \
   ${BTC_RUN:-} ${ALICE_BTC:+--bitcoin-wallet alice --bump-feerate 10} &
 ALICE=$!
 PIDS="$PIDS $ALICE"
 # shellcheck disable=SC2086
 "$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --expect "$WORK/bob.limits" $BOB_KEYS \
-  --mailbox "$WORK/mail" --wait 60 >/dev/null
+  $BOB_LINK --wait 60 >/dev/null
 # shellcheck disable=SC2086
-"$SWAP" run --dir "$WORK/bob" --rpc "$RPC" --mailbox "$WORK/mail" --for 900 ${BTC_RUN:-} $BOB_KEYS \
+"$SWAP" run --dir "$WORK/bob" --rpc "$RPC" $BOB_LINK --for 900 ${BTC_RUN:-} $BOB_KEYS \
   ${BOB_BTC:+--bitcoin-wallet bob --bump-feerate 10}
 wait "$ALICE"
 

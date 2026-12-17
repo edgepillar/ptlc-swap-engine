@@ -19,7 +19,7 @@ GO_ZENON=$HOME/go-zenon make demo-v1b
 1. starts the devnet with `test/devnet/up.sh fast`, building the image first if it is missing. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
 2. derives devnet test accounts 1 and 3 from the devnet mnemonic in that checkout, with `ptlc-swap devnet-seed`;
 3. fuses plasma for Bob with `ptlc-swap devnet-fuse`;
-4. runs both parties through the steps below.
+4. runs both parties through the steps below, over the directory mailbox. With `DEMO_TRANSPORT=tcp`, the parties talk over TCP on two free loopback ports instead, each with `--accept-from 127.0.0.1`.
 
 For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. It needs `docker`, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
 
@@ -202,7 +202,7 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 ## Continuous acceptance
 
 `scripts/acceptance.sh demos|live|crash|all` runs the acceptance suites:
-- `demos` runs both demos on a fresh devnet.
+- `demos` runs both demos on a fresh devnet: v1a over TCP and v1b over the mailbox, so both transports run end to end.
 - `live` runs the ignored live tests.
 - `crash` runs the kill harness for both profiles.
 - `all` runs the three in that order.
