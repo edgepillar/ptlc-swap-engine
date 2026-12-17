@@ -165,6 +165,31 @@ fn passphrase_files_are_private_small_and_read_to_their_first_line() {
     ));
 }
 
+/// Secrets are read straight from the document's own buffer. A secret
+/// that would need unescaping, or is not lowercase hexadecimal, is refused.
+#[test]
+fn keystore_secrets_have_one_spelling() {
+    let folder = directory();
+    Keystore::generate(&folder, Role::Bob, &SEED, None).unwrap();
+    let file = folder.join("keys-v1.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let seed = crate::session::wire::hex::encode(&SEED);
+    assert!(text.contains(&seed));
+    for spelling in [
+        format!("\\u0034{}", &seed[1..]),
+        format!("4A{}", &seed[2..]),
+        format!("{}F", &seed[..63]),
+    ] {
+        fs::write(&file, text.replacen(&seed, &spelling, 1)).unwrap();
+        assert!(
+            matches!(Keystore::open(&folder), Err(KeystoreError::Invalid)),
+            "{spelling}"
+        );
+    }
+    fs::write(&file, &text).unwrap();
+    assert!(Keystore::open(&folder).is_ok());
+}
+
 #[test]
 fn keystores_round_trip_and_stay_private() {
     let alice_directory = directory();

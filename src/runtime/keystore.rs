@@ -75,19 +75,96 @@ impl From<io::Error> for KeystoreError {
 struct KeyFile {
     version: u8,
     role: Role,
-    #[serde(with = "hex")]
+    #[serde(with = "secret_hex")]
     account_seed: [u8; 32],
-    #[serde(with = "hex")]
+    #[serde(with = "secret_hex")]
     identity_seed: [u8; 32],
-    #[serde(with = "hex")]
+    #[serde(with = "secret_hex")]
     lock_secret: [u8; 32],
-    #[serde(with = "hex_option")]
+    #[serde(with = "secret_hex::option")]
     adaptor_secret: Option<[u8; 32]>,
-    #[serde(with = "hex")]
+    #[serde(with = "secret_hex")]
     bitcoin_secret: [u8; 32],
     /// Public: the P2TR output key for this role's bitcoin.
     #[serde(with = "hex_option")]
     bitcoin_output_key: Option<[u8; 32]>,
+}
+
+/// Hexadecimal for the secrets of a key document, without a copy on the
+/// heap. A secret is encoded into a stack buffer that is wiped, and decoded
+/// from the text that serde_json borrows from the document's own buffer, so
+/// a document that needs unescaping is refused. The document buffers
+/// themselves are `Zeroizing`.
+mod secret_hex {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use zeroize::Zeroizing;
+
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    fn nibble(digit: u8) -> Option<u8> {
+        match digit {
+            b'0'..=b'9' => Some(digit - b'0'),
+            b'a'..=b'f' => Some(digit - b'a' + 10),
+            _ => None,
+        }
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        secret: &[u8; 32],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut text = Zeroizing::new([0u8; 64]);
+        for (index, byte) in secret.iter().enumerate() {
+            text[2 * index] = DIGITS[usize::from(byte >> 4)];
+            text[2 * index + 1] = DIGITS[usize::from(byte & 15)];
+        }
+        let text = std::str::from_utf8(text.as_slice()).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(text)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[u8; 32], D::Error> {
+        let text = <&'de str>::deserialize(deserializer)?;
+        decode(text).ok_or_else(|| D::Error::custom("invalid secret"))
+    }
+
+    fn decode(text: &str) -> Option<[u8; 32]> {
+        let digits = text.as_bytes();
+        if digits.len() != 64 {
+            return None;
+        }
+        let mut secret = [0; 32];
+        for (index, byte) in secret.iter_mut().enumerate() {
+            *byte = nibble(digits[2 * index])? << 4 | nibble(digits[2 * index + 1])?;
+        }
+        Some(secret)
+    }
+
+    pub(super) mod option {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        pub(in super::super) fn serialize<S: Serializer>(
+            secret: &Option<[u8; 32]>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match secret {
+                Some(secret) => super::serialize(secret, serializer),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub(in super::super) fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<[u8; 32]>, D::Error> {
+            match Option::<&'de str>::deserialize(deserializer)? {
+                Some(text) => super::decode(text)
+                    .map(Some)
+                    .ok_or_else(|| serde::de::Error::custom("invalid secret")),
+                None => Ok(None),
+            }
+        }
+    }
 }
 
 impl Drop for KeyFile {
@@ -334,17 +411,24 @@ fn read_private(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
     if !info.is_file() || info.mode() & 0o077 != 0 || info.nlink() != 1 {
         return Err(KeystoreError::Invalid);
     }
-    let mut bytes = Zeroizing::new(Vec::new());
-    OpenOptions::new()
+    // A fixed buffer, wiped when dropped: a growing one would leave copies.
+    let mut buffer = Zeroizing::new([0; MAX_FILE as usize + 1]);
+    let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?
-        .take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FILE {
-        return Err(KeystoreError::Invalid);
+        .open(path)?;
+    let mut filled = 0;
+    loop {
+        let read = file.read(&mut buffer[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+        if filled as u64 > MAX_FILE {
+            return Err(KeystoreError::Invalid);
+        }
     }
-    Ok(bytes)
+    Ok(Zeroizing::new(buffer[..filled].to_vec()))
 }
 
 fn scalar() -> io::Result<[u8; 32]> {
