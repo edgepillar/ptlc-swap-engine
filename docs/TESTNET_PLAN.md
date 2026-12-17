@@ -74,7 +74,6 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 **Remaining.**
 - Hardware or wallet custody.
 - Keeping keys out of a running process's memory.
-- Wiping the copies that hexadecimal encoding and JSON parsing make.
 
 ## 6. Remote nodes
 
