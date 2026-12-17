@@ -973,6 +973,57 @@ mod spends {
     }
 }
 
+mod reorganizations {
+    use crate::{
+        runtime::{deep_reorganization, holds_after_reorganization},
+        session::{LegId, Publish, Role, Witness},
+    };
+
+    /// A transaction counts as caught in a deeper reorganization once the
+    /// block that held it at the required depth no longer does. A shallow
+    /// reorganization of newer blocks lowers its depth but keeps its block.
+    #[test]
+    fn only_a_lost_deep_block_is_reported() {
+        let block = "00aa";
+        assert!(!deep_reorganization(None, Some(block)));
+        assert!(!deep_reorganization(None, None));
+        assert!(!deep_reorganization(Some(block), Some(block)));
+        assert!(deep_reorganization(Some(block), Some("00bb")));
+        assert!(deep_reorganization(Some(block), None));
+    }
+
+    /// After one, the sends that commit funds or reveal `t` wait. The sends
+    /// that protect the party go on.
+    #[test]
+    fn only_committing_sends_are_held_after_one() {
+        let entry_id = [7; 32];
+        let held = |publish, role| holds_after_reorganization(publish, role);
+        assert!(held(Publish::Create { leg: LegId::Short }, Role::Bob));
+        assert!(held(Publish::FundBitcoin, Role::Alice));
+        let unlock = Publish::Unlock {
+            leg: LegId::Short,
+            entry_id,
+            witness: Witness::Scalar,
+        };
+        assert!(held(unlock, Role::Alice));
+        assert!(!held(unlock, Role::Bob));
+        assert!(!held(
+            Publish::Reclaim {
+                leg: LegId::Short,
+                entry_id
+            },
+            Role::Bob
+        ));
+        assert!(!held(
+            Publish::ClaimBitcoin {
+                alice_signature: [1; 64]
+            },
+            Role::Bob
+        ));
+        assert!(!held(Publish::RefundBitcoin, Role::Alice));
+    }
+}
+
 mod payouts {
     use serde_json::{json, value::to_raw_value};
 

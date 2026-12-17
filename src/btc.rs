@@ -237,12 +237,26 @@ impl BitcoinClient {
     /// node knows it neither in a block nor in its mempool. Needs `-txindex`
     /// for transactions of other wallets.
     pub fn transaction_depth(&self, txid: &Hash) -> Result<Option<u32>, BitcoinRpcError> {
+        Ok(self.transaction_place(txid)?.map(|(depth, _)| depth))
+    }
+
+    /// The depth of a transaction, as [`BitcoinClient::transaction_depth`]
+    /// gives it, and the hash of the block that holds it, if one does.
+    pub fn transaction_place(
+        &self,
+        txid: &Hash,
+    ) -> Result<Option<(u32, Option<String>)>, BitcoinRpcError> {
         match self.call("getrawtransaction", json!([txid_text(txid), true])) {
-            Ok(transaction) => Ok(Some(
-                transaction["confirmations"]
+            Ok(transaction) => {
+                let depth = transaction["confirmations"]
                     .as_u64()
-                    .map_or(0, |depth| u32::try_from(depth).unwrap_or(u32::MAX)),
-            )),
+                    .map_or(0, |depth| u32::try_from(depth).unwrap_or(u32::MAX));
+                let block = transaction["blockhash"]
+                    .as_str()
+                    .filter(|_| depth > 0)
+                    .map(str::to_owned);
+                Ok(Some((depth, block)))
+            }
             Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
             Err(error) => Err(error),
         }

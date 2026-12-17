@@ -253,6 +253,11 @@ pub struct Runtime<T: Transport> {
     /// Each watched entry missing from the contract's account pool, with
     /// the contract's frontier height when that was first seen.
     gone_at: Vec<(Hash, u64)>,
+    /// The block that held each watched Bitcoin transaction once this
+    /// process saw it `bitcoin.confirmations` deep.
+    deep_blocks: Vec<(Hash, String)>,
+    /// Why this process stopped trusting Bitcoin depths, if it did.
+    reorganized: Option<String>,
     /// Events journaled by this process.
     written: usize,
     /// How this party bumps its own claim or refund while it waits
@@ -370,6 +375,8 @@ impl<T: Transport> Runtime<T> {
             abort_after: None,
             delivered_at: None,
             gone_at: Vec::new(),
+            deep_blocks: Vec::new(),
+            reorganized: None,
             written: 0,
             bump: None,
             spend_waiting: None,
@@ -553,7 +560,9 @@ impl<T: Transport> Runtime<T> {
             },
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
-                let confirmations = self.bitcoin()?.transaction_depth(&txid)?;
+                let place = self.bitcoin()?.transaction_place(&txid)?;
+                self.track_place(&format!("{intent:?}"), &txid, place.as_ref());
+                let confirmations = place.map(|(depth, _)| depth);
                 self.record(
                     Event::BitcoinTx {
                         intent,
@@ -568,9 +577,12 @@ impl<T: Transport> Runtime<T> {
                 // first and again at the end, and try again next round if a
                 // block arrived in between.
                 let tip = node.best_block_hash()?;
-                let Some(confirmations) = node.transaction_depth(&txid)? else {
+                let place = node.transaction_place(&txid)?;
+                self.track_place("the funding transaction", &txid, place.as_ref());
+                let Some(confirmations) = place.map(|(depth, _)| depth) else {
                     return Ok(false);
                 };
+                let node = self.bitcoin()?;
                 // Only a spend in a block counts. The parties keep publishing
                 // their own spend until one is final. A claim that dropped out
                 // of the mempool must not read as Alice's refund.
@@ -627,6 +639,41 @@ impl<T: Transport> Runtime<T> {
             .into_iter()
             .next();
         Ok(deep_enough(block.as_ref(), self.terms.confirmations()))
+    }
+
+    /// Note where a watched Bitcoin transaction is, and report a
+    /// reorganization deeper than the agreement assumes the first time one
+    /// shows: the block that held the transaction once it was
+    /// `bitcoin.confirmations` deep no longer does. A reorganization that
+    /// only replaces newer blocks lowers the depth for a while but keeps
+    /// that block. This process does not remember blocks across a restart.
+    fn track_place(&mut self, what: &str, txid: &Hash, place: Option<&(u32, Option<String>)>) {
+        let Terms::V1b(agreement) = &self.terms else {
+            return;
+        };
+        let required = agreement.bitcoin.confirmations;
+        let block = place.and_then(|(_, block)| block.as_deref());
+        let recorded = self
+            .deep_blocks
+            .iter()
+            .find(|(watched, _)| watched == txid)
+            .map(|(_, block)| block.as_str());
+        if self.reorganized.is_none() && deep_reorganization(recorded, block) {
+            let reason = format!(
+                "{what} {} was {required} or more blocks deep in a block the chain no longer \
+                 holds: a reorganization deeper than bitcoin.confirmations; sends that commit \
+                 funds or reveal t are held",
+                &crate::btc::txid_text(txid)[..12],
+            );
+            self.notes.push(reason.clone());
+            self.reorganized = Some(reason);
+        }
+        if recorded.is_none()
+            && let Some((depth, Some(block))) = place
+            && *depth >= required
+        {
+            self.deep_blocks.push((*txid, block.clone()));
+        }
     }
 
     /// Which transaction spends the funding output on the chain that ends
@@ -1015,6 +1062,15 @@ impl<T: Transport> Runtime<T> {
                 return Ok(false);
             }
             return self.republish_or_replace(publish, send.hash, &send.signed, now);
+        }
+        // A send prepared before is published again as usual. A new one
+        // that commits funds or reveals `t` waits once the chain proved
+        // less final than the agreement assumes.
+        if let Some(reason) = &self.reorganized
+            && holds_after_reorganization(publish, self.role())
+        {
+            self.notes.push(format!("holding {intent:?}: {reason}"));
+            return Ok(false);
         }
         if on_bitcoin(intent) {
             return self.publish_bitcoin(publish, now);
@@ -1550,6 +1606,25 @@ pub(crate) fn spender_in_block(block: &Value, txid: &str, vout: u32) -> Option<S
             .then(|| transaction["txid"].as_str().map(str::to_owned))
             .flatten()
     })
+}
+
+/// Whether a Bitcoin transaction that was in block `recorded` once it was
+/// the required depth is now elsewhere, in the mempool or unknown: that
+/// block was disconnected, a reorganization deeper than the agreement
+/// assumes.
+pub(crate) fn deep_reorganization(recorded: Option<&str>, now: Option<&str>) -> bool {
+    recorded.is_some_and(|recorded| now != Some(recorded))
+}
+
+/// The sends a runtime holds once it has seen such a reorganization: those
+/// that commit funds or reveal `t`, which assume the chain is final. Claims,
+/// refunds and Reclaims still protect the party.
+pub(crate) fn holds_after_reorganization(publish: Publish, role: Role) -> bool {
+    match publish {
+        Publish::Create { .. } | Publish::FundBitcoin => true,
+        Publish::Unlock { .. } => role == Role::Alice,
+        Publish::Reclaim { .. } | Publish::ClaimBitcoin { .. } | Publish::RefundBitcoin => false,
+    }
 }
 
 /// Whether `block` is confirmed by at least `required` momentums.
