@@ -26,6 +26,10 @@
 //! can still delay peer messages, and one cut short is delivered again by
 //! the runtime. It cannot delay the round's chain actions, and the actions
 //! that settle or refund a funded leg need no peer message.
+//!
+//! With [`TcpTransport::accept_only`], a connection from any other address
+//! is closed unread, so a flood from other addresses costs a round almost
+//! nothing.
 
 use std::{
     collections::VecDeque,
@@ -95,6 +99,8 @@ pub struct TcpTransport {
     listener: TcpListener,
     peer: String,
     outbox: VecDeque<Vec<u8>>,
+    /// When set, the only addresses whose connections are read.
+    allowed: Option<Vec<IpAddr>>,
 }
 
 impl TcpTransport {
@@ -109,7 +115,15 @@ impl TcpTransport {
             listener,
             peer: peer.to_owned(),
             outbox: VecDeque::new(),
+            allowed: None,
         })
+    }
+
+    /// Read connections only from `addresses`, and close any other unread.
+    /// An IPv4 address also matches its IPv4-mapped IPv6 form.
+    pub fn accept_only(mut self, addresses: Vec<IpAddr>) -> Self {
+        self.allowed = Some(addresses.iter().map(IpAddr::to_canonical).collect());
+        self
     }
 
     /// Try to deliver every queued envelope; keep them all on any failure.
@@ -191,6 +205,12 @@ impl Transport for TcpTransport {
             }
             match self.listener.accept() {
                 Ok((stream, peer)) => {
+                    if let Some(allowed) = &self.allowed
+                        && !allowed.contains(&peer.ip().to_canonical())
+                    {
+                        drop(stream);
+                        continue;
+                    }
                     let used = spent
                         .iter()
                         .find(|(address, _)| *address == peer.ip())

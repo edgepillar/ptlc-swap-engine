@@ -106,6 +106,8 @@ ptlc-swap run    --dir bob   --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7702 
 
 Each envelope travels as one JSON line. A message the peer cannot take yet stays queued and is sent on a later round. The signature on each envelope authenticates it, so the transport adds no authentication of its own.
 
+When the peer's address is known, add `--accept-from IP` (several separated by commas) to `accept` and `run`. Connections from any other address are then closed unread, so a flood of them costs a round almost nothing.
+
 ## 4. What `run` does
 
 `run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step.
