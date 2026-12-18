@@ -34,6 +34,11 @@
 //! line of P, and `card`, `offer`, `accept` and `run` open it with that
 //! line. P must be a regular file only its owner can read.
 //!
+//! The account seed file F holds the seed as 64 hexadecimal digits, and
+//! must also be a regular file only its owner can read. Sealing protects
+//! the keystore, not F: once `keygen` has run, delete F or keep it
+//! offline.
+//!
 //! A node URL is `http://` for a node on a trusted local network. A build
 //! with the `tls` feature also takes `https://` for a remote node, together
 //! with `--rpc-pin` or `--bitcoin-rpc-pin`: the SHA-256 digest, in hex, of
@@ -77,7 +82,9 @@ use ptlc_swap_engine::{
         self as runtime, AbortAfter, Runtime, RuntimeError,
         bump::Bump,
         devnet,
-        keystore::{Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase},
+        keystore::{
+            Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase, read_seed,
+        },
         mailbox::{Mailbox, Transport},
         tcp::TcpTransport,
     },
@@ -208,9 +215,8 @@ fn keygen(options: &Options) -> Result<(), Failure> {
         "bob" => Role::Bob,
         other => return Err(format!("unknown role {other}")),
     };
-    let seed = fs::read_to_string(options.path("account-seed-file")?)
+    let seed = read_seed(&options.path("account-seed-file")?)
         .map_err(|error| fail("account seed", error))?;
-    let seed = hex32(&seed)?;
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&directory)
@@ -766,12 +772,11 @@ fn devnet_seed(options: &Options) -> Result<(), Failure> {
 /// Fuse QSR from a sponsor account for another account that lacks plasma,
 /// then wait until the plasma is available.
 fn devnet_fuse(options: &Options) -> Result<(), Failure> {
-    let read_seed = |name: &str| -> Result<[u8; 32], Failure> {
-        let text = fs::read_to_string(options.path(name)?).map_err(|error| fail(name, error))?;
-        hex32(&text)
+    let seed = |name: &str| -> Result<Zeroizing<[u8; 32]>, Failure> {
+        read_seed(&options.path(name)?).map_err(|error| fail(name, error))
     };
-    let sponsor = Account::from_seed(&mut read_seed("sponsor-seed-file")?);
-    let beneficiary = Account::from_seed(&mut read_seed("for-seed-file")?).address();
+    let sponsor = Account::from_seed(&mut *seed("sponsor-seed-file")?);
+    let beneficiary = Account::from_seed(&mut *seed("for-seed-file")?).address();
     let qsr: u128 = options
         .get("qsr")?
         .parse()

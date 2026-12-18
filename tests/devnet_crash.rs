@@ -88,6 +88,29 @@ fn private_directory(path: &Path) {
         .unwrap();
 }
 
+/// Copy the messages in mailbox directory `from` that `to` lacks, each
+/// through a temporary file, so that a reader never sees part of one. A
+/// message whose name `hold` accepts stays back.
+fn relay(from: &Path, to: &Path, hold: impl Fn(&str) -> bool) {
+    for entry in fs::read_dir(from).into_iter().flatten().flatten() {
+        let name = entry.file_name().into_string().unwrap();
+        if name.starts_with('.') || !name.ends_with(".json") || hold(&name) {
+            continue;
+        }
+        let target = to.join(&name);
+        if target.exists() {
+            continue;
+        }
+        let Ok(bytes) = fs::read(entry.path()) else {
+            continue;
+        };
+        let temporary = to.join(format!(".{name}.relay"));
+        let _ = fs::remove_file(&temporary);
+        write_private(&temporary, &bytes);
+        fs::rename(&temporary, &target).unwrap();
+    }
+}
+
 fn write_private(path: &Path, bytes: &[u8]) {
     OpenOptions::new()
         .write(true)
@@ -290,6 +313,19 @@ fn cli(arguments: &[&str], directory: &Path) -> String {
 fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
     private_directory(root);
     let mailbox = root.join("mail");
+    // To hold a message back, each party gets its own mailbox and the
+    // harness relays between them: a party sees only what was relayed.
+    // Moving a delivered file away races the party's own read, and the
+    // runtime delivers every message again each minute.
+    let (alice_mail, bob_mail) = if job.late_short_funded {
+        (root.join("mail-alice"), root.join("mail-bob"))
+    } else {
+        (mailbox.clone(), mailbox.clone())
+    };
+    let mailbox_of = |role: Role| match role {
+        Role::Alice => alice_mail.clone(),
+        Role::Bob => bob_mail.clone(),
+    };
     let mut parties = [Role::Alice, Role::Bob].map(|role| Party {
         role,
         directory: root.join(role.name()),
@@ -403,7 +439,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
         ],
         &parties[0].directory,
     );
-    parties[0].start(&mailbox);
+    parties[0].start(&mailbox_of(Role::Alice));
     // Bob accepts in the background, so that an Alice who aborts before her
     // Offer leaves the process is started again meanwhile.
     let mut accept = Some(
@@ -413,7 +449,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
             .arg("--expect")
             .arg(&limits_file)
             .arg("--mailbox")
-            .arg(&mailbox)
+            .arg(mailbox_of(Role::Bob))
             .arg("--dir")
             .arg(&parties[1].directory)
             .stdout(Stdio::null())
@@ -422,28 +458,26 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
             .unwrap(),
     );
 
-    let held = root.join("held");
-    private_directory(&held);
+    if job.late_short_funded {
+        for inbox in ["to-alice", "to-bob"] {
+            private_directory(&alice_mail.join(inbox));
+            private_directory(&bob_mail.join(inbox));
+        }
+    }
     let limit = Instant::now() + Duration::from_secs(900);
     while !parties.iter().all(|party| party.finished) {
         // Keep Bob's second message, ShortFunded, from Alice until her
         // unlock deadline has passed.
         if job.late_short_funded {
-            let inbox = mailbox.join("to-alice");
-            for entry in fs::read_dir(&inbox).into_iter().flatten().flatten() {
-                let name = entry.file_name().into_string().unwrap();
-                if name.ends_with("-00000001.json") && unix_now() < unlock_deadline + 5 {
-                    fs::rename(entry.path(), held.join(&name)).unwrap();
-                }
-            }
-            if unix_now() >= unlock_deadline + 5 {
-                for entry in fs::read_dir(&held).into_iter().flatten().flatten() {
-                    let target = inbox.join(entry.file_name());
-                    if !target.exists() {
-                        fs::rename(entry.path(), target).unwrap();
-                    }
-                }
-            }
+            let early = unix_now() < unlock_deadline + 5;
+            relay(
+                &bob_mail.join("to-alice"),
+                &alice_mail.join("to-alice"),
+                |name| early && name.ends_with("-00000001.json"),
+            );
+            relay(&alice_mail.join("to-bob"), &bob_mail.join("to-bob"), |_| {
+                false
+            });
         }
         if let Some(child) = accept.as_mut()
             && let Some(status) = child.try_wait().unwrap()
@@ -456,7 +490,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
                 job.name(),
                 String::from_utf8_lossy(&output.stderr)
             );
-            parties[1].start(&mailbox);
+            parties[1].start(&mailbox_of(Role::Bob));
         }
         for party in &mut parties {
             let Some(child) = party.child.as_mut() else {
@@ -471,7 +505,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
             } else if status.signal() == Some(libc::SIGABRT) && party.aborted == 0 {
                 // The abort point was reached: start the process again.
                 party.aborted += 1;
-                party.start(&mailbox);
+                party.start(&mailbox_of(party.role));
             } else {
                 panic!(
                     "{}: {} failed with {status}:\n{}",

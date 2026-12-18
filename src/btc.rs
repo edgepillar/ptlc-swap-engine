@@ -254,6 +254,12 @@ impl BitcoinClient {
 
     /// The depth of a transaction, as [`BitcoinClient::transaction_depth`]
     /// gives it, and the hash of the block that holds it, if one does.
+    ///
+    /// The node looks in its mempool first, and a transaction found there
+    /// carries no block hash. With `-txindex`, it also finds a transaction
+    /// in a block that a reorganization left behind, with a block hash and
+    /// no confirmations: such a transaction is in neither the active chain
+    /// nor the mempool.
     pub fn transaction_place(
         &self,
         txid: &Hash,
@@ -263,11 +269,11 @@ impl BitcoinClient {
                 let depth = transaction["confirmations"]
                     .as_u64()
                     .map_or(0, |depth| u32::try_from(depth).unwrap_or(u32::MAX));
-                let block = transaction["blockhash"]
-                    .as_str()
-                    .filter(|_| depth > 0)
-                    .map(str::to_owned);
-                Ok(Some((depth, block)))
+                let block = transaction["blockhash"].as_str().map(str::to_owned);
+                if depth == 0 && block.is_some() {
+                    return Ok(None);
+                }
+                Ok(Some((depth, block.filter(|_| depth > 0))))
             }
             Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
             Err(error) => Err(error),
@@ -499,6 +505,32 @@ mod tests {
             }
         });
         url
+    }
+
+    /// A transaction in the mempool has no block hash, and one in the
+    /// active chain has confirmations. One that `-txindex` finds in a block
+    /// a reorganization left behind has a block hash and no confirmations:
+    /// it is in neither, and counts as unknown.
+    #[test]
+    fn a_transaction_in_a_stale_block_is_unknown() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let place = |result: Value| {
+            let (url, _) = answering("__cookie__:node", result);
+            BitcoinClient::new(&url, &cookie, None)
+                .unwrap()
+                .transaction_place(&[1; 32])
+                .unwrap()
+        };
+        assert_eq!(place(json!({"txid": "01"})), Some((0, None)));
+        assert_eq!(
+            place(json!({"txid": "01", "blockhash": "00ab", "confirmations": 3})),
+            Some((3, Some("00ab".to_owned())))
+        );
+        assert_eq!(
+            place(json!({"txid": "01", "blockhash": "00ab", "confirmations": 0})),
+            None
+        );
     }
 
     #[test]
