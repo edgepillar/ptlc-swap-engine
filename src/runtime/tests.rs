@@ -1090,6 +1090,34 @@ mod reorganizations {
         assert!(ChainWatch::default().recheck(&moved).unwrap().holds());
     }
 
+    /// Only Alice broadcasts a lost funding again, and only her own
+    /// prepared funding with that txid.
+    #[test]
+    fn only_alice_restores_her_own_funding() {
+        use crate::{
+            runtime::funding_to_restore,
+            session::{Intent, Role, journal::PreparedSend},
+        };
+
+        let send = |intent, hash| PreparedSend {
+            intent,
+            hash,
+            signed: vec![hash[0]],
+            confirmed: false,
+        };
+        let prepared = [
+            send(Intent::RefundBitcoin, [1; 32]),
+            send(Intent::FundBitcoin, [2; 32]),
+        ];
+        assert_eq!(
+            funding_to_restore(Role::Alice, &prepared, &[2; 32]).map(|send| &send.signed),
+            Some(&vec![2])
+        );
+        assert!(funding_to_restore(Role::Bob, &prepared, &[2; 32]).is_none());
+        assert!(funding_to_restore(Role::Alice, &prepared, &[1; 32]).is_none());
+        assert!(funding_to_restore(Role::Alice, &prepared, &[3; 32]).is_none());
+    }
+
     /// Before a send it would hold after a reorganization, a runtime
     /// proceeds only when every note holds, holds for good when one is
     /// lost, and waits a round when a node cannot tell or the check fails.

@@ -611,6 +611,7 @@ impl<T: Transport> Runtime<T> {
                 let place = node.transaction_place(&txid)?;
                 self.track_place("the funding transaction", &txid, place.as_ref())?;
                 let Some(confirmations) = place.map(|(depth, _)| depth) else {
+                    self.restore_funding(&txid);
                     return Ok(false);
                 };
                 let node = self.bitcoin()?;
@@ -1395,6 +1396,25 @@ impl<T: Transport> Runtime<T> {
 
     /// Broadcast journaled Bitcoin bytes. A refusal does not stop the round;
     /// the session keeps the request and the next round tries again.
+    /// Alice broadcasts her funding again when the node knows it neither in
+    /// a block nor in its mempool. This happens, for example, after a node
+    /// restart that loses the mempool, or after a reorganization whose
+    /// blocks the mempool did not take back. Her refund needs the funding's
+    /// output. The transaction was prepared and journaled before, so this
+    /// commits nothing new.
+    fn restore_funding(&mut self, txid: &Hash) {
+        let Some(send) =
+            funding_to_restore(self.role(), self.journal.prepared_sends(), txid).cloned()
+        else {
+            return;
+        };
+        self.notes.push(format!(
+            "the node does not know the funding transaction {}; broadcasting it again",
+            &crate::btc::txid_text(txid)[..12]
+        ));
+        self.rebroadcast(&send.signed);
+    }
+
     fn rebroadcast(&mut self, transaction: &[u8]) {
         if let Some(node) = &self.bitcoin
             && let Err(error) = node.send_raw(transaction)
@@ -2029,6 +2049,22 @@ impl ChainWatch {
             .and_then(|directory| directory.sync_all())
             .map_err(RuntimeError::Transport)
     }
+}
+
+/// The funding transaction `role` broadcasts again when its node has lost
+/// transaction `txid`: Alice's own prepared funding with that txid. Bob
+/// never broadcasts Alice's funding.
+pub(crate) fn funding_to_restore<'a>(
+    role: Role,
+    prepared: &'a [crate::session::journal::PreparedSend],
+    txid: &Hash,
+) -> Option<&'a crate::session::journal::PreparedSend> {
+    if role != Role::Alice {
+        return None;
+    }
+    prepared
+        .iter()
+        .find(|send| send.intent == Intent::FundBitcoin && send.hash == *txid)
 }
 
 /// Refuse a NoM node on mainnet, or on another chain or genesis than the

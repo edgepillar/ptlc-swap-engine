@@ -43,6 +43,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
     - A held send could be prepared before any watch looked again at the notes. Bob's funding depth is latched, and Alice's Unlock comes before her entry watch.
     - A node that could not find a noted transaction, for example while its index caught up, raised a permanent alarm.
     - A deep NoM reorganization that dropped a Create was not seen once the entry left the pool.
+  - In one CI run of the deep reorganization test, Alice's funding came back neither into a block nor into the mempool after its block was invalidated, so her refund had no output to spend. The cause is not settled. Since #101, Alice broadcasts her prepared funding again whenever her node knows it neither in a block nor in its mempool.
   - Every note is now checked just before a held send. The check asks whether another block is at a noted Bitcoin block's height in the active chain, and whether another momentum is at a noted momentum's height. A node that cannot tell makes the send wait, including a Bitcoin node still reconnecting its blocks after an unclean restart. The Create's momentum is checked whether or not the entry is in the pool.
 
 **Tests.**
