@@ -84,12 +84,13 @@ bitcoin() {
 
 seed() { cat "$WORK/seed$1"; }
 
+# FEATURES, when set, names Cargo features to build the test with.
 ignored() {
   name="$1"
   shift
   say "$name"
-  (cd "$REPO" && cargo test --release --test "$name" -- --ignored --nocapture "$@") 2>&1 \
-    | tee "$WORK/logs/$name.log"
+  (cd "$REPO" && cargo test --release ${FEATURES:+--features "$FEATURES"} --test "$name" \
+    -- --ignored --nocapture "$@") 2>&1 | tee "$WORK/logs/$name.log"
 }
 
 live() {
@@ -106,6 +107,10 @@ live() {
     export PTLC_DEVNET_ALICE_SEED PTLC_DEVNET_BOB_SEED
     ignored devnet_swap --test-threads 1
     ignored devnet_bitcoin --test-threads 1
+  )
+  (
+    FEATURES=tls
+    ignored devnet_tls
   )
 }
 

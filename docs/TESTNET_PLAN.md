@@ -94,6 +94,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 Removing the digest check, or the signature check, makes a test fail. CI lints and tests the build with and without the feature.
 
+The live suite also reaches the devnet and regtest nodes through a local TLS 1.3 front with a throwaway certificate (`tests/devnet_tls.rs`). Over the pinned connection, the NoM genesis and frontier, a whole Bitcoin block and a wallet call match what plain HTTP returns. Any other pin is refused.
+
 **Unresolved.** An independent review of `rustls` and `ring` in this use, and pin rotation: a new node certificate needs a new pin and a restart.
 
 ## 7. Peer transport
