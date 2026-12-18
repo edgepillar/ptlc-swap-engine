@@ -350,10 +350,19 @@ impl<T: Transport> Runtime<T> {
         // again, and keep the protective sends going.
         let (watch, unreadable) = match ChainWatch::load(journal.directory()) {
             Err(RuntimeError::ChainWatch) => {
-                // Keep the file for a look; the first note replaces it.
+                // Keep the file aside for a look, and write the hold at
+                // once, so that a restart before any new note still holds.
                 let path = journal.directory().join(CHAIN_WATCH);
-                let _ = std::fs::rename(&path, path.with_extension("json.unreadable"));
-                (ChainWatch::unreadable(), true)
+                let seconds = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                let _ = std::fs::rename(
+                    &path,
+                    path.with_extension(format!("json.unreadable-{seconds}")),
+                );
+                let watch = ChainWatch::unreadable();
+                watch.save(journal.directory())?;
+                (watch, true)
             }
             loaded => (loaded?, false),
         };
