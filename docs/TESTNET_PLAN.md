@@ -131,6 +131,22 @@ The live suite also reaches the devnet and regtest nodes through a local TLS 1.3
 
 **Allow list.** With `--accept-from`, connections from addresses outside the list are closed unread, at the cost of a fixed peer address. Without it, a flood from many addresses can still delay peer messages.
 
+**Review** (#103). An independent review of the transport found that the sending side could stall a round:
+- Each send and receive tried to deliver the outbox, with a DNS lookup that had no time limit, two seconds of connect and two of write.
+- The runtime resends every journaled message at the start of a round, so a silent peer cost several seconds before any chain action.
+
+Now:
+- A delivery takes at most two seconds in all, with the lookup on its own thread.
+- After a failure, the next delivery waits 15 seconds.
+- Failures and refused connections reach the runtime's notes.
+
+The review's smaller points are fixed too:
+- An address over its budget no longer adds ten milliseconds per idle connection, so 120 idle connections cost a round no more than one budget.
+- IPv6 addresses share a budget by their /64.
+- One round takes at most 64 envelopes, and ignored ones are counted in one note.
+- Every resolved address is tried.
+- An accept error keeps the envelopes already read.
+
 ## Order
 
 Items 2 to 7 are done, apart from the remaining parts each item lists. Item 1, enabling a public network, is a decision for the owner.

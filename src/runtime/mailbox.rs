@@ -26,6 +26,11 @@ pub trait Transport {
     /// Envelopes that arrived since the last call. A malformed message is
     /// skipped.
     fn receive(&mut self) -> io::Result<Vec<Envelope>>;
+    /// What went wrong since the last call that did not fail a call, such
+    /// as a peer that could not be reached while a message waits for it.
+    fn take_problems(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 pub struct Mailbox {
@@ -130,5 +135,9 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
 
     fn receive(&mut self) -> io::Result<Vec<Envelope>> {
         (**self).receive()
+    }
+
+    fn take_problems(&mut self) -> Vec<String> {
+        (**self).take_problems()
     }
 }

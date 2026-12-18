@@ -979,9 +979,11 @@ impl<T: Transport> Runtime<T> {
             if let Err(error) = self.deliver(sequence as u64, body) {
                 self.notes
                     .push(format!("could not deliver a message again: {error:?}"));
-                return;
+                break;
             }
         }
+        let problems = self.transport.take_problems();
+        self.notes.extend(problems);
     }
 
     fn deliver(&mut self, sequence: u64, body: Body) -> Result<(), RuntimeError> {
@@ -1001,7 +1003,10 @@ impl<T: Transport> Runtime<T> {
         // A transport that cannot receive, for example while a flood of
         // connections exhausts file descriptors, brings no message this
         // round. Chain actions must not wait for it.
-        let envelopes = match self.transport.receive() {
+        let received = self.transport.receive();
+        let problems = self.transport.take_problems();
+        self.notes.extend(problems);
+        let envelopes = match received {
             Ok(envelopes) => envelopes,
             Err(error) => {
                 self.notes
@@ -1010,13 +1015,16 @@ impl<T: Transport> Runtime<T> {
             }
         };
         let mut changed = false;
+        // Anyone can send messages; one note covers those ignored in a call.
+        let (mut ignored, mut first) = (0, None);
         for envelope in envelopes {
             let body = match envelope.open(&self.terms, self.role().peer()) {
                 // The Offer started this session already.
                 Ok(Body::Offer { .. }) => continue,
                 Ok(body) => body.clone(),
                 Err(error) => {
-                    self.notes.push(format!("ignored a message: {error:?}"));
+                    ignored += 1;
+                    first.get_or_insert_with(|| format!("{error:?}"));
                     continue;
                 }
             };
@@ -1024,10 +1032,15 @@ impl<T: Transport> Runtime<T> {
                 Ok(applied) => changed |= applied,
                 // A message this role never receives changes nothing.
                 Err(RuntimeError::Fault(fault)) => {
-                    self.notes.push(format!("ignored a message: {fault:?}"));
+                    ignored += 1;
+                    first.get_or_insert_with(|| format!("{fault:?}"));
                 }
                 Err(error) => return Err(error),
             }
+        }
+        if let Some(first) = first {
+            self.notes
+                .push(format!("ignored {ignored} message(s), the first: {first}"));
         }
         Ok(changed)
     }
