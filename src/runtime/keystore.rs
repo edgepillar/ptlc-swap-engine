@@ -46,6 +46,8 @@ const MAX_FILE: u64 = 4096;
 pub const MIN_PASSPHRASE: usize = 12;
 /// The largest passphrase file read.
 const MAX_PASSPHRASE_FILE: usize = 1024;
+/// The largest account seed file: 64 digits and some whitespace.
+const MAX_SEED_FILE: usize = 256;
 
 #[derive(Debug)]
 pub enum KeystoreError {
@@ -293,39 +295,43 @@ fn document(file: &KeyFile) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
 }
 
 /// The first line of the passphrase file at `path`, without its line
-/// ending. The file is opened without following a symbolic link, must be a
-/// regular file only its owner can read, and is read up to 1,024 bytes
-/// into a buffer that is wiped.
+/// ending. The file is checked as by [`read_secret`], and read up to 1,024
+/// bytes into a buffer that is wiped.
 pub fn read_passphrase(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    let info = file.metadata()?;
-    if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > MAX_PASSPHRASE_FILE as u64 {
-        return Err(KeystoreError::Invalid);
-    }
-    let mut buffer = Zeroizing::new([0; MAX_PASSPHRASE_FILE + 1]);
-    let mut filled = 0;
-    loop {
-        let read = file.read(&mut buffer[filled..])?;
-        if read == 0 {
-            break;
-        }
-        filled += read;
-        if filled > MAX_PASSPHRASE_FILE {
-            return Err(KeystoreError::Invalid);
-        }
-    }
-    let line = &buffer[..filled];
-    let mut end = line
+    let bytes = read_secret(path, MAX_PASSPHRASE_FILE, false)?;
+    let mut end = bytes
         .iter()
         .position(|byte| *byte == b'\n')
-        .unwrap_or(filled);
-    if end > 0 && line[end - 1] == b'\r' {
+        .unwrap_or(bytes.len());
+    if end > 0 && bytes[end - 1] == b'\r' {
         end -= 1;
     }
-    Ok(Zeroizing::new(line[..end].to_vec()))
+    Ok(Zeroizing::new(bytes[..end].to_vec()))
+}
+
+/// The account seed in the file at `path`: 64 hexadecimal digits, with
+/// whitespace around them. The file is checked as by [`read_secret`], and
+/// the seed is held only in buffers that are wiped.
+pub fn read_seed(path: &Path) -> Result<Zeroizing<[u8; 32]>, KeystoreError> {
+    let bytes = read_secret(path, MAX_SEED_FILE, false)?;
+    let text = bytes.trim_ascii();
+    if text.len() != 64 {
+        return Err(KeystoreError::Invalid);
+    }
+    let digit = |byte: u8| -> Result<u8, KeystoreError> {
+        match byte {
+            b'0'..=b'9' => Ok(byte - b'0'),
+            b'a'..=b'f' => Ok(byte - b'a' + 10),
+            b'A'..=b'F' => Ok(byte - b'A' + 10),
+            _ => Err(KeystoreError::Invalid),
+        }
+    };
+    let mut seed = Zeroizing::new([0; 32]);
+    let (pairs, _) = text.as_chunks::<2>();
+    for (byte, [high, low]) in seed.iter_mut().zip(pairs) {
+        *byte = (digit(*high)? << 4) | digit(*low)?;
+    }
+    Ok(seed)
 }
 
 fn unseal(bytes: &[u8], passphrase: &[u8]) -> Result<KeyFile, KeystoreError> {
@@ -347,7 +353,7 @@ fn unseal(bytes: &[u8], passphrase: &[u8]) -> Result<KeyFile, KeystoreError> {
             )
             .map_err(|_| KeystoreError::Passphrase)?,
     );
-    let file: KeyFile = serde_json::from_slice(&document).map_err(|_| KeystoreError::Invalid)?;
+    let file = key_file(&document)?;
     if file.role != sealed.role {
         return Err(KeystoreError::Invalid);
     }
@@ -404,19 +410,37 @@ fn private_directory(directory: &Path) -> Result<(), KeystoreError> {
     Ok(())
 }
 
-/// A private regular file of at most `MAX_FILE` bytes, read into a
-/// zeroizing buffer.
+/// A private regular file with one name, of at most `MAX_FILE` bytes,
+/// read into a buffer that is wiped.
 fn read_private(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
-    let info = fs::symlink_metadata(path)?;
-    if !info.is_file() || info.mode() & 0o077 != 0 || info.nlink() != 1 {
-        return Err(KeystoreError::Invalid);
-    }
-    // A fixed buffer, wiped when dropped: a growing one would leave copies.
-    let mut buffer = Zeroizing::new([0; MAX_FILE as usize + 1]);
+    read_secret(path, MAX_FILE as usize, true)
+}
+
+/// The file at `path`, of at most `max` bytes, read into a buffer that is
+/// wiped. It is opened without following a symbolic link and without
+/// blocking on a FIFO. The checks apply to the file opened, not to the
+/// path: a regular file only its owner can read and, with `one_name`, with
+/// no other hard link to it.
+fn read_secret(
+    path: &Path,
+    max: usize,
+    one_name: bool,
+) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file()
+        || info.mode() & 0o077 != 0
+        || (one_name && info.nlink() != 1)
+        || info.len() > max as u64
+    {
+        return Err(KeystoreError::Invalid);
+    }
+    // One allocation that never grows, wiped when dropped: a growing buffer
+    // would leave copies behind.
+    let mut buffer = Zeroizing::new(vec![0; max + 1]);
     let mut filled = 0;
     loop {
         let read = file.read(&mut buffer[filled..])?;
@@ -424,11 +448,21 @@ fn read_private(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeystoreError> {
             break;
         }
         filled += read;
-        if filled as u64 > MAX_FILE {
+        if filled > max {
             return Err(KeystoreError::Invalid);
         }
     }
     Ok(Zeroizing::new(buffer[..filled].to_vec()))
+}
+
+/// Parse a key document. The engine writes no escapes, and serde_json
+/// would copy an escaped secret into buffers that are not wiped, so a
+/// document with a backslash is refused unread.
+fn key_file(document: &[u8]) -> Result<KeyFile, KeystoreError> {
+    if document.contains(&b'\\') {
+        return Err(KeystoreError::Invalid);
+    }
+    serde_json::from_slice(document).map_err(|_| KeystoreError::Invalid)
 }
 
 fn scalar() -> io::Result<[u8; 32]> {
@@ -526,8 +560,7 @@ impl Keystore {
             return Err(KeystoreError::Sealed);
         }
         let bytes = read_private(&directory.join(NAME))?;
-        let file: KeyFile = serde_json::from_slice(&bytes).map_err(|_| KeystoreError::Invalid)?;
-        Self::checked(&file)
+        Self::checked(&key_file(&bytes)?)
     }
 
     /// Open a sealed keystore with its passphrase.

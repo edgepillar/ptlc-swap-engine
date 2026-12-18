@@ -68,6 +68,8 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
 
 - **Keys.** They live in 0600 files, sealed with a passphrase when `keygen` is given one (Argon2id, then XChaCha20-Poly1305).
   - The key derivation's working memory, the key document and the passphrase are wiped after use.
+  - The passphrase file, the account seed file and the keystore are each opened without following a symbolic link and without blocking on a FIFO. The checks apply to the file opened: a regular file only its owner can read, and for the keystore one with no second name. Each is read into a fixed buffer that is wiped. A key document with a backslash is refused before parsing, since unescaping would copy a secret into buffers that are not wiped.
+  - Sealing protects the keystore, not the seed file `keygen` read; delete that file or keep it offline.
   - The document's secrets are encoded and parsed without copies on the heap, and the buffers that hold the document are wiped.
   - There is no hardware or wallet custody, and a running process holds the keys in memory. Every command sets its core-dump limit to zero, and on Linux clears its dumpable flag, so neither a crash nor another process of the same user exposes that memory.
 - **Replaced blocks.** After three refusals, the runtime signs a replacement on the current frontier. If another node confirms the refused original instead, the session does not follow it, and that entry has to be reclaimed by hand. With a single local node this cannot happen.

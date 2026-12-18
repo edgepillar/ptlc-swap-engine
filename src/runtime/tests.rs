@@ -163,6 +163,88 @@ fn passphrase_files_are_private_small_and_read_to_their_first_line() {
         read_passphrase(&link),
         Err(KeystoreError::Storage(_))
     ));
+    // A FIFO is refused at once; opening one for reading would otherwise
+    // wait for a writer.
+    let fifo = folder.join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(matches!(
+        read_passphrase(&fifo),
+        Err(KeystoreError::Invalid)
+    ));
+}
+
+/// An account seed is 64 hexadecimal digits in a private file, read
+/// without following a symbolic link.
+#[test]
+fn account_seeds_come_from_private_files() {
+    use std::os::unix::fs::{OpenOptionsExt as _, symlink};
+
+    use super::keystore::read_seed;
+
+    let folder = directory();
+    let write = |name: &str, text: &str, mode: u32| {
+        let path = folder.join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+        path
+    };
+    let hex = crate::session::wire::hex::encode(&SEED);
+    let plain = write("plain", &format!("  {hex}\n"), 0o600);
+    assert_eq!(*read_seed(&plain).unwrap(), SEED);
+    let upper = write("upper", &hex.to_uppercase(), 0o600);
+    assert_eq!(*read_seed(&upper).unwrap(), SEED);
+    for (name, text) in [
+        ("short", &hex[..62]),
+        ("sign", &format!("+{}", &hex[1..])),
+        ("two", &format!("{hex} {hex}")),
+    ] {
+        let path = write(name, text, 0o600);
+        assert!(
+            matches!(read_seed(&path), Err(KeystoreError::Invalid)),
+            "{name}"
+        );
+    }
+    let shared = write("shared", &hex, 0o644);
+    assert!(matches!(read_seed(&shared), Err(KeystoreError::Invalid)));
+    let link = folder.join("link");
+    symlink(&plain, &link).unwrap();
+    assert!(matches!(read_seed(&link), Err(KeystoreError::Storage(_))));
+}
+
+/// The keystore file is refused through a symbolic link, and while it has
+/// a second name that could change it unseen.
+#[test]
+fn a_keystore_with_a_second_name_is_refused() {
+    let folder = directory();
+    Keystore::generate(&folder, Role::Alice, &SEED, None).unwrap();
+    let file = folder.join("keys-v1.json");
+    let other = directory().join("other-name.json");
+    fs::hard_link(&file, &other).unwrap();
+    assert!(matches!(
+        Keystore::open(&folder),
+        Err(KeystoreError::Invalid)
+    ));
+    fs::remove_file(&other).unwrap();
+    assert!(Keystore::open(&folder).is_ok());
+
+    let moved = folder.join("moved.json");
+    fs::rename(&file, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &file).unwrap();
+    assert!(matches!(
+        Keystore::open(&folder),
+        Err(KeystoreError::Storage(_))
+    ));
 }
 
 /// Secrets are read straight from the document's own buffer. A secret
