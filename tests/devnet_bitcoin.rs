@@ -172,11 +172,18 @@ struct Delayed {
     inner: Mailbox,
     root: PathBuf,
     until: i64,
+    /// Whether the delivery is scheduled. The runtime sends each journaled
+    /// message again every minute, and a second delivery thread would race
+    /// the first over the mailbox's temporary file.
+    scheduled: bool,
 }
 
 impl Transport for Delayed {
     fn send(&mut self, envelope: &Envelope) -> std::io::Result<()> {
         if matches!(envelope.body, Body::NomFunded { .. }) && unix_now() < self.until {
+            if std::mem::replace(&mut self.scheduled, true) {
+                return Ok(());
+            }
             let (root, until, envelope) = (self.root.clone(), self.until, envelope.clone());
             thread::spawn(move || {
                 while unix_now() < until {
@@ -405,6 +412,7 @@ fn both_refund_when_alice_misses_her_deadline() {
             inner: mailbox,
             root,
             until: late,
+            scheduled: false,
         },
         |_| false,
     );
