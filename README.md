@@ -30,10 +30,18 @@ After M5:
 
 After the Phase 2 review, the engine treats the counterparty as an adversary. Bob:
 - finds an Unlock in any form any account sends, including a ProxyUnlock;
-- funds only within limits he wrote beforehand;
-- bumps a slow Bitcoin claim with a child.
+- funds only within limits he wrote beforehand.
 
-Both parties count a Bitcoin spend only at the agreement's depth. v1b has a random-schedule model that includes reorganizations.
+Both parties:
+- bump their own slow claim or refund with a child;
+- count a Bitcoin spend, or a NoM entry's removal, only at the agreement's depth;
+- hold every send that commits funds or reveals `t` once they see a deeper reorganization, also across restarts.
+
+Beyond that:
+- v1b has a random-schedule model that includes reorganizations;
+- a keystore can be sealed with a passphrase (Argon2id, XChaCha20-Poly1305);
+- the TCP transport can accept only the peer's address;
+- the CI demos run v1a over TCP and v1b over the mailbox.
 
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
