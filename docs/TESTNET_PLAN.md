@@ -76,11 +76,24 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 ## 6. Remote nodes
 
-**State.** The HTTP client speaks plain HTTP/1.1. The engine is meant for nodes on the same host.
+**State.** Done (#94) behind the `tls` Cargo feature, which is off by default. Without it, the client speaks only plain HTTP/1.1 to nodes on trusted local networks.
 
-**Design.** A TLS client for remote NoM and Bitcoin nodes, with the server certificate pinned in the configuration.
+**Design.**
+- `run` takes an `https://` node URL together with `--rpc-pin` or `--bitcoin-rpc-pin`: the SHA-256 digest of the DER encoding of the one certificate the node may present. An `https://` URL without a pin, or a pin with an `http://` URL, is refused.
+- The client speaks TLS 1.3 only, through `rustls` 0.23.46 with `ring` 0.17.14 as its only provider. A custom verifier accepts exactly the pinned certificate and checks the handshake signature with that certificate's key.
+- No certificate authority, host name or validity period is consulted, as with a known SSH host key.
+- A body framed by the end of the connection counts only after the server's close_notify alert.
 
-**Unresolved.** The TLS crate and its dependency review.
+**Test.** Unit tests run a local TLS 1.3 server with a throwaway certificate:
+- the pinned certificate is used;
+- another certificate is refused before the request is sent;
+- the pinned certificate without its key fails the handshake signature check;
+- a connection-framed body cut short without close_notify is refused;
+- a plain HTTP server cannot answer an `https://` endpoint.
+
+Removing the digest check, or the signature check, makes a test fail. CI lints and tests the build with and without the feature.
+
+**Unresolved.** An independent review of `rustls` and `ring` in this use, and pin rotation: a new node certificate needs a new pin and a restart.
 
 ## 7. Peer transport
 
@@ -94,6 +107,4 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 ## Order
 
-Items 2, 3, 4, 5 and 7 are done, apart from the remaining parts each item lists. Two items are decisions for the owner:
-1. item 6, which lifts the engine's local-only boundary and needs a TLS crate and its review;
-2. item 1, enabling a public network.
+Items 2 to 7 are done, apart from the remaining parts each item lists. Item 1, enabling a public network, is a decision for the owner.

@@ -43,7 +43,7 @@ fn parse_ok(raw: &[u8], max_body: usize) -> Response {
 }
 
 #[test]
-fn endpoints_accept_only_plain_http_authorities() {
+fn endpoints_accept_only_http_authorities() {
     let parsed = Endpoint::parse("http://127.0.0.1:35997").unwrap();
     assert_eq!(
         (parsed.host.as_str(), parsed.port, parsed.path.as_str()),
@@ -55,9 +55,17 @@ fn endpoints_accept_only_plain_http_authorities() {
         ("[::1]:18443", "/wallet/alice")
     );
     assert_eq!(Endpoint::parse("http://node-1.devnet").unwrap().port, 80);
+    // Without the tls feature, https is refused like any other scheme.
+    assert_eq!(
+        Endpoint::parse("https://127.0.0.1:35997").is_ok(),
+        cfg!(feature = "tls")
+    );
     for url in [
-        "https://127.0.0.1:35997",
+        "ftp://127.0.0.1:35997",
+        "HTTP://127.0.0.1:35997",
         "http://user:pass@127.0.0.1:1",
+        "https://user:pass@127.0.0.1:1",
+        "https://127.0.0.1:0",
         "http://127.0.0.1:0",
         "http://127.0.0.1:65536",
         "http://:35997",
@@ -219,6 +227,32 @@ fn posts_one_request_per_connection() {
     assert_eq!(body, b"{\"ping\":1}");
 }
 
+/// A pin goes only with https, and an https endpoint is never used without
+/// one: the request fails before any connection.
+#[test]
+fn an_endpoint_takes_a_pin_only_over_https() {
+    let plain = Endpoint::parse("http://127.0.0.1:9").unwrap();
+    assert!(!plain.is_tls());
+    assert!(matches!(plain.pinned([1; 32]), Err(HttpError::Pin)));
+    if cfg!(feature = "tls") {
+        let parsed = Endpoint::parse("https://node.example/rpc").unwrap();
+        assert!(parsed.is_tls());
+        assert_eq!((parsed.port, parsed.path.as_str()), (443, "/rpc"));
+        let parsed = Endpoint::parse("https://[::1]").unwrap();
+        assert_eq!(
+            (parsed.authority().as_str(), parsed.port),
+            ("[::1]:443", 443)
+        );
+        // Port 9 is unused: reaching it would be a connection error.
+        let unpinned = Endpoint::parse("https://127.0.0.1:9").unwrap();
+        assert!(matches!(
+            post_json(&unpinned, &[], b"{}", &Limits::default()),
+            Err(HttpError::Pin)
+        ));
+        assert_eq!(unpinned.pinned([1; 32]).unwrap().pin, Some([1; 32]));
+    }
+}
+
 #[test]
 fn refuses_unsafe_headers_before_connecting() {
     let endpoint = Endpoint::parse("http://127.0.0.1:9").unwrap();
@@ -267,4 +301,237 @@ fn a_trickling_server_cannot_hold_a_request() {
     assert!(matches!(result, Err(HttpError::Io(_))), "{result:?}");
     assert!(took < Duration::from_secs(3), "the request took {took:?}");
     drop(server);
+}
+
+/// A local TLS 1.3 server with a throwaway self-signed certificate.
+#[cfg(feature = "tls")]
+mod tls {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::Arc,
+        thread::{self, JoinHandle},
+    };
+
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair},
+    };
+    use rustls::{
+        pki_types::{CertificateDer, PrivateKeyDer},
+        server::{ClientHello, ResolvesServerCert},
+        sign::CertifiedKey,
+    };
+    use sha2::{Digest, Sha256};
+
+    use super::super::*;
+
+    fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let length = content.len();
+        match length {
+            0..0x80 => out.push(length as u8),
+            0x80..0x100 => out.extend([0x81, length as u8]),
+            _ => out.extend([0x82, (length >> 8) as u8, length as u8]),
+        }
+        out.extend_from_slice(content);
+        out
+    }
+
+    fn sequence(parts: &[&[u8]]) -> Vec<u8> {
+        der(0x30, &parts.concat())
+    }
+
+    /// A self-signed X.509 v3 certificate for a fresh ECDSA P-256 key, and
+    /// the key in PKCS #8.
+    fn certificate() -> (Vec<u8>, Vec<u8>) {
+        let random = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &random).unwrap();
+        let key =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &random)
+                .unwrap();
+        // ecdsa-with-SHA256, id-ecPublicKey, prime256v1 and commonName.
+        let ecdsa_sha256 = sequence(&[&der(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2])]);
+        let ec_public_key = der(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1]);
+        let p256 = der(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7]);
+        let common_name = der(0x06, &[0x55, 4, 3]);
+        let name = sequence(&[&der(
+            0x31,
+            &sequence(&[&common_name, &der(0x0c, b"ptlc test node")]),
+        )]);
+        let validity = sequence(&[&der(0x17, b"250101000000Z"), &der(0x17, b"491231235959Z")]);
+        let point = [&[0][..], key.public_key().as_ref()].concat();
+        let public_key = sequence(&[&sequence(&[&ec_public_key, &p256]), &der(0x03, &point)]);
+        let version = der(0xa0, &der(0x02, &[2]));
+        let serial = der(0x02, &[1]);
+        let to_sign = sequence(&[
+            &version,
+            &serial,
+            &ecdsa_sha256,
+            &name,
+            &validity,
+            &name,
+            &public_key,
+        ]);
+        let signature = key.sign(&random, &to_sign).unwrap();
+        let signature = der(0x03, &[&[0][..], signature.as_ref()].concat());
+        let certificate = sequence(&[&to_sign, &ecdsa_sha256, &signature]);
+        (certificate, pkcs8.as_ref().to_vec())
+    }
+
+    /// Presents one certificate with whatever key it was given, even one
+    /// that does not match.
+    #[derive(Debug)]
+    struct Fixed(Arc<CertifiedKey>);
+
+    impl ResolvesServerCert for Fixed {
+        fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// Serve one request with `reply`, then end with a close_notify alert
+    /// or, when `close_notify` is false, by dropping the connection. With
+    /// `own_key` false, the server presents its certificate but signs the
+    /// handshake with another key. Returns the port, the certificate's
+    /// digest and the request the server read, or `None` when the
+    /// handshake did not complete.
+    fn serve(
+        reply: &'static [u8],
+        close_notify: bool,
+        own_key: bool,
+    ) -> (u16, [u8; 32], JoinHandle<Option<Vec<u8>>>) {
+        let (certificate, key) = self::certificate();
+        let digest = Sha256::digest(&certificate).into();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth();
+        let certificates = vec![CertificateDer::from(certificate)];
+        let config = if own_key {
+            // This also checks that the certificate carries the key.
+            builder
+                .with_single_cert(certificates, PrivateKeyDer::Pkcs8(key.into()))
+                .unwrap()
+        } else {
+            let other = provider
+                .key_provider
+                .load_private_key(PrivateKeyDer::Pkcs8(self::certificate().1.into()))
+                .unwrap();
+            builder.with_cert_resolver(Arc::new(Fixed(Arc::new(CertifiedKey::new(
+                certificates,
+                other,
+            )))))
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            // The client posts the two bytes `{}`.
+            while !request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .is_some_and(|end| request.len() >= end + 6)
+            {
+                let read = stream.read(&mut buffer).ok()?;
+                if read == 0 {
+                    return None;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            stream.write_all(reply).unwrap();
+            if close_notify {
+                stream.conn.send_close_notify();
+            }
+            stream.flush().unwrap();
+            Some(request)
+        });
+        (port, digest, server)
+    }
+
+    fn post(port: u16, pin: [u8; 32]) -> Result<Response, HttpError> {
+        let endpoint = Endpoint::parse(&format!("https://127.0.0.1:{port}/rpc"))
+            .unwrap()
+            .pinned(pin)
+            .unwrap();
+        post_json(&endpoint, &[], b"{}", &Limits::default())
+    }
+
+    /// The server with the pinned certificate is used, and any other
+    /// refused before a byte of the request is sent.
+    #[test]
+    fn https_trusts_only_the_pinned_certificate() {
+        let (port, digest, server) = serve(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong",
+            true,
+            true,
+        );
+        assert_eq!(
+            post(port, digest).unwrap(),
+            Response {
+                status: 200,
+                body: b"pong".to_vec()
+            }
+        );
+        let request = server.join().unwrap().unwrap();
+        assert!(request.starts_with(b"POST /rpc HTTP/1.1\r\n"));
+        assert!(request.ends_with(b"\r\n\r\n{}"));
+
+        let (port, digest, server) = serve(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong",
+            true,
+            true,
+        );
+        let mut other = digest;
+        other[0] ^= 1;
+        assert!(matches!(post(port, other), Err(HttpError::Tls(_))));
+        assert_eq!(server.join().unwrap(), None);
+    }
+
+    /// A server that presents the pinned certificate but does not hold its
+    /// key fails the handshake signature check.
+    #[test]
+    fn https_refuses_the_pinned_certificate_without_its_key() {
+        let (port, digest, server) = serve(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong",
+            true,
+            false,
+        );
+        assert!(matches!(post(port, digest), Err(HttpError::Tls(_))));
+        assert_eq!(server.join().unwrap(), None);
+    }
+
+    /// A body framed by the end of the connection counts only when the
+    /// server ends it with close_notify; a bare close may be a truncation.
+    #[test]
+    fn https_refuses_a_body_cut_short_without_close_notify() {
+        let reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npong";
+        let (port, digest, server) = serve(reply, true, true);
+        assert_eq!(post(port, digest).unwrap().body, b"pong");
+        server.join().unwrap().unwrap();
+
+        let (port, digest, server) = serve(reply, false, true);
+        assert!(matches!(post(port, digest), Err(HttpError::Io(_))));
+        server.join().unwrap().unwrap();
+    }
+
+    /// A plain HTTP server cannot answer an https endpoint.
+    #[test]
+    fn https_does_not_fall_back_to_plain_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0; 512];
+            let _ = socket.read(&mut buffer);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong");
+        });
+        assert!(matches!(post(port, [1; 32]), Err(HttpError::Tls(_))));
+        server.join().unwrap();
+    }
 }

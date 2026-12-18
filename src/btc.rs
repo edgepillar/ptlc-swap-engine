@@ -131,6 +131,18 @@ impl BitcoinClient {
         })
     }
 
+    /// Trust only the node certificate with this SHA-256 digest, for node
+    /// and wallet calls alike. Only an `https://` URL takes a pin, and it
+    /// needs one.
+    pub fn with_pin(mut self, sha256: [u8; 32]) -> Result<Self, BitcoinRpcError> {
+        self.endpoint = self.endpoint.pinned(sha256)?;
+        self.wallet = self
+            .wallet
+            .map(|wallet| wallet.pinned(sha256))
+            .transpose()?;
+        Ok(self)
+    }
+
     fn call_at(
         &self,
         endpoint: &Endpoint,

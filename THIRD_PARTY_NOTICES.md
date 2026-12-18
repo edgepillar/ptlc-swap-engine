@@ -44,6 +44,13 @@ A sealed keystore uses [`argon2` 0.6.0](https://crates.io/crates/argon2/0.6.0) a
 RustCrypto project, both under MIT or Apache-2.0, as Cargo dependencies. Their
 original licenses remain with the crates.
 
+With the `tls` feature, the HTTP client uses
+[`rustls` 0.23.46](https://crates.io/crates/rustls/0.23.46) (Apache-2.0, ISC
+or MIT) and [`ring` 0.17.14](https://crates.io/crates/ring/0.17.14) (Apache-2.0
+and ISC) as Cargo dependencies, with `rustls-webpki` (ISC), `untrusted` (ISC)
+and `rustls-pki-types` (MIT or Apache-2.0) beneath them. Their original
+licenses remain with the crates.
+
 The Phase 1 recovery and review code, its fixtures and the go-zenon test
 overlays it used, with their notices, are kept in release
 [`phase1-archive-v1`](https://github.com/edgepillar/ptlc-swap-engine/releases/tag/phase1-archive-v1).

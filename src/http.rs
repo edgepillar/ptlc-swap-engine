@@ -1,10 +1,16 @@
-//! Minimal blocking HTTP/1.1 client for JSON-RPC over plain TCP.
+//! Minimal blocking HTTP/1.1 client for JSON-RPC.
 //!
 //! Each request opens one connection, sends a single `POST` with
 //! `Connection: close` and reads a bounded response. Bodies framed by
 //! `Content-Length`, by chunked transfer coding or by connection close are
-//! accepted. TLS, redirects, proxies and content codings are out of scope, so
-//! endpoints are limited to `http://` URLs on trusted local networks.
+//! accepted. Redirects, proxies and content codings are out of scope.
+//!
+//! An `http://` endpoint is plain TCP, for nodes on trusted local networks.
+//! With the `tls` feature, an `https://` endpoint speaks TLS 1.3 to a remote
+//! node and trusts exactly one server certificate, named by the SHA-256
+//! digest of its DER encoding (see [`Endpoint::pinned`]). No certificate
+//! authority, host name or validity period is consulted: the pin replaces
+//! them, much as a known host key does for SSH.
 
 use std::{
     fmt,
@@ -28,6 +34,12 @@ pub enum HttpError {
     Malformed,
     /// The response body exceeds the configured limit.
     TooLarge,
+    /// An `https://` endpoint has no pinned certificate, or an `http://`
+    /// endpoint was given one.
+    Pin,
+    /// The TLS handshake failed, for instance because the server's
+    /// certificate is not the pinned one.
+    Tls(io::Error),
 }
 
 impl fmt::Display for HttpError {
@@ -39,25 +51,43 @@ impl fmt::Display for HttpError {
             Self::Io(error) => write!(f, "transfer failed: {error}"),
             Self::Malformed => f.write_str("malformed HTTP response"),
             Self::TooLarge => f.write_str("HTTP response exceeds the limit"),
+            Self::Pin => f.write_str(
+                "an https endpoint needs a pinned certificate, and an http endpoint takes none",
+            ),
+            Self::Tls(error) => write!(f, "TLS handshake failed: {error}"),
         }
     }
 }
 
 impl std::error::Error for HttpError {}
 
-/// A parsed `http://` endpoint.
+/// A parsed `http://` or `https://` endpoint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Endpoint {
     host: String,
     port: u16,
     path: String,
+    tls: bool,
+    /// The SHA-256 digest of the one server certificate an `https://`
+    /// endpoint trusts.
+    pin: Option<[u8; 32]>,
 }
 
 impl Endpoint {
-    /// Parse `http://host[:port][/path]`. IPv6 hosts use brackets. User
-    /// information, fragments and non-ASCII paths are refused.
+    /// Parse `http://host[:port][/path]`, or `https://host[:port][/path]`
+    /// with the `tls` feature. IPv6 hosts use brackets. User information,
+    /// fragments and non-ASCII paths are refused. An `https://` endpoint
+    /// needs [`Endpoint::pinned`] before a request.
     pub fn parse(url: &str) -> Result<Self, HttpError> {
-        let rest = url.strip_prefix("http://").ok_or(HttpError::Url)?;
+        let (rest, tls, default_port) = if let Some(rest) = url.strip_prefix("http://") {
+            (rest, false, 80)
+        } else if cfg!(feature = "tls")
+            && let Some(rest) = url.strip_prefix("https://")
+        {
+            (rest, true, 443)
+        } else {
+            return Err(HttpError::Url);
+        };
         let (authority, path) = match rest.find('/') {
             Some(index) => rest.split_at(index),
             None => (rest, "/"),
@@ -74,11 +104,11 @@ impl Endpoint {
                 if !host.contains(':') {
                     return Err(HttpError::Url);
                 }
-                (host, port_after(tail)?)
+                (host, port_after(tail, default_port)?)
             }
             None => match authority.split_once(':') {
                 Some((host, port)) => (host, port.parse().map_err(|_| HttpError::Url)?),
-                None => (authority, 80),
+                None => (authority, default_port),
             },
         };
         let valid_host = !host.is_empty()
@@ -92,7 +122,24 @@ impl Endpoint {
             host: host.to_owned(),
             port,
             path: path.to_owned(),
+            tls,
+            pin: None,
         })
+    }
+
+    /// Trust only the server certificate whose DER encoding has this
+    /// SHA-256 digest. Only an `https://` endpoint takes a pin.
+    pub fn pinned(mut self, sha256: [u8; 32]) -> Result<Self, HttpError> {
+        if !self.tls {
+            return Err(HttpError::Pin);
+        }
+        self.pin = Some(sha256);
+        Ok(self)
+    }
+
+    /// Whether requests to this endpoint go over TLS.
+    pub fn is_tls(&self) -> bool {
+        self.tls
     }
 
     fn authority(&self) -> String {
@@ -104,9 +151,9 @@ impl Endpoint {
     }
 }
 
-fn port_after(tail: &str) -> Result<u16, HttpError> {
+fn port_after(tail: &str, default_port: u16) -> Result<u16, HttpError> {
     match tail {
-        "" => Ok(80),
+        "" => Ok(default_port),
         _ => tail
             .strip_prefix(':')
             .and_then(|port| port.parse().ok())
@@ -212,17 +259,30 @@ pub fn post_json(
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
+    if endpoint.tls != endpoint.pin.is_some() {
+        return Err(HttpError::Pin);
+    }
     let mut stream = Deadline {
         stream: connect(endpoint, limits)?,
         io_timeout: limits.io_timeout,
         deadline: Instant::now() + limits.request_timeout,
     };
+    #[cfg(feature = "tls")]
+    if let Some(pin) = endpoint.pin {
+        let mut stream = tls::open(&endpoint.host, pin, stream)?;
+        send(&mut stream, request.as_bytes(), body)?;
+        return read_response(&mut stream, limits.max_body);
+    }
+    send(&mut stream, request.as_bytes(), body)?;
+    read_response(&mut stream, limits.max_body)
+}
+
+fn send(stream: &mut impl Write, request: &[u8], body: &[u8]) -> Result<(), HttpError> {
     stream
-        .write_all(request.as_bytes())
+        .write_all(request)
         .and_then(|()| stream.write_all(body))
         .and_then(|()| stream.flush())
-        .map_err(HttpError::Io)?;
-    read_response(&mut stream, limits.max_body)
+        .map_err(HttpError::Io)
 }
 
 fn connect(endpoint: &Endpoint, limits: &Limits) -> Result<TcpStream, HttpError> {
@@ -493,6 +553,9 @@ fn chunk_size(line: &[u8]) -> Result<usize, HttpError> {
     let text = std::str::from_utf8(digits).map_err(|_| HttpError::Malformed)?;
     usize::from_str_radix(text, 16).map_err(|_| HttpError::Malformed)
 }
+
+#[cfg(feature = "tls")]
+mod tls;
 
 #[cfg(test)]
 mod tests;
