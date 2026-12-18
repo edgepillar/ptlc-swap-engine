@@ -997,6 +997,88 @@ mod reorganizations {
         assert!(deep_reorganization(Some(block), None));
     }
 
+    /// A recheck finds each noted block and momentum where the runtime saw
+    /// it, moved or gone, and counts Bitcoin blocks as unchecked without a
+    /// Bitcoin node.
+    #[test]
+    fn a_recheck_reports_what_moved() {
+        use std::collections::HashMap;
+
+        use crate::runtime::{ChainWatch, Placement, Recheck, RuntimeError};
+
+        struct Chains {
+            momentums: HashMap<[u8; 32], [u8; 32]>,
+            blocks: HashMap<[u8; 32], String>,
+        }
+
+        impl Placement for Chains {
+            fn momentum_of(&self, hash: &[u8; 32]) -> Result<Option<[u8; 32]>, RuntimeError> {
+                Ok(self.momentums.get(hash).copied())
+            }
+
+            fn block_of(&self, txid: &[u8; 32]) -> Result<Option<String>, RuntimeError> {
+                Ok(self.blocks.get(txid).cloned())
+            }
+        }
+
+        let watch: ChainWatch = serde_json::from_value(serde_json::json!({
+            "blocks": [
+                {"txid": "11".repeat(32), "block": "aa".repeat(32)},
+                {"txid": "12".repeat(32), "block": "ab".repeat(32)},
+            ],
+            "momentums": [
+                {"id": "21".repeat(32), "momentum": "31".repeat(32)},
+                {"id": "22".repeat(32), "momentum": "32".repeat(32)},
+                {"id": "23".repeat(32), "momentum": "33".repeat(32)},
+            ],
+            "reorganized": null,
+        }))
+        .unwrap();
+        let chains = Chains {
+            momentums: HashMap::from([([0x21; 32], [0x31; 32]), ([0x22; 32], [0x39; 32])]),
+            blocks: HashMap::from([([0x11; 32], "aa".repeat(32))]),
+        };
+        let report = watch.recheck(&chains, true).unwrap();
+        assert_eq!(report.held, 2);
+        assert_eq!(
+            report.lost,
+            [
+                "NoM block 222222222222 is no longer confirmed by momentum 323232323232: \
+                 momentum 393939393939 does",
+                "NoM block 232323232323 is no longer confirmed by momentum 333333333333: \
+                 no momentum confirms it",
+                "Bitcoin transaction 121212121212 is no longer in block abababababababab: \
+                 no block holds it",
+            ]
+        );
+        assert!(!report.holds());
+
+        let report = watch.recheck(&chains, false).unwrap();
+        assert_eq!(
+            (report.held, report.unchecked, report.lost.len()),
+            (1, 2, 2)
+        );
+
+        // Everything in place, but the runtime saw a reorganization.
+        let seen = ChainWatch {
+            reorganized: Some("a reorganization".into()),
+            ..ChainWatch::default()
+        };
+        assert_eq!(
+            seen.recheck(&chains, true).unwrap(),
+            Recheck {
+                reorganized: Some("a reorganization".into()),
+                ..Recheck::default()
+            }
+        );
+        assert!(
+            ChainWatch::default()
+                .recheck(&chains, true)
+                .unwrap()
+                .holds()
+        );
+    }
+
     /// What a runtime watches survives a restart: the blocks and momentums
     /// it noted, and a reorganization it saw, so held sends stay held. A
     /// watch file others can read is refused.

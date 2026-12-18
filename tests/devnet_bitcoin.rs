@@ -47,6 +47,7 @@ use ptlc_swap_engine::{
         bump::Bump,
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
+        recheck,
     },
     session::{
         Action, Intent, LegEnd, LegId, Publish, Role, Watch, Witness,
@@ -376,9 +377,18 @@ fn run<T: Transport>(
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn nom_and_bitcoin_settle() {
     let _serial = SERIAL.lock().unwrap();
-    let (alice, bob) = run(propose(), |mailbox| mailbox, |_| false);
+    let swap = propose();
+    let directories = [swap.alice_directory.clone(), swap.bob_directory.clone()];
+    let (alice, bob) = run(swap, |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
+    // After the sessions end, everything their runtimes noted still holds.
+    for (name, directory) in ["alice", "bob"].into_iter().zip(directories) {
+        let report = recheck(&directory, &nom(), Some(&bitcoin(None))).unwrap();
+        println!("{name}: recheck {report:?}");
+        assert!(report.holds(), "{name}: {report:?}");
+        assert!(report.held >= 2, "{name}: {report:?}");
+    }
 }
 
 #[test]
@@ -803,6 +813,17 @@ fn alice_holds_her_unlock_after_a_deep_reorganization() {
     };
     assert!(reorganized, "Bob never funded his entry");
     assert!(held, "Alice published her Unlock after the reorganization");
+    // A later recheck names the funding transaction's lost block.
+    let report = recheck(&swap.alice_directory, &nom(), Some(&node)).unwrap();
+    println!("alice: recheck {report:?}");
+    assert!(report.reorganized.is_some());
+    assert!(
+        report
+            .lost
+            .iter()
+            .any(|line| line.starts_with("Bitcoin transaction")),
+        "{report:?}"
+    );
     assert_eq!(alice_progress.summary.long, LegEnd::Reclaimed);
     assert_eq!(bob_progress.unwrap().summary.short, LegEnd::Reclaimed);
 }

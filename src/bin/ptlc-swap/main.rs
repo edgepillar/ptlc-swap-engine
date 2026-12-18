@@ -13,6 +13,8 @@
 //!                  [--bump-feerate SAT_PER_VB [--bump-after S] [--bump-max-sat N]]
 //!                  [--abort-after-records N | --abort-after-prepared SEND]
 //! ptlc-swap status --dir D
+//! ptlc-swap recheck --dir D --rpc URL [--rpc-pin SHA256]
+//!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE]
 //! ptlc-swap devnet-seed --mnemonic-file F --index N --out FILE
 //! ptlc-swap devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N
 //! ```
@@ -64,7 +66,7 @@ use ptlc_swap_engine::{
         client::NomClient,
     },
     runtime::{
-        AbortAfter, Runtime, RuntimeError,
+        self as runtime, AbortAfter, Runtime, RuntimeError,
         bump::Bump,
         devnet,
         keystore::{Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase},
@@ -84,7 +86,8 @@ use ptlc_swap_engine::{
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
-const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status --dir DIR [options], \
+const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status|recheck --dir DIR \
+                     [options], \
                      or devnet-seed|devnet-fuse [options]";
 
 type Failure = String;
@@ -539,40 +542,83 @@ fn pin(options: &Options, name: &str) -> Result<Option<[u8; 32]>, Failure> {
     }
 }
 
+/// The NoM node at `--rpc`, pinned by `--rpc-pin` when it is https.
+fn nom_client(options: &Options) -> Result<NomClient, Failure> {
+    let rpc_pin = pin(options, "rpc")?;
+    let client = NomClient::new(options.get("rpc")?, Limits::default())
+        .map_err(|error| fail("rpc endpoint", error))?;
+    match rpc_pin {
+        Some(pin) => client
+            .with_pin(pin)
+            .map_err(|error| fail("rpc endpoint", error)),
+        None => Ok(client),
+    }
+}
+
+/// The Bitcoin node at `--bitcoin-rpc`, if one is given.
+fn bitcoin_client(options: &Options) -> Result<Option<BitcoinClient>, Failure> {
+    let Some(url) = options.0.get("bitcoin-rpc") else {
+        return Ok(None);
+    };
+    let bitcoin_pin = pin(options, "bitcoin-rpc")?;
+    let client = BitcoinClient::new(
+        url,
+        &options.path("bitcoin-cookie")?,
+        options.0.get("bitcoin-wallet").map(String::as_str),
+    )
+    .map_err(|error| fail("bitcoin node", error))?;
+    match bitcoin_pin {
+        Some(pin) => client
+            .with_pin(pin)
+            .map(Some)
+            .map_err(|error| fail("bitcoin node", error)),
+        None => Ok(Some(client)),
+    }
+}
+
+/// Check that the blocks and momentums the session's runtime noted are
+/// still where it saw them. A runtime stops watching once its session
+/// ends; this shows a deeper reorganization that came later. It reads the
+/// chains and changes nothing.
+fn recheck(options: &Options) -> Result<(), Failure> {
+    let directory = options.path("dir")?;
+    let nom = nom_client(options)?;
+    let bitcoin = bitcoin_client(options)?;
+    let report = runtime::recheck(&directory, &nom, bitcoin.as_ref())
+        .map_err(|error| fail("recheck", error))?;
+    for line in &report.lost {
+        println!("lost: {line}");
+    }
+    if report.unchecked > 0 {
+        println!(
+            "unchecked: {} Bitcoin blocks; pass --bitcoin-rpc and --bitcoin-cookie",
+            report.unchecked
+        );
+    }
+    if let Some(reason) = &report.reorganized {
+        println!("the runtime saw: {reason}");
+    }
+    println!(
+        "{} noted blocks and momentums are where the runtime saw them",
+        report.held
+    );
+    if report.holds() {
+        Ok(())
+    } else {
+        Err("the chains no longer hold everything the runtime noted".into())
+    }
+}
+
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
     let keys = open_keys(options, &directory)?;
     let role = journal.session().role();
-    let rpc_pin = pin(options, "rpc")?;
-    let mut client = NomClient::new(options.get("rpc")?, Limits::default())
-        .map_err(|error| fail("rpc endpoint", error))?;
-    if let Some(pin) = rpc_pin {
-        client = client
-            .with_pin(pin)
-            .map_err(|error| fail("rpc endpoint", error))?;
-    }
+    let client = nom_client(options)?;
     let mailbox = transport(options, role)?;
     let poll = Duration::from_secs(options.seconds("poll", 2)?);
     let limit = Instant::now() + Duration::from_secs(options.seconds("for", 3_600)?);
-    let bitcoin = match options.0.get("bitcoin-rpc") {
-        Some(url) => {
-            let bitcoin_pin = pin(options, "bitcoin-rpc")?;
-            let mut client = BitcoinClient::new(
-                url,
-                &options.path("bitcoin-cookie")?,
-                options.0.get("bitcoin-wallet").map(String::as_str),
-            )
-            .map_err(|error| fail("bitcoin node", error))?;
-            if let Some(pin) = bitcoin_pin {
-                client = client
-                    .with_pin(pin)
-                    .map_err(|error| fail("bitcoin node", error))?;
-            }
-            Some(client)
-        }
-        None => None,
-    };
+    let bitcoin = bitcoin_client(options)?;
     let terms = journal.session().terms();
     let mut runtime = Runtime::new(journal, keys, client, bitcoin, mailbox)
         .map_err(|error| fail("runtime", error))?;
@@ -758,6 +804,7 @@ fn main() -> ExitCode {
         "accept" => accept(&options),
         "run" => run(&options),
         "status" => status(&options),
+        "recheck" => recheck(&options),
         "devnet-seed" => devnet_seed(&options),
         "devnet-fuse" => devnet_fuse(&options),
         _ => Err(USAGE.into()),
