@@ -60,7 +60,14 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **Remaining.** On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before `L`.
 
-**Decision.** This needs the public network of item 1, so it waits for that decision. Regtest has no fee market to measure: its estimate reflects only the blocks the test mines. The bump logic itself is covered on regtest; what remains open is the estimate's reaction time in a real fee market.
+**Regtest measurement.** `scripts/fee-spike-regtest.sh` builds a small fee market on a private regtest node. It makes blocks small with `-blockmaxweight`, runs a calm phase of low-fee transactions that all confirm, then adds 50 sat/vB transactions that leave the low-fee ones waiting.
+- With Bitcoin Core 32.1, `estimatesmartfee` for targets 2 and 6 stayed at the 0.1 sat/vB relay floor, reported as `mempool_policy`, through 20 spike blocks. This held when the high-fee demand fit in each block.
+- When the high-fee demand exceeded a block, the estimate gave no answer after 7 spike blocks for target 2, and after 13 for target 6.
+- It never showed the spike.
+
+**Decision.**
+- The engine does not rely on the estimate to follow a spike. The estimate can only raise the first step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before `L`.
+- Whether a node on a public network, with its longer history, reacts faster still needs item 1. This measurement covers one Bitcoin Core version, on an artificial market.
 
 ## 4. Funding message size
 
