@@ -39,6 +39,11 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - **Deep reorganizations.** A Bitcoin transaction whose block, the one that held it `bitcoin.confirmations` deep, no longer holds it is reported. The runtime then holds every new send that commits funds or reveals `t`; claims, refunds and Reclaims go on. A live test shows Alice keeping `t` after her funding block is taken away.
   - The momentum that confirmed an entry's Create is watched the same way on NoM. What the runtime noted, and a reorganization once seen, survive a restart in `chain-watch-v1.json`.
   - A runtime stops watching when its session ends. It also notes the momentum of each of its own NoM sends and the block of the funding spend once they are deep (#97). `ptlc-swap recheck` later compares everything noted with the chains, without writing anything, and fails if something moved. The live settle test rechecks both parties, and the deep reorganization test sees the recheck name the lost funding block.
+  - A review of #92, #96 and #97 found three gaps, closed in #99:
+    - A held send could be prepared before any watch looked again at the notes. Bob's funding depth is latched, and Alice's Unlock comes before her entry watch.
+    - A node that could not find a noted transaction, for example while its index caught up, raised a permanent alarm.
+    - A deep NoM reorganization that dropped a Create was not seen once the entry left the pool.
+  - Every note is now checked just before a held send. The check asks whether another block is at a noted Bitcoin block's height in the active chain, and whether another momentum is at a noted momentum's height. A node that cannot tell makes the send wait, including a Bitcoin node still reconnecting its blocks after an unclean restart. The Create's momentum is checked whether or not the entry is in the pool.
 
 **Tests.**
 - Done (#96): a NoM model (`runtime::removal`) of contract blocks, momentums that confirm them in height order, reorganizations shallower than `confirmations`, and watch rounds, in which a removed entry can come back. The watch reports an entry gone only once the receive that removed it is deep, and always does once it is. Waiting on the frontier height alone fails the model: a receive dropped and replaced a block higher was taken as deep one momentum early.

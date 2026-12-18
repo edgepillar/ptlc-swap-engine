@@ -975,49 +975,37 @@ mod spends {
 
 mod reorganizations {
     use crate::{
-        runtime::{deep_reorganization, holds_after_reorganization},
+        runtime::holds_after_reorganization,
         session::{LegId, Publish, Role, Witness},
     };
 
-    /// A transaction counts as caught in a deeper reorganization once the
-    /// block that held it at the required depth no longer does. A shallow
-    /// reorganization of newer blocks lowers its depth but keeps its block.
+    /// A noted block or momentum stands by the chain: a Bitcoin block must
+    /// stay in the active chain, and a momentum at its height. A node that
+    /// does not know the block, or is behind the momentum, cannot tell, and
+    /// that is not taken for a reorganization. A recheck sorts each note.
     #[test]
-    fn only_a_lost_deep_block_is_reported() {
-        let block = "00aa";
-        assert!(!deep_reorganization(None, Some(block)));
-        assert!(!deep_reorganization::<str>(None, None));
-        // The same rule holds for the momentum that confirmed a Create.
-        let momentum = [9; 32];
-        assert!(!deep_reorganization(Some(&momentum), Some(&momentum)));
-        assert!(deep_reorganization(Some(&momentum), Some(&[8; 32])));
-        assert!(deep_reorganization(Some(&momentum), None));
-        assert!(!deep_reorganization(Some(block), Some(block)));
-        assert!(deep_reorganization(Some(block), Some("00bb")));
-        assert!(deep_reorganization(Some(block), None));
-    }
-
-    /// A recheck finds each noted block and momentum where the runtime saw
-    /// it, moved or gone, and counts Bitcoin blocks as unchecked without a
-    /// Bitcoin node.
-    #[test]
-    fn a_recheck_reports_what_moved() {
+    fn a_recheck_sorts_each_note_by_the_chains() {
         use std::collections::HashMap;
 
         use crate::runtime::{ChainWatch, Placement, Recheck, RuntimeError};
 
         struct Chains {
-            momentums: HashMap<[u8; 32], [u8; 32]>,
-            blocks: HashMap<[u8; 32], String>,
+            momentums: HashMap<u64, [u8; 32]>,
+            confirming: HashMap<[u8; 32], [u8; 32]>,
+            blocks: HashMap<String, bool>,
         }
 
         impl Placement for Chains {
-            fn momentum_of(&self, hash: &[u8; 32]) -> Result<Option<[u8; 32]>, RuntimeError> {
-                Ok(self.momentums.get(hash).copied())
+            fn momentum_at(&self, height: u64) -> Result<Option<[u8; 32]>, RuntimeError> {
+                Ok(self.momentums.get(&height).copied())
             }
 
-            fn block_of(&self, txid: &[u8; 32]) -> Result<Option<String>, RuntimeError> {
-                Ok(self.blocks.get(txid).cloned())
+            fn momentum_of(&self, hash: &[u8; 32]) -> Result<Option<[u8; 32]>, RuntimeError> {
+                Ok(self.confirming.get(hash).copied())
+            }
+
+            fn block_active(&self, hash: &str) -> Result<Option<bool>, RuntimeError> {
+                Ok(self.blocks.get(hash).copied())
             }
         }
 
@@ -1025,38 +1013,66 @@ mod reorganizations {
             "blocks": [
                 {"txid": "11".repeat(32), "block": "aa".repeat(32)},
                 {"txid": "12".repeat(32), "block": "ab".repeat(32)},
+                {"txid": "13".repeat(32), "block": "ac".repeat(32)},
             ],
             "momentums": [
-                {"id": "21".repeat(32), "momentum": "31".repeat(32)},
-                {"id": "22".repeat(32), "momentum": "32".repeat(32)},
-                {"id": "23".repeat(32), "momentum": "33".repeat(32)},
+                {"id": "21".repeat(32), "momentum": "31".repeat(32), "height": 10},
+                {"id": "22".repeat(32), "momentum": "32".repeat(32), "height": 11},
+                {"id": "23".repeat(32), "momentum": "33".repeat(32), "height": 99},
+                // Written before heights were kept.
+                {"id": "24".repeat(32), "momentum": "34".repeat(32)},
             ],
+            "spend": "ad".repeat(32),
             "reorganized": null,
         }))
         .unwrap();
         let chains = Chains {
-            momentums: HashMap::from([([0x21; 32], [0x31; 32]), ([0x22; 32], [0x39; 32])]),
-            blocks: HashMap::from([([0x11; 32], "aa".repeat(32))]),
+            momentums: HashMap::from([(10, [0x31; 32]), (11, [0x39; 32])]),
+            confirming: HashMap::from([([0x24; 32], [0x34; 32])]),
+            blocks: HashMap::from([
+                ("aa".repeat(32), true),
+                ("ab".repeat(32), false),
+                ("ad".repeat(32), true),
+            ]),
         };
-        let report = watch.recheck(&chains, true).unwrap();
-        assert_eq!(report.held, 2);
+        let report = watch.recheck(&chains).unwrap();
+        assert_eq!(report.held, 4);
         assert_eq!(
             report.lost,
             [
-                "NoM block 222222222222 is no longer confirmed by momentum 323232323232: \
-                 momentum 393939393939 does",
-                "NoM block 232323232323 is no longer confirmed by momentum 333333333333: \
-                 no momentum confirms it",
-                "Bitcoin transaction 121212121212 is no longer in block abababababababab: \
-                 no block holds it",
+                "momentum 323232323232 at height 11, which confirmed NoM block 222222222222, is \
+                 no longer in the chain: momentum 393939393939 is at that height",
+                "Bitcoin block abababababababab, which held transaction 121212121212, is no \
+                 longer in the active chain",
+            ]
+        );
+        assert_eq!(
+            report.unknown,
+            [
+                "momentum 333333333333 at height 99, which confirmed NoM block 232323232323, \
+                 cannot be checked: the NoM node has no momentum at that height",
+                "Bitcoin block acacacacacacacac, which held transaction 131313131313, cannot be \
+                 checked: the Bitcoin node does not know it or has not reached its height, or \
+                 there is none",
             ]
         );
         assert!(!report.holds());
 
-        let report = watch.recheck(&chains, false).unwrap();
+        // A spend block that left the chain is lost too.
+        let moved = Chains {
+            blocks: HashMap::from([("ad".repeat(32), false)]),
+            ..chains
+        };
+        let only_spend: ChainWatch =
+            serde_json::from_value(serde_json::json!({"blocks": [], "momentums": [],
+                "spend": "ad".repeat(32), "reorganized": null}))
+            .unwrap();
         assert_eq!(
-            (report.held, report.unchecked, report.lost.len()),
-            (1, 2, 2)
+            only_spend.recheck(&moved).unwrap().lost,
+            [
+                "Bitcoin block adadadadadadadad, at or above the funding spend, is no longer in \
+                 the active chain"
+            ]
         );
 
         // Everything in place, but the runtime saw a reorganization.
@@ -1065,18 +1081,45 @@ mod reorganizations {
             ..ChainWatch::default()
         };
         assert_eq!(
-            seen.recheck(&chains, true).unwrap(),
+            seen.recheck(&moved).unwrap(),
             Recheck {
                 reorganized: Some("a reorganization".into()),
                 ..Recheck::default()
             }
         );
-        assert!(
-            ChainWatch::default()
-                .recheck(&chains, true)
-                .unwrap()
-                .holds()
+        assert!(ChainWatch::default().recheck(&moved).unwrap().holds());
+    }
+
+    /// Before a send it would hold after a reorganization, a runtime
+    /// proceeds only when every note holds, holds for good when one is
+    /// lost, and waits a round when a node cannot tell or the check fails.
+    #[test]
+    fn a_held_send_waits_for_every_note() {
+        use crate::runtime::{BeforeHeldSend, Recheck, RuntimeError, before_held_send};
+
+        let report = |lost: &[&str], unknown: &[&str]| -> Result<Recheck, RuntimeError> {
+            Ok(Recheck {
+                held: 3,
+                lost: lost.iter().map(|line| line.to_string()).collect(),
+                unknown: unknown.iter().map(|line| line.to_string()).collect(),
+                reorganized: None,
+            })
+        };
+        assert_eq!(before_held_send(report(&[], &[])), BeforeHeldSend::Proceed);
+        let BeforeHeldSend::Hold(reason) = before_held_send(report(&["block gone"], &["behind"]))
+        else {
+            panic!("a lost note must hold the send");
+        };
+        assert!(reason.starts_with("block gone: a reorganization deeper"));
+        assert!(reason.ends_with("sends that commit funds or reveal t are held"));
+        assert_eq!(
+            before_held_send(report(&[], &["behind"])),
+            BeforeHeldSend::Wait("behind".into())
         );
+        assert!(matches!(
+            before_held_send(Err(RuntimeError::Network)),
+            BeforeHeldSend::Wait(_)
+        ));
     }
 
     /// What a runtime watches survives a restart: the blocks and momentums
@@ -1114,6 +1157,13 @@ mod reorganizations {
         ));
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(&file, b"{").unwrap();
+        assert!(matches!(
+            ChainWatch::load(&folder),
+            Err(RuntimeError::ChainWatch)
+        ));
+        // A symbolic link is not followed, and counts as unreadable.
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(folder.join("elsewhere.json"), &file).unwrap();
         assert!(matches!(
             ChainWatch::load(&folder),
             Err(RuntimeError::ChainWatch)

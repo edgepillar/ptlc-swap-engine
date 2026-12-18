@@ -332,6 +332,17 @@ impl NomClient {
         Ok(as_hex(&genesis.hash)?)
     }
 
+    /// The hash of the momentum at `height`, or `None` when the node has
+    /// none there yet.
+    pub fn momentum_hash_at(&self, height: u64) -> Result<Option<Hash>, NomError> {
+        let raw = self.call_some("ledger.getMomentumsByHeight", json!([height, 1]))?;
+        let list: MomentumListJson = parse(&raw)?;
+        match list.list.as_slice() {
+            [momentum] if momentum.height == height => Ok(Some(as_hex(&momentum.hash)?)),
+            _ => Ok(None),
+        }
+    }
+
     /// The account's frontier block, or `None` for an account without blocks.
     pub fn frontier_account_block(
         &self,

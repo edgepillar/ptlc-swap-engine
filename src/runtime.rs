@@ -345,23 +345,27 @@ impl<T: Transport> Runtime<T> {
         if !keys_match(&keys, &terms, role) {
             return Err(RuntimeError::Keys);
         }
-        let head = client.frontier_momentum()?;
-        if terms.chain_id() == 1
-            || head.chain_id != terms.chain_id()
-            || client.genesis_hash()? != *terms.genesis()
-        {
-            return Err(RuntimeError::Network);
-        }
-        if let Terms::V1b(agreement) = &terms {
-            let node = bitcoin.as_ref().ok_or(RuntimeError::Network)?;
-            if node.chain_info()?.chain != agreement.bitcoin.network.chain()
-                || node.genesis_hash()? != agreement.bitcoin.genesis
-                || !node.transaction_index_ready()?
-            {
-                return Err(RuntimeError::Network);
+        check_nodes(&terms, &client, bitcoin.as_ref(), true)?;
+        // A watch file that cannot be read may have held sends. Hold them
+        // again, and keep the protective sends going.
+        let (watch, unreadable) = match ChainWatch::load(journal.directory()) {
+            Err(RuntimeError::ChainWatch) => {
+                // Keep the file aside for a look, and write the hold at
+                // once, so that a restart before any new note still holds.
+                let path = journal.directory().join(CHAIN_WATCH);
+                let seconds = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                let _ = std::fs::rename(
+                    &path,
+                    path.with_extension(format!("json.unreadable-{seconds}")),
+                );
+                let watch = ChainWatch::unreadable();
+                watch.save(journal.directory())?;
+                (watch, true)
             }
-        }
-        let watch = ChainWatch::load(journal.directory())?;
+            loaded => (loaded?, false),
+        };
         let mut runtime = Self {
             journal,
             terms,
@@ -385,6 +389,9 @@ impl<T: Transport> Runtime<T> {
             bump: None,
             spend_waiting: None,
         };
+        if unreadable && let Some(reason) = runtime.watch.reorganized.clone() {
+            runtime.notes.push(reason);
+        }
         let sent = runtime.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
             runtime.deliver(sequence as u64, body)?;
@@ -508,6 +515,10 @@ impl<T: Transport> Runtime<T> {
             Action::Watch(Watch::Peer) => self.receive_messages(now),
             Action::Watch(Watch::Entry { leg, id }) => {
                 let entry = self.client.ptlc_entry(&id)?;
+                // A noted Create must keep its momentum whether or not the
+                // entry is still in the pool: a deeper reorganization can
+                // drop the Create itself.
+                self.check_momentum(&id)?;
                 // `getById` reads the account-pool frontier, so an entry
                 // shows before any momentum holds its Create, and goes
                 // before any momentum holds the receive that removed it. An
@@ -518,20 +529,24 @@ impl<T: Transport> Runtime<T> {
                 if entry.is_some() {
                     self.removals.present(&id);
                     let create = self.client.account_block(&id)?;
-                    self.track_momentum(
-                        &format!("the Create of entry {}", short(&id)),
-                        &id,
-                        create.as_ref(),
-                    )?;
+                    self.note_momentum(&id, create.as_ref())?;
                     if !deep_enough(create.as_ref(), self.terms.confirmations()) {
                         return Ok(false);
                     }
-                } else if !self.removals.deep_enough(
-                    &self.client,
-                    &id,
-                    self.terms.confirmations(),
-                )? {
-                    return Ok(false);
+                } else {
+                    let deep =
+                        self.removals
+                            .deep_enough(&self.client, &id, self.terms.confirmations())?;
+                    // The contract's frontier was read after `getById`. If a
+                    // reorganization in between brought the entry back, the
+                    // frontier noted for it is forgotten.
+                    if self.client.ptlc_entry(&id)?.is_some() {
+                        self.removals.present(&id);
+                        return Ok(false);
+                    }
+                    if !deep {
+                        return Ok(false);
+                    }
                 }
                 let entry = entry.as_ref().map(EntryView::from);
                 self.record(Event::Entry { leg, id, entry }, now)
@@ -539,13 +554,10 @@ impl<T: Transport> Runtime<T> {
             Action::Watch(Watch::Confirmation { intent, hash }) => {
                 let required = self.terms.confirmations();
                 let block = self.client.account_block(&hash)?;
-                // Note the momentum, so that a later recheck can tell
-                // whether the send still has it.
-                self.track_momentum(
-                    &format!("{intent:?} {}", short(&hash)),
-                    &hash,
-                    block.as_ref(),
-                )?;
+                // Note the momentum, so that the checks before a held send,
+                // and a recheck after the session, can tell whether the
+                // send still has it.
+                self.note_momentum(&hash, block.as_ref())?;
                 let confirmation = block
                     .and_then(|block| block.confirmation)
                     .filter(|confirmation| confirmation.confirmations >= required);
@@ -606,22 +618,22 @@ impl<T: Transport> Runtime<T> {
                 // their own spend until one is final. A claim that dropped out
                 // of the mempool must not read as Alice's refund.
                 let spent = confirmations > 0 && node.output_spent(&txid, vout)?;
-                let (spend, spender) = if spent {
-                    let (spend, spender) = self.funding_spend(&tip, &txid, vout)?;
-                    (Some(spend), spender)
+                let (spend, deep_block) = if spent {
+                    let (spend, deep_block) = self.funding_spend(&tip, &txid, vout)?;
+                    (Some(spend), deep_block)
                 } else {
                     (None, None)
                 };
                 if self.bitcoin()?.best_block_hash()? != tip {
                     return Ok(false);
                 }
-                if let Some((spender, block)) = spender {
-                    let required = spend.map_or(0, |spend| spend.depth);
-                    self.track_place(
-                        "the funding spend",
-                        &spender,
-                        Some(&(required, Some(block))),
-                    )?;
+                match (self.watch.spend.clone(), deep_block) {
+                    (Some(noted), _) => self.check_block(SPEND_RELATION, &noted)?,
+                    (None, Some(block)) => {
+                        self.watch.spend = Some(block);
+                        self.watch.save(self.journal.directory())?;
+                    }
+                    (None, None) => {}
                 }
                 self.record(
                     Event::Funding {
@@ -645,12 +657,11 @@ impl<T: Transport> Runtime<T> {
         self.bitcoin.as_ref().ok_or(RuntimeError::Network)
     }
 
-    /// Note where a watched Bitcoin transaction is, and report a
-    /// reorganization deeper than the agreement assumes the first time one
-    /// shows: the block that held the transaction once it was
-    /// `bitcoin.confirmations` deep no longer does. A reorganization that
-    /// only replaces newer blocks lowers the depth for a while but keeps
-    /// that block.
+    /// Note the block of a watched Bitcoin transaction once it is
+    /// `bitcoin.confirmations` deep. Once noted, report a reorganization
+    /// deeper than the agreement assumes when that block leaves the active
+    /// chain. A reorganization that only replaces newer blocks lowers the
+    /// depth for a while but keeps that block.
     fn track_place(
         &mut self,
         what: &str,
@@ -661,19 +672,11 @@ impl<T: Transport> Runtime<T> {
             return Ok(());
         };
         let required = agreement.bitcoin.confirmations;
-        let block = place.and_then(|(_, block)| block.as_deref());
-        let recorded = self.watch.block(txid);
-        if deep_reorganization(recorded, block) {
-            let reason = format!(
-                "{what} {} was {required} or more blocks deep in a block the chain no longer \
-                 holds: a reorganization deeper than bitcoin.confirmations; sends that commit \
-                 funds or reveal t are held",
-                &crate::btc::txid_text(txid)[..12],
-            );
-            return self.reorganized(reason);
+        if let Some(noted) = self.watch.block(txid).map(str::to_owned) {
+            let relation = format!("which held {what} {}", &crate::btc::txid_text(txid)[..12]);
+            return self.check_block(&relation, &noted);
         }
-        if recorded.is_none()
-            && let Some((depth, Some(block))) = place
+        if let Some((depth, Some(block))) = place
             && *depth >= required
         {
             self.watch.blocks.push(DeepBlock {
@@ -685,36 +688,52 @@ impl<T: Transport> Runtime<T> {
         Ok(())
     }
 
-    /// As [`Runtime::track_place`] for a NoM block, such as an entry's
-    /// Create or one of this role's own sends: the momentum that confirmed
-    /// it once it had the agreement's confirmations must keep confirming it.
-    fn track_momentum(
+    /// Report a deeper reorganization if noted Bitcoin `block` has left the
+    /// active chain. `relation` says what it held. A node that cannot tell,
+    /// or an error, is asked again next round.
+    fn check_block(&mut self, relation: &str, block: &str) -> Result<(), RuntimeError> {
+        let chains = (&self.client, self.bitcoin.as_ref());
+        if let Ok(Standing::Moved(line)) = ChainWatch::block_standing(relation, block, &chains) {
+            return self.reorganized(deeper(&line));
+        }
+        Ok(())
+    }
+
+    /// Note the momentum that confirmed NoM block `id`, such as an entry's
+    /// Create or one of this role's own sends, once the block has the
+    /// agreement's confirmations.
+    fn note_momentum(
         &mut self,
-        what: &str,
         id: &Hash,
         block: Option<&crate::nom::client::ObservedBlock>,
     ) -> Result<(), RuntimeError> {
-        let required = self.terms.confirmations();
-        let confirmation = block.and_then(|block| block.confirmation.as_ref());
-        let momentum = confirmation.map(|confirmation| confirmation.momentum_hash);
-        let recorded = self.watch.momentum(id);
-        if deep_reorganization(recorded, momentum.as_ref()) {
-            let reason = format!(
-                "{what} had {required} or more confirmations in a momentum the chain no longer \
-                 holds: a reorganization deeper than the agreement's confirmations; sends that \
-                 commit funds or reveal t are held",
-            );
-            return self.reorganized(reason);
+        if self.watch.momentum(id).is_some() {
+            return Ok(());
         }
-        if recorded.is_none()
-            && let Some(confirmation) = confirmation
+        let required = self.terms.confirmations();
+        if let Some(confirmation) = block.and_then(|block| block.confirmation.as_ref())
             && confirmation.confirmations >= required
         {
             self.watch.momentums.push(DeepMomentum {
                 id: *id,
                 momentum: confirmation.momentum_hash,
+                height: confirmation.momentum_height,
             });
             self.watch.save(self.journal.directory())?;
+        }
+        Ok(())
+    }
+
+    /// Report a deeper reorganization if the momentum noted for NoM block
+    /// `id` is no longer at its height. A node that is behind, or an error,
+    /// is asked again next round.
+    fn check_momentum(&mut self, id: &Hash) -> Result<(), RuntimeError> {
+        let Some(deep) = self.watch.momentum(id).cloned() else {
+            return Ok(());
+        };
+        let chains = (&self.client, self.bitcoin.as_ref());
+        if let Ok(Standing::Moved(line)) = ChainWatch::momentum_standing(&deep, &chains) {
+            return self.reorganized(deeper(&line));
         }
         Ok(())
     }
@@ -734,15 +753,15 @@ impl<T: Transport> Runtime<T> {
     /// at `tip`, and how deep: whether it is this role's own claim or
     /// refund, and its depth up to the agreement's `bitcoin.confirmations`.
     /// The newest blocks are read one by one. A spend deeper than that is
-    /// this role's own exactly when its own spend is that deep. A spend
-    /// found exactly that deep comes with its txid and block, for the chain
-    /// watch.
+    /// this role's own exactly when its own spend is that deep. A spend at
+    /// least that deep comes with the block at that depth, which holds the
+    /// spend or is above it, for the chain watch.
     fn funding_spend(
         &self,
         tip: &str,
         txid: &Hash,
         vout: u32,
-    ) -> Result<(OutputSpend, Option<(Hash, String)>), RuntimeError> {
+    ) -> Result<(OutputSpend, Option<String>), RuntimeError> {
         use bitcoin::hashes::Hash as _;
         let agreement = self.session().bitcoin_pair().ok_or(RuntimeError::Keys)?;
         let required = agreement.bitcoin.confirmations;
@@ -759,7 +778,11 @@ impl<T: Transport> Runtime<T> {
         let node = self.bitcoin()?;
         let funding = crate::btc::txid_text(txid);
         let mut hash = tip.to_owned();
+        let mut at_required = None;
         for depth in 1..=required {
+            if depth == required {
+                at_required = Some(hash.clone());
+            }
             let block = node.block(&hash)?;
             if let Some(spender) = spender_in_block(&block, &funding, vout) {
                 let spender = spender
@@ -770,8 +793,7 @@ impl<T: Transport> Runtime<T> {
                     own: Some(spender) == own,
                     depth,
                 };
-                let deep = (depth == required).then_some((spender, hash));
-                return Ok((spend, deep));
+                return Ok((spend, at_required));
             }
             let Some(previous) = block["previousblockhash"].as_str() else {
                 break;
@@ -789,7 +811,7 @@ impl<T: Transport> Runtime<T> {
                 own: own_deep,
                 depth: required,
             },
-            None,
+            at_required,
         ))
     }
 
@@ -1126,7 +1148,20 @@ impl<T: Transport> Runtime<T> {
         }
         // A send prepared before is published again as usual. A new one
         // that commits funds or reveals `t` waits once the chain proved
-        // less final than the agreement assumes.
+        // less final than the agreement assumes. Every noted block and
+        // momentum is checked first, since the watches that note them may
+        // not have run since: a latched depth, a restart or a long wait.
+        if self.watch.reorganized.is_none() && holds_after_reorganization(publish, self.role()) {
+            let chains = (&self.client, self.bitcoin.as_ref());
+            match before_held_send(self.watch.recheck(&chains)) {
+                BeforeHeldSend::Proceed => {}
+                BeforeHeldSend::Hold(reason) => self.reorganized(reason)?,
+                BeforeHeldSend::Wait(why) => {
+                    self.notes.push(format!("waiting with {intent:?}: {why}"));
+                    return Ok(false);
+                }
+            }
+        }
         if let Some(reason) = &self.watch.reorganized
             && holds_after_reorganization(publish, self.role())
         {
@@ -1669,17 +1704,6 @@ pub(crate) fn spender_in_block(block: &Value, txid: &str, vout: u32) -> Option<S
     })
 }
 
-/// Whether a Bitcoin transaction that was in block `recorded` once it was
-/// the required depth is now elsewhere, in the mempool or unknown: that
-/// block was disconnected, a reorganization deeper than the agreement
-/// assumes.
-pub(crate) fn deep_reorganization<T: PartialEq + ?Sized>(
-    recorded: Option<&T>,
-    now: Option<&T>,
-) -> bool {
-    recorded.is_some_and(|recorded| now != Some(recorded))
-}
-
 /// A Bitcoin transaction's block once it was the required depth.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1689,7 +1713,8 @@ struct DeepBlock {
     block: String,
 }
 
-/// The momentum that confirmed an entry's Create once it had the required
+/// The momentum that confirmed a NoM block, such as an entry's Create or
+/// one of the role's own sends, once the block had the required
 /// confirmations.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1698,6 +1723,10 @@ struct DeepMomentum {
     id: Hash,
     #[serde(with = "crate::session::wire::hex")]
     momentum: Hash,
+    /// The momentum's height; zero in a note written before heights were
+    /// kept.
+    #[serde(default)]
+    height: u64,
 }
 
 /// What a runtime watches for a deeper reorganization, kept in
@@ -1708,90 +1737,152 @@ struct DeepMomentum {
 pub(crate) struct ChainWatch {
     blocks: Vec<DeepBlock>,
     momentums: Vec<DeepMomentum>,
+    /// A Bitcoin block at or above the one that holds the funding spend,
+    /// once the spend was `bitcoin.confirmations` deep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spend: Option<String>,
     reorganized: Option<String>,
 }
 
 const CHAIN_WATCH: &str = "chain-watch-v1.json";
 
-/// Where the chains put a noted block or transaction now.
+/// What the nodes say now about noted blocks and momentums.
 pub(crate) trait Placement {
-    /// The momentum that confirms NoM account block `hash`, if one does.
+    /// The hash of the NoM momentum at `height`, or `None` when the node has
+    /// none there yet.
+    fn momentum_at(&self, height: u64) -> Result<Option<Hash>, RuntimeError>;
+    /// The momentum that confirms NoM account block `hash`, if one does. Only
+    /// for notes without a height.
     fn momentum_of(&self, hash: &Hash) -> Result<Option<Hash>, RuntimeError>;
-    /// The block that holds Bitcoin transaction `txid`, if one does.
-    fn block_of(&self, txid: &Hash) -> Result<Option<String>, RuntimeError>;
+    /// Whether Bitcoin block `hash` is in the node's active chain, or `None`
+    /// without a Bitcoin node or when the node does not know the block.
+    fn block_active(&self, hash: &str) -> Result<Option<bool>, RuntimeError>;
 }
 
-fn confirming_momentum(nom: &NomClient, hash: &Hash) -> Result<Option<Hash>, RuntimeError> {
-    Ok(nom
-        .account_block(hash)?
-        .and_then(|block| block.confirmation)
-        .map(|confirmation| confirmation.momentum_hash))
-}
+impl Placement for (&NomClient, Option<&BitcoinClient>) {
+    fn momentum_at(&self, height: u64) -> Result<Option<Hash>, RuntimeError> {
+        Ok(self.0.momentum_hash_at(height)?)
+    }
 
-impl Placement for (&NomClient, &BitcoinClient) {
     fn momentum_of(&self, hash: &Hash) -> Result<Option<Hash>, RuntimeError> {
-        confirming_momentum(self.0, hash)
+        Ok(self
+            .0
+            .account_block(hash)?
+            .and_then(|block| block.confirmation)
+            .map(|confirmation| confirmation.momentum_hash))
     }
 
-    fn block_of(&self, txid: &Hash) -> Result<Option<String>, RuntimeError> {
-        Ok(self.1.transaction_place(txid)?.and_then(|(_, block)| block))
+    fn block_active(&self, hash: &str) -> Result<Option<bool>, RuntimeError> {
+        match self.1 {
+            Some(node) => Ok(node.block_in_active_chain(hash)?),
+            None => Ok(None),
+        }
     }
 }
 
-/// What a later look at the chains found for the blocks and momentums a
+/// Where a noted block or momentum stands.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Standing {
+    /// Still in the chain.
+    Holds,
+    /// Gone from the chain: a reorganization deeper than the agreement's
+    /// confirmations.
+    Moved(String),
+    /// The node cannot tell, for instance because it is behind.
+    Unknown(String),
+}
+
+/// What a look at the chains found for the blocks and momentums a
 /// session's runtime noted.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct Recheck {
-    /// How many noted blocks and momentums are still where they were.
+    /// How many noted blocks and momentums are still in the chains.
     pub held: usize,
     /// One line for each that is not.
     pub lost: Vec<String>,
-    /// How many noted Bitcoin blocks were not checked, for want of a
-    /// Bitcoin node.
-    pub unchecked: usize,
+    /// One line for each the nodes could not answer for: a node that is
+    /// behind, one that does not know the block, or no Bitcoin node.
+    pub unknown: Vec<String>,
     /// The deeper reorganization the runtime itself saw, if it saw one.
     pub reorganized: Option<String>,
 }
 
 impl Recheck {
-    /// Whether everything noted was checked and still holds.
+    /// Whether everything noted was checked and is still in the chains.
     pub fn holds(&self) -> bool {
-        self.lost.is_empty() && self.unchecked == 0 && self.reorganized.is_none()
+        self.lost.is_empty() && self.unknown.is_empty() && self.reorganized.is_none()
     }
 }
 
 /// Compare what the runtime of the session in `directory` noted with the
-/// chains as the nodes see them now. A runtime stops watching once its
-/// session ends; this shows a reorganization deeper than the agreement's
-/// confirmations that came after. Without `bitcoin`, Bitcoin blocks are
-/// counted as unchecked.
+/// chains as the nodes see them now, after the same node checks as a
+/// runtime. A runtime stops watching once its session ends; this shows a
+/// reorganization deeper than the agreement's confirmations that came
+/// after. It opens the journal, so the session's runtime must have
+/// stopped.
 pub fn recheck(
     directory: &Path,
     nom: &NomClient,
     bitcoin: Option<&BitcoinClient>,
 ) -> Result<Recheck, RuntimeError> {
-    let watch = ChainWatch::load(directory)?;
-    match bitcoin {
-        Some(bitcoin) => watch.recheck(&(nom, bitcoin), true),
-        None => watch.recheck(&(nom, &NoBitcoin), false),
+    let journal = SessionJournal::open(directory)?;
+    // The checks read block headers, not the transaction index.
+    check_nodes(&journal.session().terms(), nom, bitcoin, false)?;
+    ChainWatch::load(directory)?.recheck(&(nom, bitcoin))
+}
+
+/// What a runtime does with a send it would hold after a reorganization,
+/// once it has checked every note.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum BeforeHeldSend {
+    /// Every note is still in the chains.
+    Proceed,
+    /// A note is gone: hold the send, and every such send after it, for
+    /// this reason.
+    Hold(String),
+    /// A node cannot tell, or the check failed: try again next round.
+    Wait(String),
+}
+
+pub(crate) fn before_held_send(report: Result<Recheck, RuntimeError>) -> BeforeHeldSend {
+    match report {
+        Ok(report) => match (report.lost.first(), report.unknown.first()) {
+            (Some(line), _) => BeforeHeldSend::Hold(deeper(line)),
+            (None, Some(line)) => BeforeHeldSend::Wait(line.clone()),
+            (None, None) => BeforeHeldSend::Proceed,
+        },
+        Err(error) => {
+            BeforeHeldSend::Wait(format!("the noted blocks cannot be checked: {error:?}"))
+        }
     }
 }
 
-/// Stands in for a Bitcoin node that was not given.
-struct NoBitcoin;
-
-impl Placement for (&NomClient, &NoBitcoin) {
-    fn momentum_of(&self, hash: &Hash) -> Result<Option<Hash>, RuntimeError> {
-        confirming_momentum(self.0, hash)
-    }
-
-    fn block_of(&self, _: &Hash) -> Result<Option<String>, RuntimeError> {
-        Err(RuntimeError::Network)
-    }
+/// The reason a runtime gives for holding sends after `line`.
+fn deeper(line: &str) -> String {
+    format!(
+        "{line}: a reorganization deeper than the agreement's confirmations; sends that commit \
+         funds or reveal t are held"
+    )
 }
+
 const MAX_CHAIN_WATCH: u64 = 64 * 1024;
 
+/// How the noted spend block relates to the funding spend.
+const SPEND_RELATION: &str = "at or above the funding spend";
+
 impl ChainWatch {
+    /// A watch in place of a file that could not be read. What it held is
+    /// unknown, so sends that commit funds or reveal `t` are held.
+    fn unreadable() -> Self {
+        Self {
+            reorganized: Some(format!(
+                "{CHAIN_WATCH} could not be read, so what it noted is unknown; sends that \
+                 commit funds or reveal t are held"
+            )),
+            ..Self::default()
+        }
+    }
+
     fn block(&self, txid: &Hash) -> Option<&str> {
         self.blocks
             .iter()
@@ -1799,51 +1890,96 @@ impl ChainWatch {
             .map(|deep| deep.block.as_str())
     }
 
-    fn momentum(&self, id: &Hash) -> Option<&Hash> {
-        self.momentums
-            .iter()
-            .find(|deep| deep.id == *id)
-            .map(|deep| &deep.momentum)
+    fn momentum(&self, id: &Hash) -> Option<&DeepMomentum> {
+        self.momentums.iter().find(|deep| deep.id == *id)
     }
 
-    /// See [`recheck`]. With `bitcoin` false, Bitcoin blocks are not read.
-    pub(crate) fn recheck(
-        &self,
+    /// Where the noted momentum `deep` stands.
+    fn momentum_standing(
+        deep: &DeepMomentum,
         chains: &impl Placement,
-        bitcoin: bool,
-    ) -> Result<Recheck, RuntimeError> {
+    ) -> Result<Standing, RuntimeError> {
+        let noted = format!(
+            "momentum {} at height {}, which confirmed NoM block {},",
+            short(&deep.momentum),
+            deep.height,
+            short(&deep.id),
+        );
+        if deep.height == 0 {
+            return Ok(match chains.momentum_of(&deep.id)? {
+                Some(momentum) if momentum == deep.momentum => Standing::Holds,
+                Some(momentum) => Standing::Moved(format!(
+                    "NoM block {} is no longer confirmed by momentum {}: momentum {} confirms it",
+                    short(&deep.id),
+                    short(&deep.momentum),
+                    short(&momentum),
+                )),
+                // A node that is behind does not have the block yet.
+                None => Standing::Unknown(format!(
+                    "NoM block {} cannot be checked: the NoM node has no confirmed block by \
+                     that hash",
+                    short(&deep.id),
+                )),
+            });
+        }
+        Ok(match chains.momentum_at(deep.height)? {
+            Some(momentum) if momentum == deep.momentum => Standing::Holds,
+            Some(momentum) => Standing::Moved(format!(
+                "{noted} is no longer in the chain: momentum {} is at that height",
+                short(&momentum),
+            )),
+            None => Standing::Unknown(format!(
+                "{noted} cannot be checked: the NoM node has no momentum at that height"
+            )),
+        })
+    }
+
+    /// Where noted Bitcoin `block` stands. `relation` says what it held,
+    /// such as "which held transaction ...".
+    fn block_standing(
+        relation: &str,
+        block: &str,
+        chains: &impl Placement,
+    ) -> Result<Standing, RuntimeError> {
+        let label = &block[..block.len().min(16)];
+        Ok(match chains.block_active(block)? {
+            Some(true) => Standing::Holds,
+            Some(false) => Standing::Moved(format!(
+                "Bitcoin block {label}, {relation}, is no longer in the active chain"
+            )),
+            None => Standing::Unknown(format!(
+                "Bitcoin block {label}, {relation}, cannot be checked: the Bitcoin node does not \
+                 know it or has not reached its height, or there is none"
+            )),
+        })
+    }
+
+    /// See [`recheck`].
+    pub(crate) fn recheck(&self, chains: &impl Placement) -> Result<Recheck, RuntimeError> {
         let mut report = Recheck {
             reorganized: self.reorganized.clone(),
             ..Recheck::default()
         };
-        for deep in &self.momentums {
-            match chains.momentum_of(&deep.id)? {
-                Some(momentum) if momentum == deep.momentum => report.held += 1,
-                now => report.lost.push(format!(
-                    "NoM block {} is no longer confirmed by momentum {}: {}",
-                    short(&deep.id),
-                    short(&deep.momentum),
-                    now.map_or("no momentum confirms it".to_owned(), |momentum| {
-                        format!("momentum {} does", short(&momentum))
-                    }),
-                )),
-            }
-        }
-        for deep in &self.blocks {
-            if !bitcoin {
-                report.unchecked += 1;
-                continue;
-            }
-            match chains.block_of(&deep.txid)? {
-                Some(block) if block == deep.block => report.held += 1,
-                now => report.lost.push(format!(
-                    "Bitcoin transaction {} is no longer in block {}: {}",
-                    &crate::btc::txid_text(&deep.txid)[..12],
-                    &deep.block[..deep.block.len().min(16)],
-                    now.map_or("no block holds it".to_owned(), |block| {
-                        format!("block {} does", &block[..block.len().min(16)])
-                    }),
-                )),
+        let momentums = self
+            .momentums
+            .iter()
+            .map(|deep| Self::momentum_standing(deep, chains));
+        let blocks = self.blocks.iter().map(|deep| {
+            let relation = format!(
+                "which held transaction {}",
+                &crate::btc::txid_text(&deep.txid)[..12]
+            );
+            Self::block_standing(&relation, &deep.block, chains)
+        });
+        let spend = self
+            .spend
+            .iter()
+            .map(|block| Self::block_standing(SPEND_RELATION, block, chains));
+        for standing in momentums.chain(blocks).chain(spend) {
+            match standing? {
+                Standing::Holds => report.held += 1,
+                Standing::Moved(line) => report.lost.push(line),
+                Standing::Unknown(line) => report.unknown.push(line),
             }
         }
         Ok(report)
@@ -1858,15 +1994,16 @@ impl ChainWatch {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());
             }
-            Err(error) => return Err(RuntimeError::Transport(error)),
+            // A symbolic link, for one, cannot be opened.
+            Err(_) => return Err(RuntimeError::ChainWatch),
         };
-        let info = file.metadata().map_err(RuntimeError::Transport)?;
+        let info = file.metadata().map_err(|_| RuntimeError::ChainWatch)?;
         if !crate::files::private_regular(&info) || info.len() > MAX_CHAIN_WATCH {
             return Err(RuntimeError::ChainWatch);
         }
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_CHAIN_WATCH), &mut bytes)
-            .map_err(RuntimeError::Transport)?;
+            .map_err(|_| RuntimeError::ChainWatch)?;
         serde_json::from_slice(&bytes).map_err(|_| RuntimeError::ChainWatch)
     }
 
@@ -1892,6 +2029,34 @@ impl ChainWatch {
             .and_then(|directory| directory.sync_all())
             .map_err(RuntimeError::Transport)
     }
+}
+
+/// Refuse a NoM node on mainnet, or on another chain or genesis than the
+/// agreement names, and for v1b a Bitcoin node on another network or
+/// genesis, or one whose transaction index is not ready.
+pub(crate) fn check_nodes(
+    terms: &Terms,
+    client: &NomClient,
+    bitcoin: Option<&BitcoinClient>,
+    index: bool,
+) -> Result<(), RuntimeError> {
+    let head = client.frontier_momentum()?;
+    if terms.chain_id() == 1
+        || head.chain_id != terms.chain_id()
+        || client.genesis_hash()? != *terms.genesis()
+    {
+        return Err(RuntimeError::Network);
+    }
+    if let Terms::V1b(agreement) = terms {
+        let node = bitcoin.ok_or(RuntimeError::Network)?;
+        if node.chain_info()?.chain != agreement.bitcoin.network.chain()
+            || node.genesis_hash()? != agreement.bitcoin.genesis
+            || (index && !node.transaction_index_ready()?)
+        {
+            return Err(RuntimeError::Network);
+        }
+    }
+    Ok(())
 }
 
 /// The sends a runtime holds once it has seen such a reorganization: those

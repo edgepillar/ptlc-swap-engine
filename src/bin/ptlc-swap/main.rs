@@ -577,29 +577,34 @@ fn bitcoin_client(options: &Options) -> Result<Option<BitcoinClient>, Failure> {
 }
 
 /// Check that the blocks and momentums the session's runtime noted are
-/// still where it saw them. A runtime stops watching once its session
-/// ends; this shows a deeper reorganization that came later. It reads the
-/// chains and changes nothing.
+/// still in the chains. A runtime stops watching once its session ends;
+/// this shows a deeper reorganization that came later. It checks the nodes
+/// as `run` does, reads the chains and writes no notes. The session's
+/// runtime must have stopped, since this opens its journal.
 fn recheck(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let nom = nom_client(options)?;
     let bitcoin = bitcoin_client(options)?;
-    let report = runtime::recheck(&directory, &nom, bitcoin.as_ref())
-        .map_err(|error| fail("recheck", error))?;
+    let report = runtime::recheck(&directory, &nom, bitcoin.as_ref()).map_err(|error| {
+        if matches!(error, RuntimeError::Network) && bitcoin.is_none() {
+            "recheck: the nodes do not match the agreement; a v1b session also needs \
+             --bitcoin-rpc and --bitcoin-cookie"
+                .to_owned()
+        } else {
+            fail("recheck", error)
+        }
+    })?;
     for line in &report.lost {
         println!("lost: {line}");
     }
-    if report.unchecked > 0 {
-        println!(
-            "unchecked: {} Bitcoin blocks; pass --bitcoin-rpc and --bitcoin-cookie",
-            report.unchecked
-        );
+    for line in &report.unknown {
+        println!("unknown: {line}");
     }
     if let Some(reason) = &report.reorganized {
         println!("the runtime saw: {reason}");
     }
     println!(
-        "{} noted blocks and momentums are where the runtime saw them",
+        "{} noted blocks and momentums are still in the chains",
         report.held
     );
     if report.holds() {
