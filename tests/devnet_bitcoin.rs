@@ -765,7 +765,6 @@ fn alice_holds_her_unlock_after_a_deep_reorganization() {
     let mut bob: Option<Runtime<Mailbox>> = None;
     let mut bob_progress: Option<Progress> = None;
     let (mut reorganized, mut held) = (false, false);
-    let mut funding_hex: Option<String> = None;
     let alice_progress = loop {
         let progress = swap
             .alice
@@ -800,20 +799,12 @@ fn alice_holds_her_unlock_after_a_deep_reorganization() {
             let funding = node.call("getrawtransaction", json!([txid, true])).unwrap();
             let block = funding["blockhash"].as_str().unwrap().to_owned();
             assert!(funding["confirmations"].as_u64().unwrap() >= 2);
-            funding_hex = funding["hex"].as_str().map(str::to_owned);
             node.call("invalidateblock", json!([block])).unwrap();
             println!(
                 "test: invalidated block {} holding Alice's funding",
                 &block[..12]
             );
             reorganized = true;
-        }
-        // Alice's wallet would broadcast her funding again. In one CI run the
-        // node did not take the funding back into its mempool after the
-        // reorganization, so Alice's refund had no output to spend. Errors,
-        // such as "already in the chain", are expected.
-        if let Some(hex) = &funding_hex {
-            let _ = node.call("sendrawtransaction", json!([hex]));
         }
         mine_one(&address);
         if progress.finished() && bob_progress.is_some_and(|progress| progress.finished()) {
