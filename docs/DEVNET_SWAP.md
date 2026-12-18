@@ -176,6 +176,7 @@ What the two parties do:
   - If a party's claim or refund waits in the mempool for `--bump-after` seconds (600 by default), its wallet spends the output with a child. The child pays enough to lift the transaction and the child together to that feerate.
   - At each later step the feerate doubles, and a new child replaces the last one.
   - The first step starts from the node's `estimatesmartfee` for two blocks when that is higher. Regtest has no estimate, so there the configured feerate applies.
+  - **Choosing the settings.** Do not count on the estimate to follow a sudden spike; see the plan's item 3. The doubling is what climbs: reaching a feerate `F` from `--bump-feerate f` takes `ceil(log2(F / f)) + 1` periods of `--bump-after`. With 10 sat/vB and 600 s, 100 sat/vB is reached after 50 minutes. Bob's claim has to be confirmed before `L`, so that climb and a block or two must fit in the time between Alice's Unlock and `L`.
   - A child pays at most `--bump-max-sat`, by default half the output.
   - The wallet named by `--bitcoin-wallet` must hold the key of the party's output.
   - The claim must be confirmed before the median time past exceeds `L`. From then on, a refund that pays more than the claim and its child can replace them. A slow refund costs Alice only time.
