@@ -382,12 +382,14 @@ fn nom_and_bitcoin_settle() {
     let (alice, bob) = run(swap, |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
-    // After the sessions end, everything their runtimes noted still holds.
-    for (name, directory) in ["alice", "bob"].into_iter().zip(directories) {
+    // After the sessions end, everything their runtimes noted is still in
+    // the chains. Alice noted the funding transaction, Bob's Create, her
+    // Unlock and the spend; Bob his funding view, his Create and the spend.
+    for ((name, notes), directory) in [("alice", 4), ("bob", 3)].into_iter().zip(directories) {
         let report = recheck(&directory, &nom(), Some(&bitcoin(None))).unwrap();
         println!("{name}: recheck {report:?}");
         assert!(report.holds(), "{name}: {report:?}");
-        assert!(report.held >= 2, "{name}: {report:?}");
+        assert!(report.held >= notes, "{name}: {report:?}");
     }
 }
 
@@ -770,7 +772,7 @@ fn alice_holds_her_unlock_after_a_deep_reorganization() {
             .unwrap_or_else(|error| panic!("alice: {error:?}"));
         for note in swap.alice.take_notes() {
             println!("alice: {note}");
-            held |= note.starts_with("holding UnlockShort");
+            held |= note.starts_with("holding UnlockShort") && note.contains("reorganization");
         }
         if bob.is_none() {
             bob = Some(accept(&swap, |mailbox| mailbox));
@@ -813,15 +815,18 @@ fn alice_holds_her_unlock_after_a_deep_reorganization() {
     };
     assert!(reorganized, "Bob never funded his entry");
     assert!(held, "Alice published her Unlock after the reorganization");
-    // A later recheck names the funding transaction's lost block.
-    let report = recheck(&swap.alice_directory, &nom(), Some(&node)).unwrap();
+    // A later recheck, once Alice's runtime has stopped, names the funding
+    // transaction's lost block.
+    let directory = swap.alice_directory.clone();
+    drop(swap);
+    let report = recheck(&directory, &nom(), Some(&node)).unwrap();
     println!("alice: recheck {report:?}");
     assert!(report.reorganized.is_some());
     assert!(
         report
             .lost
             .iter()
-            .any(|line| line.starts_with("Bitcoin transaction")),
+            .any(|line| line.starts_with("Bitcoin block") && line.contains("held transaction")),
         "{report:?}"
     );
     assert_eq!(alice_progress.summary.long, LegEnd::Reclaimed);

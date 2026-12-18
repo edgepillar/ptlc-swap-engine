@@ -274,6 +274,21 @@ impl BitcoinClient {
         }
     }
 
+    /// Whether block `hash` is in the node's active chain, or `None` when
+    /// the node does not know the block. A block that a reorganization
+    /// replaced is still known, with confirmations of -1.
+    pub fn block_in_active_chain(&self, hash: &str) -> Result<Option<bool>, BitcoinRpcError> {
+        match self.call("getblockheader", json!([hash, true])) {
+            Ok(header) => header["confirmations"]
+                .as_i64()
+                .map(|confirmations| Some(confirmations >= 0))
+                .ok_or(BitcoinRpcError::Response),
+            // The same code as an unknown transaction: an unknown block.
+            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Whether a transaction in a block spends the output. A spend that
     /// waits in the mempool does not count: it can still drop out, for
     /// example when a node restarts without its mempool. Only meaningful once
