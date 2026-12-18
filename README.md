@@ -35,7 +35,8 @@ After the Phase 2 review, the engine treats the counterparty as an adversary. Bo
 Both parties:
 - bump their own slow claim or refund with a child;
 - count a Bitcoin spend, or a NoM entry's removal, only at the agreement's depth;
-- hold every send that commits funds or reveals `t` once they see a deeper reorganization, also across restarts.
+- hold every send that commits funds or reveals `t` once they see a deeper reorganization, also across restarts;
+- can recheck, with `ptlc-swap recheck`, that what they relied on is still on both chains after the session ends.
 
 Beyond that:
 - v1b has a random-schedule model that includes reorganizations;
