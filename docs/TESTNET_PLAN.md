@@ -59,6 +59,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **Remaining.** On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before `L`.
 
+**Decision.** This needs the public network of item 1, so it waits for that decision. Regtest has no fee market to measure: its estimate reflects only the blocks the test mines. The bump logic itself is covered on regtest; what remains open is the estimate's reaction time in a real fee market.
+
 ## 4. Funding message size
 
 **State** (#78). A funding transaction may have up to 30,000 bytes, about two hundred inputs. The peer envelope and the journal record are 64 KiB each, and `BtcFunded` carries the transaction in hexadecimal. Alice's runtime refuses a larger transaction before it journals or broadcasts it.
@@ -68,6 +70,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - Bob's runtime would read the output's amount and script from his own node, which already runs with `-txindex`. The session would check them against the agreement before relying on the output.
 - This changes the v1b message format.
 
+**Decision.** Not implemented. Two hundred inputs cover a funding transaction built from an ordinary wallet. A larger one is refused before anything is journaled or broadcast, so the limit cannot strand funds. The design above would change the v1b wire and journal formats, and with them every recorded session and the kill harness's fixtures. It would also make Bob depend on his node's index for the funding output. It is the plan if a real need for larger funding transactions appears.
+
 ## 5. Keys
 
 **State.** Keystores are files with mode 0600. With `--passphrase-file`, the keystore is sealed at rest.
@@ -75,9 +79,15 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - **Encryption.** XChaCha20-Poly1305 encrypts the keystore under a random nonce.
 - **Crates.** They come from RustCrypto: `argon2` 0.6.0 and `chacha20poly1305` 0.11.0, both under MIT or Apache-2.0. Their nineteen added dependencies are under the same terms, and no existing version changed.
 
+**Process memory** (#100). A running process must hold its keys. Every `ptlc-swap` command therefore first:
+- sets its core-dump limit to zero, so a crash writes no keys to disk, for example through a system crash collector;
+- on Linux, clears its dumpable flag, so other processes of the same user can neither trace it nor read its memory through `/proc`.
+
+Lowering the limit and clearing the flag are always permitted, so a failure stops the command. The library still forbids unsafe code. The binary allows it in one function, for these two system calls.
+
 **Remaining.**
-- Hardware or wallet custody.
-- Keeping keys out of a running process's memory.
+- Hardware or wallet custody. This needs a device and its signing protocol, and a v1b claim needs an adaptor signature that ordinary hardware wallets do not produce.
+- Keys stay in the process's memory while it runs. Locking them against swap would have to cover every copy the signing code makes. Locking the whole process would need a locked-memory limit large enough for Argon2id's 64 MiB, which ordinary limits are not. This is left to the operating system's encrypted swap.
 
 ## 6. Remote nodes
 
