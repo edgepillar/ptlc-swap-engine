@@ -275,18 +275,37 @@ impl BitcoinClient {
     }
 
     /// Whether block `hash` is in the node's active chain, or `None` when
-    /// the node does not know the block. A block that a reorganization
-    /// replaced is still known, with confirmations of -1.
+    /// the node cannot tell. A block outside the active chain reports
+    /// confirmations of -1, but so does a block above the tip of a node that
+    /// is still connecting its stored blocks, for instance after an unclean
+    /// restart or during a reindex. So the block is out only when the active
+    /// chain reaches its height with another block there; a chain that does
+    /// not reach it yet cannot tell. An unknown block cannot tell either.
     pub fn block_in_active_chain(&self, hash: &str) -> Result<Option<bool>, BitcoinRpcError> {
-        match self.call("getblockheader", json!([hash, true])) {
-            Ok(header) => header["confirmations"]
-                .as_i64()
-                .map(|confirmations| Some(confirmations >= 0))
-                .ok_or(BitcoinRpcError::Response),
+        let header = match self.call("getblockheader", json!([hash, true])) {
+            Ok(header) => header,
             // The same code as an unknown transaction: an unknown block.
-            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
-            Err(error) => Err(error),
+            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let confirmations = header["confirmations"]
+            .as_i64()
+            .ok_or(BitcoinRpcError::Response)?;
+        if confirmations >= 0 {
+            return Ok(Some(true));
         }
+        let height = header["height"].as_u64().ok_or(BitcoinRpcError::Response)?;
+        let tip = self
+            .call("getblockcount", json!([]))?
+            .as_u64()
+            .ok_or(BitcoinRpcError::Response)?;
+        if tip < height {
+            return Ok(None);
+        }
+        let there = self.call("getblockhash", json!([height]))?;
+        Ok(Some(there.as_str() == Some(hash)))
     }
 
     /// Whether a transaction in a block spends the output. A spend that

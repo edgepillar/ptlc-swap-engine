@@ -43,7 +43,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
     - A held send could be prepared before any watch looked again at the notes. Bob's funding depth is latched, and Alice's Unlock comes before her entry watch.
     - A node that could not find a noted transaction, for example while its index caught up, raised a permanent alarm.
     - A deep NoM reorganization that dropped a Create was not seen once the entry left the pool.
-  - Every note is now checked just before a held send. The check asks whether a noted block is still in the active chain, and whether a noted momentum is still at its height. A node that cannot tell makes the send wait. The Create's momentum is checked whether or not the entry is in the pool.
+  - Every note is now checked just before a held send. The check asks whether another block is at a noted Bitcoin block's height in the active chain, and whether another momentum is at a noted momentum's height. A node that cannot tell makes the send wait, including a Bitcoin node still reconnecting its blocks after an unclean restart. The Create's momentum is checked whether or not the entry is in the pool.
 
 **Tests.**
 - Done (#96): a NoM model (`runtime::removal`) of contract blocks, momentums that confirm them in height order, reorganizations shallower than `confirmations`, and watch rounds, in which a removed entry can come back. The watch reports an entry gone only once the receive that removed it is deep, and always does once it is. Waiting on the frontier height alone fails the model: a receive dropped and replaced a block higher was taken as deep one momentum early.

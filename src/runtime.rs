@@ -345,11 +345,16 @@ impl<T: Transport> Runtime<T> {
         if !keys_match(&keys, &terms, role) {
             return Err(RuntimeError::Keys);
         }
-        check_nodes(&terms, &client, bitcoin.as_ref())?;
+        check_nodes(&terms, &client, bitcoin.as_ref(), true)?;
         // A watch file that cannot be read may have held sends. Hold them
         // again, and keep the protective sends going.
         let (watch, unreadable) = match ChainWatch::load(journal.directory()) {
-            Err(RuntimeError::ChainWatch) => (ChainWatch::unreadable(), true),
+            Err(RuntimeError::ChainWatch) => {
+                // Keep the file for a look; the first note replaces it.
+                let path = journal.directory().join(CHAIN_WATCH);
+                let _ = std::fs::rename(&path, path.with_extension("json.unreadable"));
+                (ChainWatch::unreadable(), true)
+            }
             loaded => (loaded?, false),
         };
         let mut runtime = Self {
@@ -520,17 +525,17 @@ impl<T: Transport> Runtime<T> {
                         return Ok(false);
                     }
                 } else {
-                    if !self
-                        .removals
-                        .deep_enough(&self.client, &id, self.terms.confirmations())?
-                    {
-                        return Ok(false);
-                    }
+                    let deep =
+                        self.removals
+                            .deep_enough(&self.client, &id, self.terms.confirmations())?;
                     // The contract's frontier was read after `getById`. If a
-                    // reorganization in between brought the entry back, its
-                    // removal is not final.
+                    // reorganization in between brought the entry back, the
+                    // frontier noted for it is forgotten.
                     if self.client.ptlc_entry(&id)?.is_some() {
                         self.removals.present(&id);
+                        return Ok(false);
+                    }
+                    if !deep {
                         return Ok(false);
                     }
                 }
@@ -614,7 +619,7 @@ impl<T: Transport> Runtime<T> {
                     return Ok(false);
                 }
                 match (self.watch.spend.clone(), deep_block) {
-                    (Some(noted), _) => self.check_block("the funding spend", &noted)?,
+                    (Some(noted), _) => self.check_block(SPEND_RELATION, &noted)?,
                     (None, Some(block)) => {
                         self.watch.spend = Some(block);
                         self.watch.save(self.journal.directory())?;
@@ -659,8 +664,8 @@ impl<T: Transport> Runtime<T> {
         };
         let required = agreement.bitcoin.confirmations;
         if let Some(noted) = self.watch.block(txid).map(str::to_owned) {
-            let what = format!("{what} {}", &crate::btc::txid_text(txid)[..12]);
-            return self.check_block(&what, &noted);
+            let relation = format!("which held {what} {}", &crate::btc::txid_text(txid)[..12]);
+            return self.check_block(&relation, &noted);
         }
         if let Some((depth, Some(block))) = place
             && *depth >= required
@@ -674,12 +679,12 @@ impl<T: Transport> Runtime<T> {
         Ok(())
     }
 
-    /// Report a deeper reorganization if noted Bitcoin `block`, which held
-    /// `what`, has left the active chain. A node that cannot tell, or an
-    /// error, is asked again next round.
-    fn check_block(&mut self, what: &str, block: &str) -> Result<(), RuntimeError> {
+    /// Report a deeper reorganization if noted Bitcoin `block` has left the
+    /// active chain. `relation` says what it held. A node that cannot tell,
+    /// or an error, is asked again next round.
+    fn check_block(&mut self, relation: &str, block: &str) -> Result<(), RuntimeError> {
         let chains = (&self.client, self.bitcoin.as_ref());
-        if let Ok(Standing::Moved(line)) = ChainWatch::block_standing(what, block, &chains) {
+        if let Ok(Standing::Moved(line)) = ChainWatch::block_standing(relation, block, &chains) {
             return self.reorganized(deeper(&line));
         }
         Ok(())
@@ -1139,19 +1144,11 @@ impl<T: Transport> Runtime<T> {
         // not have run since: a latched depth, a restart or a long wait.
         if self.watch.reorganized.is_none() && holds_after_reorganization(publish, self.role()) {
             let chains = (&self.client, self.bitcoin.as_ref());
-            match self.watch.recheck(&chains) {
-                Ok(report) => {
-                    if let Some(line) = report.lost.first() {
-                        self.reorganized(deeper(line))?;
-                    } else if let Some(line) = report.unknown.first() {
-                        self.notes.push(format!("waiting with {intent:?}: {line}"));
-                        return Ok(false);
-                    }
-                }
-                Err(error) => {
-                    self.notes.push(format!(
-                        "waiting with {intent:?}: the noted blocks cannot be checked: {error:?}"
-                    ));
+            match before_held_send(self.watch.recheck(&chains)) {
+                BeforeHeldSend::Proceed => {}
+                BeforeHeldSend::Hold(reason) => self.reorganized(reason)?,
+                BeforeHeldSend::Wait(why) => {
+                    self.notes.push(format!("waiting with {intent:?}: {why}"));
                     return Ok(false);
                 }
             }
@@ -1820,8 +1817,35 @@ pub fn recheck(
     bitcoin: Option<&BitcoinClient>,
 ) -> Result<Recheck, RuntimeError> {
     let journal = SessionJournal::open(directory)?;
-    check_nodes(&journal.session().terms(), nom, bitcoin)?;
+    // The checks read block headers, not the transaction index.
+    check_nodes(&journal.session().terms(), nom, bitcoin, false)?;
     ChainWatch::load(directory)?.recheck(&(nom, bitcoin))
+}
+
+/// What a runtime does with a send it would hold after a reorganization,
+/// once it has checked every note.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum BeforeHeldSend {
+    /// Every note is still in the chains.
+    Proceed,
+    /// A note is gone: hold the send, and every such send after it, for
+    /// this reason.
+    Hold(String),
+    /// A node cannot tell, or the check failed: try again next round.
+    Wait(String),
+}
+
+pub(crate) fn before_held_send(report: Result<Recheck, RuntimeError>) -> BeforeHeldSend {
+    match report {
+        Ok(report) => match (report.lost.first(), report.unknown.first()) {
+            (Some(line), _) => BeforeHeldSend::Hold(deeper(line)),
+            (None, Some(line)) => BeforeHeldSend::Wait(line.clone()),
+            (None, None) => BeforeHeldSend::Proceed,
+        },
+        Err(error) => {
+            BeforeHeldSend::Wait(format!("the noted blocks cannot be checked: {error:?}"))
+        }
+    }
 }
 
 /// The reason a runtime gives for holding sends after `line`.
@@ -1833,6 +1857,9 @@ fn deeper(line: &str) -> String {
 }
 
 const MAX_CHAIN_WATCH: u64 = 64 * 1024;
+
+/// How the noted spend block relates to the funding spend.
+const SPEND_RELATION: &str = "at or above the funding spend";
 
 impl ChainWatch {
     /// A watch in place of a file that could not be read. What it held is
@@ -1872,10 +1899,17 @@ impl ChainWatch {
         if deep.height == 0 {
             return Ok(match chains.momentum_of(&deep.id)? {
                 Some(momentum) if momentum == deep.momentum => Standing::Holds,
-                _ => Standing::Moved(format!(
-                    "NoM block {} is no longer confirmed by momentum {}",
+                Some(momentum) => Standing::Moved(format!(
+                    "NoM block {} is no longer confirmed by momentum {}: momentum {} confirms it",
                     short(&deep.id),
                     short(&deep.momentum),
+                    short(&momentum),
+                )),
+                // A node that is behind does not have the block yet.
+                None => Standing::Unknown(format!(
+                    "NoM block {} cannot be checked: the NoM node has no confirmed block by \
+                     that hash",
+                    short(&deep.id),
                 )),
             });
         }
@@ -1891,9 +1925,10 @@ impl ChainWatch {
         })
     }
 
-    /// Where noted Bitcoin `block`, which held `what`, stands.
+    /// Where noted Bitcoin `block` stands. `relation` says what it held,
+    /// such as "which held transaction ...".
     fn block_standing(
-        what: &str,
+        relation: &str,
         block: &str,
         chains: &impl Placement,
     ) -> Result<Standing, RuntimeError> {
@@ -1901,11 +1936,11 @@ impl ChainWatch {
         Ok(match chains.block_active(block)? {
             Some(true) => Standing::Holds,
             Some(false) => Standing::Moved(format!(
-                "Bitcoin block {label}, which held {what}, is no longer in the active chain"
+                "Bitcoin block {label}, {relation}, is no longer in the active chain"
             )),
             None => Standing::Unknown(format!(
-                "Bitcoin block {label}, which held {what}, cannot be checked: the Bitcoin node \
-                 does not know it, or there is none"
+                "Bitcoin block {label}, {relation}, cannot be checked: the Bitcoin node does not \
+                 know it or has not reached its height, or there is none"
             )),
         })
     }
@@ -1921,13 +1956,16 @@ impl ChainWatch {
             .iter()
             .map(|deep| Self::momentum_standing(deep, chains));
         let blocks = self.blocks.iter().map(|deep| {
-            let what = format!("transaction {}", &crate::btc::txid_text(&deep.txid)[..12]);
-            Self::block_standing(&what, &deep.block, chains)
+            let relation = format!(
+                "which held transaction {}",
+                &crate::btc::txid_text(&deep.txid)[..12]
+            );
+            Self::block_standing(&relation, &deep.block, chains)
         });
         let spend = self
             .spend
             .iter()
-            .map(|block| Self::block_standing("the funding spend", block, chains));
+            .map(|block| Self::block_standing(SPEND_RELATION, block, chains));
         for standing in momentums.chain(blocks).chain(spend) {
             match standing? {
                 Standing::Holds => report.held += 1,
@@ -1947,15 +1985,16 @@ impl ChainWatch {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());
             }
-            Err(error) => return Err(RuntimeError::Transport(error)),
+            // A symbolic link, for one, cannot be opened.
+            Err(_) => return Err(RuntimeError::ChainWatch),
         };
-        let info = file.metadata().map_err(RuntimeError::Transport)?;
+        let info = file.metadata().map_err(|_| RuntimeError::ChainWatch)?;
         if !crate::files::private_regular(&info) || info.len() > MAX_CHAIN_WATCH {
             return Err(RuntimeError::ChainWatch);
         }
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_CHAIN_WATCH), &mut bytes)
-            .map_err(RuntimeError::Transport)?;
+            .map_err(|_| RuntimeError::ChainWatch)?;
         serde_json::from_slice(&bytes).map_err(|_| RuntimeError::ChainWatch)
     }
 
@@ -1990,6 +2029,7 @@ pub(crate) fn check_nodes(
     terms: &Terms,
     client: &NomClient,
     bitcoin: Option<&BitcoinClient>,
+    index: bool,
 ) -> Result<(), RuntimeError> {
     let head = client.frontier_momentum()?;
     if terms.chain_id() == 1
@@ -2002,7 +2042,7 @@ pub(crate) fn check_nodes(
         let node = bitcoin.ok_or(RuntimeError::Network)?;
         if node.chain_info()?.chain != agreement.bitcoin.network.chain()
             || node.genesis_hash()? != agreement.bitcoin.genesis
-            || !node.transaction_index_ready()?
+            || (index && !node.transaction_index_ready()?)
         {
             return Err(RuntimeError::Network);
         }

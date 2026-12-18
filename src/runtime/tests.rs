@@ -1052,7 +1052,8 @@ mod reorganizations {
                 "momentum 333333333333 at height 99, which confirmed NoM block 232323232323, \
                  cannot be checked: the NoM node has no momentum at that height",
                 "Bitcoin block acacacacacacacac, which held transaction 131313131313, cannot be \
-                 checked: the Bitcoin node does not know it, or there is none",
+                 checked: the Bitcoin node does not know it or has not reached its height, or \
+                 there is none",
             ]
         );
         assert!(!report.holds());
@@ -1069,8 +1070,8 @@ mod reorganizations {
         assert_eq!(
             only_spend.recheck(&moved).unwrap().lost,
             [
-                "Bitcoin block adadadadadadadad, which held the funding spend, is no longer in the \
-              active chain"
+                "Bitcoin block adadadadadadadad, at or above the funding spend, is no longer in \
+                 the active chain"
             ]
         );
 
@@ -1087,6 +1088,38 @@ mod reorganizations {
             }
         );
         assert!(ChainWatch::default().recheck(&moved).unwrap().holds());
+    }
+
+    /// Before a send it would hold after a reorganization, a runtime
+    /// proceeds only when every note holds, holds for good when one is
+    /// lost, and waits a round when a node cannot tell or the check fails.
+    #[test]
+    fn a_held_send_waits_for_every_note() {
+        use crate::runtime::{BeforeHeldSend, Recheck, RuntimeError, before_held_send};
+
+        let report = |lost: &[&str], unknown: &[&str]| -> Result<Recheck, RuntimeError> {
+            Ok(Recheck {
+                held: 3,
+                lost: lost.iter().map(|line| line.to_string()).collect(),
+                unknown: unknown.iter().map(|line| line.to_string()).collect(),
+                reorganized: None,
+            })
+        };
+        assert_eq!(before_held_send(report(&[], &[])), BeforeHeldSend::Proceed);
+        let BeforeHeldSend::Hold(reason) = before_held_send(report(&["block gone"], &["behind"]))
+        else {
+            panic!("a lost note must hold the send");
+        };
+        assert!(reason.starts_with("block gone: a reorganization deeper"));
+        assert!(reason.ends_with("sends that commit funds or reveal t are held"));
+        assert_eq!(
+            before_held_send(report(&[], &["behind"])),
+            BeforeHeldSend::Wait("behind".into())
+        );
+        assert!(matches!(
+            before_held_send(Err(RuntimeError::Network)),
+            BeforeHeldSend::Wait(_)
+        ));
     }
 
     /// What a runtime watches survives a restart: the blocks and momentums
@@ -1124,6 +1157,13 @@ mod reorganizations {
         ));
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(&file, b"{").unwrap();
+        assert!(matches!(
+            ChainWatch::load(&folder),
+            Err(RuntimeError::ChainWatch)
+        ));
+        // A symbolic link is not followed, and counts as unreadable.
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(folder.join("elsewhere.json"), &file).unwrap();
         assert!(matches!(
             ChainWatch::load(&folder),
             Err(RuntimeError::ChainWatch)
