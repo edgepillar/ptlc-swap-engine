@@ -391,6 +391,11 @@ impl SessionJournal {
         Ok(journal)
     }
 
+    /// The session directory that holds this journal.
+    pub fn directory(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }

@@ -37,7 +37,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **Remaining.**
 - **Deep reorganizations.** A Bitcoin transaction whose block, the one that held it `bitcoin.confirmations` deep, no longer holds it is reported. The runtime then holds every new send that commits funds or reveals `t`; claims, refunds and Reclaims go on. A live test shows Alice keeping `t` after her funding block is taken away.
-  - Still open: depths are not remembered across a restart, a settled session no longer watches, and NoM momentums are not checked.
+  - The momentum that confirmed an entry's Create is watched the same way on NoM. What the runtime noted, and a reorganization once seen, survive a restart in `chain-watch-v1.json`.
+  - Still open: a session that has settled no longer watches.
 
 **Tests.**
 - A NoM model scenario in which a removed entry comes back.
