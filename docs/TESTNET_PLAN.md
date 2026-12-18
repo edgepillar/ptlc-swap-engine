@@ -28,7 +28,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
   - A party relies on its own sends once they have the agreement's `confirmations` momentums.
   - It relies on the peer's entry once the peer's Create has them.
   - The contract's verdict on a Reclaim is read from the momentum store.
-  - An entry that disappears from `getById`, which reads the account pool, counts as gone only once the receive that removed it has `confirmations` momentums. The contract's blocks are confirmed in height order, so the runtime waits for the block at the contract's frontier height when it first saw the entry missing.
+  - An entry that disappears from `getById`, which reads the account pool, counts as gone only once the receive that removed it has `confirmations` momentums. The contract's blocks are confirmed in height order, so the runtime waits for the block that was the contract's frontier when it first saw the entry missing. It notes that block's height and hash. If another block has taken its place, the receive may have moved higher, and the wait starts again from the new frontier (#96).
 - **Bitcoin** (#79).
   - Bob waits for `bitcoin.confirmations` blocks on Alice's funding before he funds.
   - A spend of the funding output counts only once it is `bitcoin.confirmations` blocks deep. Until then each party follows the node through a reorganization and keeps its own claim or refund going.
@@ -41,7 +41,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
   - Still open: a session that has settled no longer watches.
 
 **Tests.**
-- A NoM model scenario in which a removed entry comes back.
+- Done (#96): a NoM model (`runtime::removal`) of contract blocks, momentums that confirm them in height order, reorganizations shallower than `confirmations`, and watch rounds, in which a removed entry can come back. The watch reports an entry gone only once the receive that removed it is deep, and always does once it is. Waiting on the frontier height alone fails the model: a receive dropped and replaced a block higher was taken as deep one momentum early.
 - Done: a regtest scenario that invalidates a block two or more deep (`alice_holds_her_unlock_after_a_deep_reorganization`).
 
 ## 3. Fees
