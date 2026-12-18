@@ -986,10 +986,56 @@ mod reorganizations {
     fn only_a_lost_deep_block_is_reported() {
         let block = "00aa";
         assert!(!deep_reorganization(None, Some(block)));
-        assert!(!deep_reorganization(None, None));
+        assert!(!deep_reorganization::<str>(None, None));
+        // The same rule holds for the momentum that confirmed a Create.
+        let momentum = [9; 32];
+        assert!(!deep_reorganization(Some(&momentum), Some(&momentum)));
+        assert!(deep_reorganization(Some(&momentum), Some(&[8; 32])));
+        assert!(deep_reorganization(Some(&momentum), None));
         assert!(!deep_reorganization(Some(block), Some(block)));
         assert!(deep_reorganization(Some(block), Some("00bb")));
         assert!(deep_reorganization(Some(block), None));
+    }
+
+    /// What a runtime watches survives a restart: the blocks and momentums
+    /// it noted, and a reorganization it saw, so held sends stay held. A
+    /// watch file others can read is refused.
+    #[test]
+    fn the_chain_watch_survives_a_restart() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::runtime::{ChainWatch, RuntimeError};
+
+        let folder = crate::session::tests::directory();
+        assert_eq!(ChainWatch::load(&folder).unwrap(), ChainWatch::default());
+        let watch: ChainWatch = serde_json::from_value(serde_json::json!({
+            "blocks": [{"txid": "11".repeat(32), "block": "00aa"}],
+            "momentums": [{"id": "22".repeat(32), "momentum": "33".repeat(32)}],
+            "reorganized": "a reorganization deeper than bitcoin.confirmations",
+        }))
+        .unwrap();
+        watch.save(&folder).unwrap();
+        let file = folder.join("chain-watch-v1.json");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(ChainWatch::load(&folder).unwrap(), watch);
+        // Saving again replaces the file.
+        ChainWatch::default().save(&folder).unwrap();
+        assert_eq!(ChainWatch::load(&folder).unwrap(), ChainWatch::default());
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            ChainWatch::load(&folder),
+            Err(RuntimeError::ChainWatch)
+        ));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&file, b"{").unwrap();
+        assert!(matches!(
+            ChainWatch::load(&folder),
+            Err(RuntimeError::ChainWatch)
+        ));
     }
 
     /// After one, the sends that commit funds or reveal `t` wait. The sends

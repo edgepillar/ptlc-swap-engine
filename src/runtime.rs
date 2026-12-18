@@ -34,7 +34,9 @@ pub mod keystore;
 pub mod mailbox;
 pub mod tcp;
 
-use std::{num::NonZeroUsize, thread, time::Instant};
+use std::{num::NonZeroUsize, path::Path, thread, time::Instant};
+
+use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
@@ -109,6 +111,9 @@ pub enum RuntimeError {
     Bitcoin(BitcoinRpcError),
     /// A Bitcoin transaction could not be built, signed or reviewed.
     BitcoinTransaction(BitcoinError),
+    /// The chain watch file beside the journal is not private or not
+    /// well formed.
+    ChainWatch,
 }
 
 impl RuntimeError {
@@ -253,11 +258,9 @@ pub struct Runtime<T: Transport> {
     /// Each watched entry missing from the contract's account pool, with
     /// the contract's frontier height when that was first seen.
     gone_at: Vec<(Hash, u64)>,
-    /// The block that held each watched Bitcoin transaction once this
-    /// process saw it `bitcoin.confirmations` deep.
-    deep_blocks: Vec<(Hash, String)>,
-    /// Why this process stopped trusting Bitcoin depths, if it did.
-    reorganized: Option<String>,
+    /// Where deep transactions and Creates were seen, and whether a deeper
+    /// reorganization showed. Kept beside the journal across restarts.
+    watch: ChainWatch,
     /// Events journaled by this process.
     written: usize,
     /// How this party bumps its own claim or refund while it waits
@@ -357,6 +360,7 @@ impl<T: Transport> Runtime<T> {
                 return Err(RuntimeError::Network);
             }
         }
+        let watch = ChainWatch::load(journal.directory())?;
         let mut runtime = Self {
             journal,
             terms,
@@ -375,8 +379,7 @@ impl<T: Transport> Runtime<T> {
             abort_after: None,
             delivered_at: None,
             gone_at: Vec::new(),
-            deep_blocks: Vec::new(),
-            reorganized: None,
+            watch,
             written: 0,
             bump: None,
             spend_waiting: None,
@@ -514,6 +517,7 @@ impl<T: Transport> Runtime<T> {
                 if entry.is_some() {
                     self.gone_at.retain(|(gone, _)| *gone != id);
                     let create = self.client.account_block(&id)?;
+                    self.track_momentum(&id, create.as_ref())?;
                     if !deep_enough(create.as_ref(), self.terms.confirmations()) {
                         return Ok(false);
                     }
@@ -561,7 +565,7 @@ impl<T: Transport> Runtime<T> {
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
                 let place = self.bitcoin()?.transaction_place(&txid)?;
-                self.track_place(&format!("{intent:?}"), &txid, place.as_ref());
+                self.track_place(&format!("{intent:?}"), &txid, place.as_ref())?;
                 let confirmations = place.map(|(depth, _)| depth);
                 self.record(
                     Event::BitcoinTx {
@@ -578,7 +582,7 @@ impl<T: Transport> Runtime<T> {
                 // block arrived in between.
                 let tip = node.best_block_hash()?;
                 let place = node.transaction_place(&txid)?;
-                self.track_place("the funding transaction", &txid, place.as_ref());
+                self.track_place("the funding transaction", &txid, place.as_ref())?;
                 let Some(confirmations) = place.map(|(depth, _)| depth) else {
                     return Ok(false);
                 };
@@ -646,34 +650,84 @@ impl<T: Transport> Runtime<T> {
     /// shows: the block that held the transaction once it was
     /// `bitcoin.confirmations` deep no longer does. A reorganization that
     /// only replaces newer blocks lowers the depth for a while but keeps
-    /// that block. This process does not remember blocks across a restart.
-    fn track_place(&mut self, what: &str, txid: &Hash, place: Option<&(u32, Option<String>)>) {
+    /// that block.
+    fn track_place(
+        &mut self,
+        what: &str,
+        txid: &Hash,
+        place: Option<&(u32, Option<String>)>,
+    ) -> Result<(), RuntimeError> {
         let Terms::V1b(agreement) = &self.terms else {
-            return;
+            return Ok(());
         };
         let required = agreement.bitcoin.confirmations;
         let block = place.and_then(|(_, block)| block.as_deref());
-        let recorded = self
-            .deep_blocks
-            .iter()
-            .find(|(watched, _)| watched == txid)
-            .map(|(_, block)| block.as_str());
-        if self.reorganized.is_none() && deep_reorganization(recorded, block) {
+        let recorded = self.watch.block(txid);
+        if deep_reorganization(recorded, block) {
             let reason = format!(
                 "{what} {} was {required} or more blocks deep in a block the chain no longer \
                  holds: a reorganization deeper than bitcoin.confirmations; sends that commit \
                  funds or reveal t are held",
                 &crate::btc::txid_text(txid)[..12],
             );
-            self.notes.push(reason.clone());
-            self.reorganized = Some(reason);
+            return self.reorganized(reason);
         }
         if recorded.is_none()
             && let Some((depth, Some(block))) = place
             && *depth >= required
         {
-            self.deep_blocks.push((*txid, block.clone()));
+            self.watch.blocks.push(DeepBlock {
+                txid: *txid,
+                block: block.clone(),
+            });
+            self.watch.save(self.journal.directory())?;
         }
+        Ok(())
+    }
+
+    /// As [`Runtime::track_place`] for an entry's Create on NoM: the
+    /// momentum that confirmed it once it had the agreement's confirmations
+    /// must keep confirming it.
+    fn track_momentum(
+        &mut self,
+        id: &Hash,
+        create: Option<&crate::nom::client::ObservedBlock>,
+    ) -> Result<(), RuntimeError> {
+        let required = self.terms.confirmations();
+        let confirmation = create.and_then(|block| block.confirmation.as_ref());
+        let momentum = confirmation.map(|confirmation| confirmation.momentum_hash);
+        let recorded = self.watch.momentum(id);
+        if deep_reorganization(recorded, momentum.as_ref()) {
+            let reason = format!(
+                "the Create of entry {} had {required} or more confirmations in a momentum the \
+                 chain no longer holds: a reorganization deeper than the agreement's \
+                 confirmations; sends that commit funds or reveal t are held",
+                short(id),
+            );
+            return self.reorganized(reason);
+        }
+        if recorded.is_none()
+            && let Some(confirmation) = confirmation
+            && confirmation.confirmations >= required
+        {
+            self.watch.momentums.push(DeepMomentum {
+                id: *id,
+                momentum: confirmation.momentum_hash,
+            });
+            self.watch.save(self.journal.directory())?;
+        }
+        Ok(())
+    }
+
+    /// Hold every new send that commits funds or reveals `t` from now on,
+    /// across restarts too.
+    fn reorganized(&mut self, reason: String) -> Result<(), RuntimeError> {
+        if self.watch.reorganized.is_some() {
+            return Ok(());
+        }
+        self.notes.push(reason.clone());
+        self.watch.reorganized = Some(reason);
+        self.watch.save(self.journal.directory())
     }
 
     /// Which transaction spends the funding output on the chain that ends
@@ -1066,7 +1120,7 @@ impl<T: Transport> Runtime<T> {
         // A send prepared before is published again as usual. A new one
         // that commits funds or reveals `t` waits once the chain proved
         // less final than the agreement assumes.
-        if let Some(reason) = &self.reorganized
+        if let Some(reason) = &self.watch.reorganized
             && holds_after_reorganization(publish, self.role())
         {
             self.notes.push(format!("holding {intent:?}: {reason}"));
@@ -1612,8 +1666,105 @@ pub(crate) fn spender_in_block(block: &Value, txid: &str, vout: u32) -> Option<S
 /// the required depth is now elsewhere, in the mempool or unknown: that
 /// block was disconnected, a reorganization deeper than the agreement
 /// assumes.
-pub(crate) fn deep_reorganization(recorded: Option<&str>, now: Option<&str>) -> bool {
+pub(crate) fn deep_reorganization<T: PartialEq + ?Sized>(
+    recorded: Option<&T>,
+    now: Option<&T>,
+) -> bool {
     recorded.is_some_and(|recorded| now != Some(recorded))
+}
+
+/// A Bitcoin transaction's block once it was the required depth.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeepBlock {
+    #[serde(with = "crate::session::wire::hex")]
+    txid: Hash,
+    block: String,
+}
+
+/// The momentum that confirmed an entry's Create once it had the required
+/// confirmations.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeepMomentum {
+    #[serde(with = "crate::session::wire::hex")]
+    id: Hash,
+    #[serde(with = "crate::session::wire::hex")]
+    momentum: Hash,
+}
+
+/// What a runtime watches for a deeper reorganization, kept in
+/// `chain-watch-v1.json` beside the journal so a restart neither forgets a
+/// block nor releases the sends it holds.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChainWatch {
+    blocks: Vec<DeepBlock>,
+    momentums: Vec<DeepMomentum>,
+    reorganized: Option<String>,
+}
+
+const CHAIN_WATCH: &str = "chain-watch-v1.json";
+const MAX_CHAIN_WATCH: u64 = 64 * 1024;
+
+impl ChainWatch {
+    fn block(&self, txid: &Hash) -> Option<&str> {
+        self.blocks
+            .iter()
+            .find(|deep| deep.txid == *txid)
+            .map(|deep| deep.block.as_str())
+    }
+
+    fn momentum(&self, id: &Hash) -> Option<&Hash> {
+        self.momentums
+            .iter()
+            .find(|deep| deep.id == *id)
+            .map(|deep| &deep.momentum)
+    }
+
+    /// The file in `directory`, or an empty watch when there is none. A
+    /// file that is not private, too large or malformed is refused.
+    pub(crate) fn load(directory: &Path) -> Result<Self, RuntimeError> {
+        let path = directory.join(CHAIN_WATCH);
+        let file = match crate::files::private_file_options().open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(RuntimeError::Transport(error)),
+        };
+        let info = file.metadata().map_err(RuntimeError::Transport)?;
+        if !crate::files::private_regular(&info) || info.len() > MAX_CHAIN_WATCH {
+            return Err(RuntimeError::ChainWatch);
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_CHAIN_WATCH), &mut bytes)
+            .map_err(RuntimeError::Transport)?;
+        serde_json::from_slice(&bytes).map_err(|_| RuntimeError::ChainWatch)
+    }
+
+    /// Replace the file in `directory`: write a private temporary file,
+    /// sync it, rename it over the old one and sync the directory.
+    pub(crate) fn save(&self, directory: &Path) -> Result<(), RuntimeError> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let bytes = serde_json::to_vec(self).map_err(|_| RuntimeError::ChainWatch)?;
+        let temporary = directory.join(format!(".{CHAIN_WATCH}.tmp"));
+        let _ = std::fs::remove_file(&temporary);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary)
+            .map_err(RuntimeError::Transport)?;
+        file.write_all(&bytes).map_err(RuntimeError::Transport)?;
+        file.sync_all().map_err(RuntimeError::Transport)?;
+        std::fs::rename(&temporary, directory.join(CHAIN_WATCH))
+            .map_err(RuntimeError::Transport)?;
+        crate::files::open_directory(directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(RuntimeError::Transport)
+    }
 }
 
 /// The sends a runtime holds once it has seen such a reorganization: those
