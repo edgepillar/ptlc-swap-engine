@@ -144,7 +144,7 @@ The journal `session-v1.journal` records every decision before the runtime acts 
 
 It never signs a second block for the same step.
 
-`ptlc-swap status --dir <dir>` prints a party's view of both legs.
+`ptlc-swap status --dir <dir>` prints a party's view of both legs. Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the Bitcoin node options for v1b, checks that the blocks and momentums its runtime noted at the agreement's depth are still there. It reads the chains, changes nothing, and fails if a deeper reorganization moved any of them.
 
 ## v1b: NoM to Bitcoin
 
