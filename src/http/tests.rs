@@ -238,6 +238,12 @@ fn an_endpoint_takes_a_pin_only_over_https() {
         let parsed = Endpoint::parse("https://node.example/rpc").unwrap();
         assert!(parsed.is_tls());
         assert_eq!((parsed.port, parsed.path.as_str()), (443, "/rpc"));
+        // A name the handshake could not send is refused before any
+        // connection.
+        assert!(matches!(
+            Endpoint::parse("https://-node.lan:8443"),
+            Err(HttpError::Url)
+        ));
         let parsed = Endpoint::parse("https://[::1]").unwrap();
         assert_eq!(
             (parsed.authority().as_str(), parsed.port),
@@ -516,8 +522,41 @@ mod tls {
         server.join().unwrap().unwrap();
 
         let (port, digest, server) = serve(reply, false, true);
-        assert!(matches!(post(port, digest), Err(HttpError::Io(_))));
+        assert!(matches!(
+            post(port, digest),
+            Err(HttpError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
         server.join().unwrap().unwrap();
+    }
+
+    /// A server that accepts the connection but never answers the
+    /// handshake is cut off by the request's deadline.
+    #[test]
+    fn a_silent_server_cannot_hold_the_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (_socket, _) = listener.accept().unwrap();
+            let _ = wait.recv();
+        });
+        let endpoint = Endpoint::parse(&format!("https://127.0.0.1:{port}"))
+            .unwrap()
+            .pinned([1; 32])
+            .unwrap();
+        let limits = Limits {
+            io_timeout: std::time::Duration::from_millis(200),
+            request_timeout: std::time::Duration::from_millis(500),
+            ..Limits::default()
+        };
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            post_json(&endpoint, &[], b"{}", &limits),
+            Err(HttpError::Io(_))
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        done.send(()).unwrap();
+        server.join().unwrap();
     }
 
     /// A plain HTTP server cannot answer an https endpoint.

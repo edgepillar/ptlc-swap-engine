@@ -235,3 +235,7 @@ openssl x509 -in node-cert.pem -outform DER | shasum -a 256
 ```
 
 Pass it as `--rpc-pin` for `--rpc`, or as `--bitcoin-rpc-pin` for `--bitcoin-rpc`. The client speaks TLS 1.3 only. It trusts that one certificate, whatever its issuer, host name or validity period. A node that speaks only plain HTTP can be put behind a TLS proxy.
+
+- **Use a certificate that stays put.** Give the proxy a dedicated, long-lived self-signed certificate, and do not let it renew during a session. A renewed certificate, for instance from automatic ACME renewal, no longer matches the pin. Every node call then fails until `run` restarts with the new pin, while the swap's timelocks keep running.
+- **Copy the Bitcoin cookie.** `--bitcoin-cookie` reads a local file. With a remote node it is a copy of the node's cookie, which `bitcoind` replaces each time it starts. Copy it again after the node restarts.
+- **Host names are visible.** A URL with a DNS name sends that name in the clear in the handshake, as SNI. An IP address sends none.

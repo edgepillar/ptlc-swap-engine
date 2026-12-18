@@ -118,6 +118,11 @@ impl Endpoint {
         if !valid_host || port == 0 {
             return Err(HttpError::Url);
         }
+        // Refuse a host the TLS handshake could not name before connecting.
+        #[cfg(feature = "tls")]
+        if tls {
+            tls::server_name(host)?;
+        }
         Ok(Self {
             host: host.to_owned(),
             port,
@@ -267,14 +272,21 @@ pub fn post_json(
         io_timeout: limits.io_timeout,
         deadline: Instant::now() + limits.request_timeout,
     };
-    #[cfg(feature = "tls")]
-    if let Some(pin) = endpoint.pin {
-        let mut stream = tls::open(&endpoint.host, pin, stream)?;
-        send(&mut stream, request.as_bytes(), body)?;
-        return read_response(&mut stream, limits.max_body);
+    // Plain text only for a plain endpoint without a pin, whatever the
+    // check above becomes.
+    match (endpoint.tls, endpoint.pin) {
+        (false, None) => {
+            send(&mut stream, request.as_bytes(), body)?;
+            read_response(&mut stream, limits.max_body)
+        }
+        #[cfg(feature = "tls")]
+        (true, Some(pin)) => {
+            let mut stream = tls::open(&endpoint.host, pin, stream)?;
+            send(&mut stream, request.as_bytes(), body)?;
+            read_response(&mut stream, limits.max_body)
+        }
+        _ => Err(HttpError::Pin),
     }
-    send(&mut stream, request.as_bytes(), body)?;
-    read_response(&mut stream, limits.max_body)
 }
 
 fn send(stream: &mut impl Write, request: &[u8], body: &[u8]) -> Result<(), HttpError> {

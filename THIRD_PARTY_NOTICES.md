@@ -47,9 +47,9 @@ original licenses remain with the crates.
 With the `tls` feature, the HTTP client uses
 [`rustls` 0.23.46](https://crates.io/crates/rustls/0.23.46) (Apache-2.0, ISC
 or MIT) and [`ring` 0.17.14](https://crates.io/crates/ring/0.17.14) (Apache-2.0
-and ISC) as Cargo dependencies, with `rustls-webpki` (ISC), `untrusted` (ISC)
-and `rustls-pki-types` (MIT or Apache-2.0) beneath them. Their original
-licenses remain with the crates.
+and ISC) as Cargo dependencies, with `rustls-webpki` (ISC), `untrusted` (ISC),
+`rustls-pki-types`, `once_cell` and `getrandom` (each MIT or Apache-2.0)
+beneath them. Their original licenses remain with the crates.
 
 The Phase 1 recovery and review code, its fixtures and the go-zenon test
 overlays it used, with their notices, are kept in release

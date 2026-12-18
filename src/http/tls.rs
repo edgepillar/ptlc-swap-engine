@@ -78,6 +78,12 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// The name the handshake gives `host`: an IP address, or a DNS name that
+/// the client sends in the clear as SNI.
+pub(super) fn server_name(host: &str) -> Result<ServerName<'static>, HttpError> {
+    ServerName::try_from(host.to_owned()).map_err(|_| HttpError::Url)
+}
+
 fn failed(error: rustls::Error) -> HttpError {
     HttpError::Tls(io::Error::new(io::ErrorKind::InvalidData, error))
 }
@@ -96,12 +102,17 @@ pub(super) fn open(
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Pinned { pin, provider }))
         .with_no_client_auth();
-    let name = ServerName::try_from(host.to_owned()).map_err(|_| HttpError::Url)?;
-    let mut connection = ClientConnection::new(Arc::new(config), name).map_err(failed)?;
+    let mut connection =
+        ClientConnection::new(Arc::new(config), server_name(host)?).map_err(failed)?;
     while connection.is_handshaking() {
-        let (read, written) = connection
-            .complete_io(&mut socket)
-            .map_err(HttpError::Tls)?;
+        let (read, written) =
+            connection
+                .complete_io(&mut socket)
+                .map_err(|error| match error.kind() {
+                    // The deadline, not the handshake, ended it.
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => HttpError::Io(error),
+                    _ => HttpError::Tls(error),
+                })?;
         if read == 0 && written == 0 && connection.is_handshaking() {
             return Err(HttpError::Tls(io::ErrorKind::UnexpectedEof.into()));
         }

@@ -89,6 +89,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - another certificate is refused before the request is sent;
 - the pinned certificate without its key fails the handshake signature check;
 - a connection-framed body cut short without close_notify is refused;
+- a server that never answers the handshake is cut off at the request's deadline;
 - a plain HTTP server cannot answer an `https://` endpoint.
 
 Removing the digest check, or the signature check, makes a test fail. CI lints and tests the build with and without the feature.

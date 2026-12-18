@@ -141,7 +141,7 @@ fn unix_now() -> i64 {
 
 fn hex32(text: &str) -> Result<[u8; 32], Failure> {
     let text = text.trim();
-    if text.len() != 64 || !text.is_ascii() {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("expected 64 hexadecimal digits".into());
     }
     let mut bytes = [0; 32];
@@ -524,6 +524,11 @@ fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failur
 /// `https://` URL needs one, and an `http://` URL takes none.
 fn pin(options: &Options, name: &str) -> Result<Option<[u8; 32]>, Failure> {
     let https = options.get(name)?.starts_with("https://");
+    if https && !cfg!(feature = "tls") {
+        return Err(format!(
+            "an https:// URL in --{name} needs a build with --features tls"
+        ));
+    }
     match options.0.get(&format!("{name}-pin")) {
         Some(text) if https => hex32(text)
             .map(Some)
@@ -539,9 +544,10 @@ fn run(options: &Options) -> Result<(), Failure> {
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
     let keys = open_keys(options, &directory)?;
     let role = journal.session().role();
+    let rpc_pin = pin(options, "rpc")?;
     let mut client = NomClient::new(options.get("rpc")?, Limits::default())
         .map_err(|error| fail("rpc endpoint", error))?;
-    if let Some(pin) = pin(options, "rpc")? {
+    if let Some(pin) = rpc_pin {
         client = client
             .with_pin(pin)
             .map_err(|error| fail("rpc endpoint", error))?;
@@ -551,13 +557,14 @@ fn run(options: &Options) -> Result<(), Failure> {
     let limit = Instant::now() + Duration::from_secs(options.seconds("for", 3_600)?);
     let bitcoin = match options.0.get("bitcoin-rpc") {
         Some(url) => {
+            let bitcoin_pin = pin(options, "bitcoin-rpc")?;
             let mut client = BitcoinClient::new(
                 url,
                 &options.path("bitcoin-cookie")?,
                 options.0.get("bitcoin-wallet").map(String::as_str),
             )
             .map_err(|error| fail("bitcoin node", error))?;
-            if let Some(pin) = pin(options, "bitcoin-rpc")? {
+            if let Some(pin) = bitcoin_pin {
                 client = client
                     .with_pin(pin)
                     .map_err(|error| fail("bitcoin node", error))?;
@@ -785,10 +792,12 @@ mod tests {
         };
         let digest = "ab".repeat(32);
         let https = "https://node.example:8443";
-        assert_eq!(
-            pin(&options(&["--rpc", https, "--rpc-pin", &digest]), "rpc").unwrap(),
-            Some([0xab; 32])
-        );
+        let pinned = pin(&options(&["--rpc", https, "--rpc-pin", &digest]), "rpc");
+        if cfg!(feature = "tls") {
+            assert_eq!(pinned.unwrap(), Some([0xab; 32]));
+        } else {
+            assert!(pinned.unwrap_err().contains("--features tls"));
+        }
         assert_eq!(
             pin(&options(&["--rpc", "http://127.0.0.1:35997"]), "rpc").unwrap(),
             None
@@ -797,6 +806,7 @@ mod tests {
             options(&["--rpc", https]),
             options(&["--rpc", "http://127.0.0.1:35997", "--rpc-pin", &digest]),
             options(&["--rpc", https, "--rpc-pin", "ab"]),
+            options(&["--rpc", https, "--rpc-pin", &"+a".repeat(32)]),
             options(&[
                 "--rpc",
                 https,
@@ -813,6 +823,10 @@ mod tests {
             )
             .is_err()
         );
+        // A pin is exactly 64 hex digits: no sign, no other characters.
+        assert_eq!(hex32(&"AB".repeat(32)).unwrap(), [0xab; 32]);
+        assert!(hex32(&"+a".repeat(32)).is_err());
+        assert!(hex32(&format!("a{}a", "\u{e9}".repeat(31))).is_err());
     }
 
     /// The x-coordinate of the secp256k1 generator: a public key only.
