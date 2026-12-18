@@ -45,6 +45,14 @@
 //!
 //! Each session lives in its own private directory with its keystore and
 //! journal. Synthetic keys and local development networks only.
+//!
+//! Every command first keeps its memory, which may hold keys, out of core
+//! dumps. On Linux it also makes the process non-dumpable, so other
+//! processes of the same user cannot trace it or read its memory.
+
+// The library forbids unsafe code. This binary allows it in one function,
+// for two system calls the standard library does not offer.
+#![deny(unsafe_code)]
 
 use std::{
     collections::BTreeMap,
@@ -796,7 +804,33 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Keep this process's memory out of core dumps and, on Linux, away from
+/// other processes of the same user. Lowering a limit and clearing the
+/// dumpable flag are always permitted, so a failure is an error.
+#[allow(unsafe_code)]
+fn protect_memory() -> std::io::Result<()> {
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `setrlimit` reads one `rlimit` through a pointer to a local
+    // value that outlives the call, and touches no other memory of ours.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `prctl` with PR_SET_DUMPABLE takes only integer arguments.
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
+    if let Err(error) = protect_memory() {
+        eprintln!("ptlc-swap: cannot keep keys out of core dumps: {error}");
+        return ExitCode::FAILURE;
+    }
     let arguments: Vec<String> = env::args().skip(1).collect();
     let Some((command, rest)) = arguments.split_first() else {
         eprintln!("{USAGE}");
@@ -828,6 +862,24 @@ mod tests {
     use bitcoin::{Address, Network, ScriptBuf, key::TweakedPublicKey, secp256k1::XOnlyPublicKey};
 
     use super::*;
+
+    /// After `protect_memory`, this process leaves no core dump and, on
+    /// Linux, is not dumpable.
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_process_keeps_its_memory_to_itself() {
+        protect_memory().unwrap();
+        let mut limit = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 1,
+        };
+        // SAFETY: `getrlimit` writes one `rlimit` into a local value.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) }, 0);
+        assert_eq!((limit.rlim_cur, limit.rlim_max), (0, 0));
+        // SAFETY: `prctl` with PR_GET_DUMPABLE takes only integer arguments.
+        #[cfg(target_os = "linux")]
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
+    }
 
     /// An https node URL needs its pin, a plain one takes none, and a pin
     /// is 64 hex digits.
