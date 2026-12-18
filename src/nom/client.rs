@@ -274,6 +274,13 @@ impl NomClient {
         })
     }
 
+    /// Trust only the node certificate with this SHA-256 digest. Only an
+    /// `https://` URL takes a pin, and it needs one.
+    pub fn with_pin(mut self, sha256: [u8; 32]) -> Result<Self, HttpError> {
+        self.endpoint = self.endpoint.pinned(sha256)?;
+        Ok(self)
+    }
+
     /// Call `method` and return its result, or `None` for a JSON `null`.
     pub fn call(&self, method: &str, params: Value) -> Result<Option<Box<RawValue>>, NomError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);

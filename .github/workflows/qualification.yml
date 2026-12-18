@@ -55,11 +55,14 @@ jobs:
         run: cargo +1.100.0 fmt --check
       - name: Check lints
         working-directory: ptlc-swap-engine
-        run: cargo +1.100.0 clippy --locked --offline --all-targets -- -D warnings
+        run: |
+          cargo +1.100.0 clippy --locked --offline --all-targets -- -D warnings
+          cargo +1.100.0 clippy --locked --offline --all-targets --features tls -- -D warnings
       - name: Run offline regressions
         working-directory: ptlc-swap-engine
         run: |
           cargo +1.100.0 test --locked --offline
+          cargo +1.100.0 test --locked --offline --features tls
       - name: Retain the resolved Cargo lockfile
         if: ${{ always() && hashFiles('ptlc-swap-engine/Cargo.lock') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

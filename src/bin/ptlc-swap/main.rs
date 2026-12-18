@@ -7,8 +7,9 @@
 //! ptlc-swap card   --dir D
 //! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
 //! ptlc-swap accept --dir D --peer ALICE_CARD --expect LIMITS TRANSPORT
-//! ptlc-swap run    --dir D --rpc URL TRANSPORT [--poll S] [--for S]
-//!                  [--bitcoin-rpc URL --bitcoin-cookie FILE --bitcoin-wallet NAME]
+//! ptlc-swap run    --dir D --rpc URL [--rpc-pin SHA256] TRANSPORT [--poll S] [--for S]
+//!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE
+//!                   --bitcoin-wallet NAME]
 //!                  [--bump-feerate SAT_PER_VB [--bump-after S] [--bump-max-sat N]]
 //!                  [--abort-after-records N | --abort-after-prepared SEND]
 //! ptlc-swap status --dir D
@@ -30,6 +31,11 @@
 //! With `--passphrase-file P`, `keygen` seals the keystore with the first
 //! line of P, and `card`, `offer`, `accept` and `run` open it with that
 //! line. P must be a regular file only its owner can read.
+//!
+//! A node URL is `http://` for a node on a trusted local network. A build
+//! with the `tls` feature also takes `https://` for a remote node, together
+//! with `--rpc-pin` or `--bitcoin-rpc-pin`: the SHA-256 digest, in hex, of
+//! the DER encoding of the one certificate the node may present.
 //!
 //! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
 //! `--listen HOST:PORT --peer-address HOST:PORT [--accept-from IP,...]` for
@@ -135,7 +141,7 @@ fn unix_now() -> i64 {
 
 fn hex32(text: &str) -> Result<[u8; 32], Failure> {
     let text = text.trim();
-    if text.len() != 64 {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("expected 64 hexadecimal digits".into());
     }
     let mut bytes = [0; 32];
@@ -514,25 +520,57 @@ fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failur
     Ok(Box::new(tcp))
 }
 
+/// The certificate digest `--NAME-pin` gives for the node at `--NAME`. An
+/// `https://` URL needs one, and an `http://` URL takes none.
+fn pin(options: &Options, name: &str) -> Result<Option<[u8; 32]>, Failure> {
+    let https = options.get(name)?.starts_with("https://");
+    if https && !cfg!(feature = "tls") {
+        return Err(format!(
+            "an https:// URL in --{name} needs a build with --features tls"
+        ));
+    }
+    match options.0.get(&format!("{name}-pin")) {
+        Some(text) if https => hex32(text)
+            .map(Some)
+            .map_err(|error| format!("--{name}-pin: {error}")),
+        Some(_) => Err(format!("--{name}-pin goes only with an https:// URL")),
+        None if https => Err(format!("an https:// URL in --{name} needs --{name}-pin")),
+        None => Ok(None),
+    }
+}
+
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
     let keys = open_keys(options, &directory)?;
     let role = journal.session().role();
-    let client = NomClient::new(options.get("rpc")?, Limits::default())
+    let rpc_pin = pin(options, "rpc")?;
+    let mut client = NomClient::new(options.get("rpc")?, Limits::default())
         .map_err(|error| fail("rpc endpoint", error))?;
+    if let Some(pin) = rpc_pin {
+        client = client
+            .with_pin(pin)
+            .map_err(|error| fail("rpc endpoint", error))?;
+    }
     let mailbox = transport(options, role)?;
     let poll = Duration::from_secs(options.seconds("poll", 2)?);
     let limit = Instant::now() + Duration::from_secs(options.seconds("for", 3_600)?);
     let bitcoin = match options.0.get("bitcoin-rpc") {
-        Some(url) => Some(
-            BitcoinClient::new(
+        Some(url) => {
+            let bitcoin_pin = pin(options, "bitcoin-rpc")?;
+            let mut client = BitcoinClient::new(
                 url,
                 &options.path("bitcoin-cookie")?,
                 options.0.get("bitcoin-wallet").map(String::as_str),
             )
-            .map_err(|error| fail("bitcoin node", error))?,
-        ),
+            .map_err(|error| fail("bitcoin node", error))?;
+            if let Some(pin) = bitcoin_pin {
+                client = client
+                    .with_pin(pin)
+                    .map_err(|error| fail("bitcoin node", error))?;
+            }
+            Some(client)
+        }
         None => None,
     };
     let terms = journal.session().terms();
@@ -738,6 +776,58 @@ mod tests {
     use bitcoin::{Address, Network, ScriptBuf, key::TweakedPublicKey, secp256k1::XOnlyPublicKey};
 
     use super::*;
+
+    /// An https node URL needs its pin, a plain one takes none, and a pin
+    /// is 64 hex digits.
+    #[test]
+    fn a_node_pin_goes_only_with_https() {
+        let options = |pairs: &[&str]| {
+            Options::parse(
+                &pairs
+                    .iter()
+                    .map(|text| text.to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+        let digest = "ab".repeat(32);
+        let https = "https://node.example:8443";
+        let pinned = pin(&options(&["--rpc", https, "--rpc-pin", &digest]), "rpc");
+        if cfg!(feature = "tls") {
+            assert_eq!(pinned.unwrap(), Some([0xab; 32]));
+        } else {
+            assert!(pinned.unwrap_err().contains("--features tls"));
+        }
+        assert_eq!(
+            pin(&options(&["--rpc", "http://127.0.0.1:35997"]), "rpc").unwrap(),
+            None
+        );
+        for refused in [
+            options(&["--rpc", https]),
+            options(&["--rpc", "http://127.0.0.1:35997", "--rpc-pin", &digest]),
+            options(&["--rpc", https, "--rpc-pin", "ab"]),
+            options(&["--rpc", https, "--rpc-pin", &"+a".repeat(32)]),
+            options(&[
+                "--rpc",
+                https,
+                "--rpc-pin",
+                &format!("a{}a", "\u{e9}".repeat(31)),
+            ]),
+        ] {
+            assert!(pin(&refused, "rpc").is_err());
+        }
+        assert!(
+            pin(
+                &options(&["--rpc", https, "--bitcoin-rpc-pin", &digest]),
+                "rpc"
+            )
+            .is_err()
+        );
+        // A pin is exactly 64 hex digits: no sign, no other characters.
+        assert_eq!(hex32(&"AB".repeat(32)).unwrap(), [0xab; 32]);
+        assert!(hex32(&"+a".repeat(32)).is_err());
+        assert!(hex32(&format!("a{}a", "\u{e9}".repeat(31))).is_err());
+    }
 
     /// The x-coordinate of the secp256k1 generator: a public key only.
     const KEY: [u8; 32] = [

@@ -163,7 +163,7 @@ v1b also needs Bitcoin Core on regtest with `-txindex=1`. Alice needs a wallet w
 
    `bitcoin.network` names the Bitcoin network. It is optional, and `regtest`, the only accepted value, is the default. The agreement records the network. The runtime uses it to encode the funding address and to check the chain name that `getblockchaininfo` reports.
 
-3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie`. Alice also passes `--bitcoin-wallet <name>`. Bob passes it too when he bumps his claim. Either party can bump its own spend (see below).
+3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie`. A node on another host is reached over TLS: see "Remote nodes" below. Alice also passes `--bitcoin-wallet <name>`. Bob passes it too when he bumps his claim. Either party can bump its own spend (see below).
 
 What the two parties do:
 
@@ -225,3 +225,17 @@ Each run builds the go-zenon devnet image at a pinned `dev` commit. It installs 
 - `--abort-after-prepared SEND`, for example `reclaim_short`, aborts it right after that send's bytes are journaled.
 
 Either way the abort comes after a durable write and before the action that follows. The harness then starts `run` again and checks that every job still ends in settlement or in the expected refunds. With a regtest node configured, it runs the same jobs for v1b.
+
+## Remote nodes
+
+A build with the `tls` feature (`cargo build --release --features tls`) also takes `https://` node URLs. Each needs the SHA-256 digest of the node's certificate in DER form, computed where the certificate file is:
+
+```sh
+openssl x509 -in node-cert.pem -outform DER | shasum -a 256
+```
+
+Pass it as `--rpc-pin` for `--rpc`, or as `--bitcoin-rpc-pin` for `--bitcoin-rpc`. The client speaks TLS 1.3 only. It trusts that one certificate, whatever its issuer, host name or validity period. A node that speaks only plain HTTP can be put behind a TLS proxy.
+
+- **Use a certificate that stays put.** Give the proxy a dedicated, long-lived self-signed certificate, and do not let it renew during a session. A renewed certificate, for instance from automatic ACME renewal, no longer matches the pin. Every node call then fails until `run` restarts with the new pin, while the swap's timelocks keep running.
+- **Copy the Bitcoin cookie.** `--bitcoin-cookie` reads a local file. With a remote node it is a copy of the node's cookie, which `bitcoind` replaces each time it starts. Copy it again after the node restarts.
+- **Host names are visible.** A URL with a DNS name sends that name in the clear in the handshake, as SNI. An IP address sends none.

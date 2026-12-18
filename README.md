@@ -41,6 +41,7 @@ Beyond that:
 - v1b has a random-schedule model that includes reorganizations;
 - a keystore can be sealed with a passphrase (Argon2id, XChaCha20-Poly1305);
 - the TCP transport can accept only the peer's address;
+- a build with the `tls` feature reaches remote nodes over TLS 1.3, trusting one pinned certificate;
 - the CI demos run v1a over TCP and v1b over the mailbox.
 
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
@@ -54,7 +55,7 @@ Beyond that:
 | `src/nom` | NoM call data, block construction and signing, and the JSON-RPC client |
 | `src/btc` | Bitcoin Core JSON-RPC client |
 | `src/peer` | Signed message envelopes |
-| `src/http` | Bounded HTTP/1.1 client |
+| `src/http` | Bounded HTTP/1.1 client, with TLS to a pinned certificate under the `tls` feature |
 | `src/bin/ptlc-swap` | The command that runs one side of a swap |
 | `src/bitcoin` | The two-leaf funding output, and the checks of its claim and refund spends |
 | `fixtures/` | Byte-parity vectors and Bitcoin spend vectors used by the tests |
