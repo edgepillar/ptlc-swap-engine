@@ -223,6 +223,11 @@ fn propose_expiring(lead: i64) -> Swap {
 
 /// As [`propose_expiring`], with a claim and refund that pay `fee_sat`.
 fn propose_with(lead: i64, fee_sat: u64) -> Swap {
+    propose_paying(lead, AMOUNT_SAT, fee_sat)
+}
+
+/// As [`propose_with`], with a Bitcoin output of `amount_sat`.
+fn propose_paying(lead: i64, amount_sat: u64, fee_sat: u64) -> Swap {
     let alice_directory = directory("alice");
     let bob_directory = directory("bob");
     let mailbox = directory("mailbox");
@@ -269,7 +274,7 @@ fn propose_with(lead: i64, fee_sat: u64) -> Swap {
             genesis: bitcoin(None).genesis_hash().unwrap(),
             alice_key: alice.bitcoin_key,
             bob_key: bob.bitcoin_key,
-            amount_sat: AMOUNT_SAT,
+            amount_sat,
             locktime: (expiry + 120) as u32,
             bob_output_key: bob.bitcoin_output_key.unwrap(),
             alice_output_key: alice.bitcoin_output_key.unwrap(),
@@ -396,6 +401,23 @@ fn nom_and_bitcoin_settle() {
         assert!(report.holds(), "{name}: {report:?}");
         assert!(report.held >= notes, "{name}: {report:?}");
     }
+}
+
+/// Bitcoin Core refuses a transaction above its `maxfeerate`, 0.1 BTC/kvB
+/// unless the call names another. The claim is 161 vB, so this agreed fee
+/// of 2,000,000 sat is about 12,400 sat/vB: the claim goes out only because
+/// the engine lifts that ceiling for its own spends.
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn bob_claims_with_a_fee_above_the_node_s_fee_rate_ceiling() {
+    let _serial = SERIAL.lock().unwrap();
+    let (alice, bob) = run(
+        propose_paying(300, 3_000_000, 2_000_000),
+        |mailbox| mailbox,
+        |_| false,
+    );
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
 }
 
 #[test]
