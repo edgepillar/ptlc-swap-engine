@@ -127,11 +127,23 @@ impl Transport for Mailbox {
                     file.take(MAX_ENVELOPE as u64 + 1).read_to_end(&mut bytes)?;
                     Ok(bytes)
                 });
-            self.read.insert(name);
-            if let Ok(envelope) = read.and_then(|bytes| {
-                Envelope::from_json(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
-            }) {
-                envelopes.push(envelope);
+            match read {
+                Ok(bytes) => {
+                    self.read.insert(name);
+                    if let Ok(envelope) = Envelope::from_json(&bytes) {
+                        envelopes.push(envelope);
+                    }
+                }
+                // Never a message: skipped from now on.
+                Err(error)
+                    if error.kind() == io::ErrorKind::InvalidInput
+                        || error.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    self.read.insert(name);
+                }
+                // A passing error, such as too many open files: read it
+                // again next time.
+                Err(_) => {}
             }
         }
         Ok(envelopes)

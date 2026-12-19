@@ -75,9 +75,12 @@ pub(crate) const SCAN_PAGE: u64 = 64;
 const REPLACE_AFTER: u32 = 3;
 
 /// The refusals before a send replaced `replaced` times is replaced again:
-/// [`REPLACE_AFTER`], then twice as many each time, up to a cap.
+/// [`REPLACE_AFTER`], then twice as many each time, up to 32 times as many.
+/// At a two-second poll that is about three minutes between replacements
+/// at most, which keeps a send with a deadline moving, while filling the
+/// journal would take days.
 pub(crate) fn replace_after(replaced: u32) -> u32 {
-    REPLACE_AFTER.saturating_mul(1 << replaced.min(16))
+    REPLACE_AFTER << replaced.min(5)
 }
 /// go-zenon's largest page of unreceived sends, and the most of them it
 /// lets a caller page through (`rpc/api/ledger.go`).

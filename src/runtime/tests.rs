@@ -1278,11 +1278,10 @@ mod reorganizations {
     fn replacements_back_off() {
         use crate::runtime::replace_after;
         assert_eq!(
-            (0..5).map(replace_after).collect::<Vec<_>>(),
-            [3, 6, 12, 24, 48]
+            (0..7).map(replace_after).collect::<Vec<_>>(),
+            [3, 6, 12, 24, 48, 96, 96]
         );
-        assert_eq!(replace_after(16), 3 << 16);
-        assert_eq!(replace_after(100), 3 << 16);
+        assert_eq!(replace_after(100), 96);
     }
 
     /// Only Alice broadcasts a lost funding again, and only her own

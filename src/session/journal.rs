@@ -151,13 +151,19 @@ fn read_frame(bytes: &[u8]) -> Result<Frame<'_>, JournalError> {
 /// The size of a page a file system writes whole.
 const PAGE: usize = 4096;
 
-/// Whether `bytes` are zero from the first page boundary after `start`, the
-/// beginning of a frame, to their end, and for at least a digest's length.
-/// A complete frame ends in its digest, which is never that many zeros, so
-/// damage to a frame that was written whole is still refused.
-fn zeroed_from_a_page(bytes: &[u8], start: usize) -> bool {
-    let boundary = (start + 1).next_multiple_of(PAGE);
-    boundary + 32 <= bytes.len() && bytes[boundary..].iter().all(|byte| *byte == 0)
+/// Whether the frame from `start` to `end` lost its later pages: `bytes`
+/// are zero from a page boundary inside the frame to their end, and that
+/// boundary comes no later than the frame's digest. A frame that was
+/// written whole ends in its digest, which is never all zeros, so damage
+/// to such a frame is still refused, and so is a shorter frame followed by
+/// zeros that another write left.
+fn zeroed_from_a_page(bytes: &[u8], start: usize, end: usize) -> bool {
+    let written = bytes
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .map_or(0, |last| last + 1);
+    let boundary = written.next_multiple_of(PAGE);
+    start < boundary && boundary + 32 <= end && end <= bytes.len()
 }
 
 /// What the bytes of a journal replay to.
@@ -208,7 +214,8 @@ pub(in crate::session) fn replay(bytes: &[u8]) -> Result<Replayed, JournalError>
             // pages, which then read as zeros. Such a last frame was never
             // synced, so nothing acted on it: it is an interrupted write.
             let start = bytes.len() - unread.len();
-            if zeroed_from_a_page(bytes, start) {
+            let end = bytes.len() - rest.len();
+            if zeroed_from_a_page(bytes, start, end) {
                 break;
             }
             return Err(JournalError::Invalid);

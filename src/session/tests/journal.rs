@@ -216,6 +216,24 @@ fn opening_removes_an_interrupted_write() {
     let end = damaged.len();
     damaged[end - 1] = 1;
     assert!(invalid(SessionJournal::open(&copy(&damaged))));
+    // A frame whose first two pages reached the disk loses only the rest.
+    let mut two = bytes.clone();
+    two.extend((size as u32).to_be_bytes());
+    two.extend(vec![b'x'; size]);
+    two.extend([0x5a; 32]);
+    let second = (bytes.len() + 1).next_multiple_of(4096) + 4096;
+    two[second..].fill(0);
+    let journal = SessionJournal::open(&copy(&two)).unwrap();
+    assert_eq!(journal.discarded_bytes(), two.len() - bytes.len());
+    // A frame written whole, then damaged, stays refused even when zeros
+    // that another write left follow it past a page boundary: dropping it
+    // could lose a decision already acted on.
+    let mut short = bytes.clone();
+    let last = short.len() - 1;
+    short[last] ^= 0x01;
+    let past = (short.len() + 1).next_multiple_of(4096) + 64;
+    short.resize(past, 0);
+    assert!(invalid(SessionJournal::open(&copy(&short))));
 
     // Without the agreement frame there is no session to restore.
     let first = journaled.lengths[0];
