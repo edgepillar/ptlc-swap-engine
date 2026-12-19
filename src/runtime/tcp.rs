@@ -15,11 +15,15 @@
 //! - the connections from one address are read for at most
 //!   [`CONNECTION_BUDGET`] in total within one `receive` call, however slowly
 //!   their bytes arrive. Once an address has used that up, each further
-//!   connection from it is read for only [`REPEAT_BUDGET`]. A genuine
-//!   delivery has written its line by the time it is accepted;
+//!   connection from it gives only what it has already sent, without
+//!   waiting. A genuine delivery has written its line by the time it is
+//!   accepted. IPv6 addresses count by their /64 network;
 //! - one `receive` call accepts at most [`MAX_CONNECTIONS`] connections
-//!   within [`RECEIVE_BUDGET`], and later connections wait in the backlog;
-//! - one delivery writes for at most [`TIMEOUT`] in total.
+//!   within [`RECEIVE_BUDGET`], and takes at most [`MAX_ENVELOPES`]
+//!   envelopes; later connections wait in the backlog;
+//! - one delivery, from looking up the peer to its last byte, takes at
+//!   most [`TIMEOUT`]. After a failed one, the next waits [`RETRY_AFTER`],
+//!   so an unreachable peer costs a round at most one attempt.
 //!
 //! So idle connections from one address cannot keep a genuine delivery
 //! queued behind them for more than a round. A flood from many addresses
@@ -34,7 +38,9 @@
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{IpAddr, Shutdown, TcpListener, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -49,13 +55,22 @@ pub const MAX_CONNECTIONS: usize = 256;
 /// The longest the connections from one address are read in one `receive`
 /// call.
 pub const CONNECTION_BUDGET: Duration = Duration::from_secs(1);
-/// How long a further connection is read once its address has used up
-/// [`CONNECTION_BUDGET`].
+/// The deadline for reading what a further connection has already sent,
+/// once its address has used up [`CONNECTION_BUDGET`]. Such a read does not
+/// wait for more.
 pub const REPEAT_BUDGET: Duration = Duration::from_millis(10);
 /// The longest one `receive` call reads.
 pub const RECEIVE_BUDGET: Duration = Duration::from_secs(2);
-/// The connect timeout, and the longest one delivery writes.
+/// The longest one delivery takes, from looking up the peer to its last
+/// byte.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
+/// How long deliveries wait after a failed one.
+pub const RETRY_AFTER: Duration = Duration::from_secs(15);
+/// Envelopes taken in one `receive` call. A session has fewer than ten
+/// messages.
+pub const MAX_ENVELOPES: usize = 64;
+/// How long a looked-up peer address is used before it is looked up again.
+const RESOLVED_FOR: Duration = Duration::from_secs(60);
 
 /// A stream whose reads and writes all end by `deadline`. A plain socket
 /// timeout bounds each call, not their sum, so a peer that sends or accepts
@@ -101,6 +116,18 @@ pub struct TcpTransport {
     outbox: VecDeque<Vec<u8>>,
     /// When set, the only addresses whose connections are read.
     allowed: Option<Vec<IpAddr>>,
+    /// The peer's addresses, and when they were looked up.
+    resolved: Option<(Vec<SocketAddr>, Instant)>,
+    /// No delivery is tried before this, after a failed one.
+    retry_at: Option<Instant>,
+    /// How long deliveries wait after a failed one; [`RETRY_AFTER`] unless
+    /// a test shortens it.
+    retry_after: Duration,
+    /// What went wrong, for the runtime's notes.
+    problems: Vec<String>,
+    /// Connections closed unread in the last `receive` call because their
+    /// address is not allowed.
+    refused: usize,
 }
 
 impl TcpTransport {
@@ -116,7 +143,19 @@ impl TcpTransport {
             peer: peer.to_owned(),
             outbox: VecDeque::new(),
             allowed: None,
+            resolved: None,
+            retry_at: None,
+            retry_after: RETRY_AFTER,
+            problems: Vec::new(),
+            refused: 0,
         })
+    }
+
+    /// Wait `pause` instead of [`RETRY_AFTER`] after a failed delivery.
+    #[cfg(test)]
+    pub(crate) fn retry_after(mut self, pause: Duration) -> Self {
+        self.retry_after = pause;
+        self
     }
 
     /// Read connections only from `addresses`, and close any other unread.
@@ -126,36 +165,90 @@ impl TcpTransport {
         self
     }
 
-    /// Try to deliver every queued envelope; keep them all on any failure.
+    /// The peer's addresses, looked up again after [`RESOLVED_FOR`]. A name
+    /// is looked up on another thread, so a slow resolver costs at most
+    /// the time left before `deadline`; a literal address needs no lookup.
+    fn peer_addresses(&mut self, deadline: Instant) -> io::Result<Vec<SocketAddr>> {
+        if let Ok(address) = self.peer.parse::<SocketAddr>() {
+            return Ok(vec![address]);
+        }
+        if let Some((addresses, at)) = &self.resolved
+            && at.elapsed() < RESOLVED_FOR
+        {
+            return Ok(addresses.clone());
+        }
+        let (sender, receiver) = mpsc::channel();
+        let peer = self.peer.clone();
+        thread::spawn(move || {
+            let _ = sender.send(peer.to_socket_addrs().map(Iterator::collect::<Vec<_>>));
+        });
+        let left = deadline.saturating_duration_since(Instant::now());
+        let addresses = receiver
+            .recv_timeout(left)
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "looking up the peer"))??;
+        if addresses.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "peer address"));
+        }
+        self.resolved = Some((addresses.clone(), Instant::now()));
+        Ok(addresses)
+    }
+
+    /// Try to deliver every queued envelope, trying each of the peer's
+    /// addresses, within [`TIMEOUT`]. Keep them all on any failure, note it,
+    /// and wait [`RETRY_AFTER`] before the next try.
     fn flush(&mut self) {
-        if self.outbox.is_empty() {
+        if self.outbox.is_empty()
+            || self
+                .retry_at
+                .is_some_and(|retry_at| Instant::now() < retry_at)
+        {
             return;
         }
+        let deadline = Instant::now() + TIMEOUT;
         let delivered = (|| -> io::Result<()> {
-            let address = self
-                .peer
-                .to_socket_addrs()?
-                .next()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "peer address"))?;
-            let stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
-            let mut stream = Bounded {
-                stream,
-                deadline: Instant::now() + TIMEOUT,
-            };
-            for line in &self.outbox {
-                stream.write_all(line)?;
+            let mut last = io::Error::new(io::ErrorKind::NotFound, "peer address");
+            for address in self.peer_addresses(deadline)? {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let stream = match TcpStream::connect_timeout(&address, left) {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        last = error;
+                        continue;
+                    }
+                };
+                let mut stream = Bounded { stream, deadline };
+                for line in &self.outbox {
+                    stream.write_all(line)?;
+                }
+                stream.flush()?;
+                return stream.stream.shutdown(Shutdown::Write);
             }
-            stream.flush()?;
-            stream.stream.shutdown(Shutdown::Write)
+            Err(last)
         })();
-        if delivered.is_ok() {
-            self.outbox.clear();
+        match delivered {
+            Ok(()) => {
+                self.outbox.clear();
+                self.retry_at = None;
+            }
+            Err(error) => {
+                self.retry_at = Some(Instant::now() + self.retry_after);
+                self.problems.push(format!(
+                    "could not reach the peer at {}: {error}; {} message(s) wait, next try in {} s",
+                    self.peer,
+                    self.outbox.len(),
+                    self.retry_after.as_secs()
+                ));
+            }
         }
     }
 
-    /// The envelopes one connection sends by `deadline`.
-    fn read_connection(stream: TcpStream, deadline: Instant) -> Vec<Envelope> {
-        if stream.set_nonblocking(false).is_err() {
+    /// The envelopes one connection sends by `deadline`. With `waiting`
+    /// false, only what it has already sent is read, and none of it waits.
+    fn read_connection(stream: TcpStream, deadline: Instant, waiting: bool) -> Vec<Envelope> {
+        if stream.set_nonblocking(!waiting).is_err() {
             return Vec::new();
         }
         let limit = (MAX_LINES * (MAX_ENVELOPE + 1)) as u64;
@@ -174,6 +267,16 @@ impl TcpTransport {
             }
         }
         envelopes
+    }
+}
+
+/// The key one address's connections share a read budget under: the
+/// address itself, and an IPv6 address's /64 network, which one host
+/// usually holds whole.
+pub(crate) fn budget_key(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
+        v4 => v4,
     }
 }
 
@@ -196,11 +299,11 @@ impl Transport for TcpTransport {
         self.flush();
         let budget = Instant::now() + RECEIVE_BUDGET;
         let mut envelopes = Vec::new();
-        // Time spent reading each address in this call.
+        // Time spent reading each budget key in this call.
         let mut spent: Vec<(IpAddr, Duration)> = Vec::new();
         for _ in 0..MAX_CONNECTIONS {
             let now = Instant::now();
-            if now >= budget {
+            if now >= budget || envelopes.len() >= MAX_ENVELOPES {
                 break;
             }
             match self.listener.accept() {
@@ -208,25 +311,49 @@ impl Transport for TcpTransport {
                     if let Some(allowed) = &self.allowed
                         && !allowed.contains(&peer.ip().to_canonical())
                     {
+                        self.refused += 1;
                         drop(stream);
                         continue;
                     }
+                    let key = budget_key(peer.ip());
                     let used = spent
                         .iter()
-                        .find(|(address, _)| *address == peer.ip())
+                        .find(|(address, _)| *address == key)
                         .map_or(Duration::ZERO, |(_, used)| *used);
-                    let allowance = CONNECTION_BUDGET.saturating_sub(used).max(REPEAT_BUDGET);
-                    envelopes.extend(Self::read_connection(stream, budget.min(now + allowance)));
+                    let left = CONNECTION_BUDGET.saturating_sub(used);
+                    // Over budget, the socket does not block, so the
+                    // deadline only has to lie ahead for the buffered bytes.
+                    let read = Self::read_connection(
+                        stream,
+                        budget.min(now + left.max(REPEAT_BUDGET)),
+                        !left.is_zero(),
+                    );
+                    let room = MAX_ENVELOPES - envelopes.len();
+                    envelopes.extend(read.into_iter().take(room));
                     let elapsed = now.elapsed();
-                    match spent.iter_mut().find(|(address, _)| *address == peer.ip()) {
+                    match spent.iter_mut().find(|(address, _)| *address == key) {
                         Some((_, used)) => *used += elapsed,
-                        None => spent.push((peer.ip(), elapsed)),
+                        None => spent.push((key, elapsed)),
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => return Err(error),
+                // Keep what was read; the error shows again next call if it
+                // lasts.
+                Err(error) if envelopes.is_empty() => return Err(error),
+                Err(_) => break,
             }
         }
+        if self.refused > 0 {
+            self.problems.push(format!(
+                "closed {} connection(s) from addresses outside --accept-from",
+                self.refused
+            ));
+            self.refused = 0;
+        }
         Ok(envelopes)
+    }
+
+    fn take_problems(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.problems)
     }
 }

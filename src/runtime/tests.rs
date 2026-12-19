@@ -407,7 +407,9 @@ mod tcp {
     };
 
     use super::*;
-    use crate::runtime::tcp::{CONNECTION_BUDGET, RECEIVE_BUDGET, REPEAT_BUDGET, TcpTransport};
+    use crate::runtime::tcp::{
+        CONNECTION_BUDGET, RECEIVE_BUDGET, REPEAT_BUDGET, TIMEOUT, TcpTransport,
+    };
 
     /// More idle connections than one round could read at a full budget
     /// each, and fewer than a listen backlog holds.
@@ -473,7 +475,9 @@ mod tcp {
         let (reserved, bob_address) = listener();
         drop(reserved);
         let (alice_listener, alice_address) = listener();
-        let mut alice = TcpTransport::new(alice_listener, &bob_address).unwrap();
+        let mut alice = TcpTransport::new(alice_listener, &bob_address)
+            .unwrap()
+            .retry_after(Duration::from_millis(200));
         let first = envelope(Role::Alice, 0, Body::Accept);
         let second = envelope(
             Role::Alice,
@@ -483,18 +487,81 @@ mod tcp {
             },
         );
         alice.send(&first).unwrap();
+        // The failed delivery is reported once.
+        let problems = alice.take_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with(&format!("could not reach the peer at {bob_address}")));
         alice.send(&second).unwrap();
         // Messages delivered again while the peer cannot be reached are
-        // kept once.
+        // kept once, and wait for the next try without connecting.
         alice.send(&first).unwrap();
         alice.send(&second).unwrap();
+        assert_eq!(alice.take_problems(), Vec::<String>::new());
 
         let mut bob = TcpTransport::bind(&bob_address, &alice_address).unwrap();
         assert_eq!(bob.receive().unwrap(), []);
-        // The next call on Alice's side delivers both, in order, once.
+        // Once the pause is over, the next call on Alice's side delivers
+        // both, in order, once.
+        thread::sleep(Duration::from_millis(250));
         alice.receive().unwrap();
         assert_eq!(receive_until(&mut bob, 2), [first, second]);
         assert_eq!(bob.receive().unwrap(), []);
+    }
+
+    /// A peer that cannot be reached costs a round at most one delivery
+    /// attempt: further sends wait for the next try without connecting.
+    #[test]
+    fn an_unreachable_peer_costs_one_attempt() {
+        let (listener, _) = listener();
+        // Nothing answers in TEST-NET-1; the connect fails or times out.
+        let mut alice = TcpTransport::new(listener, "192.0.2.1:9").unwrap();
+        let started = Instant::now();
+        alice.send(&envelope(Role::Alice, 0, Body::Accept)).unwrap();
+        assert!(
+            started.elapsed() < TIMEOUT + SLACK,
+            "{:?}",
+            started.elapsed()
+        );
+        let started = Instant::now();
+        for sequence in 1..20 {
+            alice
+                .send(&envelope(Role::Alice, sequence, Body::Accept))
+                .unwrap();
+            alice.receive().unwrap();
+        }
+        assert!(started.elapsed() < SLACK, "{:?}", started.elapsed());
+        assert_eq!(alice.take_problems().len(), 1);
+    }
+
+    /// Over its budget, an address's further connections give what they
+    /// have sent without waiting, so many idle ones cannot hide a delivery.
+    #[test]
+    fn many_idle_connections_cannot_hide_a_delivery() {
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        // More than the two seconds a round reads would hold at ten
+        // milliseconds each, and fewer than the listen backlog of 128.
+        let _idle: Vec<_> = (0..120)
+            .map(|_| TcpStream::connect(&bob_address).unwrap())
+            .collect();
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        deliver(&bob_address, &accept);
+        thread::sleep(Duration::from_millis(100));
+        let (received, took) = timed_receive(&mut bob);
+        assert_eq!(received, [accept]);
+        assert!(took < CONNECTION_BUDGET + SLACK, "the round took {took:?}");
+    }
+
+    /// One host's IPv6 addresses share a budget by their /64; IPv4 ones
+    /// count each, and a mapped address counts as its IPv4 form.
+    #[test]
+    fn ipv6_addresses_share_a_budget_by_network() {
+        use crate::runtime::tcp::budget_key;
+        let key = |text: &str| budget_key(text.parse().unwrap());
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
+        assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
     }
 
     #[test]

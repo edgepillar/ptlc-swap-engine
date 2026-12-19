@@ -532,6 +532,17 @@ fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failur
             .map(|address| address.trim().parse())
             .collect::<Result<Vec<std::net::IpAddr>, _>>()
             .map_err(|_| "--accept-from needs IP addresses separated by commas")?;
+        // No connection comes from these, so they would refuse every one.
+        if addresses
+            .iter()
+            .any(|address| address.is_unspecified() || address.is_multicast())
+        {
+            return Err(
+                "--accept-from takes the peer's own addresses, not 0.0.0.0, :: or a \
+                        multicast address"
+                    .into(),
+            );
+        }
         tcp = tcp.accept_only(addresses);
     }
     Ok(Box::new(tcp))
@@ -698,11 +709,20 @@ fn run(options: &Options) -> Result<(), Failure> {
             // A node may be restarting, or fused plasma may be recharging;
             // the journal keeps every decision, and the round ran every
             // action that did not need the failing node.
-            Err(error) if error.is_transient() => println!("{name}: node error {error:?}"),
-            Err(RuntimeError::Plasma) => println!(
-                "{name}: waiting for plasma: the block needs more work than the engine does"
-            ),
-            Err(error) => return Err(fail("runtime", error)),
+            Err(error) => {
+                // The round's notes are shown whatever it ended with.
+                for note in runtime.take_notes() {
+                    println!("{name}: {note}");
+                }
+                match error {
+                    error if error.is_transient() => println!("{name}: node error {error:?}"),
+                    RuntimeError::Plasma => println!(
+                        "{name}: waiting for plasma: the block needs more work than the engine \
+                         does"
+                    ),
+                    error => return Err(fail("runtime", error)),
+                }
+            }
         }
         if Instant::now() > limit {
             return Err("the session did not finish in time".into());
