@@ -1379,6 +1379,15 @@ impl<T: Transport> Runtime<T> {
         }
         let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
+        // Built on the same frontier and momentum, the replacement is the
+        // refused block itself, which the session refuses as a conflict.
+        // Wait for the next momentum instead.
+        if block.hash() == old {
+            self.notes.push(format!(
+                "the replacement of {intent:?} would be the refused block; waiting for a new momentum"
+            ));
+            return Ok(false);
+        }
         if !self.chain_still_permits(publish)? {
             self.notes.push(format!(
                 "dropped the replacement of {intent:?}: the chain passed its deadline while the block was being built"

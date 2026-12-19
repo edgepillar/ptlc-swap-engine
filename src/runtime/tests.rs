@@ -1560,6 +1560,10 @@ mod fake_node {
         pool: Vec<Value>,
         published: Vec<Value>,
         refused: u32,
+        /// Blocks the pool dropped and refuses to take again.
+        evicted: Vec<String>,
+        /// How many momentums the frontier is past height 100.
+        momentum: u64,
         /// The contract's own chain, as its blocks by height read it.
         contract: Vec<Value>,
     }
@@ -1585,7 +1589,8 @@ mod fake_node {
         fn handle(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
             Ok(match method {
                 "ledger.getFrontierMomentum" => json!({"chainIdentifier": 69,
-                    "hash": encode::hex(&[0xaa; 32]), "height": 100, "timestamp": self.now}),
+                    "hash": encode::hex(&[0xaa; 32]), "height": 100 + self.momentum,
+                    "timestamp": self.now}),
                 "ledger.getMomentumsByHeight" => {
                     let height = params[0].as_u64().unwrap();
                     let hash = if height == 1 { GENESIS } else { [0xaa; 32] };
@@ -1636,10 +1641,11 @@ mod fake_node {
                 }
                 "ledger.publishRawTransaction" if self.pool_only => {
                     let block = params[0].clone();
-                    if self
-                        .pool
-                        .iter()
-                        .any(|pooled| pooled["hash"] == block["hash"])
+                    if self.evicted.iter().any(|hash| block["hash"] == *hash)
+                        || self
+                            .pool
+                            .iter()
+                            .any(|pooled| pooled["hash"] == block["hash"])
                     {
                         self.refused += 1;
                         return Err(
@@ -1741,7 +1747,11 @@ mod fake_node {
 
     /// Alice and Bob on the node at `url`, agreed on a v1a swap. The node
     /// makes the long entry from Alice's Create, so that Bob funds his leg.
-    fn parties(node: &Arc<Mutex<Node>>, url: &str) -> (Runtime<Mailbox>, Runtime<Mailbox>) {
+    fn parties(
+        node: &Arc<Mutex<Node>>,
+        url: &str,
+        confirmations: u64,
+    ) -> (Runtime<Mailbox>, Runtime<Mailbox>) {
         let (alice_dir, bob_dir, mail) = (directory(), directory(), directory());
         let alice_keys = Keystore::generate(&alice_dir, Role::Alice, &[0x11; 32], None).unwrap();
         let bob_keys = Keystore::generate(&bob_dir, Role::Bob, &[0x22; 32], None).unwrap();
@@ -1752,7 +1762,7 @@ mod fake_node {
             session: [0x5e; 32],
             chain_id: 69,
             genesis: GENESIS,
-            confirmations: 1,
+            confirmations,
             alice: Party {
                 identity: alice.identity,
                 account: alice.account,
@@ -1827,7 +1837,7 @@ mod fake_node {
             ..Node::default()
         }));
         let url = serve(node.clone());
-        let (mut alice_rt, mut bob_rt) = parties(&node, &url);
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
         let flooded = match party {
             Role::Alice => address(&alice_rt),
             Role::Bob => address(&bob_rt),
@@ -1878,7 +1888,7 @@ mod fake_node {
             ..Node::default()
         }));
         let url = serve(node.clone());
-        let (mut alice_rt, mut bob_rt) = parties(&node, &url);
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
         for _ in 1..=30 {
             let at = now();
             node.lock().unwrap().now = at as u64;
@@ -1888,14 +1898,11 @@ mod fake_node {
             let _ = bob_rt.take_notes();
         }
         let node = node.lock().unwrap();
-        let creates = node
-            .published
-            .iter()
-            .filter(|block| {
-                block["blockType"] == 2 && block["toAddress"] == encode::address(&PTLC_CONTRACT)
-            })
-            .count();
-        assert_eq!(creates, 1, "the Create was published on top of itself");
+        assert_eq!(
+            creates(&node).len(),
+            1,
+            "the Create was published on top of itself"
+        );
         assert!(node.refused > 0, "the node never refused the pooled Create");
         assert!(
             alice_rt
@@ -1904,6 +1911,83 @@ mod fake_node {
                 .iter()
                 .all(|send| send.replaced == 0)
         );
+    }
+
+    /// The Creates a fake node was given.
+    fn creates(node: &Node) -> Vec<Value> {
+        node.published
+            .iter()
+            .filter(|block| {
+                block["blockType"] == 2 && block["toAddress"] == encode::address(&PTLC_CONTRACT)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The Creates published once Alice's first Create is dropped from the
+    /// pool and refused from then on, with the frontier momentum moving on
+    /// each round or not at all, and whether any round failed.
+    fn after_a_dropped_create(momentums: bool) -> (Vec<Value>, bool) {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            pool_only: true,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
+        let alice = address(&alice_rt);
+        let (mut evicted, mut failed) = (false, false);
+        for _ in 1..=40 {
+            let at = now();
+            {
+                let mut node = node.lock().unwrap();
+                node.now = at as u64;
+                node.momentum += u64::from(momentums);
+            }
+            failed |= alice_rt.round(at).is_err();
+            let _ = alice_rt.take_notes();
+            let _ = bob_rt.round(at);
+            let _ = bob_rt.take_notes();
+            let mut node = node.lock().unwrap();
+            if !evicted && let Some(create) = creates(&node).first().cloned() {
+                node.pool.retain(|block| block["hash"] != create["hash"]);
+                node.frontiers.remove(&alice);
+                node.evicted
+                    .push(create["hash"].as_str().unwrap().to_owned());
+                evicted = true;
+            }
+            if creates(&node).len() >= 2 {
+                break;
+            }
+        }
+        let creates = creates(&node.lock().unwrap());
+        (creates, failed)
+    }
+
+    /// A block the node no longer holds, here one its pool dropped and now
+    /// refuses, is still replaced, at the height it had: a held block is not
+    /// replaced, but a refused one the node does not hold must be.
+    #[test]
+    fn a_block_the_pool_dropped_is_replaced_at_its_height() {
+        let (creates, failed) = after_a_dropped_create(true);
+        assert!(!failed);
+        assert_eq!(creates.len(), 2, "the dropped Create was not replaced");
+        assert_eq!(creates[1]["height"], creates[0]["height"]);
+        assert_eq!(creates[1]["previousHash"], creates[0]["previousHash"]);
+        assert_ne!(
+            creates[1]["momentumAcknowledged"],
+            creates[0]["momentumAcknowledged"]
+        );
+    }
+
+    /// On the same frontier and momentum, a replacement would be the refused
+    /// block itself, which the session refuses as a conflict, and `run`
+    /// used to stop on it. Now the runtime waits for a new momentum.
+    #[test]
+    fn a_replacement_waits_for_a_new_momentum() {
+        let (creates, failed) = after_a_dropped_create(false);
+        assert!(!failed, "a round failed");
+        assert_eq!(creates.len(), 1);
     }
 
     /// A reorganization can put a different contract receive, such as a
@@ -1918,7 +2002,7 @@ mod fake_node {
             ..Node::default()
         }));
         let url = serve(node.clone());
-        let (_, mut bob_rt) = parties(&node, &url);
+        let (_, mut bob_rt) = parties(&node, &url, 2);
         let entry = [0x3e; 32];
         {
             let mut node = node.lock().unwrap();
@@ -1928,6 +2012,9 @@ mod fake_node {
                 json!({"hash": encode::hex(&entry), "height": 1, "blockType": 2,
                        "pairedAccountBlock": {"height": 5}, "confirmationDetail": detail}),
             );
+            let deep = json!({"numConfirmations": 2, "momentumHeight": 100,
+                              "momentumHash": encode::hex(&[0xaa; 32]),
+                              "momentumTimestamp": node.now});
             for height in 5..=8u64 {
                 let from = format!("{:064x}", 0xf000 + height);
                 node.blocks.insert(
@@ -1935,11 +2022,12 @@ mod fake_node {
                     json!({"hash": from, "height": 1, "blockType": 2, "data": null,
                            "toAddress": encode::address(&PTLC_CONTRACT)}),
                 );
-                // Blocks 7 and 8 have no momentum yet.
-                let confirmation = if height < 7 {
-                    detail.clone()
-                } else {
-                    Value::Null
+                // The agreement asks for two confirmations. Block 7 has one,
+                // and block 8 none yet.
+                let confirmation = match height {
+                    5 | 6 => deep.clone(),
+                    7 => detail.clone(),
+                    _ => Value::Null,
                 };
                 node.contract.push(json!({
                     "hash": format!("{:064x}", 0xc000 + height), "height": height,
@@ -1954,9 +2042,11 @@ mod fake_node {
         // Once deep enough, the scan moves past them.
         {
             let mut node = node.lock().unwrap();
-            let detail = node.detail();
             for block in &mut node.contract {
-                block["confirmationDetail"] = detail.clone();
+                block["confirmationDetail"]["numConfirmations"] = json!(2);
+                block["confirmationDetail"]["momentumHash"] = json!(encode::hex(&[0xaa; 32]));
+                block["confirmationDetail"]["momentumHeight"] = json!(100);
+                block["confirmationDetail"]["momentumTimestamp"] = json!(0);
             }
         }
         bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
