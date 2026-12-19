@@ -222,6 +222,47 @@ fn account_seeds_come_from_private_files() {
     assert!(matches!(read_seed(&link), Err(KeystoreError::Storage(_))));
 }
 
+/// Only a claim or refund, whose fee the agreement fixes, goes out without
+/// the RPC's fee-rate ceiling; Alice's wallet-built funding keeps it.
+#[test]
+fn only_claims_and_refunds_lift_the_fee_ceiling() {
+    use crate::{btc::FeeLimit, session::Intent};
+
+    assert_eq!(super::fee_limit(Intent::ClaimBitcoin), FeeLimit::Engine);
+    assert_eq!(super::fee_limit(Intent::RefundBitcoin), FeeLimit::Engine);
+    assert_eq!(super::fee_limit(Intent::FundBitcoin), FeeLimit::Node);
+    assert_eq!(super::fee_limit(Intent::CreateShort), FeeLimit::Node);
+}
+
+/// A v1b session runs only with the keystore whose output key its claim
+/// or refund pays: the runtime does not rely on `accept` alone to bind it.
+#[test]
+fn a_v1b_session_needs_the_keystore_s_output_key() {
+    use crate::session::{agreement::Terms, tests::bitcoin_swap::bitcoin_agreement};
+
+    const OUTPUT: [u8; 32] = [0x73; 32];
+    let bob = Keystore::generate(&directory(), Role::Bob, &SEED, Some(OUTPUT)).unwrap();
+    let card = bob.card();
+    let mut agreement = bitcoin_agreement();
+    agreement.bob.identity = card.identity;
+    agreement.bob.account = card.account;
+    agreement.bitcoin.bob_key = card.bitcoin_key;
+    agreement.bitcoin.bob_output_key = OUTPUT;
+    assert!(super::keys_match(
+        &bob,
+        &Terms::V1b(agreement.clone()),
+        Role::Bob
+    ));
+    let mut elsewhere = agreement.clone();
+    elsewhere.bitcoin.bob_output_key = [0x74; 32];
+    assert!(!super::keys_match(&bob, &Terms::V1b(elsewhere), Role::Bob));
+    let unset = Keystore::generate(&directory(), Role::Bob, &SEED, None).unwrap();
+    let mut other = agreement;
+    other.bob.identity = unset.card().identity;
+    other.bitcoin.bob_key = unset.card().bitcoin_key;
+    assert!(!super::keys_match(&unset, &Terms::V1b(other), Role::Bob));
+}
+
 /// The keystore file is refused through a symbolic link, and while it has
 /// a second name that could change it unseen.
 #[test]

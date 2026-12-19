@@ -656,6 +656,12 @@ impl Keystore {
         &self.bitcoin_secret
     }
 
+    /// The x-only key of the P2TR output that receives this party's v1b
+    /// claim or refund, from `keygen --bitcoin-address`.
+    pub fn bitcoin_output_key(&self) -> Option<[u8; 32]> {
+        self.bitcoin_output_key
+    }
+
     /// The adaptor secret `t` itself, which a `PointTypeSecp256k1Point`
     /// Unlock publishes: Alice only.
     pub fn adaptor_scalar(&self) -> Option<Zeroizing<[u8; 32]>> {

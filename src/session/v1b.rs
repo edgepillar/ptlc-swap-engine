@@ -81,6 +81,12 @@ pub fn funding_outpoint(agreement: &BitcoinAgreement, funding: &[u8]) -> Option<
         return None;
     }
     let transaction: Transaction = deserialize(funding).ok()?;
+    // Consensus lets a coinbase output be spent only 100 blocks after its
+    // own block. Bob's claim could then wait past the refund locktime, while
+    // Alice already holds the NoM leg.
+    if transaction.is_coinbase() {
+        return None;
+    }
     let script = agreement.contract().commitment().script_pubkey();
     let vout = transaction.output.iter().position(|output| {
         output.script_pubkey.as_bytes() == script

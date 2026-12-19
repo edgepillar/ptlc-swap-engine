@@ -253,26 +253,36 @@ fn keygen(options: &Options) -> Result<(), Failure> {
     };
     let seed = read_seed(&options.path("account-seed-file")?)
         .map_err(|error| fail("account seed", error))?;
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .map_err(|error| fail("session directory", error))?;
+    // Every input is checked before the directory exists, so a refused
+    // keygen leaves nothing behind that would refuse the next one.
     let output_key = options
         .0
         .get("bitcoin-address")
         .map(|address| bitcoin_output_key(address))
         .transpose()?;
-    let keys = match passphrase(options)? {
+    let passphrase = passphrase(options)?;
+    if passphrase
+        .as_ref()
+        .is_some_and(|passphrase| passphrase.len() < MIN_PASSPHRASE)
+    {
+        return Err(format!(
+            "the passphrase needs at least {MIN_PASSPHRASE} bytes"
+        ));
+    }
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .map_err(|error| fail("session directory", error))?;
+    let keys = match passphrase {
         Some(passphrase) => {
             Keystore::generate_sealed(&directory, role, &seed, output_key, &passphrase)
         }
         None => Keystore::generate(&directory, role, &seed, output_key),
     }
-    .map_err(|error| match error {
-        KeystoreError::Passphrase => {
-            format!("the passphrase needs at least {MIN_PASSPHRASE} bytes")
-        }
-        error => fail("keystore", error),
+    .map_err(|error| {
+        // The directory is new: remove it while it is still empty.
+        let _ = fs::remove_dir(&directory);
+        fail("keystore", error)
     })?;
     println!(
         "{}",
@@ -697,8 +707,14 @@ fn run(options: &Options) -> Result<(), Failure> {
     };
     let bitcoin = bitcoin_client(options)?;
     let terms = journal.session().terms();
-    let mut runtime = Runtime::new(journal, keys, client, bitcoin, mailbox)
-        .map_err(|error| fail("runtime", error))?;
+    let mut runtime =
+        Runtime::new(journal, keys, client, bitcoin, mailbox).map_err(|error| match error {
+            RuntimeError::BitcoinVersion(version) => format!(
+                "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
+                 or later"
+            ),
+            error => fail("runtime", error),
+        })?;
     if let Some(feerate) = options.0.get("bump-feerate") {
         let Terms::V1b(agreement) = &terms else {
             return Err("only a v1b swap has a Bitcoin spend to bump".into());
@@ -1055,6 +1071,52 @@ mod tests {
                 .requires("bump-after", "bump-feerate")
                 .is_ok()
         );
+    }
+
+    /// A keygen refused for its address or passphrase creates no session
+    /// directory, so the same command succeeds once corrected.
+    #[test]
+    fn a_refused_keygen_leaves_no_directory() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let base = std::env::temp_dir().join(format!("ptlc-keygen-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let write = |name: &str, text: &str| {
+            let path = base.join(name);
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let seed = write("seed", &"44".repeat(32));
+        let short = write("short", "too short\n");
+        let directory = base.join("session");
+        let session = directory.to_string_lossy().into_owned();
+        let keygen_with = |extra: &[&str]| {
+            let mut words = vec![
+                "--dir",
+                &session,
+                "--role",
+                "alice",
+                "--account-seed-file",
+                &seed,
+            ];
+            words.extend_from_slice(extra);
+            let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+            keygen(&Options::parse(&words).unwrap())
+        };
+        assert!(keygen_with(&["--bitcoin-address", "not an address"]).is_err());
+        assert!(!directory.exists());
+        let refused = keygen_with(&["--passphrase-file", &short]).unwrap_err();
+        assert!(refused.contains("at least"), "{refused}");
+        assert!(!directory.exists());
+        keygen_with(&[]).unwrap();
+        assert!(directory.is_dir());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     /// An https node URL needs its pin, a plain one takes none, and a pin

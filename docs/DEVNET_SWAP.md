@@ -45,7 +45,7 @@ ptlc-swap keygen --dir alice --role alice --account-seed-file alice.seed > alice
 ptlc-swap keygen --dir bob   --role bob   --account-seed-file bob.seed   > bob.card
 ```
 
-`keygen` creates the session directory with mode 0700 and writes `keys-v1.json` with mode 0600. The keystore holds:
+`keygen` creates the session directory with mode 0700 and writes `keys-v1.json` with mode 0600. The directory must not exist yet. `keygen` checks the seed file, the address and the passphrase first, so a `keygen` refused for its inputs creates no directory. The keystore holds:
 - the account seed;
 - a fresh identity key for peer messages;
 - a fresh BIP340 lock key for the leg this party funds;
@@ -148,7 +148,7 @@ It never signs a second block for the same step.
 
 ## v1b: NoM to Bitcoin
 
-v1b also needs Bitcoin Core on regtest with `-txindex=1`. Alice needs a wallet with mature coins; it funds the Bitcoin output.
+v1b also needs Bitcoin Core 28.0 or later on regtest with `-txindex=1`. The runtime refuses an older node, because its `submitpackage` does not take `maxfeerate`; the workflow uses 32.1. Alice needs a wallet with mature coins; it funds the Bitcoin output.
 
 1. **Keys.** Each `keygen` takes `--bitcoin-address`, a `bcrt1p` address of that party's wallet. Bob's address receives the claim, and Alice's receives the refund. The keystore also holds a fresh Bitcoin key for the output's leaves.
 2. **Terms.** The terms name the v1b profile:

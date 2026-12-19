@@ -1153,3 +1153,78 @@ fn bob_refuses_a_claim_offer_that_does_not_verify() {
         })]
     );
 }
+
+/// A coinbase output can be spent only 100 blocks after its own block, so a
+/// claim on one could wait past `L` while Alice already holds the NoM leg.
+/// Alice's engine does not pre-sign a claim on one, and Bob refuses an
+/// offer on one even when its pre-signature is valid.
+#[test]
+fn a_coinbase_cannot_fund_the_contract() {
+    use bitcoin::{
+        TapLeafHash,
+        sighash::{Prevouts, SighashCache, TapSighashType},
+    };
+
+    let agreement = bitcoin_agreement();
+    let contract = agreement.contract();
+    let output = TxOut {
+        value: Amount::from_sat(agreement.bitcoin.amount_sat),
+        script_pubkey: ScriptBuf::from_bytes(contract.commitment().script_pubkey().to_vec()),
+    };
+    let coinbase = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint::null(),
+            // The block height, as BIP34 asks.
+            script_sig: ScriptBuf::from_bytes(vec![0x03, 0x10, 0x27, 0x00]),
+            sequence: Sequence::MAX,
+            witness: Witness::from_slice(&[[0u8; 32]]),
+        }],
+        output: vec![output.clone()],
+    };
+    assert!(coinbase.is_coinbase());
+    let funding = serialize(&coinbase);
+    let txid = coinbase.compute_txid().to_byte_array();
+    assert_eq!(v1b::funding_outpoint(&agreement, &funding), None);
+    assert!(v1b::pre_sign_claim(&agreement, &funding, &alice_bitcoin(), &[0xaa; 32]).is_err());
+
+    // Alice's valid pre-signature on the claim of that output.
+    let template = v1b::claim_template(&agreement, &txid, 0);
+    let claim: Transaction = deserialize(&template).unwrap();
+    let leaf = TapLeafHash::from_byte_array(contract.commitment().leaf_hashes()[0]);
+    let sighash = SighashCache::new(&claim)
+        .taproot_script_spend_signature_hash(
+            0,
+            &Prevouts::All(&[output]),
+            leaf,
+            TapSighashType::Default,
+        )
+        .unwrap()
+        .to_byte_array();
+    let adaptor = ptlc_crypto_core::AdaptorPoint::from_bytes(agreement.adaptor).unwrap();
+    let pre_signature = alice_bitcoin()
+        .pre_sign(&adaptor, &sighash, &[0xaa; 32])
+        .unwrap()
+        .to_bytes();
+    assert!(v1b::verify_claim_offer(&agreement, &funding, 0, &template, &pre_signature).is_none());
+    let mut bob = advanced(Role::Bob, 1);
+    bob.apply(
+        &Event::Received {
+            body: Body::BtcFunded {
+                funding,
+                vout: 0,
+                template,
+                pre_signature,
+            },
+        },
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        bob.actions(),
+        [S(Draft::Abort {
+            reason: AbortReason::InvalidPreSignature
+        })]
+    );
+}
