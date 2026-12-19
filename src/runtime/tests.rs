@@ -1522,6 +1522,7 @@ mod payout_stream {
         time::{SystemTime, UNIX_EPOCH},
     };
 
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use serde_json::{Value, json};
 
     use crate::{
@@ -1548,6 +1549,10 @@ mod payout_stream {
         still_to_come: HashMap<String, u32>,
         next: u64,
         receives: u32,
+        /// The entry an account's first send to the contract creates, by
+        /// sender address.
+        creates: HashMap<String, Value>,
+        entries: HashMap<String, Value>,
     }
 
     impl Node {
@@ -1606,12 +1611,22 @@ mod payout_stream {
                 "embedded.plasma.getRequiredPoWForAccountBlock" => json!({
                     "availablePlasma": 10_000_000u64, "basePlasma": 21_000,
                     "requiredDifficulty": 0, "requiredFusedPlasma": 21_000}),
-                "embedded.ptlc.getById" => return Err("data non existent"),
+                "embedded.ptlc.getById" => match self.entries.get(params[0].as_str().unwrap()) {
+                    Some(entry) => entry.clone(),
+                    None => return Err("data non existent"),
+                },
                 "ledger.publishRawTransaction" => {
                     let mut block = params[0].clone();
                     block["confirmationDetail"] = self.detail();
                     let hash = block["hash"].as_str().unwrap().to_owned();
                     let address = block["address"].as_str().unwrap().to_owned();
+                    if block["blockType"].as_u64() == Some(2)
+                        && block["toAddress"].as_str() == Some(&encode::address(&PTLC_CONTRACT))
+                        && let Some(mut entry) = self.creates.remove(&address)
+                    {
+                        entry["id"] = json!(hash);
+                        self.entries.insert(hash.clone(), entry);
+                    }
                     if block["blockType"].as_u64() == Some(3) {
                         let from = block["fromBlockHash"].as_str().unwrap().to_owned();
                         let pending = self.unreceived.entry(address.clone()).or_default();
@@ -1682,7 +1697,9 @@ mod payout_stream {
 
     /// The round in which Alice prepares her long Create, with `flood`
     /// payouts streamed to her account one after another.
-    fn create_round(flood: u32) -> (usize, u32) {
+    /// The round in which `party` prepares its Create, with `flood` payouts
+    /// streamed to its account one after another.
+    fn create_round(party: Role, flood: u32) -> (usize, u32) {
         let node = Arc::new(Mutex::new(Node {
             now: now() as u64,
             ..Node::default()
@@ -1729,11 +1746,33 @@ mod payout_stream {
         });
         terms.validate().unwrap();
         let alice_address = encode::address(&alice.account);
+        let bob_address = encode::address(&bob.account);
+        // Alice's Create makes the long entry, so that Bob funds his leg.
+        node.lock().unwrap().creates.insert(
+            alice_address.clone(),
+            json!({
+                "timeLocked": alice_address,
+                "tokenStandard": encode::token(&TOKEN),
+                "amount": "100",
+                "expirationTime": start + 7_200,
+                "pointType": 1,
+                "pointLock": STANDARD.encode(alice.lock_key),
+                "destination": bob_address,
+            }),
+        );
+        let flooded = match party {
+            Role::Alice => alice_address,
+            Role::Bob => bob_address,
+        };
         if flood > 0 {
             let mut node = node.lock().unwrap();
-            node.payout(&alice_address);
-            node.still_to_come.insert(alice_address.clone(), flood - 1);
+            node.payout(&flooded);
+            node.still_to_come.insert(flooded, flood - 1);
         }
+        let create = match party {
+            Role::Alice => Intent::CreateLong,
+            Role::Bob => Intent::CreateShort,
+        };
         let client = || NomClient::new(&url, Limits::default()).unwrap();
         let mut alice_rt = Runtime::new(
             SessionJournal::create(&alice_dir, Role::Alice, terms.clone()).unwrap(),
@@ -1755,34 +1794,46 @@ mod payout_stream {
             let at = now();
             node.lock().unwrap().now = at as u64;
             let _ = alice_rt.round(at);
-            let prepared = alice_rt
+            let _ = alice_rt.take_notes();
+            if alice_rt
                 .journal
                 .prepared_sends()
                 .iter()
-                .any(|send| send.intent == Intent::CreateLong);
-            let _ = alice_rt.take_notes();
-            if prepared {
+                .any(|send| send.intent == create)
+            {
                 return (round, node.lock().unwrap().receives);
             }
             let _ = bob_rt.round(at);
             let _ = bob_rt.take_notes();
+            if bob_rt
+                .journal
+                .prepared_sends()
+                .iter()
+                .any(|send| send.intent == create)
+            {
+                return (round, node.lock().unwrap().receives);
+            }
         }
         (usize::MAX, node.lock().unwrap().receives)
     }
 
-    /// Without the fix, eight streamed payouts held Alice's long Create back
-    /// for eight rounds. Two rules now stop that, and each alone passes
-    /// this test: no receive is signed while a send waits to be prepared,
-    /// and a receive the node holds does not hold up a send. With both
-    /// removed, the Create is prepared in round 10 against 2.
+    /// Without the fix, eight streamed payouts held a party's Create back
+    /// for eight rounds. Two rules keep Bob free: no receive is signed while
+    /// a send waits to be prepared, and a receive the node holds does not
+    /// hold up a send. With both removed, his Create is prepared in round
+    /// 10 against 2, and with the second removed, in round 3. Alice, whose
+    /// Unlock reveals her secret, also takes no payout but her own before
+    /// that Unlock is confirmed.
     #[test]
     fn a_stream_of_payouts_does_not_hold_back_a_send() {
-        let (quiet, _) = create_round(0);
-        let (flooded, _) = create_round(8);
-        assert_ne!(quiet, usize::MAX, "the Create was never prepared");
-        assert!(
-            flooded <= quiet,
-            "prepared in round {flooded}, {quiet} without payouts"
-        );
+        for party in [Role::Alice, Role::Bob] {
+            let (quiet, _) = create_round(party, 0);
+            let (flooded, _) = create_round(party, 8);
+            assert_ne!(quiet, usize::MAX, "{party:?}'s Create was never prepared");
+            assert!(
+                flooded <= quiet,
+                "{party:?}'s Create prepared in round {flooded}, {quiet} without payouts"
+            );
+        }
     }
 }

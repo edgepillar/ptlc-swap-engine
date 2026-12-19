@@ -73,6 +73,9 @@ pub(crate) const SCAN_PAGE: u64 = 64;
 /// Refusals of a journaled NoM block, in as many rounds, before the runtime
 /// replaces it.
 const REPLACE_AFTER: u32 = 3;
+/// How many of an account's own blocks still in the pool are read back from
+/// its frontier, looking for a receive in flight.
+const POOL_DEPTH: usize = 16;
 
 /// The refusals before a send replaced `replaced` times is replaced again:
 /// [`REPLACE_AFTER`], then twice as many each time, up to 32 times as many.
@@ -175,9 +178,6 @@ pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_t
     }
 }
 
-/// Execute `actions` until one changes the session. A transient error fails
-/// only its own action: the others still run, and the first such error is
-/// kept in `trouble`. Any other error stops at once.
 /// The watches among `actions` on the confirmation of our own Unlock or
 /// Reclaim of `leg`'s entry.
 pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
@@ -194,6 +194,9 @@ pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
         .collect()
 }
 
+/// Execute `actions` until one changes the session. A transient error fails
+/// only its own action: the others still run, and the first such error is
+/// kept in `trouble`. Any other error stops at once.
 pub(crate) fn attempt(
     actions: Vec<Action>,
     trouble: &mut Option<RuntimeError>,
@@ -1817,6 +1820,41 @@ impl<T: Transport> Runtime<T> {
         Ok((owed, None))
     }
 
+    /// A receive of `from` among this account's blocks still in the pool,
+    /// read from its frontier back.
+    fn receive_in_pool(
+        &self,
+        address: &Address,
+        from: &Hash,
+    ) -> Result<Option<Hash>, RuntimeError> {
+        let from = crate::nom::encode::hex(from);
+        let mut block = self.client.frontier_account_block(address)?;
+        for _ in 0..POOL_DEPTH {
+            let Some(current) = block else {
+                return Ok(None);
+            };
+            let Some(fields) = json(&current) else {
+                return Ok(None);
+            };
+            if current.confirmation.is_some() {
+                return Ok(None);
+            }
+            if fields["blockType"].as_u64() == Some(USER_RECEIVE)
+                && fields["fromBlockHash"].as_str() == Some(from.as_str())
+            {
+                return Ok(Some(current.hash));
+            }
+            let Some(previous) = fields["previousHash"]
+                .as_str()
+                .and_then(|hash| crate::rpc::as_hex::<32>(hash).ok())
+            else {
+                return Ok(None);
+            };
+            block = self.client.account_block(&previous)?;
+        }
+        Ok(None)
+    }
+
     /// The token and amount of each leg whose entry pays this party.
     fn proceeds(&self) -> Vec<(crate::nom::TokenStandard, u128)> {
         match (&self.terms, self.role()) {
@@ -1901,6 +1939,20 @@ impl<T: Transport> Runtime<T> {
         let address = self.keys.account().address();
         let from = match own {
             Some(hash) => hash,
+            // Alice's Unlock reveals her secret, and a send follows a receive
+            // the node holds. A payout timed by someone else must not be
+            // what her Unlock is built on: should its receive drop, the
+            // Unlock would drop with it after the secret is out.
+            None if self.role() == Role::Alice
+                && !self.session().summary().done
+                && !self
+                    .journal
+                    .prepared_sends()
+                    .iter()
+                    .any(|send| send.intent == Intent::UnlockShort && send.confirmed) =>
+            {
+                return Ok(owed);
+            }
             None => {
                 // While the session runs, any payout of the contract is
                 // received, but only if it needs no proof of work, which
@@ -1931,14 +1983,8 @@ impl<T: Transport> Runtime<T> {
         // After a restart, a receive of ours may already wait in the pool:
         // the node links a send to its receive only once a momentum holds
         // both. Wait for it rather than sign a second one.
-        if let Some(frontier) = self.client.frontier_account_block(&address)?
-            && json(&frontier).is_some_and(|block| {
-                block["blockType"].as_u64() == Some(USER_RECEIVE)
-                    && block["fromBlockHash"].as_str()
-                        == Some(crate::nom::encode::hex(&from).as_str())
-            })
-        {
-            self.receiving = Some(frontier.hash);
+        if let Some(pending) = self.receive_in_pool(&address, &from)? {
+            self.receiving = Some(pending);
             return Ok(true);
         }
         if !self.ready_to_prepare()? {
