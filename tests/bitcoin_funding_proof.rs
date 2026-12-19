@@ -133,6 +133,20 @@ fn bitcoin_funding_proof_requires_the_selected_txid_and_output() {
         review(vector.outpoint, &trailing),
         Err(Error::TransactionEncoding)
     );
+    // The same outputs in a coinbase: they mature only 100 blocks later.
+    let mut coinbase: bitcoin::Transaction =
+        bitcoin::consensus::deserialize(&vector.transaction).unwrap();
+    coinbase.input.truncate(1);
+    coinbase.input[0].previous_output = OutPoint::null();
+    assert!(coinbase.is_coinbase());
+    let bytes = bitcoin::consensus::serialize(&coinbase);
+    assert_eq!(
+        review(
+            OutPoint::new(coinbase.compute_txid(), vector.outpoint.vout),
+            &bytes
+        ),
+        Err(Error::Coinbase)
+    );
     assert_eq!(
         review(
             vector.outpoint,

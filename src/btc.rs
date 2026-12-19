@@ -25,6 +25,21 @@ use crate::{
     session::wire::hex,
 };
 
+/// What bounds the fee of a transaction the engine broadcasts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FeeLimit {
+    /// The node's own `maxfeerate`, 0.1 BTC/kvB unless the call names
+    /// another. Alice's funding transaction keeps it: her wallet set its fee.
+    Node,
+    /// The engine's limits alone. A claim or refund pays the fee both
+    /// parties signed, which Bob's `fee_sat_at_most` bounds, and a child
+    /// pays at most `--claim-bump-max-sat`. The node's ceiling would refuse
+    /// such a spend for good, because nothing can lower its fee: a claim of
+    /// 161 vB paying more than 1,610,000 sat would never go out, and Alice
+    /// would refund after `L`.
+    Engine,
+}
+
 /// Bitcoin Core's error code for an unknown transaction.
 const NO_SUCH_TRANSACTION: i64 = -5;
 /// The code for a transaction the node already holds in a block. One it
@@ -333,8 +348,12 @@ impl BitcoinClient {
     }
 
     /// Broadcast a transaction. A node that already holds it is not an error.
-    pub fn send_raw(&self, transaction: &[u8]) -> Result<(), BitcoinRpcError> {
-        match self.call("sendrawtransaction", json!([hex::encode(transaction)])) {
+    pub fn send_raw(&self, transaction: &[u8], limit: FeeLimit) -> Result<(), BitcoinRpcError> {
+        let params = match limit {
+            FeeLimit::Node => json!([hex::encode(transaction)]),
+            FeeLimit::Engine => json!([hex::encode(transaction), 0]),
+        };
+        match self.call("sendrawtransaction", params) {
             Ok(_) => Ok(()),
             Err(BitcoinRpcError::Rpc { code, .. }) if ALREADY_KNOWN.contains(&code) => Ok(()),
             Err(error) => Err(error),
@@ -344,13 +363,15 @@ impl BitcoinClient {
     /// Submit a parent and its child together, so that the child's fee can
     /// carry a parent the node refuses on its own, for instance one below
     /// the relay floor. The call succeeds even when the package does not,
-    /// so its `package_msg` is checked.
+    /// so its `package_msg` is checked. Both are the engine's own spends,
+    /// so the node's fee-rate ceiling is lifted, as [`FeeLimit::Engine`]
+    /// explains.
     pub fn submit_package(&self, transactions: &[&[u8]]) -> Result<(), BitcoinRpcError> {
         let hexes: Vec<String> = transactions
             .iter()
             .map(|bytes| hex::encode(bytes))
             .collect();
-        let result = self.call("submitpackage", json!([hexes]))?;
+        let result = self.call("submitpackage", json!([hexes, 0]))?;
         // A parent the node already holds fails the package as a whole,
         // though the child is accepted: each transaction's own result tells.
         let each_accepted = result["tx-results"].as_object().is_some_and(|results| {
@@ -698,6 +719,31 @@ mod tests {
             request
         });
         (url, handle)
+    }
+
+    /// A claim, refund or child goes out without the node's fee-rate
+    /// ceiling, whose 0.1 BTC/kvB would refuse a fee both parties agreed
+    /// on. Alice's funding keeps it.
+    #[test]
+    fn the_engine_s_own_spends_lift_the_node_s_fee_ceiling() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let sent = |limit| {
+            let (url, node) = answering("__cookie__:node", json!("00"));
+            let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+            client.send_raw(&[0xab, 0xcd], limit).unwrap();
+            node.join().unwrap()
+        };
+        let request = sent(FeeLimit::Engine);
+        assert_eq!(request["method"], "sendrawtransaction");
+        assert_eq!(request["params"], json!(["abcd", 0]));
+        assert_eq!(sent(FeeLimit::Node)["params"], json!(["abcd"]));
+        let (url, node) = answering("__cookie__:node", json!({"package_msg": "success"}));
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        client.submit_package(&[&[0xab], &[0xcd]]).unwrap();
+        let request = node.join().unwrap();
+        assert_eq!(request["method"], "submitpackage");
+        assert_eq!(request["params"], json!([["ab", "cd"], 0]));
     }
 
     /// An answer with neither a result nor an error is refused, while a

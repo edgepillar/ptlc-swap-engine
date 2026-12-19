@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    btc::{BitcoinClient, BitcoinRpcError},
+    btc::{BitcoinClient, BitcoinRpcError, FeeLimit},
     http::HttpError,
     nom::{
         Address, Hash, PTLC_CONTRACT, ZNN,
@@ -339,11 +339,14 @@ fn keys_match(keys: &Keystore, terms: &Terms, role: Role) -> bool {
             keys.lock().verification_key().to_bytes() == agreement.leg(funded).lock_key
         }
         Terms::V1b(agreement) => {
-            let key = match role {
-                Role::Alice => agreement.bitcoin.alice_key,
-                Role::Bob => agreement.bitcoin.bob_key,
+            let leg = &agreement.bitcoin;
+            // The output key is where this party's claim or refund pays.
+            let (key, output) = match role {
+                Role::Alice => (leg.alice_key, leg.alice_output_key),
+                Role::Bob => (leg.bob_key, leg.bob_output_key),
             };
             keys.bitcoin().verification_key().to_bytes() == key
+                && keys.bitcoin_output_key() == Some(output)
         }
     };
     keys.role() == role
@@ -990,7 +993,7 @@ impl<T: Transport> Runtime<T> {
         if packaged {
             node.submit_package(&[&bytes, &signed])?;
         } else {
-            node.send_raw(&signed)?;
+            node.send_raw(&signed, FeeLimit::Engine)?;
         }
         let spend_name = match intent {
             Intent::RefundBitcoin => "refund",
@@ -1245,7 +1248,7 @@ impl<T: Transport> Runtime<T> {
             .cloned();
         if let Some(send) = prepared {
             if on_bitcoin(intent) {
-                self.rebroadcast(&send.signed);
+                self.rebroadcast(&send.signed, intent);
                 // The session publishes its claim or refund again while no
                 // block spends the output. A bump only helps: the spend
                 // itself already waits in the mempool. A failed one is
@@ -1550,7 +1553,7 @@ impl<T: Transport> Runtime<T> {
             "prepared {intent:?} {}",
             <bitcoin::Txid as bitcoin::hashes::Hash>::from_byte_array(txid)
         ));
-        self.rebroadcast(&transaction);
+        self.rebroadcast(&transaction, intent);
         Ok(changed)
     }
 
@@ -1572,7 +1575,7 @@ impl<T: Transport> Runtime<T> {
             "the node does not know the funding transaction {}; broadcasting it again",
             &crate::btc::txid_text(txid)[..12]
         ));
-        self.rebroadcast(&send.signed);
+        self.rebroadcast(&send.signed, Intent::FundBitcoin);
     }
 
     /// Read the confirmation of our own Unlock or Reclaim on `leg` before
@@ -1620,9 +1623,15 @@ impl<T: Transport> Runtime<T> {
         self.record(Event::Tick, at).unwrap_or(false)
     }
 
-    fn rebroadcast(&mut self, transaction: &[u8]) {
+    /// Broadcast a prepared Bitcoin send. Only Alice's funding, whose fee
+    /// her wallet chose, stays under the node's fee-rate ceiling.
+    fn rebroadcast(&mut self, transaction: &[u8], intent: Intent) {
+        let limit = match intent {
+            Intent::FundBitcoin => FeeLimit::Node,
+            _ => FeeLimit::Engine,
+        };
         if let Some(node) = &self.bitcoin
-            && let Err(error) = node.send_raw(transaction)
+            && let Err(error) = node.send_raw(transaction, limit)
         {
             self.notes.push(format!("broadcast refused: {error:?}"));
         }

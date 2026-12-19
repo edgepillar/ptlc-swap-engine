@@ -16,6 +16,9 @@ pub const MAX_PROOF_BYTES: usize = 1_000_000;
 pub enum Error {
     TransactionSize,
     TransactionEncoding,
+    /// A coinbase output can be spent only 100 blocks after its own, which
+    /// can hold a claim back past the refund locktime.
+    Coinbase,
     TransactionId,
     OutputIndex,
     Output(super::Error),
@@ -128,6 +131,9 @@ pub fn match_output(
     let transaction: Transaction = deserialize(bytes).map_err(|_| Error::TransactionEncoding)?;
     if transaction.input.is_empty() || serialize(&transaction) != bytes {
         return Err(Error::TransactionEncoding);
+    }
+    if transaction.is_coinbase() {
+        return Err(Error::Coinbase);
     }
     if transaction.compute_txid() != outpoint.txid {
         return Err(Error::TransactionId);

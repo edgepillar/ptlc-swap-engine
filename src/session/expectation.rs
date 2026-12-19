@@ -67,7 +67,9 @@ pub enum Expectation {
         /// The satoshis Bob's claim pays him: the output less the fee.
         receive_sat: u64,
         /// The claim fee, which Bob pays from the output. The least keeps
-        /// the claim relayable; the most limits what goes to miners.
+        /// the claim relayable; the most limits what goes to miners. The
+        /// runtime broadcasts the claim without the node's fee-rate
+        /// ceiling, so any fee in this range goes out.
         fee_sat_at_least: u64,
         fee_sat_at_most: u64,
         /// The NoM entry, which Bob funds.
