@@ -676,6 +676,38 @@ fn bob_claims_after_alice_unlocks_before_his_entry_shows() {
     );
 }
 
+/// Bob first reads Alice's Unlock unconfirmed, from her own account chain.
+/// He claims at once, and keeps reading Unlocks while his entry was never
+/// seen, until her Unlock's confirmation shows. Then the missing entry
+/// ends redeemed, and the session can finish.
+#[test]
+fn bob_waits_for_the_unlock_s_confirmation_to_end_an_unseen_entry() {
+    let steps = bob_path()
+        .iter()
+        .position(|(event, _)| matches!(event, Event::Entry { entry: Some(_), .. }))
+        .unwrap();
+    let mut bob = advanced(Role::Bob, steps);
+    let unlocks = W(Watch::Unlocks {
+        leg: LegId::Short,
+        id: NOM_ID,
+    });
+    let gone = Event::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+        entry: None,
+    };
+    assert_eq!(bob.apply(&nom_unlock(None), T0), Ok(true));
+    assert!(publishes(&bob, Intent::ClaimBitcoin), "{:?}", bob.actions());
+    assert!(bob.actions().contains(&unlocks), "{:?}", bob.actions());
+    // Without the confirmation, the missing entry is still no evidence.
+    bob.apply(&gone, T0).unwrap();
+    assert_eq!(bob.summary().short, LegEnd::Open);
+    assert_eq!(bob.apply(&nom_unlock(Some(T0)), T0), Ok(true));
+    assert!(!bob.actions().contains(&unlocks), "{:?}", bob.actions());
+    assert_eq!(bob.apply(&gone, T0), Ok(true));
+    assert_eq!(bob.summary().short, LegEnd::Redeemed);
+}
+
 /// The contract makes the entry only when it receives the Create, after
 /// the Create is confirmed. So the first look can find no entry. Without an
 /// Unlock, that is no evidence it was taken: when the entry shows, Bob

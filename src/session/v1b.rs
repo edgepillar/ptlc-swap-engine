@@ -1115,11 +1115,17 @@ impl Bob {
         // Bob watches from his Create on: Alice can unlock the entry as soon
         // as she sees it on chain, before his watch reports it live and
         // before his NomFunded.
-        if self.alice_signature.is_none()
+        let wants_t = self.alice_signature.is_none()
             && settled.is_none()
             && !reclaimed
-            && !self.nom.refused(expiry)
-        {
+            && !self.nom.refused(expiry);
+        // An entry Bob never saw live ends only on a confirmed Unlock. If he
+        // first read hers unconfirmed, he keeps reading until its
+        // confirmation arrives.
+        let wants_evidence = self.alice_signature.is_some()
+            && self.nom.presence == Presence::Unseen
+            && !self.unlocks.iter().any(|seen| seen.confirmed_at.is_some());
+        if wants_t || wants_evidence {
             out.push(Action::Watch(Watch::Unlocks {
                 leg: LegId::Short,
                 id,
