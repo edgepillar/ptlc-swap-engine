@@ -8,6 +8,7 @@
 //! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
 //! ptlc-swap accept --dir D --peer ALICE_CARD --expect LIMITS TRANSPORT
 //! ptlc-swap run    --dir D --rpc URL [--rpc-pin SHA256] TRANSPORT [--poll S] [--for S]
+//!                  (runs until the session is finished, or for S seconds at most)
 //!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE
 //!                   --bitcoin-wallet NAME]
 //!                  [--bump-feerate SAT_PER_VB [--bump-after S] [--bump-max-sat N]]
@@ -109,6 +110,18 @@ const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status|rechec
 
 type Failure = String;
 
+/// The options that choose a peer transport.
+const TRANSPORT: &[&str] = &["mailbox", "listen", "peer-address", "accept-from"];
+/// The options that name the NoM node.
+const NOM_NODE: &[&str] = &["rpc", "rpc-pin"];
+/// The options that name the Bitcoin node and wallet.
+const BITCOIN_NODE: &[&str] = &[
+    "bitcoin-rpc",
+    "bitcoin-rpc-pin",
+    "bitcoin-cookie",
+    "bitcoin-wallet",
+];
+
 fn fail(context: &str, error: impl std::fmt::Debug) -> Failure {
     format!("{context}: {error:?}")
 }
@@ -131,6 +144,27 @@ impl Options {
             }
         }
         Ok(Self(options))
+    }
+
+    /// Refuse any option `allowed` does not name, so that a mistyped one,
+    /// such as `--passphrase` for `--passphrase-file`, is not ignored.
+    fn allow(&self, allowed: &[&[&str]]) -> Result<(), Failure> {
+        match self
+            .0
+            .keys()
+            .find(|name| !allowed.iter().any(|group| group.contains(&name.as_str())))
+        {
+            Some(name) => Err(format!("--{name} is not an option of this command")),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse `--name` unless `--needs` is given too.
+    fn requires(&self, name: &str, needs: &str) -> Result<(), Failure> {
+        if self.0.contains_key(name) && !self.0.contains_key(needs) {
+            return Err(format!("--{name} goes only with --{needs}"));
+        }
+        Ok(())
     }
 
     fn get(&self, name: &str) -> Result<&str, Failure> {
@@ -469,7 +503,9 @@ fn accept(options: &Options) -> Result<(), Failure> {
     // Alice writes the agreement; Bob's own limits decide whether he takes it.
     let limits: Expectation = read_json(&options.path("expect")?)?;
     let mut mailbox = transport(options, Role::Bob)?;
-    let deadline = Instant::now() + Duration::from_secs(options.seconds("wait", 120)?);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(options.seconds("wait", 120)?))
+        .ok_or("--wait is too large")?;
     loop {
         for envelope in mailbox.receive().map_err(|error| fail("mailbox", error))? {
             let Ok(terms) = envelope.open_offer() else {
@@ -649,7 +685,16 @@ fn run(options: &Options) -> Result<(), Failure> {
     let client = nom_client(options)?;
     let mailbox = transport(options, role)?;
     let poll = Duration::from_secs(options.seconds("poll", 2)?);
-    let limit = Instant::now() + Duration::from_secs(options.seconds("for", 3_600)?);
+    // By default, run until the session is finished: stopping earlier can
+    // leave an answer or a refund with a deadline unsent.
+    let limit = match options.0.get("for") {
+        Some(_) => Some(
+            Instant::now()
+                .checked_add(Duration::from_secs(options.seconds("for", 0)?))
+                .ok_or("--for is too large")?,
+        ),
+        None => None,
+    };
     let bitcoin = bitcoin_client(options)?;
     let terms = journal.session().terms();
     let mut runtime = Runtime::new(journal, keys, client, bitcoin, mailbox)
@@ -726,7 +771,7 @@ fn run(options: &Options) -> Result<(), Failure> {
                 }
             }
         }
-        if Instant::now() > limit {
+        if limit.is_some_and(|limit| Instant::now() > limit) {
             return Err("the session did not finish in time".into());
         }
         sleep(poll);
@@ -785,6 +830,15 @@ fn devnet_fuse(options: &Options) -> Result<(), Failure> {
         .map_err(|_| "--qsr needs a whole number")?;
     let client = NomClient::new(options.get("rpc")?, Limits::default())
         .map_err(|error| fail("rpc endpoint", error))?;
+    // It signs with a real seed, so it refuses mainnet as every signer does.
+    if client
+        .frontier_momentum()
+        .map_err(|error| fail("momentum", error))?
+        .chain_id
+        == 1
+    {
+        return Err("devnet-fuse refuses chain 1 (mainnet)".into());
+    }
     let enough = |client: &NomClient| -> Result<bool, Failure> {
         let quote = client
             .plasma_quote(&beneficiary, USER_SEND, &sponsor.address(), &[])
@@ -863,17 +917,67 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let result = Options::parse(rest).and_then(|options| match command.as_str() {
-        "keygen" => keygen(&options),
-        "card" => card(&options),
-        "offer" => offer(&options),
-        "accept" => accept(&options),
-        "run" => run(&options),
-        "status" => status(&options),
-        "recheck" => recheck(&options),
-        "devnet-seed" => devnet_seed(&options),
-        "devnet-fuse" => devnet_fuse(&options),
-        _ => Err(USAGE.into()),
+    let result = Options::parse(rest).and_then(|options| {
+        let allowed: &[&[&str]] = match command.as_str() {
+            "keygen" => &[&[
+                "dir",
+                "role",
+                "account-seed-file",
+                "bitcoin-address",
+                "passphrase-file",
+            ]],
+            "card" => &[&["dir", "passphrase-file"]],
+            "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
+            "accept" => &[
+                &["dir", "peer", "expect", "wait", "passphrase-file"],
+                TRANSPORT,
+            ],
+            "run" => &[
+                &[
+                    "dir",
+                    "poll",
+                    "for",
+                    "passphrase-file",
+                    "bump-feerate",
+                    "bump-after",
+                    "bump-max-sat",
+                    "abort-after-records",
+                    "abort-after-prepared",
+                ],
+                NOM_NODE,
+                BITCOIN_NODE,
+                TRANSPORT,
+            ],
+            "status" => &[&["dir"]],
+            "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
+            "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
+            "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
+            _ => return Err(USAGE.into()),
+        };
+        options.allow(allowed)?;
+        options.requires("bump-after", "bump-feerate")?;
+        options.requires("bump-max-sat", "bump-feerate")?;
+        options.requires("bitcoin-rpc-pin", "bitcoin-rpc")?;
+        options.requires("rpc-pin", "rpc")?;
+        if options.0.contains_key("mailbox")
+            && ["listen", "peer-address", "accept-from"]
+                .iter()
+                .any(|name| options.0.contains_key(*name))
+        {
+            return Err("--mailbox goes without --listen, --peer-address and --accept-from".into());
+        }
+        match command.as_str() {
+            "keygen" => keygen(&options),
+            "card" => card(&options),
+            "offer" => offer(&options),
+            "accept" => accept(&options),
+            "run" => run(&options),
+            "status" => status(&options),
+            "recheck" => recheck(&options),
+            "devnet-seed" => devnet_seed(&options),
+            "devnet-fuse" => devnet_fuse(&options),
+            _ => Err(USAGE.into()),
+        }
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -906,6 +1010,42 @@ mod tests {
         // SAFETY: `prctl` with PR_GET_DUMPABLE takes only integer arguments.
         #[cfg(target_os = "linux")]
         assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
+    }
+
+    /// Each command takes only its own options, and an option that needs
+    /// another is refused alone.
+    #[test]
+    fn unknown_and_orphaned_options_are_refused() {
+        let options = |pairs: &[&str]| {
+            Options::parse(
+                &pairs
+                    .iter()
+                    .map(|text| text.to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+        let keygen: &[&[&str]] = &[&["dir", "role", "account-seed-file", "passphrase-file"]];
+        assert!(
+            options(&["--dir", "d", "--passphrase-file", "p"])
+                .allow(keygen)
+                .is_ok()
+        );
+        let typo = options(&["--dir", "d", "--passphrase", "p"]).allow(keygen);
+        assert_eq!(
+            typo.unwrap_err(),
+            "--passphrase is not an option of this command"
+        );
+        let alone = options(&["--bump-after", "6"]).requires("bump-after", "bump-feerate");
+        assert_eq!(
+            alone.unwrap_err(),
+            "--bump-after goes only with --bump-feerate"
+        );
+        assert!(
+            options(&["--bump-after", "6", "--bump-feerate", "20"])
+                .requires("bump-after", "bump-feerate")
+                .is_ok()
+        );
     }
 
     /// An https node URL needs its pin, a plain one takes none, and a pin

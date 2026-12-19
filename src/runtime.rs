@@ -1264,6 +1264,14 @@ impl<T: Transport> Runtime<T> {
         }
         let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
+        // A proof-of-work search can take minutes, so the chain's clock read
+        // before it may be stale: read it again before the block is kept.
+        if !self.chain_still_permits(publish)? {
+            self.notes.push(format!(
+                "dropped {intent:?}: the chain passed its deadline while the block was being built"
+            ));
+            return Ok(false);
+        }
         let changed = match self.record(
             Event::Prepared {
                 intent,
@@ -1522,6 +1530,19 @@ impl<T: Transport> Runtime<T> {
         self.rebroadcast(&send.signed);
     }
 
+    /// Whether the chain's clock, read now, still lets `publish` go out.
+    fn chain_still_permits(&self, publish: Publish) -> Result<bool, RuntimeError> {
+        if !matches!(
+            publish,
+            Publish::Create { .. } | Publish::Reclaim { .. } | Publish::Unlock { .. }
+        ) {
+            return Ok(true);
+        }
+        let head = self.client.frontier_momentum()?;
+        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+        Ok(chain_permits(&self.terms, self.role(), publish, chain_time))
+    }
+
     /// A block built with proof of work can outlast its send's deadline:
     /// the session then no longer wants the send. Nothing was published,
     /// so the block is dropped and the round goes on. Before, the refused
@@ -1686,20 +1707,32 @@ impl<T: Transport> Runtime<T> {
     /// made in return has no receive block yet. This survives restarts,
     /// because the node links each send to the block that received it.
     fn payouts_owed(&self) -> Result<bool, RuntimeError> {
+        Ok(self.own_payouts()?.0)
+    }
+
+    /// Whether the contract still owes this account a payout for a send of
+    /// ours, as [`Runtime::payouts_owed`] says, and the first such payout
+    /// that waits to be received. They are found by hash from the session's
+    /// own sends, so sends from others cannot hide them.
+    fn own_payouts(&self) -> Result<(bool, Option<Hash>), RuntimeError> {
         let address = crate::nom::encode::address(&self.keys.account().address());
+        let mut owed = false;
         for send in self.journal.prepared_sends() {
             if !send.confirmed || on_bitcoin(send.intent) {
                 continue;
             }
             let Some(block) = self.client.account_block(&send.hash)? else {
-                return Ok(true);
+                owed = true;
+                continue;
             };
             let Some(sent) = json(&block) else {
-                return Ok(true);
+                owed = true;
+                continue;
             };
             let received = &sent["pairedAccountBlock"];
             if received.is_null() {
-                return Ok(true);
+                owed = true;
+                continue;
             }
             let returned = received["descendantBlocks"]
                 .as_array()
@@ -1715,7 +1748,8 @@ impl<T: Transport> Runtime<T> {
                     .as_str()
                     .and_then(|hash| crate::rpc::as_hex::<32>(hash).ok())
                 else {
-                    return Ok(true);
+                    owed = true;
+                    continue;
                 };
                 let paid = self
                     .client
@@ -1723,15 +1757,38 @@ impl<T: Transport> Runtime<T> {
                     .and_then(|block| json(&block))
                     .is_some_and(|payout| !payout["pairedAccountBlock"].is_null());
                 if !paid {
-                    return Ok(true);
+                    return Ok((true, Some(hash)));
                 }
             }
         }
-        Ok(false)
+        Ok((owed, None))
+    }
+
+    /// Whether the session asks for a NoM send it has not prepared yet. Such
+    /// a send has a deadline, and a receive in flight holds it up.
+    fn wants_a_new_send(&self) -> bool {
+        let prepared = self.journal.prepared_sends();
+        self.session()
+            .actions()
+            .into_iter()
+            .any(|action| match action {
+                Action::Publish(publish) => {
+                    let intent = publish.intent();
+                    !on_bitcoin(intent) && !prepared.iter().any(|send| send.intent == intent)
+                }
+                _ => false,
+            })
     }
 
     /// Receive the PTLC contract's sends to this account, one block at a time.
     /// Returns whether any remain.
+    ///
+    /// Anyone can make the contract pay this account, by creating and
+    /// unlocking an entry for it. So a receive never goes ahead of a send
+    /// the session still has to prepare. The session's own payouts come
+    /// first and are found by hash. Others, such as an entry of ours that
+    /// someone else unlocked for us, are received only while the session
+    /// runs, so they cannot keep a finished one from ending.
     fn receive_payouts(&mut self) -> Result<bool, RuntimeError> {
         if let Some(hash) = self.receiving {
             match self.client.account_block(&hash)? {
@@ -1754,14 +1811,25 @@ impl<T: Transport> Runtime<T> {
                 }
             }
         }
-        let address = self.keys.account().address();
-        let Some(from) = first_payout(|page| {
-            self.client
-                .unreceived_blocks(&address, page, UNRECEIVED_PAGE)
-                .map_err(RuntimeError::from)
-        })?
-        else {
-            return Ok(false);
+        let (owed, own) = self.own_payouts()?;
+        if self.wants_a_new_send() {
+            return Ok(owed);
+        }
+        let from = match own {
+            Some(hash) => hash,
+            None if self.session().summary().done => return Ok(owed),
+            None => {
+                let address = self.keys.account().address();
+                let Some(hash) = first_payout(|page| {
+                    self.client
+                        .unreceived_blocks(&address, page, UNRECEIVED_PAGE)
+                        .map_err(RuntimeError::from)
+                })?
+                else {
+                    return Ok(owed);
+                };
+                hash
+            }
         };
         if !self.ready_to_prepare()? {
             return Ok(true);

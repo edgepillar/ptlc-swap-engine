@@ -1477,3 +1477,279 @@ mod payouts {
         assert_eq!(read, [0, 1]);
     }
 }
+
+/// A stream of PTLC contract payouts to a party's account, from entries
+/// anyone can create and unlock for it, must not hold back the party's next
+/// NoM send. A fake node answers the runtime's calls.
+mod payout_stream {
+    use std::{
+        collections::HashMap,
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+        thread,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use serde_json::{Value, json};
+
+    use crate::{
+        http::Limits,
+        nom::{PTLC_CONTRACT, client::NomClient, encode},
+        runtime::{Runtime, keystore::Keystore, mailbox::Mailbox},
+        session::{
+            Intent, Role,
+            agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
+            journal::SessionJournal,
+            tests::directory,
+        },
+    };
+
+    const GENESIS: [u8; 32] = [0x47; 32];
+    const TOKEN: [u8; 10] = [0x14, 0xe6, 0x63, 0x18, 0xc6, 0x31, 0x8c, 0x63, 0x18, 0xc6];
+
+    #[derive(Default)]
+    struct Node {
+        now: u64,
+        blocks: HashMap<String, Value>,
+        frontiers: HashMap<String, Value>,
+        unreceived: HashMap<String, Vec<String>>,
+        still_to_come: HashMap<String, u32>,
+        next: u64,
+        receives: u32,
+    }
+
+    impl Node {
+        fn payout(&mut self, to: &str) {
+            self.next += 1;
+            let hash = format!("{:064x}", 0xfeed_0000u64 + self.next);
+            self.blocks.insert(
+                hash.clone(),
+                json!({"hash": hash, "height": self.next, "blockType": 4,
+                       "address": encode::address(&PTLC_CONTRACT), "toAddress": to,
+                       "amount": "1", "confirmationDetail": self.detail()}),
+            );
+            self.unreceived.entry(to.to_owned()).or_default().push(hash);
+        }
+
+        fn detail(&self) -> Value {
+            json!({"numConfirmations": 1, "momentumHeight": 100,
+                   "momentumHash": encode::hex(&[0xaa; 32]), "momentumTimestamp": self.now})
+        }
+
+        fn handle(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
+            Ok(match method {
+                "ledger.getFrontierMomentum" => json!({"chainIdentifier": 69,
+                    "hash": encode::hex(&[0xaa; 32]), "height": 100, "timestamp": self.now}),
+                "ledger.getMomentumsByHeight" => {
+                    let height = params[0].as_u64().unwrap();
+                    let hash = if height == 1 { GENESIS } else { [0xaa; 32] };
+                    json!({"list": [{"chainIdentifier": 69, "hash": encode::hex(&hash),
+                                     "height": height, "timestamp": 0}]})
+                }
+                "ledger.getFrontierAccountBlock" => self
+                    .frontiers
+                    .get(params[0].as_str().unwrap())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "ledger.getAccountBlockByHash" => self
+                    .blocks
+                    .get(params[0].as_str().unwrap())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "ledger.getUnreceivedBlocksByAddress" => {
+                    let address = params[0].as_str().unwrap();
+                    let list: Vec<Value> = if params[1].as_u64() == Some(0) {
+                        self.unreceived
+                            .get(address)
+                            .into_iter()
+                            .flatten()
+                            .map(|hash| self.blocks[hash].clone())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    json!({"list": list, "count": list.len(), "more": false})
+                }
+                "ledger.getAccountBlocksByHeight" => json!({"list": []}),
+                "embedded.plasma.getRequiredPoWForAccountBlock" => json!({
+                    "availablePlasma": 10_000_000u64, "basePlasma": 21_000,
+                    "requiredDifficulty": 0, "requiredFusedPlasma": 21_000}),
+                "embedded.ptlc.getById" => return Err("data non existent"),
+                "ledger.publishRawTransaction" => {
+                    let mut block = params[0].clone();
+                    block["confirmationDetail"] = self.detail();
+                    let hash = block["hash"].as_str().unwrap().to_owned();
+                    let address = block["address"].as_str().unwrap().to_owned();
+                    if block["blockType"].as_u64() == Some(3) {
+                        let from = block["fromBlockHash"].as_str().unwrap().to_owned();
+                        let pending = self.unreceived.entry(address.clone()).or_default();
+                        if let Some(index) = pending.iter().position(|hash| *hash == from) {
+                            pending.remove(index);
+                            self.receives += 1;
+                            let left = self.still_to_come.entry(address.clone()).or_default();
+                            if *left > 0 {
+                                *left -= 1;
+                                self.payout(&address);
+                            }
+                        }
+                    }
+                    self.frontiers.insert(address, block.clone());
+                    self.blocks.insert(hash, block);
+                    Value::Null
+                }
+                _ => return Err("unknown method"),
+            })
+        }
+    }
+
+    fn serve(node: Arc<Mutex<Node>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let outcome = node.lock().unwrap().handle(method, &request["params"]);
+                let response = match outcome {
+                    Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+                    Err(message) => json!({"jsonrpc": "2.0", "id": request["id"],
+                                           "error": {"code": -32000, "message": message}}),
+                };
+                let text = response.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        url
+    }
+
+    fn now() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+
+    /// The round in which Alice prepares her long Create, with `flood`
+    /// payouts streamed to her account one after another.
+    fn create_round(flood: u32) -> (usize, u32) {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (alice_dir, bob_dir, mail) = (directory(), directory(), directory());
+        let alice_keys = Keystore::generate(&alice_dir, Role::Alice, &[0x11; 32], None).unwrap();
+        let bob_keys = Keystore::generate(&bob_dir, Role::Bob, &[0x22; 32], None).unwrap();
+        let (alice, bob) = (alice_keys.card(), bob_keys.card());
+        let start = now();
+        let terms = Terms::V1a(Agreement {
+            version: VERSION,
+            session: [0x5e; 32],
+            chain_id: 69,
+            genesis: GENESIS,
+            confirmations: 1,
+            alice: Party {
+                identity: alice.identity,
+                account: alice.account,
+            },
+            bob: Party {
+                identity: bob.identity,
+                account: bob.account,
+            },
+            adaptor: alice.adaptor.unwrap(),
+            long: Leg {
+                token: TOKEN,
+                amount: 100,
+                lock_key: alice.lock_key,
+                expiry: start + 7_200,
+            },
+            short: Leg {
+                token: TOKEN,
+                amount: 100,
+                lock_key: bob.lock_key,
+                expiry: start + 3_600,
+            },
+            timing: Timing {
+                confirm: 40,
+                skew: 10,
+                alice_window: 90,
+                bob_window: 40,
+            },
+        });
+        terms.validate().unwrap();
+        let alice_address = encode::address(&alice.account);
+        if flood > 0 {
+            let mut node = node.lock().unwrap();
+            node.payout(&alice_address);
+            node.still_to_come.insert(alice_address.clone(), flood - 1);
+        }
+        let client = || NomClient::new(&url, Limits::default()).unwrap();
+        let mut alice_rt = Runtime::new(
+            SessionJournal::create(&alice_dir, Role::Alice, terms.clone()).unwrap(),
+            alice_keys,
+            client(),
+            None,
+            Mailbox::open(&mail, Role::Alice).unwrap(),
+        )
+        .unwrap();
+        let mut bob_rt = Runtime::new(
+            SessionJournal::create(&bob_dir, Role::Bob, terms).unwrap(),
+            bob_keys,
+            client(),
+            None,
+            Mailbox::open(&mail, Role::Bob).unwrap(),
+        )
+        .unwrap();
+        for round in 1..=40 {
+            let at = now();
+            node.lock().unwrap().now = at as u64;
+            let _ = alice_rt.round(at);
+            let prepared = alice_rt
+                .journal
+                .prepared_sends()
+                .iter()
+                .any(|send| send.intent == Intent::CreateLong);
+            let _ = alice_rt.take_notes();
+            if prepared {
+                return (round, node.lock().unwrap().receives);
+            }
+            let _ = bob_rt.round(at);
+            let _ = bob_rt.take_notes();
+        }
+        (usize::MAX, node.lock().unwrap().receives)
+    }
+
+    /// Without the fix, eight streamed payouts held Alice's long Create back
+    /// for eight rounds. Now the Create goes first and the payouts wait: at
+    /// most a receive already in flight delays it, by one round.
+    #[test]
+    fn a_stream_of_payouts_does_not_hold_back_a_send() {
+        let (quiet, _) = create_round(0);
+        let (flooded, _) = create_round(8);
+        assert_ne!(quiet, usize::MAX, "the Create was never prepared");
+        assert!(
+            flooded <= quiet + 1,
+            "prepared in round {flooded}, {quiet} without payouts"
+        );
+    }
+}
