@@ -25,18 +25,24 @@ use crate::{
     session::wire::hex,
 };
 
+/// The oldest Bitcoin Core release a runtime accepts, as `getnetworkinfo`
+/// numbers it: 28.0, the first whose `submitpackage` takes `maxfeerate`.
+pub const MIN_VERSION: u64 = 280_000;
+
 /// What bounds the fee of a transaction the engine broadcasts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FeeLimit {
-    /// The node's own `maxfeerate`, 0.1 BTC/kvB unless the call names
-    /// another. Alice's funding transaction keeps it: her wallet set its fee.
+    /// The RPC's built-in fee-rate ceiling (`maxfeerate`), 0.1 BTC/kvB when
+    /// the call names none. Alice's funding keeps it, since her wallet chose
+    /// its fee, and so does a child sent alone, whose fee the engine chose:
+    /// it is a backstop against a bump gone wrong.
     Node,
-    /// The engine's limits alone. A claim or refund pays the fee both
-    /// parties signed, which Bob's `fee_sat_at_most` bounds, and a child
-    /// pays at most `--claim-bump-max-sat`. The node's ceiling would refuse
-    /// such a spend for good, because nothing can lower its fee: a claim of
-    /// 161 vB paying more than 1,610,000 sat would never go out, and Alice
-    /// would refund after `L`.
+    /// No fee-rate ceiling. A claim or refund pays the fee both parties
+    /// signed, which Bob's `fee_sat_at_most` bounds. The ceiling would
+    /// refuse such a spend for good, because nothing can lower its fee: a
+    /// claim of 161 vB paying more than 1,610,000 sat would never go out,
+    /// and Alice would refund after `L`. A fee below the relay floor is
+    /// still refused, as before.
     Engine,
 }
 
@@ -239,6 +245,14 @@ impl BitcoinClient {
     /// Whether the node keeps a synced transaction index. Without one,
     /// `getrawtransaction` cannot find a confirmed transaction outside the
     /// mempool, so a confirmed claim or refund would read as unknown.
+    /// The node's release, as `getnetworkinfo` numbers it: 320100 for
+    /// 32.1.0.
+    pub fn version(&self) -> Result<u64, BitcoinRpcError> {
+        self.call("getnetworkinfo", json!([]))?["version"]
+            .as_u64()
+            .ok_or(BitcoinRpcError::Response)
+    }
+
     pub fn transaction_index_ready(&self) -> Result<bool, BitcoinRpcError> {
         let indexes = self.call("getindexinfo", json!(["txindex"]))?;
         Ok(indexes["txindex"]["synced"] == json!(true))
@@ -363,9 +377,10 @@ impl BitcoinClient {
     /// Submit a parent and its child together, so that the child's fee can
     /// carry a parent the node refuses on its own, for instance one below
     /// the relay floor. The call succeeds even when the package does not,
-    /// so its `package_msg` is checked. Both are the engine's own spends,
-    /// so the node's fee-rate ceiling is lifted, as [`FeeLimit::Engine`]
-    /// explains.
+    /// so its `package_msg` is checked. The ceiling applies to each
+    /// transaction, and the parent is a claim or refund, so it is lifted as
+    /// [`FeeLimit::Engine`] explains; the child pays at most
+    /// `--bump-max-sat`. Needs Bitcoin Core 28.0 or later.
     pub fn submit_package(&self, transactions: &[&[u8]]) -> Result<(), BitcoinRpcError> {
         let hexes: Vec<String> = transactions
             .iter()
@@ -721,9 +736,9 @@ mod tests {
         (url, handle)
     }
 
-    /// A claim, refund or child goes out without the node's fee-rate
-    /// ceiling, whose 0.1 BTC/kvB would refuse a fee both parties agreed
-    /// on. Alice's funding keeps it.
+    /// A claim or refund, alone or in a package, goes out without the RPC's
+    /// fee-rate ceiling, whose 0.1 BTC/kvB would refuse a fee both parties
+    /// agreed on. Alice's funding and a lone child keep it.
     #[test]
     fn the_engine_s_own_spends_lift_the_node_s_fee_ceiling() {
         let cookie = directory().join(".cookie");
@@ -769,6 +784,29 @@ mod tests {
             Value::Null
         );
         node.join().unwrap();
+    }
+
+    /// The node's release comes from `getnetworkinfo`; an answer without
+    /// one is refused.
+    #[test]
+    fn the_node_s_release_is_read_from_its_network_info() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let version = |answer| {
+            let (url, node) = answering("__cookie__:node", answer);
+            let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+            let version = client.version();
+            assert_eq!(node.join().unwrap()["method"], "getnetworkinfo");
+            version
+        };
+        assert_eq!(
+            version(json!({"version": 320100, "subversion": "/Satoshi:32.1.0/"})).unwrap(),
+            320_100
+        );
+        assert!(matches!(
+            version(json!({"subversion": "/Satoshi:32.1.0/"})),
+            Err(BitcoinRpcError::Response)
+        ));
     }
 
     #[test]

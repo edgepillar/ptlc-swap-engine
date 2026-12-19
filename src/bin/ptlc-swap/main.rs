@@ -707,8 +707,14 @@ fn run(options: &Options) -> Result<(), Failure> {
     };
     let bitcoin = bitcoin_client(options)?;
     let terms = journal.session().terms();
-    let mut runtime = Runtime::new(journal, keys, client, bitcoin, mailbox)
-        .map_err(|error| fail("runtime", error))?;
+    let mut runtime =
+        Runtime::new(journal, keys, client, bitcoin, mailbox).map_err(|error| match error {
+            RuntimeError::BitcoinVersion(version) => format!(
+                "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
+                 or later"
+            ),
+            error => fail("runtime", error),
+        })?;
     if let Some(feerate) = options.0.get("bump-feerate") {
         let Terms::V1b(agreement) = &terms else {
             return Err("only a v1b swap has a Bitcoin spend to bump".into());

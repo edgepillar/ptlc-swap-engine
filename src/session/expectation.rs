@@ -68,8 +68,8 @@ pub enum Expectation {
         receive_sat: u64,
         /// The claim fee, which Bob pays from the output. The least keeps
         /// the claim relayable; the most limits what goes to miners. The
-        /// runtime broadcasts the claim without the node's fee-rate
-        /// ceiling, so any fee in this range goes out.
+        /// runtime broadcasts the claim without the RPC's fee-rate ceiling,
+        /// so a high fee in this range is not refused for its rate.
         fee_sat_at_least: u64,
         fee_sat_at_most: u64,
         /// The NoM entry, which Bob funds.

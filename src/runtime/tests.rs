@@ -222,6 +222,18 @@ fn account_seeds_come_from_private_files() {
     assert!(matches!(read_seed(&link), Err(KeystoreError::Storage(_))));
 }
 
+/// Only a claim or refund, whose fee the agreement fixes, goes out without
+/// the RPC's fee-rate ceiling; Alice's wallet-built funding keeps it.
+#[test]
+fn only_claims_and_refunds_lift_the_fee_ceiling() {
+    use crate::{btc::FeeLimit, session::Intent};
+
+    assert_eq!(super::fee_limit(Intent::ClaimBitcoin), FeeLimit::Engine);
+    assert_eq!(super::fee_limit(Intent::RefundBitcoin), FeeLimit::Engine);
+    assert_eq!(super::fee_limit(Intent::FundBitcoin), FeeLimit::Node);
+    assert_eq!(super::fee_limit(Intent::CreateShort), FeeLimit::Node);
+}
+
 /// A v1b session runs only with the keystore whose output key its claim
 /// or refund pays: the runtime does not rely on `accept` alone to bind it.
 #[test]

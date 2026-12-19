@@ -405,8 +405,9 @@ pub struct BitcoinTiming {
     pub btc_confirm: u64,
     /// Time Bob needs, beyond one NoM confirmation margin after `E`, to get
     /// his claim confirmed before `L`. It covers skew. The agreement checks
-    /// only that it exceeds `skew`: Alice chooses it, and Bob's
-    /// `answer_at_least` decides whether `L - E` leaves him enough.
+    /// that it exceeds `skew` and fits before `L`, not that it is enough:
+    /// Alice chooses it, and Bob's `answer_at_least` decides whether
+    /// `L - E` leaves him enough.
     pub btc_window: u64,
 }
 

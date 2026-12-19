@@ -128,6 +128,9 @@ pub enum RuntimeError {
     /// The chain watch file beside the journal is not private or not
     /// well formed.
     ChainWatch,
+    /// The Bitcoin node is older than [`crate::btc::MIN_VERSION`]; its
+    /// release number is given.
+    BitcoinVersion(u64),
 }
 
 impl RuntimeError {
@@ -993,7 +996,7 @@ impl<T: Transport> Runtime<T> {
         if packaged {
             node.submit_package(&[&bytes, &signed])?;
         } else {
-            node.send_raw(&signed, FeeLimit::Engine)?;
+            node.send_raw(&signed, FeeLimit::Node)?;
         }
         let spend_name = match intent {
             Intent::RefundBitcoin => "refund",
@@ -1623,15 +1626,10 @@ impl<T: Transport> Runtime<T> {
         self.record(Event::Tick, at).unwrap_or(false)
     }
 
-    /// Broadcast a prepared Bitcoin send. Only Alice's funding, whose fee
-    /// her wallet chose, stays under the node's fee-rate ceiling.
+    /// Broadcast a prepared Bitcoin send under [`fee_limit`].
     fn rebroadcast(&mut self, transaction: &[u8], intent: Intent) {
-        let limit = match intent {
-            Intent::FundBitcoin => FeeLimit::Node,
-            _ => FeeLimit::Engine,
-        };
         if let Some(node) = &self.bitcoin
-            && let Err(error) = node.send_raw(transaction, limit)
+            && let Err(error) = node.send_raw(transaction, fee_limit(intent))
         {
             self.notes.push(format!("broadcast refused: {error:?}"));
         }
@@ -2461,9 +2459,21 @@ pub(crate) fn funding_to_restore<'a>(
         .find(|send| send.intent == Intent::FundBitcoin && send.hash == *txid)
 }
 
+/// What bounds the fee of a prepared Bitcoin send. Only a claim or refund,
+/// whose fee the agreement fixes, goes out without the RPC's fee-rate
+/// ceiling; any other send, Alice's wallet-built funding among them, keeps
+/// it.
+pub(crate) fn fee_limit(intent: Intent) -> FeeLimit {
+    match intent {
+        Intent::ClaimBitcoin | Intent::RefundBitcoin => FeeLimit::Engine,
+        _ => FeeLimit::Node,
+    }
+}
+
 /// Refuse a NoM node on mainnet, or on another chain or genesis than the
 /// agreement names, and for v1b a Bitcoin node on another network or
-/// genesis, or one whose transaction index is not ready.
+/// genesis. A runtime also refuses a Bitcoin node whose transaction index
+/// is not ready, or one older than [`crate::btc::MIN_VERSION`].
 pub(crate) fn check_nodes(
     terms: &Terms,
     client: &NomClient,
@@ -2484,6 +2494,12 @@ pub(crate) fn check_nodes(
             || (index && !node.transaction_index_ready()?)
         {
             return Err(RuntimeError::Network);
+        }
+        if index {
+            let version = node.version()?;
+            if version < crate::btc::MIN_VERSION {
+                return Err(RuntimeError::BitcoinVersion(version));
+            }
         }
     }
     Ok(())
