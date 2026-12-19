@@ -112,16 +112,38 @@ impl Transport for Mailbox {
         names.sort();
         let mut envelopes = Vec::new();
         for name in names {
-            let mut bytes = Vec::new();
-            OpenOptions::new()
+            // One entry that is not a regular file, such as a FIFO, a link
+            // or a directory, is skipped: it must neither block the round
+            // nor fail every receive.
+            let read = OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(directory.join(&name))?
-                .take(MAX_ENVELOPE as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            self.read.insert(name);
-            if let Ok(envelope) = Envelope::from_json(&bytes) {
-                envelopes.push(envelope);
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(directory.join(&name))
+                .and_then(|file| {
+                    if !file.metadata()?.is_file() {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                    let mut bytes = Vec::new();
+                    file.take(MAX_ENVELOPE as u64 + 1).read_to_end(&mut bytes)?;
+                    Ok(bytes)
+                });
+            match read {
+                Ok(bytes) => {
+                    self.read.insert(name);
+                    if let Ok(envelope) = Envelope::from_json(&bytes) {
+                        envelopes.push(envelope);
+                    }
+                }
+                // Never a message: skipped from now on.
+                Err(error)
+                    if error.kind() == io::ErrorKind::InvalidInput
+                        || error.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    self.read.insert(name);
+                }
+                // A passing error, such as too many open files: read it
+                // again next time.
+                Err(_) => {}
             }
         }
         Ok(envelopes)

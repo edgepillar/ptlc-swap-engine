@@ -344,6 +344,38 @@ fn envelope(role: Role, sequence: u64, body: Body) -> Envelope {
     Envelope::seal(&identity(role), &terms(), role, sequence, body).unwrap()
 }
 
+/// An inbox entry that is not a regular file is skipped: a FIFO does not
+/// block the round, and a link or a directory does not fail the receive. A
+/// genuine message beside them still arrives.
+#[test]
+fn a_mailbox_skips_entries_that_are_not_files() {
+    let root = directory();
+    let mut alice = Mailbox::open(&root, Role::Alice).unwrap();
+    let mut bob = Mailbox::open(&root, Role::Bob).unwrap();
+    let inbox = root.join("to-bob");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(inbox.join("00-fifo.json"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::create_dir(inbox.join("01-directory.json")).unwrap();
+    std::os::unix::fs::symlink("/dev/null", inbox.join("02-link.json")).unwrap();
+    let offer = envelope(
+        Role::Alice,
+        0,
+        Body::Offer {
+            agreement: Box::new(terms()),
+        },
+    );
+    alice.send(&offer).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(bob.receive().unwrap(), [offer]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(bob.receive().unwrap(), []);
+}
+
 #[test]
 fn mailboxes_deliver_each_message_once() {
     let root = directory();
@@ -1239,6 +1271,19 @@ mod reorganizations {
         assert!(ChainWatch::default().recheck(&moved).unwrap().holds());
     }
 
+    /// A send the node keeps refusing is replaced after 3 refusals, then
+    /// after twice as many each time, so its replacements cannot fill the
+    /// journal.
+    #[test]
+    fn replacements_back_off() {
+        use crate::runtime::replace_after;
+        assert_eq!(
+            (0..7).map(replace_after).collect::<Vec<_>>(),
+            [3, 6, 12, 24, 48, 96, 96]
+        );
+        assert_eq!(replace_after(100), 96);
+    }
+
     /// Only Alice broadcasts a lost funding again, and only her own
     /// prepared funding with that txid.
     #[test]
@@ -1254,6 +1299,7 @@ mod reorganizations {
             signed: vec![hash[0]],
             confirmed: false,
             prepared_at: 0,
+            replaced: 0,
         };
         let prepared = [
             send(Intent::RefundBitcoin, [1; 32]),

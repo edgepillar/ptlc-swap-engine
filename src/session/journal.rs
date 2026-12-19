@@ -148,6 +148,24 @@ fn read_frame(bytes: &[u8]) -> Result<Frame<'_>, JournalError> {
     })
 }
 
+/// The size of a page a file system writes whole.
+const PAGE: usize = 4096;
+
+/// Whether the frame from `start` to `end` lost its later pages: `bytes`
+/// are zero from a page boundary inside the frame to their end, and that
+/// boundary comes no later than the frame's digest. A frame that was
+/// written whole ends in its digest, which is never all zeros, so damage
+/// to such a frame is still refused, and so is a shorter frame followed by
+/// zeros that another write left.
+fn zeroed_from_a_page(bytes: &[u8], start: usize, end: usize) -> bool {
+    let written = bytes
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .map_or(0, |last| last + 1);
+    let boundary = written.next_multiple_of(PAGE);
+    start < boundary && boundary + 32 <= end && end <= bytes.len()
+}
+
 /// What the bytes of a journal replay to.
 pub(in crate::session) struct Replayed {
     pub(in crate::session) session: Session,
@@ -192,6 +210,14 @@ pub(in crate::session) fn replay(bytes: &[u8]) -> Result<Replayed, JournalError>
         let length = (payload.len() as u32).to_be_bytes();
         let expected = link(&tail, &length, payload);
         if digest != expected {
+            // A power loss can keep a write's length but not all of its
+            // pages, which then read as zeros. Such a last frame was never
+            // synced, so nothing acted on it: it is an interrupted write.
+            let start = bytes.len() - unread.len();
+            let end = bytes.len() - rest.len();
+            if zeroed_from_a_page(bytes, start, end) {
+                break;
+            }
             return Err(JournalError::Invalid);
         }
         match &mut session {
@@ -256,6 +282,8 @@ pub struct PreparedSend {
     pub confirmed: bool,
     /// When it was first prepared, as journaled.
     pub prepared_at: i64,
+    /// How often it was replaced, as journaled.
+    pub replaced: u32,
 }
 
 impl Effects {
@@ -272,6 +300,7 @@ impl Effects {
                 signed: signed.clone(),
                 confirmed: false,
                 prepared_at: now,
+                replaced: 0,
             }),
             Event::Replaced {
                 intent,
@@ -283,6 +312,7 @@ impl Effects {
                     if send.intent == *intent && send.hash == *old {
                         send.hash = *hash;
                         send.signed = signed.clone();
+                        send.replaced += 1;
                     }
                 }
             }
@@ -377,8 +407,12 @@ impl SessionJournal {
         let discarded = bytes.len() - length;
         if discarded > 0 {
             file.set_len(length as u64)?;
-            file.sync_all()?;
         }
+        // A process killed after a write but before its sync leaves the
+        // frame in the page cache. Replaying it here may lead to acting on
+        // it, so it must reach the disk first: a power loss could otherwise
+        // lose a decision that was already published.
+        file.sync_all()?;
         let journal = Self {
             path,
             directory,
