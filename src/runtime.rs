@@ -11,8 +11,9 @@
 //!   fused plasma, signed, journaled as `Prepared` with its exact wire bytes,
 //!   and then published. While the session still requests it, those bytes are
 //!   published again; the runtime never signs a second block for one intent.
-//!   It prepares a new block only when every requested send it prepared
-//!   earlier is known to the node, so blocks keep their heights.
+//!   It prepares a new block only when the node holds every requested send
+//!   it prepared earlier, confirmed or in its pool, so blocks keep their
+//!   heights.
 //! - **Observation.** Entries, confirmations, peer messages and the
 //!   recipient's Unlock sends are read and fed to the session as events.
 //!
@@ -1135,8 +1136,9 @@ impl<T: Transport> Runtime<T> {
         Ok(changed)
     }
 
-    /// Whether every send the session still requests and this runtime
-    /// prepared is known to the node, so a new block can follow it.
+    /// Whether the node holds every send the session still requests and this
+    /// runtime prepared, confirmed or in its pool, so a new block can follow
+    /// it.
     fn ready_to_prepare(&self) -> Result<bool, RuntimeError> {
         self.ready_to_prepare_except(None)
     }
@@ -1147,7 +1149,7 @@ impl<T: Transport> Runtime<T> {
         // should the node drop the receive, it refuses the send, which is
         // then replaced. Only a receive the node does not know holds it up.
         if let Some(hash) = self.receiving
-            && self.client.account_block(&hash)?.is_none()
+            && !self.holds(&hash)?
         {
             return Ok(false);
         }
@@ -1171,7 +1173,7 @@ impl<T: Transport> Runtime<T> {
             if !send.confirmed
                 && !on_bitcoin(send.intent)
                 && requested.contains(&send.intent)
-                && self.client.account_block(&send.hash)?.is_none()
+                && !self.holds(&send.hash)?
             {
                 return Ok(false);
             }
@@ -1329,10 +1331,11 @@ impl<T: Transport> Runtime<T> {
     }
 
     /// Publish a journaled block again. After `REPLACE_AFTER` rounds in which
-    /// the node refused it and does not hold it, sign a replacement on the
-    /// current frontier. The two blocks cannot both execute: the replacement
-    /// takes the refused block's height, or a later one once that height is
-    /// taken.
+    /// the node refused it and holds it neither confirmed nor in its pool
+    /// ([`Runtime::holds`]), sign a replacement on the current frontier. The
+    /// two blocks cannot both execute: the original is not on the chain the
+    /// replacement is built on, so the replacement takes its height, or a
+    /// later one once that height is taken.
     fn republish_or_replace(
         &mut self,
         publish: Publish,
@@ -1627,12 +1630,15 @@ impl<T: Transport> Runtime<T> {
             .ok()
             .and_then(|block| block["hash"].as_str().map(str::to_owned))
             .unwrap_or_default();
+        // A block the node still holds in its pool is no refusal, whatever
+        // the publish answered: a replacement would be built on top of it,
+        // and both would execute.
         let known = crate::rpc::as_hex::<32>(&hash)
             .ok()
-            .map(|hash| self.client.account_block(&hash));
+            .map(|hash| self.holds(&hash));
         match known {
-            Some(Ok(Some(_))) => Delivery::Accepted,
-            Some(Ok(None)) if matches!(error, NomError::Rpc { .. }) => {
+            Some(Ok(true)) => Delivery::Accepted,
+            Some(Ok(false)) if matches!(error, NomError::Rpc { .. }) => {
                 self.notes.push(format!("publish refused: {error:?}"));
                 Delivery::Refused
             }
@@ -1720,6 +1726,8 @@ impl<T: Transport> Runtime<T> {
             }
         };
         let mut changed = false;
+        let required = self.terms.confirmations();
+        let mut first_shallow = None;
         loop {
             let blocks = self
                 .client
@@ -1727,6 +1735,13 @@ impl<T: Transport> Runtime<T> {
             let count = blocks.len() as u64;
             for block in blocks {
                 next = next.max(block.height + 1);
+                if !block
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|confirmation| confirmation.confirmations >= required)
+                {
+                    first_shallow.get_or_insert(block.height);
+                }
                 let Some(receive) = json(&block) else {
                     continue;
                 };
@@ -1750,7 +1765,9 @@ impl<T: Transport> Runtime<T> {
                 break;
             }
         }
-        self.contract_scan = Some((id, next));
+        // A reorganization can put a different receive at a height read
+        // before, so read again every block not yet deep enough to stay.
+        self.contract_scan = Some((id, first_shallow.unwrap_or(next)));
         Ok(changed)
     }
 
@@ -1822,37 +1839,50 @@ impl<T: Transport> Runtime<T> {
 
     /// A receive of `from` among this account's blocks still in the pool,
     /// read from its frontier back.
-    fn receive_in_pool(
-        &self,
-        address: &Address,
-        from: &Hash,
-    ) -> Result<Option<Hash>, RuntimeError> {
+    fn receive_in_pool(&self, from: &Hash) -> Result<Option<Hash>, RuntimeError> {
         let from = crate::nom::encode::hex(from);
-        let mut block = self.client.frontier_account_block(address)?;
-        for _ in 0..POOL_DEPTH {
-            let Some(current) = block else {
-                return Ok(None);
-            };
-            let Some(fields) = json(&current) else {
-                return Ok(None);
-            };
-            if current.confirmation.is_some() {
-                return Ok(None);
-            }
-            if fields["blockType"].as_u64() == Some(USER_RECEIVE)
-                && fields["fromBlockHash"].as_str() == Some(from.as_str())
-            {
-                return Ok(Some(current.hash));
-            }
-            let Some(previous) = fields["previousHash"]
-                .as_str()
-                .and_then(|hash| crate::rpc::as_hex::<32>(hash).ok())
-            else {
-                return Ok(None);
-            };
-            block = self.client.account_block(&previous)?;
+        let pending = self.pooled(|block| {
+            block.confirmation.is_none()
+                && json(block).is_some_and(|fields| {
+                    fields["blockType"].as_u64() == Some(USER_RECEIVE)
+                        && fields["fromBlockHash"].as_str() == Some(from.as_str())
+                })
+        })?;
+        Ok(pending.map(|block| block.hash))
+    }
+
+    /// Whether the node holds our block `hash`, confirmed or still in its
+    /// pool. `ledger.getAccountBlockByHash` reads only blocks a momentum
+    /// has confirmed, while an account's blocks by height include the pool.
+    fn holds(&self, hash: &Hash) -> Result<bool, RuntimeError> {
+        if self.client.account_block(hash)?.is_some() {
+            return Ok(true);
         }
-        Ok(None)
+        Ok(self.pooled(|block| block.hash == *hash)?.is_some())
+    }
+
+    /// The topmost of this account's last [`POOL_DEPTH`] blocks, read with
+    /// the pool, for which `wanted` holds.
+    fn pooled(
+        &self,
+        wanted: impl Fn(&ObservedBlock) -> bool,
+    ) -> Result<Option<ObservedBlock>, RuntimeError> {
+        let address = self.keys.account().address();
+        let Some(frontier) = self.client.frontier_account_block(&address)? else {
+            return Ok(None);
+        };
+        if wanted(&frontier) {
+            return Ok(Some(frontier));
+        }
+        let top = frontier.height;
+        if top <= 1 {
+            return Ok(None);
+        }
+        let start = top.saturating_sub(POOL_DEPTH as u64).max(1);
+        let blocks = self
+            .client
+            .account_blocks_by_height(&address, start, top - start)?;
+        Ok(blocks.into_iter().rev().find(|block| wanted(block)))
     }
 
     /// The token and amount of each leg whose entry pays this party.
@@ -1918,6 +1948,8 @@ impl<T: Transport> Runtime<T> {
                     self.receive_misses = 0;
                 }
                 Some(_) => return Ok(true),
+                // `getAccountBlockByHash` reads only confirmed blocks.
+                None if self.pooled(|block| block.hash == hash)?.is_some() => return Ok(true),
                 // As with a refused send, give the node a few rounds before
                 // signing the receive again on the current frontier.
                 None if self.receive_misses + 1 < REPLACE_AFTER => {
@@ -1983,7 +2015,7 @@ impl<T: Transport> Runtime<T> {
         // After a restart, a receive of ours may already wait in the pool:
         // the node links a send to its receive only once a momentum holds
         // both. Wait for it rather than sign a second one.
-        if let Some(pending) = self.receive_in_pool(&address, &from)? {
+        if let Some(pending) = self.receive_in_pool(&from)? {
             self.receiving = Some(pending);
             return Ok(true);
         }
@@ -2024,9 +2056,9 @@ pub(crate) fn redelivery_due(delivered_at: &mut Option<i64>, now: i64, done: boo
 /// Whether the contract executed a Reclaim of ours whose entry is gone, from
 /// the node's view of the Reclaim send. A Reclaim carries no funds, so the
 /// contract's receive block holds a send back to `funder` exactly when the
-/// contract executed the call. A Reclaim the node does not hold, or holds
-/// unconfirmed, did not remove the entry: the contract receives only
-/// confirmed sends, and it will refuse this one. `None` while the contract
+/// contract executed the call. A Reclaim no momentum has confirmed, which
+/// `getAccountBlockByHash` does not return, did not remove the entry: the
+/// contract receives only confirmed sends, and it will refuse this one. `None` while the contract
 /// has not received the confirmed send yet: the node links a send to its
 /// receive only once a momentum holds the receive.
 pub(crate) fn reclaim_verdict(block: Option<&ObservedBlock>, funder: &str) -> Option<bool> {

@@ -1509,10 +1509,9 @@ mod payouts {
     }
 }
 
-/// A stream of PTLC contract payouts to a party's account, from entries
-/// anyone can create and unlock for it, must not hold back the party's next
-/// NoM send. A fake node answers the runtime's calls.
-mod payout_stream {
+/// Runtimes against a fake NoM node that answers their JSON-RPC calls: a
+/// stream of payouts, blocks held in the pool, and the contract's chain.
+mod fake_node {
     use std::{
         collections::HashMap,
         io::{BufRead, BufReader, Read, Write},
@@ -1530,7 +1529,7 @@ mod payout_stream {
         nom::{PTLC_CONTRACT, client::NomClient, encode},
         runtime::{Runtime, keystore::Keystore, mailbox::Mailbox},
         session::{
-            Intent, Role,
+            Intent, LegId, Role,
             agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
             journal::SessionJournal,
             tests::directory,
@@ -1553,6 +1552,16 @@ mod payout_stream {
         /// sender address.
         creates: HashMap<String, Value>,
         entries: HashMap<String, Value>,
+        /// Published blocks stay in the pool: the frontier and the blocks by
+        /// height show them, `getAccountBlockByHash` does not, and the node
+        /// refuses to take one of them again, as go-zenon does while its
+        /// acknowledgement rule cannot be read.
+        pool_only: bool,
+        pool: Vec<Value>,
+        published: Vec<Value>,
+        refused: u32,
+        /// The contract's own chain, as its blocks by height read it.
+        contract: Vec<Value>,
     }
 
     impl Node {
@@ -1607,7 +1616,42 @@ mod payout_stream {
                     };
                     json!({"list": list, "count": list.len(), "more": false})
                 }
-                "ledger.getAccountBlocksByHeight" => json!({"list": []}),
+                "ledger.getAccountBlocksByHeight" => {
+                    let address = params[0].as_str().unwrap();
+                    let (from, count) = (params[1].as_u64().unwrap(), params[2].as_u64().unwrap());
+                    let blocks = if address == encode::address(&PTLC_CONTRACT) {
+                        &self.contract
+                    } else {
+                        &self.pool
+                    };
+                    let list: Vec<Value> = blocks
+                        .iter()
+                        .filter(|block| {
+                            let height = block["height"].as_u64().unwrap();
+                            block["address"] == address && height >= from && height < from + count
+                        })
+                        .cloned()
+                        .collect();
+                    json!({"list": list, "count": list.len()})
+                }
+                "ledger.publishRawTransaction" if self.pool_only => {
+                    let block = params[0].clone();
+                    if self
+                        .pool
+                        .iter()
+                        .any(|pooled| pooled["hash"] == block["hash"])
+                    {
+                        self.refused += 1;
+                        return Err(
+                            "momentum-acknowledged recency rule unreadable at the frontier",
+                        );
+                    }
+                    let address = block["address"].as_str().unwrap().to_owned();
+                    self.published.push(block.clone());
+                    self.frontiers.insert(address, block.clone());
+                    self.pool.push(block);
+                    Value::Null
+                }
                 "embedded.plasma.getRequiredPoWForAccountBlock" => json!({
                     "availablePlasma": 10_000_000u64, "basePlasma": 21_000,
                     "requiredDifficulty": 0, "requiredFusedPlasma": 21_000}),
@@ -1695,16 +1739,9 @@ mod payout_stream {
             .as_secs() as i64
     }
 
-    /// The round in which Alice prepares her long Create, with `flood`
-    /// payouts streamed to her account one after another.
-    /// The round in which `party` prepares its Create, with `flood` payouts
-    /// streamed to its account one after another.
-    fn create_round(party: Role, flood: u32) -> (usize, u32) {
-        let node = Arc::new(Mutex::new(Node {
-            now: now() as u64,
-            ..Node::default()
-        }));
-        let url = serve(node.clone());
+    /// Alice and Bob on the node at `url`, agreed on a v1a swap. The node
+    /// makes the long entry from Alice's Create, so that Bob funds his leg.
+    fn parties(node: &Arc<Mutex<Node>>, url: &str) -> (Runtime<Mailbox>, Runtime<Mailbox>) {
         let (alice_dir, bob_dir, mail) = (directory(), directory(), directory());
         let alice_keys = Keystore::generate(&alice_dir, Role::Alice, &[0x11; 32], None).unwrap();
         let bob_keys = Keystore::generate(&bob_dir, Role::Bob, &[0x22; 32], None).unwrap();
@@ -1746,8 +1783,6 @@ mod payout_stream {
         });
         terms.validate().unwrap();
         let alice_address = encode::address(&alice.account);
-        let bob_address = encode::address(&bob.account);
-        // Alice's Create makes the long entry, so that Bob funds his leg.
         node.lock().unwrap().creates.insert(
             alice_address.clone(),
             json!({
@@ -1757,12 +1792,45 @@ mod payout_stream {
                 "expirationTime": start + 7_200,
                 "pointType": 1,
                 "pointLock": STANDARD.encode(alice.lock_key),
-                "destination": bob_address,
+                "destination": encode::address(&bob.account),
             }),
         );
+        let client = || NomClient::new(url, Limits::default()).unwrap();
+        let alice_rt = Runtime::new(
+            SessionJournal::create(&alice_dir, Role::Alice, terms.clone()).unwrap(),
+            alice_keys,
+            client(),
+            None,
+            Mailbox::open(&mail, Role::Alice).unwrap(),
+        )
+        .unwrap();
+        let bob_rt = Runtime::new(
+            SessionJournal::create(&bob_dir, Role::Bob, terms).unwrap(),
+            bob_keys,
+            client(),
+            None,
+            Mailbox::open(&mail, Role::Bob).unwrap(),
+        )
+        .unwrap();
+        (alice_rt, bob_rt)
+    }
+
+    fn address(runtime: &Runtime<Mailbox>) -> String {
+        encode::address(&runtime.keys.account().address())
+    }
+
+    /// The round in which `party` prepares its Create, with `flood` payouts
+    /// streamed to its account one after another.
+    fn create_round(party: Role, flood: u32) -> (usize, u32) {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url);
         let flooded = match party {
-            Role::Alice => alice_address,
-            Role::Bob => bob_address,
+            Role::Alice => address(&alice_rt),
+            Role::Bob => address(&bob_rt),
         };
         if flood > 0 {
             let mut node = node.lock().unwrap();
@@ -1773,48 +1841,126 @@ mod payout_stream {
             Role::Alice => Intent::CreateLong,
             Role::Bob => Intent::CreateShort,
         };
-        let client = || NomClient::new(&url, Limits::default()).unwrap();
-        let mut alice_rt = Runtime::new(
-            SessionJournal::create(&alice_dir, Role::Alice, terms.clone()).unwrap(),
-            alice_keys,
-            client(),
-            None,
-            Mailbox::open(&mail, Role::Alice).unwrap(),
-        )
-        .unwrap();
-        let mut bob_rt = Runtime::new(
-            SessionJournal::create(&bob_dir, Role::Bob, terms).unwrap(),
-            bob_keys,
-            client(),
-            None,
-            Mailbox::open(&mail, Role::Bob).unwrap(),
-        )
-        .unwrap();
+        let prepared = |runtime: &Runtime<Mailbox>| {
+            runtime
+                .journal
+                .prepared_sends()
+                .iter()
+                .any(|send| send.intent == create)
+        };
         for round in 1..=40 {
             let at = now();
             node.lock().unwrap().now = at as u64;
             let _ = alice_rt.round(at);
             let _ = alice_rt.take_notes();
-            if alice_rt
-                .journal
-                .prepared_sends()
-                .iter()
-                .any(|send| send.intent == create)
-            {
+            if prepared(&alice_rt) {
                 return (round, node.lock().unwrap().receives);
             }
             let _ = bob_rt.round(at);
             let _ = bob_rt.take_notes();
-            if bob_rt
-                .journal
-                .prepared_sends()
-                .iter()
-                .any(|send| send.intent == create)
-            {
+            if prepared(&bob_rt) {
                 return (round, node.lock().unwrap().receives);
             }
         }
         (usize::MAX, node.lock().unwrap().receives)
+    }
+
+    /// `ledger.getAccountBlockByHash` reads only confirmed blocks, and a node
+    /// can refuse to take again a block it already holds in its pool. Such a
+    /// block is no refusal: a replacement would be built on top of it, and
+    /// both would execute. Found by an independent review, which saw Alice
+    /// publish a second Create on top of her first.
+    #[test]
+    fn a_block_held_in_the_pool_is_not_replaced() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            pool_only: true,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url);
+        for _ in 1..=30 {
+            let at = now();
+            node.lock().unwrap().now = at as u64;
+            let _ = alice_rt.round(at);
+            let _ = alice_rt.take_notes();
+            let _ = bob_rt.round(at);
+            let _ = bob_rt.take_notes();
+        }
+        let node = node.lock().unwrap();
+        let creates = node
+            .published
+            .iter()
+            .filter(|block| {
+                block["blockType"] == 2 && block["toAddress"] == encode::address(&PTLC_CONTRACT)
+            })
+            .count();
+        assert_eq!(creates, 1, "the Create was published on top of itself");
+        assert!(node.refused > 0, "the node never refused the pooled Create");
+        assert!(
+            alice_rt
+                .journal
+                .prepared_sends()
+                .iter()
+                .all(|send| send.replaced == 0)
+        );
+    }
+
+    /// A reorganization can put a different contract receive, such as a
+    /// third party's ProxyUnlock, at a height the scan read before. So the
+    /// scan reads again from the first block not yet deep enough to stay,
+    /// as the unlocker's own chain is read again until confirmed. It used
+    /// to resume after the last block it read.
+    #[test]
+    fn the_contract_scan_reads_shallow_blocks_again() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (_, mut bob_rt) = parties(&node, &url);
+        let entry = [0x3e; 32];
+        {
+            let mut node = node.lock().unwrap();
+            let detail = node.detail();
+            node.blocks.insert(
+                encode::hex(&entry),
+                json!({"hash": encode::hex(&entry), "height": 1, "blockType": 2,
+                       "pairedAccountBlock": {"height": 5}, "confirmationDetail": detail}),
+            );
+            for height in 5..=8u64 {
+                let from = format!("{:064x}", 0xf000 + height);
+                node.blocks.insert(
+                    from.clone(),
+                    json!({"hash": from, "height": 1, "blockType": 2, "data": null,
+                           "toAddress": encode::address(&PTLC_CONTRACT)}),
+                );
+                // Blocks 7 and 8 have no momentum yet.
+                let confirmation = if height < 7 {
+                    detail.clone()
+                } else {
+                    Value::Null
+                };
+                node.contract.push(json!({
+                    "hash": format!("{:064x}", 0xc000 + height), "height": height,
+                    "blockType": 5, "fromBlockHash": from,
+                    "address": encode::address(&PTLC_CONTRACT),
+                    "confirmationDetail": confirmation,
+                }));
+            }
+        }
+        bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
+        assert_eq!(bob_rt.contract_scan, Some((entry, 7)));
+        // Once deep enough, the scan moves past them.
+        {
+            let mut node = node.lock().unwrap();
+            let detail = node.detail();
+            for block in &mut node.contract {
+                block["confirmationDetail"] = detail.clone();
+            }
+        }
+        bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
+        assert_eq!(bob_rt.contract_scan, Some((entry, 9)));
     }
 
     /// Without the fix, eight streamed payouts held a party's Create back

@@ -197,7 +197,12 @@ impl BitcoinClient {
             return Err(BitcoinRpcError::Response);
         }
         match &answer["error"] {
-            Value::Null => Ok(answer["result"].clone()),
+            // An answer must carry its result, `null` included: one with
+            // neither a result nor an error is refused, not read as null.
+            Value::Null => answer
+                .get("result")
+                .cloned()
+                .ok_or(BitcoinRpcError::Response),
             error => Err(BitcoinRpcError::Rpc {
                 code: error["code"].as_i64().unwrap_or(0),
                 message: error["message"].as_str().unwrap_or_default().to_owned(),
@@ -645,6 +650,18 @@ mod tests {
 
     /// A node that answers one call with `result` and returns the request.
     fn answering(cookie: &str, result: Value) -> (String, thread::JoinHandle<Value>) {
+        replying(
+            cookie,
+            move |id| json!({"result": result, "error": null, "id": id}),
+        )
+    }
+
+    /// A node that answers one call with what `answer` makes of the call's
+    /// id, and returns the request.
+    fn replying(
+        cookie: &str,
+        answer: impl FnOnce(Value) -> Value + Send + 'static,
+    ) -> (String, thread::JoinHandle<Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let expected = format!("Basic {}", STANDARD.encode(cookie));
@@ -670,7 +687,7 @@ mod tests {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let answer = json!({"result": result, "error": null, "id": request["id"]}).to_string();
+            let answer = answer(request["id"].clone()).to_string();
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
@@ -681,6 +698,31 @@ mod tests {
             request
         });
         (url, handle)
+    }
+
+    /// An answer with neither a result nor an error is refused, while a
+    /// `null` result is still an answer.
+    #[test]
+    fn an_answer_without_a_result_is_refused() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let (url, node) = replying("__cookie__:node", |id| json!({"id": id}));
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        assert!(matches!(
+            client.call("getblockcount", json!([])),
+            Err(BitcoinRpcError::Response)
+        ));
+        node.join().unwrap();
+        let (url, node) = replying(
+            "__cookie__:node",
+            |id| json!({"result": null, "error": null, "id": id}),
+        );
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        assert_eq!(
+            client.call("getblockcount", json!([])).unwrap(),
+            Value::Null
+        );
+        node.join().unwrap();
     }
 
     #[test]

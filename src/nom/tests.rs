@@ -710,3 +710,25 @@ fn unlock_calls_decode_as_the_contract_reads_them() {
     wide[4 + 32] = 1;
     assert_eq!(decode_unlock(&wide), None);
 }
+
+/// A reply with neither a result nor an error is refused. It used to read
+/// as "no such block" and as an accepted publication, so a reclaim's
+/// verdict could be journaled as "not executed" from a broken reply.
+/// `"result": null` is still an answer.
+#[test]
+fn a_reply_without_result_or_error_is_refused() {
+    let bare = json!({"jsonrpc": "2.0", "id": "ID"}).to_string();
+    let null = json!({"jsonrpc": "2.0", "id": "ID", "result": null}).to_string();
+    let (url, server) = serve(vec![bare.clone(), bare, null]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    assert!(matches!(
+        client.account_block(&[1; 32]),
+        Err(NomError::Response)
+    ));
+    let account = Account::from_seed(&mut [2; 32]);
+    let template = Template::receive(position(2), [9; 32]).with_fused_plasma(21_000);
+    let block = account.sign(template).unwrap();
+    assert!(matches!(client.publish(&block), Err(NomError::Response)));
+    assert!(matches!(client.account_block(&[1; 32]), Ok(None)));
+    server.join().unwrap();
+}
