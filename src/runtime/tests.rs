@@ -547,18 +547,23 @@ mod tcp {
         let (listener, _) = listener();
         // Nothing answers in TEST-NET-1; the connect fails or times out.
         let mut alice = TcpTransport::new(listener, "192.0.2.1:9").unwrap();
+        // Sealing signs and is slow in a debug build on a loaded machine,
+        // so the envelopes are made before the clock starts: it times only
+        // the transport.
+        let first = envelope(Role::Alice, 0, Body::Accept);
+        let later: Vec<_> = (1..20)
+            .map(|sequence| envelope(Role::Alice, sequence, Body::Accept))
+            .collect();
         let started = Instant::now();
-        alice.send(&envelope(Role::Alice, 0, Body::Accept)).unwrap();
+        alice.send(&first).unwrap();
         assert!(
             started.elapsed() < TIMEOUT + SLACK,
             "{:?}",
             started.elapsed()
         );
         let started = Instant::now();
-        for sequence in 1..20 {
-            alice
-                .send(&envelope(Role::Alice, sequence, Body::Accept))
-                .unwrap();
+        for envelope in &later {
+            alice.send(envelope).unwrap();
             alice.receive().unwrap();
         }
         assert!(started.elapsed() < SLACK, "{:?}", started.elapsed());
