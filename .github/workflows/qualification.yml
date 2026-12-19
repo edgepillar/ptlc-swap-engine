@@ -39,6 +39,14 @@ jobs:
           cargo +1.100.0 fetch --locked
           git diff --exit-code -- Cargo.lock
           sha256sum Cargo.lock
+          # Every Git dependency names a full revision and resolves to it.
+          while read -r source; do
+            if [[ ! "$source" =~ \?rev=([0-9a-f]{40})#([0-9a-f]{40})\"$ ]] \
+              || [[ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]]; then
+              echo "a Git dependency is not pinned to its revision: $source" >&2
+              exit 1
+            fi
+          done < <(grep '^source = "git+' Cargo.lock)
           # The core comes from the Git revision in Cargo.lock; check the vendored fixture copies against it.
           core="$(cargo +1.100.0 metadata --locked --offline --format-version 1 \
             | jq -r '.packages[] | select(.name == "ptlc-crypto-core") | "\(.source) \(.manifest_path)"')"

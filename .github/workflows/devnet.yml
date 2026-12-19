@@ -1,9 +1,9 @@
 name: Devnet acceptance
 
 # Runs both swap profiles end to end on the upstream go-zenon devnet and, for
-# v1b, Bitcoin Core regtest: the demos on every change to this workflow or the
-# demo scripts, everything nightly, and a chosen suite on demand. Synthetic
-# devnet keys only; see docs/DEVNET_SWAP.md.
+# v1b, Bitcoin Core regtest: the demos on every pull request that changes the
+# engine, its live tests or this workflow, everything nightly, and a chosen
+# suite on demand. Synthetic devnet keys only; see docs/DEVNET_SWAP.md.
 
 "on":
   schedule:
@@ -23,15 +23,22 @@ name: Devnet acceptance
   pull_request:
     paths:
       - .github/workflows/devnet.yml
-      - scripts/demo.sh
-      - scripts/acceptance.sh
+      - scripts/**
+      - Makefile
+      - src/**
+      - tests/devnet_*.rs
+      - Cargo.toml
+      - Cargo.lock
 
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its run. A dispatch and the
+# nightly run never cancel each other, nor two dispatches of different
+# commits.
 concurrency:
-  group: devnet-${{ github.ref }}
-  cancel-in-progress: true
+  group: devnet-${{ github.event_name }}-${{ github.ref }}-${{ inputs.source_sha || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GO_ZENON_SHA: e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254
@@ -48,6 +55,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
+      - name: Check the requested commit
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          if [[ -n "$SOURCE_SHA" && ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source_sha must be a full commit SHA" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_sha }}
@@ -65,14 +81,19 @@ jobs:
           cache: false
       - name: Check the selected revisions
         shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          EVENT: ${{ github.event_name }}
         run: |
           test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
-          if [[ -n "${{ inputs.source_sha }}" ]]; then
-            [[ "${{ inputs.source_sha }}" =~ ^[0-9a-f]{40}$ ]]
-            test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "${{ inputs.source_sha }}"
+          if [[ -n "$SOURCE_SHA" ]]; then
+            test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
           fi
           {
             printf 'Source commit: `%s`\n' "$(git -C ptlc-swap-engine rev-parse HEAD)"
+            printf 'Workflow commit: `%s`\n' "$WORKFLOW_SHA"
+            printf 'Event: `%s`\n' "$EVENT"
             printf 'go-zenon commit: `%s`\n' "$GO_ZENON_SHA"
             printf 'Suite: `%s`\n' "$SUITE"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -128,11 +149,12 @@ jobs:
           for node in pillar pillar2 pillar3 rpc observer; do
             docker logs "znnd-devnet-$node" > "$RUNNER_TEMP/acceptance/logs/devnet/$node.log" 2>&1 || true
           done
-          test/devnet/down.sh "$RUNNER_TEMP/acceptance/logs/devnet/down" >/dev/null 2>&1 || true
+          test/devnet/down.sh "$RUNNER_TEMP/acceptance/logs/devnet/down" \
+            > "$RUNNER_TEMP/acceptance/logs/devnet/down.log" 2>&1 || true
       - name: Upload the logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: devnet-acceptance-${{ github.run_id }}
+          name: devnet-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/acceptance/logs
           if-no-files-found: warn

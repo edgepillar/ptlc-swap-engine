@@ -37,10 +37,13 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+# dash, /bin/sh on Debian and Ubuntu, runs no EXIT trap on a signal.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 say() { printf '\n== %s\n' "$*"; }
 
 say "building ptlc-swap"
-(cd "$REPO" && cargo build --quiet --release --bin ptlc-swap)
+(cd "$REPO" && cargo build --locked --quiet --release --bin ptlc-swap)
 SWAP="$REPO/target/release/ptlc-swap"
 
 if [ "${DEMO_REUSE_DEVNET:-0}" != 1 ]; then
@@ -52,7 +55,7 @@ if [ "${DEMO_REUSE_DEVNET:-0}" != 1 ]; then
 fi
 
 rpc() {
-  curl -s -H 'Content-Type: application/json' \
+  curl -s -m 10 -H 'Content-Type: application/json' \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$RPC"
 }
 CHAIN=$(rpc ledger.getFrontierMomentum '[]' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["chainIdentifier"])')
