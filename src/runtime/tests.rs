@@ -1253,6 +1253,7 @@ mod reorganizations {
             hash,
             signed: vec![hash[0]],
             confirmed: false,
+            prepared_at: 0,
         };
         let prepared = [
             send(Intent::RefundBitcoin, [1; 32]),

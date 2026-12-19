@@ -57,7 +57,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **State.**
 - Bob bounds the agreement's fee (`fee_sat_at_least`, `fee_sat_at_most`).
-- Each party bumps its own claim or refund while it waits in the mempool, with a child that spends the party's own output (#75, #82). The package feerate doubles at each step, up to a cap (`runtime::bump`).
+- Each party bumps its own claim or refund while it is unconfirmed, with a child that spends the party's own output (#75, #82). The package feerate doubles at each step, up to a cap (`runtime::bump`).
+- A claim or refund the node refuses on its own, such as one below the relay floor, goes out with its child as a package. The climb counts from the journaled preparation, so a restart does not restart it (#107). A live test runs a claim that pays 10 sat.
 - The first step starts from the node's `estimatesmartfee` when that is higher than the configured feerate (#84).
 - Live tests deprioritize a claim and a refund with `prioritisetransaction`, and the parties' children get each mined.
 
