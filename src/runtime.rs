@@ -1190,14 +1190,18 @@ impl<T: Transport> Runtime<T> {
         }
         let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
-        let changed = self.record(
+        let changed = match self.record(
             Event::Prepared {
                 intent,
                 hash: block.hash(),
                 signed: signed.clone(),
             },
             later(now, started),
-        )?;
+        ) {
+            Ok(changed) => changed,
+            Err(RuntimeError::Fault(Fault::Unrequested)) => return Ok(self.dropped(intent)),
+            Err(error) => return Err(error),
+        };
         self.notes
             .push(format!("prepared {intent:?} {}", short(&block.hash())));
         self.republish(&signed);
@@ -1253,7 +1257,7 @@ impl<T: Transport> Runtime<T> {
         }
         let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
-        let changed = self.record(
+        let changed = match self.record(
             Event::Replaced {
                 intent,
                 old,
@@ -1261,7 +1265,11 @@ impl<T: Transport> Runtime<T> {
                 signed: signed.clone(),
             },
             later(now, started),
-        )?;
+        ) {
+            Ok(changed) => changed,
+            Err(RuntimeError::Fault(Fault::Unrequested)) => return Ok(self.dropped(intent)),
+            Err(error) => return Err(error),
+        };
         self.refusals.retain(|(refused, _)| *refused != intent);
         self.notes.push(format!(
             "replaced refused {intent:?} {} with {}",
@@ -1426,6 +1434,17 @@ impl<T: Transport> Runtime<T> {
             &crate::btc::txid_text(txid)[..12]
         ));
         self.rebroadcast(&send.signed);
+    }
+
+    /// A block built with proof of work can outlast its send's deadline:
+    /// the session then no longer wants the send. Nothing was published,
+    /// so the block is dropped and the round goes on. Before, the refused
+    /// record stopped the process.
+    fn dropped(&mut self, intent: Intent) -> bool {
+        self.notes.push(format!(
+            "dropped {intent:?}: its deadline passed while the block was being built"
+        ));
+        false
     }
 
     fn rebroadcast(&mut self, transaction: &[u8]) {

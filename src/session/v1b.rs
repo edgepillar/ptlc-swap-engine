@@ -1001,7 +1001,10 @@ impl Bob {
         data: &[u8],
         confirmed_at: Option<i64>,
     ) -> Result<(), Fault> {
-        let (Some(id), true) = (self.nom.create.hash, self.nom_funded_sent) else {
+        // Alice needs nothing from Bob to unlock: `t` is her witness, and
+        // the entry's id is public once the Create is published. So an
+        // Unlock counts from then on, before Bob has told her of it too.
+        let Some(id) = self.nom.create.hash else {
             return Err(Fault::Unrequested);
         };
         if let Some(seen) = self.unlocks.iter_mut().find(|seen| seen.hash == *hash) {
@@ -1100,8 +1103,10 @@ impl Bob {
         let required = self.agreement.bitcoin.confirmations;
         let settled = self.output.settled(required);
         // While Alice's refund is not final, `t` can still win the bitcoin.
-        if self.nom_funded_sent
-            && self.alice_signature.is_none()
+        // Bob watches from his Create on: Alice can unlock the entry as soon
+        // as she sees it on chain, before his watch reports it live and
+        // before his NomFunded.
+        if self.alice_signature.is_none()
             && settled.is_none()
             && !reclaimed
             && !self.nom.refused(expiry)

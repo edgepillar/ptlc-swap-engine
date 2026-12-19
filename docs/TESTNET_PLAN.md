@@ -17,6 +17,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **Design.** Add `signet` and `testnet4` variants, with their address encoding and chain names. Keep mainnet refused on both chains.
 
+**Before enabling.** A miner that sets most of the last eleven Bitcoin block timestamps can push the median time past up to about two hours ahead of the clocks, since nodes accept timestamps up to two hours in the future. Alice's refund would then open early, while Bob's claim window is measured against `E`. Agreements on a public network need `L - E >= 7200 + confirm + btc_window`, enforced in the agreement checks or as a floor on Bob's `answer_at_least`. An independent review of the session machines found this; regtest fixtures keep their shorter windows.
+
 **Unresolved.**
 - Whether and when the engine may run on a public test network. Such a run broadcasts transactions that others can see.
 - Which Zenon test network, chain identifier and genesis to accept.

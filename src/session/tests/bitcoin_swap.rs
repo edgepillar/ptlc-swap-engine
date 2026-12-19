@@ -506,6 +506,10 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
         intent: Intent::ClaimBitcoin,
         txid: [0x55; 32],
     });
+    let unlocks = W(Watch::Unlocks {
+        leg: LegId::Short,
+        id: NOM_ID,
+    });
     vec![
         (Event::Sent { body: Body::Accept }, vec![W(Watch::Peer)]),
         (
@@ -547,6 +551,7 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
                     hash: NOM_ID,
                 }),
                 entry,
+                unlocks,
             ],
         ),
         (
@@ -554,7 +559,7 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
                 intent: Intent::CreateShort,
                 momentum_timestamp: T0,
             },
-            vec![entry],
+            vec![entry, unlocks],
         ),
         (
             Event::Entry {
@@ -562,19 +567,13 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
                 id: NOM_ID,
                 entry: Some(nom_entry()),
             },
-            vec![S(Draft::NomFunded { entry_id: NOM_ID }), entry],
+            vec![S(Draft::NomFunded { entry_id: NOM_ID }), entry, unlocks],
         ),
         (
             Event::Sent {
                 body: Body::NomFunded { entry_id: NOM_ID },
             },
-            vec![
-                entry,
-                W(Watch::Unlocks {
-                    leg: LegId::Short,
-                    id: NOM_ID,
-                }),
-            ],
+            vec![entry, unlocks],
         ),
         (nom_unlock(None), vec![entry, claim, output]),
         (
@@ -628,6 +627,79 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
             vec![],
         ),
     ]
+}
+
+/// Alice needs nothing from Bob to unlock his entry: `t` is her witness and
+/// the entry's id is public. She unlocks it as soon as his Create is on
+/// chain, before his watch has seen the entry live. Bob still learns `t`
+/// from her Unlock and claims the bitcoin, and his NoM leg counts as taken
+/// by her, not as open.
+#[test]
+fn bob_claims_after_alice_unlocks_before_his_entry_shows() {
+    // Bob's Create is confirmed; the step that would report the entry live
+    // is where the path diverges.
+    let steps = bob_path()
+        .iter()
+        .position(|(event, _)| matches!(event, Event::Entry { entry: Some(_), .. }))
+        .unwrap();
+    let mut bob = advanced(Role::Bob, steps);
+    let unlocks = W(Watch::Unlocks {
+        leg: LegId::Short,
+        id: NOM_ID,
+    });
+    assert!(bob.actions().contains(&unlocks), "{:?}", bob.actions());
+    // The entry is already gone when the watch first reports it.
+    let gone = Event::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+        entry: None,
+    };
+    assert_eq!(bob.apply(&gone, T0), Ok(true));
+    assert!(bob.actions().contains(&unlocks), "{:?}", bob.actions());
+    // Alice's Unlock reveals `t`; Bob claims.
+    assert_eq!(bob.apply(&nom_unlock(Some(T0)), T0), Ok(true));
+    assert!(publishes(&bob, Intent::ClaimBitcoin), "{:?}", bob.actions());
+    assert!(
+        !bob.actions()
+            .iter()
+            .any(|action| matches!(action, S(Draft::NomFunded { .. }))),
+        "{:?}",
+        bob.actions()
+    );
+    // Long after L, nothing lets Bob reclaim an entry Alice took.
+    let late = tick(&bob, bitcoin_agreement().bitcoin.locktime as i64 + 10_000);
+    assert!(
+        !publishes(&late, Intent::ReclaimShort),
+        "{:?}",
+        late.actions()
+    );
+}
+
+/// Before Bob's Create is confirmed, a missing entry is one not made yet,
+/// not one taken.
+#[test]
+fn a_missing_entry_before_the_create_is_confirmed_is_not_taken() {
+    let steps = bob_path()
+        .iter()
+        .position(|(event, _)| {
+            matches!(
+                event,
+                Event::Confirmed {
+                    intent: Intent::CreateShort,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let mut bob = advanced(Role::Bob, steps);
+    let before = bob.actions();
+    let missing = Event::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+        entry: None,
+    };
+    bob.apply(&missing, T0).unwrap();
+    assert_eq!(bob.actions(), before);
 }
 
 #[test]
