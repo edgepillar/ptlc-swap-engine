@@ -848,7 +848,20 @@ impl<T: Transport> Runtime<T> {
         else {
             return Ok(());
         };
-        if policy.target(now - since).is_none() {
+        // A spend the node refuses on its own gains nothing from waiting:
+        // it goes out with its child at the first step at once.
+        let waited = if packaged {
+            (now - since).max(policy.after)
+        } else {
+            now - since
+        };
+        if policy.target(waited).is_none() {
+            return Ok(());
+        }
+        // A node whose transaction index lags reports a confirmed spend as
+        // unknown. Its output in the chain tells: a confirmed spend needs no
+        // child.
+        if packaged && !self.bitcoin()?.output_spent(txid, 0)? {
             return Ok(());
         }
         // On a network with fee data, start from the node's estimate for the
@@ -856,7 +869,7 @@ impl<T: Transport> Runtime<T> {
         // nothing.
         let estimate = self.bitcoin()?.fee_estimate(2).ok().flatten();
         let base = policy.feerate.max(estimate.unwrap_or(0));
-        let Some(target) = policy.target_from(base, now - since) else {
+        let Some(target) = policy.target_from(base, waited) else {
             return Ok(());
         };
         let review = || RuntimeError::BitcoinTransaction(BitcoinError::Review);
@@ -910,6 +923,10 @@ impl<T: Transport> Runtime<T> {
             .and_then(|address| address.require_network(network.network()).ok())
             .ok_or(RuntimeError::Network)?
             .script_pubkey();
+        // The fee was set for a P2TR change output.
+        if !script.is_p2tr() {
+            return Err(review());
+        }
         let unsigned = bump::child(spend_txid, 0, value, script, fee).ok_or_else(review)?;
         let signed = node.sign_with_wallet(
             &serialize(&unsigned),

@@ -346,8 +346,19 @@ impl BitcoinClient {
             .map(|bytes| hex::encode(bytes))
             .collect();
         let result = self.call("submitpackage", json!([hexes]))?;
+        // A parent the node already holds fails the package as a whole,
+        // though the child is accepted: each transaction's own result tells.
+        let each_accepted = result["tx-results"].as_object().is_some_and(|results| {
+            results.len() == transactions.len()
+                && results.values().all(|entry| {
+                    entry["error"].is_null()
+                        || entry["error"].as_str() == Some("txn-already-known")
+                        || entry["error"].as_str() == Some("txn-already-in-mempool")
+                })
+        });
         match result["package_msg"].as_str() {
             Some("success") => Ok(()),
+            _ if each_accepted => Ok(()),
             message => Err(BitcoinRpcError::Rpc {
                 code: 0,
                 message: format!(

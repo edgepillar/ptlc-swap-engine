@@ -553,10 +553,6 @@ fn claim_txid(runtime: &Runtime<Mailbox>) -> Option<[u8; 32]> {
         })
 }
 
-/// Bob's claim waits in the mempool, as if its fixed fee were too low: the
-/// node mines it only with a negative priority of its whole fee. Bob's
-/// runtime spends the claim's output with a child that pays for both, and
-/// the pair is mined before Alice could refund.
 /// The agreement's claim fee is below the node's relay floor, so the node
 /// refuses Bob's claim on its own, and a child alone has no parent to
 /// spend. Bob sends the claim and its child as one package, and settles.
@@ -602,6 +598,10 @@ fn bob_packages_a_claim_below_the_relay_floor() {
     assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
 }
 
+/// Bob's claim waits in the mempool, as if its fixed fee were too low: the
+/// node mines it only with a negative priority of its whole fee. Bob's
+/// runtime spends the claim's output with a child that pays for both, and
+/// the pair is mined before Alice could refund.
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_bumps_a_stuck_claim_with_a_child() {
