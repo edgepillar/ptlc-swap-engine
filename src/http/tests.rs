@@ -42,6 +42,27 @@ fn parse_ok(raw: &[u8], max_body: usize) -> Response {
     parse(raw, max_body).unwrap()
 }
 
+/// An interim response such as 100 Continue is skipped for the final one,
+/// within the bound on a head; 101 Switching Protocols is final.
+#[test]
+fn interim_responses_precede_the_final_one() {
+    assert_eq!(
+        parse_ok(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n\
+              HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            64
+        ),
+        ok(200, b"ok")
+    );
+    assert_eq!(
+        parse_ok(b"HTTP/1.1 101 Switching Protocols\r\n\r\nok", 64),
+        ok(101, b"")
+    );
+    let mut flood = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(1_000);
+    flood.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    assert!(matches!(parse(&flood, 64), Err(HttpError::Malformed)));
+}
+
 #[test]
 fn endpoints_accept_only_http_authorities() {
     let parsed = Endpoint::parse("http://127.0.0.1:35997").unwrap();
