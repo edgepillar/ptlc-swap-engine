@@ -30,7 +30,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread::{self, sleep},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ptlc_swap_engine::{
@@ -186,7 +186,9 @@ fn fund_new_account(alice: &Account, bob: &Account, token: [u8; 10], amount: u12
         work.difficulty,
         0,
         thread::available_parallelism().map_or(1, |threads| threads.get()),
-    );
+        Instant::now() + Duration::from_secs(1800),
+    )
+    .expect("the work is found in time");
     let receive = bob
         .sign(Template::receive(position, send.hash()).with_work(
             work.fused,
@@ -215,7 +217,9 @@ fn send_with_work(account: &Account, data: Vec<u8>) {
         work.difficulty,
         0,
         thread::available_parallelism().map_or(1, |threads| threads.get()),
-    );
+        Instant::now() + Duration::from_secs(1800),
+    )
+    .expect("the work is found in time");
     let template = Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, data);
     let block = account
         .sign(template.with_work(work.fused, work.difficulty, nonce))

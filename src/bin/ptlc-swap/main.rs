@@ -771,7 +771,7 @@ fn run(options: &Options) -> Result<(), Failure> {
             }
             // A node may be restarting, or fused plasma may be recharging;
             // the journal keeps every decision, and the round ran every
-            // action that did not need the failing node.
+            // other action.
             Err(error) => {
                 // The round's notes are shown whatever it ended with.
                 for note in runtime.take_notes() {
@@ -783,6 +783,9 @@ fn run(options: &Options) -> Result<(), Failure> {
                         "{name}: waiting for plasma: the block needs more work than the engine \
                          does"
                     ),
+                    RuntimeError::Work => {
+                        println!("{name}: the proof of work goes on in the next round")
+                    }
                     error => return Err(fail("runtime", error)),
                 }
             }
