@@ -1,0 +1,6 @@
+# Advisories for locked crates that do not reach the engine, one per line:
+# the advisory's id, then the crate and why it does not apply. Any other
+# advisory fails scripts/advisories.sh, and so does a line here that no
+# locked crate matches any more.
+
+RUSTSEC-2026-0620 curve25519-dalek 4.1.3: only its AVX-512 backend is affected, which 4.x selects only when built with a nightly compiler. The engine and its CI build with stable Rust. The fix, 5.1.0, needs a new major version of ed25519-dalek.
