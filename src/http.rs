@@ -347,26 +347,43 @@ pub(crate) fn read_response(
     let mut buffer = Vec::new();
     let mut scratch = [0; 8192];
     let mut searched = 0;
-    let head_end = loop {
-        // Rescan only the bytes a terminator ending in the new data can use.
-        if let Some(index) = find(&buffer[searched..], b"\r\n\r\n") {
-            break searched + index;
-        }
-        searched = buffer.len().saturating_sub(3);
-        if buffer.len() > MAX_HEAD_BYTES {
+    // Bytes of interim (1xx) heads skipped, bounded like one head.
+    let mut interim = 0;
+    let (status, framing, head_end) = loop {
+        let head_end = loop {
+            // Rescan only the bytes a terminator ending in the new data can use.
+            if let Some(index) = find(&buffer[searched..], b"\r\n\r\n") {
+                break searched + index;
+            }
+            searched = buffer.len().saturating_sub(3);
+            if buffer.len() > MAX_HEAD_BYTES {
+                return Err(HttpError::Malformed);
+            }
+            let read = fill(reader, &mut scratch)?;
+            if read == 0 {
+                return Err(HttpError::Malformed);
+            }
+            buffer.extend_from_slice(&scratch[..read]);
+        };
+        if head_end > MAX_HEAD_BYTES {
             return Err(HttpError::Malformed);
         }
-        let read = fill(reader, &mut scratch)?;
-        if read == 0 {
-            return Err(HttpError::Malformed);
+        let head = std::str::from_utf8(&buffer[..head_end]).map_err(|_| HttpError::Malformed)?;
+        let (status, framing) = parse_head(head)?;
+        // An interim response, such as 100 Continue, precedes the final one.
+        // 101 Switching Protocols ends HTTP on this connection and counts as
+        // final.
+        if (100..200).contains(&status) && status != 101 {
+            interim += head_end + 4;
+            if interim > MAX_HEAD_BYTES {
+                return Err(HttpError::Malformed);
+            }
+            buffer.drain(..head_end + 4);
+            searched = 0;
+            continue;
         }
-        buffer.extend_from_slice(&scratch[..read]);
+        break (status, framing, head_end);
     };
-    if head_end > MAX_HEAD_BYTES {
-        return Err(HttpError::Malformed);
-    }
-    let head = std::str::from_utf8(&buffer[..head_end]).map_err(|_| HttpError::Malformed)?;
-    let (status, framing) = parse_head(head)?;
     let rest = &buffer[head_end + 4..];
     let body = match framing {
         Framing::Empty => Vec::new(),
