@@ -201,7 +201,7 @@ M0 and the pure parts of M1 do not depend on each other and can proceed in paral
 
 - **Unit:** state machine tables, timing boundaries, envelope verification and block encoding.
 - **Model:** an in-memory NoM and Bitcoin chain that applies the contract rules above, for fast scenario and crash-point tests.
-- **Devnet:** upstream `test/devnet` (`up.sh all-on`) with Bitcoin Core regtest, run in a manual and nightly workflow. Logs and journals are uploaded as workflow artifacts.
+- **Devnet:** upstream `test/devnet` at a pinned go-zenon commit, started with `up.sh fast` (see `docs/DEVNET_SWAP.md`), with Bitcoin Core regtest. It runs nightly, on demand, and with the demos on pull requests that change the engine. The suite logs and node logs are uploaded as workflow artifacts; the session journals stay on the runner.
 
 ## Devnet assumptions
 
@@ -223,7 +223,7 @@ Before relying on the deadlines, the plan listed four assumptions to verify. All
    - Measured on Bitcoin Core 32.1 regtest with the demo's mining pattern. Right after the 101-block setup, median time past was 2 s ahead of wall time. With one block every 2 s, it fell 10 to 12 s behind within 15 s and stayed there.
    - A lagging median time past only delays Alice's refund, which gives Bob more time to claim. The 2 s lead stays within `skew` (10 s).
 
-**Continuous check.** Each live v1a scenario in `tests/devnet_swap.rs` checks rules 1 and 2 for every PTLC contract receive it caused. The nightly devnet run therefore fails if a go-zenon change breaks either rule.
+**Continuous check.** Each live v1a scenario in `tests/devnet_swap.rs` checks rules 1 and 2 for every PTLC contract receive it caused. The workflow pins its go-zenon commit, so the nightly run checks that commit. A go-zenon change that breaks either rule fails the first run after the pin moves to it.
 
 ## Decisions
 

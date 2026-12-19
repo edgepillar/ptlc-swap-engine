@@ -14,10 +14,23 @@
 set -eu
 DIR=$(mktemp -d)
 PORT=${PORT:-18943}
+b() { bitcoin-cli -regtest -datadir="$DIR" -rpcport="$PORT" "$@"; }
+# Stop the node and wait for its process to end before removing its files.
+cleanup() {
+  pid=$(cat "$DIR/regtest/bitcoind.pid" 2>/dev/null || true)
+  b stop >/dev/null 2>&1 || true
+  tries=0
+  while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 150 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  rm -rf "$DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 bitcoind -regtest -datadir="$DIR" -listen=0 -rpcport="$PORT" -fallbackfee=0.0002 \
   -blockmaxweight=12000 -daemonwait >/dev/null
-b() { bitcoin-cli -regtest -datadir="$DIR" -rpcport="$PORT" "$@"; }
-trap 'b stop >/dev/null 2>&1; sleep 2; rm -rf "$DIR"' EXIT
 b createwallet w >/dev/null
 ADDRESS=$(b -rpcwallet=w getnewaddress '' bech32m)
 for _ in 1 2 3 4 5 6; do b generatetoaddress 50 "$ADDRESS" >/dev/null; done

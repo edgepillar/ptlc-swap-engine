@@ -311,7 +311,9 @@ fn cli(arguments: &[&str], directory: &Path) -> String {
 
 /// Run one job with one account pair. Returns how many aborts happened.
 fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
-    private_directory(root);
+    // The root has a predictable name in the shared temporary directory, so
+    // it must be new: one made by someone else is refused.
+    DirBuilder::new().mode(0o700).create(root).unwrap();
     let mailbox = root.join("mail");
     // To hold a message back, each party gets its own mailbox and the
     // harness relays between them: a party sees only what was relayed.
@@ -542,12 +544,30 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The profiles to run: v1a always, v1b when a Bitcoin node is configured,
-/// limited by `PTLC_CRASH_PROFILES`.
+/// limited by `PTLC_CRASH_PROFILES`. A profile named there must run: v1b
+/// without a node, or a name that matches no profile, is refused rather
+/// than skipped.
 fn profiles() -> Vec<Profile> {
-    let wanted = env::var("PTLC_CRASH_PROFILES").unwrap_or_else(|_| "v1a,v1b".into());
-    [Profile::V1a, Profile::V1b]
+    let named = env::var("PTLC_CRASH_PROFILES").ok();
+    let wanted = named.clone().unwrap_or_else(|| "v1a,v1b".into());
+    let chosen: Vec<Profile> = [Profile::V1a, Profile::V1b]
         .into_iter()
         .filter(|profile| wanted.split(',').any(|name| name == profile.name()))
+        .collect();
+    if named.is_some() {
+        assert!(
+            wanted
+                .split(',')
+                .all(|name| chosen.iter().any(|profile| profile.name() == name)),
+            "PTLC_CRASH_PROFILES names an unknown profile: {wanted}"
+        );
+        assert!(
+            !chosen.contains(&Profile::V1b) || bitcoin_rpc().is_some(),
+            "PTLC_CRASH_PROFILES names v1b, but no Bitcoin node is configured"
+        );
+    }
+    chosen
+        .into_iter()
         .filter(|profile| *profile == Profile::V1a || bitcoin_rpc().is_some())
         .collect()
 }

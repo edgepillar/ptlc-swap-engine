@@ -214,9 +214,11 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 The `Devnet acceptance` workflow runs this script on GitHub:
 - **Nightly:** every suite.
 - **On demand:** the suite you choose.
-- **On a change to the workflow or the demo scripts:** the demos.
+- **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos.
 
 Each run builds the go-zenon devnet image at a pinned `dev` commit. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
+
+The script records each test binary's exit status beside its log. A suite passes only if every binary exited with 0, passed at least one test and failed none, so a binary that compiled to no tests does not count as a pass. `crash` asks for both profiles, and the harness refuses v1b without a Bitcoin node instead of skipping it. A reused `ACCEPTANCE_WORK` directory gets its regtest node started again.
 
 ## Live tests
 
