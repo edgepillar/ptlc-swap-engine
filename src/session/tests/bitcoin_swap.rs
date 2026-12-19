@@ -632,8 +632,9 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
 /// Alice needs nothing from Bob to unlock his entry: `t` is her witness and
 /// the entry's id is public. She unlocks it as soon as his Create is on
 /// chain, before his watch has seen the entry live. Bob still learns `t`
-/// from her Unlock and claims the bitcoin, and his NoM leg counts as taken
-/// by her, not as open.
+/// from her Unlock and claims the bitcoin. Once her Unlock is confirmed
+/// before the expiry, a missing entry counts as taken by her, so the leg
+/// ends redeemed and Bob never reclaims it.
 #[test]
 fn bob_claims_after_alice_unlocks_before_his_entry_shows() {
     // Bob's Create is confirmed; the step that would report the entry live
@@ -648,14 +649,11 @@ fn bob_claims_after_alice_unlocks_before_his_entry_shows() {
         id: NOM_ID,
     });
     assert!(bob.actions().contains(&unlocks), "{:?}", bob.actions());
-    // The entry is already gone when the watch first reports it.
     let gone = Event::Entry {
         leg: LegId::Short,
         id: NOM_ID,
         entry: None,
     };
-    assert_eq!(bob.apply(&gone, T0), Ok(true));
-    assert!(bob.actions().contains(&unlocks), "{:?}", bob.actions());
     // Alice's Unlock reveals `t`; Bob claims.
     assert_eq!(bob.apply(&nom_unlock(Some(T0)), T0), Ok(true));
     assert!(publishes(&bob, Intent::ClaimBitcoin), "{:?}", bob.actions());
@@ -666,6 +664,9 @@ fn bob_claims_after_alice_unlocks_before_his_entry_shows() {
         "{:?}",
         bob.actions()
     );
+    // With her Unlock confirmed in time, the missing entry is hers.
+    assert_eq!(bob.apply(&gone, T0), Ok(true));
+    assert_eq!(bob.summary().short, LegEnd::Redeemed);
     // Long after L, nothing lets Bob reclaim an entry Alice took.
     let late = tick(&bob, bitcoin_agreement().bitcoin.locktime as i64 + 10_000);
     assert!(
@@ -675,21 +676,15 @@ fn bob_claims_after_alice_unlocks_before_his_entry_shows() {
     );
 }
 
-/// Before Bob's Create is confirmed, a missing entry is one not made yet,
-/// not one taken.
+/// The contract makes the entry only when it receives the Create, after
+/// the Create is confirmed. So the first look can find no entry. Without an
+/// Unlock, that is no evidence it was taken: when the entry shows, Bob
+/// tells Alice of it as usual.
 #[test]
-fn a_missing_entry_before_the_create_is_confirmed_is_not_taken() {
+fn a_missing_entry_without_an_unlock_is_not_taken() {
     let steps = bob_path()
         .iter()
-        .position(|(event, _)| {
-            matches!(
-                event,
-                Event::Confirmed {
-                    intent: Intent::CreateShort,
-                    ..
-                }
-            )
-        })
+        .position(|(event, _)| matches!(event, Event::Entry { entry: Some(_), .. }))
         .unwrap();
     let mut bob = advanced(Role::Bob, steps);
     let before = bob.actions();
@@ -700,6 +695,18 @@ fn a_missing_entry_before_the_create_is_confirmed_is_not_taken() {
     };
     bob.apply(&missing, T0).unwrap();
     assert_eq!(bob.actions(), before);
+    let shown = Event::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+        entry: Some(nom_entry()),
+    };
+    assert_eq!(bob.apply(&shown, T0), Ok(true));
+    assert!(
+        bob.actions()
+            .contains(&S(Draft::NomFunded { entry_id: NOM_ID })),
+        "{:?}",
+        bob.actions()
+    );
 }
 
 #[test]

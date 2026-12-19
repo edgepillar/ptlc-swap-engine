@@ -918,6 +918,15 @@ impl Bob {
                     .as_ref()
                     .is_none_or(|entry| entry_matches(&self.agreement, id, entry));
                 self.nom.observe(entry.as_ref(), matches);
+                // An entry Bob never saw live may already be gone, taken by
+                // Alice as soon as his Create was on chain. A missing entry
+                // alone is no evidence: the contract makes the entry only
+                // when it receives the Create, after the Create is
+                // confirmed. An Unlock confirmed before the expiry is.
+                if self.nom.presence == Presence::Unseen && entry.is_none() && self.unlock_in_time()
+                {
+                    self.nom.presence = Presence::Gone;
+                }
                 Ok(())
             }
             Event::Entry { .. } => Err(Fault::Unrequested),

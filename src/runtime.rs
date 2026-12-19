@@ -1199,7 +1199,9 @@ impl<T: Transport> Runtime<T> {
             later(now, started),
         ) {
             Ok(changed) => changed,
-            Err(RuntimeError::Fault(Fault::Unrequested)) => return Ok(self.dropped(intent)),
+            Err(RuntimeError::Fault(Fault::Unrequested)) => {
+                return Ok(self.dropped(intent, later(now, started)));
+            }
             Err(error) => return Err(error),
         };
         self.notes
@@ -1267,7 +1269,9 @@ impl<T: Transport> Runtime<T> {
             later(now, started),
         ) {
             Ok(changed) => changed,
-            Err(RuntimeError::Fault(Fault::Unrequested)) => return Ok(self.dropped(intent)),
+            Err(RuntimeError::Fault(Fault::Unrequested)) => {
+                return Ok(self.dropped(intent, later(now, started)));
+            }
             Err(error) => return Err(error),
         };
         self.refusals.retain(|(refused, _)| *refused != intent);
@@ -1439,12 +1443,14 @@ impl<T: Transport> Runtime<T> {
     /// A block built with proof of work can outlast its send's deadline:
     /// the session then no longer wants the send. Nothing was published,
     /// so the block is dropped and the round goes on. Before, the refused
-    /// record stopped the process.
-    fn dropped(&mut self, intent: Intent) -> bool {
+    /// record stopped the process. A tick at `at`, the time the search
+    /// ended, records the passed deadline, so that the round does not
+    /// search again for the same send.
+    fn dropped(&mut self, intent: Intent, at: i64) -> bool {
         self.notes.push(format!(
             "dropped {intent:?}: its deadline passed while the block was being built"
         ));
-        false
+        self.record(Event::Tick, at).unwrap_or(false)
     }
 
     fn rebroadcast(&mut self, transaction: &[u8]) {

@@ -245,13 +245,6 @@ impl Funded {
                 self.presence = Presence::Live;
             }
             (Presence::Live, None) => self.presence = Presence::Gone,
-            // A confirmed Create made the entry, and only the peer could
-            // remove it this early: an Unlock that came before the watch
-            // saw the entry live. Before the Create is confirmed, a missing
-            // entry is one not made yet.
-            (Presence::Unseen, None) if self.create.confirmed.is_some() => {
-                self.presence = Presence::Gone;
-            }
             _ => {}
         }
     }
