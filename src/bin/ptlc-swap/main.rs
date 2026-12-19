@@ -958,6 +958,15 @@ fn main() -> ExitCode {
         options.requires("bump-after", "bump-feerate")?;
         options.requires("bump-max-sat", "bump-feerate")?;
         options.requires("bitcoin-rpc-pin", "bitcoin-rpc")?;
+        options.requires("bitcoin-cookie", "bitcoin-rpc")?;
+        options.requires("bitcoin-wallet", "bitcoin-rpc")?;
+        if options.0.contains_key("abort-after-records")
+            && options.0.contains_key("abort-after-prepared")
+        {
+            return Err(
+                "--abort-after-records and --abort-after-prepared exclude each other".into(),
+            );
+        }
         options.requires("rpc-pin", "rpc")?;
         if options.0.contains_key("mailbox")
             && ["listen", "peer-address", "accept-from"]

@@ -178,6 +178,22 @@ pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_t
 /// Execute `actions` until one changes the session. A transient error fails
 /// only its own action: the others still run, and the first such error is
 /// kept in `trouble`. Any other error stops at once.
+/// The watches among `actions` on the confirmation of our own Unlock or
+/// Reclaim of `leg`'s entry.
+pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
+    let ours = match leg {
+        LegId::Long => [Intent::UnlockLong, Intent::ReclaimLong],
+        LegId::Short => [Intent::UnlockShort, Intent::ReclaimShort],
+    };
+    actions
+        .iter()
+        .filter(|action| {
+            matches!(action, Action::Watch(Watch::Confirmation { intent, .. }) if ours.contains(intent))
+        })
+        .copied()
+        .collect()
+}
+
 pub(crate) fn attempt(
     actions: Vec<Action>,
     trouble: &mut Option<RuntimeError>,
@@ -562,6 +578,9 @@ impl<T: Transport> Runtime<T> {
                     }
                     if !deep {
                         return Ok(false);
+                    }
+                    if self.confirm_before_gone(leg, now)? {
+                        return Ok(true);
                     }
                 }
                 let entry = entry.as_ref().map(EntryView::from);
@@ -1121,7 +1140,12 @@ impl<T: Transport> Runtime<T> {
 
     /// As `ready_to_prepare`, leaving out the send that is being replaced.
     fn ready_to_prepare_except(&self, replaced: Option<Intent>) -> Result<bool, RuntimeError> {
-        if self.receiving.is_some() {
+        // A send can follow a receive the node holds, as it follows a send:
+        // should the node drop the receive, it refuses the send, which is
+        // then replaced. Only a receive the node does not know holds it up.
+        if let Some(hash) = self.receiving
+            && self.client.account_block(&hash)?.is_none()
+        {
             return Ok(false);
         }
         let requested: Vec<_> = self
@@ -1349,6 +1373,12 @@ impl<T: Transport> Runtime<T> {
         }
         let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
+        if !self.chain_still_permits(publish)? {
+            self.notes.push(format!(
+                "dropped the replacement of {intent:?}: the chain passed its deadline while the block was being built"
+            ));
+            return Ok(false);
+        }
         let changed = match self.record(
             Event::Replaced {
                 intent,
@@ -1530,12 +1560,31 @@ impl<T: Transport> Runtime<T> {
         self.rebroadcast(&send.signed);
     }
 
+    /// Read the confirmation of our own Unlock or Reclaim on `leg` before
+    /// its entry counts as gone, and record it if it has come. Returns
+    /// whether it recorded one.
+    ///
+    /// The leg closes once the entry is gone, and with it the watch on our
+    /// send's confirmation. If a node error had failed that watch in the
+    /// round where the entry went, the leg would end with the confirmation
+    /// unknown: a redeemed leg would read as reclaimed, and its payout
+    /// would not be found from our sends. So a node error here fails the
+    /// entry's watch too. A removal deep enough has a send of ours behind
+    /// it confirmed deeper still, so the confirmation can be read here.
+    fn confirm_before_gone(&mut self, leg: LegId, now: i64) -> Result<bool, RuntimeError> {
+        for action in own_confirmations(&self.session().actions(), leg) {
+            if self.execute(action, now)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether the chain's clock, read now, still lets `publish` go out.
     fn chain_still_permits(&self, publish: Publish) -> Result<bool, RuntimeError> {
-        if !matches!(
-            publish,
-            Publish::Create { .. } | Publish::Reclaim { .. } | Publish::Unlock { .. }
-        ) {
+        // A send with no deadline, such as a Reclaim, which time only
+        // permits more, needs no new reading.
+        if chain_permits(&self.terms, self.role(), publish, i64::MAX) {
             return Ok(true);
         }
         let head = self.client.frontier_momentum()?;
@@ -1718,20 +1767,24 @@ impl<T: Transport> Runtime<T> {
         let address = crate::nom::encode::address(&self.keys.account().address());
         let mut owed = false;
         for send in self.journal.prepared_sends() {
-            if !send.confirmed || on_bitcoin(send.intent) {
+            if on_bitcoin(send.intent) {
                 continue;
             }
+            // A send the journal has not seen confirmed, because its leg
+            // closed first, still counts once the contract has received
+            // it. Until then it owes nothing: it may never be confirmed.
+            let confirmed = send.confirmed;
             let Some(block) = self.client.account_block(&send.hash)? else {
-                owed = true;
+                owed |= confirmed;
                 continue;
             };
             let Some(sent) = json(&block) else {
-                owed = true;
+                owed |= confirmed;
                 continue;
             };
             let received = &sent["pairedAccountBlock"];
             if received.is_null() {
-                owed = true;
+                owed |= confirmed;
                 continue;
             }
             let returned = received["descendantBlocks"]
@@ -1762,6 +1815,36 @@ impl<T: Transport> Runtime<T> {
             }
         }
         Ok((owed, None))
+    }
+
+    /// The token and amount of each leg whose entry pays this party.
+    fn proceeds(&self) -> Vec<(crate::nom::TokenStandard, u128)> {
+        match (&self.terms, self.role()) {
+            (Terms::V1a(agreement), Role::Alice) => {
+                vec![(agreement.short.token, agreement.short.amount)]
+            }
+            (Terms::V1a(agreement), Role::Bob) => {
+                vec![(agreement.long.token, agreement.long.amount)]
+            }
+            (Terms::V1b(agreement), Role::Alice) => {
+                vec![(agreement.nom.token, agreement.nom.amount)]
+            }
+            (Terms::V1b(_), Role::Bob) => Vec::new(),
+        }
+    }
+
+    /// Whether receiving `from` now would need proof of work.
+    fn receive_needs_work(&self, from: Hash) -> Result<bool, RuntimeError> {
+        let address = self.keys.account().address();
+        let position = self.client.next_position(self.terms.chain_id(), &address)?;
+        let unpaid = Template::receive(position, from);
+        let quote = self.client.plasma_quote(
+            &address,
+            unpaid.block_type,
+            &unpaid.to_address,
+            &unpaid.data,
+        )?;
+        Ok(quote.fused_with_margin().is_none())
     }
 
     /// Whether the session asks for a NoM send it has not prepared yet. Such
@@ -1815,22 +1898,49 @@ impl<T: Transport> Runtime<T> {
         if self.wants_a_new_send() {
             return Ok(owed);
         }
+        let address = self.keys.account().address();
         let from = match own {
             Some(hash) => hash,
-            None if self.session().summary().done => return Ok(owed),
             None => {
-                let address = self.keys.account().address();
-                let Some(hash) = first_payout(|page| {
-                    self.client
-                        .unreceived_blocks(&address, page, UNRECEIVED_PAGE)
-                        .map_err(RuntimeError::from)
-                })?
+                // While the session runs, any payout of the contract is
+                // received, but only if it needs no proof of work, which
+                // would hold up the next round. Once it is done, only one
+                // that pays what a leg pays this party: someone else's
+                // ProxyUnlock of our entry pays us, though it is no send of
+                // ours. A stream of those costs its sender a leg each, so
+                // it cannot keep a finished session from ending cheaply.
+                let done = self.session().summary().done;
+                let proceeds = self.proceeds();
+                let Some(hash) = first_payout(
+                    |page| {
+                        self.client
+                            .unreceived_blocks(&address, page, UNRECEIVED_PAGE)
+                            .map_err(RuntimeError::from)
+                    },
+                    |block| !done || pays(block, &proceeds),
+                )?
                 else {
                     return Ok(owed);
                 };
+                if !done && self.receive_needs_work(hash)? {
+                    return Ok(owed);
+                }
                 hash
             }
         };
+        // After a restart, a receive of ours may already wait in the pool:
+        // the node links a send to its receive only once a momentum holds
+        // both. Wait for it rather than sign a second one.
+        if let Some(frontier) = self.client.frontier_account_block(&address)?
+            && json(&frontier).is_some_and(|block| {
+                block["blockType"].as_u64() == Some(USER_RECEIVE)
+                    && block["fromBlockHash"].as_str()
+                        == Some(crate::nom::encode::hex(&from).as_str())
+            })
+        {
+            self.receiving = Some(frontier.hash);
+            return Ok(true);
+        }
         if !self.ready_to_prepare()? {
             return Ok(true);
         }
@@ -2338,13 +2448,14 @@ pub(crate) fn unconfirmed_tail<E>(
 /// must not hide a payout.
 pub(crate) fn first_payout(
     mut page: impl FnMut(u32) -> Result<Vec<ObservedBlock>, RuntimeError>,
+    accept: impl Fn(&ObservedBlock) -> bool,
 ) -> Result<Option<Hash>, RuntimeError> {
     for index in 0..UNRECEIVED_PAGES {
         let blocks = page(index)?;
         let full = blocks.len() >= UNRECEIVED_PAGE as usize;
         if let Some(payout) = blocks
             .into_iter()
-            .find(|block| sender(block) == Some(PTLC_CONTRACT))
+            .find(|block| sender(block) == Some(PTLC_CONTRACT) && accept(block))
         {
             return Ok(Some(payout.hash));
         }
@@ -2363,6 +2474,23 @@ fn later(now: i64, started: Instant) -> i64 {
 
 fn json(block: &ObservedBlock) -> Option<Value> {
     serde_json::from_str(block.json.get()).ok()
+}
+
+/// Whether the send `block` pays one of `proceeds`, a token and an amount.
+pub(crate) fn pays(block: &ObservedBlock, proceeds: &[(crate::nom::TokenStandard, u128)]) -> bool {
+    let Some(json) = json(block) else {
+        return false;
+    };
+    let token = json["tokenStandard"]
+        .as_str()
+        .and_then(|token| as_bech32::<10>(token, "zts").ok());
+    let amount = json["amount"]
+        .as_str()
+        .and_then(|amount| amount.parse::<u128>().ok());
+    match (token, amount) {
+        (Some(token), Some(amount)) => proceeds.contains(&(token, amount)),
+        _ => false,
+    }
 }
 
 fn sender(block: &ObservedBlock) -> Option<Address> {

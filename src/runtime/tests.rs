@@ -1436,8 +1436,33 @@ mod payouts {
 
     use crate::{
         nom::{Address, PTLC_CONTRACT, client::ObservedBlock, encode},
-        runtime::first_payout,
+        runtime::{first_payout, pays},
     };
+
+    /// Once a session is done, only a payout of what a leg pays this party
+    /// is received: a token and an amount both, so dust does not pass.
+    #[test]
+    fn a_payout_pays_a_leg_only_in_its_token_and_amount() {
+        let token = [0x14; 10];
+        let other = [0x15; 10];
+        let payout = |token: &[u8; 10], amount: &str| ObservedBlock {
+            hash: [1; 32],
+            height: 1,
+            confirmation: None,
+            json: to_raw_value(&json!({
+                "address": encode::address(&PTLC_CONTRACT),
+                "tokenStandard": encode::token(token),
+                "amount": amount,
+            }))
+            .unwrap(),
+        };
+        let proceeds = [(token, 100)];
+        assert!(pays(&payout(&token, "100"), &proceeds));
+        assert!(!pays(&payout(&token, "1"), &proceeds));
+        assert!(!pays(&payout(&other, "100"), &proceeds));
+        assert!(!pays(&payout(&token, "1e2"), &proceeds));
+        assert!(!pays(&payout(&token, "100"), &[]));
+    }
 
     fn send(from: Address, tag: u8) -> ObservedBlock {
         ObservedBlock {
@@ -1455,24 +1480,30 @@ mod payouts {
             0x00, 0x77, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
         ];
         let mut read = Vec::new();
-        let found = first_payout(|page| {
-            read.push(page);
-            Ok(match page {
-                0 => (0..50).map(|_| send(dust, 1)).collect(),
-                1 => vec![send(dust, 1), send(PTLC_CONTRACT, 9), send(dust, 1)],
-                _ => unreachable!("read past the payout"),
-            })
-        });
+        let found = first_payout(
+            |page| {
+                read.push(page);
+                Ok(match page {
+                    0 => (0..50).map(|_| send(dust, 1)).collect(),
+                    1 => vec![send(dust, 1), send(PTLC_CONTRACT, 9), send(dust, 1)],
+                    _ => unreachable!("read past the payout"),
+                })
+            },
+            |_| true,
+        );
         assert_eq!(found.unwrap(), Some([9; 32]));
         assert_eq!(read, [0, 1]);
 
         // A short page ends the search.
         let mut read = Vec::new();
-        let none = first_payout(|page| {
-            read.push(page);
-            let count = if page == 0 { 50 } else { 3 };
-            Ok((0..count).map(|_| send(dust, 1)).collect())
-        });
+        let none = first_payout(
+            |page| {
+                read.push(page);
+                let count = if page == 0 { 50 } else { 3 };
+                Ok((0..count).map(|_| send(dust, 1)).collect())
+            },
+            |_| true,
+        );
         assert_eq!(none.unwrap(), None);
         assert_eq!(read, [0, 1]);
     }
@@ -1740,15 +1771,17 @@ mod payout_stream {
     }
 
     /// Without the fix, eight streamed payouts held Alice's long Create back
-    /// for eight rounds. Now the Create goes first and the payouts wait: at
-    /// most a receive already in flight delays it, by one round.
+    /// for eight rounds. Two rules now stop that, and each alone passes
+    /// this test: no receive is signed while a send waits to be prepared,
+    /// and a receive the node holds does not hold up a send. With both
+    /// removed, the Create is prepared in round 10 against 2.
     #[test]
     fn a_stream_of_payouts_does_not_hold_back_a_send() {
         let (quiet, _) = create_round(0);
         let (flooded, _) = create_round(8);
         assert_ne!(quiet, usize::MAX, "the Create was never prepared");
         assert!(
-            flooded <= quiet + 1,
+            flooded <= quiet,
             "prepared in round {flooded}, {quiet} without payouts"
         );
     }

@@ -870,6 +870,38 @@ fn refused_sends_are_replaced_only_before_they_take_effect() {
     })));
 }
 
+/// A leg closes once its entry is gone, and with it the watch on the
+/// confirmation of Bob's Unlock. Recorded in that order, a redeemed leg ends
+/// as reclaimed, so the runtime reads the confirmation before it records the
+/// entry gone (`Runtime::confirm_before_gone`).
+#[test]
+fn bob_s_unlock_is_confirmed_before_the_long_entry_goes() {
+    use LegId::{Long, Short};
+    let bob = advanced(Role::Bob, 9);
+    let unlock = W(Watch::Confirmation {
+        intent: Intent::UnlockLong,
+        hash: UNLOCK_LONG,
+    });
+    assert_eq!(
+        crate::runtime::own_confirmations(&bob.actions(), Long),
+        [unlock]
+    );
+    assert_eq!(crate::runtime::own_confirmations(&bob.actions(), Short), []);
+
+    let mut gone_first = bob.clone();
+    assert_eq!(gone_first.apply(&gone(Long), T0), Ok(true));
+    assert!(!gone_first.actions().contains(&unlock));
+    assert_eq!(gone_first.summary().long, LegEnd::Reclaimed);
+
+    let mut confirmed_first = bob;
+    assert_eq!(
+        confirmed_first.apply(&confirmed(Intent::UnlockLong, T0), T0),
+        Ok(true)
+    );
+    assert_eq!(confirmed_first.apply(&gone(Long), T0), Ok(true));
+    assert_eq!(confirmed_first.summary().long, LegEnd::Redeemed);
+}
+
 fn confirmed_event(intent: Intent) -> Event {
     confirmed(intent, T0)
 }
