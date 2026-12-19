@@ -10,7 +10,8 @@
 //! - **Chain sends.** A send is built on the account frontier, paid with
 //!   fused plasma, signed, journaled as `Prepared` with its exact wire bytes,
 //!   and then published. While the session still requests it, those bytes are
-//!   published again; the runtime never signs a second block for one intent.
+//!   published again; the runtime signs a second block for one intent only
+//!   to replace one the node refuses and does not hold.
 //!   It prepares a new block only when the node holds every requested send
 //!   it prepared earlier, confirmed or in its pool, so blocks keep their
 //!   heights.
@@ -36,7 +37,12 @@ pub mod mailbox;
 mod removal;
 pub mod tcp;
 
-use std::{num::NonZeroUsize, path::Path, thread, time::Instant};
+use std::{
+    num::NonZeroUsize,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +83,12 @@ const REPLACE_AFTER: u32 = 3;
 /// How many of an account's own blocks still in the pool are read back from
 /// its frontier, looking for a receive in flight.
 const POOL_DEPTH: usize = 16;
+
+/// The longest one round searches for proof of work. A search that does
+/// not finish starts again, from a fresh random nonce, in the next round:
+/// each try succeeds with the same chance, so this costs no expected time,
+/// and the round's other actions, such as a Bitcoin claim, still run.
+const WORK_BUDGET: Duration = Duration::from_secs(30);
 
 /// The refusals before a send replaced `replaced` times is replaced again:
 /// [`REPLACE_AFTER`], then twice as many each time, up to 32 times as many.
@@ -119,6 +131,9 @@ pub enum RuntimeError {
     /// Fused plasma cannot pay for the block, and the proof of work it would
     /// need exceeds `pow::MAX_DIFFICULTY`.
     Plasma,
+    /// The proof of work for a block was not found within this round's
+    /// budget of 30 s; the next round searches again.
+    Work,
     /// The session refused an event that this runtime produced.
     Fault(Fault),
     /// The Bitcoin node failed or refused a request.
@@ -140,6 +155,15 @@ impl RuntimeError {
     /// deadline.
     pub fn is_transient(&self) -> bool {
         matches!(self, Self::Chain(_) | Self::Bitcoin(_))
+    }
+
+    /// An error that fails only its own action, so that the round's other
+    /// actions still run: a node error, or a NoM block the account cannot
+    /// pay for yet. Without plasma, a Reclaim that comes first must not
+    /// keep the party's Bitcoin claim, its bump or its NoM Unlock from
+    /// going out.
+    pub fn fails_one_action(&self) -> bool {
+        self.is_transient() || matches!(self, Self::Plasma | Self::Work)
     }
 }
 
@@ -198,9 +222,10 @@ pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
         .collect()
 }
 
-/// Execute `actions` until one changes the session. A transient error fails
-/// only its own action: the others still run, and the first such error is
-/// kept in `trouble`. Any other error stops at once.
+/// Execute `actions` until one changes the session. An error that
+/// [fails one action](RuntimeError::fails_one_action) fails only its own:
+/// the others still run, and the first such error is kept in `trouble`.
+/// Any other error stops at once.
 pub(crate) fn attempt(
     actions: Vec<Action>,
     trouble: &mut Option<RuntimeError>,
@@ -210,7 +235,7 @@ pub(crate) fn attempt(
         match execute(action) {
             Ok(true) => return Ok(true),
             Ok(false) => {}
-            Err(error) if error.is_transient() => {
+            Err(error) if error.fails_one_action() => {
                 trouble.get_or_insert(error);
             }
             Err(error) => return Err(error),
@@ -499,8 +524,9 @@ impl<T: Transport> Runtime<T> {
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
         self.record(Event::Tick, now)?;
         self.deliver_again(now);
-        // A node error fails one action. The round still tries the others
-        // and reports the first such error at its end.
+        // A node error, or a block without plasma, fails one action. The
+        // round still tries the others and reports the first such error at
+        // its end.
         let mut trouble = None;
         for _ in 0..32 {
             let actions = self.session().actions();
@@ -513,7 +539,7 @@ impl<T: Transport> Runtime<T> {
             .and_then(|receiving| Ok(receiving | self.payouts_owed()?));
         let payouts_pending = match payouts {
             Ok(pending) => pending,
-            Err(error) if error.is_transient() => {
+            Err(error) if error.fails_one_action() => {
                 trouble.get_or_insert(error);
                 true
             }
@@ -1213,7 +1239,22 @@ impl<T: Transport> Runtime<T> {
                 let data = pow::data_hash(&address, &unpaid.position.previous_hash);
                 let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
                 let started = Instant::now();
-                let nonce = pow::solve(&data, work.difficulty, 0, threads);
+                let mut start = [0; 8];
+                start.copy_from_slice(&keystore::random()?[..8]);
+                let Some(nonce) = pow::solve(
+                    &data,
+                    work.difficulty,
+                    u64::from_le_bytes(start),
+                    threads,
+                    started + WORK_BUDGET,
+                ) else {
+                    self.notes.push(format!(
+                        "no proof of work for difficulty {} within {} s; searching again next round",
+                        work.difficulty,
+                        WORK_BUDGET.as_secs()
+                    ));
+                    return Err(RuntimeError::Work);
+                };
                 self.notes.push(format!(
                     "paid with proof of work: difficulty {} in {:.1} s",
                     work.difficulty,
@@ -1385,6 +1426,16 @@ impl<T: Transport> Runtime<T> {
         }
         let started = Instant::now();
         let (block, signed) = self.build_block(publish)?;
+        // The original may have reached the node, from a peer, since it was
+        // read as refused: a replacement built on top of it would execute
+        // too. It is accepted after all.
+        if block.template().position.previous_hash == old {
+            self.notes.push(format!(
+                "the node took the refused {intent:?} after all; it is not replaced"
+            ));
+            self.refusals.retain(|(refused, _)| *refused != intent);
+            return Ok(false);
+        }
         // Built on the same frontier and momentum, the replacement is the
         // refused block itself, which the session refuses as a conflict.
         // Wait for the next momentum instead.

@@ -16,6 +16,7 @@
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     thread,
+    time::Instant,
 };
 
 use sha3::{Digest, Sha3_256};
@@ -64,27 +65,47 @@ fn prefix(nonce: &[u8; 8], data: &Hash) -> u64 {
     u64::from_le_bytes(first)
 }
 
-/// Find a nonce that meets `difficulty` on `data`. The search counts up from
-/// `start` on `threads` threads, at least one, and encodes each count
-/// little-endian as the nonce. It runs until a thread succeeds, so callers
-/// bound `difficulty` first.
-pub fn solve(data: &Hash, difficulty: u64, start: u64, threads: usize) -> [u8; 8] {
+/// Counts a thread tries between two readings of the clock: a reading costs
+/// far less than a hash, and a thread sees its deadline within about a
+/// millisecond in a release build, and well within a second in a debug one.
+const CLOCK_EVERY: u64 = 1 << 10;
+
+/// Find a nonce that meets `difficulty` on `data` before `deadline`. The
+/// search counts up from `start` on `threads` threads, at least one, and
+/// encodes each count little-endian as the nonce. `None` once the deadline
+/// passes. Each count succeeds with the same chance whatever came before,
+/// so a search that starts again elsewhere, from a fresh random `start`,
+/// expects to take no longer than one that went on.
+pub fn solve(
+    data: &Hash,
+    difficulty: u64,
+    start: u64,
+    threads: usize,
+    deadline: Instant,
+) -> Option<[u8; 8]> {
     let lanes = u64::try_from(threads.max(1)).unwrap_or(1);
     let target = threshold(difficulty);
-    let found = AtomicBool::new(false);
+    // Set once a thread finds a nonce or sees the deadline pass.
+    let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         let workers: Vec<_> = (0..lanes)
             .map(|lane| {
-                let found = &found;
+                let stop = &stop;
                 scope.spawn(move || {
                     let mut count = start.wrapping_add(lane);
+                    let mut tried = 0u64;
                     loop {
                         let nonce = count.to_le_bytes();
                         if prefix(&nonce, data) >= target {
-                            found.store(true, Ordering::Relaxed);
+                            stop.store(true, Ordering::Relaxed);
                             return Some(nonce);
                         }
-                        if found.load(Ordering::Relaxed) {
+                        if stop.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        tried += 1;
+                        if tried.is_multiple_of(CLOCK_EVERY) && Instant::now() >= deadline {
+                            stop.store(true, Ordering::Relaxed);
                             return None;
                         }
                         count = count.wrapping_add(lanes);
@@ -97,7 +118,6 @@ pub fn solve(data: &Hash, difficulty: u64, start: u64, threads: usize) -> [u8; 8
             .filter_map(|worker| worker.join().expect("a work thread does not panic"))
             .next()
     })
-    .expect("a thread stops only after one finds a nonce")
 }
 
 #[cfg(test)]
@@ -166,14 +186,27 @@ mod tests {
     #[test]
     fn found_work_meets_its_difficulty_and_binds_its_data() {
         let data = data_hash(&[7; 20], &[9; 32]);
+        let later = || Instant::now() + std::time::Duration::from_secs(600);
         for threads in [1, 3] {
-            let nonce = solve(&data, 50_000, 0, threads);
+            let nonce = solve(&data, 50_000, 0, threads, later()).unwrap();
             assert!(meets(&nonce, &data, 50_000), "{threads} threads");
             assert!(meets(&nonce, &data, 0));
         }
-        let nonce = solve(&data, 1 << 20, 0, 4);
+        let nonce = solve(&data, 1 << 20, 0, 4, later()).unwrap();
         assert!(meets(&nonce, &data, 1 << 20));
         let mut nonces = (0..64u64).map(|count| count.to_le_bytes());
         assert!(nonces.any(|nonce| !meets(&nonce, &data, 1 << 20)));
+    }
+
+    /// A search stops at its deadline: work a block cannot get in time
+    /// does not hold up the round.
+    #[test]
+    fn a_search_stops_at_its_deadline() {
+        let data = data_hash(&[7; 20], &[9; 32]);
+        let started = Instant::now();
+        for threads in [1, 3] {
+            assert_eq!(solve(&data, u64::MAX, 0, threads, Instant::now()), None);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }

@@ -10,7 +10,8 @@
 //! - `Publish` asks the runtime to build and sign one chain send, journal its
 //!   bytes, report its hash as [`Event::Prepared`] and publish it. Once a send
 //!   is prepared, the runtime republishes the same bytes while the request
-//!   stands and never signs a different send for the same [`Intent`].
+//!   stands. It signs a different send for the same [`Intent`] only as an
+//!   [`Event::Replaced`] of one the node refuses and does not hold.
 //! - `Watch` asks the runtime to keep observing the chain or the peer and to
 //!   report what it sees.
 //!

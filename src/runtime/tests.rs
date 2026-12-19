@@ -803,6 +803,29 @@ mod rounds {
         assert!(!RuntimeError::Keys.is_transient());
         assert!(RuntimeError::Chain(NomError::Response).is_transient());
     }
+
+    /// A block the account cannot pay for yet, or whose work this round did
+    /// not find, fails only its own action, like a node error.
+    #[test]
+    fn a_block_without_plasma_fails_one_action() {
+        for error in [RuntimeError::Plasma, RuntimeError::Work] {
+            assert!(error.fails_one_action() && !error.is_transient());
+            let mut trouble = None;
+            let mut calls = 0;
+            let mut first = Some(error);
+            let changed = attempt(actions(), &mut trouble, |_| {
+                calls += 1;
+                first.take().map_or(Ok(false), Err)
+            });
+            assert!(!changed.unwrap());
+            assert_eq!(calls, 3);
+            assert!(matches!(
+                trouble,
+                Some(RuntimeError::Plasma | RuntimeError::Work)
+            ));
+        }
+        assert!(!RuntimeError::Keys.fails_one_action());
+    }
 }
 
 mod chain_clock {
@@ -1603,6 +1626,13 @@ mod fake_node {
         refused: u32,
         /// Blocks the pool dropped and refuses to take again.
         evicted: Vec<String>,
+        /// Whether a dropped block comes back from a peer once refused. It
+        /// reaches the pool after the runtime has checked that the node does
+        /// not hold it, as the replacement reads its position: at the first
+        /// frontier read that follows a frontier momentum read.
+        comes_back: bool,
+        returning: Option<Value>,
+        last_method: String,
         /// How many momentums the frontier is past height 100.
         momentum: u64,
         /// The contract's own chain, as its blocks by height read it.
@@ -1638,11 +1668,20 @@ mod fake_node {
                     json!({"list": [{"chainIdentifier": 69, "hash": encode::hex(&hash),
                                      "height": height, "timestamp": 0}]})
                 }
-                "ledger.getFrontierAccountBlock" => self
-                    .frontiers
-                    .get(params[0].as_str().unwrap())
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                "ledger.getFrontierAccountBlock" => {
+                    if self.last_method == "ledger.getFrontierMomentum"
+                        && let Some(block) = self.returning.take()
+                    {
+                        let address = block["address"].as_str().unwrap().to_owned();
+                        self.evicted.retain(|hash| block["hash"] != *hash);
+                        self.frontiers.insert(address, block.clone());
+                        self.pool.push(block);
+                    }
+                    self.frontiers
+                        .get(params[0].as_str().unwrap())
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                }
                 "ledger.getAccountBlockByHash" => self
                     .blocks
                     .get(params[0].as_str().unwrap())
@@ -1688,6 +1727,11 @@ mod fake_node {
                             .iter()
                             .any(|pooled| pooled["hash"] == block["hash"])
                     {
+                        if std::mem::take(&mut self.comes_back)
+                            && self.evicted.iter().any(|hash| block["hash"] == *hash)
+                        {
+                            self.returning = Some(block.clone());
+                        }
                         self.refused += 1;
                         return Err(
                             "momentum-acknowledged recency rule unreadable at the frontier",
@@ -1762,7 +1806,12 @@ mod fake_node {
                 reader.read_exact(&mut body).unwrap();
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
-                let outcome = node.lock().unwrap().handle(method, &request["params"]);
+                let outcome = {
+                    let mut node = node.lock().unwrap();
+                    let outcome = node.handle(method, &request["params"]);
+                    node.last_method = method.to_owned();
+                    outcome
+                };
                 let response = match outcome {
                     Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
                     Err(message) => json!({"jsonrpc": "2.0", "id": request["id"],
@@ -1969,6 +2018,12 @@ mod fake_node {
     /// pool and refused from then on, with the frontier momentum moving on
     /// each round or not at all, and whether any round failed.
     fn after_a_dropped_create(momentums: bool) -> (Vec<Value>, bool) {
+        after_a_dropped_create_that(momentums, false)
+    }
+
+    /// As [`after_a_dropped_create`]; with `comes_back`, the dropped Create
+    /// returns to the pool while its replacement is being built.
+    fn after_a_dropped_create_that(momentums: bool, comes_back: bool) -> (Vec<Value>, bool) {
         let node = Arc::new(Mutex::new(Node {
             now: now() as u64,
             pool_only: true,
@@ -1995,6 +2050,7 @@ mod fake_node {
                 node.frontiers.remove(&alice);
                 node.evicted
                     .push(create["hash"].as_str().unwrap().to_owned());
+                node.comes_back = comes_back;
                 evicted = true;
             }
             if creates(&node).len() >= 2 {
@@ -2019,6 +2075,25 @@ mod fake_node {
             creates[1]["momentumAcknowledged"],
             creates[0]["momentumAcknowledged"]
         );
+    }
+
+    /// A refused block can reach the node again, from a peer, after the
+    /// runtime read that the node does not hold it. A replacement built on
+    /// top of it would execute too, so the runtime takes it as accepted.
+    #[test]
+    fn a_refused_block_that_comes_back_is_not_replaced() {
+        let (creates, failed) = after_a_dropped_create_that(true, true);
+        assert!(!failed);
+        let stacked = creates.iter().any(|create| {
+            creates
+                .iter()
+                .any(|other| create["previousHash"] == other["hash"])
+        });
+        assert!(
+            !stacked,
+            "a replacement was built on its original: {creates:?}"
+        );
+        assert_eq!(creates.len(), 1);
     }
 
     /// On the same frontier and momentum, a replacement would be the refused
