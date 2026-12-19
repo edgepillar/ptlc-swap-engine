@@ -132,7 +132,8 @@ pub enum RuntimeError {
     /// need exceeds `pow::MAX_DIFFICULTY`.
     Plasma,
     /// The proof of work for a block was not found within this round's
-    /// budget of 30 s; the next round searches again.
+    /// budget of 30 s; the next round searches again. It is not an error of
+    /// the round: [`attempt`] skips the action, and the note says so.
     Work,
     /// The session refused an event that this runtime produced.
     Fault(Fault),
@@ -225,7 +226,8 @@ pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
 /// Execute `actions` until one changes the session. An error that
 /// [fails one action](RuntimeError::fails_one_action) fails only its own:
 /// the others still run, and the first such error is kept in `trouble`.
-/// Any other error stops at once.
+/// Proof of work that this round did not find is no error at all: the
+/// next round searches again. Any other error stops at once.
 pub(crate) fn attempt(
     actions: Vec<Action>,
     trouble: &mut Option<RuntimeError>,
@@ -234,7 +236,7 @@ pub(crate) fn attempt(
     for action in actions {
         match execute(action) {
             Ok(true) => return Ok(true),
-            Ok(false) => {}
+            Ok(false) | Err(RuntimeError::Work) => {}
             Err(error) if error.fails_one_action() => {
                 trouble.get_or_insert(error);
             }
@@ -539,6 +541,8 @@ impl<T: Transport> Runtime<T> {
             .and_then(|receiving| Ok(receiving | self.payouts_owed()?));
         let payouts_pending = match payouts {
             Ok(pending) => pending,
+            // A receive whose proof of work this round did not find.
+            Err(RuntimeError::Work) => true,
             Err(error) if error.fails_one_action() => {
                 trouble.get_or_insert(error);
                 true

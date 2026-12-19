@@ -804,11 +804,12 @@ mod rounds {
         assert!(RuntimeError::Chain(NomError::Response).is_transient());
     }
 
-    /// A block the account cannot pay for yet, or whose work this round did
-    /// not find, fails only its own action, like a node error.
+    /// A block the account cannot pay for yet fails only its own action,
+    /// like a node error, and the round reports it. Work this round did not
+    /// find skips its action without an error: the next round goes on.
     #[test]
     fn a_block_without_plasma_fails_one_action() {
-        for error in [RuntimeError::Plasma, RuntimeError::Work] {
+        for (error, reported) in [(RuntimeError::Plasma, true), (RuntimeError::Work, false)] {
             assert!(error.fails_one_action() && !error.is_transient());
             let mut trouble = None;
             let mut calls = 0;
@@ -819,10 +820,8 @@ mod rounds {
             });
             assert!(!changed.unwrap());
             assert_eq!(calls, 3);
-            assert!(matches!(
-                trouble,
-                Some(RuntimeError::Plasma | RuntimeError::Work)
-            ));
+            assert_eq!(matches!(trouble, Some(RuntimeError::Plasma)), reported);
+            assert_eq!(trouble.is_some(), reported);
         }
         assert!(!RuntimeError::Keys.fails_one_action());
     }
