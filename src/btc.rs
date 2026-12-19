@@ -698,6 +698,14 @@ mod tests {
         cookie: &str,
         answer: impl FnOnce(Value) -> Value + Send + 'static,
     ) -> (String, thread::JoinHandle<Value>) {
+        replying_with(cookie, move |id| answer(id).to_string())
+    }
+
+    /// As `replying`, with the answer's body given as text.
+    fn replying_with(
+        cookie: &str,
+        answer: impl FnOnce(Value) -> String + Send + 'static,
+    ) -> (String, thread::JoinHandle<Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let expected = format!("Basic {}", STANDARD.encode(cookie));
@@ -723,7 +731,7 @@ mod tests {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             let request: Value = serde_json::from_slice(&body).unwrap();
-            let answer = answer(request["id"].clone()).to_string();
+            let answer = answer(request["id"].clone());
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
@@ -783,6 +791,35 @@ mod tests {
             client.call("getblockcount", json!([])).unwrap(),
             Value::Null
         );
+        node.join().unwrap();
+    }
+
+    /// An answer that nests serde_json's private RawValue key, each level
+    /// holding the next as escaped text, is refused without overflowing the
+    /// stack. Before serde_json 1.0.157 every level was parsed afresh with
+    /// its own depth limit (RUSTSEC-2026-0650), so a node's 8 MiB answer
+    /// could crash the engine. The NoM client reads its answer's `id`, and
+    /// the runtime an observed block, into a `Value` by the same path.
+    #[test]
+    fn an_answer_nested_through_raw_values_is_refused() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let mut nested = "1".to_owned();
+        for _ in 0..200 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        assert!(nested.len() < 1 << 20);
+        let (url, node) = replying_with("__cookie__:node", move |id| {
+            format!(r#"{{"result":{nested},"error":null,"id":{id}}}"#)
+        });
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        assert!(matches!(
+            client.call("getblockcount", json!([])),
+            Err(BitcoinRpcError::Response)
+        ));
         node.join().unwrap();
     }
 
