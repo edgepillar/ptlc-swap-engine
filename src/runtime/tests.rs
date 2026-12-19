@@ -1581,7 +1581,7 @@ mod fake_node {
         net::TcpListener,
         sync::{Arc, Mutex},
         thread,
-        time::{SystemTime, UNIX_EPOCH},
+        time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -1634,6 +1634,8 @@ mod fake_node {
         last_method: String,
         /// How many momentums the frontier is past height 100.
         momentum: u64,
+        /// A pause before the next answer, once.
+        stall: Option<Duration>,
         /// The contract's own chain, as its blocks by height read it.
         contract: Vec<Value>,
     }
@@ -1805,6 +1807,10 @@ mod fake_node {
                 reader.read_exact(&mut body).unwrap();
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
+                let stall = node.lock().unwrap().stall.take();
+                if let Some(pause) = stall {
+                    thread::sleep(pause);
+                }
                 let outcome = {
                     let mut node = node.lock().unwrap();
                     let outcome = node.handle(method, &request["params"]);
@@ -2074,6 +2080,40 @@ mod fake_node {
             creates[1]["momentumAcknowledged"],
             creates[0]["momentumAcknowledged"]
         );
+    }
+
+    /// A block prepared late in a round is timed by when it was ready: what
+    /// the round waited for before it counts, not only the block's build.
+    #[test]
+    fn a_block_is_timed_from_the_start_of_its_round() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
+        for _ in 0..20 {
+            let at = now();
+            {
+                let mut node = node.lock().unwrap();
+                node.now = at as u64;
+                // Each of Alice's rounds waits on the node before anything
+                // else, until her Create is prepared.
+                node.stall = Some(Duration::from_millis(2_100));
+            }
+            let _ = alice_rt.round(at);
+            if let Some(prepared) = alice_rt.journal.prepared_sends().first() {
+                assert!(
+                    prepared.prepared_at >= at + 2,
+                    "{} {at}",
+                    prepared.prepared_at
+                );
+                return;
+            }
+            node.lock().unwrap().stall = None;
+            let _ = bob_rt.round(at);
+        }
+        panic!("Alice never prepared her Create");
     }
 
     /// A refused block can reach the node again, from a peer, after the

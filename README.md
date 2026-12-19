@@ -45,9 +45,10 @@ Beyond that:
 - a build with the `tls` feature reaches remote nodes over TLS 1.3, trusting one pinned certificate;
 - the CI demos run v1a over TCP and v1b over the mailbox.
 
-Later reviews, of the command, the payouts, the node reads, the checks of peer input and the CI, led to these changes. Both parties:
+Later reviews, of the command, the payouts, the node reads, the checks of peer input, block building and the CI, led to these changes. Both parties:
 - send before they receive, so payouts from others cannot hold back a send, and receive their own proceeds before `run` ends;
-- never replace a block the node still holds, in a momentum or in its pool.
+- never replace a block the node still holds, in a momentum or in its pool;
+- keep running a round's other actions while a NoM block cannot be paid for yet, search for proof of work at most 30 s a round, and time each prepared block from the start of its round.
 
 Bob refuses a coinbase as Alice's funding, since its output matures only after 100 blocks. His claim and Alice's refund go out at the fee the agreement fixed, even above Bitcoin Core's default fee-rate ceiling, alone or in a package. A runtime needs Bitcoin Core 28.0 or later, whose `submitpackage` can lift that ceiling. A devnet run passes only if every test binary passed at least one test, and the workflow pulls its base images by pinned digest.
 

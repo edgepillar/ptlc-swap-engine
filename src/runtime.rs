@@ -302,6 +302,11 @@ pub struct Runtime<T: Transport> {
     contract_scan: Option<(Hash, u64)>,
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
+    /// When the current round began, by the monotonic clock. A round's
+    /// `now` is the wall clock at that moment; a block prepared later in
+    /// the round is timed from it, so that the session judges its deadline
+    /// by the time the block was ready, not by when the round began.
+    round_started: Instant,
     /// Rounds in a row in which the node did not hold `receiving`.
     receive_misses: u32,
     /// Consecutive refusals of each journaled NoM block, by intent.
@@ -434,6 +439,7 @@ impl<T: Transport> Runtime<T> {
             transport,
             scan_from: None,
             contract_scan: None,
+            round_started: Instant::now(),
             receiving: None,
             receive_misses: 0,
             refusals: Vec::new(),
@@ -524,6 +530,7 @@ impl<T: Transport> Runtime<T> {
 
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
+        self.round_started = Instant::now();
         self.record(Event::Tick, now)?;
         self.deliver_again(now);
         // A node error, or a block without plasma, fails one action. The
@@ -1342,7 +1349,7 @@ impl<T: Transport> Runtime<T> {
         if !self.ready_to_prepare()? {
             return Ok(false);
         }
-        let started = Instant::now();
+        let started = self.round_started;
         let (block, signed) = self.build_block(publish)?;
         // A proof-of-work search can take minutes, so the chain's clock read
         // before it may be stale: read it again before the block is kept.
@@ -1428,7 +1435,7 @@ impl<T: Transport> Runtime<T> {
         if refusals < replace_after(replaced) || !self.ready_to_prepare_except(Some(intent))? {
             return Ok(false);
         }
-        let started = Instant::now();
+        let started = self.round_started;
         let (block, signed) = self.build_block(publish)?;
         // The original may have reached the node, from a peer, since it was
         // read as refused: a replacement built on top of it would execute
@@ -2634,7 +2641,8 @@ pub(crate) fn first_payout(
 }
 
 /// The round's time `now` advanced by the whole seconds since `started`, the
-/// time a block took to build. Proof of work can take seconds.
+/// moment the round began: everything the round did before a block was
+/// ready, its node reads and its proof of work included.
 fn later(now: i64, started: Instant) -> i64 {
     now.saturating_add(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX))
 }
