@@ -198,6 +198,25 @@ fn opening_removes_an_interrupted_write() {
     assert_eq!(journal.discarded_bytes(), 100);
     assert_eq!(journal.session(), journaled.states.last().unwrap());
 
+    // A power loss can keep a write's length but not its later pages, which
+    // read as zeros. That last frame was never synced, so nothing acted on
+    // it: it is dropped as an interrupted write.
+    let mut paged = bytes.clone();
+    let size = 3 * 4096;
+    paged.extend((size as u32).to_be_bytes());
+    paged.extend(vec![b'x'; size]);
+    paged.extend([0x5a; 32]);
+    let boundary = (bytes.len() + 1).next_multiple_of(4096);
+    paged[boundary..].fill(0);
+    let journal = SessionJournal::open(&copy(&paged)).unwrap();
+    assert_eq!(journal.discarded_bytes(), paged.len() - bytes.len());
+    assert_eq!(journal.session(), journaled.states.last().unwrap());
+    // Without the zeroed pages, the same frame is damage, and refused.
+    let mut damaged = paged.clone();
+    let end = damaged.len();
+    damaged[end - 1] = 1;
+    assert!(invalid(SessionJournal::open(&copy(&damaged))));
+
     // Without the agreement frame there is no session to restore.
     let first = journaled.lengths[0];
     for cut in [0, HEADER - 1, HEADER, HEADER + 10, first - 1] {

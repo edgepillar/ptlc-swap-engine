@@ -25,8 +25,12 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
    - the confirmation depths.
 3. **Crash safety.** A process killed at any point and restarted ends in the same outcome as an uninterrupted run:
    - The runtime journals every decision before acting on it.
-   - It journals every block or transaction it signs before the block or transaction leaves the process. A bump's child is not journaled; a restart builds a new one from the journaled claim or refund, and the climb resumes from the journaled preparation.
+   - It journals every block or transaction it signs before the block or transaction leaves the process. Two kinds are not journaled, and a restart builds new ones from what is:
+     - a bump's child, built from the journaled claim or refund; the climb resumes from the journaled preparation;
+     - the receive blocks that collect a payout. A send is received only once, so a second one changes nothing.
    - It never signs a different block for an intent it already published.
+   - On opening, it syncs the journal before acting on it, so a power loss after a kill cannot lose a decision that a restart has already acted on. A last frame that a power loss left with zeroed pages was never synced, and it is dropped as an interrupted write (#108).
+   - A peer message that cannot be delivered is noted and sent again each minute; it never stops a round or a restart.
 4. **Authenticated messages.** Every peer message is signed and bound to the session, the agreement digest and the sender. A message that fails verification changes nothing.
 
 ## Assumptions
@@ -74,7 +78,7 @@ The nightly `Devnet acceptance` workflow runs the demos, the live tests and the 
   - The document's secrets are encoded and parsed without copies on the heap, and the buffers that hold the document are wiped.
   - There is no hardware or wallet custody, and a running process holds the keys in memory. Every command sets its core-dump limit to zero, and on Linux clears its dumpable flag, so neither a crash nor another process of the same user exposes that memory.
 - **Alice's Unlock after her deadline.** Alice publishes her Unlock only before her deadline, so that she never reveals `t` too late. A reorganization shallower than `confirmations` can drop an Unlock that Bob has already read. If that happens after her deadline, she does not publish it again, although `E` may still be `confirm + skew` away. Doing so safely would need the session to know that the Unlock had been in a momentum, not only that it was prepared.
-- **Replaced blocks.** After three refusals, the runtime signs a replacement on the current frontier. If another node confirms the refused original instead, the session does not follow it, and that entry has to be reclaimed by hand. With a single local node this cannot happen.
+- **Replaced blocks.** After three refusals, the runtime signs a replacement on the current frontier. Each further replacement waits twice as many refusals, so a send the node keeps refusing cannot fill the journal. A send prepared after the one being replaced, and built on it, does not hold the replacement up. If another node confirms the refused original instead, the session does not follow it, and that entry has to be reclaimed by hand. With a single local node this cannot happen.
 - **Funding size.** Alice's funding transaction must fit in 30,000 bytes, about two hundred inputs. Bob receives it in one peer message, and each party journals that message; both are limited to 64 KiB. Alice's runtime refuses a larger transaction before it journals or broadcasts it.
 - **Transport.**
   - The TCP transport accepts anyone who reaches its port.

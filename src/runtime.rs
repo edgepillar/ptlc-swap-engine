@@ -73,6 +73,12 @@ pub(crate) const SCAN_PAGE: u64 = 64;
 /// Refusals of a journaled NoM block, in as many rounds, before the runtime
 /// replaces it.
 const REPLACE_AFTER: u32 = 3;
+
+/// The refusals before a send replaced `replaced` times is replaced again:
+/// [`REPLACE_AFTER`], then twice as many each time, up to a cap.
+pub(crate) fn replace_after(replaced: u32) -> u32 {
+    REPLACE_AFTER.saturating_mul(1 << replaced.min(16))
+}
 /// go-zenon's largest page of unreceived sends, and the most of them it
 /// lets a caller page through (`rpc/api/ledger.go`).
 const UNRECEIVED_PAGE: u32 = 50;
@@ -388,9 +394,16 @@ impl<T: Transport> Runtime<T> {
         if unreadable && let Some(reason) = runtime.watch.reorganized.clone() {
             runtime.notes.push(reason);
         }
+        // A message that cannot be delivered now goes out again each minute.
+        // It must not stop a restart before a Reclaim or a refund.
         let sent = runtime.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
-            runtime.deliver(sequence as u64, body)?;
+            if let Err(error) = runtime.deliver(sequence as u64, body) {
+                runtime
+                    .notes
+                    .push(format!("could not deliver a message: {error:?}"));
+                break;
+            }
         }
         Ok(runtime)
     }
@@ -492,7 +505,11 @@ impl<T: Transport> Runtime<T> {
                 let body = self.build(draft)?;
                 let changed = self.record(Event::Sent { body: body.clone() }, now)?;
                 let sequence = self.journal.sent().len() as u64 - 1;
-                self.deliver(sequence, body)?;
+                // The message is journaled and goes out again each minute.
+                if let Err(error) = self.deliver(sequence, body) {
+                    self.notes
+                        .push(format!("could not deliver a message: {error:?}"));
+                }
                 self.notes.push(match draft {
                     Draft::LongFunded { entry_id } => {
                         format!("sent LongFunded {}", short(&entry_id))
@@ -1113,10 +1130,16 @@ impl<T: Transport> Runtime<T> {
                 _ => None,
             })
             .collect();
-        for send in self.journal.prepared_sends() {
+        // A send prepared after the one being replaced was built on it, so
+        // the node cannot know it either: it waits for the replacement
+        // instead of holding it up.
+        let sends = self.journal.prepared_sends();
+        let before = replaced
+            .and_then(|intent| sends.iter().position(|send| send.intent == intent))
+            .unwrap_or(sends.len());
+        for send in &sends[..before] {
             if !send.confirmed
                 && !on_bitcoin(send.intent)
-                && Some(send.intent) != replaced
                 && requested.contains(&send.intent)
                 && self.client.account_block(&send.hash)?.is_none()
             {
@@ -1302,7 +1325,15 @@ impl<T: Transport> Runtime<T> {
                 *entry
             }
         };
-        if refusals < REPLACE_AFTER || !self.ready_to_prepare_except(Some(intent))? {
+        // Each replacement waits twice as many refusals as the one before,
+        // so a send the node keeps refusing cannot fill the journal.
+        let replaced = self
+            .journal
+            .prepared_sends()
+            .iter()
+            .find(|send| send.intent == intent)
+            .map_or(0, |send| send.replaced);
+        if refusals < replace_after(replaced) || !self.ready_to_prepare_except(Some(intent))? {
             return Ok(false);
         }
         let started = Instant::now();
