@@ -218,6 +218,11 @@ fn propose() -> Swap {
 
 /// As [`propose`], with the NoM entry expiring `lead` seconds from now.
 fn propose_expiring(lead: i64) -> Swap {
+    propose_with(lead, 1_000)
+}
+
+/// As [`propose_expiring`], with a claim and refund that pay `fee_sat`.
+fn propose_with(lead: i64, fee_sat: u64) -> Swap {
     let alice_directory = directory("alice");
     let bob_directory = directory("bob");
     let mailbox = directory("mailbox");
@@ -268,7 +273,7 @@ fn propose_expiring(lead: i64) -> Swap {
             locktime: (expiry + 120) as u32,
             bob_output_key: bob.bitcoin_output_key.unwrap(),
             alice_output_key: alice.bitcoin_output_key.unwrap(),
-            fee_sat: 1_000,
+            fee_sat,
             confirmations: 2,
         },
         timing: BitcoinTiming {
@@ -552,6 +557,51 @@ fn claim_txid(runtime: &Runtime<Mailbox>) -> Option<[u8; 32]> {
 /// node mines it only with a negative priority of its whole fee. Bob's
 /// runtime spends the claim's output with a child that pays for both, and
 /// the pair is mined before Alice could refund.
+/// The agreement's claim fee is below the node's relay floor, so the node
+/// refuses Bob's claim on its own, and a child alone has no parent to
+/// spend. Bob sends the claim and its child as one package, and settles.
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn bob_packages_a_claim_below_the_relay_floor() {
+    let _serial = SERIAL.lock().unwrap();
+    let address = mining_address();
+    // A 161-vbyte claim paying 10 sat is below the 0.1 sat/vB floor.
+    let mut swap = propose_with(300, 10);
+    let limit = i64::from(swap.agreement.bitcoin.locktime);
+    let mut bob: Option<Runtime<Mailbox>> = None;
+    let (mut refused, mut packaged) = (false, false);
+    let bob_progress = loop {
+        round("alice", &mut swap.alice);
+        if bob.is_none() {
+            let mut runtime = accept(&swap, |mailbox| mailbox);
+            runtime.bump_spends(Bump {
+                after: 6,
+                feerate: 20,
+                max_fee_sat: 50_000,
+            });
+            bob = Some(runtime);
+        }
+        let runtime = bob.as_mut().unwrap();
+        let progress = runtime
+            .round(unix_now())
+            .unwrap_or_else(|error| panic!("bob: {error:?}"));
+        for note in runtime.take_notes() {
+            println!("bob: {note}");
+            refused |= note.starts_with("broadcast refused") && note.contains("min relay fee");
+            packaged |= note.starts_with("bumped the claim") && note.ends_with("as a package");
+        }
+        mine_one(&address);
+        if progress.finished() {
+            break progress;
+        }
+        assert!(unix_now() < limit, "the claim was not mined before L");
+        sleep(POLL);
+    };
+    assert!(refused, "the node took the claim on its own");
+    assert!(packaged, "Bob never sent the claim as a package");
+    assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
+}
+
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_bumps_a_stuck_claim_with_a_child() {

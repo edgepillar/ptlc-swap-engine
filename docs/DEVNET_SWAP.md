@@ -173,7 +173,8 @@ What the two parties do:
 - **Alice unlocks.** Her NoM Unlock publishes `t`.
 - **Bob claims.** He completes Alice's pre-signature with `t`, adds his own signature and broadcasts the claim.
 - **A party bumps a slow claim or refund.** Alice's pre-signature fixes the claim's fee, so Bob cannot replace the claim with a better-paying one. But the claim pays Bob's own output, and the refund pays Alice's. With `--bump-feerate SAT_PER_VB`:
-  - If a party's claim or refund waits in the mempool for `--bump-after` seconds (600 by default), its wallet spends the output with a child. The child pays enough to lift the transaction and the child together to that feerate.
+  - If a party's claim or refund is still unconfirmed `--bump-after` seconds (600 by default) after it was prepared, its wallet spends the output with a child. The child pays enough to lift the transaction and the child together to that feerate. The wait counts from the journaled preparation, so a restart does not start the climb again.
+  - A claim or refund the node refuses on its own, for instance because its fee is below the relay floor, goes out with its child as one package (`submitpackage`).
   - At each later step the feerate doubles, and a new child replaces the last one.
   - The first step starts from the node's `estimatesmartfee` for two blocks when that is higher. Regtest has no estimate, so there the configured feerate applies.
   - **Choosing the settings.** Do not count on the estimate to follow a sudden spike; see the plan's item 3. The doubling is what climbs: reaching a feerate `F` from `--bump-feerate f` takes `ceil(log2(F / f)) + 1` periods of `--bump-after`. With 10 sat/vB and 600 s, 100 sat/vB is reached after 50 minutes. Bob's claim has to be confirmed before `L`, so that climb and a block or two must fit in the time between Alice's Unlock and `L`.
@@ -182,7 +183,7 @@ What the two parties do:
   - The claim must be confirmed before the median time past exceeds `L`. From then on, a refund that pays more than the claim and its child can replace them. A slow refund costs Alice only time.
 - **Refunds.** Bob reclaims his entry from `E + skew`. Alice refunds once the median time past exceeds `L`, if the output is still unspent.
 
-Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast.
+Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast. A bump's child is the exception: the wallet signs it, and the runtime checks that the signature changed neither its inputs nor its outputs and is a single key-path signature. It is not journaled, since a restart builds a new one from the journaled claim or refund.
 
 A spend of the funding output counts once it is `bitcoin.confirmations` blocks deep. Until then both parties keep watching the output:
 - **Removed by a reorganization.** If a reorganization removes a shallower spend, the party whose claim or refund it was publishes it again.

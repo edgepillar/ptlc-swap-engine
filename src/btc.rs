@@ -27,8 +27,10 @@ use crate::{
 
 /// Bitcoin Core's error code for an unknown transaction.
 const NO_SUCH_TRANSACTION: i64 = -5;
-/// Codes for a transaction the node already holds.
-const ALREADY_KNOWN: [i64; 2] = [-27, -26];
+/// The code for a transaction the node already holds in a block. One it
+/// holds in its mempool is accepted again without an error; -26 is a
+/// refusal of any kind, such as a fee below the relay floor.
+const ALREADY_KNOWN: [i64; 1] = [-27];
 
 #[derive(Debug)]
 pub enum BitcoinRpcError {
@@ -331,6 +333,29 @@ impl BitcoinClient {
             Ok(_) => Ok(()),
             Err(BitcoinRpcError::Rpc { code, .. }) if ALREADY_KNOWN.contains(&code) => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Submit a parent and its child together, so that the child's fee can
+    /// carry a parent the node refuses on its own, for instance one below
+    /// the relay floor. The call succeeds even when the package does not,
+    /// so its `package_msg` is checked.
+    pub fn submit_package(&self, transactions: &[&[u8]]) -> Result<(), BitcoinRpcError> {
+        let hexes: Vec<String> = transactions
+            .iter()
+            .map(|bytes| hex::encode(bytes))
+            .collect();
+        let result = self.call("submitpackage", json!([hexes]))?;
+        match result["package_msg"].as_str() {
+            Some("success") => Ok(()),
+            message => Err(BitcoinRpcError::Rpc {
+                code: 0,
+                message: format!(
+                    "package refused: {}: {}",
+                    message.unwrap_or("no message"),
+                    result["tx-results"]
+                ),
+            }),
         }
     }
 

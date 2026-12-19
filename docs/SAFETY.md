@@ -25,7 +25,7 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
    - the confirmation depths.
 3. **Crash safety.** A process killed at any point and restarted ends in the same outcome as an uninterrupted run:
    - The runtime journals every decision before acting on it.
-   - It journals every block or transaction it signs before the block or transaction leaves the process.
+   - It journals every block or transaction it signs before the block or transaction leaves the process. A bump's child is not journaled; a restart builds a new one from the journaled claim or refund, and the climb resumes from the journaled preparation.
    - It never signs a different block for an intent it already published.
 4. **Authenticated messages.** Every peer message is signed and bound to the session, the agreement digest and the sender. A message that fails verification changes nothing.
 
@@ -40,7 +40,7 @@ Assume a party runs the engine unmodified and the assumptions below hold, whatev
 | Each party's NoM node and `bitcoind` report the chain truthfully. | Entries, confirmations and spends come from one node per chain, which is not cross-checked. | The engine refuses chain identifier 1, a different genesis, a non-regtest Bitcoin chain and a `bitcoind` without a synced transaction index. It checks every entry against the agreement. It also bounds the time a request may take. |
 | The agreement's `confirmations` momentums and `bitcoin.confirmations` blocks are final. | A deeper reorganization is not handled. | The peer's entry counts only once its Create has `confirmations` momentums, and an entry counts as gone only once the receive that removed it has them. Bob funds only after Alice's funding has `bitcoin.confirmations` blocks. A spend of the funding output counts only once it is `bitcoin.confirmations` blocks deep. Until then each party follows the node through a reorganization and keeps its own claim or refund going. |
 | A party without fused plasma can finish a proof-of-work search inside its window. | A search takes seconds to minutes, depending on the machine. | The runtime records how long the search took, so the session refuses a block that is ready only after its deadline. |
-| The Bitcoin fee in the agreement is enough to confirm in time, or the parties' bumps are. | The claim and the refund have a fixed fee. Each can be bumped through its own output. | Bob bounds the fee with `fee_sat_at_least` and `fee_sat_at_most`. With `--bump-feerate`, a party spends its own claim or refund with a child while it waits in the mempool. The first step uses the node's estimate when that is higher. The package feerate doubles at each step, up to a cap (`runtime::bump`). Only regtest is accepted. |
+| The Bitcoin fee in the agreement is enough to confirm in time, or the parties' bumps are. | The claim and the refund have a fixed fee. Each can be bumped through its own output. | Bob bounds the fee with `fee_sat_at_least` and `fee_sat_at_most`. With `--bump-feerate`, a party spends its own claim or refund with a child while it is unconfirmed. One the node refuses on its own, for instance below the relay floor, goes out with its child as a package (#107). The first step uses the node's estimate when that is higher. The package feerate doubles at each step, up to a cap (`runtime::bump`). Only regtest is accepted. |
 
 ## Enforced properties and their tests
 
