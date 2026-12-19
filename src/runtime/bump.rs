@@ -59,7 +59,10 @@ impl Bump {
 /// kvB. `None` for no estimate or an unusable one. An estimate is not an
 /// amount, so a float is precise enough here.
 pub fn sat_per_vbyte(btc_per_kvb: f64) -> Option<u64> {
-    let feerate = (btc_per_kvb * 100_000.0).ceil();
+    // Whole satoshis per kvB first, as the node rounds them, so that a
+    // whole feerate such as 0.00051 is not rounded up to 52 by the float.
+    let sat_per_kvb = (btc_per_kvb * 100_000_000.0).round();
+    let feerate = (sat_per_kvb / 1000.0).ceil();
     (1.0..=1_000_000.0)
         .contains(&feerate)
         .then_some(feerate as u64)
@@ -190,6 +193,14 @@ mod tests {
         assert_eq!(sat_per_vbyte(0.00001), Some(1));
         assert_eq!(sat_per_vbyte(0.000_123_45), Some(13));
         assert_eq!(sat_per_vbyte(0.0002), Some(20));
+        // Whole feerates stay whole.
+        for whole in 1..2000_u64 {
+            assert_eq!(
+                sat_per_vbyte(whole as f64 / 100_000.0),
+                Some(whole),
+                "{whole}"
+            );
+        }
         // Below one sat per vbyte rounds up to the relay minimum.
         assert_eq!(sat_per_vbyte(0.000_000_01), Some(1));
         for unusable in [0.0, -0.0001, f64::NAN, f64::INFINITY, 100.0] {

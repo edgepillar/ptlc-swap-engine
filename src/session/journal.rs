@@ -211,7 +211,7 @@ pub(in crate::session) fn replay(bytes: &[u8]) -> Result<Replayed, JournalError>
                 if session.apply(&record.event, record.now) != Ok(true) {
                     return Err(JournalError::Invalid);
                 }
-                effects.note(&record.event);
+                effects.note(&record.event, record.now);
             }
         }
         tail = expected;
@@ -254,10 +254,12 @@ pub struct PreparedSend {
     pub signed: Vec<u8>,
     /// Whether a confirmation of it was journaled.
     pub confirmed: bool,
+    /// When it was first prepared, as journaled.
+    pub prepared_at: i64,
 }
 
 impl Effects {
-    fn note(&mut self, event: &Event) {
+    fn note(&mut self, event: &Event, now: i64) {
         match event {
             Event::Sent { body } => self.sent.push(body.clone()),
             Event::Prepared {
@@ -269,6 +271,7 @@ impl Effects {
                 hash: *hash,
                 signed: signed.clone(),
                 confirmed: false,
+                prepared_at: now,
             }),
             Event::Replaced {
                 intent,
@@ -450,7 +453,7 @@ impl SessionJournal {
         self.append(&payload)?;
         self.poisoned = false;
         self.session = next;
-        self.effects.note(event);
+        self.effects.note(event, now);
         Ok(true)
     }
 

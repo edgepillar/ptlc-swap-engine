@@ -24,9 +24,11 @@
 //! `accept` refuses an Offer outside it (see `session::expectation`).
 //!
 //! In v1b, `--bump-feerate` lets a party bump its own claim or refund while
-//! it waits in the mempool. After `--bump-after` seconds (600 by default),
-//! the party's wallet spends the transaction's output with a child that
-//! lifts the pair to that feerate, doubling it at each later step. A child
+//! it is unconfirmed. Once `--bump-after` seconds (600 by default) have
+//! passed since it was prepared, the party's wallet spends the transaction's
+//! output with a child that lifts the pair to that feerate, doubling it at
+//! each later step. A transaction the node refuses on its own goes out with
+//! its child as a package. A child
 //! pays at most `--bump-max-sat`, by default half the output. The wallet
 //! named by `--bitcoin-wallet` must hold the key of the party's output.
 //!

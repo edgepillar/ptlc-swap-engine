@@ -267,9 +267,6 @@ pub struct Runtime<T: Transport> {
     /// How this party bumps its own claim or refund while it waits
     /// unconfirmed, if it does.
     bump: Option<bump::Bump>,
-    /// The spend seen in the mempool, and since when this process saw it
-    /// there.
-    spend_waiting: Option<(Hash, i64)>,
 }
 
 /// When a kill harness wants the process to stop, simulating a crash between
@@ -387,7 +384,6 @@ impl<T: Transport> Runtime<T> {
             watch,
             written: 0,
             bump: None,
-            spend_waiting: None,
         };
         if unreadable && let Some(reason) = runtime.watch.reorganized.clone() {
             runtime.notes.push(reason);
@@ -833,18 +829,39 @@ impl<T: Transport> Runtime<T> {
         let Some(policy) = self.bump else {
             return Ok(());
         };
-        if depth != Some(0) {
-            self.spend_waiting = None;
+        // A spend in a block needs no bump. One the node does not know, for
+        // instance because its fee is below the relay floor, goes out with
+        // its child as a package.
+        let packaged = match depth {
+            Some(0) => false,
+            None => true,
+            Some(_) => return Ok(()),
+        };
+        // The wait counts from the journaled preparation, so a restart does
+        // not start the doubling again.
+        let Some(since) = self
+            .journal
+            .prepared_sends()
+            .iter()
+            .find(|send| send.intent == intent && send.hash == *txid)
+            .map(|send| send.prepared_at)
+        else {
+            return Ok(());
+        };
+        // A spend the node refuses on its own gains nothing from waiting:
+        // it goes out with its child at the first step at once.
+        let waited = if packaged {
+            (now - since).max(policy.after)
+        } else {
+            now - since
+        };
+        if policy.target(waited).is_none() {
             return Ok(());
         }
-        let since = match self.spend_waiting {
-            Some((waiting, since)) if waiting == *txid => since,
-            _ => {
-                self.spend_waiting = Some((*txid, now));
-                now
-            }
-        };
-        if policy.target(now - since).is_none() {
+        // A node whose transaction index lags reports a confirmed spend as
+        // unknown. Its output in the chain tells: a confirmed spend needs no
+        // child.
+        if packaged && !self.bitcoin()?.output_spent(txid, 0)? {
             return Ok(());
         }
         // On a network with fee data, start from the node's estimate for the
@@ -852,14 +869,18 @@ impl<T: Transport> Runtime<T> {
         // nothing.
         let estimate = self.bitcoin()?.fee_estimate(2).ok().flatten();
         let base = policy.feerate.max(estimate.unwrap_or(0));
-        let Some(target) = policy.target_from(base, now - since) else {
+        let Some(target) = policy.target_from(base, waited) else {
             return Ok(());
         };
         let review = || RuntimeError::BitcoinTransaction(BitcoinError::Review);
         let agreement = self.session().bitcoin_pair().ok_or(RuntimeError::Keys)?;
         let (fee_sat, network) = (agreement.bitcoin.fee_sat, agreement.bitcoin.network);
-        let bytes = self.journal.prepared(intent).ok_or(RuntimeError::Keys)?;
-        let spend: Transaction = deserialize(bytes).map_err(|_| review())?;
+        let bytes = self
+            .journal
+            .prepared(intent)
+            .ok_or(RuntimeError::Keys)?
+            .to_vec();
+        let spend: Transaction = deserialize(&bytes).map_err(|_| review())?;
         let spend_txid = spend.compute_txid();
         // The claim and the refund each have one output, to this party.
         let ([output], true) = (spend.output.as_slice(), spend_txid.to_byte_array() == *txid)
@@ -869,7 +890,8 @@ impl<T: Transport> Runtime<T> {
         let (value, parent_vsize) = (output.value.to_sat(), spend.vsize() as u64);
         let node = self.bitcoin()?;
         let mut paid = 0;
-        if let Some(existing) = node.mempool_spender(txid, 0)?
+        if !packaged
+            && let Some(existing) = node.mempool_spender(txid, 0)?
             && let Some(child) = node.raw_transaction(&existing)?
             && let Ok(child) = deserialize::<Transaction>(&child)
             && let Some(fee) = bump::fee_of_child(&child, spend_txid, 0, value)
@@ -880,6 +902,20 @@ impl<T: Transport> Runtime<T> {
             }
             paid = fee;
         }
+        // Size the child with a stand-in output of the same kind as the
+        // wallet's change, so that a change address is used only for a
+        // child that is signed.
+        let stand_in = bitcoin::ScriptBuf::from_bytes([&[0x51, 32][..], &[0; 32]].concat());
+        let template = bump::child(spend_txid, 0, value, stand_in, 0).ok_or_else(review)?;
+        let child_vsize = bump::signed_vsize(&template);
+        let fee = bump::capped_fee(&policy, parent_vsize, fee_sat, child_vsize, value, target)
+            .ok_or_else(review)?;
+        // A replacement must pay more than the child it replaces, by at
+        // least the node's incremental relay fee for its own size: one sat
+        // per vbyte at most.
+        if paid > 0 && fee < paid + child_vsize {
+            return Ok(());
+        }
         let address = node.change_address()?;
         let script = address
             .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
@@ -887,29 +923,41 @@ impl<T: Transport> Runtime<T> {
             .and_then(|address| address.require_network(network.network()).ok())
             .ok_or(RuntimeError::Network)?
             .script_pubkey();
-        let template = bump::child(spend_txid, 0, value, script.clone(), 0).ok_or_else(review)?;
-        let child_vsize = bump::signed_vsize(&template);
-        let fee = bump::capped_fee(&policy, parent_vsize, fee_sat, child_vsize, value, target)
-            .ok_or_else(review)?;
-        // A replacement must pay more than the child it replaces.
-        if fee <= paid {
-            return Ok(());
+        // The fee was set for a P2TR change output.
+        if !script.is_p2tr() {
+            return Err(review());
         }
         let unsigned = bump::child(spend_txid, 0, value, script, fee).ok_or_else(review)?;
         let signed = node.sign_with_wallet(
             &serialize(&unsigned),
             &[(*txid, 0, output.script_pubkey.as_bytes(), value)],
         )?;
-        node.send_raw(&signed)?;
+        // The wallet only adds the witness: the same inputs and outputs keep
+        // the txid, and a single key-path signature keeps the size the fee
+        // was set for.
         let child: Transaction = deserialize(&signed).map_err(|_| review())?;
+        let witness = child.input.first().map(|input| &input.witness);
+        if child.compute_txid() != unsigned.compute_txid()
+            || witness.is_none_or(|witness| {
+                witness.len() != 1 || witness.nth(0).map(<[u8]>::len) != Some(64)
+            })
+        {
+            return Err(review());
+        }
+        if packaged {
+            node.submit_package(&[&bytes, &signed])?;
+        } else {
+            node.send_raw(&signed)?;
+        }
         let spend_name = match intent {
             Intent::RefundBitcoin => "refund",
             _ => "claim",
         };
         self.notes.push(format!(
-            "bumped the {spend_name} to {} sat/vB with child {} paying {fee} sat",
+            "bumped the {spend_name} to {} sat/vB with child {} paying {fee} sat{}",
             bump::package_feerate(parent_vsize, fee_sat, child.vsize() as u64, fee),
             &child.compute_txid().to_string()[..12],
+            if packaged { ", as a package" } else { "" },
         ));
         Ok(())
     }
