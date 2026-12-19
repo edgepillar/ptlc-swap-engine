@@ -88,7 +88,8 @@ pub struct Confirmation {
 }
 
 /// An account block as the node reports it. `json` keeps the exact object
-/// for the engine's account-signature verification.
+/// for the fields the engine reads from it. Neither its hash nor its
+/// signature is checked: the node is trusted.
 #[derive(Debug)]
 pub struct ObservedBlock {
     pub hash: Hash,
@@ -171,11 +172,20 @@ struct ErrorObject {
     message: String,
 }
 
+/// A field that is present, whatever its value: `null` reads as `Some`.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct Envelope {
     jsonrpc: String,
     id: Value,
-    #[serde(default)]
+    /// `Some` whenever the reply has a `result`, `null` included, so that a
+    /// reply with neither a result nor an error is refused.
+    #[serde(default, deserialize_with = "present")]
     result: Option<Box<RawValue>>,
     #[serde(default)]
     error: Option<ErrorObject>,
@@ -300,7 +310,8 @@ impl NomClient {
                 code: error.code,
                 message: error.message,
             }),
-            (None, result) => Ok(result.filter(|raw| raw.get() != "null")),
+            (None, Some(result)) => Ok(Some(result).filter(|raw| raw.get() != "null")),
+            (None, None) => Err(NomError::Response),
         }
     }
 
