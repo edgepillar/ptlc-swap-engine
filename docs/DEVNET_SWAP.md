@@ -45,7 +45,7 @@ ptlc-swap keygen --dir alice --role alice --account-seed-file alice.seed > alice
 ptlc-swap keygen --dir bob   --role bob   --account-seed-file bob.seed   > bob.card
 ```
 
-`keygen` creates the session directory with mode 0700 and writes `keys-v1.json` with mode 0600. The keystore holds:
+`keygen` creates the session directory with mode 0700 and writes `keys-v1.json` with mode 0600. The directory must not exist yet. `keygen` checks the seed file, the address and the passphrase first, so a refused `keygen` creates no directory. The keystore holds:
 - the account seed;
 - a fresh identity key for peer messages;
 - a fresh BIP340 lock key for the leg this party funds;
