@@ -43,6 +43,11 @@ concurrency:
 env:
   GO_ZENON_SHA: e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254
   GO_VERSION: '1.27.4'
+  # Multi-platform index digests of the base images that build and package
+  # the node under test, read on 2026-12-19. ECR Public, Google's mirror and
+  # Docker Hub serve the same digests.
+  GOLANG_DIGEST: sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+  ALPINE_DIGEST: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
   BITCOIN_VERSION: '32.1'
   # From https://bitcoincore.org/bin/bitcoin-core-32.1/SHA256SUMS.
   BITCOIN_SHA256: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
@@ -111,17 +116,20 @@ jobs:
         # Anonymous pulls from shared runners hit registry rate limits:
         # Docker Hub's, and at times Amazon ECR Public's. Try ECR Public,
         # Google's mirror and Docker Hub in turn, and wait longer after
-        # each round. The devnet build then finds the images under their
-        # usual names and does not pull them again.
+        # each round. Each image is pulled by its pinned digest, which the
+        # pull checks, and tagged with the name the devnet build uses, so
+        # the build finds it and does not pull it again.
         shell: bash
         run: |
           fetch() {
-            local image=$1 attempt source
+            local name=$1 digest=$2 attempt source
+            local repository=${name%%:*}
             for attempt in 1 2 3 4 5; do
               for source in public.ecr.aws/docker/library mirror.gcr.io/library docker.io/library; do
-                if docker pull --quiet "$source/$image"; then
-                  docker tag "$source/$image" "$image"
-                  echo "$image from $source"
+                if docker pull --quiet "$source/$repository@$digest"; then
+                  docker tag "$source/$repository@$digest" "$name"
+                  echo "$name ($digest) from $source"
+                  printf 'Base image: `%s@%s`\n' "$name" "$digest" >> "$GITHUB_STEP_SUMMARY"
                   return 0
                 fi
               done
@@ -129,12 +137,20 @@ jobs:
             done
             return 1
           }
-          for image in "golang:$GO_VERSION-alpine" alpine:latest; do
-            fetch "$image"
-          done
+          fetch "golang:$GO_VERSION-alpine" "$GOLANG_DIGEST"
+          fetch alpine:latest "$ALPINE_DIGEST"
       - name: Build the devnet image
         working-directory: go-zenon
-        run: FAST=1 test/devnet/build-image.sh
+        # GOIMG names the pinned Go image fetched above.
+        run: FAST=1 GOIMG="golang:$GO_VERSION-alpine" test/devnet/build-image.sh
+      - name: Check the devnet image's base
+        # The build's `FROM alpine:latest` must have used the pinned image
+        # fetched above, not one it resolved again.
+        shell: bash
+        run: |
+          base="$(docker image inspect --format '{{json .RootFS.Layers}}' alpine:latest | jq -r '.[0]')"
+          first="$(docker image inspect --format '{{json .RootFS.Layers}}' go-zenon-devnet-fast:latest | jq -r '.[0]')"
+          test -n "$base" && test "$base" = "$first"
       - name: Run the acceptance suite
         working-directory: ptlc-swap-engine
         env:
