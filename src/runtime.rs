@@ -84,10 +84,13 @@ const REPLACE_AFTER: u32 = 3;
 /// its frontier, looking for a receive in flight.
 const POOL_DEPTH: usize = 16;
 
-/// The longest one round searches for proof of work. A search that does
-/// not finish starts again, from a fresh random nonce, in the next round:
-/// each try succeeds with the same chance, so this costs no expected time,
-/// and the round's other actions, such as a Bitcoin claim, still run.
+/// The longest one round searches for proof of work, over all its
+/// searches. A search that does not finish starts again, from a fresh
+/// random nonce, in the next round: each try succeeds with the same chance,
+/// so this costs no expected time, and the round's other actions, such as
+/// a Bitcoin claim, still run. A round can try an action several times,
+/// once for each pass over the session's actions, so the budget is the
+/// round's rather than each search's.
 const WORK_BUDGET: Duration = Duration::from_secs(30);
 
 /// The refusals before a send replaced `replaced` times is replaced again:
@@ -180,18 +183,22 @@ impl RuntimeError {
 ///   still before her unlock deadline, even when the local clock runs behind.
 ///   This also holds for journaled bytes published again after a restart.
 /// - A Create goes out only while the frontier is still before this role's
-///   funding deadline, which the peer's own decision to fund relies on.
+///   funding deadline, which the peer's own decision to fund relies on, or
+///   once it has reached the entry's expiry. The contract refuses a Create
+///   confirmed then and refunds it, which ends the leg (`Funded::refused`).
+///   A journaled Create that the node dropped is then published again,
+///   instead of being asked for until the process stops.
 pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_time: i64) -> bool {
     match (publish, terms) {
-        (Publish::Create { .. }, Terms::V1a(agreement)) => {
-            chain_time
-                < match role {
-                    Role::Alice => agreement.alice_fund_deadline(),
-                    Role::Bob => agreement.bob_fund_deadline(),
-                }
+        (Publish::Create { leg }, Terms::V1a(agreement)) => {
+            let deadline = match role {
+                Role::Alice => agreement.alice_fund_deadline(),
+                Role::Bob => agreement.bob_fund_deadline(),
+            };
+            chain_time < deadline || chain_time >= agreement.leg(leg).expiry
         }
         (Publish::Create { .. }, Terms::V1b(agreement)) => {
-            chain_time < agreement.bob_fund_deadline()
+            chain_time < agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry
         }
         (Publish::Reclaim { leg, .. }, Terms::V1a(agreement)) => {
             chain_time >= agreement.leg(leg).expiry
@@ -307,6 +314,10 @@ pub struct Runtime<T: Transport> {
     /// the round is timed from it, so that the session judges its deadline
     /// by the time the block was ready, not by when the round began.
     round_started: Instant,
+    /// How long proof-of-work searches may still take in this round, and
+    /// how long a round may search in all: [`WORK_BUDGET`] outside tests.
+    work_left: Duration,
+    work_budget: Duration,
     /// Rounds in a row in which the node did not hold `receiving`.
     receive_misses: u32,
     /// Consecutive refusals of each journaled NoM block, by intent.
@@ -440,6 +451,8 @@ impl<T: Transport> Runtime<T> {
             scan_from: None,
             contract_scan: None,
             round_started: Instant::now(),
+            work_left: WORK_BUDGET,
+            work_budget: WORK_BUDGET,
             receiving: None,
             receive_misses: 0,
             refusals: Vec::new(),
@@ -531,6 +544,7 @@ impl<T: Transport> Runtime<T> {
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
         self.round_started = Instant::now();
+        self.work_left = self.work_budget;
         self.record(Event::Tick, now)?;
         self.deliver_again(now);
         // A node error, or a block without plasma, fails one action. The
@@ -1247,22 +1261,28 @@ impl<T: Transport> Runtime<T> {
                 if underpay {
                     work.difficulty = 1;
                 }
+                if self.work_left.is_zero() {
+                    return Err(RuntimeError::Work);
+                }
                 let data = pow::data_hash(&address, &unpaid.position.previous_hash);
                 let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
                 let started = Instant::now();
                 let mut start = [0; 8];
                 start.copy_from_slice(&keystore::random()?[..8]);
-                let Some(nonce) = pow::solve(
+                let found = pow::solve(
                     &data,
                     work.difficulty,
                     u64::from_le_bytes(start),
                     threads,
-                    started + WORK_BUDGET,
-                ) else {
+                    started + self.work_left,
+                );
+                self.work_left = self.work_left.saturating_sub(started.elapsed());
+                let Some(nonce) = found else {
+                    self.work_left = Duration::ZERO;
                     self.notes.push(format!(
-                        "no proof of work for difficulty {} within {} s; searching again next round",
+                        "no proof of work for difficulty {} within this round's {} s; searching again next round",
                         work.difficulty,
-                        WORK_BUDGET.as_secs()
+                        self.work_budget.as_secs()
                     ));
                     return Err(RuntimeError::Work);
                 };
@@ -1666,8 +1686,12 @@ impl<T: Transport> Runtime<T> {
     /// Whether the chain's clock, read now, still lets `publish` go out.
     fn chain_still_permits(&self, publish: Publish) -> Result<bool, RuntimeError> {
         // A send with no deadline, such as a Reclaim, which time only
-        // permits more, needs no new reading.
-        if chain_permits(&self.terms, self.role(), publish, i64::MAX) {
+        // permits more, needs no new reading. A Create is permitted again
+        // from the entry's expiry on, but not between its deadline and the
+        // expiry, so it is read again.
+        if !matches!(publish, Publish::Create { .. })
+            && chain_permits(&self.terms, self.role(), publish, i64::MAX)
+        {
             return Ok(true);
         }
         let head = self.client.frontier_momentum()?;

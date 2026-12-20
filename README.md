@@ -48,7 +48,8 @@ Beyond that:
 Later reviews, of the command, the payouts, the node reads, the checks of peer input, block building and the CI, led to these changes. Both parties:
 - send before they receive, so payouts from others cannot hold back a send, and receive their own proceeds before `run` ends;
 - never replace a block the node still holds, in a momentum or in its pool;
-- keep running a round's other actions while a NoM block cannot be paid for yet, search for proof of work at most 30 s a round, and time each prepared block from the start of its round.
+- keep running a round's other actions while a NoM block cannot be paid for yet, search for proof of work at most 30 s a round, and time each prepared block from the start of its round;
+- publish a Create the node dropped again once its entry's expiry has passed, so that the contract refunds it and the session ends.
 
 Bob refuses a coinbase as Alice's funding, since its output matures only after 100 blocks. His claim and Alice's refund go out at the fee the agreement fixed, even above Bitcoin Core's default fee-rate ceiling, alone or in a package. A runtime needs Bitcoin Core 28.0 or later, whose `submitpackage` can lift that ceiling. A devnet run passes only if every test binary passed at least one test, and the workflow pulls its base images by pinned digest.
 
