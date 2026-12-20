@@ -1061,6 +1061,11 @@ mod tests {
                 .allow(keygen)
                 .is_ok()
         );
+        let twice = ["--dir", "a", "--dir", "b"].map(String::from);
+        assert_eq!(
+            Options::parse(&twice).err().as_deref(),
+            Some("--dir given twice")
+        );
         let typo = options(&["--dir", "d", "--passphrase", "p"]).allow(keygen);
         assert_eq!(
             typo.unwrap_err(),
@@ -1082,21 +1087,8 @@ mod tests {
     /// directory, so the same command succeeds once corrected.
     #[test]
     fn a_refused_keygen_leaves_no_directory() {
-        use std::os::unix::fs::OpenOptionsExt as _;
-
-        let base = std::env::temp_dir().join(format!("ptlc-keygen-{}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
-        let write = |name: &str, text: &str| {
-            let path = base.join(name);
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .unwrap();
-            std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
-            path.to_string_lossy().into_owned()
-        };
+        let base = fresh_directory("keygen");
+        let write = |name: &str, text: &str| private_file(&base.join(name), text);
         let seed = write("seed", &"44".repeat(32));
         let short = write("short", "too short\n");
         let directory = base.join("session");
@@ -1215,6 +1207,221 @@ mod tests {
         );
         for network in ["signet", "testnet", "main", "bitcoin"] {
             assert!(parse(format!(r#"{{"network": "{network}", {terms}}}"#)).is_err());
+        }
+    }
+
+    fn options(words: &[&str]) -> Options {
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        Options::parse(&words).unwrap()
+    }
+
+    /// A new private directory that no earlier run left behind.
+    fn fresh_directory(name: &str) -> PathBuf {
+        (0..)
+            .map(|index| {
+                std::env::temp_dir().join(format!("ptlc-{name}-{}-{index}", std::process::id()))
+            })
+            .find(|path| fs::DirBuilder::new().mode(0o700).create(path).is_ok())
+            .unwrap()
+    }
+
+    fn private_file(path: &Path, text: &str) -> String {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// The x-coordinate of twice the secp256k1 generator: a public key only.
+    const OTHER_KEY: [u8; 32] = [
+        0xc6, 0x04, 0x7f, 0x94, 0x41, 0xed, 0x7d, 0x6d, 0x30, 0x45, 0x40, 0x6e, 0x95, 0xc0, 0x7c,
+        0xd8, 0x5c, 0x77, 0x8e, 0x4b, 0x8c, 0xef, 0x3c, 0xa7, 0xab, 0xac, 0x09, 0xb9, 0x5c, 0x70,
+        0x9e, 0xe5,
+    ];
+
+    fn regtest_p2tr(key: &[u8; 32]) -> String {
+        let key = XOnlyPublicKey::from_slice(key).unwrap();
+        Address::p2tr_tweaked(
+            TweakedPublicKey::dangerous_assume_tweaked(key),
+            Network::Regtest,
+        )
+        .to_string()
+    }
+
+    /// Terms like the devnet demo's, with expiries from now.
+    fn terms_file(profile: &str) -> String {
+        let expiry = unix_now() + 300;
+        let regtest = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
+        let common = format!(
+            r#""chain_id": 69, "genesis": "{}", "confirmations": 1"#,
+            "ab".repeat(32)
+        );
+        if profile == "v1a" {
+            format!(
+                r#"{{"profile": "v1a", {common},
+                "long": {{"token": "14e66318c6318c6318c6", "amount": "200000000", "expiry": {}}},
+                "short": {{"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": {expiry}}},
+                "timing": {{"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}}}"#,
+                expiry + 120
+            )
+        } else {
+            format!(
+                r#"{{"profile": "v1b", {common},
+                "nom": {{"token": "04066318c6318c6318c6", "amount": "2500000000", "expiry": {expiry}}},
+                "bitcoin": {{"genesis": "{regtest}", "amount_sat": 150000, "locktime": {},
+                            "fee_sat": 1000, "confirmations": 2}},
+                "timing": {{"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30,
+                           "btc_window": 60}}}}"#,
+                expiry + 120
+            )
+        }
+    }
+
+    /// An Offer goes from Alice's keystore to Bob's card, and Bob takes one
+    /// only if it names the two cards he holds: each party's identity and
+    /// account, Alice's adaptor point, and the keys of both legs. The
+    /// runtime checks only a party's own keys against its keystore, so for
+    /// Alice's side of the agreement this is Bob's only check.
+    #[test]
+    fn bob_takes_an_offer_only_for_the_cards_he_holds() {
+        type Change = fn(&mut Card, &mut Card);
+        let common: [Change; 6] = [
+            |alice, _| alice.identity[0] ^= 1,
+            |alice, _| alice.account[19] ^= 1,
+            |_, bob| bob.identity[0] ^= 1,
+            |_, bob| bob.account[19] ^= 1,
+            |alice, _| alice.adaptor = None,
+            |alice, _| alice.adaptor.as_mut().unwrap()[1] ^= 1,
+        ];
+        let v1a: [Change; 2] = [
+            |alice, _| alice.lock_key[0] ^= 1,
+            |_, bob| bob.lock_key[0] ^= 1,
+        ];
+        let v1b: [Change; 4] = [
+            |alice, _| alice.bitcoin_key[0] ^= 1,
+            |_, bob| bob.bitcoin_key[0] ^= 1,
+            |alice, _| alice.bitcoin_output_key.as_mut().unwrap()[0] ^= 1,
+            |_, bob| bob.bitcoin_output_key.as_mut().unwrap()[0] ^= 1,
+        ];
+        for (profile, changes) in [("v1a", &v1a[..]), ("v1b", &v1b[..])] {
+            let base = fresh_directory("offer");
+            let path = |name: &str| base.join(name).to_string_lossy().into_owned();
+            let (alice_dir, bob_dir) = (path("alice"), path("bob"));
+            for (dir, role, seed, key) in [
+                (&alice_dir, "alice", "44", KEY),
+                (&bob_dir, "bob", "55", OTHER_KEY),
+            ] {
+                let seed = private_file(&base.join(format!("{role}.seed")), &seed.repeat(32));
+                keygen(&options(&[
+                    "--dir",
+                    dir,
+                    "--role",
+                    role,
+                    "--account-seed-file",
+                    &seed,
+                    "--bitcoin-address",
+                    &regtest_p2tr(&key),
+                ]))
+                .unwrap();
+            }
+            let card = |dir: &str| Keystore::open(Path::new(dir)).unwrap().card();
+            let (alice, bob) = (card(&alice_dir), card(&bob_dir));
+            for (name, card) in [("alice.card", &alice), ("bob.card", &bob)] {
+                fs::write(base.join(name), serde_json::to_vec(card).unwrap()).unwrap();
+            }
+            fs::write(base.join("terms.json"), terms_file(profile)).unwrap();
+            let terms = path("terms.json");
+            let offer_from = |dir: &str, peer: &str| {
+                offer(&options(&[
+                    "--dir",
+                    dir,
+                    "--peer",
+                    &path(peer),
+                    "--terms",
+                    &terms,
+                ]))
+            };
+            for (dir, peer) in [(&bob_dir, "alice.card"), (&alice_dir, "alice.card")] {
+                let refused = offer_from(dir, peer).unwrap_err();
+                assert!(
+                    refused.contains("from Alice's keystore to Bob's card"),
+                    "{refused}"
+                );
+            }
+            offer_from(&alice_dir, "bob.card").unwrap();
+            let terms = SessionJournal::open(Path::new(&alice_dir))
+                .unwrap()
+                .session()
+                .terms();
+            assert!(names_cards(&terms, &alice, &bob), "{profile}");
+            for (index, change) in common.iter().chain(changes).enumerate() {
+                let (mut alice, mut bob) = (alice.clone(), bob.clone());
+                change(&mut alice, &mut bob);
+                assert!(
+                    !names_cards(&terms, &alice, &bob),
+                    "{profile} change {index}"
+                );
+            }
+            fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_token_is_exactly_twenty_hex_digits() {
+        let terms = |token: &str| LegTerms {
+            token: token.to_owned(),
+            amount: "1".to_owned(),
+            expiry: 1,
+        };
+        let znn = [0x14, 0xe6, 0x63, 0x18, 0xc6, 0x31, 0x8c, 0x63, 0x18, 0xc6];
+        assert_eq!(
+            leg(&terms("14e66318c6318c6318c6"), KEY).map(|leg| leg.token),
+            Ok(znn)
+        );
+        for token in [
+            "14e66318c6318c6318c600",
+            "14e66318c6318c6318c",
+            "14e66318c6318c6318cg",
+            "",
+        ] {
+            assert!(leg(&terms(token), KEY).is_err(), "{token}");
+        }
+    }
+
+    /// The TCP allow list takes the peer's own addresses only: no connection
+    /// comes from an unspecified or a multicast address.
+    #[test]
+    fn the_allow_list_takes_only_a_peer_s_own_addresses() {
+        let with = |list: &str| {
+            transport(
+                &options(&[
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--peer-address",
+                    "127.0.0.1:9",
+                    "--accept-from",
+                    list,
+                ]),
+                Role::Bob,
+            )
+            .map(|_| ())
+        };
+        assert_eq!(with("127.0.0.1, ::1"), Ok(()));
+        for list in [
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+            "ff02::1",
+            "127.0.0.1,0.0.0.0",
+            "not an address",
+        ] {
+            assert!(with(list).is_err(), "{list}");
         }
     }
 }

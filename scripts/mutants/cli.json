@@ -1,0 +1,121 @@
+{
+ "stages": [
+  "--bin ptlc-swap"
+ ],
+ "mutants": [
+  {
+   "id": "C1 an Offer from another Alice identity",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "let parties = terms.party(Role::Alice).identity == alice.identity\n        && ",
+   "new": "let parties = "
+  },
+  {
+   "id": "C2 an Offer naming another Alice account",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        && terms.party(Role::Alice).account == alice.account\n",
+   "new": ""
+  },
+  {
+   "id": "C3 an Offer to another Bob identity",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        && terms.party(Role::Bob).identity == bob.identity\n",
+   "new": ""
+  },
+  {
+   "id": "C4 an Offer naming another Bob account",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        && terms.party(Role::Bob).account == bob.account\n",
+   "new": ""
+  },
+  {
+   "id": "C5 an Offer with another adaptor point",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        && Some(*terms.adaptor()) == alice.adaptor;",
+   "new": ";"
+  },
+  {
+   "id": "C6 a v1a Offer with another short lock key",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "agreement.short.lock_key == bob.lock_key\n                    && ",
+   "new": ""
+  },
+  {
+   "id": "C7 a v1a Offer with another long lock key",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "\n                    && agreement.long.lock_key == alice.lock_key",
+   "new": ""
+  },
+  {
+   "id": "C8 a v1b Offer with another Alice Bitcoin key",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "leg.alice_key == alice.bitcoin_key\n                    && ",
+   "new": ""
+  },
+  {
+   "id": "C9 a v1b Offer with another Bob Bitcoin key",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "                    && leg.bob_key == bob.bitcoin_key\n",
+   "new": ""
+  },
+  {
+   "id": "C10 a v1b Offer paying Alice elsewhere",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "                    && Some(leg.alice_output_key) == alice.bitcoin_output_key\n",
+   "new": ""
+  },
+  {
+   "id": "C11 a v1b Offer paying Bob elsewhere",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "\n                    && Some(leg.bob_output_key) == bob.bitcoin_output_key",
+   "new": ""
+  },
+  {
+   "id": "C12 an Offer from Bob's keystore",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {",
+   "new": "if false {"
+  },
+  {
+   "id": "C13 a token of more than 20 digits",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": ".filter(|_| terms.token.len() == 20)",
+   "new": ""
+  },
+  {
+   "id": "C14 an option given twice",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "if options.insert(name.to_owned(), value.clone()).is_some() {",
+   "new": "if options.insert(name.to_owned(), value.clone()).is_some() && false {"
+  },
+  {
+   "id": "C15 an unspecified address in the allow list",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": ".any(|address| address.is_unspecified() || address.is_multicast())",
+   "new": ".any(|address| address.is_multicast())"
+  },
+  {
+   "id": "C16 a multicast address in the allow list",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": ".any(|address| address.is_unspecified() || address.is_multicast())",
+   "new": ".any(|address| address.is_unspecified())"
+  },
+  {
+   "id": "C17 a short passphrase at keygen",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": ".is_some_and(|passphrase| passphrase.len() < MIN_PASSPHRASE)",
+   "new": ".is_some_and(|passphrase| passphrase.len() < 1)"
+  },
+  {
+   "id": "C18 an Offer left unvalidated",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    terms.validate().map_err(|error| fail(\"agreement\", error))?;\n",
+   "new": ""
+  },
+  {
+   "id": "C19 a session directory others can read",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        .mode(0o700)\n        .create(&directory)\n        .map_err(|error| fail(\"session directory\", error))?;",
+   "new": "        .mode(0o755)\n        .create(&directory)\n        .map_err(|error| fail(\"session directory\", error))?;"
+  }
+ ]
+}
