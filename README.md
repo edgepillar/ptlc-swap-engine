@@ -52,6 +52,8 @@ Later reviews, of the command, the payouts, the node reads, the checks of peer i
 
 Bob refuses a coinbase as Alice's funding, since its output matures only after 100 blocks. His claim and Alice's refund go out at the fee the agreement fixed, even above Bitcoin Core's default fee-rate ceiling, alone or in a package. A runtime needs Bitcoin Core 28.0 or later, whose `submitpackage` can lift that ceiling. A devnet run passes only if every test binary passed at least one test, and the workflow pulls its base images by pinned digest.
 
+A check of the locked crates against published advisories moved serde_json to 1.0.157: before it, a node's answer nested through serde_json's private RawValue key could overflow the stack. The live tests no longer use a devnet pillar's producing address, whose node sends blocks from it on its own, and `devnet-fuse` waits for the momentum after genesis, since a new devnet's nodes drop a block that acknowledges genesis.
+
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout
@@ -89,6 +91,8 @@ GO_ZENON=$HOME/go-zenon make demo-v1b
 ```
 
 The `Devnet acceptance` workflow runs these demos, the live tests and the kill harness nightly; `scripts/acceptance.sh` runs them locally. `docs/DEVNET_SWAP.md` explains the demo. It also covers each `ptlc-swap` command, the timing rules of both profiles, the transports, and restarting after a crash.
+
+The `Dependency advisories` workflow checks the locked crates against the OSV advisory database every week and on each pull request that changes `Cargo.lock`; `scripts/advisories.sh` runs the same check locally. An advisory that does not reach the engine is listed, with the reason, in `scripts/advisories-allowed`.
 
 ## Phase 1 archive
 

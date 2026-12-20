@@ -1,0 +1,32 @@
+name: Dependency advisories
+
+# Check the locked crates against the OSV advisory database: weekly, since
+# advisories appear without any change here; on a pull request that
+# changes the lockfile or this check; and on demand. It needs the network,
+# so it stays out of the offline qualification.
+"on":
+  schedule:
+    - cron: "41 3 * * 1"
+  pull_request:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - scripts/advisories.sh
+      - scripts/advisories-allowed
+      - .github/workflows/advisories.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv:
+    name: Locked crates against OSV
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the locked crates
+        run: scripts/advisories.sh
