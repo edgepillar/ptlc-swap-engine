@@ -836,7 +836,9 @@ fn devnet_seed(options: &Options) -> Result<(), Failure> {
 }
 
 /// Fuse QSR from a sponsor account for another account that lacks plasma,
-/// then wait until the plasma is available.
+/// then wait until the plasma is available. On a devnet that has just
+/// started, it first waits for the momentum after genesis, also when the
+/// account already has enough plasma.
 fn devnet_fuse(options: &Options) -> Result<(), Failure> {
     let seed = |name: &str| -> Result<Zeroizing<[u8; 32]>, Failure> {
         read_seed(&options.path(name)?).map_err(|error| fail(name, error))
@@ -849,13 +851,17 @@ fn devnet_fuse(options: &Options) -> Result<(), Failure> {
         .map_err(|_| "--qsr needs a whole number")?;
     let client = NomClient::new(options.get("rpc")?, Limits::default())
         .map_err(|error| fail("rpc endpoint", error))?;
-    // It signs with a real seed, so it refuses mainnet as every signer does.
-    if client
-        .frontier_momentum()
+    // On a devnet that has just started, a block that acknowledges the
+    // genesis momentum is dropped once the next momentum is out. Wait for
+    // that momentum, so that neither the fuse nor a block the caller sends
+    // after this returns acknowledges genesis.
+    let chain_id = client
+        .momentum_at_least(devnet::SPORKS_FROM, 60, Duration::from_secs(1))
         .map_err(|error| fail("momentum", error))?
-        .chain_id
-        == 1
-    {
+        .ok_or("the devnet produced no momentum after genesis")?
+        .chain_id;
+    // It signs with a real seed, so it refuses mainnet as every signer does.
+    if chain_id == 1 {
         return Err("devnet-fuse refuses chain 1 (mainnet)".into());
     }
     let enough = |client: &NomClient| -> Result<bool, Failure> {
@@ -867,10 +873,6 @@ fn devnet_fuse(options: &Options) -> Result<(), Failure> {
     if enough(&client)? {
         return Ok(());
     }
-    let chain_id = client
-        .frontier_momentum()
-        .map_err(|error| fail("momentum", error))?
-        .chain_id;
     let data = abi::fuse(&beneficiary);
     let position = client
         .next_position(chain_id, &sponsor.address())

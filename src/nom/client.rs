@@ -3,6 +3,8 @@
 use std::{
     fmt,
     sync::atomic::{AtomicU64, Ordering},
+    thread::sleep,
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -328,6 +330,26 @@ impl NomClient {
             height: momentum.height,
             timestamp: momentum.timestamp,
         })
+    }
+
+    /// The frontier momentum once it is at `height` or above, read at most
+    /// `tries` times, `pause` apart; `None` if it stays below.
+    pub fn momentum_at_least(
+        &self,
+        height: u64,
+        tries: u32,
+        pause: Duration,
+    ) -> Result<Option<MomentumHead>, NomError> {
+        for attempt in 0..tries {
+            if attempt > 0 {
+                sleep(pause);
+            }
+            let momentum = self.frontier_momentum()?;
+            if momentum.height >= height {
+                return Ok(Some(momentum));
+            }
+        }
+        Ok(None)
     }
 
     /// The hash of the genesis momentum, which names the network.
