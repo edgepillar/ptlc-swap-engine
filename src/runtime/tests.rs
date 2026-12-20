@@ -1611,9 +1611,10 @@ mod fake_node {
     use serde_json::{Value, json};
 
     use crate::{
+        btc::{BitcoinClient, MIN_VERSION},
         http::Limits,
         nom::{PTLC_CONTRACT, block::Template, client::NomClient, encode},
-        runtime::{Runtime, RuntimeError, keystore::Keystore, mailbox::Mailbox},
+        runtime::{Runtime, RuntimeError, check_nodes, keystore::Keystore, mailbox::Mailbox},
         session::{
             Intent, LegEnd, LegId, Publish, Role,
             agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
@@ -1664,6 +1665,10 @@ mod fake_node {
         /// The proof of work the node asks of every block, without fused
         /// plasma; none if zero.
         difficulty: u64,
+        /// The chain identifier the node reports, if not 69.
+        chain: Option<u64>,
+        /// The confirmations the node gives every block, if not one.
+        depth: Option<u64>,
     }
 
     impl Node {
@@ -1680,19 +1685,19 @@ mod fake_node {
         }
 
         fn detail(&self) -> Value {
-            json!({"numConfirmations": 1, "momentumHeight": 100,
+            json!({"numConfirmations": self.depth.unwrap_or(1), "momentumHeight": 100,
                    "momentumHash": encode::hex(&[0xaa; 32]), "momentumTimestamp": self.now})
         }
 
         fn handle(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
             Ok(match method {
-                "ledger.getFrontierMomentum" => json!({"chainIdentifier": 69,
+                "ledger.getFrontierMomentum" => json!({"chainIdentifier": self.chain.unwrap_or(69),
                     "hash": encode::hex(&[0xaa; 32]), "height": 100 + self.momentum,
                     "timestamp": self.now}),
                 "ledger.getMomentumsByHeight" => {
                     let height = params[0].as_u64().unwrap();
                     let hash = if height == 1 { GENESIS } else { [0xaa; 32] };
-                    json!({"list": [{"chainIdentifier": 69, "hash": encode::hex(&hash),
+                    json!({"list": [{"chainIdentifier": self.chain.unwrap_or(69), "hash": encode::hex(&hash),
                                      "height": height, "timestamp": 0}]})
                 }
                 "ledger.getFrontierAccountBlock" => {
@@ -2383,6 +2388,195 @@ mod fake_node {
         }
         bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
         assert_eq!(bob_rt.contract_scan, Some((entry, 9)));
+    }
+
+    /// A Bitcoin node that answers each method from `answers`, which a test
+    /// may change between calls.
+    fn bitcoin_node(answers: Arc<Mutex<HashMap<&'static str, Value>>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let result = answers.lock().unwrap()[method].clone();
+                let text =
+                    json!({"result": result, "error": null, "id": request["id"]}).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        url
+    }
+
+    /// Before it signs anything, a runtime refuses nodes off the agreed
+    /// chains: NoM mainnet even when the agreement names it, another NoM
+    /// chain or genesis, and for v1b a missing Bitcoin node, another
+    /// Bitcoin network or genesis, a transaction index still syncing, or a
+    /// release older than [`MIN_VERSION`]. A recheck needs no index, so it
+    /// asks for neither the index nor the release.
+    #[test]
+    fn nodes_off_the_agreed_chains_are_refused() {
+        use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+
+        use crate::session::tests::{agreement, bitcoin_swap::bitcoin_agreement};
+
+        let node = Arc::new(Mutex::new(Node::default()));
+        let nom = NomClient::new(&serve(node.clone()), Limits::default()).unwrap();
+        let refused =
+            |result: Result<(), RuntimeError>| matches!(result, Err(RuntimeError::Network));
+
+        let mut pair = agreement();
+        pair.chain_id = 69;
+        pair.genesis = GENESIS;
+        let v1a = Terms::V1a(pair.clone());
+        assert!(check_nodes(&v1a, &nom, None, true).is_ok());
+        let mut other_genesis = pair.clone();
+        other_genesis.genesis = [0x48; 32];
+        assert!(refused(check_nodes(
+            &Terms::V1a(other_genesis),
+            &nom,
+            None,
+            true
+        )));
+        node.lock().unwrap().chain = Some(70);
+        assert!(refused(check_nodes(&v1a, &nom, None, true)));
+        // Chain 1 is mainnet: refused even when node and agreement agree.
+        node.lock().unwrap().chain = Some(1);
+        let mut mainnet = pair;
+        mainnet.chain_id = 1;
+        assert!(refused(check_nodes(&Terms::V1a(mainnet), &nom, None, true)));
+        node.lock().unwrap().chain = None;
+
+        let mut swap = bitcoin_agreement();
+        swap.chain_id = 69;
+        swap.genesis = GENESIS;
+        let v1b = Terms::V1b(swap.clone());
+        let answers = Arc::new(Mutex::new(HashMap::from([
+            (
+                "getblockchaininfo",
+                json!({"chain": "regtest", "blocks": 200, "mediantime": 1_000}),
+            ),
+            ("getblockhash", json!(encode::hex(&swap.bitcoin.genesis))),
+            (
+                "getindexinfo",
+                json!({"txindex": {"synced": true, "best_block_height": 200}}),
+            ),
+            ("getnetworkinfo", json!({"version": MIN_VERSION})),
+        ])));
+        let cookie = directory().join(".cookie");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&cookie)
+            .unwrap()
+            .write_all(b"__cookie__:node")
+            .unwrap();
+        let bitcoin = BitcoinClient::new(&bitcoin_node(answers.clone()), &cookie, None).unwrap();
+        let check = |index| check_nodes(&v1b, &nom, Some(&bitcoin), index);
+        assert!(check(true).is_ok());
+        assert!(refused(check_nodes(&v1b, &nom, None, true)));
+        let answer = |method, value| {
+            answers.lock().unwrap().insert(method, value);
+        };
+        answer(
+            "getblockchaininfo",
+            json!({"chain": "main", "blocks": 200, "mediantime": 1_000}),
+        );
+        assert!(refused(check(false)));
+        answer(
+            "getblockchaininfo",
+            json!({"chain": "regtest", "blocks": 200, "mediantime": 1_000}),
+        );
+        answer("getblockhash", json!(encode::hex(&[0x10; 32])));
+        assert!(refused(check(false)));
+        answer("getblockhash", json!(encode::hex(&swap.bitcoin.genesis)));
+        answer(
+            "getindexinfo",
+            json!({"txindex": {"synced": false, "best_block_height": 100}}),
+        );
+        assert!(refused(check(true)));
+        assert!(check(false).is_ok());
+        answer(
+            "getindexinfo",
+            json!({"txindex": {"synced": true, "best_block_height": 200}}),
+        );
+        answer("getnetworkinfo", json!({"version": MIN_VERSION - 1}));
+        assert!(matches!(
+            check(true),
+            Err(RuntimeError::BitcoinVersion(version)) if version == MIN_VERSION - 1
+        ));
+        assert!(check(false).is_ok());
+    }
+
+    /// An own send counts as confirmed only at the agreement's depth: here
+    /// two momentums, while the node shows Alice's Create under one.
+    #[test]
+    fn an_own_send_waits_for_the_agreed_confirmations() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url, 2);
+        let published = || {
+            node.lock()
+                .unwrap()
+                .blocks
+                .values()
+                .any(|block| block["toAddress"] == encode::address(&PTLC_CONTRACT))
+        };
+        let round = |alice_rt: &mut Runtime<Mailbox>, bob_rt: &mut Runtime<Mailbox>| {
+            let at = now();
+            node.lock().unwrap().now = at as u64;
+            let _ = alice_rt.round(at);
+            let _ = bob_rt.round(at);
+            let _ = bob_rt.take_notes();
+            alice_rt
+                .take_notes()
+                .iter()
+                .any(|note| note == "CreateLong confirmed")
+        };
+        let mut since = 0;
+        for _ in 0..40 {
+            assert!(
+                !round(&mut alice_rt, &mut bob_rt),
+                "Alice's Create confirmed under one momentum"
+            );
+            if published() {
+                since += 1;
+                if since == 3 {
+                    break;
+                }
+            }
+        }
+        assert!(published(), "Alice never published her Create");
+        // Alice publishes her Create again while it is unconfirmed, and the
+        // node answers with the depth it gives every block.
+        node.lock().unwrap().depth = Some(2);
+        assert!(
+            round(&mut alice_rt, &mut bob_rt),
+            "Alice's Create was not confirmed under two momentums"
+        );
     }
 
     /// Without the fix, eight streamed payouts held a party's Create back
