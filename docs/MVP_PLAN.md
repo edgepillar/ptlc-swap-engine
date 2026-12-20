@@ -167,18 +167,26 @@ Design principles:
 The engine uses these go-zenon `dev` methods:
 - **Read:**
   - `ledger.getFrontierMomentum` and `ledger.getFrontierAccountBlock`;
-  - `ledger.getAccountBlockByHash`, which includes confirmation detail;
+  - `ledger.getMomentumsByHeight`, for the genesis momentum that names the network and for the momentum at a noted height;
+  - `ledger.getAccountBlockByHash`, which includes confirmation detail but reads only momentum-confirmed blocks;
+  - `ledger.getAccountBlocksByHeight`, which also reads blocks still in the node's pool;
   - `ledger.getUnreceivedBlocksByAddress` and `embedded.ptlc.getById`.
 - **Write:** `ledger.publishRawTransaction`.
 - **Plasma:** `embedded.plasma.getRequiredPoWForAccountBlock`.
 
-A block pays with fused plasma when the account has enough; the demo fuses QSR for both accounts during setup. Otherwise the block pays with the account's available plasma plus proof of work at twice the node's quoted difficulty (decision 7). The engine refuses a block that would need more work than `pow::MAX_DIFFICULTY`.
+A block pays with fused plasma when the account has enough; the demo fuses QSR for Bob during setup, and Alice's devnet account already has fused plasma. Otherwise the block pays with the account's available plasma plus proof of work at twice the node's quoted difficulty (decision 7). The engine refuses a block that would need more work than `pow::MAX_DIFFICULTY`.
 
 Block hashes are computed with core `nom_send`. A parity test also compares complete blocks with fixtures produced by the upstream e2e driver.
 
 ### Bitcoin
 
-The engine calls `bitcoind` over JSON-RPC with cookie authentication: `getblockchaininfo`, `getblockheader`, `gettxout`, `getrawtransaction`, `testmempoolaccept` and `sendrawtransaction`. In the demo, Alice funds her output from a `bitcoind` wallet with `sendtoaddress`; PSBT funding from an external wallet comes later.
+The engine calls `bitcoind` over JSON-RPC with cookie authentication:
+- **Node:** `getnetworkinfo` for the release, and `getindexinfo` for the transaction index.
+- **Chain:** `getblockchaininfo`, `getblockcount`, `getbestblockhash`, `getblockhash`, `getblockheader` and `getblock`.
+- **Transactions:** `getrawtransaction`, `gettxout`, and `gettxspendingprevout` for a bump child already in the mempool.
+- **Sending:** `sendrawtransaction`, and `submitpackage` for a spend with its child.
+- **Fees:** `estimatesmartfee`.
+- **Wallet:** Alice funds her output with `createrawtransaction`, `fundrawtransaction` and `signrawtransactionwithwallet`. A party's bump child takes its change address from `getrawchangeaddress` and is signed by the wallet too. PSBT funding from an external wallet comes later.
 
 The Bitcoin network comes from configuration. The regtest-specific header checks stay behind that selection.
 
