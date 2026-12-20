@@ -534,6 +534,7 @@ impl V1bSim {
         if runtime
             .pause
             .is_some_and(|(from, to)| (from..to).contains(&now))
+            || (runtime.offline)(&runtime.session().actions(), now)
         {
             return;
         }
@@ -541,7 +542,11 @@ impl V1bSim {
             return;
         }
         for _ in 0..64 {
-            let actions = self.runtime(role).session().actions();
+            let runtime = self.runtime(role);
+            let actions = runtime.session().actions();
+            if (runtime.offline)(&actions, self.now) {
+                return;
+            }
             let mut progressed = false;
             for action in actions {
                 let (changed, running) = self.execute(role, action);
@@ -972,4 +977,125 @@ fn a_prompt_v1b_schedule_settles() {
     assert_eq!(sim.summary(Role::Alice), settled);
     assert_eq!(sim.summary(Role::Bob), settled);
     assert!(sim.now < E, "settled at {}", sim.now);
+}
+
+/// A prompt schedule with `configure` applied.
+fn prompt_schedule(configure: fn(&mut V1bSim)) -> V1bSim {
+    let mut sim = V1bSim::new(T0, 7, ((60, 60), (0, 0)), 0, 2);
+    configure(&mut sim);
+    sim
+}
+
+/// Crash each runtime right after each of its journaled events, before it
+/// acts on it, and restart it in the next round. Every run must replay the
+/// journal to the state it crashed in, which `restart` checks, and end on
+/// both chains and in both sessions as the uninterrupted run did.
+fn v1b_crash_everywhere(configure: fn(&mut V1bSim)) {
+    let until = i64::from(L) + 10_000;
+    let mut baseline = prompt_schedule(configure);
+    baseline.run(until);
+    assert!(baseline.done(), "unfinished at {}", baseline.now);
+    let ends = |sim: &V1bSim| {
+        (
+            sim.summary(Role::Alice),
+            sim.summary(Role::Bob),
+            sim.nom.outcome,
+            sim.btc.spender,
+        )
+    };
+    let expected = ends(&baseline);
+    for role in [Role::Alice, Role::Bob] {
+        let records = baseline.runtime(role).records;
+        assert!(records > 5, "{role:?} journaled {records} events");
+        for crash_at in 1..=records {
+            let mut sim = prompt_schedule(configure);
+            sim.runtime(role).crash_at = Some(crash_at);
+            sim.run(until);
+            let context = format!("{role:?} crash after event {crash_at}");
+            assert_eq!(sim.runtime(role).restarts, 1, "{context}");
+            assert!(sim.done(), "{context}: unfinished at {}", sim.now);
+            assert_eq!(ends(&sim), expected, "{context}");
+        }
+    }
+}
+
+#[test]
+fn every_v1b_crash_point_still_settles() {
+    v1b_crash_everywhere(|_| {});
+    let mut sim = prompt_schedule(|_| {});
+    sim.run(i64::from(L) + 10_000);
+    assert_eq!(sim.nom.outcome, Some(Outcome::Unlocked));
+    assert_eq!(sim.btc.spender, Some(Kind::Claim));
+}
+
+/// Bob's runtime stops whenever it would fund, until his deadline passed.
+fn bob_never_funds(sim: &mut V1bSim) {
+    fn deadline() -> i64 {
+        static DEADLINE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        *DEADLINE.get_or_init(|| bitcoin_agreement().bob_fund_deadline())
+    }
+    sim.bob.offline = |actions, now| {
+        now < deadline()
+            && actions
+                .iter()
+                .any(|action| matches!(action, Action::Publish(Publish::Create { .. })))
+    };
+}
+
+/// Bob never funds: Alice refunds her Bitcoin output, through a crash at
+/// each write.
+#[test]
+fn every_v1b_crash_point_still_refunds_when_bob_never_funds() {
+    v1b_crash_everywhere(bob_never_funds);
+    let mut sim = prompt_schedule(bob_never_funds);
+    sim.run(i64::from(L) + 10_000);
+    assert_eq!(sim.nom.outcome, None);
+    assert!(sim.nom.sends.is_empty());
+    assert_eq!(sim.btc.spender, Some(Kind::Refund));
+    let ended = |long, short| Summary {
+        long,
+        short,
+        done: true,
+    };
+    assert_eq!(
+        sim.summary(Role::Alice),
+        ended(LegEnd::Reclaimed, LegEnd::NotFunded)
+    );
+    assert_eq!(
+        sim.summary(Role::Bob),
+        ended(LegEnd::LeftOpen, LegEnd::NotFunded)
+    );
+}
+
+/// Alice never unlocks: Bob reclaims his NoM entry and Alice refunds her
+/// Bitcoin output, through a crash at each write.
+#[test]
+fn every_v1b_crash_point_still_refunds() {
+    let refunds = |sim: &mut V1bSim| {
+        sim.alice.offline = |actions, now| {
+            now < E
+                && actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Publish(Publish::Unlock { .. })))
+        };
+    };
+    v1b_crash_everywhere(refunds);
+    let mut sim = prompt_schedule(refunds);
+    sim.run(i64::from(L) + 10_000);
+    assert_eq!(sim.nom.outcome, Some(Outcome::Reclaimed));
+    assert_eq!(sim.btc.spender, Some(Kind::Refund));
+    // Each party reports the peer's leg as left open: it does not watch it.
+    let ended = |long, short| Summary {
+        long,
+        short,
+        done: true,
+    };
+    assert_eq!(
+        sim.summary(Role::Alice),
+        ended(LegEnd::Reclaimed, LegEnd::LeftOpen)
+    );
+    assert_eq!(
+        sim.summary(Role::Bob),
+        ended(LegEnd::LeftOpen, LegEnd::Reclaimed)
+    );
 }

@@ -54,8 +54,23 @@ use ptlc_swap_engine::{
 
 const BINARY: &str = env!("CARGO_BIN_EXE_ptlc-swap");
 const ONE: u128 = 100_000_000;
-/// Records per role in an uninterrupted settlement, with a margin.
-const SETTLEMENT_RECORDS: usize = 14;
+/// The journal writes each role is aborted after, one job each: those of
+/// a prompt settlement and two more. A settlement that outlives one of
+/// its party's deadlines writes one more `Tick` for each, so a slow one
+/// can reach the last point. A full run then aborts that role later, one
+/// job at a time, until a job settles before its point.
+fn settlement_records(profile: Profile) -> usize {
+    match profile {
+        // Each role writes 12, with up to three deadlines to outlive.
+        Profile::V1a => 14,
+        // Alice writes 14 and Bob 15, with up to two deadlines each.
+        Profile::V1b => 17,
+    }
+}
+
+/// The most jobs a full run adds for one role. A settlement outlives at
+/// most three deadlines, so more points reached mean more writes.
+const LATE_JOBS: usize = 3;
 
 fn unix_now() -> i64 {
     SystemTime::now()
@@ -576,25 +591,29 @@ fn jobs() -> Vec<Job> {
     profiles().into_iter().flat_map(profile_jobs).collect()
 }
 
+/// Abort `role` after its `count`-th journal write; both legs still settle.
+fn records_job(profile: Profile, role: Role, count: usize) -> Job {
+    Job {
+        profile,
+        abort: (
+            role,
+            vec!["--abort-after-records".into(), count.to_string()],
+        ),
+        second_abort: None,
+        late_short_funded: false,
+        expected: ["long redeemed, short redeemed, done"; 2],
+    }
+}
+
 fn profile_jobs(profile: Profile) -> Vec<Job> {
-    let settled = ["long redeemed, short redeemed, done"; 2];
     let (alice_refund, bob_refund) = match profile {
         Profile::V1a => ("reclaim_long", "reclaim_short"),
         Profile::V1b => ("refund_bitcoin", "reclaim_short"),
     };
     let mut jobs: Vec<Job> = Vec::new();
     for role in [Role::Alice, Role::Bob] {
-        for count in 1..=SETTLEMENT_RECORDS {
-            jobs.push(Job {
-                profile,
-                abort: (
-                    role,
-                    vec!["--abort-after-records".into(), count.to_string()],
-                ),
-                second_abort: None,
-                late_short_funded: false,
-                expected: settled,
-            });
+        for count in 1..=settlement_records(profile) {
+            jobs.push(records_job(profile, role, count));
         }
     }
     jobs.push(Job {
@@ -674,41 +693,85 @@ fn every_journal_write_survives_an_abort() {
         .iter()
         .any(|job| job.profile == Profile::V1b)
         .then(Miner::start);
-    let queue = Arc::new(Mutex::new(selected.into_iter().collect::<VecDeque<_>>()));
-    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let queue = Mutex::new(selected.into_iter().collect::<VecDeque<_>>());
+    let outcomes = Mutex::new(Vec::new());
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let workers: Vec<_> = pairs
-        .into_iter()
-        .map(|(alice, bob)| {
-            let (queue, outcomes) = (queue.clone(), outcomes.clone());
-            thread::spawn(move || {
-                loop {
-                    let Some(job) = queue.lock().unwrap().pop_front() else {
-                        return;
-                    };
-                    let index = NEXT.fetch_add(1, Ordering::Relaxed);
-                    let root =
-                        env::temp_dir().join(format!("ptlc-crash-{}-{index}", process::id()));
-                    let aborts = run_job(&job, (&alice, &bob), &root);
-                    println!("{}: settled after {aborts} abort(s)", job.name());
-                    outcomes.lock().unwrap().push((job.name(), aborts));
-                }
+    let run = |job: &Job, (alice, bob): (&str, &str)| {
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!("ptlc-crash-{}-{index}", process::id()));
+        let aborts = run_job(job, (alice, bob), &root);
+        println!("{}: settled after {aborts} abort(s)", job.name());
+        (job.name(), aborts)
+    };
+    thread::scope(|scope| {
+        let workers: Vec<_> = pairs
+            .iter()
+            .map(|(alice, bob)| {
+                let (queue, outcomes, run) = (&queue, &outcomes, &run);
+                scope.spawn(move || {
+                    loop {
+                        let Some(job) = queue.lock().unwrap().pop_front() else {
+                            return;
+                        };
+                        let outcome = run(&job, (alice, bob));
+                        outcomes.lock().unwrap().push(outcome);
+                    }
+                })
             })
-        })
-        .collect();
-    for worker in workers {
-        worker.join().expect("a job failed");
-    }
-    let outcomes = outcomes.lock().unwrap();
+            .collect();
+        for worker in workers {
+            worker.join().expect("a job failed");
+        }
+    });
+    let mut outcomes = outcomes.into_inner().unwrap();
     assert_eq!(outcomes.len(), total);
     let reached = outcomes.iter().filter(|(_, aborts)| *aborts > 0).count();
     println!("{reached} of {total} jobs aborted at their point");
-    // In a full run, every write of an uninterrupted settlement is reached.
+    // In a full run, every write of a settlement is reached: each role's
+    // last job settles before its abort point.
     if env::var("PTLC_CRASH_JOBS").is_err() {
-        let profiles = profiles().len();
+        let profiles = profiles();
         assert!(
-            reached >= 20 * profiles,
+            reached >= 20 * profiles.len(),
             "only {reached} jobs reached their abort point"
         );
+        let aborts = |outcomes: &[(String, usize)], job: Job| {
+            let name = job.name();
+            outcomes
+                .iter()
+                .find(|(done, _)| *done == name)
+                .map(|(_, aborts)| *aborts)
+        };
+        for profile in profiles {
+            for role in [Role::Alice, Role::Bob] {
+                let mut last = settlement_records(profile);
+                // A slow settlement outlived a deadline: abort it later.
+                while aborts(&outcomes, records_job(profile, role, last)) != Some(0) {
+                    assert!(
+                        last < settlement_records(profile) + LATE_JOBS,
+                        "{} {} reached write {last}, more than outliving every \
+                         deadline explains: raise settlement_records",
+                        profile.name(),
+                        role.name()
+                    );
+                    last += 1;
+                    let (alice, bob) = &pairs[0];
+                    let outcome = run(&records_job(profile, role, last), (alice, bob));
+                    outcomes.push(outcome);
+                }
+                let deepest = (1..=last)
+                    .filter(|&count| {
+                        aborts(&outcomes, records_job(profile, role, count))
+                            .is_some_and(|aborts| aborts > 0)
+                    })
+                    .max()
+                    .unwrap_or(0);
+                println!(
+                    "{} {}: aborted after write {deepest} at most, of {last} jobs",
+                    profile.name(),
+                    role.name()
+                );
+            }
+        }
     }
 }
