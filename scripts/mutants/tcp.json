@@ -1,0 +1,86 @@
+{
+ "stages": [
+  "--lib -- tcp::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "T1 allow list ignored",
+   "file": "src/runtime/tcp.rs",
+   "old": "                        && !allowed.contains(&peer.ip().to_canonical())",
+   "new": "                        && false"
+  },
+  {
+   "id": "T2 mapped addresses not canonical",
+   "file": "src/runtime/tcp.rs",
+   "old": "                        && !allowed.contains(&peer.ip().to_canonical())",
+   "new": "                        && !allowed.contains(&peer.ip())"
+  },
+  {
+   "id": "T3 IPv6 budget per address",
+   "file": "src/runtime/tcp.rs",
+   "old": "IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),",
+   "new": "IpAddr::V6(v6) => IpAddr::V6(v6),"
+  },
+  {
+   "id": "T4 lines per connection unbounded",
+   "file": "src/runtime/tcp.rs",
+   "old": "        while envelopes.len() < MAX_LINES {",
+   "new": "        while envelopes.len() < usize::MAX {"
+  },
+  {
+   "id": "T5 bytes per connection unbounded",
+   "file": "src/runtime/tcp.rs",
+   "old": "        let limit = (MAX_LINES * (MAX_ENVELOPE + 1)) as u64;",
+   "new": "        let limit = u64::MAX;"
+  },
+  {
+   "id": "T6 envelopes per receive unbounded",
+   "file": "src/runtime/tcp.rs",
+   "old": "            if now >= budget || envelopes.len() >= MAX_ENVELOPES {",
+   "new": "            if now >= budget {"
+  },
+  {
+   "id": "T7 receive without a time budget",
+   "file": "src/runtime/tcp.rs",
+   "old": "            if now >= budget || envelopes.len() >= MAX_ENVELOPES {",
+   "new": "            if envelopes.len() >= MAX_ENVELOPES {"
+  },
+  {
+   "id": "T8 budget not shared by an address",
+   "file": "src/runtime/tcp.rs",
+   "old": "                    let left = CONNECTION_BUDGET.saturating_sub(used);",
+   "new": "                    let left = CONNECTION_BUDGET;"
+  },
+  {
+   "id": "T9 room ignored",
+   "file": "src/runtime/tcp.rs",
+   "old": "                    envelopes.extend(read.into_iter().take(room));",
+   "new": "                    envelopes.extend(read.into_iter().take(room.max(MAX_LINES)));"
+  },
+  {
+   "id": "T10 duplicate lines queued",
+   "file": "src/runtime/tcp.rs",
+   "old": "        if !self.outbox.contains(&line) {",
+   "new": "        if true {"
+  },
+  {
+   "id": "T11 no pause after a failed delivery",
+   "file": "src/runtime/tcp.rs",
+   "old": "                self.retry_at = Some(Instant::now() + self.retry_after);",
+   "new": "                self.retry_at = None;"
+  },
+  {
+   "id": "T12 a refused connection is read",
+   "file": "src/runtime/tcp.rs",
+   "old": "                        self.refused += 1;\n                        drop(stream);\n                        continue;",
+   "new": "                        self.refused += 1;"
+  },
+  {
+   "id": "T13 outbox cleared on failure",
+   "file": "src/runtime/tcp.rs",
+   "old": "            Err(error) => {\n                self.retry_at",
+   "new": "            Err(error) => {\n                self.outbox.clear();\n                self.retry_at"
+  }
+ ]
+}

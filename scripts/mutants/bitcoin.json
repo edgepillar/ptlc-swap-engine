@@ -1,0 +1,182 @@
+{
+ "stages": [
+  "--test bitcoin_claim_template --test bitcoin_funding --test bitcoin_funding_proof --test bitcoin_refund_witness",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "P1 coinbase allowed",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "    if transaction.is_coinbase() {",
+   "new": "    if false && transaction.is_coinbase() {"
+  },
+  {
+   "id": "P2 non-canonical funding encoding",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if transaction.input.is_empty() || serialize(&transaction) != bytes {",
+   "new": "if transaction.input.is_empty() {"
+  },
+  {
+   "id": "P3 no-input funding",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if transaction.input.is_empty() || serialize(&transaction) != bytes {",
+   "new": "if serialize(&transaction) != bytes {"
+  },
+  {
+   "id": "P4 txid unchecked",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if transaction.compute_txid() != outpoint.txid {",
+   "new": "if false {"
+  },
+  {
+   "id": "P5 payout back to the contract",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "|| output.script_pubkey == self.previous_output.script_pubkey",
+   "new": "|| false"
+  },
+  {
+   "id": "P6 zero payout",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": ".filter(|amount| *amount > 0)",
+   "new": ".filter(|_| true)"
+  },
+  {
+   "id": "P7 underpaid payout",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if output.value.to_sat() != amount {",
+   "new": "if output.value.to_sat() > amount {"
+  },
+  {
+   "id": "P8 recipient key unchecked",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "VerificationKey::from_bytes(recipient).map_err(|_| PayoutError::Key)?;",
+   "new": "let _ = VerificationKey::from_bytes(recipient);"
+  },
+  {
+   "id": "P9 proof block hash unchecked",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if block.header.block_hash() != proof.block_hash {",
+   "new": "if false {"
+  },
+  {
+   "id": "P10 duplicate proof match",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if selected.next().is_some() {",
+   "new": "if false {"
+  },
+  {
+   "id": "P11 transaction size",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if bytes.len() > MAX_TRANSACTION_BYTES {",
+   "new": "if false {"
+  },
+  {
+   "id": "P12 proof size",
+   "file": "src/bitcoin/funding_proof.rs",
+   "old": "if proof.bytes.len() > MAX_PROOF_BYTES {",
+   "new": "if false {"
+  },
+  {
+   "id": "C1 template size",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "if bytes.len() > MAX_TEMPLATE_BYTES {",
+   "new": "if false {"
+  },
+  {
+   "id": "C2 non-canonical template",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "if serialize(&transaction) != bytes {",
+   "new": "if false {"
+  },
+  {
+   "id": "C3 template version",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "if transaction.version != Version::TWO || transaction.lock_time != LockTime::ZERO {",
+   "new": "if transaction.lock_time != LockTime::ZERO {"
+  },
+  {
+   "id": "C4 template locktime",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "if transaction.version != Version::TWO || transaction.lock_time != LockTime::ZERO {",
+   "new": "if transaction.version != Version::TWO {"
+  },
+  {
+   "id": "C5 template outpoint",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "if input.previous_output != funding.report().outpoint {",
+   "new": "if false {"
+  },
+  {
+   "id": "C6 template sequence",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "if input.sequence != Sequence::MAX || ",
+   "new": "if "
+  },
+  {
+   "id": "C7 template witness",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": " || !input.witness.is_empty()",
+   "new": ""
+  },
+  {
+   "id": "C8 template script_sig",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": " || !input.script_sig.is_empty() ||",
+   "new": " ||"
+  },
+  {
+   "id": "C9 template sighash type",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "TapSighashType::Default,",
+   "new": "TapSighashType::All,"
+  },
+  {
+   "id": "C10 pre-signature unverified",
+   "file": "src/bitcoin/claim_template.rs",
+   "old": "        pre.verify(&key, &point, &self.report.sighash)\n            .map_err(|_| Error::PreSignature)?;",
+   "new": "        let _ = pre.verify(&key, &point, &self.report.sighash);"
+  },
+  {
+   "id": "R1 refund locktime",
+   "file": "src/bitcoin/refund_witness.rs",
+   "old": "if transaction.lock_time.to_consensus_u32() != locktime.value() {",
+   "new": "if false {"
+  },
+  {
+   "id": "R2 refund sequence",
+   "file": "src/bitcoin/refund_witness.rs",
+   "old": "if input.sequence != REFUND_SEQUENCE {",
+   "new": "if false {"
+  },
+  {
+   "id": "R3 refund control block",
+   "file": "src/bitcoin/refund_witness.rs",
+   "old": "if script != funding.refund_script || control != funding.refund_control {",
+   "new": "if script != funding.refund_script {"
+  },
+  {
+   "id": "R4 refund signature length",
+   "file": "src/bitcoin/refund_witness.rs",
+   "old": "if alice.len() != 64 {",
+   "new": "if false {"
+  },
+  {
+   "id": "R5 refund version",
+   "file": "src/bitcoin/refund_witness.rs",
+   "old": "if transaction.version != Version::TWO || !input.script_sig.is_empty() {",
+   "new": "if !input.script_sig.is_empty() {"
+  },
+  {
+   "id": "W1 claim template hash",
+   "file": "src/bitcoin/claim_witness.rs",
+   "old": "!= claim.report().raw_template_sha256",
+   "new": "!= claim.report().raw_template_sha256 && false"
+  },
+  {
+   "id": "W2 claim control block",
+   "file": "src/bitcoin/claim_witness.rs",
+   "old": "if script != funding.claim_script || control != funding.claim_control {",
+   "new": "if script != funding.claim_script {"
+  }
+ ]
+}

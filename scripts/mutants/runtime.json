@@ -1,0 +1,140 @@
+{
+ "stages": [
+  "--lib -- runtime:: session::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "RG1 v1a Create at the funding deadline",
+   "file": "src/runtime.rs",
+   "old": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry",
+   "new": "            chain_time <= deadline || chain_time >= agreement.leg(leg).expiry"
+  },
+  {
+   "id": "RG2 v1b Create at Bob's funding deadline",
+   "file": "src/runtime.rs",
+   "old": "chain_time < agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry",
+   "new": "chain_time <= agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry"
+  },
+  {
+   "id": "RG3 v1a Create between deadline and expiry",
+   "file": "src/runtime.rs",
+   "old": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry",
+   "new": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry - 1"
+  },
+  {
+   "id": "RG4 v1a Alice Unlock at her deadline",
+   "file": "src/runtime.rs",
+   "old": "        (Publish::Unlock { .. }, Terms::V1a(agreement)) if role == Role::Alice => {\n            chain_time < agreement.alice_unlock_deadline()",
+   "new": "        (Publish::Unlock { .. }, Terms::V1a(agreement)) if role == Role::Alice => {\n            chain_time <= agreement.alice_unlock_deadline()"
+  },
+  {
+   "id": "RG5 v1b Alice Unlock at her deadline",
+   "file": "src/runtime.rs",
+   "old": "        (Publish::Unlock { .. }, Terms::V1b(agreement)) if role == Role::Alice => {\n            chain_time < agreement.alice_unlock_deadline()",
+   "new": "        (Publish::Unlock { .. }, Terms::V1b(agreement)) if role == Role::Alice => {\n            chain_time <= agreement.alice_unlock_deadline()"
+  },
+  {
+   "id": "RG6 v1b Reclaim before the expiry",
+   "file": "src/runtime.rs",
+   "old": "(Publish::Reclaim { .. }, Terms::V1b(agreement)) => chain_time >= agreement.nom.expiry,",
+   "new": "(Publish::Reclaim { .. }, Terms::V1b(agreement)) => chain_time + 1 >= agreement.nom.expiry,"
+  },
+  {
+   "id": "RG7 deep_enough one short",
+   "file": "src/runtime.rs",
+   "old": "pub(crate) fn deep_enough(block: Option<&ObservedBlock>, required: u64) -> bool {\n    block\n        .and_then(|block| block.confirmation.as_ref())\n        .is_some_and(|confirmation| confirmation.confirmations >= required)",
+   "new": "pub(crate) fn deep_enough(block: Option<&ObservedBlock>, required: u64) -> bool {\n    block\n        .and_then(|block| block.confirmation.as_ref())\n        .is_some_and(|confirmation| confirmation.confirmations + 1 >= required)"
+  },
+  {
+   "id": "RG8 reclaim verdict from an unconfirmed send",
+   "file": "src/runtime.rs",
+   "old": "    if block.confirmation.is_none() {\n        return Some(false);\n    }\n    let sent = json(block)?;",
+   "new": "    let sent = json(block)?;"
+  },
+  {
+   "id": "RG9 reclaim verdict ignores the funder",
+   "file": "src/runtime.rs",
+   "old": "                    payout[\"toAddress\"].as_str() == Some(funder)\n",
+   "new": "                    true\n"
+  },
+  {
+   "id": "RG10 reclaim verdict takes a zero payout",
+   "file": "src/runtime.rs",
+   "old": ".is_some_and(|amount| amount != \"0\")",
+   "new": ".is_some_and(|_| true)"
+  },
+  {
+   "id": "RG11 keys_match lets Bob hold an adaptor",
+   "file": "src/runtime.rs",
+   "old": "        Role::Bob => keys.adaptor().is_none(),",
+   "new": "        Role::Bob => true,"
+  },
+  {
+   "id": "RG12 keys_match skips the Bitcoin output key",
+   "file": "src/runtime.rs",
+   "old": "                && keys.bitcoin_output_key() == Some(output)",
+   "new": ""
+  },
+  {
+   "id": "RG13 Alice's Unlock not held after a reorg",
+   "file": "src/runtime.rs",
+   "old": "        Publish::Unlock { .. } => role == Role::Alice,",
+   "new": "        Publish::Unlock { .. } => false,"
+  },
+  {
+   "id": "RG14 refund under the node's fee ceiling",
+   "file": "src/runtime.rs",
+   "old": "        Intent::ClaimBitcoin | Intent::RefundBitcoin => FeeLimit::Engine,",
+   "new": "        Intent::ClaimBitcoin => FeeLimit::Engine,"
+  },
+  {
+   "id": "RG15 mainnet NoM allowed",
+   "file": "src/runtime.rs",
+   "old": "    if terms.chain_id() == 1\n        || head.chain_id",
+   "new": "    if head.chain_id"
+  },
+  {
+   "id": "RG16 old Bitcoin Core allowed",
+   "file": "src/runtime.rs",
+   "old": "            if version < crate::btc::MIN_VERSION {",
+   "new": "            if false {"
+  },
+  {
+   "id": "RG17 Bitcoin genesis unchecked",
+   "file": "src/runtime.rs",
+   "old": "            || node.genesis_hash()? != agreement.bitcoin.genesis\n",
+   "new": "\n"
+  },
+  {
+   "id": "RG18 funding output picked by script only",
+   "file": "src/session/v1b.rs",
+   "old": "            && output.value.to_sat() == agreement.bitcoin.amount_sat\n",
+   "new": "\n"
+  },
+  {
+   "id": "RG19 funding_outpoint accepts a coinbase",
+   "file": "src/session/v1b.rs",
+   "old": "    if transaction.is_coinbase() {\n        return None;\n    }",
+   "new": ""
+  },
+  {
+   "id": "RG20 Create re-read skipped",
+   "file": "src/runtime.rs",
+   "old": "        if !matches!(publish, Publish::Create { .. })\n            && chain_permits",
+   "new": "        if chain_permits"
+  },
+  {
+   "id": "RG21 own send confirmed one short",
+   "file": "src/runtime.rs",
+   "old": ".filter(|confirmation| confirmation.confirmations >= required);",
+   "new": ".filter(|confirmation| confirmation.confirmations + 1 >= required);"
+  },
+  {
+   "id": "RG22 contract scan treats a shallow block as deep",
+   "file": "src/runtime.rs",
+   "old": "                if !block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations >= required)",
+   "new": "                if !block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations + 1 >= required)"
+  }
+ ]
+}

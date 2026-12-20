@@ -1,0 +1,62 @@
+# Mutation sweeps
+
+A mutation sweep breaks one guard at a time and asks whether a test notices. It ran over the checks that keep funds safe and the inputs a peer or a node controls. Each mutant replaces one exact piece of source text, such as a comparison, a bound or a whole check.
+
+A caught mutant shows only that some test depends on the line it changed. It is no evidence that the protocol is secure: see `docs/SAFETY.md` for what the engine relies on.
+
+## Running a sweep
+
+`scripts/mutants.py` runs one list from `scripts/mutants/`:
+
+```bash
+CARGO_TOOLCHAIN=+1.100.0 python3 scripts/mutants.py scripts/mutants/http.json
+```
+
+For each mutant it:
+1. applies the change;
+2. runs `cargo test -q --offline` with each of the list's stages in turn, until one fails;
+3. restores the file;
+4. prints whether the mutant was caught, and by which tests, or survived.
+
+A list's first stage runs the tests nearest the code, and the last runs the whole library. Give mutant ids after the list to run only those.
+
+The script refuses to run in a working tree with changes, so a restore never overwrites work. A mutant whose text no longer occurs exactly once is skipped, so a list can drift from the code it was written for.
+
+## Results
+
+| List | Area | Mutants | Caught at first | Caught now | Left | Tests added in |
+| --- | --- | --- | --- | --- | --- | --- |
+| `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 28 | 19 | 28 | 0 | #127 |
+| `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, the funding lookup | 22 | 16 | 21 | 1 | #130 |
+| `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
+| `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
+| `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
+| `http` | Reading a node's response; URL and header rules | 26 | 17 | 26 | 0 | #134 |
+| `tcp` | The TCP transport's limits and allow list | 13 | 7 | 12 | 1 | #135 |
+| | | 167 | 109 | 159 | 8 | |
+
+## What the sweeps found
+
+None of the misses was a bug in the engine. Each was a guard no test depended on.
+
+The most important:
+- **v1b's NoM entry check:** no test changed v1b's NoM entry, so `v1b::entry_matches` could have dropped any of its eight fields unseen. Alice's Unlock of that entry reveals `t`.
+- **Alice's v1b unlock deadline:** `confirm` could have been dropped from it. Her last Unlock would then confirm after `E`, where the contract refuses it although it still reveals `t`.
+- **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
+
+Some tests did not reach the check they named:
+- The FIFO in the passphrase test had mode 0644, so the permission check refused it before the file-type check.
+- Two HTTP framing cases lacked a body. Without the rule they named, each still failed, for the missing body.
+
+## What is left
+
+| Mutant | Why no test catches it |
+| --- | --- |
+| `bitcoin` P2, C2: no check that the funding transaction or the claim template re-encodes to the same bytes | rust-bitcoin 0.32 refuses a trailing byte, a non-minimal count and a witness flag without witnesses before the check runs. A test pins the refusal of a non-minimal count. |
+| `runtime` RG11: `keys_match` lets a Bob keystore hold an adaptor | `Keystore::checked` refuses a Bob key file with an adaptor secret, so no such keystore can be read. |
+| `entries` E11: v1a's filter on the Unlock's entry id | ptlc-crypto-core refuses a call for another entry (`UnlockError::Entry`). |
+| `limits` V4: Ed25519 `verify` for `verify_strict` | It does not compile without a trait import. |
+| `files` K10: a sealed key file's role against its document's | The role is in the additional data of the XChaCha20-Poly1305 encryption, so changing it fails decryption. Only a file sealed with the passphrase could reach the check. |
+| `files` K19: the mailbox's file-type check | Reading a FIFO or a directory without blocking gives no message either. |
+| `tcp` T7: the time budget of one `receive` | One address's connections share `CONNECTION_BUDGET`, so reaching it needs connections from more source addresses than a test host has. |
