@@ -119,6 +119,8 @@ fn agreements_round_trip_through_strict_json() {
         |v| v["long"]["amount"] = json!(150000000),
         |v| v["long"]["amount"] = json!("0150000000"),
         |v| v["long"]["amount"] = json!("-1"),
+        // Rust's integer parser takes a leading `+`; an amount has one spelling.
+        |v| v["long"]["amount"] = json!("+150000000"),
         |v| v["long"]["amount"] = json!(""),
         |v| v["long"]["amount"] = json!("340282366920938463463374607431768211456"),
         |v| v["genesis"] = json!("07".repeat(31)),
