@@ -41,7 +41,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, and the node's estimate | 11 | 6 | 11 | 0 | #141 |
 | `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
 | `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
-| | | 301 | 166 | 287 | 14 | |
+| `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
+| | | 307 | 170 | 293 | 14 | |
 
 ## What the sweeps found
 
