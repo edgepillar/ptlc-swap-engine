@@ -863,12 +863,23 @@ mod chain_clock {
         assert!(chain_permits(&terms, Role::Bob, reclaim, expiry));
     }
 
+    /// A Create goes out before the funder's deadline, and again from the
+    /// entry's expiry on, when the contract refuses and refunds it; never
+    /// in between.
     #[test]
-    fn funders_create_only_while_the_chain_is_before_their_deadline() {
+    fn funders_create_only_before_their_deadline_or_from_the_expiry() {
         let create = |leg| Publish::Create { leg };
         let v1a = agreement();
         let (alice_by, bob_by) = (v1a.alice_fund_deadline(), v1a.bob_fund_deadline());
         let terms = Terms::V1a(v1a);
+        for (role, leg, by, expiry) in [
+            (Role::Alice, LegId::Long, alice_by, E_LONG),
+            (Role::Bob, LegId::Short, bob_by, E_SHORT),
+        ] {
+            assert!(by < expiry);
+            assert!(!chain_permits(&terms, role, create(leg), expiry - 1));
+            assert!(chain_permits(&terms, role, create(leg), expiry));
+        }
         assert!(chain_permits(
             &terms,
             Role::Alice,
@@ -895,7 +906,7 @@ mod chain_clock {
         ));
 
         let v1b = bitcoin_agreement();
-        let by = v1b.bob_fund_deadline();
+        let (by, expiry) = (v1b.bob_fund_deadline(), v1b.nom.expiry);
         let terms = Terms::V1b(v1b);
         assert!(chain_permits(
             &terms,
@@ -904,6 +915,18 @@ mod chain_clock {
             by - 1
         ));
         assert!(!chain_permits(&terms, Role::Bob, create(LegId::Short), by));
+        assert!(!chain_permits(
+            &terms,
+            Role::Bob,
+            create(LegId::Short),
+            expiry - 1
+        ));
+        assert!(chain_permits(
+            &terms,
+            Role::Bob,
+            create(LegId::Short),
+            expiry
+        ));
     }
 
     #[test]
@@ -1581,7 +1604,7 @@ mod fake_node {
         net::TcpListener,
         sync::{Arc, Mutex},
         thread,
-        time::{Duration, SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -1589,10 +1612,10 @@ mod fake_node {
 
     use crate::{
         http::Limits,
-        nom::{PTLC_CONTRACT, client::NomClient, encode},
-        runtime::{Runtime, keystore::Keystore, mailbox::Mailbox},
+        nom::{PTLC_CONTRACT, block::Template, client::NomClient, encode},
+        runtime::{Runtime, RuntimeError, keystore::Keystore, mailbox::Mailbox},
         session::{
-            Intent, LegId, Role,
+            Intent, LegEnd, LegId, Publish, Role,
             agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
             journal::SessionJournal,
             tests::directory,
@@ -1638,6 +1661,9 @@ mod fake_node {
         stall: Option<Duration>,
         /// The contract's own chain, as its blocks by height read it.
         contract: Vec<Value>,
+        /// The proof of work the node asks of every block, without fused
+        /// plasma; none if zero.
+        difficulty: u64,
     }
 
     impl Node {
@@ -1743,6 +1769,10 @@ mod fake_node {
                     self.frontiers.insert(address, block.clone());
                     self.pool.push(block);
                     Value::Null
+                }
+                "embedded.plasma.getRequiredPoWForAccountBlock" if self.difficulty > 0 => {
+                    json!({"availablePlasma": 0, "basePlasma": 21_000,
+                           "requiredDifficulty": self.difficulty, "requiredFusedPlasma": 21_000})
                 }
                 "embedded.plasma.getRequiredPoWForAccountBlock" => json!({
                     "availablePlasma": 10_000_000u64, "basePlasma": 21_000,
@@ -2143,6 +2173,153 @@ mod fake_node {
         let (creates, failed) = after_a_dropped_create(false);
         assert!(!failed, "a round failed");
         assert_eq!(creates.len(), 1);
+    }
+
+    /// A Create the pool dropped is not published again between the
+    /// funder's deadline and the entry's expiry, although the session still
+    /// asks for it. From the expiry on it goes out again: the contract
+    /// refuses a Create confirmed then and refunds it, and the leg ends. The
+    /// session used to ask for the Create until the process stopped.
+    #[test]
+    fn a_create_dropped_past_its_deadline_goes_out_again_from_the_expiry() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            pool_only: true,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
+        let alice = address(&alice_rt);
+        let Terms::V1a(agreement) = alice_rt.terms.clone() else {
+            unreachable!()
+        };
+        let expiry = agreement.long.expiry;
+        assert!(agreement.alice_fund_deadline() < expiry - 1);
+        // Alice prepares her Create, and the pool drops it.
+        for _ in 0..20 {
+            let at = now();
+            node.lock().unwrap().now = at as u64;
+            let _ = alice_rt.round(at);
+            let _ = alice_rt.take_notes();
+            let _ = bob_rt.round(at);
+            let _ = bob_rt.take_notes();
+            if !creates(&node.lock().unwrap()).is_empty() {
+                break;
+            }
+        }
+        {
+            let mut node = node.lock().unwrap();
+            let create = creates(&node).first().cloned().expect("no Create");
+            node.pool.retain(|block| block["hash"] != create["hash"]);
+            node.frontiers.remove(&alice);
+            node.evicted
+                .push(create["hash"].as_str().unwrap().to_owned());
+        }
+        // Past her deadline and before the expiry, the Create is held.
+        let late = expiry + 10_000;
+        for round in 0..3 {
+            {
+                let mut node = node.lock().unwrap();
+                node.now = (expiry - 1) as u64;
+                node.momentum += 1;
+            }
+            let _ = alice_rt.round(late + round);
+            let notes = alice_rt.take_notes();
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.starts_with("holding CreateLong")),
+                "{notes:?}"
+            );
+        }
+        assert_eq!(creates(&node.lock().unwrap()).len(), 1);
+        // From the expiry on, the node takes the Create and a momentum
+        // confirms it, and the contract makes no entry of it.
+        {
+            let mut node = node.lock().unwrap();
+            node.now = expiry as u64;
+            node.pool_only = false;
+            node.creates.clear();
+        }
+        for round in 3..10 {
+            node.lock().unwrap().momentum += 1;
+            let _ = alice_rt.round(late + round);
+            let _ = alice_rt.take_notes();
+            if alice_rt.session().summary().done {
+                break;
+            }
+        }
+        let summary = alice_rt.session().summary();
+        assert!(summary.done, "{summary:?}");
+        assert_eq!(summary.long, LegEnd::NotFunded);
+    }
+
+    /// Once a block is built, which can take a proof-of-work search, the
+    /// chain's clock is read again before a Create is kept. A Create is
+    /// permitted before the deadline and from the expiry on, but not in
+    /// between, so that it would be permitted at the end of time proves
+    /// nothing.
+    #[test]
+    fn a_built_create_is_checked_against_the_chain_again() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (alice_rt, _) = parties(&node, &url, 1);
+        let Terms::V1a(agreement) = alice_rt.terms.clone() else {
+            unreachable!()
+        };
+        let create = Publish::Create { leg: LegId::Long };
+        for (chain_time, permitted) in [
+            (agreement.alice_fund_deadline() - 1, true),
+            (agreement.alice_fund_deadline(), false),
+            (agreement.long.expiry - 1, false),
+            (agreement.long.expiry, true),
+        ] {
+            node.lock().unwrap().now = chain_time as u64;
+            assert_eq!(
+                alice_rt.chain_still_permits(create).unwrap(),
+                permitted,
+                "at {chain_time}"
+            );
+        }
+    }
+
+    /// A round searches for proof of work for its budget in all, however
+    /// many searches it starts: once the budget is spent, a further search
+    /// in the round fails at once, and the next round has the whole budget
+    /// again. A round can try an action once on each pass over the
+    /// session's actions, and each try used to search for the full budget.
+    #[test]
+    fn a_round_searches_for_proof_of_work_for_its_budget_in_all() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            difficulty: 500_000_000,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, _) = parties(&node, &url, 1);
+        alice_rt.work_budget = Duration::from_millis(600);
+        alice_rt.work_left = alice_rt.work_budget;
+        let receive = |position| Template::receive(position, [0x5a; 32]);
+        let started = Instant::now();
+        // A search may find a nonce by chance and spend only part of the
+        // budget; the next one goes on with what is left.
+        loop {
+            match alice_rt.sign(receive) {
+                Err(RuntimeError::Work) => break,
+                Ok(_) => {}
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+        assert!(started.elapsed() >= alice_rt.work_budget);
+        assert!(alice_rt.work_left.is_zero());
+        let again = Instant::now();
+        assert!(matches!(alice_rt.sign(receive), Err(RuntimeError::Work)));
+        assert!(again.elapsed() < alice_rt.work_budget / 2);
+        let _ = alice_rt.round(now());
+        assert_eq!(alice_rt.work_left, alice_rt.work_budget);
     }
 
     /// A reorganization can put a different contract receive, such as a
