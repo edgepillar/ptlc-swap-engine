@@ -610,6 +610,30 @@ mod tests {
         );
     }
 
+    /// The cookie is read only from a private file, and only in the form
+    /// bitcoind writes it.
+    #[test]
+    fn a_cookie_must_be_private_and_named_as_bitcoind_writes_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let url = "http://127.0.0.1:1";
+        let folder = directory();
+        let cookie = folder.join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        assert!(BitcoinClient::new(url, &cookie, None).is_ok());
+        std::fs::set_permissions(&cookie, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            BitcoinClient::new(url, &cookie, None),
+            Err(BitcoinRpcError::Cookie)
+        ));
+        let password = folder.join("password");
+        write_cookie(&password, "user:password");
+        assert!(matches!(
+            BitcoinClient::new(url, &password, None),
+            Err(BitcoinRpcError::Cookie)
+        ));
+    }
+
     #[test]
     fn a_restarted_node_s_new_cookie_is_read_again() {
         let cookie = directory().join(".cookie");

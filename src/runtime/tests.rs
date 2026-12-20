@@ -164,7 +164,7 @@ fn passphrase_files_are_private_small_and_read_to_their_first_line() {
         Err(KeystoreError::Storage(_))
     ));
     // A FIFO is refused at once; opening one for reading would otherwise
-    // wait for a writer.
+    // wait for a writer. It is private, so its type alone refuses it.
     let fifo = folder.join("fifo");
     assert!(
         std::process::Command::new("mkfifo")
@@ -173,6 +173,7 @@ fn passphrase_files_are_private_small_and_read_to_their_first_line() {
             .unwrap()
             .success()
     );
+    fs::set_permissions(&fifo, Permissions::from_mode(0o600)).unwrap();
     assert!(matches!(
         read_passphrase(&fifo),
         Err(KeystoreError::Invalid)
@@ -379,6 +380,20 @@ fn keystores_round_trip_and_stay_private() {
         Keystore::open(&forged_directory),
         Err(KeystoreError::Invalid)
     ));
+
+    // A document with an escape is refused unread, wherever the escape is:
+    // serde_json would copy an escaped secret into a buffer that is not
+    // wiped. Here the escape spells the role the file already has.
+    let escaped = text.replace("\"role\":\"alice\"", "\"role\":\"\\u0061lice\"");
+    assert_ne!(escaped, text);
+    let escaped_directory = directory();
+    let escaped_file = escaped_directory.join("keys-v1.json");
+    fs::write(&escaped_file, escaped).unwrap();
+    fs::set_permissions(&escaped_file, Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(
+        Keystore::open(&escaped_directory),
+        Err(KeystoreError::Invalid)
+    ));
 }
 
 fn envelope(role: Role, sequence: u64, body: Body) -> Envelope {
@@ -403,6 +418,14 @@ fn a_mailbox_skips_entries_that_are_not_files() {
     );
     fs::create_dir(inbox.join("01-directory.json")).unwrap();
     std::os::unix::fs::symlink("/dev/null", inbox.join("02-link.json")).unwrap();
+    // A link to a genuine message elsewhere is not followed either.
+    let elsewhere = directory().join("message.json");
+    fs::write(
+        &elsewhere,
+        envelope(Role::Alice, 1, Body::Accept).to_json().unwrap(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&elsewhere, inbox.join("03-message-link.json")).unwrap();
     let offer = envelope(
         Role::Alice,
         0,
