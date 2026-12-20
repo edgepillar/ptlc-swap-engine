@@ -19,6 +19,8 @@ use crate::session::{
 
 const NAME: &str = "session-v1.journal";
 const HEADER: usize = 21 + 1 + 32;
+const MAX_RECORD: usize = 64 * 1024;
+const MAX_JOURNAL: usize = 4 * 1024 * 1024;
 const T0: i64 = 40_000;
 
 fn alice_events() -> Vec<Event> {
@@ -288,6 +290,34 @@ fn damaged_journals_are_refused() {
     extended.extend(&payload);
     extended.extend(link(&tail, &payload));
     assert!(invalid(SessionJournal::open(&copy(&extended))));
+
+    // A header that names another agreement is refused, even with every
+    // frame linked from it.
+    let mut relinked = bytes[..HEADER].to_vec();
+    relinked[HEADER - 1] ^= 0x01;
+    let mut tail: Hash = Sha256::digest(&relinked).into();
+    let mut position = HEADER;
+    while position < bytes.len() {
+        let size = u32::from_be_bytes(bytes[position..position + 4].try_into().unwrap()) as usize;
+        let payload = &bytes[position + 4..position + 4 + size];
+        tail = link(&tail, payload);
+        relinked.extend(&bytes[position..position + 4 + size]);
+        relinked.extend(tail);
+        position += 4 + size + 32;
+    }
+    assert!(invalid(SessionJournal::open(&copy(&relinked))));
+
+    // No write is larger than the largest record, so a last frame whose
+    // size field says more is damage, not an interrupted write.
+    let mut oversized = bytes.clone();
+    oversized.extend((MAX_RECORD as u32 + 1).to_be_bytes());
+    oversized.extend(b"{\"now\"");
+    assert!(invalid(SessionJournal::open(&copy(&oversized))));
+
+    // Nor is a journal larger than its limit, whatever follows its frames.
+    let mut overlong = bytes.clone();
+    overlong.resize(MAX_JOURNAL + 1, 0);
+    assert!(invalid(SessionJournal::open(&copy(&overlong))));
 }
 
 #[test]
@@ -314,6 +344,19 @@ fn the_journal_is_private_and_exclusive() {
     let readable = journaled.directory.clone();
     fs::set_permissions(file(&readable), Permissions::from_mode(0o640)).unwrap();
     assert!(invalid(SessionJournal::open(&readable)));
+    // It is refused before anything is read or changed: an interrupted
+    // write at its end stays.
+    let interrupted = fs::metadata(file(&readable)).unwrap().len() + 3;
+    OpenOptions::new()
+        .append(true)
+        .open(file(&readable))
+        .unwrap()
+        .write_all(&[0, 0, 1])
+        .unwrap();
+    assert!(invalid(SessionJournal::open(&readable)));
+    assert_eq!(fs::metadata(file(&readable)).unwrap().len(), interrupted);
+    fs::set_permissions(file(&readable), Permissions::from_mode(0o600)).unwrap();
+    SessionJournal::open(&readable).unwrap();
     fs::set_permissions(file(&readable), Permissions::from_mode(0o600)).unwrap();
     SessionJournal::open(&readable).unwrap();
 
@@ -429,4 +472,100 @@ fn every_cut_and_bit_flip_replays_only_to_a_recorded_state() {
             }
         }
     }
+}
+
+/// A replacement of Alice's short-leg Unlock with `size` signed bytes.
+fn replaced(old: Hash, hash: Hash, size: usize) -> Event {
+    Event::Replaced {
+        intent: Intent::UnlockShort,
+        old,
+        hash,
+        signed: vec![0x5a; size],
+    }
+}
+
+fn numbered(index: u64) -> Hash {
+    let mut hash = [0x70; 32];
+    hash[..8].copy_from_slice(&index.to_be_bytes());
+    hash
+}
+
+/// A record over the size limit, or one that would take the journal past
+/// its own, is refused before anything is written, and the journal stays
+/// usable.
+#[test]
+fn records_and_journals_stay_within_their_limits() {
+    let journaled = journaled();
+    let path = file(&journaled.directory);
+    let mut journal = SessionJournal::open(&journaled.directory).unwrap();
+    let before = fs::metadata(&path).unwrap().len();
+    // Signed bytes are journaled as hex: twice their size.
+    let large = replaced([0x61; 32], numbered(0), MAX_RECORD / 2);
+    assert!(matches!(
+        journal.record(&large, T0),
+        Err(JournalError::Full)
+    ));
+    assert_eq!(fs::metadata(&path).unwrap().len(), before);
+
+    let mut old = [0x61; 32];
+    let mut full = false;
+    for index in 1..100 {
+        let event = replaced(old, numbered(index), 30_000);
+        match journal.record(&event, T0) {
+            Ok(true) => old = numbered(index),
+            Err(JournalError::Full) => {
+                full = true;
+                break;
+            }
+            other => panic!("record {index}: {other:?}"),
+        }
+    }
+    assert!(full);
+    assert!(fs::metadata(&path).unwrap().len() <= MAX_JOURNAL as u64);
+    drop(journal);
+    let reopened = SessionJournal::open(&journaled.directory).unwrap();
+    assert_eq!(
+        reopened.prepared(Intent::UnlockShort),
+        Some(&[0x5a; 30_000][..])
+    );
+}
+
+/// After a write whose outcome is unknown, the journal takes no more
+/// records: the session in memory may no longer match the file.
+#[test]
+fn a_write_of_unknown_outcome_stops_the_journal() {
+    let journaled = journaled();
+    let path = file(&journaled.directory);
+    let mut journal = SessionJournal::open(&journaled.directory).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+    assert!(matches!(
+        journal.record(&replaced([0x61; 32], numbered(1), 8), T0),
+        Err(JournalError::Invalid)
+    ));
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(
+        journal.record(&replaced([0x61; 32], numbered(1), 8), T0),
+        Err(JournalError::WriteOutcomeUnknown)
+    ));
+}
+
+/// Bytes another writer appended are found before the next record is
+/// written after them.
+#[test]
+fn bytes_appended_by_another_writer_stop_the_next_record() {
+    let journaled = journaled();
+    let path = file(&journaled.directory);
+    let mut journal = SessionJournal::open(&journaled.directory).unwrap();
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"foreign")
+        .unwrap();
+    let length = fs::metadata(&path).unwrap().len();
+    assert!(matches!(
+        journal.record(&replaced([0x61; 32], numbered(1), 8), T0),
+        Err(JournalError::Invalid)
+    ));
+    assert_eq!(fs::metadata(&path).unwrap().len(), length);
 }
