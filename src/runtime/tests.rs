@@ -303,6 +303,7 @@ fn keystore_secrets_have_one_spelling() {
         format!("\\u0034{}", &seed[1..]),
         format!("4A{}", &seed[2..]),
         format!("{}F", &seed[..63]),
+        format!("{seed}00"),
     ] {
         fs::write(&file, text.replacen(&seed, &spelling, 1)).unwrap();
         assert!(
@@ -310,6 +311,15 @@ fn keystore_secrets_have_one_spelling() {
             "{spelling}"
         );
     }
+    // A key file of another version is refused too.
+    let mut document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(document["version"], 1);
+    document["version"] = 2.into();
+    fs::write(&file, document.to_string()).unwrap();
+    assert!(matches!(
+        Keystore::open(&folder),
+        Err(KeystoreError::Invalid)
+    ));
     fs::write(&file, &text).unwrap();
     assert!(Keystore::open(&folder).is_ok());
 }
