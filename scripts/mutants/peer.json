@@ -1,0 +1,74 @@
+{
+ "stages": [
+  "--lib -- envelope",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "P1 another envelope version",
+   "file": "src/peer/envelope.rs",
+   "old": "if self.version != VERSION {",
+   "new": "if false {"
+  },
+  {
+   "id": "P2 an envelope of another session",
+   "file": "src/peer/envelope.rs",
+   "old": "if self.session != *agreement.session() {",
+   "new": "if false {"
+  },
+  {
+   "id": "P3 an envelope of another agreement",
+   "file": "src/peer/envelope.rs",
+   "old": "if self.agreement != agreement.digest() {",
+   "new": "if false {"
+  },
+  {
+   "id": "P4 an envelope from another sender",
+   "file": "src/peer/envelope.rs",
+   "old": "if self.sender != agreement.party(from).identity {",
+   "new": "if false {"
+  },
+  {
+   "id": "P5 no domain tag",
+   "file": "src/peer/envelope.rs",
+   "old": "let mut bytes = Vec::from(&b\"Zenon/PTLC/swap/envelope/v1\\0\"[..]);",
+   "new": "let mut bytes = Vec::new();"
+  },
+  {
+   "id": "P6 version unsigned",
+   "file": "src/peer/envelope.rs",
+   "old": "    bytes.push(version);\n",
+   "new": ""
+  },
+  {
+   "id": "P7 session unsigned",
+   "file": "src/peer/envelope.rs",
+   "old": "    bytes.extend(session);\n",
+   "new": ""
+  },
+  {
+   "id": "P8 agreement unsigned",
+   "file": "src/peer/envelope.rs",
+   "old": "    bytes.extend(agreement);\n",
+   "new": ""
+  },
+  {
+   "id": "P9 sequence unsigned",
+   "file": "src/peer/envelope.rs",
+   "old": "    bytes.extend(sequence.to_be_bytes());\n",
+   "new": ""
+  },
+  {
+   "id": "P10 sender unsigned",
+   "file": "src/peer/envelope.rs",
+   "old": "    bytes.extend(sender);\n",
+   "new": ""
+  },
+  {
+   "id": "P11 body unsigned",
+   "file": "src/peer/envelope.rs",
+   "old": "    bytes.extend(body.canonical());\n",
+   "new": ""
+  }
+ ]
+}
