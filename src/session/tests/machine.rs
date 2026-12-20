@@ -699,7 +699,8 @@ fn bob_aborts_before_funding_on_a_bad_long_leg() {
     funded_message
         .apply(&received(funded(LegId::Long)), T0)
         .unwrap();
-    let mutations: [fn(&mut EntryView); 7] = [
+    let mutations: [fn(&mut EntryView); 8] = [
+        |entry| entry.id[0] ^= 1,
         |entry| entry.amount[31] ^= 1,
         |entry| entry.token = crate::nom::ZNN.map(|byte| byte ^ 1),
         |entry| entry.expiration_time -= 1,
@@ -774,6 +775,63 @@ fn alice_never_unlocks_a_bad_short_leg() {
         )
         .unwrap();
     assert_eq!(wrong_entry.actions(), [entry_watch(LegId::Long)]);
+}
+
+/// Each funder checks its own entry against the agreement too, before it
+/// offers the entry to its peer. A runtime that funded another entry, or a
+/// contract that made one, is never offered: the funder still reclaims it.
+#[test]
+fn a_funder_never_offers_an_own_entry_that_differs_from_the_agreement() {
+    for (role, leg) in [(Role::Alice, LegId::Long), (Role::Bob, LegId::Short)] {
+        let mut session = session(role);
+        let mut shown = None;
+        for (event, _) in path(role) {
+            if matches!(&event, Event::Entry { leg: seen, entry: Some(_), .. } if *seen == leg) {
+                shown = Some(event);
+                break;
+            }
+            assert_eq!(session.apply(&event, T0), Ok(true));
+        }
+        let Some(Event::Entry {
+            id,
+            entry: Some(view),
+            ..
+        }) = shown
+        else {
+            unreachable!("{role:?} never sees its own entry")
+        };
+        let offer = match leg {
+            LegId::Long => S(Draft::LongFunded { entry_id: id }),
+            LegId::Short => S(Draft::ShortFunded { entry_id: id }),
+        };
+        let shown = |view: EntryView| {
+            let mut session = session.clone();
+            session
+                .apply(
+                    &Event::Entry {
+                        leg,
+                        id,
+                        entry: Some(view),
+                    },
+                    T0,
+                )
+                .unwrap();
+            session
+        };
+        assert!(shown(view.clone()).actions().contains(&offer), "{role:?}");
+        let mut wrong = view;
+        wrong.amount[31] ^= 1;
+        let wrong = shown(wrong);
+        assert!(!wrong.actions().contains(&offer), "{role:?}");
+        let reclaim = match leg {
+            LegId::Long => Intent::ReclaimLong,
+            LegId::Short => Intent::ReclaimShort,
+        };
+        assert!(
+            publishes(&tick(&wrong, agreement().reclaim_from(leg)), reclaim),
+            "{role:?}"
+        );
+    }
 }
 
 #[test]

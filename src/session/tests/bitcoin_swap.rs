@@ -811,6 +811,106 @@ fn advanced(role: Role, steps: usize) -> Session {
     session
 }
 
+/// The session of `role` just before it first sees the NoM entry live, and
+/// that event.
+fn before_nom_entry(role: Role) -> (Session, Event) {
+    let path = match role {
+        Role::Alice => alice_path(),
+        Role::Bob => bob_path(),
+    };
+    let mut session = session(role);
+    for (event, _) in path {
+        if matches!(
+            event,
+            Event::Entry {
+                leg: LegId::Short,
+                entry: Some(_),
+                ..
+            }
+        ) {
+            return (session, event);
+        }
+        assert_eq!(session.apply(&event, T0), Ok(true));
+    }
+    unreachable!("{role:?} never sees the NoM entry")
+}
+
+/// Both roles check the NoM entry against the agreement, field by field,
+/// before they act on it. Alice, whose Unlock reveals `t`, never unlocks an
+/// entry that differs, and still refunds her Bitcoin. Bob never offers one,
+/// and still reclaims it.
+#[test]
+fn neither_role_acts_on_a_nom_entry_that_differs_from_the_agreement() {
+    let mutations: [fn(&mut EntryView); 8] = [
+        |entry| entry.id[0] ^= 1,
+        |entry| entry.creator = ALICE_ACCOUNT,
+        |entry| entry.destination = BOB_ACCOUNT,
+        |entry| entry.token = crate::nom::ZNN,
+        |entry| entry.amount[31] ^= 1,
+        |entry| entry.expiration_time -= 1,
+        |entry| entry.point_type = 1,
+        |entry| entry.point_lock[1] ^= 1,
+    ];
+    let agreement = bitcoin_agreement();
+    for role in [Role::Alice, Role::Bob] {
+        let (session, event) = before_nom_entry(role);
+        let Event::Entry {
+            leg,
+            id,
+            entry: Some(view),
+        } = event
+        else {
+            unreachable!()
+        };
+        let acts = |session: &Session| match role {
+            Role::Alice => publishes(session, Intent::UnlockShort),
+            Role::Bob => session
+                .actions()
+                .contains(&S(Draft::NomFunded { entry_id: id })),
+        };
+        let shown = |view: EntryView| {
+            let mut session = session.clone();
+            session
+                .apply(
+                    &Event::Entry {
+                        leg,
+                        id,
+                        entry: Some(view),
+                    },
+                    T0,
+                )
+                .unwrap();
+            session
+        };
+        assert!(acts(&shown(view.clone())), "{role:?}");
+        for (index, mutate) in mutations.into_iter().enumerate() {
+            let mut wrong = view.clone();
+            mutate(&mut wrong);
+            let mut wrong = shown(wrong);
+            assert!(!acts(&wrong), "{role:?} acted on mutation {index}");
+            match role {
+                Role::Alice => {
+                    let tip = Event::BitcoinTip {
+                        median_time: agreement.bitcoin.locktime + 1,
+                    };
+                    wrong.apply(&tip, agreement.reclaim_from()).unwrap();
+                    assert!(
+                        publishes(&wrong, Intent::RefundBitcoin),
+                        "Alice does not refund after mutation {index}"
+                    );
+                }
+                Role::Bob => assert!(
+                    publishes(
+                        &tick(&wrong, agreement.reclaim_from()),
+                        Intent::ReclaimShort
+                    ),
+                    "Bob does not reclaim after mutation {index}"
+                ),
+            }
+        }
+    }
+}
+
 fn tick(session: &Session, now: i64) -> Session {
     let mut session = session.clone();
     session.apply(&Event::Tick, now).unwrap();
