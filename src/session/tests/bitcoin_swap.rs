@@ -172,7 +172,11 @@ fn the_bitcoin_agreement_has_its_own_rules_and_digest() {
         (|a| a.bitcoin.bob_key = a.bitcoin.alice_key, E_::Bitcoin),
         (|a| a.bitcoin.bob_output_key = [0xff; 32], E_::Bitcoin),
         (|a| a.bitcoin.confirmations = 0, E_::Bitcoin),
+        (|a| a.bitcoin.confirmations = 101, E_::Bitcoin),
         (|a| a.bitcoin.genesis = [0; 32], E_::Bitcoin),
+        (|a| a.timing.confirm = 0, E_::Timing),
+        (|a| a.timing.skew = 366 * 24 * 60 * 60, E_::Timing),
+        (|a| a.timing.alice_window = 90, E_::Timing),
         (|a| a.timing.btc_window = 30, E_::Timing),
         (|a| a.timing.btc_confirm = 0, E_::Timing),
         (
@@ -186,6 +190,12 @@ fn the_bitcoin_agreement_has_its_own_rules_and_digest() {
         mutate(&mut changed);
         assert_eq!(changed.validate(), Err(*error), "case {index}");
     }
+    let mut boundary = bitcoin_agreement();
+    boundary.bitcoin.confirmations = 100;
+    boundary.bitcoin.locktime = (E + 60 + 1_800) as u32;
+    boundary.timing.alice_window = 91;
+    boundary.timing.btc_window = 31;
+    boundary.validate().unwrap();
     let json = serde_json::to_value(Terms::V1b(valid.clone())).unwrap();
     assert_eq!(json["profile"], "v1b");
     assert_eq!(json["bitcoin"]["network"], "regtest");
@@ -901,6 +911,91 @@ fn a_stale_own_depth_does_not_turn_bob_s_claim_into_alice_s_refund() {
 }
 
 #[test]
+fn v1b_deadlines_follow_the_plan() {
+    let agreement = bitcoin_agreement();
+    let BitcoinTiming {
+        confirm,
+        skew,
+        alice_window,
+        btc_confirm,
+        ..
+    } = agreement.timing;
+    let [confirm, skew, alice_window, btc_confirm] =
+        [confirm, skew, alice_window, btc_confirm].map(|margin| margin as i64);
+    assert_eq!(agreement.alice_fund_deadline(), E - 1_860);
+    assert_eq!(agreement.bob_fund_deadline(), E - 660);
+    assert_eq!(agreement.alice_unlock_deadline(), E - 90);
+    assert_eq!(agreement.reclaim_from(), E + 30);
+    // Alice's funding, deep within `btc_confirm`, reaches Bob before his
+    // deadline.
+    assert!(agreement.alice_fund_deadline() + btc_confirm <= agreement.bob_fund_deadline());
+    // Bob's Create, confirmed within `confirm`, leaves Alice her window.
+    assert!(agreement.bob_fund_deadline() + confirm + alice_window <= E);
+    // Alice's last Unlock is confirmed before `E`, even with her clock
+    // `skew` behind; a later one would be refused but still reveal `t`.
+    assert!(agreement.alice_unlock_deadline() + confirm + skew <= E);
+    // Bob's Reclaim is confirmed at or after `E`, even with his clock
+    // `skew` ahead.
+    assert!(agreement.reclaim_from() - skew >= E);
+}
+
+/// Alice announces her funding only once it has the agreement's
+/// `bitcoin.confirmations`, two here.
+#[test]
+fn alice_announces_her_funding_only_once_it_is_deep() {
+    let (_, txid, vout) = funding();
+    let after = |confirmations| {
+        let mut alice = advanced(Role::Alice, 3);
+        let event = Event::BitcoinTx {
+            intent: Intent::FundBitcoin,
+            confirmations: Some(confirmations),
+        };
+        assert_eq!(alice.apply(&event, T0), Ok(true));
+        alice.actions()
+    };
+    let (tip, output) = (W(Watch::BitcoinTip), W(Watch::Funding { txid, vout }));
+    let watch = W(Watch::BitcoinTx {
+        intent: Intent::FundBitcoin,
+        txid,
+    });
+    assert_eq!(after(1), [watch, tip, output]);
+    assert_eq!(after(2), [S(Draft::BtcFunded), tip, output]);
+}
+
+/// The contract refuses an Unlock confirmed at the expiry. Alice then stops
+/// watching the entry, and once Bob reclaims it the leg reads as
+/// reclaimed, not redeemed.
+#[test]
+fn alice_s_unlock_confirmed_at_the_expiry_does_not_redeem() {
+    let after = |momentum_timestamp| {
+        let mut alice = advanced(Role::Alice, 8);
+        let event = Event::Confirmed {
+            intent: Intent::UnlockShort,
+            momentum_timestamp,
+        };
+        assert_eq!(alice.apply(&event, T0), Ok(true));
+        alice
+    };
+    let entry = W(Watch::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+    });
+    let (_, txid, vout) = funding();
+    let (tip, output) = (W(Watch::BitcoinTip), W(Watch::Funding { txid, vout }));
+    assert_eq!(after(E - 1).actions(), [tip, output, entry]);
+    let mut late = after(E);
+    assert_eq!(late.actions(), [tip, output]);
+    assert_eq!(late.summary().short, LegEnd::LeftOpen);
+    let gone = Event::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+        entry: None,
+    };
+    assert_eq!(late.apply(&gone, T0), Ok(true));
+    assert_eq!(late.summary().short, LegEnd::Reclaimed);
+}
+
+#[test]
 fn each_v1b_deadline_holds_on_both_sides() {
     let agreement = bitcoin_agreement();
 
@@ -1085,6 +1180,13 @@ fn bob_reclaims_the_nom_leg_unless_alice_s_unlock_was_confirmed_in_time() {
     let mut in_time = waiting.clone();
     in_time.apply(&nom_unlock(Some(E - 1)), T0).unwrap();
     assert!(!publishes(&tick(&in_time, from), Intent::ReclaimShort));
+
+    // A late Unlock is refused by the contract but still reveals `t`.
+    let mut late = waiting.clone();
+    late.apply(&nom_unlock(Some(E)), T0).unwrap();
+    let late = tick(&late, from);
+    assert!(publishes(&late, Intent::ReclaimShort));
+    assert!(publishes(&late, Intent::ClaimBitcoin));
 
     // Once the entry is gone, the contract's verdict on the Reclaim names
     // the outcome.
