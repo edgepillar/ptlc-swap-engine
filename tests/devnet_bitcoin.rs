@@ -20,6 +20,7 @@
 use std::{
     env,
     fs::DirBuilder,
+    io,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
     process,
@@ -99,12 +100,20 @@ fn bitcoin(wallet: Option<&str>) -> BitcoinClient {
     .unwrap()
 }
 
+/// A new private directory. The name is predictable, so one that exists is
+/// never used: an earlier run whose process had the same id may have left
+/// it behind.
 fn directory(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let index = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = env::temp_dir().join(format!("ptlc-btc-{}-{index}-{name}", process::id()));
-    DirBuilder::new().mode(0o700).create(&path).unwrap();
-    path
+    loop {
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("ptlc-btc-{}-{index}-{name}", process::id()));
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("cannot create {}: {error}", path.display()),
+        }
+    }
 }
 
 /// A wallet's new P2TR address and its output key.

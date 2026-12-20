@@ -12,7 +12,8 @@ mod sim_v1b;
 
 use std::{
     env,
-    fs::DirBuilder,
+    fs::{self, DirBuilder},
+    io,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
     process,
@@ -146,8 +147,37 @@ pub(crate) fn entry(leg: LegId, id: Hash) -> EntryView {
 /// A fresh private directory for one journal.
 pub(crate) fn directory() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let index = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = env::temp_dir().join(format!("ptlc-session-{}-{index}", process::id()));
-    DirBuilder::new().mode(0o700).create(&path).unwrap();
-    path
+    fresh_directory("ptlc-session", &NEXT)
+}
+
+/// A new private directory in the temporary directory, named
+/// `{prefix}-{process id}-{index}` with the first free index from `next`.
+/// The name is predictable, so a directory that exists is never used: an
+/// earlier run whose process had the same id may have left it behind.
+pub(crate) fn fresh_directory(prefix: &str, next: &AtomicUsize) -> PathBuf {
+    loop {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("{prefix}-{}-{index}", process::id()));
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("cannot create {}: {error}", path.display()),
+        }
+    }
+}
+
+#[test]
+fn a_directory_an_earlier_run_left_behind_is_skipped() {
+    let prefix = "ptlc-fresh-test";
+    let left = env::temp_dir().join(format!("{prefix}-{}-0", process::id()));
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join("journal"), b"another run's").unwrap();
+    let next = AtomicUsize::new(0);
+    let fresh = fresh_directory(prefix, &next);
+    assert_ne!(fresh, left);
+    assert_eq!(fs::read_dir(&fresh).unwrap().count(), 0);
+    assert!(left.join("journal").exists());
+    for path in [fresh, left] {
+        fs::remove_dir_all(path).unwrap();
+    }
 }
