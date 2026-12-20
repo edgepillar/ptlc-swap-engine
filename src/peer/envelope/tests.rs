@@ -3,7 +3,8 @@ use crate::session::{
     LegId,
     agreement::Terms,
     message::AbortReason,
-    tests::{LONG_ID, identity, pre_signature, terms},
+    tests::{LONG_ID, bitcoin_swap::bitcoin_agreement, identity, pre_signature, terms},
+    v1b,
 };
 
 fn long_funded() -> Body {
@@ -155,5 +156,30 @@ fn encodings_are_bounded_and_strict() {
     assert_eq!(
         Envelope::from_json(&serde_json::to_vec(&value).unwrap()),
         Err(EnvelopeError::Encoding)
+    );
+}
+
+/// The largest `BtcFunded` a peer accepts fits in an envelope: a funding
+/// transaction of `v1b::MAX_FUNDING_BYTES` and the claim template, whose
+/// shape is fixed. A larger envelope is refused when it is written, so the
+/// sender learns of it, not only the peer that would refuse it.
+#[test]
+fn the_largest_bitcoin_funding_fits_and_more_is_refused_on_write() {
+    let agreement = terms();
+    let alice = identity(Role::Alice);
+    let template = v1b::claim_template(&bitcoin_agreement(), &[0x01; 32], 0);
+    let body = |funding| Body::BtcFunded {
+        funding,
+        vout: 0,
+        template: template.clone(),
+        pre_signature: [0x02; 65],
+    };
+    let seal = |funding| Envelope::seal(&alice, &agreement, Role::Alice, 0, body(funding)).unwrap();
+    let largest = seal(vec![0xff; v1b::MAX_FUNDING_BYTES]);
+    let json = largest.to_json().unwrap();
+    assert_eq!(Envelope::from_json(&json), Ok(largest));
+    assert_eq!(
+        seal(vec![0xff; MAX_ENVELOPE / 2]).to_json(),
+        Err(EnvelopeError::Size)
     );
 }

@@ -157,6 +157,7 @@ fn bob_accepts_only_v1b_offers_within_his_limits() {
         Err(Mismatch::Fee)
     );
     assert_eq!(changed(&|l| field!(l, pay).amount -= 1), Err(Mismatch::Pay));
+    assert_eq!(changed(&|l| field!(l, pay).token = ZNN), Err(Mismatch::Pay));
     assert_eq!(
         changed(&|l| *field!(l, lock_at_most) -= 1),
         Err(Mismatch::Lock)
