@@ -8,6 +8,13 @@
 
 use sha2::{Digest, Sha512};
 
+/// The first momentum height at which a devnet enforces its sporks. The
+/// fast genesis activates every spork at height 0, and go-zenon enforces
+/// them from the momentum after genesis on. Once that momentum is the
+/// parent, the nodes drop a block that acknowledges the genesis momentum,
+/// so a devnet helper builds its first block on this height or later.
+pub const SPORKS_FROM: u64 = 2;
+
 const BLOCK: usize = 128;
 const HARDENED: u32 = 0x8000_0000;
 

@@ -2,6 +2,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     thread,
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -424,6 +425,31 @@ fn result(value: Value) -> String {
 
 fn rpc_error(message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": "ID", "error": {"code": -32000, "message": message}}).to_string()
+}
+
+/// The frontier momentum is read again until it reaches the height asked
+/// for, and no momentum comes back when it does not within the tries.
+#[test]
+fn the_client_waits_for_a_momentum_height() {
+    let at = |height: u64| {
+        result(
+            json!({"chainIdentifier": 69, "hash": encode::hex(&[0xab; 32]),
+                      "height": height, "timestamp": 1765300000}),
+        )
+    };
+    let (url, server) = serve(vec![at(1), at(1), at(2), at(1), at(1)]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    let pause = Duration::from_millis(1);
+    let reached = client.momentum_at_least(2, 5, pause).unwrap();
+    assert_eq!(reached.map(|momentum| momentum.height), Some(2));
+    assert!(client.momentum_at_least(2, 2, pause).unwrap().is_none());
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["method"] == "ledger.getFrontierMomentum")
+    );
 }
 
 #[test]
