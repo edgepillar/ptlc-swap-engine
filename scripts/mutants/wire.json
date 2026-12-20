@@ -1,0 +1,44 @@
+{
+ "stages": [
+  "--lib -- session::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "W1 uppercase hex",
+   "file": "src/session/wire.rs",
+   "old": "                b'a'..=b'f' => Some(digit - b'a' + 10),\n",
+   "new": "                b'a'..=b'f' => Some(digit - b'a' + 10),\n                b'A'..=b'F' => Some(digit - b'A' + 10),\n"
+  },
+  {
+   "id": "W2 hex of odd length",
+   "file": "src/session/wire.rs",
+   "old": "if !digits.len().is_multiple_of(2) {",
+   "new": "if false {"
+  },
+  {
+   "id": "W3 an empty amount",
+   "file": "src/session/wire.rs",
+   "old": "let canonical = !text.is_empty()\n            && ",
+   "new": "let canonical = "
+  },
+  {
+   "id": "W4 an amount with a sign",
+   "file": "src/session/wire.rs",
+   "old": "            && text.bytes().all(|digit| digit.is_ascii_digit())\n",
+   "new": ""
+  },
+  {
+   "id": "W5 an amount with a leading zero",
+   "file": "src/session/wire.rs",
+   "old": "            && (text == \"0\" || !text.starts_with('0'));",
+   "new": ";"
+  },
+  {
+   "id": "W6 the amount zero refused",
+   "file": "src/session/wire.rs",
+   "old": "(text == \"0\" || !text.starts_with('0'))",
+   "new": "!text.starts_with('0')"
+  }
+ ]
+}

@@ -39,7 +39,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
 | `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 24 | 4 | 23 | 1 | #140 |
 | `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, and the node's estimate | 11 | 6 | 11 | 0 | #141 |
-| | | 280 | 157 | 269 | 11 | |
+| `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
+| | | 286 | 161 | 274 | 12 | |
 
 ## What the sweeps found
 
@@ -72,3 +73,4 @@ Some tests did not reach the check they named:
 | `tcp` T7: the time budget of one `receive` | One address's connections share `CONNECTION_BUDGET`, so reaching it needs connections from more source addresses than a test host has. |
 | `cli` C18: `ptlc-swap offer`'s validation of the agreement | Creating the journal validates the agreement again, so an invalid one is refused either way. |
 | `btcnode` Q10: the block hash of a transaction with no confirmations | Such a transaction has already read as unknown, so the hash is never kept. |
+| `wire` W3: the refusal of an empty amount | Parsing an empty string fails anyway. |
