@@ -82,6 +82,16 @@ A sixth sweep tried how secrets and messages are read from files. The tests caug
 
 The other two cannot be reached. The keystore's role check sits behind decryption that already binds the role. The mailbox's file-type check only repeats what reading a FIFO or a directory gives.
 
+A seventh sweep tried the HTTP client's reading of responses and its URL and header rules. The tests caught 17 of 26 mutants. Two cases of the framing test lacked a body, so they failed before the rule they named was reached. Each now carries a body that would otherwise parse. New cases also cover:
+- a head that never ends;
+- a spaced header name;
+- a transfer coding other than `chunked`, or `chunked` twice;
+- chunk sizes with a sign or nine digits;
+- a long chunk extension;
+- a chunk without its CRLF.
+
+The tests now catch all nine.
+
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout

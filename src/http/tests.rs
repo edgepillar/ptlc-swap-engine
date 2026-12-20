@@ -135,14 +135,20 @@ fn refuses_malformed_framing() {
         &b"HTTP/2 200 OK\r\nContent-Length: 0\r\n\r\n"[..],
         b"HTTP/1.1 2x0 OK\r\nContent-Length: 0\r\n\r\n",
         b"HTTP/1.1 2000 OK\r\nContent-Length: 0\r\n\r\n",
-        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd",
         b"HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\n\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length : 3\r\n\r\nabc",
         b"HTTP/1.1 200 OK\r\nbroken header\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc",
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n",
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabXY0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n000000002\r\nab\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nab\r\n0\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\nab\r\n0\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n",
         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n",
@@ -157,6 +163,29 @@ fn refuses_malformed_framing() {
     huge_head.extend(std::iter::repeat_n(b'a', MAX_HEAD_BYTES));
     huge_head.extend_from_slice(b"\r\n\r\n");
     assert!(matches!(parse(&huge_head, 64), Err(HttpError::Malformed)));
+    // A head that never ends is refused once it passes the bound, not read
+    // for as long as the server sends.
+    struct Endless(usize);
+    impl Read for Endless {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::Error::other("read past the bound on a head"));
+            }
+            let take = buffer.len().min(self.0);
+            buffer[..take].fill(b'a');
+            self.0 -= take;
+            Ok(take)
+        }
+    }
+    assert!(matches!(
+        read_response(&mut Endless(1 << 20), 64),
+        Err(HttpError::Malformed)
+    ));
+    // A chunk line with a long extension.
+    let mut extension = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;".to_vec();
+    extension.extend(std::iter::repeat_n(b'x', MAX_CHUNK_LINE_BYTES));
+    extension.extend_from_slice(b"\r\nab\r\n0\r\n\r\n");
+    assert!(matches!(parse(&extension, 64), Err(HttpError::Malformed)));
     // Endless trailer lines, each short enough on its own.
     let mut trailers = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec();
     for _ in 0..(MAX_HEAD_BYTES / 6 + 1) {
