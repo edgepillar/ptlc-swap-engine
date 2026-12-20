@@ -63,3 +63,75 @@ pub(crate) fn as_amount(text: &str) -> Result<[u8; 32], RpcError> {
     }
     Ok(amount)
 }
+
+#[cfg(test)]
+mod tests {
+    use bech32::{Bech32, Bech32m, Hrp};
+
+    use super::*;
+    use crate::nom::amount_from_u128;
+
+    #[test]
+    fn hashes_are_exactly_their_length_in_lowercase_hex() {
+        assert_eq!(as_hex::<2>("0aff"), Ok([0x0a, 0xff]));
+        for text in ["0aFF", "0AFF", "0af", "0aff00", "0agg", "+aff", ""] {
+            assert_eq!(as_hex::<2>(text), Err(RpcError::Encoding), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn addresses_need_their_prefix_and_the_canonical_bech32_form() {
+        let z = Hrp::parse("z").unwrap();
+        let text = bech32::encode::<Bech32>(z, &[7; 20]).unwrap();
+        assert_eq!(as_bech32::<20>(&text, "z"), Ok([7; 20]));
+        let token_prefix = bech32::encode::<Bech32>(Hrp::parse("zts").unwrap(), &[7; 20]).unwrap();
+        let refused = [
+            (token_prefix, "z"),
+            (text.clone(), "zts"),
+            (text.to_uppercase(), "z"),
+            // The same payload under the Bech32m checksum, which the decoder
+            // also accepts.
+            (bech32::encode::<Bech32m>(z, &[7; 20]).unwrap(), "z"),
+        ];
+        for (text, prefix) in refused {
+            assert_eq!(
+                as_bech32::<20>(&text, prefix),
+                Err(RpcError::Encoding),
+                "{text}"
+            );
+        }
+        assert_eq!(as_bech32::<10>(&text, "z"), Err(RpcError::Encoding));
+    }
+
+    #[test]
+    fn amounts_are_canonical_decimals_below_2_to_the_255() {
+        assert_eq!(as_amount("0"), Ok([0; 32]));
+        assert_eq!(as_amount("1"), Ok(amount_from_u128(1)));
+        assert_eq!(
+            as_amount(&u128::MAX.to_string()),
+            Ok(amount_from_u128(u128::MAX))
+        );
+        let mut largest = [0xff; 32];
+        largest[0] = 0x7f;
+        let below = "57896044618658097711785492504343953926634992332820282019728792003956564819967";
+        assert_eq!(as_amount(below), Ok(largest));
+        let refused = [
+            "",
+            "00",
+            "01",
+            "+1",
+            "-1",
+            "1a",
+            " 1",
+            "1.0",
+            // 2^255.
+            "57896044618658097711785492504343953926634992332820282019728792003956564819968",
+            // 2^256 + 1, 78 digits: without the bound on the digits it would
+            // wrap to 1.
+            "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        ];
+        for text in refused {
+            assert_eq!(as_amount(text), Err(RpcError::Encoding), "{text:?}");
+        }
+    }
+}

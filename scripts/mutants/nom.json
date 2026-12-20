@@ -1,0 +1,296 @@
+{
+ "stages": [
+  "--lib -- nom:: rpc:: unlocks::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "N1 a non-200 status accepted",
+   "file": "src/nom/client.rs",
+   "old": "if response.status != 200 {",
+   "new": "if false {"
+  },
+  {
+   "id": "N2 the JSON-RPC version unchecked",
+   "file": "src/nom/client.rs",
+   "old": "if envelope.jsonrpc != \"2.0\" || envelope.id != json!(id) {",
+   "new": "if envelope.id != json!(id) {"
+  },
+  {
+   "id": "N3 the reply id unchecked",
+   "file": "src/nom/client.rs",
+   "old": "if envelope.jsonrpc != \"2.0\" || envelope.id != json!(id) {",
+   "new": "if envelope.jsonrpc != \"2.0\" {"
+  },
+  {
+   "id": "N4 a bare reply read as null",
+   "file": "src/nom/client.rs",
+   "old": "(None, None) => Err(NomError::Response),",
+   "new": "(None, None) => Ok(None),"
+  },
+  {
+   "id": "N5 a null result read as a value",
+   "file": "src/nom/client.rs",
+   "old": "Ok(Some(result).filter(|raw| raw.get() != \"null\"))",
+   "new": "Ok(Some(result))"
+  },
+  {
+   "id": "N6 a genesis at another height",
+   "file": "src/nom/client.rs",
+   "old": "if genesis.height != 1 {",
+   "new": "if false {"
+  },
+  {
+   "id": "N7 the first of several genesis momentums",
+   "file": "src/nom/client.rs",
+   "old": "let [genesis] = list.list.as_slice() else {",
+   "new": "let [genesis, ..] = list.list.as_slice() else {"
+  },
+  {
+   "id": "N8 a momentum at another height",
+   "file": "src/nom/client.rs",
+   "old": "[momentum] if momentum.height == height =>",
+   "new": "[momentum] =>"
+  },
+  {
+   "id": "N9 a next position on another chain",
+   "file": "src/nom/client.rs",
+   "old": "if momentum.chain_id != chain_id {",
+   "new": "if false {"
+  },
+  {
+   "id": "N10 the next height not the frontier's plus one",
+   "file": "src/nom/client.rs",
+   "old": "frontier.height.checked_add(1)",
+   "new": "frontier.height.checked_add(0)"
+  },
+  {
+   "id": "N11 a new account's first block at height 0",
+   "file": "src/nom/client.rs",
+   "old": "None => ([0; 32], 1),",
+   "new": "None => ([0; 32], 0),"
+  },
+  {
+   "id": "N12 any RPC error read as a missing entry",
+   "file": "src/nom/client.rs",
+   "old": "if message == MISSING_DATA =>",
+   "new": "if !message.is_empty() =>"
+  },
+  {
+   "id": "N13 a publication answered with a value",
+   "file": "src/nom/client.rs",
+   "old": "Some(_) => Err(NomError::Response),",
+   "new": "Some(_) => Ok(()),"
+  },
+  {
+   "id": "N14 a momentum one below the height",
+   "file": "src/nom/client.rs",
+   "old": "if momentum.height >= height {",
+   "new": "if momentum.height + 1 >= height {"
+  },
+  {
+   "id": "N15 fused plasma despite a work quote",
+   "file": "src/nom/client.rs",
+   "old": "if self.required_difficulty != 0 || self.available < self.required_fused {",
+   "new": "if self.available < self.required_fused {"
+  },
+  {
+   "id": "N16 fused plasma when the account has too little",
+   "file": "src/nom/client.rs",
+   "old": "if self.required_difficulty != 0 || self.available < self.required_fused {",
+   "new": "if self.required_difficulty != 0 || self.available < self.required_fused / 2 {"
+  },
+  {
+   "id": "N17 no fused margin",
+   "file": "src/nom/client.rs",
+   "old": ".saturating_mul(2)",
+   "new": ".saturating_mul(1)"
+  },
+  {
+   "id": "N18 work above the budget",
+   "file": "src/nom/client.rs",
+   "old": "(difficulty <= super::pow::MAX_DIFFICULTY)",
+   "new": "(difficulty / 2 <= super::pow::MAX_DIFFICULTY)"
+  },
+  {
+   "id": "N19 work at the quoted difficulty",
+   "file": "src/nom/client.rs",
+   "old": "self.required_difficulty.checked_mul(2)?",
+   "new": "self.required_difficulty.checked_mul(1)?"
+  },
+  {
+   "id": "B1 a block at height 0",
+   "file": "src/nom/block.rs",
+   "old": "position.height > 0\n            && ",
+   "new": ""
+  },
+  {
+   "id": "B2 the previous hash unbound to the height",
+   "file": "src/nom/block.rs",
+   "old": "            && (position.height == 1) == (position.previous_hash == [0; 32])\n",
+   "new": ""
+  },
+  {
+   "id": "B3 call data of the largest size refused",
+   "file": "src/nom/block.rs",
+   "old": "self.data.len() <= MAX_DATA",
+   "new": "self.data.len() < MAX_DATA"
+  },
+  {
+   "id": "B4 a send with a from-block hash",
+   "file": "src/nom/block.rs",
+   "old": "USER_SEND => self.from_block_hash == [0; 32],",
+   "new": "USER_SEND => true,"
+  },
+  {
+   "id": "B5 a receive without a from-block hash",
+   "file": "src/nom/block.rs",
+   "old": "                self.from_block_hash != [0; 32]\n                    && ",
+   "new": "                "
+  },
+  {
+   "id": "B6 a receive with data",
+   "file": "src/nom/block.rs",
+   "old": "&& self.data.is_empty()",
+   "new": ""
+  },
+  {
+   "id": "B7 a receive with an amount",
+   "file": "src/nom/block.rs",
+   "old": "&& self.amount == [0; 32]",
+   "new": ""
+  },
+  {
+   "id": "B8 a receive with a token",
+   "file": "src/nom/block.rs",
+   "old": "&& self.token == [0; 10]",
+   "new": ""
+  },
+  {
+   "id": "B9 a receive to an address",
+   "file": "src/nom/block.rs",
+   "old": "&& self.to_address == [0; 20]",
+   "new": ""
+  },
+  {
+   "id": "B10 other block types",
+   "file": "src/nom/block.rs",
+   "old": "            _ => false,\n        };\n        if common && shape {",
+   "new": "            _ => true,\n        };\n        if common && shape {"
+  },
+  {
+   "id": "B11 the address without its class byte",
+   "file": "src/nom/block.rs",
+   "old": "address[1..].copy_from_slice(&digest[..19]);",
+   "new": "address[..19].copy_from_slice(&digest[..19]);"
+  },
+  {
+   "id": "B12 empty call data sent as an empty string",
+   "file": "src/nom/block.rs",
+   "old": "\"data\": if template.data.is_empty() { Value::Null }",
+   "new": "\"data\": if false { Value::Null }"
+  },
+  {
+   "id": "R1 hex longer than its bytes",
+   "file": "src/rpc.rs",
+   "old": "if text.len() != N * 2",
+   "new": "if text.len() < N * 2"
+  },
+  {
+   "id": "R2 uppercase hex",
+   "file": "src/rpc.rs",
+   "old": ".all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))",
+   "new": ".all(|b| b.is_ascii_hexdigit())"
+  },
+  {
+   "id": "R3 Bech32 with another prefix",
+   "file": "src/rpc.rs",
+   "old": "hrp.as_str() != prefix\n        || ",
+   "new": ""
+  },
+  {
+   "id": "R4 non-canonical Bech32",
+   "file": "src/rpc.rs",
+   "old": "        || bech32::encode::<bech32::Bech32>(hrp, &data).ok().as_deref() != Some(text)\n",
+   "new": ""
+  },
+  {
+   "id": "R5 an empty amount",
+   "file": "src/rpc.rs",
+   "old": "if text.is_empty()\n        || text.len() > 77",
+   "new": "if text.len() > 77"
+  },
+  {
+   "id": "R6 an amount of 78 digits",
+   "file": "src/rpc.rs",
+   "old": "|| text.len() > 77",
+   "new": "|| text.len() > 78"
+  },
+  {
+   "id": "R7 an amount with a leading zero",
+   "file": "src/rpc.rs",
+   "old": "        || (text.len() > 1 && text.starts_with('0'))\n",
+   "new": ""
+  },
+  {
+   "id": "R8 an amount with a non-digit",
+   "file": "src/rpc.rs",
+   "old": "        || !text.bytes().all(|byte| byte.is_ascii_digit())\n",
+   "new": ""
+  },
+  {
+   "id": "R9 an amount of 2^255 or more",
+   "file": "src/rpc.rs",
+   "old": "if amount[0] & 0x80 != 0 {",
+   "new": "if false {"
+  },
+  {
+   "id": "U1 an Unlock event from a block that is not a send",
+   "file": "src/runtime.rs",
+   "old": "if json[\"blockType\"].as_u64()? != USER_SEND\n        || ",
+   "new": "if "
+  },
+  {
+   "id": "U2 an Unlock event from a send to another account",
+   "file": "src/runtime.rs",
+   "old": "        || as_bech32::<20>(json[\"toAddress\"].as_str()?, \"z\").ok()? != PTLC_CONTRACT\n",
+   "new": ""
+  },
+  {
+   "id": "U3 an Unlock event for another entry",
+   "file": "src/runtime.rs",
+   "old": "if abi::decode_unlock(&data)?.id != *id {",
+   "new": "if false {"
+  },
+  {
+   "id": "A1 an Unlock witness of the wrong length",
+   "file": "src/nom/abi.rs",
+   "old": "    if witness.len() != point_type.witness_len() {\n        return Err(AbiError::WitnessLength);\n    }\n    let mut out = UNLOCK",
+   "new": "    let mut out = UNLOCK"
+  },
+  {
+   "id": "A2 a Create lock of the wrong length",
+   "file": "src/nom/abi.rs",
+   "old": "if point_lock.len() != point_type.lock_len() {",
+   "new": "if false {"
+  },
+  {
+   "id": "A3 a word's high bytes unchecked",
+   "file": "src/nom/abi.rs",
+   "old": "if high.iter().any(|byte| *byte != 0) {",
+   "new": "if false {"
+  },
+  {
+   "id": "A4 a word of 2^63 or more",
+   "file": "src/nom/abi.rs",
+   "old": "if value >> 63 != 0 {",
+   "new": "if false {"
+  },
+  {
+   "id": "A5 a ProxyUnlock destination from the word's first bytes",
+   "file": "src/nom/abi.rs",
+   "old": "word(1)?[WORD - 20..]",
+   "new": "word(1)?[..20]"
+  }
+ ]
+}

@@ -1087,8 +1087,12 @@ mod unlocks {
     };
 
     fn send(from: Address, to: Address, data: &[u8]) -> ObservedBlock {
+        block(2, from, to, data)
+    }
+
+    fn block(block_type: u64, from: Address, to: Address, data: &[u8]) -> ObservedBlock {
         let block = json!({
-            "blockType": 2,
+            "blockType": block_type,
             "address": encode::address(&from),
             "toAddress": encode::address(&to),
             "amount": "0",
@@ -1137,6 +1141,12 @@ mod unlocks {
             abi::proxy_unlock(&LONG_ID, &ALICE_ACCOUNT, PointType::Bip340, &witness).unwrap();
         assert!(event(relayer, PTLC_CONTRACT, &other).is_none());
         assert!(event(ALICE_ACCOUNT, PTLC_CONTRACT, &abi::reclaim(&SHORT_ID)).is_none());
+        // Only a user send calls the contract: a block of another type with
+        // the same fields is no unlock.
+        for block_type in [1, 3, 4, 5] {
+            let block = block(block_type, relayer, PTLC_CONTRACT, &proxy);
+            assert!(unlock_event(LegId::Short, &SHORT_ID, &block).is_none());
+        }
     }
 }
 
