@@ -10,7 +10,10 @@
 //! ```
 //!
 //! The seeds are 32-byte Ed25519 seeds of devnet test accounts. The funder
-//! needs ZNN and fused plasma; the recipient needs fused plasma. The test
+//! needs ZNN and fused plasma; the recipient needs fused plasma. Neither may
+//! be a pillar's producing address, such as devnet account 0: the pillar's
+//! node sends contract updates from it on its own, and a block of the test
+//! that loses its height to one of them is never confirmed. The test
 //! refuses chain identifier 1.
 //!
 //! It publishes, on the live chain:

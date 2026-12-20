@@ -7,10 +7,13 @@
 # `demos` starts a fresh devnet with test/devnet/up.sh fast. `live` and
 # `crash` reuse a devnet that answers at PTLC_DEVNET_RPC, and otherwise start
 # one the same way, so each suite also runs on its own. They derive devnet
-# test accounts 0, 1, 3, 8 and 9 from the devnet mnemonic of the GO_ZENON
+# test accounts 1, 3, 8 and 9 from the devnet mnemonic of the GO_ZENON
 # checkout, fuse plasma for 3, 8 and 9 from account 1, and start a private
 # bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Logs go
-# to $ACCEPTANCE_WORK/logs. Synthetic devnet keys only.
+# to $ACCEPTANCE_WORK/logs. Synthetic devnet keys only. Account 0 is left
+# out: it is the producing address of the devnet pillar dev1, whose node
+# sends contract updates from it on its own, so a test's block there can
+# lose its height to one of them.
 set -euo pipefail
 
 SUITE="${1:?usage: scripts/acceptance.sh demos|live|crash|all}"
@@ -63,7 +66,7 @@ accounts() {
   (cd "$REPO" && cargo build --locked --quiet --release --bin ptlc-swap)
   sed -n 's/.*devMnemonic *= *"\([^"]*\)".*/\1/p' "$GO_ZENON/cmd/devnet-keygen/main.go" > "$WORK/mnemonic"
   [ -s "$WORK/mnemonic" ] || { echo "no devnet mnemonic in $GO_ZENON" >&2; exit 1; }
-  for index in 0 1 3 8 9; do
+  for index in 1 3 8 9; do
     "$SWAP" devnet-seed --mnemonic-file "$WORK/mnemonic" --index "$index" --out "$WORK/seed$index" >/dev/null
   done
   for index in 3 8 9; do
@@ -118,7 +121,7 @@ live() {
   accounts
   bitcoin
   (
-    PTLC_DEVNET_FUNDER_SEED=$(seed 1) PTLC_DEVNET_RECIPIENT_SEED=$(seed 0)
+    PTLC_DEVNET_FUNDER_SEED=$(seed 1) PTLC_DEVNET_RECIPIENT_SEED=$(seed 3)
     export PTLC_DEVNET_FUNDER_SEED PTLC_DEVNET_RECIPIENT_SEED
     ignored devnet_nom
   )
