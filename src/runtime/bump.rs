@@ -206,6 +206,9 @@ mod tests {
         for unusable in [0.0, -0.0001, f64::NAN, f64::INFINITY, 100.0] {
             assert_eq!(sat_per_vbyte(unusable), None, "{unusable}");
         }
+        // An estimate of a million sat per vbyte is the most one is taken.
+        assert_eq!(sat_per_vbyte(10.0), Some(1_000_000));
+        assert_eq!(sat_per_vbyte(10.000_01), None);
     }
 
     /// The child pays for the parent's share of the package feerate as well
@@ -229,6 +232,8 @@ mod tests {
         assert_eq!(fee(100_000, 1_000), Some(20_000));
         // The output keeps at least the dust limit.
         assert_eq!(fee(5_000, 1_000), Some(5_000 - DUST_SAT));
+        // A child that can pay just one sat per vbyte of its own.
+        assert_eq!(fee(DUST_SAT + 111, 10), Some(111));
         // Too small to pay a relayable child at all.
         assert_eq!(fee(DUST_SAT + 100, 10), None);
         assert_eq!(fee(100, 10), None);
@@ -256,6 +261,21 @@ mod tests {
         assert_eq!(fee_of_child(&unsigned, parent, 1, 100_000), None);
         let other = Txid::from_byte_array([8; 32]);
         assert_eq!(fee_of_child(&unsigned, other, 0, 100_000), None);
+        // A second input, or outputs worth more than the claim output, is
+        // no child of it.
+        let mut two = unsigned.clone();
+        two.input.push(TxIn {
+            previous_output: OutPoint {
+                txid: other,
+                vout: 0,
+            },
+            ..unsigned.input[0].clone()
+        });
+        assert_eq!(fee_of_child(&two, parent, 0, 100_000), None);
+        assert_eq!(fee_of_child(&unsigned, parent, 0, 90_000), None);
+        // The output may keep exactly the dust limit, and no less.
+        let smallest = child(parent, 0, 1_000, script(), 1_000 - DUST_SAT).unwrap();
+        assert_eq!(smallest.output[0].value.to_sat(), DUST_SAT);
         assert_eq!(
             child(parent, 0, 1_000, script(), 1_000 - DUST_SAT + 1),
             None

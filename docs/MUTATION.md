@@ -38,7 +38,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list | 19 | 2 | 18 | 1 | #138 |
 | `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
 | `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 24 | 4 | 23 | 1 | #140 |
-| | | 269 | 151 | 258 | 11 | |
+| `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, and the node's estimate | 11 | 6 | 11 | 0 | #141 |
+| | | 280 | 157 | 269 | 11 | |
 
 ## What the sweeps found
 

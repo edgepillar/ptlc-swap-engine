@@ -1,0 +1,74 @@
+{
+ "stages": [
+  "--lib -- bump::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "F1 bumping with no wait set",
+   "file": "src/runtime/bump.rs",
+   "old": "if self.after <= 0 || waited < self.after {",
+   "new": "if waited < self.after {"
+  },
+  {
+   "id": "F2 the first step one wait late",
+   "file": "src/runtime/bump.rs",
+   "old": "if self.after <= 0 || waited < self.after {",
+   "new": "if self.after <= 0 || waited <= self.after {"
+  },
+  {
+   "id": "F3 a doubled feerate that overflows",
+   "file": "src/runtime/bump.rs",
+   "old": "                .filter(|feerate| feerate >> steps.min(63) == base)\n",
+   "new": ""
+  },
+  {
+   "id": "F4 a child below one sat per vbyte",
+   "file": "src/runtime/bump.rs",
+   "old": "        .saturating_sub(parent_fee)\n        .max(child_vsize)",
+   "new": "        .saturating_sub(parent_fee)"
+  },
+  {
+   "id": "F5 a child output at the dust limit refused",
+   "file": "src/runtime/bump.rs",
+   "old": ".filter(|kept| *kept >= DUST_SAT)?",
+   "new": ".filter(|kept| *kept > DUST_SAT)?"
+  },
+  {
+   "id": "F6 a child with more inputs read",
+   "file": "src/runtime/bump.rs",
+   "old": "let [input] = child.input.as_slice() else {",
+   "new": "let [input, ..] = child.input.as_slice() else {"
+  },
+  {
+   "id": "F7 a child of another output read",
+   "file": "src/runtime/bump.rs",
+   "old": "if input.previous_output != (OutPoint { txid: parent, vout }) {",
+   "new": "if false {"
+  },
+  {
+   "id": "F8 a child that passes on more than it spends",
+   "file": "src/runtime/bump.rs",
+   "old": "    value.checked_sub(passed)\n}",
+   "new": "    Some(value.saturating_sub(passed))\n}"
+  },
+  {
+   "id": "F9 a child fee of one sat per vbyte refused",
+   "file": "src/runtime/bump.rs",
+   "old": "(fee >= child_vsize).then_some(fee)",
+   "new": "(fee > child_vsize).then_some(fee)"
+  },
+  {
+   "id": "F10 a child fee above the cap",
+   "file": "src/runtime/bump.rs",
+   "old": "let most = policy.max_fee_sat.min(value.checked_sub(DUST_SAT)?);",
+   "new": "let most = value.checked_sub(DUST_SAT)?;"
+  },
+  {
+   "id": "F11 an estimate above a million sat per vbyte",
+   "file": "src/runtime/bump.rs",
+   "old": "(1.0..=1_000_000.0)",
+   "new": "(1.0..=2_000_000.0)"
+  }
+ ]
+}
