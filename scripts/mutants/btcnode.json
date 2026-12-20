@@ -1,0 +1,152 @@
+{
+ "stages": [
+  "--lib -- btc::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "Q1 a wallet name with any character",
+   "file": "src/btc.rs",
+   "old": "                if !name\n                    .bytes()\n                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')\n                {",
+   "new": "                if false {"
+  },
+  {
+   "id": "Q2 a refused cookie retried without end",
+   "file": "src/btc.rs",
+   "old": "if reread || current == authorization {",
+   "new": "if current == authorization {"
+  },
+  {
+   "id": "Q3 an unchanged cookie retried",
+   "file": "src/btc.rs",
+   "old": "if reread || current == authorization {",
+   "new": "if reread {"
+  },
+  {
+   "id": "Q4 an answer with any HTTP status",
+   "file": "src/btc.rs",
+   "old": "if !matches!(response.status, 200 | 404 | 500) {",
+   "new": "if false {"
+  },
+  {
+   "id": "Q5 an answer to another request",
+   "file": "src/btc.rs",
+   "old": "if answer[\"id\"] != json!(id) {",
+   "new": "if false {"
+  },
+  {
+   "id": "Q6 an answer without a result read as null",
+   "file": "src/btc.rs",
+   "old": "                .cloned()\n                .ok_or(BitcoinRpcError::Response),",
+   "new": "                .cloned()\n                .or(Some(Value::Null))\n                .ok_or(BitcoinRpcError::Response),"
+  },
+  {
+   "id": "Q7 a median time past 2^32",
+   "file": "src/btc.rs",
+   "old": ".and_then(|time| u32::try_from(time).ok())",
+   "new": ".map(|time| time as u32)"
+  },
+  {
+   "id": "Q8 a genesis hash of another length",
+   "file": "src/btc.rs",
+   "old": "            .and_then(|bytes| bytes.try_into().ok())\n            .ok_or(BitcoinRpcError::Response)\n    }\n\n    /// The depth",
+   "new": "            .and_then(|bytes| bytes.get(..32).and_then(|bytes| bytes.try_into().ok()))\n            .ok_or(BitcoinRpcError::Response)\n    }\n\n    /// The depth"
+  },
+  {
+   "id": "Q9 a transaction in a stale block counted",
+   "file": "src/btc.rs",
+   "old": "                if depth == 0 && block.is_some() {",
+   "new": "                if false {"
+  },
+  {
+   "id": "Q10 a mempool transaction with a block hash",
+   "file": "src/btc.rs",
+   "old": "Ok(Some((depth, block.filter(|_| depth > 0))))",
+   "new": "Ok(Some((depth, block)))"
+  },
+  {
+   "id": "Q11 any RPC error read as an unknown transaction",
+   "file": "src/btc.rs",
+   "old": "            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),\n            Err(error) => Err(error),\n        }\n    }\n\n    /// Whether block",
+   "new": "            Err(BitcoinRpcError::Rpc { .. }) => Ok(None),\n            Err(error) => Err(error),\n        }\n    }\n\n    /// Whether block"
+  },
+  {
+   "id": "Q12 an unknown block read as error",
+   "file": "src/btc.rs",
+   "old": "            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => {\n                return Ok(None);",
+   "new": "            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION + 1 => {\n                return Ok(None);"
+  },
+  {
+   "id": "Q13 a block with negative confirmations in the chain",
+   "file": "src/btc.rs",
+   "old": "if confirmations >= 0 {",
+   "new": "if confirmations >= -1 {"
+  },
+  {
+   "id": "Q14 a block above the tip ruled out",
+   "file": "src/btc.rs",
+   "old": "if tip < height {",
+   "new": "if false {"
+  },
+  {
+   "id": "Q15 a block at the tip's height ruled out",
+   "file": "src/btc.rs",
+   "old": "if tip < height {",
+   "new": "if tip <= height {"
+  },
+  {
+   "id": "Q16 a block out whatever is at its height",
+   "file": "src/btc.rs",
+   "old": "Ok(Some(there.as_str() == Some(hash)))",
+   "new": "Ok(Some(false))"
+  },
+  {
+   "id": "Q17 a mempool spend counted",
+   "file": "src/btc.rs",
+   "old": "            .is_null())",
+   "new": "            .is_object())"
+  },
+  {
+   "id": "Q18 any refusal read as already known",
+   "file": "src/btc.rs",
+   "old": "Err(BitcoinRpcError::Rpc { code, .. }) if ALREADY_KNOWN.contains(&code) => Ok(()),",
+   "new": "Err(BitcoinRpcError::Rpc { .. }) => Ok(()),"
+  },
+  {
+   "id": "Q19 a package with a missing result",
+   "file": "src/btc.rs",
+   "old": "results.len() == transactions.len()\n                && ",
+   "new": ""
+  },
+  {
+   "id": "Q20 a package with a refused transaction",
+   "file": "src/btc.rs",
+   "old": "                    entry[\"error\"].is_null()\n                        || ",
+   "new": "                    true || "
+  },
+  {
+   "id": "Q21 a package refusal read as success",
+   "file": "src/btc.rs",
+   "old": "            _ if each_accepted => Ok(()),",
+   "new": "            _ => Ok(()),"
+  },
+  {
+   "id": "Q22 an incomplete funding signature",
+   "file": "src/btc.rs",
+   "old": "        let signed = self.wallet_call(\"signrawtransactionwithwallet\", json!([funded[\"hex\"]]))?;\n        if signed[\"complete\"] != json!(true) {",
+   "new": "        let signed = self.wallet_call(\"signrawtransactionwithwallet\", json!([funded[\"hex\"]]))?;\n        if false {"
+  },
+  {
+   "id": "Q23 an incomplete wallet signature",
+   "file": "src/btc.rs",
+   "old": "            json!([hex::encode(transaction), previous]),\n        )?;\n        if signed[\"complete\"] != json!(true) {",
+   "new": "            json!([hex::encode(transaction), previous]),\n        )?;\n        if false {"
+  },
+  {
+   "id": "Q24 a long cookie",
+   "file": "src/btc.rs",
+   "old": "cookie.len() > 200",
+   "new": "cookie.len() > 256"
+  }
+ ]
+}

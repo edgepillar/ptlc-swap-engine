@@ -518,8 +518,12 @@ mod tests {
     use std::{
         fs::OpenOptions,
         io::{BufRead, BufReader, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         os::unix::fs::OpenOptionsExt,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
         thread,
     };
 
@@ -920,6 +924,382 @@ mod tests {
         let client = BitcoinClient::new(&url, &cookie, None).unwrap();
         assert!(matches!(
             client.call("getblockcount", json!([])),
+            Err(BitcoinRpcError::Cookie)
+        ));
+    }
+
+    /// The authorization header and the decoded body of one call.
+    fn read_call(stream: &TcpStream) -> (String, Value) {
+        let mut reader = BufReader::new(stream);
+        let (mut authorization, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Authorization: ") {
+                authorization = value.to_owned();
+            }
+            if let Some(value) = line.strip_prefix("Content-Length: ") {
+                length = value.parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (authorization, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// A node that answers one call after another, each with its HTTP status
+    /// and its answer, in which `"ID"` stands for the call's id, and returns
+    /// the requests.
+    fn scripted(answers: Vec<(&'static str, Value)>) -> (String, thread::JoinHandle<Vec<Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, answer) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (_, request) = read_call(&stream);
+                let answer = answer
+                    .to_string()
+                    .replace("\"ID\"", &request["id"].to_string());
+                requests.push(request);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        (url, handle)
+    }
+
+    fn client(url: &str) -> BitcoinClient {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        BitcoinClient::new(url, &cookie, Some("alice")).unwrap()
+    }
+
+    /// A wallet name goes into the URL's path, so it holds only letters,
+    /// digits, dashes and underscores.
+    #[test]
+    fn a_wallet_name_is_letters_digits_dashes_and_underscores() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let url = "http://127.0.0.1:1";
+        assert!(BitcoinClient::new(url, &cookie, Some("alice-2_b")).is_ok());
+        for name in ["../alice", "a/b", "a%2fb", "a?b", "a#b", "a b", "\u{e4}"] {
+            assert!(
+                matches!(
+                    BitcoinClient::new(url, &cookie, Some(name)),
+                    Err(BitcoinRpcError::Response)
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    /// A node that refuses a cookie read anew is reported, even when its
+    /// cookie file changes on every call: one call reads the file again at
+    /// most once.
+    #[test]
+    fn a_call_reads_the_cookie_again_at_most_once() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:0");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = Arc::new(AtomicUsize::new(0));
+        let (path, count) = (cookie.clone(), served.clone());
+        thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                read_call(&stream);
+                // The node restarts, with a new cookie, on every call.
+                let calls = count.fetch_add(1, Ordering::SeqCst) + 1;
+                write_cookie(&path, &format!("__cookie__:{calls}"));
+                write!(
+                    stream,
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        assert!(matches!(
+            client.call("getblockcount", json!([])),
+            Err(BitcoinRpcError::Cookie)
+        ));
+        assert_eq!(served.load(Ordering::SeqCst), 2);
+    }
+
+    /// An answer counts only with a status Bitcoin Core answers RPCs with
+    /// and the id of its own request.
+    #[test]
+    fn an_answer_needs_an_rpc_status_and_the_request_s_id() {
+        let (url, node) = scripted(vec![
+            ("200 OK", json!({"result": 5, "error": null, "id": "ID"})),
+            (
+                "500 Internal Server Error",
+                json!({"result": null, "error": {"code": -5, "message": "No such block"}, "id": "ID"}),
+            ),
+            (
+                "503 Service Unavailable",
+                json!({"result": 5, "error": null, "id": "ID"}),
+            ),
+            ("200 OK", json!({"result": 5, "error": null, "id": 999})),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.call("getblockcount", json!([])).unwrap(), json!(5));
+        assert!(matches!(
+            client.call("getblockcount", json!([])),
+            Err(BitcoinRpcError::Rpc { code: -5, .. })
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                client.call("getblockcount", json!([])),
+                Err(BitcoinRpcError::Response)
+            ));
+        }
+        node.join().unwrap();
+    }
+
+    #[test]
+    fn a_median_time_past_2_to_the_32_is_refused() {
+        let info = |median: u64| json!({"chain": "regtest", "blocks": 7, "mediantime": median});
+        let (url, node) = scripted(vec![
+            (
+                "200 OK",
+                json!({"result": info(1_765_300_000), "error": null, "id": "ID"}),
+            ),
+            (
+                "200 OK",
+                json!({"result": info(1 << 32), "error": null, "id": "ID"}),
+            ),
+        ]);
+        let client = client(&url);
+        assert_eq!(
+            client.chain_info().unwrap(),
+            ChainInfo {
+                chain: "regtest".to_owned(),
+                blocks: 7,
+                median_time: 1_765_300_000,
+            }
+        );
+        assert!(matches!(
+            client.chain_info(),
+            Err(BitcoinRpcError::Response)
+        ));
+        node.join().unwrap();
+    }
+
+    fn result(value: Value) -> Value {
+        json!({"result": value, "error": null, "id": "ID"})
+    }
+
+    fn rpc_error(code: i64) -> (&'static str, Value) {
+        (
+            "500 Internal Server Error",
+            json!({"result": null, "error": {"code": code, "message": "refused"}, "id": "ID"}),
+        )
+    }
+
+    #[test]
+    fn a_genesis_hash_is_32_bytes() {
+        let ok = "200 OK";
+        let (url, node) = scripted(vec![
+            (ok, result(json!("ab".repeat(32)))),
+            (ok, result(json!("ab".repeat(33)))),
+            (ok, result(json!("ab".repeat(31)))),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.genesis_hash().unwrap(), [0xab; 32]);
+        for _ in 0..2 {
+            assert!(matches!(
+                client.genesis_hash(),
+                Err(BitcoinRpcError::Response)
+            ));
+        }
+        assert_eq!(node.join().unwrap()[0]["params"], json!([0]));
+    }
+
+    /// Only the node's "no such transaction" or "no such block" reads as
+    /// unknown; any other error stays an error.
+    #[test]
+    fn only_a_missing_transaction_or_block_reads_as_unknown() {
+        let (url, node) = scripted(vec![
+            rpc_error(NO_SUCH_TRANSACTION),
+            rpc_error(-8),
+            rpc_error(NO_SUCH_TRANSACTION),
+            rpc_error(-8),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.transaction_place(&[1; 32]).unwrap(), None);
+        assert!(matches!(
+            client.transaction_place(&[1; 32]),
+            Err(BitcoinRpcError::Rpc { code: -8, .. })
+        ));
+        assert_eq!(client.block_in_active_chain("00ab").unwrap(), None);
+        assert!(matches!(
+            client.block_in_active_chain("00ab"),
+            Err(BitcoinRpcError::Rpc { code: -8, .. })
+        ));
+        node.join().unwrap();
+    }
+
+    /// A block is in the active chain with confirmations of 0 or more. One
+    /// with -1 is out only if the active chain reaches its height with
+    /// another block there: a chain that does not reach it cannot tell.
+    #[test]
+    fn a_block_is_out_only_when_another_holds_its_height() {
+        let ok = "200 OK";
+        let header = |confirmations: i64| {
+            (
+                ok,
+                result(json!({"hash": "00ab", "height": 10, "confirmations": confirmations})),
+            )
+        };
+        let count = |tip: u64| (ok, result(json!(tip)));
+        let at_height = |hash: &str| (ok, result(json!(hash)));
+        let (url, node) = scripted(vec![
+            header(0),
+            header(-1),
+            count(9),
+            header(-1),
+            count(10),
+            at_height("00ab"),
+            header(-1),
+            count(12),
+            at_height("00cd"),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.block_in_active_chain("00ab").unwrap(), Some(true));
+        assert_eq!(client.block_in_active_chain("00ab").unwrap(), None);
+        assert_eq!(client.block_in_active_chain("00ab").unwrap(), Some(true));
+        assert_eq!(client.block_in_active_chain("00ab").unwrap(), Some(false));
+        let requests = node.join().unwrap();
+        let methods: Vec<_> = requests.iter().map(|request| &request["method"]).collect();
+        assert_eq!(
+            methods,
+            [
+                "getblockheader",
+                "getblockheader",
+                "getblockcount",
+                "getblockheader",
+                "getblockcount",
+                "getblockhash",
+                "getblockheader",
+                "getblockcount",
+                "getblockhash"
+            ]
+        );
+        assert_eq!(requests[5]["params"], json!([10]));
+    }
+
+    /// A node that already holds the transaction accepts it; any other
+    /// refusal is an error.
+    #[test]
+    fn only_an_already_known_transaction_counts_as_sent() {
+        let (url, node) = scripted(vec![rpc_error(ALREADY_KNOWN[0]), rpc_error(-26)]);
+        let client = client(&url);
+        client.send_raw(&[0xab], FeeLimit::Node).unwrap();
+        assert!(matches!(
+            client.send_raw(&[0xab], FeeLimit::Node),
+            Err(BitcoinRpcError::Rpc { code: -26, .. })
+        ));
+        node.join().unwrap();
+    }
+
+    /// A package that fails as a whole still counts when each of its
+    /// transactions has a result and each is accepted or already held.
+    #[test]
+    fn a_package_counts_only_when_each_transaction_is_accepted() {
+        let package = |results: Value| {
+            (
+                "200 OK",
+                result(json!({"package_msg": "transaction failed", "tx-results": results})),
+            )
+        };
+        let (url, node) = scripted(vec![
+            package(json!({
+                "a": {"txid": "01", "error": "txn-already-known"},
+                "b": {"txid": "02"}
+            })),
+            package(json!({
+                "a": {"txid": "01", "error": "txn-already-in-mempool"},
+                "b": {"txid": "02", "error": null}
+            })),
+            package(json!({"a": {"txid": "01"}})),
+            package(json!({
+                "a": {"txid": "01", "error": "txn-already-known"},
+                "b": {"txid": "02", "error": "min relay fee not met"}
+            })),
+            package(json!(null)),
+        ]);
+        let client = client(&url);
+        let submit = || client.submit_package(&[&[0xab], &[0xcd]]);
+        submit().unwrap();
+        submit().unwrap();
+        for _ in 0..3 {
+            assert!(matches!(
+                submit(),
+                Err(BitcoinRpcError::Rpc { code: 0, .. })
+            ));
+        }
+        node.join().unwrap();
+    }
+
+    /// A transaction the wallet could not sign completely is refused.
+    #[test]
+    fn only_a_complete_wallet_signature_is_taken() {
+        let ok = "200 OK";
+        let signed = |complete: bool| (ok, result(json!({"hex": "00", "complete": complete})));
+        let (url, node) = scripted(vec![
+            (ok, result(json!("00"))),
+            (
+                ok,
+                result(json!({"hex": "00", "fee": 0.0001, "changepos": 1})),
+            ),
+            signed(true),
+            (ok, result(json!("00"))),
+            (
+                ok,
+                result(json!({"hex": "00", "fee": 0.0001, "changepos": 1})),
+            ),
+            signed(false),
+            signed(true),
+            signed(false),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.fund_address("bcrt1qaddress", 1).unwrap(), [0]);
+        assert!(matches!(
+            client.fund_address("bcrt1qaddress", 1),
+            Err(BitcoinRpcError::Response)
+        ));
+        let spent = [([7; 32], 0, &[0x51][..], 1_000)];
+        assert_eq!(client.sign_with_wallet(&[0xab], &spent).unwrap(), [0]);
+        assert!(matches!(
+            client.sign_with_wallet(&[0xab], &spent),
+            Err(BitcoinRpcError::Response)
+        ));
+        node.join().unwrap();
+    }
+
+    /// bitcoind's cookie is `__cookie__:` and 64 hex digits; a file of more
+    /// than 200 characters is no cookie.
+    #[test]
+    fn a_cookie_of_more_than_200_characters_is_refused() {
+        let cookie = directory().join(".cookie");
+        let url = "http://127.0.0.1:1";
+        write_cookie(&cookie, &format!("__cookie__:{}", "a".repeat(189)));
+        assert!(BitcoinClient::new(url, &cookie, None).is_ok());
+        write_cookie(&cookie, &format!("__cookie__:{}", "a".repeat(190)));
+        assert!(matches!(
+            BitcoinClient::new(url, &cookie, None),
             Err(BitcoinRpcError::Cookie)
         ));
     }

@@ -37,7 +37,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `nom` | The NoM client's reading of a node's answers, block templates, the parsers of hex, Bech32 and amount fields, the Unlock decoder and the runtime's reading of an Unlock | 48 | 30 | 47 | 1 | #137 |
 | `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list | 19 | 2 | 18 | 1 | #138 |
 | `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
-| | | 245 | 147 | 235 | 10 | |
+| `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 24 | 4 | 23 | 1 | #140 |
+| | | 269 | 151 | 258 | 11 | |
 
 ## What the sweeps found
 
@@ -48,6 +49,7 @@ The most important:
 - **Alice's v1b unlock deadline:** `confirm` could have been dropped from it. Her last Unlock would then confirm after `E`, where the contract refuses it although it still reveals `t`.
 - **The Offer's cards:** no unit test reached `names_cards`, by which Bob takes an Offer only for the two cards he holds. The runtime checks a party's own keys against its keystore, so for Alice's identity, account, adaptor point and keys this is Bob's only check.
 - **The envelope's signed form:** nothing pinned it. Opening an envelope refuses a changed version, session, agreement or sender before the signature is checked, so the tag or one of these fields could have dropped out of the signed bytes unseen. The engine would still have talked to itself, but no longer to another peer of version 1.
+- **The Bitcoin node client:** its tests caught 4 of 24 mutants. None tested the verdict on whether a noted block is still in the active chain, which is how a reorganization deeper than the agreement's depth shows. Nor did a test cover how the client reads a package's result, an "already known" refusal or an incomplete wallet signature.
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
 - **A node's answers:** no test gave the parsers of hex, Bech32 or amount fields a malformed value. Without the bound on its digits, the amount 2^256 + 1 would have read as 1. Nor did a test refuse an answer with another HTTP status or JSON-RPC version, or a genesis momentum at another height.
 
@@ -68,3 +70,4 @@ Some tests did not reach the check they named:
 | `nom` A4: the Unlock decoder's refusal of a word of 2^63 or more | On a 64-bit host, an offset or a length that large already reaches past the call data, so the read fails anyway. |
 | `tcp` T7: the time budget of one `receive` | One address's connections share `CONNECTION_BUDGET`, so reaching it needs connections from more source addresses than a test host has. |
 | `cli` C18: `ptlc-swap offer`'s validation of the agreement | Creating the journal validates the agreement again, so an invalid one is refused either way. |
+| `btcnode` Q10: the block hash of a transaction with no confirmations | Such a transaction has already read as unknown, so the hash is never kept. |
