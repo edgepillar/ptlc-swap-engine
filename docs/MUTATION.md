@@ -40,7 +40,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 24 | 4 | 23 | 1 | #140 |
 | `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, and the node's estimate | 11 | 6 | 11 | 0 | #141 |
 | `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
-| | | 286 | 161 | 274 | 12 | |
+| `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
+| | | 301 | 166 | 287 | 14 | |
 
 ## What the sweeps found
 
@@ -52,6 +53,7 @@ The most important:
 - **The Offer's cards:** no unit test reached `names_cards`, by which Bob takes an Offer only for the two cards he holds. The runtime checks a party's own keys against its keystore, so for Alice's identity, account, adaptor point and keys this is Bob's only check.
 - **The envelope's signed form:** nothing pinned it. Opening an envelope refuses a changed version, session, agreement or sender before the signature is checked, so the tag or one of these fields could have dropped out of the signed bytes unseen. The engine would still have talked to itself, but no longer to another peer of version 1.
 - **The Bitcoin node client:** its tests caught 4 of 24 mutants. None tested the verdict on whether a noted block is still in the active chain, which is how a reorganization deeper than the agreement's depth shows. Nor did a test cover how the client reads a package's result, an "already known" refusal or an incomplete wallet signature.
+- **The journal's limits:** no test wrote a record or a journal past its size limit, opened a journal over its limit, or wrote after a write whose outcome was unknown. Without its first privacy check, opening a journal that others can read would still have refused it, but only after truncating an interrupted write at its end.
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
 - **A node's answers:** no test gave the parsers of hex, Bech32 or amount fields a malformed value. Without the bound on its digits, the amount 2^256 + 1 would have read as 1. Nor did a test refuse an answer with another HTTP status or JSON-RPC version, or a genesis momentum at another height.
 
@@ -74,3 +76,5 @@ Some tests did not reach the check they named:
 | `cli` C18: `ptlc-swap offer`'s validation of the agreement | Creating the journal validates the agreement again, so an invalid one is refused either way. |
 | `btcnode` Q10: the block hash of a transaction with no confirmations | Such a transaction has already read as unknown, so the hash is never kept. |
 | `wire` W3: the refusal of an empty amount | Parsing an empty string fails anyway. |
+| `journal` J8: the check that the session directory opened is the one inspected | Only a directory swapped between two system calls reaches it, a race that no test can order. |
+| `journal` J14: reading back each frame after it is written | Only a disk that returns other bytes than it was given reaches it. |

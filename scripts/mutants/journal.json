@@ -1,0 +1,98 @@
+{
+ "stages": [
+  "--lib -- journal",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "J1 a frame with another digest",
+   "file": "src/session/journal.rs",
+   "old": "if digest != expected {",
+   "new": "if false {"
+  },
+  {
+   "id": "J2 a header of another session",
+   "file": "src/session/journal.rs",
+   "old": "if head != header(role, &started.digest()) {",
+   "new": "if false {"
+  },
+  {
+   "id": "J3 a record that changes nothing",
+   "file": "src/session/journal.rs",
+   "old": "if session.apply(&record.event, record.now) != Ok(true) {",
+   "new": "if session.apply(&record.event, record.now).is_err() {"
+  },
+  {
+   "id": "J4 a torn frame before a complete one",
+   "file": "src/session/journal.rs",
+   "old": "Frame::Torn if holds_a_complete_frame(unread, &tail) =>",
+   "new": "Frame::Torn if false =>"
+  },
+  {
+   "id": "J5 no zeroed page dropped",
+   "file": "src/session/journal.rs",
+   "old": "if zeroed_from_a_page(bytes, start, end) {",
+   "new": "if false {"
+  },
+  {
+   "id": "J6 a record over the size",
+   "file": "src/session/journal.rs",
+   "old": "if size == 0 || size > MAX_RECORD {",
+   "new": "if size == 0 {"
+  },
+  {
+   "id": "J7 a directory others can read",
+   "file": "src/session/journal.rs",
+   "old": "if !info.is_dir() || info.mode() & 0o077 != 0 {",
+   "new": "if !info.is_dir() {"
+  },
+  {
+   "id": "J8 a directory swapped while opened",
+   "file": "src/session/journal.rs",
+   "old": "if !same_inode(&info, &directory.metadata()?) {",
+   "new": "if false {"
+  },
+  {
+   "id": "J9 a journal that is not a private file",
+   "file": "src/session/journal.rs",
+   "old": "if !private_regular(&fs::symlink_metadata(&path)?) {",
+   "new": "if false {"
+  },
+  {
+   "id": "J10 a journal over the size on open",
+   "file": "src/session/journal.rs",
+   "old": "if bytes.len() > MAX_JOURNAL {",
+   "new": "if false {"
+  },
+  {
+   "id": "J11 a write after an unknown outcome",
+   "file": "src/session/journal.rs",
+   "old": "        if self.poisoned {\n            return Err(JournalError::WriteOutcomeUnknown);",
+   "new": "        if false {\n            return Err(JournalError::WriteOutcomeUnknown);"
+  },
+  {
+   "id": "J12 a record over the size on write",
+   "file": "src/session/journal.rs",
+   "old": "if payload.len() > MAX_RECORD {",
+   "new": "if false {"
+  },
+  {
+   "id": "J13 a journal over the size on write",
+   "file": "src/session/journal.rs",
+   "old": "if self.length + FRAME_OVERHEAD + payload.len() > MAX_JOURNAL {",
+   "new": "if false {"
+  },
+  {
+   "id": "J14 a short write",
+   "file": "src/session/journal.rs",
+   "old": "if written != frame {",
+   "new": "if false {"
+  },
+  {
+   "id": "J15 a journal of another length",
+   "file": "src/session/journal.rs",
+   "old": " || file.len() != self.length as u64",
+   "new": ""
+  }
+ ]
+}
