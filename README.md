@@ -72,6 +72,8 @@ The last miss lets `keys_match` accept a Bob keystore with an adaptor, but no su
 
 A fourth sweep broke the checks of a NoM entry against the agreement and of the Unlock that reveals `t`. The tests caught 12 of 23 mutants. No test changed v1b's NoM entry, so dropping any of its eight fields went unseen, although Alice's Unlock of that entry reveals `t`. In v1a, no test changed an entry's id, and none showed a funder its own entry changed. New tests catch all ten. The last miss drops v1a's filter on the Unlock's entry id; ptlc-crypto-core already refuses a call for another entry.
 
+A last, smaller sweep tried Bob's limits and the peer envelope. Two of the nine mutants that compiled got past the tests: an Offer whose NoM leg is in another token met a v1b `pay` limit, and an oversized envelope went unrefused when written. Both are tested now, with the largest `BtcFunded` a peer accepts shown to fit.
+
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout
