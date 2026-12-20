@@ -1,8 +1,9 @@
 use bitcoin::{
-    OutPoint, Sequence, Transaction, Witness,
+    Amount, OutPoint, ScriptBuf, Sequence, Transaction, Witness,
     absolute::LockTime,
     consensus::{deserialize, serialize},
     hex::FromHex,
+    transaction::Version,
 };
 use ptlc_swap_engine::bitcoin::{
     Contract, funding_proof,
@@ -97,9 +98,36 @@ fn bitcoin_refund_witness_binds_locktime_sequence_payout_and_alice_signature() {
         changed.input[0].witness = Witness::from_slice(&stack);
         assert_eq!(review(&changed, terms), Err(error));
     }
-    let mut stack = witness;
+    let mut stack = witness.clone();
     stack.push(vec![0x50]);
     let mut changed = tx.clone();
     changed.input[0].witness = Witness::from_slice(&stack);
     assert_eq!(review(&changed, terms), Err(Error::WitnessShape));
+    // A signature with a sighash byte appended has the wrong length for the
+    // default sighash type the refund commits to.
+    let mut stack = witness;
+    stack[0].push(0x01);
+    let mut changed = tx.clone();
+    changed.input[0].witness = Witness::from_slice(&stack);
+    assert_eq!(review(&changed, terms), Err(Error::WitnessShape));
+
+    let mut changed = tx.clone();
+    changed.version = Version::ONE;
+    assert_eq!(review(&changed, terms), Err(Error::Shape));
+    let mut changed = tx.clone();
+    changed.input[0].script_sig = ScriptBuf::from_bytes(vec![0x51]);
+    assert_eq!(review(&changed, terms), Err(Error::Shape));
+    // A fee of the whole output leaves Alice nothing, even in an output of zero.
+    let mut changed = tx.clone();
+    changed.output[0].value = Amount::ZERO;
+    assert_eq!(
+        review(
+            &changed,
+            Terms {
+                fee_sat: vector["amount_sat"].as_u64().unwrap(),
+                ..terms
+            }
+        ),
+        Err(Error::Fee)
+    );
 }

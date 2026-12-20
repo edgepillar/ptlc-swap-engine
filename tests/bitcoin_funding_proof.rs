@@ -1,4 +1,11 @@
-use bitcoin::{OutPoint, hex::FromHex};
+use bitcoin::{
+    BlockHash, CompactTarget, MerkleBlock, OutPoint, TxMerkleNode, Txid,
+    block::{Header, Version},
+    consensus::{deserialize, serialize},
+    hashes::Hash,
+    hex::FromHex,
+    merkle_tree,
+};
 use ptlc_swap_engine::bitcoin::{
     Contract, Error as ContractError,
     funding_proof::{self, Error, Proof},
@@ -133,19 +140,43 @@ fn bitcoin_funding_proof_requires_the_selected_txid_and_output() {
         review(vector.outpoint, &trailing),
         Err(Error::TransactionEncoding)
     );
+    // The input count in a longer encoding than it needs.
+    assert_eq!(&vector.transaction[4..6], [0, 1]);
+    let mut long_count = vector.transaction[..6].to_vec();
+    long_count.extend([0xfd, vector.transaction[6], 0]);
+    long_count.extend(&vector.transaction[7..]);
+    assert_eq!(
+        review(vector.outpoint, &long_count),
+        Err(Error::TransactionEncoding)
+    );
     // The same outputs in a coinbase: they mature only 100 blocks later.
-    let mut coinbase: bitcoin::Transaction =
-        bitcoin::consensus::deserialize(&vector.transaction).unwrap();
+    let mut coinbase: bitcoin::Transaction = deserialize(&vector.transaction).unwrap();
     coinbase.input.truncate(1);
     coinbase.input[0].previous_output = OutPoint::null();
     assert!(coinbase.is_coinbase());
-    let bytes = bitcoin::consensus::serialize(&coinbase);
+    let bytes = serialize(&coinbase);
     assert_eq!(
         review(
             OutPoint::new(coinbase.compute_txid(), vector.outpoint.vout),
             &bytes
         ),
         Err(Error::Coinbase)
+    );
+    // The same outputs with no inputs: the encoding round-trips, but no
+    // block can hold such a transaction.
+    let mut no_inputs: bitcoin::Transaction = deserialize(&vector.transaction).unwrap();
+    no_inputs.input.clear();
+    let bytes = serialize(&no_inputs);
+    assert_eq!(
+        deserialize::<bitcoin::Transaction>(&bytes).ok(),
+        Some(no_inputs.clone())
+    );
+    assert_eq!(
+        review(
+            OutPoint::new(no_inputs.compute_txid(), vector.outpoint.vout),
+            &bytes
+        ),
+        Err(Error::TransactionEncoding)
     );
     assert_eq!(
         review(
@@ -192,5 +223,45 @@ fn bitcoin_funding_proof_requires_the_selected_header_and_matching_leaf() {
     assert_eq!(
         review(vector.proof(&vec![0; funding_proof::MAX_PROOF_BYTES + 1])),
         Err(Error::ProofSize)
+    );
+}
+
+/// A partial tree can match the selected txid at two places when no two
+/// siblings are equal. Such a proof does not name one place, so it is
+/// refused rather than read at its first match.
+#[test]
+fn bitcoin_funding_proof_refuses_a_tree_that_matches_the_txid_twice() {
+    let vector = Vector::load();
+    let txid = vector.outpoint.txid;
+    let other = |byte| Txid::from_byte_array([byte; 32]);
+    let place = |txids: &[Txid]| {
+        let root = merkle_tree::calculate_root(txids.iter().copied()).unwrap();
+        let header = Header {
+            version: Version::ONE,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: TxMerkleNode::from_raw_hash(root.to_raw_hash()),
+            time: 0,
+            bits: CompactTarget::from_consensus(0x207f_ffff),
+            nonce: 0,
+        };
+        let block = MerkleBlock::from_header_txids_with_predicate(&header, txids, |id| *id == txid);
+        (header.block_hash(), serialize(&block))
+    };
+    let review = |(block_hash, bytes): &(BlockHash, Vec<u8>)| {
+        funding_proof::review(
+            &vector.contract,
+            vector.outpoint,
+            &vector.transaction,
+            Some(Proof {
+                block_hash: *block_hash,
+                bytes,
+            }),
+        )
+    };
+    let once = place(&[other(1), txid, other(2), other(3)]);
+    assert_eq!(review(&once).unwrap().inclusion.unwrap().proof_index, 1);
+    assert_eq!(
+        review(&place(&[txid, other(1), txid, other(2)])),
+        Err(Error::TransactionMatch)
     );
 }
