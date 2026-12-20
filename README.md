@@ -74,6 +74,14 @@ A fourth sweep broke the checks of a NoM entry against the agreement and of the 
 
 A last, smaller sweep tried Bob's limits and the peer envelope. Two of the nine mutants that compiled got past the tests: an Offer whose NoM leg is in another token met a v1b `pay` limit, and an oversized envelope went unrefused when written. Both are tested now, with the largest `BtcFunded` a peer accepts shown to fit.
 
+A sixth sweep tried how secrets and messages are read from files. The tests caught 9 of 16 mutants. New tests catch five of the misses:
+- the file-type check on a secret file: the test FIFO had been refused for its permissions;
+- the refusal of a key document with an escape;
+- the Bitcoin cookie's privacy and prefix checks;
+- a mailbox link to a genuine message elsewhere.
+
+The other two cannot be reached. The keystore's role check sits behind decryption that already binds the role. The mailbox's file-type check only repeats what reading a FIFO or a directory gives.
+
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout
