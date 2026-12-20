@@ -1,0 +1,164 @@
+{
+ "stages": [
+  "--lib -- http::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "H1 head grows past the limit",
+   "file": "src/http.rs",
+   "old": "            if buffer.len() > MAX_HEAD_BYTES {\n                return Err(HttpError::Malformed);",
+   "new": "            if false {\n                return Err(HttpError::Malformed);"
+  },
+  {
+   "id": "H2 head ends past the limit",
+   "file": "src/http.rs",
+   "old": "        if head_end > MAX_HEAD_BYTES {",
+   "new": "        if false {"
+  },
+  {
+   "id": "H3 interim heads past the limit",
+   "file": "src/http.rs",
+   "old": "            if interim > MAX_HEAD_BYTES {",
+   "new": "            if false {"
+  },
+  {
+   "id": "H4 declared length over the limit",
+   "file": "src/http.rs",
+   "old": "            if length > max_body {\n                return Err(HttpError::TooLarge);",
+   "new": "            if false {\n                return Err(HttpError::TooLarge);"
+  },
+  {
+   "id": "H5 short body accepted",
+   "file": "src/http.rs",
+   "old": "                let read = fill(reader, &mut scratch)?;\n                if read == 0 {\n                    return Err(HttpError::Malformed);\n                }\n                let take",
+   "new": "                let read = fill(reader, &mut scratch)?;\n                if read == 0 {\n                    break;\n                }\n                let take"
+  },
+  {
+   "id": "H6 close-framed start over the limit",
+   "file": "src/http.rs",
+   "old": "            if rest.len() > max_body {",
+   "new": "            if false {"
+  },
+  {
+   "id": "H7 close-framed growth over the limit",
+   "file": "src/http.rs",
+   "old": "                if read > max_body - body.len() {",
+   "new": "                if false {"
+  },
+  {
+   "id": "H8 status line without its space",
+   "file": "src/http.rs",
+   "old": "if status_line.len() > 12 && status_line.as_bytes()[12] != b' ' {",
+   "new": "if false {"
+  },
+  {
+   "id": "H9 header name with spaces",
+   "file": "src/http.rs",
+   "old": "if name.is_empty() || name.bytes().any(|byte| !byte.is_ascii_graphic()) {",
+   "new": "if name.is_empty() {"
+  },
+  {
+   "id": "H10 content-length with a sign",
+   "file": "src/http.rs",
+   "old": "if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {",
+   "new": "if value.is_empty() {"
+  },
+  {
+   "id": "H11 two different content-lengths",
+   "file": "src/http.rs",
+   "old": "if length.is_some_and(|previous| previous != parsed) {",
+   "new": "if false {"
+  },
+  {
+   "id": "H12 other transfer-encoding",
+   "file": "src/http.rs",
+   "old": "if !value.eq_ignore_ascii_case(\"chunked\") || chunked {",
+   "new": "if chunked {"
+  },
+  {
+   "id": "H13 chunked twice",
+   "file": "src/http.rs",
+   "old": "if !value.eq_ignore_ascii_case(\"chunked\") || chunked {",
+   "new": "if !value.eq_ignore_ascii_case(\"chunked\") {"
+  },
+  {
+   "id": "H14 length and chunked together",
+   "file": "src/http.rs",
+   "old": "        (_, Some(_), true) => return Err(HttpError::Malformed),",
+   "new": "        (_, Some(_), true) => Framing::Chunked,"
+  },
+  {
+   "id": "H15 chunk without CRLF",
+   "file": "src/http.rs",
+   "old": "                    if byte != expected {",
+   "new": "                    if false {"
+  },
+  {
+   "id": "H16 trailer past the limit",
+   "file": "src/http.rs",
+   "old": "                        if self.trailer > MAX_HEAD_BYTES {",
+   "new": "                        if false {"
+  },
+  {
+   "id": "H17 chunk line past the limit",
+   "file": "src/http.rs",
+   "old": "                        if self.line.len() >= MAX_CHUNK_LINE_BYTES {",
+   "new": "                        if false {"
+  },
+  {
+   "id": "H18 chunks over the body limit",
+   "file": "src/http.rs",
+   "old": "                                size if size > max_body - self.body.len() => {",
+   "new": "                                size if false => {"
+  },
+  {
+   "id": "H19 chunk size of more digits",
+   "file": "src/http.rs",
+   "old": "if digits.is_empty() || digits.len() > 8 || !digits.iter().all(u8::is_ascii_hexdigit) {",
+   "new": "if digits.is_empty() || !digits.iter().all(u8::is_ascii_hexdigit) {"
+  },
+  {
+   "id": "H20 chunk size with a sign",
+   "file": "src/http.rs",
+   "old": "if digits.is_empty() || digits.len() > 8 || !digits.iter().all(u8::is_ascii_hexdigit) {",
+   "new": "if digits.is_empty() || digits.len() > 8 {"
+  },
+  {
+   "id": "H21 header value with CRLF",
+   "file": "src/http.rs",
+   "old": "        if !name_ok || !value_ok {",
+   "new": "        if !name_ok {"
+  },
+  {
+   "id": "H22 header name with CRLF",
+   "file": "src/http.rs",
+   "old": "        if !name_ok || !value_ok {",
+   "new": "        if !value_ok {"
+  },
+  {
+   "id": "H23 path with spaces",
+   "file": "src/http.rs",
+   "old": "            .any(|byte| !byte.is_ascii_graphic() || byte == b'#')",
+   "new": "            .any(|byte| byte == b'#')"
+  },
+  {
+   "id": "H24 host of any bytes",
+   "file": "src/http.rs",
+   "old": "        let valid_host = !host.is_empty()\n            && host\n                .bytes()\n                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'));",
+   "new": "        let valid_host = !host.is_empty();"
+  },
+  {
+   "id": "H25 port zero",
+   "file": "src/http.rs",
+   "old": "        if !valid_host || port == 0 {",
+   "new": "        if !valid_host {"
+  },
+  {
+   "id": "H26 bracketed host without a colon",
+   "file": "src/http.rs",
+   "old": "                if !host.contains(':') {\n                    return Err(HttpError::Url);",
+   "new": "                if false {\n                    return Err(HttpError::Url);"
+  }
+ ]
+}

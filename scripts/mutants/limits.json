@@ -1,0 +1,68 @@
+{
+ "stages": [
+  "--lib -- expectation envelope",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "X3 v1b pay token unchecked",
+   "file": "src/session/expectation.rs",
+   "old": "if agreement.nom.token != pay.token || agreement.nom.amount > pay.amount {",
+   "new": "if agreement.nom.amount > pay.amount {"
+  },
+  {
+   "id": "X12 v1b receive gross",
+   "file": "src/session/expectation.rs",
+   "old": "if leg.amount_sat.saturating_sub(leg.fee_sat) < *receive_sat {",
+   "new": "if leg.amount_sat < *receive_sat {"
+  },
+  {
+   "id": "V1 Offer from Bob accepted",
+   "file": "src/peer/envelope.rs",
+   "old": "if **offered != *agreement || from != Role::Alice =>",
+   "new": "if **offered != *agreement =>"
+  },
+  {
+   "id": "V2 Offer of another agreement accepted",
+   "file": "src/peer/envelope.rs",
+   "old": "if **offered != *agreement || from != Role::Alice =>",
+   "new": "if from != Role::Alice =>"
+  },
+  {
+   "id": "V3 unvalidated Offer opened",
+   "file": "src/peer/envelope.rs",
+   "old": "        agreement.validate().map_err(|_| EnvelopeError::Offer)?;\n",
+   "new": ""
+  },
+  {
+   "id": "V4 non-strict signature",
+   "file": "src/peer/envelope.rs",
+   "old": "key.verify_strict(&bytes, &Signature::from_bytes(&self.signature))",
+   "new": "key.verify(&bytes, &Signature::from_bytes(&self.signature))"
+  },
+  {
+   "id": "V5 seal for another sender",
+   "file": "src/peer/envelope.rs",
+   "old": "        if sender != agreement.party(role).identity {\n            return Err(EnvelopeError::Sender);\n        }\n        check_offer(&body, agreement, role)?;",
+   "new": "        check_offer(&body, agreement, role)?;"
+  },
+  {
+   "id": "V6 seal of a foreign Offer",
+   "file": "src/peer/envelope.rs",
+   "old": "        check_offer(&body, agreement, role)?;\n        let digest",
+   "new": "        let digest"
+  },
+  {
+   "id": "V7 envelope size on read",
+   "file": "src/peer/envelope.rs",
+   "old": "    pub fn from_json(bytes: &[u8]) -> Result<Self, EnvelopeError> {\n        if bytes.len() > MAX_ENVELOPE {",
+   "new": "    pub fn from_json(bytes: &[u8]) -> Result<Self, EnvelopeError> {\n        if false {"
+  },
+  {
+   "id": "V8 envelope size on write",
+   "file": "src/peer/envelope.rs",
+   "old": "        let bytes = serde_json::to_vec(self).map_err(|_| EnvelopeError::Encoding)?;\n        if bytes.len() > MAX_ENVELOPE {",
+   "new": "        let bytes = serde_json::to_vec(self).map_err(|_| EnvelopeError::Encoding)?;\n        if false {"
+  }
+ ]
+}

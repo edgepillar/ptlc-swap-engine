@@ -1,0 +1,176 @@
+{
+ "stages": [
+  "--lib -- session::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "B1",
+   "file": "src/session/v1b.rs",
+   "old": "if self.funding_depth >= self.agreement.bitcoin.confirmations {",
+   "new": "if self.funding_depth >= 1 {"
+  },
+  {
+   "id": "B2",
+   "file": "src/session/v1b.rs",
+   "old": "if self.reclaim_open && !self.unlock_in_time() {",
+   "new": "if self.reclaim_open {"
+  },
+  {
+   "id": "B3",
+   "file": "src/session/v1b.rs",
+   "old": "                    if !self.unlock_closed {\n                        out.push(Action::Publish(publish));",
+   "new": "                    if true {\n                        out.push(Action::Publish(publish));"
+  },
+  {
+   "id": "B4",
+   "file": "src/session/v1b.rs",
+   "old": "if !self.fund.confirmed(required) {",
+   "new": "if !self.fund.confirmed(1) {"
+  },
+  {
+   "id": "B5",
+   "file": "src/session/v1b.rs",
+   "old": "if self.refund_open {",
+   "new": "if true {"
+  },
+  {
+   "id": "B6",
+   "file": "src/session/v1b.rs",
+   "old": "(Presence::Live, _, Some(timestamp)) if timestamp < self.agreement.nom.expiry",
+   "new": "(Presence::Live, _, Some(timestamp)) if timestamp <= self.agreement.nom.expiry"
+  },
+  {
+   "id": "B7",
+   "file": "src/session/v1b.rs",
+   "old": "self.reclaim_open |= now >= self.agreement.reclaim_from();",
+   "new": "self.reclaim_open |= now >= self.agreement.nom.expiry;"
+  },
+  {
+   "id": "B8",
+   "file": "src/session/v1b.rs",
+   "old": "self.unlock_closed |= now >= self.agreement.alice_unlock_deadline();",
+   "new": "self.unlock_closed |= now >= self.agreement.nom.expiry;"
+  },
+  {
+   "id": "A1",
+   "file": "src/session/v1a.rs",
+   "old": "if self.reclaim_open && !self.unlock_in_time() {",
+   "new": "if self.reclaim_open {"
+  },
+  {
+   "id": "A2",
+   "file": "src/session/v1a.rs",
+   "old": "Witness::CompleteWithSecret { pre_signature },\n                    !self.unlock_closed,",
+   "new": "Witness::CompleteWithSecret { pre_signature },\n                    true,"
+  },
+  {
+   "id": "A3",
+   "file": "src/session/v1a.rs",
+   "old": "(Some(id), Presence::Unseen) => out.push(Action::Watch(Watch::Entry {\n                        leg: LegId::Long,\n                        id,\n                    })),",
+   "new": "(Some(_), Presence::Unseen) => {\n                        out.push(Action::Publish(Publish::Create { leg: LegId::Short }))\n                    }"
+  },
+  {
+   "id": "A4",
+   "file": "src/session/v1a.rs",
+   "old": "self.fund_closed |= now >= agreement.bob_fund_deadline();",
+   "new": "self.fund_closed |= false;"
+  },
+  {
+   "id": "G1",
+   "file": "src/session/agreement.rs",
+   "old": "|| alice_window <= confirm + skew\n            || bob_window <= skew",
+   "new": "|| bob_window <= skew"
+  },
+  {
+   "id": "G2",
+   "file": "src/session/agreement.rs",
+   "old": "if self.short.expiry + seconds(confirm) + seconds(bob_window) > self.long.expiry {",
+   "new": "if self.short.expiry + seconds(bob_window) > self.long.expiry {"
+  },
+  {
+   "id": "G3",
+   "file": "src/session/agreement.rs",
+   "old": "if self.nom.expiry + seconds(confirm) + seconds(btc_window) > i64::from(leg.locktime) {",
+   "new": "if self.nom.expiry + seconds(btc_window) > i64::from(leg.locktime) {"
+  },
+  {
+   "id": "G4",
+   "file": "src/session/agreement.rs",
+   "old": "self.nom.expiry - seconds(self.timing.confirm) - seconds(self.timing.alice_window)",
+   "new": "self.nom.expiry - seconds(self.timing.alice_window)"
+  },
+  {
+   "id": "G5",
+   "file": "src/session/agreement.rs",
+   "old": "self.nom.expiry - seconds(self.timing.confirm) - seconds(self.timing.skew)",
+   "new": "self.nom.expiry - seconds(self.timing.skew)"
+  },
+  {
+   "id": "G6",
+   "file": "src/session/agreement.rs",
+   "old": "self.short.expiry - seconds(self.timing.confirm) - seconds(self.timing.skew)",
+   "new": "self.short.expiry - seconds(self.timing.skew)"
+  },
+  {
+   "id": "G7",
+   "file": "src/session/agreement.rs",
+   "old": "            - seconds(timing.btc_confirm)\n",
+   "new": ""
+  },
+  {
+   "id": "G8",
+   "file": "src/session/agreement.rs",
+   "old": "|| alice_window <= confirm + skew\n            || btc_window <= skew",
+   "new": "|| btc_window <= skew"
+  },
+  {
+   "id": "G9",
+   "file": "src/session/agreement.rs",
+   "old": "            || leg.confirmations == 0\n",
+   "new": ""
+  },
+  {
+   "id": "G10",
+   "file": "src/session/agreement.rs",
+   "old": "self.short.expiry - seconds(self.timing.confirm) - seconds(self.timing.alice_window)",
+   "new": "self.short.expiry - seconds(self.timing.alice_window)"
+  },
+  {
+   "id": "A5",
+   "file": "src/session/v1a.rs",
+   "old": "(_, Some(timestamp)) if timestamp < expiry => {",
+   "new": "(_, Some(timestamp)) if timestamp <= expiry => {"
+  },
+  {
+   "id": "A6",
+   "file": "src/session/v1a.rs",
+   "old": "        self.confirmed.is_some_and(|timestamp| timestamp < expiry)",
+   "new": "        self.confirmed.is_some_and(|timestamp| timestamp <= expiry)"
+  },
+  {
+   "id": "A7",
+   "file": "src/session/v1a.rs",
+   "old": "                .is_some_and(|timestamp| timestamp < expiry)",
+   "new": "                .is_some_and(|timestamp| timestamp <= expiry)"
+  },
+  {
+   "id": "B9",
+   "file": "src/session/v1b.rs",
+   "old": "                .is_some_and(|timestamp| timestamp < expiry)",
+   "new": "                .is_some_and(|timestamp| timestamp <= expiry)"
+  },
+  {
+   "id": "G11",
+   "file": "src/session/agreement.rs",
+   "old": "            || leg.confirmations > 100\n",
+   "new": ""
+  },
+  {
+   "id": "G12",
+   "file": "src/session/agreement.rs",
+   "old": "common.confirmations > 1000",
+   "new": "common.confirmations > 1001"
+  }
+ ]
+}

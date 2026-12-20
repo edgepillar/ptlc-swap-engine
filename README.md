@@ -57,49 +57,7 @@ A check of the locked crates against published advisories moved serde_json to 1.
 
 The kill harness now aborts each v1b party at every journal write of a settlement. It used to stop at the 14th, so Bob's 15th and last write was never interrupted. When a slow settlement outlives a deadline and writes one more `Tick`, the harness now aborts that party later, and it fails if a few more jobs still do not reach the end of a settlement. The models of both profiles crash each party at every write of a settlement, of a refund, and of a swap Bob never funds.
 
-A mutation sweep broke the session machines' guards one at a time: 28 mutants of the funding, unlock and refund conditions and of the agreement's rules. The tests caught 19. Most of the nine they missed were in v1b, whose deadlines were checked only against the functions that compute them. Dropping `confirm` from Alice's unlock deadline would have let her last Unlock confirm after `E`, where the contract refuses it although it still reveals `t`. The v1b deadlines are now pinned with the reason for each, every v1b timing rule is tested at its boundary, and both profiles test an Unlock confirmed exactly at the expiry. Tests now also cover the limit of 100 Bitcoin confirmations and the depth at which Alice announces her funding. The new tests catch all nine.
-
-A second sweep broke the checks on Bitcoin input: Alice's funding transaction and proof, the claim template Bob verifies her pre-signature over, and the reviews of the engine's own claim and refund. The tests caught 21 of 29 mutants. New tests catch five of the misses: a funding transaction with no inputs, a proof that matches the transaction twice, a fee of the whole output, a refund of another version, and a signature with a sighash byte. The other two drop the check that the bytes re-encode exactly; the Bitcoin decoder already refuses every non-canonical form the tests try, so no input reaches that check.
-
-A third sweep broke 22 guards in the runtime and the v1b funding lookup. The tests caught 16. New tests catch five of the misses:
-- a NoM node on chain 1 accepted;
-- a Bitcoin node's genesis left unchecked;
-- a Bitcoin node's release left unchecked;
-- a funding output chosen by its script alone;
-- a party's own send counted as confirmed one momentum early.
-
-The last miss lets `keys_match` accept a Bob keystore with an adaptor, but no such keystore can be read: a key file for Bob with an adaptor secret is refused.
-
-A fourth sweep broke the checks of a NoM entry against the agreement and of the Unlock that reveals `t`. The tests caught 12 of 23 mutants. No test changed v1b's NoM entry, so dropping any of its eight fields went unseen, although Alice's Unlock of that entry reveals `t`. In v1a, no test changed an entry's id, and none showed a funder its own entry changed. New tests catch all ten. The last miss drops v1a's filter on the Unlock's entry id; ptlc-crypto-core already refuses a call for another entry.
-
-A last, smaller sweep tried Bob's limits and the peer envelope. Two of the nine mutants that compiled got past the tests: an Offer whose NoM leg is in another token met a v1b `pay` limit, and an oversized envelope went unrefused when written. Both are tested now, with the largest `BtcFunded` a peer accepts shown to fit.
-
-A sixth sweep tried how secrets and messages are read from files. The tests caught 9 of 16 mutants. New tests catch five of the misses:
-- the file-type check on a secret file: the test FIFO had been refused for its permissions;
-- the refusal of a key document with an escape;
-- the Bitcoin cookie's privacy and prefix checks;
-- a mailbox link to a genuine message elsewhere.
-
-The other two cannot be reached. The keystore's role check sits behind decryption that already binds the role. The mailbox's file-type check only repeats what reading a FIFO or a directory gives.
-
-A seventh sweep tried the HTTP client's reading of responses and its URL and header rules. The tests caught 17 of 26 mutants. Two cases of the framing test lacked a body, so they failed before the rule they named was reached. Each now carries a body that would otherwise parse. New cases also cover:
-- a head that never ends;
-- a spaced header name;
-- a transfer coding other than `chunked`, or `chunked` twice;
-- chunk sizes with a sign or nine digits;
-- a long chunk extension;
-- a chunk without its CRLF.
-
-The tests now catch all nine.
-
-An eighth sweep tried the TCP transport's limits. The tests caught 7 of 13 mutants. New tests catch five of the misses:
-- the envelopes one connection gives;
-- the bytes one connection gives;
-- the cap on envelopes in one `receive`, with a connection beyond it left in the backlog;
-- trimming a connection to the room left;
-- an IPv4 peer of a dual-stack listener matching its allow-list entry.
-
-The last miss drops the time budget of one `receive`. Testing it needs connections from more source addresses than a test host has.
+Mutation sweeps broke 167 guards one at a time: the conditions of both session machines, the checks on Bitcoin input, a NoM entry against the agreement and the Unlock that reveals `t`, the runtime's rules, Bob's limits and the peer envelope, secret files and the mailbox, and the HTTP and TCP transports. The tests caught 109 at first, and none of the misses was a bug in the engine. The tests added in #127 and #129 to #135 bring that to 159. Of the other eight, six change nothing an input can reach, one needs more source addresses than a test host has, and one does not compile. `docs/MUTATION.md` has the results, what is left and why, and how to run the sweeps again.
 
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 

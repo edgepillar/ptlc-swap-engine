@@ -1,0 +1,104 @@
+{
+ "stages": [
+  "--lib -- runtime::tests btc::tests",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "K1 keystore follows a symlink",
+   "file": "src/runtime/keystore.rs",
+   "old": ".custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)\n        .open(path)?;\n    let info = file.metadata()?;",
+   "new": ".custom_flags(libc::O_NONBLOCK)\n        .open(path)?;\n    let info = file.metadata()?;"
+  },
+  {
+   "id": "K3 keystore reads a non-file",
+   "file": "src/runtime/keystore.rs",
+   "old": "    if !info.is_file()\n        || info.mode() & 0o077 != 0\n        || (one_name",
+   "new": "    if false\n        || info.mode() & 0o077 != 0\n        || (one_name"
+  },
+  {
+   "id": "K4 keystore reads a shared file",
+   "file": "src/runtime/keystore.rs",
+   "old": "        || info.mode() & 0o077 != 0\n        || (one_name",
+   "new": "        || (one_name"
+  },
+  {
+   "id": "K5 keystore reads a file with a second name",
+   "file": "src/runtime/keystore.rs",
+   "old": "|| (one_name && info.nlink() != 1)",
+   "new": "|| false"
+  },
+  {
+   "id": "K8 keystore in a shared directory",
+   "file": "src/runtime/keystore.rs",
+   "old": "if !info.is_dir() || info.mode() & 0o077 != 0 {",
+   "new": "if !info.is_dir() {"
+  },
+  {
+   "id": "K9 key document with escapes",
+   "file": "src/runtime/keystore.rs",
+   "old": "if document.contains(&b'\\\\') {",
+   "new": "if false {"
+  },
+  {
+   "id": "K10 sealed role mismatch",
+   "file": "src/runtime/keystore.rs",
+   "old": "    if file.role != sealed.role {",
+   "new": "    if false {"
+  },
+  {
+   "id": "K11 sealed version",
+   "file": "src/runtime/keystore.rs",
+   "old": "    if sealed.version != 1 {",
+   "new": "    if false {"
+  },
+  {
+   "id": "K12 unpinned KDF costs",
+   "file": "src/runtime/keystore.rs",
+   "old": "        if !self.pinned() {",
+   "new": "        if false {"
+  },
+  {
+   "id": "K13 passphrase keeps CR",
+   "file": "src/runtime/keystore.rs",
+   "old": "if end > 0 && bytes[end - 1] == b'\\r' {",
+   "new": "if false {"
+  },
+  {
+   "id": "K14 seed of another length",
+   "file": "src/runtime/keystore.rs",
+   "old": "    if text.len() != 64 {",
+   "new": "    if false {"
+  },
+  {
+   "id": "K15 cookie readable by others",
+   "file": "src/btc.rs",
+   "old": "if !info.is_file() || info.mode() & 0o077 != 0 {",
+   "new": "if !info.is_file() {"
+  },
+  {
+   "id": "K16 cookie without its prefix",
+   "file": "src/btc.rs",
+   "old": "if !cookie.starts_with(\"__cookie__:\") || cookie.len() > 200 {",
+   "new": "if cookie.len() > 200 {"
+  },
+  {
+   "id": "K18 mailbox follows a symlink",
+   "file": "src/runtime/mailbox.rs",
+   "old": ".custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)",
+   "new": ".custom_flags(libc::O_NONBLOCK)"
+  },
+  {
+   "id": "K19 mailbox reads a non-file",
+   "file": "src/runtime/mailbox.rs",
+   "old": "if !file.metadata()?.is_file() {",
+   "new": "if false {"
+  },
+  {
+   "id": "K20 second keystore beside the first",
+   "file": "src/runtime/keystore.rs",
+   "old": "                Ok(_) => return Err(KeystoreError::Storage(io::ErrorKind::AlreadyExists.into())),",
+   "new": "                Ok(_) => {}"
+  }
+ ]
+}

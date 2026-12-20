@@ -1,0 +1,146 @@
+{
+ "stages": [
+  "--lib -- session::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "E1 v1a entry id",
+   "file": "src/session/v1a.rs",
+   "old": "    entry.id == *id\n        && entry.creator == funder(agreement, leg)",
+   "new": "    true\n        && entry.creator == funder(agreement, leg)"
+  },
+  {
+   "id": "E2 v1a creator",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.creator == funder(agreement, leg)\n",
+   "new": ""
+  },
+  {
+   "id": "E3 v1a destination",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.destination == recipient(agreement, leg)\n",
+   "new": ""
+  },
+  {
+   "id": "E4 v1a token",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.token == terms.token\n",
+   "new": ""
+  },
+  {
+   "id": "E5 v1a amount",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.amount == amount_from_u128(terms.amount)\n",
+   "new": ""
+  },
+  {
+   "id": "E6 v1a expiry",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.expiration_time == terms.expiry\n",
+   "new": ""
+  },
+  {
+   "id": "E7 v1a point type",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.point_type == BIP340_POINT_TYPE\n",
+   "new": ""
+  },
+  {
+   "id": "E8 v1a point lock",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.point_lock == terms.lock_key\n",
+   "new": "\n"
+  },
+  {
+   "id": "E9 v1a own entry fault ignored",
+   "file": "src/session/v1a.rs",
+   "old": "                self.fault |= !matches;\n",
+   "new": ""
+  },
+  {
+   "id": "E10 v1a peer entry fault ignored",
+   "file": "src/session/v1a.rs",
+   "old": "            (Presence::Unseen, Some(_)) if !matches => {\n                self.fault.get_or_insert(AbortReason::InvalidEntry);\n            }\n",
+   "new": ""
+  },
+  {
+   "id": "F1 v1b entry id",
+   "file": "src/session/v1b.rs",
+   "old": "    entry.id == *id\n        && entry.creator == agreement.bob.account",
+   "new": "    true\n        && entry.creator == agreement.bob.account"
+  },
+  {
+   "id": "F2 v1b creator",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.creator == agreement.bob.account\n",
+   "new": ""
+  },
+  {
+   "id": "F3 v1b destination",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.destination == agreement.alice.account\n",
+   "new": ""
+  },
+  {
+   "id": "F4 v1b token",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.token == agreement.nom.token\n",
+   "new": ""
+  },
+  {
+   "id": "F5 v1b amount",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.amount == amount_from_u128(agreement.nom.amount)\n",
+   "new": ""
+  },
+  {
+   "id": "F6 v1b expiry",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.expiration_time == agreement.nom.expiry\n",
+   "new": ""
+  },
+  {
+   "id": "F7 v1b point type",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.point_type == POINT_TYPE\n",
+   "new": ""
+  },
+  {
+   "id": "F8 v1b point lock",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.point_lock == agreement.adaptor\n",
+   "new": "\n"
+  },
+  {
+   "id": "F9 v1b secret paid to anyone",
+   "file": "src/session/v1b.rs",
+   "old": "if call.paid(sender) != agreement.alice.account || *amount != [0; 32] || call.id != *id {",
+   "new": "if *amount != [0; 32] || call.id != *id {"
+  },
+  {
+   "id": "F10 v1b secret with an amount",
+   "file": "src/session/v1b.rs",
+   "old": "if call.paid(sender) != agreement.alice.account || *amount != [0; 32] || call.id != *id {",
+   "new": "if call.paid(sender) != agreement.alice.account || call.id != *id {"
+  },
+  {
+   "id": "F11 v1b secret for another entry",
+   "file": "src/session/v1b.rs",
+   "old": "if call.paid(sender) != agreement.alice.account || *amount != [0; 32] || call.id != *id {",
+   "new": "if call.paid(sender) != agreement.alice.account || *amount != [0; 32] {"
+  },
+  {
+   "id": "F12 v1b secret not checked against T",
+   "file": "src/session/v1b.rs",
+   "old": "    if point != agreement.adaptor {\n        return None;\n    }\n    CompletionSecret",
+   "new": "    CompletionSecret"
+  },
+  {
+   "id": "E11 v1a Unlock for another entry decoded",
+   "file": "src/session/v1a.rs",
+   "old": ".filter(|call| call.id == short_id) else {",
+   "new": ".filter(|_| true) else {"
+  }
+ ]
+}
