@@ -27,7 +27,7 @@ use std::{
     collections::VecDeque,
     env,
     fs::{self, DirBuilder, OpenOptions},
-    io::Write,
+    io::{self, Write},
     os::unix::{
         fs::{DirBuilderExt, OpenOptionsExt},
         process::ExitStatusExt,
@@ -324,11 +324,25 @@ fn cli(arguments: &[&str], directory: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// Run one job with one account pair. Returns how many aborts happened.
+/// A new private root for one job. The name is predictable in the shared
+/// temporary directory, so one that exists is never used: someone else may
+/// have made it, or an earlier run whose process had the same id.
+fn fresh_root() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!("ptlc-crash-{}-{index}", process::id()));
+        match DirBuilder::new().mode(0o700).create(&root) {
+            Ok(()) => return root,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("cannot create {}: {error}", root.display()),
+        }
+    }
+}
+
+/// Run one job with one account pair in `root`, made by `fresh_root`.
+/// Returns how many aborts happened.
 fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
-    // The root has a predictable name in the shared temporary directory, so
-    // it must be new: one made by someone else is refused.
-    DirBuilder::new().mode(0o700).create(root).unwrap();
     let mailbox = root.join("mail");
     // To hold a message back, each party gets its own mailbox and the
     // harness relays between them: a party sees only what was relayed.
@@ -695,11 +709,8 @@ fn every_journal_write_survives_an_abort() {
         .then(Miner::start);
     let queue = Mutex::new(selected.into_iter().collect::<VecDeque<_>>());
     let outcomes = Mutex::new(Vec::new());
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let run = |job: &Job, (alice, bob): (&str, &str)| {
-        let index = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = env::temp_dir().join(format!("ptlc-crash-{}-{index}", process::id()));
-        let aborts = run_job(job, (alice, bob), &root);
+        let aborts = run_job(job, (alice, bob), &fresh_root());
         println!("{}: settled after {aborts} abort(s)", job.name());
         (job.name(), aborts)
     };
