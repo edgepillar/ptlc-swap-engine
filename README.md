@@ -61,6 +61,15 @@ A mutation sweep broke the session machines' guards one at a time: 28 mutants of
 
 A second sweep broke the checks on Bitcoin input: Alice's funding transaction and proof, the claim template Bob verifies her pre-signature over, and the reviews of the engine's own claim and refund. The tests caught 21 of 29 mutants. New tests catch five of the misses: a funding transaction with no inputs, a proof that matches the transaction twice, a fee of the whole output, a refund of another version, and a signature with a sighash byte. The other two drop the check that the bytes re-encode exactly; the Bitcoin decoder already refuses every non-canonical form the tests try, so no input reaches that check.
 
+A third sweep broke 22 guards in the runtime and the v1b funding lookup. The tests caught 16. New tests catch five of the misses:
+- a NoM node on chain 1 accepted;
+- a Bitcoin node's genesis left unchecked;
+- a Bitcoin node's release left unchecked;
+- a funding output chosen by its script alone;
+- a party's own send counted as confirmed one momentum early.
+
+The last miss lets `keys_match` accept a Bob keystore with an adaptor, but no such keystore can be read: a key file for Bob with an adaptor secret is refused.
+
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout

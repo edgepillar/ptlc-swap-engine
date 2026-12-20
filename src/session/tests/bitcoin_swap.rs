@@ -208,6 +208,30 @@ fn the_bitcoin_agreement_has_its_own_rules_and_digest() {
     );
 }
 
+/// Alice's funding may pay the contract's script more than once. Only an
+/// output of the agreed amount funds the swap: a smaller one before it is
+/// passed over, and alone it funds nothing.
+#[test]
+fn the_funding_output_is_the_one_of_the_agreed_amount() {
+    let agreement = bitcoin_agreement();
+    let (funding, _, _) = funding();
+    let mut transaction: Transaction = deserialize(&funding).unwrap();
+    let mut smaller = transaction.output[1].clone();
+    smaller.value = Amount::from_sat(agreement.bitcoin.amount_sat - 1);
+    transaction.output.insert(0, smaller);
+    let funding = serialize(&transaction);
+    let txid = transaction.compute_txid().to_byte_array();
+    assert_eq!(v1b::funding_outpoint(&agreement, &funding), Some((txid, 2)));
+    let (vout, _, _) =
+        v1b::pre_sign_claim(&agreement, &funding, &alice_bitcoin(), &[0xaa; 32]).unwrap();
+    assert_eq!(vout, 2);
+    transaction.output.remove(2);
+    assert_eq!(
+        v1b::funding_outpoint(&agreement, &serialize(&transaction)),
+        None
+    );
+}
+
 #[test]
 fn claims_verify_complete_and_review() {
     let agreement = bitcoin_agreement();
