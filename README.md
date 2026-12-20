@@ -57,6 +57,8 @@ A check of the locked crates against published advisories moved serde_json to 1.
 
 The kill harness now aborts each v1b party at every journal write of a settlement. It used to stop at the 14th, so Bob's 15th and last write was never interrupted. When a slow settlement outlives a deadline and writes one more `Tick`, the harness now aborts that party later, and it fails if a few more jobs still do not reach the end of a settlement. The models of both profiles crash each party at every write of a settlement, of a refund, and of a swap Bob never funds.
 
+A mutation sweep broke the session machines' guards one at a time: 28 mutants of the funding, unlock and refund conditions and of the agreement's rules. The tests caught 19. Most of the nine they missed were in v1b, whose deadlines were checked only against the functions that compute them. Dropping `confirm` from Alice's unlock deadline would have let her last Unlock confirm after `E`, where the contract refuses it although it still reveals `t`. The v1b deadlines are now pinned with the reason for each, every v1b timing rule is tested at its boundary, and both profiles test an Unlock confirmed exactly at the expiry. Tests now also cover the limit of 100 Bitcoin confirmations and the depth at which Alice announces her funding. The new tests catch all nine.
+
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout

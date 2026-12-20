@@ -454,6 +454,30 @@ fn alice_unlocks_only_before_her_unlock_deadline() {
     );
 }
 
+/// The contract refuses an Unlock confirmed at the expiry. Alice then stops
+/// watching the short entry, and once Bob reclaims it the leg reads as
+/// reclaimed, not redeemed.
+#[test]
+fn alice_s_unlock_confirmed_at_the_expiry_does_not_redeem() {
+    let after = |timestamp| {
+        let mut alice = advanced(Role::Alice, 9);
+        assert_eq!(
+            alice.apply(&confirmed(Intent::UnlockShort, timestamp), T0),
+            Ok(true)
+        );
+        alice
+    };
+    assert_eq!(
+        after(E_SHORT - 1).actions(),
+        [entry_watch(LegId::Long), entry_watch(LegId::Short)]
+    );
+    let mut late = after(E_SHORT);
+    assert_eq!(late.actions(), [entry_watch(LegId::Long)]);
+    assert_eq!(late.summary().short, LegEnd::LeftOpen);
+    assert_eq!(late.apply(&gone(LegId::Short), T0), Ok(true));
+    assert_eq!(late.summary().short, LegEnd::Reclaimed);
+}
+
 #[test]
 fn funders_reclaim_only_from_expiry_plus_skew() {
     for (role, leg, intent, steps, reclaim) in [
