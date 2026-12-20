@@ -299,6 +299,11 @@ fn templates_outside_the_user_block_profiles_are_refused() {
         abi::reclaim(&[1; 32]),
     );
     assert!(account.sign(send.clone()).is_ok());
+    let largest = Template {
+        data: vec![0; block::MAX_DATA],
+        ..send.clone()
+    };
+    assert!(account.sign(largest).is_ok());
     let receive = Template::receive(position(2), [8; 32]);
     assert!(account.sign(receive.clone()).is_ok());
     let refused = [
@@ -383,11 +388,18 @@ fn amounts_render_in_base_ten() {
 
 /// Serve one canned JSON-RPC body per connection and return the requests.
 fn serve(responses: Vec<String>) -> (String, thread::JoinHandle<Vec<Value>>) {
+    serve_statuses(responses.into_iter().map(|body| ("200 OK", body)).collect())
+}
+
+/// As `serve`, with the HTTP status of each answer.
+fn serve_statuses(
+    responses: Vec<(&'static str, String)>,
+) -> (String, thread::JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
-        for response in responses {
+        for (status, response) in responses {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
             let mut length = 0;
@@ -409,7 +421,7 @@ fn serve(responses: Vec<String>) -> (String, thread::JoinHandle<Vec<Value>>) {
             let response = response.replace("\"ID\"", &id.to_string());
             write!(
                 reader.get_mut(),
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{response}",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{response}",
                 response.len()
             )
             .unwrap();
@@ -450,6 +462,43 @@ fn the_client_waits_for_a_momentum_height() {
             .iter()
             .all(|request| request["method"] == "ledger.getFrontierMomentum")
     );
+}
+
+/// The genesis hash comes from one momentum at height 1, and a momentum at a
+/// height only from one at that height: the network check and the chain
+/// watch compare these hashes.
+#[test]
+fn the_client_reads_momentums_only_at_the_height_asked_for() {
+    let at = |height: u64, byte: u8| {
+        json!({"chainIdentifier": 69, "hash": encode::hex(&[byte; 32]),
+               "height": height, "timestamp": 1765300000})
+    };
+    let list = |momentums: Vec<Value>| result(json!({"count": momentums.len(), "list": momentums}));
+    let (url, server) = serve(vec![
+        list(vec![at(1, 0x11)]),
+        list(vec![at(2, 0x22)]),
+        list(vec![at(1, 0x11), at(2, 0x22)]),
+        list(vec![]),
+        list(vec![at(7, 0x77)]),
+        list(vec![at(8, 0x88)]),
+        list(vec![]),
+    ]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    assert_eq!(client.genesis_hash().unwrap(), [0x11; 32]);
+    for _ in 0..3 {
+        assert!(matches!(client.genesis_hash(), Err(NomError::Response)));
+    }
+    assert_eq!(client.momentum_hash_at(7).unwrap(), Some([0x77; 32]));
+    assert_eq!(client.momentum_hash_at(7).unwrap(), None);
+    assert_eq!(client.momentum_hash_at(7).unwrap(), None);
+    let requests = server.join().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["method"] == "ledger.getMomentumsByHeight")
+    );
+    assert_eq!(requests[0]["params"], json!([1, 1]));
+    assert_eq!(requests[4]["params"], json!([7, 1]));
 }
 
 #[test]
@@ -590,17 +639,31 @@ fn client_publishes_signed_blocks_and_checks_the_envelope() {
             .with_fused_plasma(73500),
         )
         .unwrap();
-    let (url, server) = serve(vec![
-        result(Value::Null),
-        rpc_error("account-block previous hash mismatch"),
-        json!({"jsonrpc": "2.0", "id": 999, "result": null}).to_string(),
-        "not json".to_owned(),
+    // A publication succeeds only on a JSON-RPC 2.0 answer to this request
+    // whose result is null, sent with status 200.
+    let ok = "200 OK";
+    let (url, server) = serve_statuses(vec![
+        (ok, result(Value::Null)),
+        (ok, rpc_error("account-block previous hash mismatch")),
+        (
+            ok,
+            json!({"jsonrpc": "2.0", "id": 999, "result": null}).to_string(),
+        ),
+        (ok, "not json".to_owned()),
+        (
+            ok,
+            json!({"jsonrpc": "1.0", "id": "ID", "result": null}).to_string(),
+        ),
+        (ok, result(json!("accepted"))),
+        ("500 Internal Server Error", result(Value::Null)),
     ]);
     let client = NomClient::new(&url, Limits::default()).unwrap();
     client.publish(&block).unwrap();
     assert!(matches!(client.publish(&block), Err(NomError::Rpc { .. })));
-    assert!(matches!(client.publish(&block), Err(NomError::Response)));
-    assert!(matches!(client.publish(&block), Err(NomError::Response)));
+    for _ in 0..4 {
+        assert!(matches!(client.publish(&block), Err(NomError::Response)));
+    }
+    assert!(matches!(client.publish(&block), Err(NomError::Status(500))));
     let requests = server.join().unwrap();
     assert_eq!(requests[0]["method"], "ledger.publishRawTransaction");
     assert_eq!(requests[0]["params"], json!([block.rpc_json()]));

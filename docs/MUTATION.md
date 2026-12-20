@@ -34,7 +34,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
 | `http` | Reading a node's response; URL and header rules | 26 | 17 | 26 | 0 | #134 |
 | `tcp` | The TCP transport's limits and allow list | 13 | 7 | 12 | 1 | #135 |
-| | | 167 | 109 | 159 | 8 | |
+| `nom` | The NoM client's reading of a node's answers, block templates, the parsers of hex, Bech32 and amount fields, the Unlock decoder and the runtime's reading of an Unlock | 48 | 30 | 47 | 1 | #137 |
+| | | 215 | 139 | 206 | 9 | |
 
 ## What the sweeps found
 
@@ -44,6 +45,7 @@ The most important:
 - **v1b's NoM entry check:** no test changed v1b's NoM entry, so `v1b::entry_matches` could have dropped any of its eight fields unseen. Alice's Unlock of that entry reveals `t`.
 - **Alice's v1b unlock deadline:** `confirm` could have been dropped from it. Her last Unlock would then confirm after `E`, where the contract refuses it although it still reveals `t`.
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
+- **A node's answers:** no test gave the parsers of hex, Bech32 or amount fields a malformed value. Without the bound on its digits, the amount 2^256 + 1 would have read as 1. Nor did a test refuse an answer with another HTTP status or JSON-RPC version, or a genesis momentum at another height.
 
 Some tests did not reach the check they named:
 - The FIFO in the passphrase test had mode 0644, so the permission check refused it before the file-type check.
@@ -59,4 +61,5 @@ Some tests did not reach the check they named:
 | `limits` V4: Ed25519 `verify` for `verify_strict` | It does not compile without a trait import. |
 | `files` K10: a sealed key file's role against its document's | The role is in the additional data of the XChaCha20-Poly1305 encryption, so changing it fails decryption. Only a file sealed with the passphrase could reach the check. |
 | `files` K19: the mailbox's file-type check | Reading a FIFO or a directory without blocking gives no message either. |
+| `nom` A4: the Unlock decoder's refusal of a word of 2^63 or more | On a 64-bit host, an offset or a length that large already reaches past the call data, so the read fails anyway. |
 | `tcp` T7: the time budget of one `receive` | One address's connections share `CONNECTION_BUDGET`, so reaching it needs connections from more source addresses than a test host has. |
