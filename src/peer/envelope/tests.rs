@@ -91,6 +91,30 @@ fn every_field_is_covered_by_the_signature() {
     );
 }
 
+/// The signed form is part of envelope version 1: a peer that signs
+/// differently cannot talk to this one. Ed25519 signatures are
+/// deterministic, so these pin the domain tag, the order of the signed
+/// fields, the agreement digest of each profile and the body's canonical
+/// encoding. The values come from this implementation: they show a change
+/// of the form, not that the form is right.
+#[test]
+fn the_signed_form_of_version_1_is_pinned() {
+    for (agreement, expected) in [
+        (
+            terms(),
+            "275a6a9c2a661f977b86719f4ce6a0d97008609545e26958967712c53784afc14fe030e714d74bbcd8197780e8e950b525bd585e03697b7fd92cee4dc0e05f08",
+        ),
+        (
+            Terms::V1b(bitcoin_agreement()),
+            "f748432a9d021a9e016d861f4fd4e48e3eb482bac646e6eb94692ed06d9b8667a7ba88f418eac74394fae7c85e26b177c9b0151e1f3c42cefb20d321992de706",
+        ),
+    ] {
+        let accept =
+            Envelope::seal(&identity(Role::Bob), &agreement, Role::Bob, 7, Body::Accept).unwrap();
+        assert_eq!(crate::nom::encode::hex(&accept.signature), expected);
+    }
+}
+
 #[test]
 fn offers_come_from_alice_and_carry_the_agreement() {
     let agreement = terms();

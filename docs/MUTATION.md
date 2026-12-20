@@ -36,7 +36,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `tcp` | The TCP transport's limits and allow list | 13 | 7 | 12 | 1 | #135 |
 | `nom` | The NoM client's reading of a node's answers, block templates, the parsers of hex, Bech32 and amount fields, the Unlock decoder and the runtime's reading of an Unlock | 48 | 30 | 47 | 1 | #137 |
 | `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list | 19 | 2 | 18 | 1 | #138 |
-| | | 234 | 141 | 224 | 10 | |
+| `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
+| | | 245 | 147 | 235 | 10 | |
 
 ## What the sweeps found
 
@@ -46,6 +47,7 @@ The most important:
 - **v1b's NoM entry check:** no test changed v1b's NoM entry, so `v1b::entry_matches` could have dropped any of its eight fields unseen. Alice's Unlock of that entry reveals `t`.
 - **Alice's v1b unlock deadline:** `confirm` could have been dropped from it. Her last Unlock would then confirm after `E`, where the contract refuses it although it still reveals `t`.
 - **The Offer's cards:** no unit test reached `names_cards`, by which Bob takes an Offer only for the two cards he holds. The runtime checks a party's own keys against its keystore, so for Alice's identity, account, adaptor point and keys this is Bob's only check.
+- **The envelope's signed form:** nothing pinned it. Opening an envelope refuses a changed version, session, agreement or sender before the signature is checked, so the tag or one of these fields could have dropped out of the signed bytes unseen. The engine would still have talked to itself, but no longer to another peer of version 1.
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
 - **A node's answers:** no test gave the parsers of hex, Bech32 or amount fields a malformed value. Without the bound on its digits, the amount 2^256 + 1 would have read as 1. Nor did a test refuse an answer with another HTTP status or JSON-RPC version, or a genesis momentum at another height.
 
