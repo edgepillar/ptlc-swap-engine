@@ -57,14 +57,18 @@ fn bob_fund_deadline() -> i64 {
     *DEADLINE.get_or_init(|| agreement().bob_fund_deadline())
 }
 
-#[test]
-fn alice_reclaims_when_bob_never_funds() {
-    let mut sim = Sim::new(START);
-    // Bob's runtime stops whenever it would fund, until his deadline passed.
+/// Bob's runtime stops whenever it would fund, until his deadline passed.
+fn bob_never_funds(sim: &mut Sim) {
     sim.bob.offline = |actions, now| {
         now < bob_fund_deadline()
             && actions.contains(&Action::Publish(Publish::Create { leg: LegId::Short }))
     };
+}
+
+#[test]
+fn alice_reclaims_when_bob_never_funds() {
+    let mut sim = Sim::new(START);
+    bob_never_funds(&mut sim);
     sim.run(UNTIL);
     assert!(sim.done());
     assert_eq!(
@@ -258,6 +262,12 @@ fn crash_everywhere(configure: fn(&mut Sim)) {
 #[test]
 fn every_crash_point_still_settles() {
     crash_everywhere(|_| {});
+}
+
+/// Bob never funds, and Alice reclaims (`alice_reclaims_when_bob_never_funds`).
+#[test]
+fn every_crash_point_still_reclaims_when_bob_never_funds() {
+    crash_everywhere(bob_never_funds);
 }
 
 #[test]

@@ -18,7 +18,7 @@ The engine follows the MVP plan in `docs/MVP_PLAN.md`:
 | M1 | Agreements, peer messages, the v1a state machines and a write-ahead session journal |
 | M2 | Runtime, keystore, directory mailbox and the `ptlc-swap` command |
 | M3 | v1b state machines and a Bitcoin Core client |
-| M4 | A kill harness that aborts either party at every journal write |
+| M4 | A kill harness that aborts either party at every journal write of a settlement, and after its prepared refund |
 | M5 | TCP transport and `make demo-v1a` / `make demo-v1b` |
 
 Every milestone is accepted against an upstream go-zenon devnet. v1b is also accepted against Bitcoin Core regtest.
@@ -54,6 +54,8 @@ Later reviews, of the command, the payouts, the node reads, the checks of peer i
 Bob refuses a coinbase as Alice's funding, since its output matures only after 100 blocks. His claim and Alice's refund go out at the fee the agreement fixed, even above Bitcoin Core's default fee-rate ceiling, alone or in a package. A runtime needs Bitcoin Core 28.0 or later, whose `submitpackage` can lift that ceiling. A devnet run passes only if every test binary passed at least one test, and the workflow pulls its base images by pinned digest.
 
 A check of the locked crates against published advisories moved serde_json to 1.0.157: before it, a node's answer nested through serde_json's private RawValue key could overflow the stack. The live tests no longer use a devnet pillar's producing address, whose node sends blocks from it on its own, and `devnet-fuse` waits for the momentum after genesis, since a new devnet's nodes drop a block that acknowledges genesis.
+
+The kill harness now aborts each v1b party at every journal write of a settlement. It used to stop at the 14th, so Bob's 15th and last write was never interrupted, and it now fails if its range no longer reaches the end of a settlement. The models of both profiles crash each party at every write of a settlement, of a refund, and of a swap Bob never funds.
 
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 

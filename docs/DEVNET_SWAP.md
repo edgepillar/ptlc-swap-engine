@@ -230,6 +230,8 @@ The script records each test binary's exit status beside its log. A suite passes
 
 Either way the abort comes after a durable write and before the action that follows. The harness then starts `run` again and checks that every job still ends in settlement or in the expected refunds. With a regtest node configured, it runs the same jobs for v1b.
 
+Each role is aborted once after each write `run` makes in an uninterrupted settlement, and after two more as a margin: up to 14 in v1a, where each role writes 12, and up to 17 in v1b, where Alice writes 14 and Bob 15. A full run fails if a role's last job reaches its abort point, since the writes after it would go uninterrupted. In the refund job, Bob is aborted right after he journals his Reclaim, and Alice right after she journals her Reclaim or Bitcoin refund. The in-memory models of both profiles crash each party after every write of a settlement, of a refund, and of a swap Bob never funds (`every_crash_point_still_*`, `every_v1b_crash_point_still_*`).
+
 ## Remote nodes
 
 A build with the `tls` feature (`cargo build --release --features tls`) also takes `https://` node URLs. Each needs the SHA-256 digest of the node's certificate in DER form, computed where the certificate file is:

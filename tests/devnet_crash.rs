@@ -54,8 +54,18 @@ use ptlc_swap_engine::{
 
 const BINARY: &str = env!("CARGO_BIN_EXE_ptlc-swap");
 const ONE: u128 = 100_000_000;
-/// Records per role in an uninterrupted settlement, with a margin.
-const SETTLEMENT_RECORDS: usize = 14;
+/// The journal writes each role is aborted after, one job each: those of
+/// an uninterrupted settlement and two more. A full run checks that the
+/// last job of each role settles without reaching its point, so the jobs
+/// cover every write.
+fn settlement_records(profile: Profile) -> usize {
+    match profile {
+        // Each role writes 12.
+        Profile::V1a => 14,
+        // Alice writes 14 and Bob 15.
+        Profile::V1b => 17,
+    }
+}
 
 fn unix_now() -> i64 {
     SystemTime::now()
@@ -576,25 +586,29 @@ fn jobs() -> Vec<Job> {
     profiles().into_iter().flat_map(profile_jobs).collect()
 }
 
+/// Abort `role` after its `count`-th journal write; both legs still settle.
+fn records_job(profile: Profile, role: Role, count: usize) -> Job {
+    Job {
+        profile,
+        abort: (
+            role,
+            vec!["--abort-after-records".into(), count.to_string()],
+        ),
+        second_abort: None,
+        late_short_funded: false,
+        expected: ["long redeemed, short redeemed, done"; 2],
+    }
+}
+
 fn profile_jobs(profile: Profile) -> Vec<Job> {
-    let settled = ["long redeemed, short redeemed, done"; 2];
     let (alice_refund, bob_refund) = match profile {
         Profile::V1a => ("reclaim_long", "reclaim_short"),
         Profile::V1b => ("refund_bitcoin", "reclaim_short"),
     };
     let mut jobs: Vec<Job> = Vec::new();
     for role in [Role::Alice, Role::Bob] {
-        for count in 1..=SETTLEMENT_RECORDS {
-            jobs.push(Job {
-                profile,
-                abort: (
-                    role,
-                    vec!["--abort-after-records".into(), count.to_string()],
-                ),
-                second_abort: None,
-                late_short_funded: false,
-                expected: settled,
-            });
+        for count in 1..=settlement_records(profile) {
+            jobs.push(records_job(profile, role, count));
         }
     }
     jobs.push(Job {
@@ -703,12 +717,44 @@ fn every_journal_write_survives_an_abort() {
     assert_eq!(outcomes.len(), total);
     let reached = outcomes.iter().filter(|(_, aborts)| *aborts > 0).count();
     println!("{reached} of {total} jobs aborted at their point");
-    // In a full run, every write of an uninterrupted settlement is reached.
+    // In a full run, every write of an uninterrupted settlement is reached:
+    // each role's last job settles before its abort point.
     if env::var("PTLC_CRASH_JOBS").is_err() {
-        let profiles = profiles().len();
+        let profiles = profiles();
         assert!(
-            reached >= 20 * profiles,
+            reached >= 20 * profiles.len(),
             "only {reached} jobs reached their abort point"
         );
+        let aborts = |job: Job| {
+            let name = job.name();
+            outcomes
+                .iter()
+                .find(|(done, _)| *done == name)
+                .map(|(_, aborts)| *aborts)
+        };
+        for profile in profiles {
+            for role in [Role::Alice, Role::Bob] {
+                let last = settlement_records(profile);
+                let deepest = (1..=last)
+                    .filter(|&count| {
+                        aborts(records_job(profile, role, count)).is_some_and(|aborts| aborts > 0)
+                    })
+                    .max()
+                    .unwrap_or(0);
+                println!(
+                    "{} {}: aborted after write {deepest} at most",
+                    profile.name(),
+                    role.name()
+                );
+                assert_eq!(
+                    aborts(records_job(profile, role, last)),
+                    Some(0),
+                    "{} {} reached write {last}, the last its jobs cover: \
+                     raise settlement_records",
+                    profile.name(),
+                    role.name()
+                );
+            }
+        }
     }
 }
