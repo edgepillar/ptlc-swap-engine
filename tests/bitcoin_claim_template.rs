@@ -1,5 +1,5 @@
 use bitcoin::{
-    Block, OutPoint, ScriptBuf, Sequence, Transaction, Witness,
+    Amount, Block, OutPoint, ScriptBuf, Sequence, Transaction, Witness,
     absolute::LockTime,
     consensus::{deserialize, serialize},
     hex::FromHex,
@@ -305,6 +305,18 @@ fn bitcoin_claim_template_requires_the_selected_recipient_and_exact_fee() {
     assert_eq!(
         claim_template::review(&funding, recursive, &serialize(&transaction)),
         Err(Error::Recipient)
+    );
+
+    // A fee of the whole output leaves Bob nothing, even in an output of zero.
+    let whole_output = Terms {
+        fee_sat: profile["amount_sat"].as_u64().unwrap(),
+        ..terms
+    };
+    let mut nothing: Transaction = deserialize(&bytes).unwrap();
+    nothing.output[0].value = Amount::ZERO;
+    assert_eq!(
+        claim_template::review(&funding, whole_output, &serialize(&nothing)),
+        Err(Error::Fee)
     );
 }
 
