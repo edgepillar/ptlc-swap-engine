@@ -503,8 +503,12 @@ mod tcp {
     };
 
     use super::*;
-    use crate::runtime::tcp::{
-        CONNECTION_BUDGET, RECEIVE_BUDGET, REPEAT_BUDGET, TIMEOUT, TcpTransport,
+    use crate::{
+        peer::envelope::MAX_ENVELOPE,
+        runtime::tcp::{
+            CONNECTION_BUDGET, MAX_ENVELOPES, MAX_LINES, RECEIVE_BUDGET, REPEAT_BUDGET, TIMEOUT,
+            TcpTransport,
+        },
     };
 
     /// More idle connections than one round could read at a full budget
@@ -749,6 +753,92 @@ mod tcp {
             .accept_only(vec![elsewhere, local]);
         deliver(&bob_address, &accept);
         assert_eq!(receive_until(&mut bob, 1), [accept]);
+    }
+
+    /// On a dual-stack listener an IPv4 peer arrives under its IPv4-mapped
+    /// IPv6 address, and still matches its IPv4 entry in the allow list.
+    #[test]
+    fn an_ipv4_peer_of_a_dual_stack_listener_matches_its_entry() {
+        let Ok(listener) = TcpListener::bind("[::]:0") else {
+            return;
+        };
+        let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        if TcpStream::connect(&address).is_err() {
+            // The host keeps IPv6 sockets to IPv6.
+            return;
+        }
+        let mut bob = TcpTransport::new(listener, "127.0.0.1:9")
+            .unwrap()
+            .accept_only(vec!["127.0.0.1".parse().unwrap()]);
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        deliver(&address, &accept);
+        assert!(receive_until(&mut bob, 1).contains(&accept));
+    }
+
+    /// One connection that writes `lines` copies of `envelope`.
+    fn deliver_lines(address: &str, envelope: &Envelope, lines: usize) {
+        let mut line = envelope.to_json().unwrap();
+        line.push(b'\n');
+        let mut stream = TcpStream::connect(address).unwrap();
+        for _ in 0..lines {
+            stream.write_all(&line).unwrap();
+        }
+    }
+
+    /// One connection gives at most [`MAX_LINES`] envelopes, and the bytes
+    /// of that many full envelopes: a line it sends past them is not read.
+    #[test]
+    fn one_connection_gives_a_bounded_number_of_envelopes_and_bytes() {
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        deliver_lines(&bob_address, &accept, MAX_LINES + 4);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(bob.receive().unwrap().len(), MAX_LINES);
+
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let line = accept.to_json().unwrap();
+        let writer = thread::spawn(move || {
+            let mut stream = TcpStream::connect(&bob_address).unwrap();
+            // One line as long as every byte the connection may send, then
+            // a genuine envelope.
+            let junk = vec![b'x'; MAX_LINES * (MAX_ENVELOPE + 1)];
+            let _ = stream.write_all(&junk);
+            let _ = stream.write_all(b"\n");
+            let _ = stream.write_all(&line);
+            let _ = stream.write_all(b"\n");
+        });
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(bob.receive().unwrap(), []);
+        writer.join().unwrap();
+    }
+
+    /// One `receive` takes at most [`MAX_ENVELOPES`] envelopes. A connection
+    /// it no longer has room for waits in the backlog for the next call,
+    /// and one it has partial room for gives only that much.
+    #[test]
+    fn one_receive_takes_at_most_max_envelopes() {
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let full = MAX_ENVELOPES / MAX_LINES;
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        for _ in 0..=full {
+            deliver_lines(&bob_address, &accept, MAX_LINES);
+        }
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(bob.receive().unwrap().len(), MAX_ENVELOPES);
+        assert_eq!(bob.receive().unwrap().len(), MAX_LINES);
+
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        for _ in 1..full {
+            deliver_lines(&bob_address, &accept, MAX_LINES);
+        }
+        deliver_lines(&bob_address, &accept, MAX_LINES - 6);
+        deliver_lines(&bob_address, &accept, MAX_LINES);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(bob.receive().unwrap().len(), MAX_ENVELOPES);
     }
 
     /// Idle connections from one address use up only that address's read

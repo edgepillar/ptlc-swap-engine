@@ -92,6 +92,15 @@ A seventh sweep tried the HTTP client's reading of responses and its URL and hea
 
 The tests now catch all nine.
 
+An eighth sweep tried the TCP transport's limits. The tests caught 7 of 13 mutants. New tests catch five of the misses:
+- the envelopes one connection gives;
+- the bytes one connection gives;
+- the cap on envelopes in one `receive`, with a connection beyond it left in the backlog;
+- trimming a connection to the room left;
+- an IPv4 peer of a dual-stack listener matching its allow-list entry.
+
+The last miss drops the time budget of one `receive`. Testing it needs connections from more source addresses than a test host has.
+
 `docs/MVP_PLAN.md` records the outcomes of the plan's devnet assumptions. `docs/SAFETY.md` states what the engine guarantees, the assumptions behind those guarantees, where the code enforces them, and its known limitations. `docs/TESTNET_PLAN.md` lists what a public test network still needs, with the decisions that are still open.
 
 ## Layout

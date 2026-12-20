@@ -49,7 +49,7 @@ use crate::peer::envelope::{Envelope, MAX_ENVELOPE};
 
 /// Envelopes accepted from one connection. A session has fewer than ten
 /// messages; this keeps one connection's input near one MiB.
-const MAX_LINES: usize = 16;
+pub const MAX_LINES: usize = 16;
 /// Connections accepted in one `receive` call.
 pub const MAX_CONNECTIONS: usize = 256;
 /// The longest the connections from one address are read in one `receive`
