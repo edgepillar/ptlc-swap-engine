@@ -316,26 +316,38 @@ fn seconds(margin: u64) -> i64 {
     margin as i64
 }
 
-/// The Bitcoin networks the MVP runs on: local development networks only.
+/// The Bitcoin networks the engine accepts: never mainnet.
 ///
-/// Each network names its address encoding and the chain name a node
-/// reports. The runtime takes both from the agreement, so supporting another
-/// network means adding a variant here.
+/// Each network names its address encoding, the chain name a node reports
+/// and how far its median time past may lead the clocks. The runtime takes
+/// them from the agreement, so supporting another network means adding a
+/// variant here.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BitcoinNetwork {
+    /// A private chain of the parties' own, for development.
     #[default]
     Regtest,
+    /// A test chain whose blocks its signers must sign. Every signet, public
+    /// or private, has the same genesis block and address encoding, so an
+    /// agreement does not say which one it is for. Parties whose nodes are
+    /// on different signets never see each other's transactions.
+    Signet,
 }
+
+/// Bitcoin Core accepts a block whose timestamp is at most this many seconds
+/// ahead of its own clock (`MAX_FUTURE_BLOCK_TIME`).
+const MAX_FUTURE_BLOCK_TIME: i64 = 7_200;
 
 impl BitcoinNetwork {
     /// Every network the engine accepts.
-    pub const ALL: [Self; 1] = [Self::Regtest];
+    pub const ALL: [Self; 2] = [Self::Regtest, Self::Signet];
 
     /// The `bitcoin` crate's network, for address encoding.
     pub fn network(self) -> ::bitcoin::Network {
         match self {
             Self::Regtest => ::bitcoin::Network::Regtest,
+            Self::Signet => ::bitcoin::Network::Signet,
         }
     }
 
@@ -343,7 +355,24 @@ impl BitcoinNetwork {
     pub fn chain(self) -> &'static str {
         match self {
             Self::Regtest => "regtest",
+            Self::Signet => "signet",
         }
+    }
+
+    /// How far the median time past may run ahead of the clocks, in seconds.
+    /// Whoever sets most of the last eleven block timestamps can push it as
+    /// far ahead as nodes accept a block. On regtest the parties mine the
+    /// blocks themselves, and their fixtures keep shorter windows.
+    pub fn median_time_lead(self) -> i64 {
+        match self {
+            Self::Regtest => 0,
+            Self::Signet => MAX_FUTURE_BLOCK_TIME,
+        }
+    }
+
+    /// For serde: regtest is the default, and left out where it is optional.
+    pub(crate) fn is_regtest(&self) -> bool {
+        *self == Self::Regtest
     }
 }
 
@@ -489,7 +518,7 @@ impl BitcoinAgreement {
         }
         // Bob must be able to answer a NoM Unlock confirmed just before `E`
         // with a claim confirmed before Alice's refund becomes valid.
-        if self.nom.expiry + seconds(confirm) + seconds(btc_window) > i64::from(leg.locktime) {
+        if self.nom.expiry + seconds(confirm) + seconds(btc_window) > self.earliest_refund() {
             return Err(E::Expiry);
         }
         Ok(())
@@ -514,6 +543,7 @@ impl BitcoinAgreement {
         let leg = &self.bitcoin;
         bytes.push(match leg.network {
             BitcoinNetwork::Regtest => 1,
+            BitcoinNetwork::Signet => 2,
         });
         bytes.extend(leg.genesis);
         bytes.extend(leg.alice_key);
@@ -552,6 +582,13 @@ impl BitcoinAgreement {
         let leg = &self.bitcoin;
         crate::bitcoin::Contract::new(leg.alice_key, leg.bob_key, leg.locktime, leg.amount_sat)
             .expect("a validated Bitcoin leg")
+    }
+
+    /// The earliest time, by the clocks, at which Alice's refund can become
+    /// valid: once the median time past exceeds `L`, less the time it may
+    /// run ahead.
+    pub fn earliest_refund(&self) -> i64 {
+        i64::from(self.bitcoin.locktime) - self.bitcoin.network.median_time_lead()
     }
 
     /// Alice funds Bitcoin only before this time: her funding must confirm

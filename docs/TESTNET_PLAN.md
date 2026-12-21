@@ -12,12 +12,14 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 ## 1. Network enablement
 
 **State.**
-- `BitcoinNetwork` has one variant, `regtest`. The runtime checks the chain name and genesis that `bitcoind` reports.
+- `BitcoinNetwork` has two variants, `regtest` and `signet`. The runtime checks the chain name and genesis that `bitcoind` reports, and refuses a signet node that is still downloading the chain.
+- Each party's card names the network of its Bitcoin address, and an Offer is made and taken only if both match the terms.
+- `make demo-v1b` with `DEMO_BITCOIN=signet` settles a swap on a private signet that connects to no other node. Nothing has run on a public network.
 - The NoM side refuses chain identifier 1 (mainnet) and any genesis other than the agreement's.
 
-**Design.** Add `signet` and `testnet4` variants, with their address encoding and chain names. Keep mainnet refused on both chains.
+**Design.** Each network is a variant with its address encoding, chain name and clock lead. Mainnet stays refused on both chains. A `testnet4` variant comes later, if at all: its blocks may have minimum difficulty when their timestamps run ahead, so its clock is a poorer base for `L`, and its addresses are spelled like signet's.
 
-**Before enabling.** A miner that sets most of the last eleven Bitcoin block timestamps can push the median time past up to about two hours ahead of the clocks, since nodes accept timestamps up to two hours in the future. Alice's refund would then open early, while Bob's claim window is measured against `E`. Agreements on a public network need `L - E >= 7200 + confirm + btc_window`, enforced in the agreement checks or as a floor on Bob's `answer_at_least`. An independent review of the session machines found this; regtest fixtures keep their shorter windows.
+**The clock lead.** A miner that sets most of the last eleven Bitcoin block timestamps can push the median time past up to about two hours ahead of the clocks, since nodes accept timestamps up to two hours in the future. Alice's refund would then open early, while Bob's claim window is measured against `E`. So a signet agreement is valid only with `L - E >= 7200 + confirm + btc_window`, and Bob's `answer_at_least` counts the time up to `L - 7200`. An independent review of the session machines found this. Regtest keeps its shorter windows.
 
 **Unresolved.**
 - Whether and when the engine may run on a public test network. Such a run broadcasts transactions that others can see.

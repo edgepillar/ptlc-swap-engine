@@ -19,10 +19,10 @@
 //!   recipient's Unlock sends are read and fed to the session as events.
 //!
 //! Each round also receives the PTLC contract's payouts and refunds to the
-//! account. The MVP runs on local development networks only: it refuses
-//! chain identifier 1, a node on another chain or genesis than the agreement
-//! names, and a block that would need more proof of work than
-//! [`pow::MAX_DIFFICULTY`].
+//! account. It refuses NoM mainnet, chain identifier 1, and a node on
+//! another chain or genesis than the agreement names, which for Bitcoin can
+//! only be regtest or signet. It also refuses a block that would need more
+//! proof of work than [`pow::MAX_DIFFICULTY`].
 //!
 //! A block that the account's fused plasma cannot pay for carries proof of
 //! work instead. The search runs on every core before the block is journaled.
@@ -72,7 +72,7 @@ use crate::{
         v1b::{self, BitcoinError},
     },
 };
-use keystore::Keystore;
+use keystore::{BitcoinOutput, Keystore};
 use mailbox::Transport;
 
 /// The first four bytes of the PTLC contract's Unlock call data.
@@ -151,6 +151,9 @@ pub enum RuntimeError {
     /// The Bitcoin node is older than [`crate::btc::MIN_VERSION`]; its
     /// release number is given.
     BitcoinVersion(u64),
+    /// The Bitcoin node is still downloading the chain, so it does not know
+    /// the newest blocks.
+    BitcoinSyncing,
 }
 
 impl RuntimeError {
@@ -401,7 +404,11 @@ fn keys_match(keys: &Keystore, terms: &Terms, role: Role) -> bool {
                 Role::Bob => (leg.bob_key, leg.bob_output_key),
             };
             keys.bitcoin().verification_key().to_bytes() == key
-                && keys.bitcoin_output_key() == Some(output)
+                && keys.bitcoin_output()
+                    == Some(BitcoinOutput {
+                        network: leg.network,
+                        key: output,
+                    })
         }
     };
     keys.role() == role
@@ -2667,7 +2674,8 @@ pub(crate) fn fee_limit(intent: Intent) -> FeeLimit {
 /// Refuse a NoM node on mainnet, or on another chain or genesis than the
 /// agreement names, and for v1b a Bitcoin node on another network or
 /// genesis. A runtime also refuses a Bitcoin node whose transaction index
-/// is not ready, or one older than [`crate::btc::MIN_VERSION`].
+/// is not ready, one older than [`crate::btc::MIN_VERSION`], or one that is
+/// still downloading the chain of a network others mine.
 pub(crate) fn check_nodes(
     terms: &Terms,
     client: &NomClient,
@@ -2683,7 +2691,8 @@ pub(crate) fn check_nodes(
     }
     if let Terms::V1b(agreement) = terms {
         let node = bitcoin.ok_or(RuntimeError::Network)?;
-        if node.chain_info()?.chain != agreement.bitcoin.network.chain()
+        let (info, network) = (node.chain_info()?, agreement.bitcoin.network);
+        if info.chain != network.chain()
             || node.genesis_hash()? != agreement.bitcoin.genesis
             || (index && !node.transaction_index_ready()?)
         {
@@ -2693,6 +2702,10 @@ pub(crate) fn check_nodes(
             let version = node.version()?;
             if version < crate::btc::MIN_VERSION {
                 return Err(RuntimeError::BitcoinVersion(version));
+            }
+            // On regtest, the flag says only that no recent block was mined.
+            if info.syncing && !network.is_regtest() {
+                return Err(RuntimeError::BitcoinSyncing);
             }
         }
     }

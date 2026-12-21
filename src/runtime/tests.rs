@@ -9,13 +9,14 @@ use std::{
 use bitcoin::secp256k1::PublicKey;
 
 use super::{
-    keystore::{Keystore, KeystoreError},
+    keystore::{BitcoinOutput, Card, Keystore, KeystoreError},
     mailbox::{Mailbox, Transport},
 };
 use crate::{
     peer::envelope::Envelope,
     session::{
         LegId, Role,
+        agreement::BitcoinNetwork,
         message::{AbortReason, Body},
         tests::{LONG_ID, agreement, directory, identity, pre_signature, terms},
         v1a,
@@ -242,7 +243,11 @@ fn a_v1b_session_needs_the_keystore_s_output_key() {
     use crate::session::{agreement::Terms, tests::bitcoin_swap::bitcoin_agreement};
 
     const OUTPUT: [u8; 32] = [0x73; 32];
-    let bob = Keystore::generate(&directory(), Role::Bob, &SEED, Some(OUTPUT)).unwrap();
+    let output = BitcoinOutput {
+        network: BitcoinNetwork::Regtest,
+        key: OUTPUT,
+    };
+    let bob = Keystore::generate(&directory(), Role::Bob, &SEED, Some(output)).unwrap();
     let card = bob.card();
     let mut agreement = bitcoin_agreement();
     agreement.bob.identity = card.identity;
@@ -257,6 +262,10 @@ fn a_v1b_session_needs_the_keystore_s_output_key() {
     let mut elsewhere = agreement.clone();
     elsewhere.bitcoin.bob_output_key = [0x74; 32];
     assert!(!super::keys_match(&bob, &Terms::V1b(elsewhere), Role::Bob));
+    // The same key on another network is not the address he gave.
+    let mut signet = agreement.clone();
+    signet.bitcoin.network = BitcoinNetwork::Signet;
+    assert!(!super::keys_match(&bob, &Terms::V1b(signet), Role::Bob));
     let unset = Keystore::generate(&directory(), Role::Bob, &SEED, None).unwrap();
     let mut other = agreement;
     other.bob.identity = unset.card().identity;
@@ -322,6 +331,41 @@ fn keystore_secrets_have_one_spelling() {
     ));
     fs::write(&file, &text).unwrap();
     assert!(Keystore::open(&folder).is_ok());
+}
+
+/// A keystore and its card keep the network of the Bitcoin address. Regtest
+/// is left out, so files and cards from before the field read as regtest.
+#[test]
+fn a_card_names_the_network_of_its_bitcoin_address() {
+    for (network, name) in [
+        (BitcoinNetwork::Regtest, None),
+        (BitcoinNetwork::Signet, Some("signet")),
+    ] {
+        let output = BitcoinOutput {
+            network,
+            key: [0x73; 32],
+        };
+        let folder = directory();
+        let card = Keystore::generate(&folder, Role::Bob, &SEED, Some(output))
+            .unwrap()
+            .card();
+        assert_eq!(card.bitcoin_output(), Some(output));
+        let reopened = Keystore::open(&folder).unwrap();
+        assert_eq!(reopened.bitcoin_output(), Some(output));
+        assert_eq!(reopened.card(), card);
+        let file = fs::read(folder.join("keys-v1.json")).unwrap();
+        for json in [
+            serde_json::from_slice::<serde_json::Value>(&file).unwrap(),
+            serde_json::to_value(&card).unwrap(),
+        ] {
+            let named = json.get("bitcoin_network").and_then(|name| name.as_str());
+            assert_eq!(named, name);
+        }
+        let read = serde_json::from_value::<Card>(serde_json::to_value(&card).unwrap());
+        assert_eq!(read.unwrap(), card);
+    }
+    let unset = Keystore::generate(&directory(), Role::Bob, &SEED, None).unwrap();
+    assert_eq!(unset.card().bitcoin_output(), None);
 }
 
 #[test]
@@ -2791,13 +2835,17 @@ mod fake_node {
     /// chains: NoM mainnet even when the agreement names it, another NoM
     /// chain or genesis, and for v1b a missing Bitcoin node, another
     /// Bitcoin network or genesis, a transaction index still syncing, or a
-    /// release older than [`MIN_VERSION`]. A recheck needs no index, so it
-    /// asks for neither the index nor the release.
+    /// release older than [`MIN_VERSION`], or on signet a node that is still
+    /// downloading the chain. A recheck needs no index, so it asks for
+    /// neither the index nor the release.
     #[test]
     fn nodes_off_the_agreed_chains_are_refused() {
         use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
-        use crate::session::tests::{agreement, bitcoin_swap::bitcoin_agreement};
+        use crate::session::{
+            agreement::BitcoinNetwork,
+            tests::{agreement, bitcoin_swap::bitcoin_agreement},
+        };
 
         let node = Arc::new(Mutex::new(Node::default()));
         let nom = NomClient::new(&serve(node.clone()), Limits::default()).unwrap();
@@ -2886,6 +2934,30 @@ mod fake_node {
             Err(RuntimeError::BitcoinVersion(version)) if version == MIN_VERSION - 1
         ));
         assert!(check(false).is_ok());
+        answer("getnetworkinfo", json!({"version": MIN_VERSION}));
+
+        // Regtest reads as syncing whenever no recent block was mined. A
+        // signet node that says so does not know the newest blocks yet.
+        let mut signet = swap;
+        signet.bitcoin.network = BitcoinNetwork::Signet;
+        let signet = Terms::V1b(signet);
+        let check_signet = |index| check_nodes(&signet, &nom, Some(&bitcoin), index);
+        let info = |chain, syncing| {
+            json!({"chain": chain, "blocks": 200, "mediantime": 1_000,
+                "initialblockdownload": syncing})
+        };
+        answer("getblockchaininfo", info("regtest", true));
+        assert!(check(true).is_ok());
+        assert!(refused(check_signet(true)));
+        answer("getblockchaininfo", info("signet", false));
+        assert!(check_signet(true).is_ok());
+        assert!(refused(check(true)));
+        answer("getblockchaininfo", info("signet", true));
+        assert!(matches!(
+            check_signet(true),
+            Err(RuntimeError::BitcoinSyncing)
+        ));
+        assert!(check_signet(false).is_ok());
     }
 
     /// An own send counts as confirmed only at the agreement's depth: here

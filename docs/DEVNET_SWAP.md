@@ -2,7 +2,7 @@
 
 `ptlc-swap` runs one side of a swap. Each side has its own process, keys, journal and node connections. Two profiles exist:
 - **v1a** swaps NoM for NoM.
-- **v1b** swaps NoM for Bitcoin, on Bitcoin Core regtest.
+- **v1b** swaps NoM for Bitcoin, on Bitcoin Core regtest or signet.
 
 > **Local development networks and synthetic keys only.** The runtime refuses chain identifier 1. It also refuses a node whose chain identifier or genesis momentum differs from the agreement. Keys are kept in a file in the session directory, in plain text unless `--passphrase-file` seals it. The core library still records application use as NO-GO.
 
@@ -21,7 +21,7 @@ GO_ZENON=$HOME/go-zenon make demo-v1b
 3. fuses plasma for Bob with `ptlc-swap devnet-fuse`;
 4. runs both parties through the steps below, over the directory mailbox. With `DEMO_TRANSPORT=tcp`, the parties talk over TCP on two free loopback ports instead, each with `--accept-from 127.0.0.1`.
 
-For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. It needs `docker`, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
+For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. With `DEMO_BITCOIN=signet`, that node runs a private signet instead: anyone may sign its blocks (`-signetchallenge=51`, which is `OP_TRUE`), and it connects to no other node. The demo needs `docker`, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
 
 ## 1. Start a devnet
 
@@ -81,7 +81,7 @@ Bob writes his own limits before any Offer arrives. They are measured against wh
 v1b limits differ in four ways:
 - `receive_sat` gives the satoshis Bob's claim pays him: the output less the fee.
 - `fee_sat_at_least` and `fee_sat_at_most` bound the claim fee. The least keeps the claim relayable; the most limits what goes to miners.
-- `answer_at_least` runs from the NoM expiry `E` to the refund locktime `L`.
+- `answer_at_least` runs from the NoM expiry `E` to the earliest time Alice's refund can become valid. That is the refund locktime `L` on regtest. On signet it is 7,200 seconds before `L`, since the median time past may run that far ahead of the clocks.
 - `bitcoin_confirmations_at_least` gives the least depth of Alice's funding.
 
 ```json
@@ -150,9 +150,9 @@ It never signs a second block for the same step.
 
 ## v1b: NoM to Bitcoin
 
-v1b also needs Bitcoin Core 28.0 or later on regtest with `-txindex=1`. The runtime refuses an older node, because its `submitpackage` does not take `maxfeerate`; the workflow uses 32.1. Alice needs a wallet with mature coins; it funds the Bitcoin output.
+v1b also needs Bitcoin Core 28.0 or later on regtest or signet with `-txindex=1`. The runtime refuses an older node, because its `submitpackage` does not take `maxfeerate`; the workflow uses 32.1. Alice needs a wallet with mature coins; it funds the Bitcoin output.
 
-1. **Keys.** Each `keygen` takes `--bitcoin-address`, a `bcrt1p` address of that party's wallet. Bob's address receives the claim, and Alice's receives the refund. The keystore also holds a fresh Bitcoin key for the output's leaves.
+1. **Keys.** Each `keygen` takes `--bitcoin-address`, a P2TR address of that party's wallet: `bcrt1p...` on regtest, `tb1p...` on signet. The card names a signet address's network, and `offer` and `accept` refuse a card whose address is for another network than the terms. Bob's address receives the claim, and Alice's receives the refund. The keystore also holds a fresh Bitcoin key for the output's leaves.
 2. **Terms.** The terms name the v1b profile:
 
    ```json
@@ -163,9 +163,9 @@ v1b also needs Bitcoin Core 28.0 or later on regtest with `-txindex=1`. The runt
     "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
    ```
 
-   `bitcoin.network` names the Bitcoin network. It is optional, and `regtest`, the only accepted value, is the default. The agreement records the network. The runtime uses it to encode the funding address and to check the chain name that `getblockchaininfo` reports.
+   `bitcoin.network` names the Bitcoin network. It is optional: `regtest`, the default, or `signet`. On signet, `locktime` must be at least 7,200 seconds plus `confirm` and `btc_window` after the NoM expiry. The agreement records the network. The runtime uses it to encode the funding address and to check the chain name that `getblockchaininfo` reports. On signet it also refuses to start while the node is still downloading the chain.
 
-3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie`. A node on another host is reached over TLS: see "Remote nodes" below. Alice also passes `--bitcoin-wallet <name>`. Bob passes it too when he bumps his claim. Either party can bump its own spend (see below).
+3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie` (`<datadir>/signet/.cookie` on signet). A node on another host is reached over TLS: see "Remote nodes" below. Alice also passes `--bitcoin-wallet <name>`. Bob passes it too when he bumps his claim. Either party can bump its own spend (see below).
 
 What the two parties do:
 

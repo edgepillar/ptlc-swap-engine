@@ -46,7 +46,7 @@ use ptlc_swap_engine::{
     runtime::{
         Progress, Runtime,
         bump::Bump,
-        keystore::{Keystore, random},
+        keystore::{BitcoinOutput, Keystore, random},
         mailbox::{Mailbox, Transport},
         recheck,
     },
@@ -117,7 +117,7 @@ fn directory(name: &str) -> PathBuf {
 }
 
 /// A wallet's new P2TR address and its output key.
-fn wallet_key(wallet: &str) -> [u8; 32] {
+fn wallet_output(wallet: &str) -> BitcoinOutput {
     let node = bitcoin(None);
     if node.call("loadwallet", json!([wallet])).is_err() {
         let _ = node.call("createwallet", json!([wallet]));
@@ -133,7 +133,10 @@ fn wallet_key(wallet: &str) -> [u8; 32] {
         .step_by(2)
         .map(|index| u8::from_str_radix(&program[index..index + 2], 16).unwrap())
         .collect();
-    bytes.try_into().unwrap()
+    BitcoinOutput {
+        network: BitcoinNetwork::Regtest,
+        key: bytes.try_into().unwrap(),
+    }
 }
 
 /// Mines a regtest block every two seconds until dropped.
@@ -244,14 +247,14 @@ fn propose_paying(lead: i64, amount_sat: u64, fee_sat: u64) -> Swap {
         &alice_directory,
         Role::Alice,
         &seed("PTLC_DEVNET_ALICE_SEED"),
-        Some(wallet_key("alice")),
+        Some(wallet_output("alice")),
     )
     .unwrap();
     let bob = Keystore::generate(
         &bob_directory,
         Role::Bob,
         &seed("PTLC_DEVNET_BOB_SEED"),
-        Some(wallet_key("bob")),
+        Some(wallet_output("bob")),
     )
     .unwrap()
     .card();

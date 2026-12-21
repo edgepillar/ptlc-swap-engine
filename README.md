@@ -6,7 +6,7 @@ A two-party engine for point time-locked contract (PTLC) swaps on Zenon's Networ
 
 It builds on [`ptlc-crypto-core`](https://github.com/edgepillar/ptlc-crypto-core) `v0.1.0` for adaptor signatures and NoM block checks.
 
-> **Local development networks and synthetic keys only.** The engine refuses mainnet, keeps keys in local files (sealed with a passphrase only on request) and has had no independent review. Application and core use remain **NO-GO**.
+> **Local development networks and synthetic keys only.** The engine refuses mainnet on both chains. It accepts Bitcoin signet as well as regtest, but it has run only on private chains, never on a public network. It keeps keys in local files (sealed with a passphrase only on request) and has had no independent review. Application and core use remain **NO-GO**.
 
 ## Status
 
@@ -21,11 +21,11 @@ The engine follows the MVP plan in `docs/MVP_PLAN.md`:
 | M4 | A kill harness that aborts either party at every journal write of a settlement, and after its prepared refund |
 | M5 | TCP transport and `make demo-v1a` / `make demo-v1b` |
 
-Every milestone is accepted against an upstream go-zenon devnet. v1b is also accepted against Bitcoin Core regtest.
+Every milestone is accepted against an upstream go-zenon devnet. v1b is also accepted against Bitcoin Core regtest, and its demo runs on a private signet too.
 
 After M5:
 - a block pays with proof of work when its account's fused plasma falls short;
-- v1b takes its Bitcoin network from the agreement;
+- v1b takes its Bitcoin network, regtest or signet, from the agreement;
 - each live v1a scenario checks the PTLC contract's receive order and confirming-momentum rule, which the deadlines rely on.
 
 After the Phase 2 review, the engine treats the counterparty as an adversary. Bob:

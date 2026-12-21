@@ -43,7 +43,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
-| | | 325 | 174 | 311 | 14 | |
+| `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 11 | 10 | 11 | 0 | #152 |
+| | | 336 | 184 | 322 | 14 | |
 
 ## What the sweeps found
 

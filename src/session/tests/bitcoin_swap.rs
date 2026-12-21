@@ -83,6 +83,15 @@ pub(crate) fn bitcoin_agreement() -> BitcoinAgreement {
     }
 }
 
+/// The same swap on signet: the refund locktime is later by the time its
+/// median time past may run ahead, so every window is as long.
+pub(crate) fn signet_agreement() -> BitcoinAgreement {
+    let mut agreement = bitcoin_agreement();
+    agreement.bitcoin.network = BitcoinNetwork::Signet;
+    agreement.bitcoin.locktime += 7_200;
+    agreement
+}
+
 /// A funding transaction whose second output pays the contract.
 fn funding() -> (Vec<u8>, Hash, u32) {
     let agreement = bitcoin_agreement();
@@ -199,12 +208,58 @@ fn the_bitcoin_agreement_has_its_own_rules_and_digest() {
     let json = serde_json::to_value(Terms::V1b(valid.clone())).unwrap();
     assert_eq!(json["profile"], "v1b");
     assert_eq!(json["bitcoin"]["network"], "regtest");
-    assert_eq!(BitcoinNetwork::ALL, [BitcoinNetwork::Regtest]);
-    assert_eq!(BitcoinNetwork::Regtest.network(), bitcoin::Network::Regtest);
-    assert_eq!(BitcoinNetwork::Regtest.chain(), "regtest");
     assert_eq!(
         serde_json::from_value::<Terms>(json).unwrap(),
         Terms::V1b(valid)
+    );
+}
+
+/// Regtest and signet, and no other network: not mainnet in particular.
+#[test]
+fn an_agreement_names_regtest_or_signet() {
+    use BitcoinNetwork::{Regtest, Signet};
+    assert_eq!(BitcoinNetwork::ALL, [Regtest, Signet]);
+    assert_eq!(Regtest.network(), bitcoin::Network::Regtest);
+    assert_eq!(Signet.network(), bitcoin::Network::Signet);
+    assert_eq!((Regtest.chain(), Signet.chain()), ("regtest", "signet"));
+    let signet = signet_agreement();
+    signet.validate().unwrap();
+    let mut json = serde_json::to_value(Terms::V1b(signet.clone())).unwrap();
+    assert_eq!(json["bitcoin"]["network"], "signet");
+    assert_eq!(
+        serde_json::from_value::<Terms>(json.clone()).unwrap(),
+        Terms::V1b(signet.clone())
+    );
+    // The digest that both parties sign for covers the network.
+    let mut regtest = signet.clone();
+    regtest.bitcoin.network = Regtest;
+    assert_ne!(Terms::V1b(signet).digest(), Terms::V1b(regtest).digest());
+    for network in ["main", "bitcoin", "test", "testnet", "testnet4"] {
+        json["bitcoin"]["network"] = network.into();
+        assert!(
+            serde_json::from_value::<Terms>(json.clone()).is_err(),
+            "{network}"
+        );
+    }
+}
+
+/// On signet, whoever makes the blocks can push the median time past two
+/// hours ahead, so Alice's refund can become valid two hours before `L`.
+/// Bob's time to claim ends there, not at `L`.
+#[test]
+fn a_signet_refund_may_come_two_hours_before_its_locktime() {
+    let mut agreement = signet_agreement();
+    assert_eq!(agreement.earliest_refund(), E + 3_600);
+    agreement.bitcoin.locktime = (E + 60 + 1_800 + 7_200) as u32;
+    agreement.validate().unwrap();
+    agreement.bitcoin.locktime -= 1;
+    assert_eq!(agreement.validate(), Err(AgreementError::Expiry));
+    // Regtest keeps the whole time up to `L`.
+    agreement.bitcoin.network = BitcoinNetwork::Regtest;
+    agreement.validate().unwrap();
+    assert_eq!(
+        agreement.earliest_refund(),
+        i64::from(agreement.bitcoin.locktime)
     );
 }
 

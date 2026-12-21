@@ -1,9 +1,10 @@
 name: Devnet acceptance
 
 # Runs both swap profiles end to end on the upstream go-zenon devnet and, for
-# v1b, Bitcoin Core regtest: the demos on every pull request that changes the
-# engine, its live tests or this workflow, everything nightly, and a chosen
-# suite on demand. Synthetic devnet keys only; see docs/DEVNET_SWAP.md.
+# v1b, Bitcoin Core regtest and a private signet: the demos on every pull
+# request that changes the engine, its live tests or this workflow,
+# everything nightly, and a chosen suite on demand. Synthetic devnet keys
+# only; see docs/DEVNET_SWAP.md.
 
 "on":
   schedule:

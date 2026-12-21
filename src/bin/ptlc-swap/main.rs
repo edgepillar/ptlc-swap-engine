@@ -86,7 +86,8 @@ use ptlc_swap_engine::{
         bump::Bump,
         devnet,
         keystore::{
-            Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase, read_seed,
+            BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
+            read_seed,
         },
         mailbox::{Mailbox, Transport},
         tcp::TcpTransport,
@@ -255,10 +256,10 @@ fn keygen(options: &Options) -> Result<(), Failure> {
         .map_err(|error| fail("account seed", error))?;
     // Every input is checked before the directory exists, so a refused
     // keygen leaves nothing behind that would refuse the next one.
-    let output_key = options
+    let output = options
         .0
         .get("bitcoin-address")
-        .map(|address| bitcoin_output_key(address))
+        .map(|address| bitcoin_output(address))
         .transpose()?;
     let passphrase = passphrase(options)?;
     if passphrase
@@ -274,10 +275,8 @@ fn keygen(options: &Options) -> Result<(), Failure> {
         .create(&directory)
         .map_err(|error| fail("session directory", error))?;
     let keys = match passphrase {
-        Some(passphrase) => {
-            Keystore::generate_sealed(&directory, role, &seed, output_key, &passphrase)
-        }
-        None => Keystore::generate(&directory, role, &seed, output_key),
+        Some(passphrase) => Keystore::generate_sealed(&directory, role, &seed, output, &passphrase),
+        None => Keystore::generate(&directory, role, &seed, output),
     }
     .map_err(|error| {
         // The directory is new: remove it while it is still empty.
@@ -300,22 +299,48 @@ fn card(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The P2TR output key of an address on a network the engine accepts.
-fn bitcoin_output_key(address: &str) -> Result<[u8; 32], Failure> {
-    let script = address
+/// The P2TR output key of an address, and the accepted network it is for.
+/// Signet shares its address encoding, `tb1p...`, with Bitcoin's other test
+/// chains, so an address of one of those is taken for a signet address.
+fn bitcoin_output(address: &str) -> Result<BitcoinOutput, Failure> {
+    let refused = "--bitcoin-address needs a P2TR address on an accepted network: \
+                   regtest (bcrt1p...) or signet (tb1p...)";
+    let address = address
         .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
-        .ok()
-        .filter(|address| {
-            BitcoinNetwork::ALL
-                .iter()
-                .any(|network| address.is_valid_for_network(network.network()))
-        })
-        .map(|address| address.assume_checked().script_pubkey())
-        .filter(|script| script.is_p2tr())
-        .ok_or("--bitcoin-address needs a P2TR address on an accepted network (regtest)")?;
-    Ok(script.as_bytes()[2..34]
-        .try_into()
-        .map_err(|_| "P2TR key length")?)
+        .map_err(|_| refused)?;
+    let network = BitcoinNetwork::ALL
+        .into_iter()
+        .find(|network| address.is_valid_for_network(network.network()))
+        .ok_or(refused)?;
+    let script = address.assume_checked().script_pubkey();
+    if !script.is_p2tr() {
+        return Err(refused.into());
+    }
+    Ok(BitcoinOutput {
+        network,
+        key: script.as_bytes()[2..34]
+            .try_into()
+            .map_err(|_| "P2TR key length")?,
+    })
+}
+
+/// The output key in `card` for a swap on `network`.
+fn output_on(card: &Card, network: BitcoinNetwork) -> Result<[u8; 32], Failure> {
+    let whose = match card.role {
+        Role::Alice => "Alice",
+        Role::Bob => "Bob",
+    };
+    let output = card
+        .bitcoin_output()
+        .ok_or(format!("{whose}'s card names no Bitcoin address"))?;
+    if output.network != network {
+        return Err(format!(
+            "{whose}'s card names a {} address, but the terms are for {}",
+            output.network.chain(),
+            network.chain()
+        ));
+    }
+    Ok(output.key)
 }
 
 /// The terms Alice proposes. Keys, accounts and `T` come from the cards.
@@ -459,12 +484,8 @@ fn offer(options: &Options) -> Result<(), Failure> {
                     bob_key: bob.bitcoin_key,
                     amount_sat: bitcoin.amount_sat,
                     locktime: bitcoin.locktime,
-                    bob_output_key: bob
-                        .bitcoin_output_key
-                        .ok_or("Bob's card names no Bitcoin address")?,
-                    alice_output_key: alice
-                        .bitcoin_output_key
-                        .ok_or("Alice's keystore names no Bitcoin address")?,
+                    bob_output_key: output_on(&bob, bitcoin.network)?,
+                    alice_output_key: output_on(&alice, bitcoin.network)?,
                     fee_sat: bitcoin.fee_sat,
                     confirmations: bitcoin.confirmations,
                 },
@@ -497,10 +518,16 @@ fn names_cards(terms: &Terms, alice: &Card, bob: &Card) -> bool {
             }
             Terms::V1b(agreement) => {
                 let leg = &agreement.bitcoin;
+                let output = |key| {
+                    Some(BitcoinOutput {
+                        network: leg.network,
+                        key,
+                    })
+                };
                 leg.alice_key == alice.bitcoin_key
                     && leg.bob_key == bob.bitcoin_key
-                    && Some(leg.alice_output_key) == alice.bitcoin_output_key
-                    && Some(leg.bob_output_key) == bob.bitcoin_output_key
+                    && output(leg.alice_output_key) == alice.bitcoin_output()
+                    && output(leg.bob_output_key) == bob.bitcoin_output()
             }
         }
 }
@@ -713,6 +740,10 @@ fn run(options: &Options) -> Result<(), Failure> {
                 "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
                  or later"
             ),
+            RuntimeError::BitcoinSyncing => {
+                "the Bitcoin node is still downloading the chain: run again once it has caught up"
+                    .to_owned()
+            }
             error => fail("runtime", error),
         })?;
     if let Some(feerate) = options.0.get("bump-feerate") {
@@ -1182,13 +1213,23 @@ mod tests {
 
     #[test]
     fn a_bitcoin_address_is_p2tr_on_an_accepted_network() {
-        assert_eq!(bitcoin_output_key(&p2tr(Network::Regtest)).ok(), Some(KEY));
-        for network in [Network::Bitcoin, Network::Testnet, Network::Signet] {
-            assert!(bitcoin_output_key(&p2tr(network)).is_err(), "{network}");
+        // A testnet address is spelled like a signet one.
+        for (address, network) in [
+            (Network::Regtest, BitcoinNetwork::Regtest),
+            (Network::Signet, BitcoinNetwork::Signet),
+            (Network::Testnet, BitcoinNetwork::Signet),
+        ] {
+            assert_eq!(
+                bitcoin_output(&p2tr(address)),
+                Ok(BitcoinOutput { network, key: KEY })
+            );
         }
-        let p2wsh = Address::p2wsh(&ScriptBuf::new(), Network::Regtest).to_string();
-        assert!(bitcoin_output_key(&p2wsh).is_err());
-        assert!(bitcoin_output_key("not an address").is_err());
+        assert!(bitcoin_output(&p2tr(Network::Bitcoin)).is_err());
+        for network in [Network::Regtest, Network::Signet] {
+            let p2wsh = Address::p2wsh(&ScriptBuf::new(), network).to_string();
+            assert!(bitcoin_output(&p2wsh).is_err());
+        }
+        assert!(bitcoin_output("not an address").is_err());
     }
 
     #[test]
@@ -1200,12 +1241,11 @@ mod tests {
             .ok()
             .map(|terms| terms.network);
         assert_eq!(default, Some(BitcoinNetwork::Regtest));
-        let named = parse(format!(r#"{{"network": "regtest", {terms}}}"#));
-        assert_eq!(
-            named.ok().map(|terms| terms.network),
-            Some(BitcoinNetwork::Regtest)
-        );
-        for network in ["signet", "testnet", "main", "bitcoin"] {
+        for network in BitcoinNetwork::ALL {
+            let named = parse(format!(r#"{{"network": "{}", {terms}}}"#, network.chain()));
+            assert_eq!(named.ok().map(|terms| terms.network), Some(network));
+        }
+        for network in ["testnet", "testnet4", "main", "bitcoin"] {
             assert!(parse(format!(r#"{{"network": "{network}", {terms}}}"#)).is_err());
         }
     }
@@ -1303,11 +1343,18 @@ mod tests {
             |alice, _| alice.lock_key[0] ^= 1,
             |_, bob| bob.lock_key[0] ^= 1,
         ];
-        let v1b: [Change; 4] = [
+        let v1b: [Change; 7] = [
             |alice, _| alice.bitcoin_key[0] ^= 1,
             |_, bob| bob.bitcoin_key[0] ^= 1,
             |alice, _| alice.bitcoin_output_key.as_mut().unwrap()[0] ^= 1,
             |_, bob| bob.bitcoin_output_key.as_mut().unwrap()[0] ^= 1,
+            |alice, _| alice.bitcoin_network = BitcoinNetwork::Signet,
+            |_, bob| bob.bitcoin_network = BitcoinNetwork::Signet,
+            // Cards that agree with each other still have to match the terms.
+            |alice, bob| {
+                alice.bitcoin_network = BitcoinNetwork::Signet;
+                bob.bitcoin_network = BitcoinNetwork::Signet;
+            },
         ];
         for (profile, changes) in [("v1a", &v1a[..]), ("v1b", &v1b[..])] {
             let base = fresh_directory("offer");
@@ -1370,6 +1417,92 @@ mod tests {
             }
             fs::remove_dir_all(&base).unwrap();
         }
+    }
+
+    /// Each party's address must be one on the network the terms name. On
+    /// signet, the terms also leave two hours for its clock.
+    #[test]
+    fn an_offer_needs_addresses_on_the_network_of_its_terms() {
+        use Network::{Regtest, Signet};
+
+        let base = fresh_directory("network");
+        let write = |name: &str, value: &serde_json::Value| {
+            let path = base.join(name);
+            fs::write(&path, value.to_string()).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let regtest_terms: serde_json::Value = serde_json::from_str(&terms_file("v1b")).unwrap();
+        let mut signet_terms = regtest_terms.clone();
+        signet_terms["bitcoin"]["network"] = "signet".into();
+        let early = write("early.json", &signet_terms);
+        let locktime = signet_terms["bitcoin"]["locktime"].as_u64().unwrap();
+        signet_terms["bitcoin"]["locktime"] = (locktime + 7_200).into();
+        let regtest = write("regtest.json", &regtest_terms);
+        let signet = write("signet.json", &signet_terms);
+
+        let key = |name: &str, role: &str, network: Network| {
+            let dir = base.join(name).to_string_lossy().into_owned();
+            let seed = if role == "alice" { "44" } else { "55" };
+            let seed = private_file(&base.join(format!("{name}.seed")), &seed.repeat(32));
+            keygen(&options(&[
+                "--dir",
+                &dir,
+                "--role",
+                role,
+                "--account-seed-file",
+                &seed,
+                "--bitcoin-address",
+                &p2tr(network),
+            ]))
+            .unwrap();
+            let card = Keystore::open(Path::new(&dir)).unwrap().card();
+            let card = write(
+                &format!("{name}.card"),
+                &serde_json::to_value(card).unwrap(),
+            );
+            (dir, card)
+        };
+        let (_, bob_regtest) = key("bob-regtest", "bob", Regtest);
+        let (_, bob_signet) = key("bob-signet", "bob", Signet);
+        let (alice_regtest, _) = key("alice-regtest", "alice", Regtest);
+        let (alice_signet, _) = key("alice-signet", "alice", Signet);
+        let offer = |dir: &str, peer: &str, terms: &str| {
+            offer(&options(&["--dir", dir, "--peer", peer, "--terms", terms]))
+        };
+
+        for (dir, peer, terms, refusal) in [
+            (
+                &alice_signet,
+                &bob_regtest,
+                &signet,
+                "Bob's card names a regtest address, but the terms are for signet",
+            ),
+            (
+                &alice_regtest,
+                &bob_signet,
+                &signet,
+                "Alice's card names a regtest address, but the terms are for signet",
+            ),
+            (
+                &alice_regtest,
+                &bob_signet,
+                &regtest,
+                "Bob's card names a signet address, but the terms are for regtest",
+            ),
+        ] {
+            assert_eq!(offer(dir, peer, terms).unwrap_err(), refusal);
+        }
+        let refused = offer(&alice_signet, &bob_signet, &early).unwrap_err();
+        assert!(refused.contains("Expiry"), "{refused}");
+
+        offer(&alice_signet, &bob_signet, &signet).unwrap();
+        let journal = SessionJournal::open(Path::new(&alice_signet)).unwrap();
+        let Terms::V1b(agreement) = journal.session().terms() else {
+            panic!("a v1b offer");
+        };
+        assert_eq!(agreement.bitcoin.network, BitcoinNetwork::Signet);
+        offer(&alice_regtest, &bob_regtest, &regtest).unwrap();
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -188,7 +188,7 @@ The engine calls `bitcoind` over JSON-RPC with cookie authentication:
 - **Fees:** `estimatesmartfee`.
 - **Wallet:** Alice funds her output with `createrawtransaction`, `fundrawtransaction` and `signrawtransactionwithwallet`. A party's bump child takes its change address from `getrawchangeaddress` and is signed by the wallet too. PSBT funding from an external wallet comes later.
 
-The Bitcoin network comes from configuration. The regtest-specific header checks stay behind that selection.
+The Bitcoin network comes from configuration. The regtest-specific header checks stay behind that selection. Signet was added after the MVP: see item 1 of `docs/TESTNET_PLAN.md`.
 
 ## Milestones
 

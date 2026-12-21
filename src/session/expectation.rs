@@ -78,8 +78,10 @@ pub enum Expectation {
         /// seconds from `accept` until Bob may reclaim, at `E + skew`.
         lock_at_most: u64,
         /// The least time Bob may have to get his claim confirmed after
-        /// Alice's last possible Unlock, in seconds from `E` to the refund
-        /// locktime `L`.
+        /// Alice's last possible Unlock, in seconds from `E` to the earliest
+        /// time her refund can become valid. That is the refund locktime `L`
+        /// on regtest, and 7,200 seconds before it on signet, whose median
+        /// time past may run that far ahead of the clocks.
         answer_at_least: u64,
         /// The least NoM confirmations the agreement requires.
         confirmations_at_least: u64,
@@ -218,7 +220,7 @@ impl Expectation {
         if !at_least(
             *answer_at_least,
             agreement.nom.expiry,
-            i64::from(leg.locktime),
+            agreement.earliest_refund(),
         ) {
             return Err(Mismatch::Answer);
         }

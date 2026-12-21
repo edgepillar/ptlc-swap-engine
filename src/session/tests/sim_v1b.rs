@@ -10,7 +10,8 @@
 //! The Bitcoin side mines a block at random intervals. A transaction enters
 //! the first block after its own random delay, if it is still valid then. At
 //! most one spend of the funding output is in the chain. A refund needs a
-//! median time past above `L`. A spend that conflicts with one already held
+//! median time past above `L`. On signet, block timestamps may run ahead of
+//! the clock, as nodes accept. A spend that conflicts with one already held
 //! or mined is refused, and the node forgets it.
 //!
 //! With reorganizations on, a block that holds a spend may be replaced
@@ -35,7 +36,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    bitcoin_swap::{ALICE_BTC, BOB_BTC, E, L, SECRET_T, T0, alice_bitcoin, bitcoin_agreement},
+    bitcoin_swap::{
+        ALICE_BTC, BOB_BTC, E, L, SECRET_T, T0, alice_bitcoin, bitcoin_agreement, signet_agreement,
+    },
     sim::{Outcome, Rng, Runtime, STEP},
     *,
 };
@@ -201,6 +204,8 @@ pub(super) struct Btc {
     txs: Vec<BtcTx>,
     spender: Option<Kind>,
     locktime: i64,
+    /// How far every block's timestamp runs ahead of the clock.
+    pub lead: i64,
     /// Replace blocks that hold a spend, at random, at most this many times.
     pub reorgs: u32,
     pending_reorg: bool,
@@ -221,6 +226,7 @@ impl Btc {
             txs: Vec::new(),
             spender: None,
             locktime,
+            lead: 0,
             reorgs: 0,
             pending_reorg: false,
         }
@@ -328,7 +334,7 @@ impl Btc {
                     }
                 }
             }
-            self.blocks.push(time);
+            self.blocks.push(time + self.lead);
             self.next = time + self.rng.range(self.interval.0, self.interval.1);
         }
     }
@@ -395,7 +401,18 @@ impl V1bSim {
         most: i64,
         required: u32,
     ) -> Self {
-        let mut agreement = bitcoin_agreement();
+        Self::of(bitcoin_agreement(), now, seed, bitcoin, most, required)
+    }
+
+    /// As [`V1bSim::new`], for the swap that `agreement` describes.
+    fn of(
+        mut agreement: BitcoinAgreement,
+        now: i64,
+        seed: u64,
+        bitcoin: ((i64, i64), (i64, i64)),
+        most: i64,
+        required: u32,
+    ) -> Self {
         agreement.bitcoin.confirmations = required;
         let mut alice = Runtime::new();
         alice.journal = Some(
@@ -847,14 +864,26 @@ impl V1bSim {
 /// pay without being paid. `PTLC_SIM_RUNS` sets the number of runs.
 #[test]
 fn random_v1b_schedules_keep_the_swap_atomic() {
+    random_v1b_schedules(bitcoin_agreement());
+}
+
+/// The same on signet, where in each run every block's timestamp also runs
+/// ahead of the clock by a lead of up to two hours, the most that nodes
+/// accept.
+#[test]
+fn random_signet_schedules_keep_the_swap_atomic() {
+    random_v1b_schedules(signet_agreement());
+}
+
+fn random_v1b_schedules(agreement: BitcoinAgreement) {
     let runs: u64 = std::env::var("PTLC_SIM_RUNS")
         .ok()
         .and_then(|runs| runs.parse().ok())
         .unwrap_or(40);
-    let agreement = bitcoin_agreement();
     let btc_confirm = i64::try_from(agreement.timing.btc_confirm).unwrap();
     let unlock_deadline = agreement.alice_unlock_deadline();
-    let locktime = i64::from(L);
+    let locktime = i64::from(agreement.bitcoin.locktime);
+    let most_lead = agreement.bitcoin.network.median_time_lead();
     let mut seen: BTreeMap<String, u64> = BTreeMap::new();
     for seed in 1..=runs {
         let mut rng = Rng::new(seed);
@@ -864,7 +893,12 @@ fn random_v1b_schedules_keep_the_swap_atomic() {
         let delay = (0, btc_confirm - interval.1);
         let most = [5, 60, 600, 3_000][usize::try_from(rng.range(0, 3)).unwrap()];
         let required = u32::try_from(rng.range(1, 3)).unwrap();
-        let mut sim = V1bSim::new(start, seed, (interval, delay), most, required);
+        let bitcoin = (interval, delay);
+        let mut sim = V1bSim::of(agreement.clone(), start, seed, bitcoin, most, required);
+        if most_lead > 0 {
+            // Half the runs have the whole lead.
+            sim.btc.lead = rng.range(0, 2 * most_lead).min(most_lead);
+        }
         // A one-block reorganization is final only below two confirmations.
         if required >= 2 && rng.one_in(2) {
             sim.btc.reorgs = 2;
@@ -885,10 +919,15 @@ fn random_v1b_schedules_keep_the_swap_atomic() {
         sim.run(locktime + 10_000);
 
         let context = format!(
-            "seed {seed}: start {start}, blocks {interval:?}, delays {delay:?}, messages up to \
-             {most} s, {required} confirmations, reorganizations left {}, pauses {:?} {:?}, \
-             crashes {:?} {:?}",
-            sim.btc.reorgs, sim.alice.pause, sim.bob.pause, sim.alice.crash_at, sim.bob.crash_at
+            "seed {seed}: start {start}, blocks {interval:?} ahead by {}, delays {delay:?}, \
+             messages up to {most} s, {required} confirmations, reorganizations left {}, pauses \
+             {:?} {:?}, crashes {:?} {:?}",
+            sim.btc.lead,
+            sim.btc.reorgs,
+            sim.alice.pause,
+            sim.bob.pause,
+            sim.alice.crash_at,
+            sim.bob.crash_at
         );
         let never_offered = !sim.bob.started
             && sim.alice.journal.is_some()

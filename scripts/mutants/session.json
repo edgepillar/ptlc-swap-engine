@@ -91,8 +91,8 @@
   {
    "id": "G3",
    "file": "src/session/agreement.rs",
-   "old": "if self.nom.expiry + seconds(confirm) + seconds(btc_window) > i64::from(leg.locktime) {",
-   "new": "if self.nom.expiry + seconds(btc_window) > i64::from(leg.locktime) {"
+   "old": "if self.nom.expiry + seconds(confirm) + seconds(btc_window) > self.earliest_refund() {",
+   "new": "if self.nom.expiry + seconds(btc_window) > self.earliest_refund() {"
   },
   {
    "id": "G4",
