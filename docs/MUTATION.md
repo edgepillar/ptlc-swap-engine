@@ -20,7 +20,7 @@ For each mutant it:
 
 A list's first stage runs the tests nearest the code, and the last runs the whole library. Give mutant ids after the list to run only those.
 
-The script refuses to run in a working tree with changes, so a restore never overwrites work. A mutant whose text no longer occurs exactly once is skipped, so a list can drift from the code it was written for.
+The script refuses to run in a working tree with changes, so a restore never overwrites work. A mutant whose text no longer occurs exactly once is skipped. `python3 scripts/mutants.py --check` names such mutants without building anything, and offline CI runs it, so a change to the code has to update the lists with it. It was added after #145 and #147 had left two mutants (RG22 and T4) without their text; both were rewritten for the new code and are caught.
 
 ## Results
 

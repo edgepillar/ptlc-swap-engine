@@ -133,8 +133,8 @@
   {
    "id": "RG22 contract scan treats a shallow block as deep",
    "file": "src/runtime.rs",
-   "old": "                if !block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations >= required)",
-   "new": "                if !block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations + 1 >= required)"
+   "old": "                let deep = block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations >= required);",
+   "new": "                let deep = block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations + 1 >= required);"
   }
  ]
 }

@@ -2,6 +2,7 @@
 """Run a list of source mutants against the offline tests, one at a time.
 
 Usage: python3 scripts/mutants.py scripts/mutants/<area>.json [<id> ...]
+       python3 scripts/mutants.py --check
 
 A list holds `stages` and `mutants`. Each mutant replaces one exact piece
 of text, `old`, that occurs exactly once in `file`, with `new`. For each
@@ -10,6 +11,10 @@ each stage's arguments in turn until one fails, restores the file, and
 prints one line: the mutant is caught by the first failing stage and its
 failing tests, or it SURVIVED every stage. A mutant whose text is no
 longer unique is SKIPPED. Given ids, only those mutants run.
+
+With --check, nothing is changed or built. The script names each mutant of
+every list whose text no longer occurs exactly once, and fails if there is
+one.
 
 The script refuses to run in a working tree with changes, so that a
 restore never overwrites work. Builds go to target/mutants, or to
@@ -73,9 +78,24 @@ def verdict(mutant, stages, env):
         path.write_text(original)
 
 
+def check():
+    total = stale = 0
+    for listing in sorted((ROOT / "scripts" / "mutants").glob("*.json")):
+        for mutant in json.loads(listing.read_text())["mutants"]:
+            total += 1
+            count = (ROOT / mutant["file"]).read_text().count(mutant["old"])
+            if count != 1:
+                stale += 1
+                print(f"{listing.name}: {mutant['id']}: the text occurs {count} times")
+    print(f"{total} mutants, {stale} no longer apply")
+    return stale == 0 and total > 0
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
+    if sys.argv[1:] == ["--check"]:
+        sys.exit(0 if check() else 1)
     listing = json.loads(pathlib.Path(sys.argv[1]).read_text())
     chosen = set(sys.argv[2:])
     status = subprocess.run(
