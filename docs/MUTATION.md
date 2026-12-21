@@ -42,7 +42,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
 | `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
-| | | 307 | 170 | 293 | 14 | |
+| `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
+| | | 325 | 174 | 311 | 14 | |
 
 ## What the sweeps found
 
@@ -53,6 +54,7 @@ The most important:
 - **Alice's v1b unlock deadline:** `confirm` could have been dropped from it. Her last Unlock would then confirm after `E`, where the contract refuses it although it still reveals `t`.
 - **The Offer's cards:** no unit test reached `names_cards`, by which Bob takes an Offer only for the two cards he holds. The runtime checks a party's own keys against its keystore, so for Alice's identity, account, adaptor point and keys this is Bob's only check.
 - **The envelope's signed form:** nothing pinned it. Opening an envelope refuses a changed version, session, agreement or sender before the signature is checked, so the tag or one of these fields could have dropped out of the signed bytes unseen. The engine would still have talked to itself, but no longer to another peer of version 1.
+- **The message bodies' forms:** the pinned signed form covered only an Accept, and the test of distinct forms changed whole bodies. So a funded leg's entry or pre-signature, any field of `BtcFunded` or its two lengths, and `NomFunded`'s entry could each have dropped out of the canonical form unseen, and the envelope's signature would no longer have covered it. Nor did a test pin the JSON spelling of an Abort's reason.
 - **The Bitcoin node client:** its tests caught 4 of 24 mutants. None tested the verdict on whether a noted block is still in the active chain, which is how a reorganization deeper than the agreement's depth shows. Nor did a test cover how the client reads a package's result, an "already known" refusal or an incomplete wallet signature.
 - **The journal's limits:** no test wrote a record or a journal past its size limit, opened a journal over its limit, or wrote after a write whose outcome was unknown. Without its first privacy check, opening a journal that others can read would still have refused it, but only after truncating an interrupted write at its end.
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
