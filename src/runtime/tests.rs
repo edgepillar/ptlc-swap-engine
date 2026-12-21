@@ -1802,6 +1802,8 @@ mod fake_node {
         chain: Option<u64>,
         /// The confirmations the node gives every block, if not one.
         depth: Option<u64>,
+        /// The hashes `getAccountBlockByHash` was asked for.
+        asked: Vec<String>,
     }
 
     impl Node {
@@ -1847,11 +1849,11 @@ mod fake_node {
                         .cloned()
                         .unwrap_or(Value::Null)
                 }
-                "ledger.getAccountBlockByHash" => self
-                    .blocks
-                    .get(params[0].as_str().unwrap())
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                "ledger.getAccountBlockByHash" => {
+                    let hash = params[0].as_str().unwrap();
+                    self.asked.push(hash.to_owned());
+                    self.blocks.get(hash).cloned().unwrap_or(Value::Null)
+                }
                 "ledger.getUnreceivedBlocksByAddress" => {
                     let address = params[0].as_str().unwrap();
                     let list: Vec<Value> = if params[1].as_u64() == Some(0) {
@@ -2508,7 +2510,7 @@ mod fake_node {
             }
         }
         bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
-        assert_eq!(bob_rt.contract_scan, Some((entry, 7)));
+        assert_eq!(bob_rt.contract_scan.map(|scan| scan.next), Some(7));
         // Once deep enough, the scan moves past them.
         {
             let mut node = node.lock().unwrap();
@@ -2520,7 +2522,97 @@ mod fake_node {
             }
         }
         bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
-        assert_eq!(bob_rt.contract_scan, Some((entry, 9)));
+        assert_eq!(bob_rt.contract_scan.map(|scan| scan.next), Some(9));
+    }
+
+    /// A reorganization shallower than the agreement's depth can drop
+    /// receives before the one that created the entry, and so move that
+    /// receive lower, and an unlock received after it to a height below
+    /// the one the scan started at. The scan reads the Create's height
+    /// again until its receive is deep. It used to keep the height it
+    /// first read, and so could miss a third party's ProxyUnlock received
+    /// in between.
+    #[test]
+    fn the_contract_scan_follows_a_create_that_a_reorganization_moves_lower() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (_, mut bob_rt) = parties(&node, &url, 2);
+        let entry = [0x3e; 32];
+        let proxy = format!("{:064x}", 0xf009);
+        let receive = |height: u64, from: &str, confirmation: &Value| {
+            json!({
+                "hash": format!("{:064x}", 0xc000 + height), "height": height,
+                "blockType": 5, "fromBlockHash": from,
+                "address": encode::address(&PTLC_CONTRACT),
+                "confirmationDetail": confirmation,
+            })
+        };
+        let created_at = |node: &mut Node, height: u64| {
+            let detail = node.detail();
+            node.blocks.insert(
+                encode::hex(&entry),
+                json!({"hash": encode::hex(&entry), "height": 1, "blockType": 2,
+                       "pairedAccountBlock": {"height": height}, "confirmationDetail": detail}),
+            );
+        };
+        {
+            // Two other receives, then the Create's, none of them deep.
+            let mut node = node.lock().unwrap();
+            created_at(&mut node, 10);
+            let detail = node.detail();
+            node.contract = vec![
+                receive(8, &format!("{:064x}", 0xf008), &detail),
+                receive(9, &format!("{:064x}", 0xf00a), &detail),
+                receive(10, &encode::hex(&entry), &detail),
+            ];
+        }
+        bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
+        assert_eq!(bob_rt.contract_scan.map(|scan| scan.next), Some(10));
+        {
+            // The other two are dropped: the Create's receive moves to 8,
+            // and another send is received at 9. A third party's
+            // ProxyUnlock of the entry could be that send: the scan must
+            // read it.
+            let mut node = node.lock().unwrap();
+            created_at(&mut node, 8);
+            node.blocks.insert(
+                proxy.clone(),
+                json!({"hash": proxy, "height": 3, "blockType": 2, "data": null,
+                       "toAddress": encode::address(&PTLC_CONTRACT)}),
+            );
+            let detail = node.detail();
+            node.contract = vec![
+                receive(8, &encode::hex(&entry), &detail),
+                receive(9, &proxy, &detail),
+            ];
+            node.asked.clear();
+        }
+        bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
+        assert!(node.lock().unwrap().asked.contains(&proxy));
+        assert_eq!(bob_rt.contract_scan.map(|scan| scan.next), Some(8));
+        // Once the Create's receive is deep, it stays, and so does the
+        // height the scan starts no lower than.
+        {
+            let mut node = node.lock().unwrap();
+            for block in &mut node.contract {
+                block["confirmationDetail"]["numConfirmations"] = json!(2);
+            }
+        }
+        bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
+        assert_eq!(
+            bob_rt
+                .contract_scan
+                .map(|scan| (scan.next, scan.created_deep)),
+            Some((10, true))
+        );
+        created_at(&mut node.lock().unwrap(), 1);
+        node.lock().unwrap().asked.clear();
+        bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
+        assert_eq!(bob_rt.contract_scan.map(|scan| scan.next), Some(10));
+        assert!(node.lock().unwrap().asked.is_empty());
     }
 
     /// A Bitcoin node that answers each method from `answers`, which a test

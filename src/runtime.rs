@@ -304,9 +304,8 @@ pub struct Runtime<T: Transport> {
     transport: T,
     /// Next height to read in the unlocking account's chain, once known.
     scan_from: Option<u64>,
-    /// The entry whose unlocks the PTLC contract's receives are read for,
-    /// and the next contract height to read.
-    contract_scan: Option<(Hash, u64)>,
+    /// How far the PTLC contract's receives are read for an entry's unlocks.
+    contract_scan: Option<ContractScan>,
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
     /// When the current round began, by the monotonic clock. A round's
@@ -1811,25 +1810,31 @@ impl<T: Transport> Runtime<T> {
     }
 
     fn scan_contract(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
-        let mut next = match self.contract_scan {
-            Some((scanned, next)) if scanned == id => next,
+        let scanned = self.contract_scan.filter(|scan| scan.entry == id);
+        let mut next = match scanned {
+            Some(scan) if scan.created_deep => scan.next,
             _ => {
                 // Start at the receive that created the entry: no send
-                // received before it can unlock it.
+                // received before it can unlock it. A reorganization can
+                // move that receive lower until it is deep, and an unlock
+                // with it, so its height is read again until then.
                 let created = self
                     .client
                     .account_block(&id)?
                     .and_then(|block| json(&block))
                     .and_then(|send| send["pairedAccountBlock"]["height"].as_u64());
-                let Some(height) = created else {
-                    return Ok(false);
-                };
-                height
+                match (created, scanned) {
+                    (Some(height), Some(scan)) => scan.next.min(height),
+                    (Some(height), None) => height,
+                    (None, Some(scan)) => scan.next,
+                    (None, None) => return Ok(false),
+                }
             }
         };
         let mut changed = false;
         let required = self.terms.confirmations();
         let mut first_shallow = None;
+        let mut created_deep = scanned.is_some_and(|scan| scan.created_deep);
         loop {
             let blocks = self
                 .client
@@ -1837,11 +1842,11 @@ impl<T: Transport> Runtime<T> {
             let count = blocks.len() as u64;
             for block in blocks {
                 next = next.max(block.height + 1);
-                if !block
+                let deep = block
                     .confirmation
                     .as_ref()
-                    .is_some_and(|confirmation| confirmation.confirmations >= required)
-                {
+                    .is_some_and(|confirmation| confirmation.confirmations >= required);
+                if !deep {
                     first_shallow.get_or_insert(block.height);
                 }
                 let Some(receive) = json(&block) else {
@@ -1856,6 +1861,11 @@ impl<T: Transport> Runtime<T> {
                 else {
                     continue;
                 };
+                if from == id {
+                    // The receive of the entry's own Create unlocks nothing.
+                    created_deep |= deep;
+                    continue;
+                }
                 let Some(send) = self.client.account_block(&from)? else {
                     continue;
                 };
@@ -1869,7 +1879,11 @@ impl<T: Transport> Runtime<T> {
         }
         // A reorganization can put a different receive at a height read
         // before, so read again every block not yet deep enough to stay.
-        self.contract_scan = Some((id, first_shallow.unwrap_or(next)));
+        self.contract_scan = Some(ContractScan {
+            entry: id,
+            next: first_shallow.unwrap_or(next),
+            created_deep,
+        });
         Ok(changed)
     }
 
@@ -2191,6 +2205,17 @@ pub(crate) fn reclaim_verdict(block: Option<&ObservedBlock>, funder: &str) -> Op
 
 /// The txid of the transaction in `block`, as `getblock` prints it with
 /// verbosity 2, that spends `txid:vout`.
+/// How far the PTLC contract's receives are read for one entry's unlocks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ContractScan {
+    entry: Hash,
+    /// The next contract height to read.
+    next: u64,
+    /// Whether the receive that created the entry was seen deep enough to
+    /// stay. Until then, the scan starts no higher than that receive.
+    created_deep: bool,
+}
+
 pub(crate) fn spender_in_block(block: &Value, txid: &str, vout: u32) -> Option<String> {
     block["tx"].as_array()?.iter().find_map(|transaction| {
         let spends = transaction["vin"].as_array()?.iter().any(|input| {
