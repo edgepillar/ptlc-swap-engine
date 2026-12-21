@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live acceptance on local development networks, as the devnet workflow runs
-# it: the two demos, the ignored live tests, and the kill harness.
+# it: the demos, the ignored live tests, and the kill harness.
 #
 #   GO_ZENON=$HOME/go-zenon scripts/acceptance.sh demos|live|crash|all
 #
@@ -45,6 +45,11 @@ demos() {
   DEMO_TRANSPORT=tcp make -C "$REPO" demo-v1a 2>&1 | tee "$WORK/logs/demo-v1a.log" || true
   say "demo v1b"
   DEMO_REUSE_DEVNET=1 make -C "$REPO" demo-v1b 2>&1 | tee "$WORK/logs/demo-v1b.log" || true
+  # The same on a private signet: its addresses, chain name and longer
+  # locktime, with real proof of work in each block.
+  say "demo v1b on a private signet"
+  DEMO_REUSE_DEVNET=1 DEMO_BITCOIN=signet make -C "$REPO" demo-v1b 2>&1 \
+    | tee "$WORK/logs/demo-v1b-signet.log" || true
 }
 
 devnet() {
@@ -171,7 +176,7 @@ check() {
 }
 
 demos_settled() {
-  for demo in v1a v1b; do
+  for demo in v1a v1b v1b-signet; do
     grep -q "^settled$" "$WORK/logs/demo-$demo.log" || {
       echo "demo $demo did not settle; see $WORK/logs/demo-$demo.log" >&2
       exit 1

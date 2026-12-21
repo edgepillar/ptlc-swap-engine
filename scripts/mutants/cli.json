@@ -60,13 +60,13 @@
   {
    "id": "C10 a v1b Offer paying Alice elsewhere",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "                    && Some(leg.alice_output_key) == alice.bitcoin_output_key\n",
+   "old": "                    && output(leg.alice_output_key) == alice.bitcoin_output()\n",
    "new": ""
   },
   {
    "id": "C11 a v1b Offer paying Bob elsewhere",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "\n                    && Some(leg.bob_output_key) == bob.bitcoin_output_key",
+   "old": "\n                    && output(leg.bob_output_key) == bob.bitcoin_output()",
    "new": ""
   },
   {

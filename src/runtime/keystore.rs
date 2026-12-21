@@ -36,6 +36,7 @@ use crate::{
     nom::{Address, block::Account},
     session::{
         Role,
+        agreement::BitcoinNetwork,
         wire::{hex, hex_option},
     },
 };
@@ -91,6 +92,9 @@ struct KeyFile {
     /// Public: the P2TR output key for this role's bitcoin.
     #[serde(with = "hex_option")]
     bitcoin_output_key: Option<[u8; 32]>,
+    /// Public: the network of the address that named the output key.
+    #[serde(default, skip_serializing_if = "BitcoinNetwork::is_regtest")]
+    bitcoin_network: BitcoinNetwork,
 }
 
 /// Hexadecimal for the secrets of a key document, without a copy on the
@@ -383,6 +387,29 @@ pub struct Card {
     /// The P2TR output key that receives this role's bitcoin in v1b.
     #[serde(with = "hex_option")]
     pub bitcoin_output_key: Option<[u8; 32]>,
+    /// The network of the address that named the output key; regtest when
+    /// absent.
+    #[serde(default, skip_serializing_if = "BitcoinNetwork::is_regtest")]
+    pub bitcoin_network: BitcoinNetwork,
+}
+
+/// Where a party's v1b claim or refund pays: the P2TR output key of an
+/// address, and the network the address is for. The same key is an address
+/// on every network, so the network is kept to refuse a swap on another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BitcoinOutput {
+    pub network: BitcoinNetwork,
+    pub key: [u8; 32],
+}
+
+impl Card {
+    /// Where this role's v1b claim or refund pays, if the card says.
+    pub fn bitcoin_output(&self) -> Option<BitcoinOutput> {
+        self.bitcoin_output_key.map(|key| BitcoinOutput {
+            network: self.bitcoin_network,
+            key,
+        })
+    }
 }
 
 pub struct Keystore {
@@ -393,7 +420,7 @@ pub struct Keystore {
     adaptor_secret: Option<Zeroizing<[u8; 32]>>,
     bitcoin: SigningKey,
     bitcoin_secret: Zeroizing<[u8; 32]>,
-    bitcoin_output_key: Option<[u8; 32]>,
+    bitcoin_output: Option<BitcoinOutput>,
 }
 
 /// Fill a buffer from the operating system's random source.
@@ -482,9 +509,9 @@ impl Keystore {
         directory: &Path,
         role: Role,
         account_seed: &[u8; 32],
-        bitcoin_output_key: Option<[u8; 32]>,
+        bitcoin_output: Option<BitcoinOutput>,
     ) -> Result<Self, KeystoreError> {
-        Self::create(directory, role, account_seed, bitcoin_output_key, None)
+        Self::create(directory, role, account_seed, bitcoin_output, None)
     }
 
     /// As [`Keystore::generate`], sealed with `passphrase`, which must have
@@ -493,7 +520,7 @@ impl Keystore {
         directory: &Path,
         role: Role,
         account_seed: &[u8; 32],
-        bitcoin_output_key: Option<[u8; 32]>,
+        bitcoin_output: Option<BitcoinOutput>,
         passphrase: &[u8],
     ) -> Result<Self, KeystoreError> {
         if passphrase.len() < MIN_PASSPHRASE {
@@ -503,7 +530,7 @@ impl Keystore {
             directory,
             role,
             account_seed,
-            bitcoin_output_key,
+            bitcoin_output,
             Some(passphrase),
         )
     }
@@ -512,7 +539,7 @@ impl Keystore {
         directory: &Path,
         role: Role,
         account_seed: &[u8; 32],
-        bitcoin_output_key: Option<[u8; 32]>,
+        bitcoin_output: Option<BitcoinOutput>,
         passphrase: Option<&[u8]>,
     ) -> Result<Self, KeystoreError> {
         private_directory(directory)?;
@@ -535,7 +562,10 @@ impl Keystore {
                 Role::Bob => None,
             },
             bitcoin_secret: scalar()?,
-            bitcoin_output_key,
+            bitcoin_output_key: bitcoin_output.map(|output| output.key),
+            bitcoin_network: bitcoin_output
+                .map(|output| output.network)
+                .unwrap_or_default(),
         };
         let (name, bytes) = match passphrase {
             Some(passphrase) => (SEALED, Zeroizing::new(seal(&file, passphrase)?)),
@@ -603,7 +633,10 @@ impl Keystore {
             adaptor_secret: file.adaptor_secret.map(Zeroizing::new),
             bitcoin,
             bitcoin_secret: Zeroizing::new(file.bitcoin_secret),
-            bitcoin_output_key: file.bitcoin_output_key,
+            bitcoin_output: file.bitcoin_output_key.map(|key| BitcoinOutput {
+                network: file.bitcoin_network,
+                key,
+            }),
         })
     }
 
@@ -643,7 +676,11 @@ impl Keystore {
             lock_key: self.lock.verification_key().to_bytes(),
             adaptor: self.adaptor(),
             bitcoin_key: self.bitcoin.verification_key().to_bytes(),
-            bitcoin_output_key: self.bitcoin_output_key,
+            bitcoin_output_key: self.bitcoin_output.map(|output| output.key),
+            bitcoin_network: self
+                .bitcoin_output
+                .map(|output| output.network)
+                .unwrap_or_default(),
         }
     }
 
@@ -657,10 +694,10 @@ impl Keystore {
         &self.bitcoin_secret
     }
 
-    /// The x-only key of the P2TR output that receives this party's v1b
-    /// claim or refund, from `keygen --bitcoin-address`.
-    pub fn bitcoin_output_key(&self) -> Option<[u8; 32]> {
-        self.bitcoin_output_key
+    /// The P2TR output that receives this party's v1b claim or refund, from
+    /// `keygen --bitcoin-address`.
+    pub fn bitcoin_output(&self) -> Option<BitcoinOutput> {
+        self.bitcoin_output
     }
 
     /// The adaptor secret `t` itself, which a `PointTypeSecp256k1Point`

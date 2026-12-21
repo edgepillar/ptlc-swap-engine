@@ -1,4 +1,7 @@
-use super::{bitcoin_swap::bitcoin_agreement, *};
+use super::{
+    bitcoin_swap::{bitcoin_agreement, signet_agreement},
+    *,
+};
 use crate::session::{
     agreement::BitcoinAgreement,
     expectation::{AtLeast, AtMost, Expectation, Mismatch},
@@ -121,10 +124,7 @@ fn v1b_limits(agreement: &BitcoinAgreement, now: i64) -> Expectation {
             amount: agreement.nom.amount,
         },
         lock_at_most: u64::try_from(agreement.reclaim_from() - now).unwrap(),
-        answer_at_least: u64::try_from(
-            i64::from(agreement.bitcoin.locktime) - agreement.nom.expiry,
-        )
-        .unwrap(),
+        answer_at_least: u64::try_from(agreement.earliest_refund() - agreement.nom.expiry).unwrap(),
         confirmations_at_least: agreement.confirmations,
         bitcoin_confirmations_at_least: agreement.bitcoin.confirmations,
     }
@@ -189,6 +189,27 @@ fn bob_accepts_only_v1b_offers_within_his_limits() {
     let limits = v1b_limits(&agreement, now);
     assert_eq!(limits.check(&terms, deadline - 1), Ok(()));
     assert_eq!(limits.check(&terms, deadline), Err(Mismatch::Late));
+}
+
+/// Bob's limit is the time he has at worst: up to the refund locktime on
+/// regtest, and two hours less on signet, whose clock may run that far ahead.
+#[test]
+fn bob_s_answer_time_leaves_out_signet_s_clock_lead() {
+    for (agreement, answer) in [(bitcoin_agreement(), 3_600), (signet_agreement(), 3_600)] {
+        let now = agreement.nom.expiry - 900;
+        let mut limits = v1b_limits(&agreement, now);
+        let mut check = |least| {
+            if let Expectation::V1b {
+                answer_at_least, ..
+            } = &mut limits
+            {
+                *answer_at_least = least;
+            }
+            limits.check(&Terms::V1b(agreement.clone()), now)
+        };
+        assert_eq!(check(answer), Ok(()));
+        assert_eq!(check(answer + 1), Err(Mismatch::Answer));
+    }
 }
 
 /// Bob receives the output less the fee. An Alice who keeps the gross

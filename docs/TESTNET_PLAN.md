@@ -12,12 +12,18 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 ## 1. Network enablement
 
 **State.**
-- `BitcoinNetwork` has one variant, `regtest`. The runtime checks the chain name and genesis that `bitcoind` reports.
+- `BitcoinNetwork` has two variants, `regtest` and `signet`. The runtime checks the chain name and genesis that `bitcoind` reports, and a party with nothing at stake yet refuses a signet node in its initial block download.
+- Each party's card names the network of its Bitcoin address, and an Offer is made and taken only if both match the terms.
+- `make demo-v1b` with `DEMO_BITCOIN=signet` settles a swap on a private signet that connects to no other node. Nothing has run on a public network.
 - The NoM side refuses chain identifier 1 (mainnet) and any genesis other than the agreement's.
 
-**Design.** Add `signet` and `testnet4` variants, with their address encoding and chain names. Keep mainnet refused on both chains.
+**Design.** Each network is a variant with its address encoding, chain name and clock lead. Mainnet stays refused on both chains. A `testnet4` variant comes later, if at all: its blocks may have minimum difficulty when their timestamps run ahead, so its clock is a poorer base for `L`, and its addresses are spelled like signet's.
 
-**Before enabling.** A miner that sets most of the last eleven Bitcoin block timestamps can push the median time past up to about two hours ahead of the clocks, since nodes accept timestamps up to two hours in the future. Alice's refund would then open early, while Bob's claim window is measured against `E`. Agreements on a public network need `L - E >= 7200 + confirm + btc_window`, enforced in the agreement checks or as a floor on Bob's `answer_at_least`. An independent review of the session machines found this; regtest fixtures keep their shorter windows.
+**The clock lead.** A miner that sets most of the last eleven Bitcoin block timestamps can push the median time past up to about two hours ahead of the clocks, since nodes accept timestamps up to two hours in the future. Alice's refund would then open early, while Bob's claim window is measured against `E`. So a signet agreement is valid only with `L - E >= 7200 + confirm + btc_window`, and Bob's `answer_at_least` counts the time up to `L - 7200`. An independent review of the session machines found this. Regtest keeps its shorter windows.
+
+**Signet measurement.** `scripts/signet-clock-lead.sh` offers a private signet node six blocks from a second node whose clock runs ahead. Bitcoin Core 32.1 refuses a block 7,201 seconds ahead of its own clock as `time-too-new`, and takes it at 7,200. The six blocks put the median time past 7,200 seconds ahead.
+
+The same was done once, by hand, to a swap on the devnet and a private signet. Bob stopped after his Accept, and `L` was 7,320 seconds after `E`. The six blocks took the median time past beyond `L` 151 seconds after `E`. Alice's refund was confirmed about 7,160 seconds before `L`. So the lead is real, and an agreement without it would let a refund overtake Bob's claim.
 
 **Unresolved.**
 - Whether and when the engine may run on a public test network. Such a run broadcasts transactions that others can see.
@@ -62,7 +68,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - The first step starts from the node's `estimatesmartfee` when that is higher than the configured feerate (#84).
 - Live tests deprioritize a claim and a refund with `prioritisetransaction`, and the parties' children get each mined.
 
-**Remaining.** On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before `L`.
+**Remaining.** On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before Alice's refund can become valid.
 
 **Regtest measurement.** `scripts/fee-spike-regtest.sh` builds a small fee market on a private regtest node. It makes blocks small with `-blockmaxweight`, runs a calm phase of low-fee transactions that all confirm, then adds 50 sat/vB transactions that leave the low-fee ones waiting.
 - With Bitcoin Core 32.1, `estimatesmartfee` for targets 2 and 6 stayed at the 0.1 sat/vB relay floor, reported as `mempool_policy`, through 20 spike blocks. This held when the high-fee demand fit in each block.
@@ -70,7 +76,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 - It never showed the spike.
 
 **Decision.**
-- The engine does not rely on the estimate to follow a spike. The estimate can only raise the first step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before `L`.
+- The engine does not rely on the estimate to follow a spike. The estimate can only raise the first step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before Alice's refund can become valid.
 - Whether a node on a public network, with its longer history, reacts faster still needs item 1. This measurement covers one Bitcoin Core version, on an artificial market.
 
 ## 4. Funding message size

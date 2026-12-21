@@ -115,7 +115,7 @@ The MVP implements the two profiles already exercised on the RC3 devnet and regt
 
 **Bob reacts immediately.** Bob acts on an Unlock send as soon as it appears, whatever its confirmation state, because knowing `t` never hurts him. He reclaims the short leg only after `E_short`, and only when no Unlock send for it exists.
 
-**Locktime type.** v1b uses a Unix-time `L`, which BIP65 compares with the median time past, so both chains share one clock domain. Median time past trails wall time, which only lengthens Bob's claim window. The demo mines regtest blocks with current timestamps.
+**Locktime type.** v1b uses a Unix-time `L`, which BIP65 compares with the median time past, so both chains share one clock domain. On regtest with current timestamps, median time past trails wall time, which only lengthens Bob's claim window. On signet a miner can push it up to two hours ahead, which the agreement's checks allow for (`docs/TESTNET_PLAN.md`, item 1). The demo mines regtest blocks with current timestamps.
 
 ## Architecture
 
@@ -188,7 +188,7 @@ The engine calls `bitcoind` over JSON-RPC with cookie authentication:
 - **Fees:** `estimatesmartfee`.
 - **Wallet:** Alice funds her output with `createrawtransaction`, `fundrawtransaction` and `signrawtransactionwithwallet`. A party's bump child takes its change address from `getrawchangeaddress` and is signed by the wallet too. PSBT funding from an external wallet comes later.
 
-The Bitcoin network comes from configuration. The regtest-specific header checks stay behind that selection.
+The Bitcoin network comes from configuration. The regtest-specific header checks stay behind that selection. Signet was added after the MVP: see item 1 of `docs/TESTNET_PLAN.md`.
 
 ## Milestones
 

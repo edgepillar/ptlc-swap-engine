@@ -1,0 +1,81 @@
+{
+ "stages": [
+  "--bin ptlc-swap",
+  "--lib -- bitcoin_swap:: expectation:: runtime::tests::a_ nodes_off a_syncing_node",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "BN1 no clock lead on signet",
+   "file": "src/session/agreement.rs",
+   "old": "            Self::Signet => MAX_FUTURE_BLOCK_TIME,",
+   "new": "            Self::Signet => 0,"
+  },
+  {
+   "id": "BN2 Bob's answer time counted up to L",
+   "file": "src/session/expectation.rs",
+   "old": "            agreement.earliest_refund(),",
+   "new": "            i64::from(leg.locktime),"
+  },
+  {
+   "id": "BN3 signet's digest tag equal to regtest's",
+   "file": "src/session/agreement.rs",
+   "old": "            BitcoinNetwork::Signet => 2,",
+   "new": "            BitcoinNetwork::Signet => 1,"
+  },
+  {
+   "id": "BN4 signet addresses encoded for mainnet",
+   "file": "src/session/agreement.rs",
+   "old": "            Self::Signet => ::bitcoin::Network::Signet,",
+   "new": "            Self::Signet => ::bitcoin::Network::Bitcoin,"
+  },
+  {
+   "id": "BN5 keys_match ignores the address's network",
+   "file": "src/runtime.rs",
+   "old": "                        network: leg.network,",
+   "new": "                        network: keys.bitcoin_output().map_or(leg.network, |own| own.network),"
+  },
+  {
+   "id": "BN6 a syncing signet node accepted",
+   "file": "src/runtime.rs",
+   "old": "        if syncing && journal.prepared_sends().is_empty() {",
+   "new": "        if false && journal.prepared_sends().is_empty() {"
+  },
+  {
+   "id": "BN7 a syncing regtest node refused",
+   "file": "src/runtime.rs",
+   "old": "    Ok(!agreement.bitcoin.network.is_regtest() && node.chain_info()?.syncing)",
+   "new": "    Ok(node.chain_info()?.syncing)"
+  },
+  {
+   "id": "BN8 an Offer that ignores the cards' networks",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "                        network: leg.network,",
+   "new": "                        network: alice.bitcoin_network,"
+  },
+  {
+   "id": "BN9 terms on another network than the card's address",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    if output.network != network {",
+   "new": "    if false && output.network != network {"
+  },
+  {
+   "id": "BN10 a card without its address's network",
+   "file": "src/runtime/keystore.rs",
+   "old": "            bitcoin_network: self\n                .bitcoin_output\n                .map(|output| output.network)\n                .unwrap_or_default(),",
+   "new": "            bitcoin_network: BitcoinNetwork::default(),"
+  },
+  {
+   "id": "BN11 a key file without its address's network",
+   "file": "src/runtime/keystore.rs",
+   "old": "            bitcoin_network: bitcoin_output\n                .map(|output| output.network)\n                .unwrap_or_default(),",
+   "new": "            bitcoin_network: BitcoinNetwork::default(),"
+  },
+  {
+   "id": "BN12 a syncing node stops a party with funds locked",
+   "file": "src/runtime.rs",
+   "old": "        if syncing && journal.prepared_sends().is_empty() {",
+   "new": "        if syncing {"
+  }
+ ]
+}

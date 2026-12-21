@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run a complete swap between two ptlc-swap processes on local development
-# networks: v1a (NoM to NoM) or v1b (NoM to Bitcoin on regtest).
+# networks: v1a (NoM to NoM) or v1b (NoM to Bitcoin on regtest, or on a
+# private signet).
 #
 #   GO_ZENON=$HOME/go-zenon scripts/demo.sh v1a|v1b
 #
@@ -10,7 +11,9 @@
 # a devnet that is already running. It derives two funded devnet test
 # accounts from the devnet mnemonic in that checkout, and fuses plasma for
 # Bob from Alice's account. For v1b it also starts a private bitcoind on
-# regtest and mines a block every two seconds.
+# regtest and mines a block every two seconds. DEMO_BITCOIN=signet uses a
+# signet of its own instead: its challenge is OP_TRUE, so this node can make
+# the blocks, and it connects to no other node.
 #
 # DEMO_TRANSPORT=tcp runs the parties over TCP on two free loopback ports,
 # each accepting connections only from the loopback address, instead of the
@@ -21,6 +24,16 @@ set -eu
 
 PROFILE="${1:?usage: scripts/demo.sh v1a|v1b}"
 case "$PROFILE" in v1a|v1b) ;; *) echo "unknown profile $PROFILE" >&2; exit 2 ;; esac
+BITCOIN="${DEMO_BITCOIN:-regtest}"
+# LEAD is how far the network's median time past may run ahead of the clocks.
+case "$BITCOIN" in
+  regtest) LEAD=0; BITCOIN_ARGS="" ;;
+  signet)
+    LEAD=7200
+    BITCOIN_ARGS="-signetchallenge=51 -connect=0 -dnsseed=0 -fixedseeds=0 -discover=0"
+    ;;
+  *) echo "unknown DEMO_BITCOIN $BITCOIN" >&2; exit 2 ;;
+esac
 : "${GO_ZENON:?set GO_ZENON to an upstream go-zenon checkout}"
 RPC="${DEMO_RPC:-http://127.0.0.1:35997}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,7 +46,7 @@ cleanup() {
     wait "$pid" 2>/dev/null || true
   done
   if [ -d "$WORK/btc" ]; then
-    bitcoin-cli -regtest -datadir="$WORK/btc" -rpcport=18643 stop >/dev/null 2>&1 || true
+    bitcoin-cli "-$BITCOIN" -datadir="$WORK/btc" -rpcport=18643 stop >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -72,22 +85,27 @@ sed -n 's/.*devMnemonic *= *"\([^"]*\)".*/\1/p' "$GO_ZENON/cmd/devnet-keygen/mai
 ALICE_BTC=""
 BOB_BTC=""
 if [ "$PROFILE" = v1b ]; then
-  say "starting a private bitcoind on regtest"
+  say "starting a private bitcoind on $BITCOIN"
   mkdir -m 700 "$WORK/btc"
-  bitcoind -regtest -datadir="$WORK/btc" -rpcport=18643 -port=18644 -listen=0 -txindex=1 \
-    -fallbackfee=0.0002 -daemonwait >/dev/null
-  btc() { bitcoin-cli -regtest -datadir="$WORK/btc" -rpcport=18643 "$@"; }
+  # shellcheck disable=SC2086
+  bitcoind "-$BITCOIN" -datadir="$WORK/btc" -rpcport=18643 -port=18644 -listen=0 -txindex=1 \
+    -fallbackfee=0.0002 $BITCOIN_ARGS -daemonwait >/dev/null
+  btc() { bitcoin-cli "-$BITCOIN" -datadir="$WORK/btc" -rpcport=18643 "$@"; }
+  # Signet blocks need about five million hashes each: more than the million
+  # tries that generatetoaddress makes for a whole call unless told
+  # otherwise. This is close to the most it takes, a 32-bit integer.
+  mine() { btc generatetoaddress "$1" "$2" 2000000000 >/dev/null; }
   btc createwallet alice >/dev/null
   btc createwallet bob >/dev/null
-  btc generatetoaddress 101 "$(btc -rpcwallet=alice getnewaddress '' bech32m)" >/dev/null
+  mine 101 "$(btc -rpcwallet=alice getnewaddress '' bech32m)"
   ALICE_ADDRESS=$(btc -rpcwallet=alice getnewaddress '' bech32m)
   BOB_ADDRESS=$(btc -rpcwallet=bob getnewaddress '' bech32m)
   MINER=$(btc -rpcwallet=alice getnewaddress '' bech32m)
-  (while true; do btc generatetoaddress 1 "$MINER" >/dev/null 2>&1 || true; sleep 2; done) &
+  (while true; do mine 1 "$MINER" 2>/dev/null || true; sleep 2; done) &
   PIDS="$PIDS $!"
   ALICE_BTC="--bitcoin-address $ALICE_ADDRESS"
   BOB_BTC="--bitcoin-address $BOB_ADDRESS"
-  BTC_RUN="--bitcoin-rpc http://127.0.0.1:18643 --bitcoin-cookie $WORK/btc/regtest/.cookie"
+  BTC_RUN="--bitcoin-rpc http://127.0.0.1:18643 --bitcoin-cookie $WORK/btc/$BITCOIN/.cookie"
   BTC_GENESIS=$(btc getblockhash 0)
 fi
 
@@ -121,8 +139,8 @@ else
   cat > "$WORK/terms.json" <<JSON
 {"profile": "v1b", "chain_id": $CHAIN, "genesis": "$GENESIS", "confirmations": 1,
  "nom": {"token": "04066318c6318c6318c6", "amount": "2500000000", "expiry": $EXPIRY},
- "bitcoin": {"genesis": "$BTC_GENESIS", "amount_sat": 150000, "locktime": $((EXPIRY + 120)),
-             "fee_sat": 1000, "confirmations": 2},
+ "bitcoin": {"network": "$BITCOIN", "genesis": "$BTC_GENESIS", "amount_sat": 150000,
+             "locktime": $((EXPIRY + 120 + LEAD)), "fee_sat": 1000, "confirmations": 2},
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
 JSON
   cat > "$WORK/bob.limits" <<JSON

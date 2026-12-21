@@ -80,6 +80,8 @@ pub struct ChainInfo {
     pub chain: String,
     pub blocks: u64,
     pub median_time: u32,
+    /// The node is still in its initial block download.
+    pub syncing: bool,
 }
 
 pub struct BitcoinClient {
@@ -243,9 +245,6 @@ impl BitcoinClient {
         self.call_at(endpoint, method, params)
     }
 
-    /// Whether the node keeps a synced transaction index. Without one,
-    /// `getrawtransaction` cannot find a confirmed transaction outside the
-    /// mempool, so a confirmed claim or refund would read as unknown.
     /// The node's release, as `getnetworkinfo` numbers it: 320100 for
     /// 32.1.0.
     pub fn version(&self) -> Result<u64, BitcoinRpcError> {
@@ -254,6 +253,9 @@ impl BitcoinClient {
             .ok_or(BitcoinRpcError::Response)
     }
 
+    /// Whether the node keeps a synced transaction index. Without one,
+    /// `getrawtransaction` cannot find a confirmed transaction outside the
+    /// mempool, so a confirmed claim or refund would read as unknown.
     pub fn transaction_index_ready(&self) -> Result<bool, BitcoinRpcError> {
         let indexes = self.call("getindexinfo", json!(["txindex"]))?;
         Ok(indexes["txindex"]["synced"] == json!(true))
@@ -271,6 +273,7 @@ impl BitcoinClient {
                 .as_u64()
                 .and_then(|time| u32::try_from(time).ok())
                 .ok_or(BitcoinRpcError::Response)?,
+            syncing: info["initialblockdownload"] == json!(true),
         })
     }
 
@@ -1086,6 +1089,8 @@ mod tests {
     #[test]
     fn a_median_time_past_2_to_the_32_is_refused() {
         let info = |median: u64| json!({"chain": "regtest", "blocks": 7, "mediantime": median});
+        let syncing = json!({"chain": "signet", "blocks": 7, "mediantime": 1_765_300_000,
+            "initialblockdownload": true});
         let (url, node) = scripted(vec![
             (
                 "200 OK",
@@ -1095,6 +1100,10 @@ mod tests {
                 "200 OK",
                 json!({"result": info(1 << 32), "error": null, "id": "ID"}),
             ),
+            (
+                "200 OK",
+                json!({"result": syncing, "error": null, "id": "ID"}),
+            ),
         ]);
         let client = client(&url);
         assert_eq!(
@@ -1103,12 +1112,14 @@ mod tests {
                 chain: "regtest".to_owned(),
                 blocks: 7,
                 median_time: 1_765_300_000,
+                syncing: false,
             }
         );
         assert!(matches!(
             client.chain_info(),
             Err(BitcoinRpcError::Response)
         ));
+        assert!(client.chain_info().unwrap().syncing);
         node.join().unwrap();
     }
 

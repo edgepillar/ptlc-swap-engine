@@ -73,7 +73,7 @@
   {
    "id": "RG12 keys_match skips the Bitcoin output key",
    "file": "src/runtime.rs",
-   "old": "                && keys.bitcoin_output_key() == Some(output)",
+   "old": "                && keys.bitcoin_output()\n                    == Some(BitcoinOutput {\n                        network: leg.network,\n                        key: output,\n                    })",
    "new": ""
   },
   {

@@ -19,10 +19,10 @@
 //!   recipient's Unlock sends are read and fed to the session as events.
 //!
 //! Each round also receives the PTLC contract's payouts and refunds to the
-//! account. The MVP runs on local development networks only: it refuses
-//! chain identifier 1, a node on another chain or genesis than the agreement
-//! names, and a block that would need more proof of work than
-//! [`pow::MAX_DIFFICULTY`].
+//! account. It refuses NoM mainnet, chain identifier 1, and a node on
+//! another chain or genesis than the agreement names, which for Bitcoin can
+//! only be regtest or signet. It also refuses a block that would need more
+//! proof of work than [`pow::MAX_DIFFICULTY`].
 //!
 //! A block that the account's fused plasma cannot pay for carries proof of
 //! work instead. The search runs on every core before the block is journaled.
@@ -72,7 +72,7 @@ use crate::{
         v1b::{self, BitcoinError},
     },
 };
-use keystore::Keystore;
+use keystore::{BitcoinOutput, Keystore};
 use mailbox::Transport;
 
 /// The first four bytes of the PTLC contract's Unlock call data.
@@ -151,6 +151,9 @@ pub enum RuntimeError {
     /// The Bitcoin node is older than [`crate::btc::MIN_VERSION`]; its
     /// release number is given.
     BitcoinVersion(u64),
+    /// The Bitcoin node is still downloading the chain, and this party has
+    /// not journaled a send yet.
+    BitcoinSyncing,
 }
 
 impl RuntimeError {
@@ -401,7 +404,11 @@ fn keys_match(keys: &Keystore, terms: &Terms, role: Role) -> bool {
                 Role::Bob => (leg.bob_key, leg.bob_output_key),
             };
             keys.bitcoin().verification_key().to_bytes() == key
-                && keys.bitcoin_output_key() == Some(output)
+                && keys.bitcoin_output()
+                    == Some(BitcoinOutput {
+                        network: leg.network,
+                        key: output,
+                    })
         }
     };
     keys.role() == role
@@ -416,6 +423,12 @@ impl<T: Transport> Runtime<T> {
     /// belong together, then deliver every journaled message again. A v1b
     /// session needs a Bitcoin node on the agreement's network and genesis,
     /// with a synced transaction index (`-txindex=1`).
+    ///
+    /// A signet node still downloading the chain does not know the newest
+    /// blocks, so a party with nothing at stake waits for it. Once a send is
+    /// journaled, the party's funds may be locked, and refusing to start
+    /// would keep back its Reclaim, refund or claim: it goes on with a note.
+    /// The node may also only have seen no block for a day.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -430,6 +443,10 @@ impl<T: Transport> Runtime<T> {
             return Err(RuntimeError::Keys);
         }
         check_nodes(&terms, &client, bitcoin.as_ref(), true)?;
+        let syncing = still_syncing(&terms, bitcoin.as_ref())?;
+        if syncing && journal.prepared_sends().is_empty() {
+            return Err(RuntimeError::BitcoinSyncing);
+        }
         // A watch file that cannot be read may have held sends. Hold them
         // again, and keep the protective sends going.
         let (watch, unreadable) = match ChainWatch::load(journal.directory()) {
@@ -479,6 +496,13 @@ impl<T: Transport> Runtime<T> {
         };
         if unreadable && let Some(reason) = runtime.watch.reorganized.clone() {
             runtime.notes.push(reason);
+        }
+        if syncing {
+            runtime.notes.push(
+                "the Bitcoin node says it is still downloading the chain: it may not know the \
+                 newest blocks"
+                    .to_owned(),
+            );
         }
         // A message that cannot be delivered now goes out again each minute.
         // It must not stop a restart before a Reclaim or a refund.
@@ -2697,6 +2721,15 @@ pub(crate) fn check_nodes(
         }
     }
     Ok(())
+}
+
+/// Whether the Bitcoin node of a v1b session says it is still downloading
+/// the chain. On regtest, that says only that no recent block was mined.
+fn still_syncing(terms: &Terms, bitcoin: Option<&BitcoinClient>) -> Result<bool, RuntimeError> {
+    let (Terms::V1b(agreement), Some(node)) = (terms, bitcoin) else {
+        return Ok(false);
+    };
+    Ok(!agreement.bitcoin.network.is_regtest() && node.chain_info()?.syncing)
 }
 
 /// The sends a runtime holds once it has seen such a reorganization: those
