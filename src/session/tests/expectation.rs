@@ -76,6 +76,11 @@ fn bob_accepts_only_v1a_offers_within_his_limits() {
     );
     // The same limits refuse the Offer later, when the lock runs longer.
     assert_eq!(v1a_limits().check(&terms, NOW - 1), Err(Mismatch::Lock));
+    // An Offer is taken only before Bob's own funding deadline, however
+    // short the lock has become by then.
+    let deadline = agreement().bob_fund_deadline();
+    assert_eq!(v1a_limits().check(&terms, deadline - 1), Ok(()));
+    assert_eq!(v1a_limits().check(&terms, deadline), Err(Mismatch::Late));
 }
 
 /// Alice's honest deadline is `E_short - confirm - skew`, but the contract
@@ -180,6 +185,10 @@ fn bob_accepts_only_v1b_offers_within_his_limits() {
         Err(Mismatch::Profile)
     );
     assert_eq!(v1a_limits().check(&terms, now), Err(Mismatch::Profile));
+    let deadline = agreement.bob_fund_deadline();
+    let limits = v1b_limits(&agreement, now);
+    assert_eq!(limits.check(&terms, deadline - 1), Ok(()));
+    assert_eq!(limits.check(&terms, deadline), Err(Mismatch::Late));
 }
 
 /// Bob receives the output less the fee. An Alice who keeps the gross

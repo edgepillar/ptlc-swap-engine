@@ -47,8 +47,8 @@ use std::{
 use super::mailbox::Transport;
 use crate::peer::envelope::{Envelope, MAX_ENVELOPE};
 
-/// Envelopes accepted from one connection. A session has fewer than ten
-/// messages; this keeps one connection's input near one MiB.
+/// Lines read from one connection, each an envelope or not. A session has
+/// fewer than ten messages; this keeps one connection's input near one MiB.
 pub const MAX_LINES: usize = 16;
 /// Connections accepted in one `receive` call.
 pub const MAX_CONNECTIONS: usize = 256;
@@ -255,7 +255,7 @@ impl TcpTransport {
         let mut reader = BufReader::new(Bounded { stream, deadline }.take(limit));
         let mut envelopes = Vec::new();
         let mut line = Vec::new();
-        while envelopes.len() < MAX_LINES {
+        for _ in 0..MAX_LINES {
             line.clear();
             match reader.read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
