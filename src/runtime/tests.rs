@@ -1369,26 +1369,147 @@ mod redelivery {
 }
 
 mod spends {
-    use serde_json::json;
+    use std::collections::HashMap;
 
-    use crate::runtime::spender_in_block;
+    use bitcoin::{
+        Amount, Block, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxMerkleNode,
+        TxOut, Witness,
+        absolute::LockTime,
+        block::{Header, Version as BlockVersion},
+        hashes::Hash as _,
+        pow::CompactTarget,
+        transaction::Version,
+    };
+
+    use crate::runtime::{SpendSearch, search_spend, spender_in_block};
+
+    fn spending(outputs: &[OutPoint], tag: u64) -> Transaction {
+        let input = |previous_output| TxIn {
+            previous_output,
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        };
+        Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: outputs.iter().copied().map(input).collect(),
+            output: vec![TxOut {
+                value: Amount::from_sat(tag),
+                script_pubkey: ScriptBuf::new(),
+            }],
+        }
+    }
+
+    fn block(previous: BlockHash, time: u32, spenders: &[OutPoint]) -> Block {
+        let mut txdata = vec![spending(&[OutPoint::null()], u64::from(time))];
+        txdata.extend(spenders.iter().map(|output| spending(&[*output], 7)));
+        let mut block = Block {
+            header: Header {
+                version: BlockVersion::TWO,
+                prev_blockhash: previous,
+                merkle_root: TxMerkleNode::all_zeros(),
+                time,
+                bits: CompactTarget::from_consensus(0x207f_ffff),
+                nonce: 0,
+            },
+            txdata,
+        };
+        block.header.merkle_root = block.compute_merkle_root().unwrap();
+        block
+    }
 
     /// The runtime names the transaction in a block that spends the funding
-    /// output, from `getblock` with verbosity 2.
+    /// output, by its input.
     #[test]
     fn the_spender_is_found_by_its_input() {
-        let funding = "aa".repeat(32);
-        let block = json!({
-            "tx": [
-                {"txid": "c0", "vin": [{"coinbase": "03ab"}]},
-                {"txid": "c1", "vin": [{"txid": funding, "vout": 0}]},
-                {"txid": "c2", "vin": [{"txid": "bb".repeat(32), "vout": 1}, {"txid": funding, "vout": 1}]},
-            ]
-        });
-        assert_eq!(spender_in_block(&block, &funding, 1), Some("c2".to_owned()));
-        assert_eq!(spender_in_block(&block, &funding, 0), Some("c1".to_owned()));
-        assert_eq!(spender_in_block(&block, &funding, 2), None);
-        assert_eq!(spender_in_block(&json!({}), &funding, 1), None);
+        let funding = OutPoint::new(bitcoin::Txid::from_byte_array([0xaa; 32]), 1);
+        let other = OutPoint::new(bitcoin::Txid::from_byte_array([0xbb; 32]), 1);
+        let first = spending(&[other], 1);
+        let second = spending(&[other, funding], 2);
+        let mut found = block(BlockHash::all_zeros(), 1, &[]);
+        found.txdata.extend([first, second.clone()]);
+        assert_eq!(
+            spender_in_block(&found, funding),
+            Some(second.compute_txid())
+        );
+        assert_eq!(
+            spender_in_block(&found, OutPoint { vout: 0, ..funding }),
+            None
+        );
+        found.txdata.clear();
+        assert_eq!(spender_in_block(&found, funding), None);
+    }
+
+    /// A search reads each block once while it stays within the depth
+    /// searched, and keeps no other. Every round used to read all of them
+    /// again, in a decoded form that a full block does not fit.
+    #[test]
+    fn the_spend_search_reads_each_block_once() {
+        let funding = OutPoint::new(bitcoin::Txid::from_byte_array([0xaa; 32]), 0);
+        let unspent = OutPoint { vout: 1, ..funding };
+        let mut chain = vec![block(BlockHash::all_zeros(), 0, &[])];
+        for height in 1..=5 {
+            let spenders = if height == 2 { vec![funding] } else { vec![] };
+            chain.push(block(
+                chain[height - 1].block_hash(),
+                height as u32,
+                &spenders,
+            ));
+        }
+        let fork = block(chain[3].block_hash(), 99, &[]);
+        let spender = chain[2].txdata[1].compute_txid();
+        let blocks: HashMap<BlockHash, Block> = chain
+            .iter()
+            .chain([&fork])
+            .map(|block| (block.block_hash(), block.clone()))
+            .collect();
+        let mut scanned = HashMap::new();
+        let mut reads = Vec::new();
+        let mut search = |output, tip: &Block, required, reads: &mut Vec<BlockHash>| {
+            search_spend(&mut scanned, output, tip.block_hash(), required, |hash| {
+                reads.push(*hash);
+                Ok(blocks[hash].clone())
+            })
+            .unwrap()
+        };
+
+        assert_eq!(
+            search(funding, &chain[4], 6, &mut reads),
+            SpendSearch {
+                spender: Some((spender, 3)),
+                at_required: None,
+            }
+        );
+        assert_eq!(reads.len(), 3);
+        // A new tip: only it is read.
+        reads.clear();
+        assert_eq!(
+            search(funding, &chain[5], 4, &mut reads),
+            SpendSearch {
+                spender: Some((spender, 4)),
+                at_required: Some(chain[2].block_hash()),
+            }
+        );
+        assert_eq!(reads, [chain[5].block_hash()]);
+        // A reorganization: the new tip is read, the blocks it keeps are not.
+        reads.clear();
+        assert_eq!(
+            search(funding, &fork, 6, &mut reads).spender,
+            Some((spender, 3))
+        );
+        assert_eq!(reads, [fork.block_hash()]);
+        // Another output is searched on its own, down to the first block.
+        reads.clear();
+        assert_eq!(
+            search(unspent, &fork, 10, &mut reads),
+            SpendSearch {
+                spender: None,
+                at_required: None,
+            }
+        );
+        assert_eq!(reads.len(), 5);
+        assert_eq!(scanned.len(), 5);
     }
 }
 
