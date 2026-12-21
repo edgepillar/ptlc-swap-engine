@@ -76,6 +76,8 @@ Bob writes his own limits before any Offer arrives. They are measured against wh
 - **`answer_at_least`.** The least time from `E_short` to `E_long`. The contract accepts Alice's Unlock until `E_short`, whatever her own deadline says, so this is Bob's worst case for unlocking the long leg.
 - **`confirmations_at_least`.** The least NoM confirmations the agreement requires.
 
+`accept` also refuses an Offer once Bob's own time to fund it has passed.
+
 v1b limits differ in four ways:
 - `receive_sat` gives the satoshis Bob's claim pays him: the output less the fee.
 - `fee_sat_at_least` and `fee_sat_at_most` bound the claim fee. The least keeps the claim relayable; the most limits what goes to miners.

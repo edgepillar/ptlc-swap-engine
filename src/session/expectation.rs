@@ -101,6 +101,8 @@ pub enum Mismatch {
     Pay,
     /// Bob's funds could stay locked for longer.
     Lock,
+    /// Bob's own funding deadline has passed, so the swap cannot go on.
+    Late,
     /// Bob could have less time to answer Alice's Unlock.
     Answer,
     /// The agreement would need fewer NoM confirmations.
@@ -117,6 +119,7 @@ impl std::fmt::Display for Mismatch {
             Self::Fee => "the claim fee is outside Bob's range",
             Self::Pay => "Bob would pay another token, or more than his limit",
             Self::Lock => "Bob's funds could stay locked for longer than his limit",
+            Self::Late => "the time for Bob to fund has already passed",
             Self::Answer => "Bob could have less time than his limit to answer Alice's Unlock",
             Self::Confirmations => {
                 "the agreement would need fewer NoM confirmations than his limit"
@@ -170,6 +173,9 @@ impl Expectation {
         if !within(*lock_at_most, now, agreement.reclaim_from(LegId::Short)) {
             return Err(Mismatch::Lock);
         }
+        if agreement.bob_fund_deadline() <= now {
+            return Err(Mismatch::Late);
+        }
         if !at_least(*answer_at_least, short.expiry, long.expiry) {
             return Err(Mismatch::Answer);
         }
@@ -205,6 +211,9 @@ impl Expectation {
         }
         if !within(*lock_at_most, now, agreement.reclaim_from()) {
             return Err(Mismatch::Lock);
+        }
+        if agreement.bob_fund_deadline() <= now {
+            return Err(Mismatch::Late);
         }
         if !at_least(
             *answer_at_least,

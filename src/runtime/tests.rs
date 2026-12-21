@@ -795,8 +795,8 @@ mod tcp {
         }
     }
 
-    /// One connection gives at most [`MAX_LINES`] envelopes, and the bytes
-    /// of that many full envelopes: a line it sends past them is not read.
+    /// One connection gives at most [`MAX_LINES`] lines, and the bytes of
+    /// that many full envelopes: a line it sends past them is not read.
     #[test]
     fn one_connection_gives_a_bounded_number_of_envelopes_and_bytes() {
         let accept = envelope(Role::Bob, 0, Body::Accept);
@@ -822,6 +822,20 @@ mod tcp {
         thread::sleep(Duration::from_millis(100));
         assert_eq!(bob.receive().unwrap(), []);
         writer.join().unwrap();
+
+        // Lines that hold no envelope count too, so empty ones cannot keep
+        // a connection's reader parsing for its whole budget.
+        let (bob_listener, bob_address) = listener();
+        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut line = accept.to_json().unwrap();
+        line.push(b'\n');
+        let mut stream = TcpStream::connect(&bob_address).unwrap();
+        stream.write_all(&[b'\n'; MAX_LINES - 1]).unwrap();
+        stream.write_all(&line).unwrap();
+        stream.write_all(&line).unwrap();
+        drop(stream);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(bob.receive().unwrap(), [accept]);
     }
 
     /// One `receive` takes at most [`MAX_ENVELOPES`] envelopes. A connection

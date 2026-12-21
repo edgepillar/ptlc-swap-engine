@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
+    files::open_directory,
     nom::{Address, block::Account},
     session::{
         Role,
@@ -548,7 +549,7 @@ impl Keystore {
             .open(directory.join(name))?;
         output.write_all(&bytes)?;
         output.sync_all()?;
-        File::open(directory)?.sync_all()?;
+        open_directory(directory)?.sync_all()?;
         Self::from_file(&file)
     }
 

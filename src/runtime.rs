@@ -308,6 +308,11 @@ pub struct Runtime<T: Transport> {
     contract_scan: Option<ContractScan>,
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
+    /// The wallet's change address that this run's bump children pay.
+    /// Children of one spend replace one another, so at most one of them
+    /// confirms; a child the node refuses does not take another address
+    /// from the wallet next round.
+    bump_address: Option<String>,
     /// When the current round began, by the monotonic clock. A round's
     /// `now` is the wall clock at that moment; a block prepared later in
     /// the round is timed from it, so that the session judges its deadline
@@ -453,6 +458,7 @@ impl<T: Transport> Runtime<T> {
             work_left: WORK_BUDGET,
             work_budget: WORK_BUDGET,
             receiving: None,
+            bump_address: None,
             receive_misses: 0,
             refusals: Vec::new(),
             underpay: false,
@@ -1015,7 +1021,15 @@ impl<T: Transport> Runtime<T> {
         if paid > 0 && fee < paid + child_vsize {
             return Ok(());
         }
-        let address = node.change_address()?;
+        let address = match self.bump_address.clone() {
+            Some(address) => address,
+            None => {
+                let address = self.bitcoin()?.change_address()?;
+                self.bump_address = Some(address.clone());
+                address
+            }
+        };
+        let node = self.bitcoin()?;
         let script = address
             .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
             .ok()
