@@ -15,9 +15,11 @@
 use std::{
     fmt,
     io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{IpAddr, TcpStream},
     time::{Duration, Instant},
 };
+
+use crate::dial;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 1024;
@@ -169,6 +171,8 @@ fn port_after(tail: &str, default_port: u16) -> Result<u16, HttpError> {
 /// Timeouts and the largest accepted response body.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// The longest looking up the host and connecting to one of its
+    /// addresses may take together.
     pub connect_timeout: Duration,
     /// The longest one read or write may wait.
     pub io_timeout: Duration,
@@ -297,24 +301,15 @@ fn send(stream: &mut impl Write, request: &[u8], body: &[u8]) -> Result<(), Http
         .map_err(HttpError::Io)
 }
 
+/// Connect to the endpoint's host. A literal address needs no lookup.
 fn connect(endpoint: &Endpoint, limits: &Limits) -> Result<TcpStream, HttpError> {
-    let addresses = (endpoint.host.as_str(), endpoint.port)
-        .to_socket_addrs()
-        .map_err(HttpError::Connect)?;
-    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address for host");
-    for address in addresses {
-        match TcpStream::connect_timeout(&address, limits.connect_timeout) {
-            Ok(stream) => {
-                stream
-                    .set_read_timeout(Some(limits.io_timeout))
-                    .and_then(|()| stream.set_write_timeout(Some(limits.io_timeout)))
-                    .map_err(HttpError::Io)?;
-                return Ok(stream);
-            }
-            Err(error) => last = error,
-        }
-    }
-    Err(HttpError::Connect(last))
+    let deadline = Instant::now() + limits.connect_timeout;
+    let addresses = match endpoint.host.parse::<IpAddr>() {
+        Ok(address) => vec![(address, endpoint.port).into()],
+        Err(_) => dial::look_up((endpoint.host.clone(), endpoint.port), deadline)
+            .map_err(HttpError::Connect)?,
+    };
+    dial::connect(&addresses, deadline).map_err(HttpError::Connect)
 }
 
 enum Framing {

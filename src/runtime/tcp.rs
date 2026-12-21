@@ -22,8 +22,10 @@
 //!   within [`RECEIVE_BUDGET`], and takes at most [`MAX_ENVELOPES`]
 //!   envelopes; later connections wait in the backlog;
 //! - one delivery, from looking up the peer to its last byte, takes at
-//!   most [`TIMEOUT`]. After a failed one, the next waits [`RETRY_AFTER`],
-//!   so an unreachable peer costs a round at most one attempt.
+//!   most [`TIMEOUT`]. Its connection attempts share that time, so an
+//!   address that never answers leaves some for the next. After a failed
+//!   delivery, the next waits [`RETRY_AFTER`], so an unreachable peer costs
+//!   a round at most one attempt.
 //!
 //! So idle connections from one address cannot keep a genuine delivery
 //! queued behind them for more than a round. A flood from many addresses
@@ -38,14 +40,15 @@
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
-    sync::mpsc,
-    thread,
+    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     time::{Duration, Instant},
 };
 
 use super::mailbox::Transport;
-use crate::peer::envelope::{Envelope, MAX_ENVELOPE};
+use crate::{
+    dial,
+    peer::envelope::{Envelope, MAX_ENVELOPE},
+};
 
 /// Lines read from one connection, each an envelope or not. A session has
 /// fewer than ten messages; this keeps one connection's input near one MiB.
@@ -165,9 +168,8 @@ impl TcpTransport {
         self
     }
 
-    /// The peer's addresses, looked up again after [`RESOLVED_FOR`]. A name
-    /// is looked up on another thread, so a slow resolver costs at most
-    /// the time left before `deadline`; a literal address needs no lookup.
+    /// The peer's addresses, looked up again after [`RESOLVED_FOR`]. A
+    /// literal address needs no lookup.
     fn peer_addresses(&mut self, deadline: Instant) -> io::Result<Vec<SocketAddr>> {
         if let Ok(address) = self.peer.parse::<SocketAddr>() {
             return Ok(vec![address]);
@@ -177,18 +179,7 @@ impl TcpTransport {
         {
             return Ok(addresses.clone());
         }
-        let (sender, receiver) = mpsc::channel();
-        let peer = self.peer.clone();
-        thread::spawn(move || {
-            let _ = sender.send(peer.to_socket_addrs().map(Iterator::collect::<Vec<_>>));
-        });
-        let left = deadline.saturating_duration_since(Instant::now());
-        let addresses = receiver
-            .recv_timeout(left)
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "looking up the peer"))??;
-        if addresses.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "peer address"));
-        }
+        let addresses = dial::look_up(self.peer.clone(), deadline)?;
         self.resolved = Some((addresses.clone(), Instant::now()));
         Ok(addresses)
     }
@@ -206,27 +197,13 @@ impl TcpTransport {
         }
         let deadline = Instant::now() + TIMEOUT;
         let delivered = (|| -> io::Result<()> {
-            let mut last = io::Error::new(io::ErrorKind::NotFound, "peer address");
-            for address in self.peer_addresses(deadline)? {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                let stream = match TcpStream::connect_timeout(&address, left) {
-                    Ok(stream) => stream,
-                    Err(error) => {
-                        last = error;
-                        continue;
-                    }
-                };
-                let mut stream = Bounded { stream, deadline };
-                for line in &self.outbox {
-                    stream.write_all(line)?;
-                }
-                stream.flush()?;
-                return stream.stream.shutdown(Shutdown::Write);
+            let stream = dial::connect(&self.peer_addresses(deadline)?, deadline)?;
+            let mut stream = Bounded { stream, deadline };
+            for line in &self.outbox {
+                stream.write_all(line)?;
             }
-            Err(last)
+            stream.flush()?;
+            stream.stream.shutdown(Shutdown::Write)
         })();
         match delivered {
             Ok(()) => {
