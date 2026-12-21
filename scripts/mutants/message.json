@@ -1,0 +1,116 @@
+{
+ "stages": [
+  "--lib -- envelope agreement",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "M1 an Offer's agreement left out",
+   "file": "src/session/message.rs",
+   "old": "Self::Offer { agreement } => bytes.extend(agreement.canonical()),",
+   "new": "Self::Offer { agreement: _ } => {}"
+  },
+  {
+   "id": "M2 a funded leg's entry left out",
+   "file": "src/session/message.rs",
+   "old": "bytes.extend(entry_id);\n                bytes.extend(pre_signature);\n            }\n            Self::Abort",
+   "new": "bytes.extend(pre_signature);\n            }\n            Self::Abort"
+  },
+  {
+   "id": "M3 a funded leg's pre-signature left out",
+   "file": "src/session/message.rs",
+   "old": "bytes.extend(entry_id);\n                bytes.extend(pre_signature);\n            }\n            Self::Abort",
+   "new": "bytes.extend(entry_id);\n            }\n            Self::Abort"
+  },
+  {
+   "id": "M4 an Abort's reason left out",
+   "file": "src/session/message.rs",
+   "old": "Self::Abort { reason } => bytes.push(reason.code()),",
+   "new": "Self::Abort { reason: _ } => {}"
+  },
+  {
+   "id": "M5 Declined coded as Timing",
+   "file": "src/session/message.rs",
+   "old": "Self::Declined => 1,",
+   "new": "Self::Declined => 2,"
+  },
+  {
+   "id": "M6 InvalidEntry coded as InvalidPreSignature",
+   "file": "src/session/message.rs",
+   "old": "Self::InvalidEntry => 3,",
+   "new": "Self::InvalidEntry => 4,"
+  },
+  {
+   "id": "M7 BtcFunded's kind as NomFunded's",
+   "file": "src/session/message.rs",
+   "old": "Self::BtcFunded { .. } => 6,",
+   "new": "Self::BtcFunded { .. } => 7,"
+  },
+  {
+   "id": "M8 ShortFunded's kind as LongFunded's",
+   "file": "src/session/message.rs",
+   "old": "Self::ShortFunded { .. } => 4,",
+   "new": "Self::ShortFunded { .. } => 3,"
+  },
+  {
+   "id": "M9 the kind byte left out",
+   "file": "src/session/message.rs",
+   "old": "let mut bytes = vec![self.kind()];",
+   "new": "let mut bytes = vec![];"
+  },
+  {
+   "id": "M10 BtcFunded's lengths left out",
+   "file": "src/session/message.rs",
+   "old": "bytes.extend((part.len() as u32).to_be_bytes());\n",
+   "new": ""
+  },
+  {
+   "id": "M11 BtcFunded's lengths little-endian",
+   "file": "src/session/message.rs",
+   "old": "(part.len() as u32).to_be_bytes()",
+   "new": "(part.len() as u32).to_le_bytes()"
+  },
+  {
+   "id": "M12 BtcFunded's template left out",
+   "file": "src/session/message.rs",
+   "old": "for part in [funding, template] {",
+   "new": "for part in [funding] {"
+  },
+  {
+   "id": "M13 BtcFunded's output index left out",
+   "file": "src/session/message.rs",
+   "old": "bytes.extend(vout.to_be_bytes());\n                bytes.extend(pre_signature);",
+   "new": "bytes.extend(pre_signature);"
+  },
+  {
+   "id": "M14 BtcFunded's output index little-endian",
+   "file": "src/session/message.rs",
+   "old": "bytes.extend(vout.to_be_bytes());",
+   "new": "bytes.extend(vout.to_le_bytes());"
+  },
+  {
+   "id": "M15 BtcFunded's pre-signature left out",
+   "file": "src/session/message.rs",
+   "old": "bytes.extend(vout.to_be_bytes());\n                bytes.extend(pre_signature);",
+   "new": "bytes.extend(vout.to_be_bytes());"
+  },
+  {
+   "id": "M16 NomFunded's entry left out",
+   "file": "src/session/message.rs",
+   "old": "Self::NomFunded { entry_id } => bytes.extend(entry_id),",
+   "new": "Self::NomFunded { entry_id: _ } => {}"
+  },
+  {
+   "id": "M17 an Abort reason's JSON spelling",
+   "file": "src/session/message.rs",
+   "old": "#[serde(rename_all = \"snake_case\")]\npub enum AbortReason",
+   "new": "pub enum AbortReason"
+  },
+  {
+   "id": "M18 a body with unknown fields",
+   "file": "src/session/message.rs",
+   "old": "#[serde(tag = \"kind\", rename_all = \"snake_case\", deny_unknown_fields)]",
+   "new": "#[serde(tag = \"kind\", rename_all = \"snake_case\")]"
+  }
+ ]
+}

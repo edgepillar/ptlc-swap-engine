@@ -165,11 +165,31 @@ fn deadlines_follow_the_plan() {
     );
 }
 
+const REASONS: [(AbortReason, u8, &str); 5] = [
+    (AbortReason::Declined, 1, "declined"),
+    (AbortReason::Timing, 2, "timing"),
+    (AbortReason::InvalidEntry, 3, "invalid_entry"),
+    (AbortReason::InvalidPreSignature, 4, "invalid_pre_signature"),
+    (AbortReason::Conflict, 5, "conflict"),
+];
+
+fn bitcoin_funded(funding: &[u8], template: &[u8], vout: u32, pre_signature: [u8; 65]) -> Body {
+    Body::BtcFunded {
+        funding: funding.to_vec(),
+        vout,
+        template: template.to_vec(),
+        pre_signature,
+    }
+}
+
 #[test]
 fn message_bodies_have_distinct_canonical_forms() {
-    let bodies = [
+    let mut bodies = vec![
         Body::Offer {
             agreement: Box::new(terms()),
+        },
+        Body::Offer {
+            agreement: Box::new(Terms::V1b(bitcoin_swap::bitcoin_agreement())),
         },
         Body::Accept,
         Body::LongFunded {
@@ -180,13 +200,10 @@ fn message_bodies_have_distinct_canonical_forms() {
             entry_id: LONG_ID,
             pre_signature: pre_signature(LegId::Long, &LONG_ID),
         },
-        Body::Abort {
-            reason: AbortReason::Timing,
-        },
-        Body::Abort {
-            reason: AbortReason::Conflict,
-        },
+        bitcoin_funded(&[0xf1; 3], &[0x7e; 2], 2, [0x65; 65]),
+        Body::NomFunded { entry_id: LONG_ID },
     ];
+    bodies.extend(REASONS.map(|(reason, _, _)| Body::Abort { reason }));
     for (index, body) in bodies.iter().enumerate() {
         for other in &bodies[index + 1..] {
             assert_ne!(body.canonical(), other.canonical());
@@ -195,7 +212,7 @@ fn message_bodies_have_distinct_canonical_forms() {
         assert_eq!(&serde_json::from_str::<Body>(&json).unwrap(), body);
     }
     assert_eq!(
-        serde_json::to_value(&bodies[1]).unwrap(),
+        serde_json::to_value(&bodies[2]).unwrap(),
         json!({"kind": "accept"})
     );
     assert!(
@@ -203,6 +220,183 @@ fn message_bodies_have_distinct_canonical_forms() {
             .is_err()
     );
     assert!(serde_json::from_value::<Body>(json!({"kind": "unknown"})).is_err());
+}
+
+/// The envelope's signature covers a body through its canonical form, so
+/// each field of a body must change that form. BtcFunded's two lengths
+/// keep a byte from moving between its funding and its template unseen.
+#[test]
+fn a_body_s_canonical_form_covers_each_field() {
+    let signature = [0x65; 65];
+    let mut other_signature = signature;
+    other_signature[64] ^= 1;
+    let mut other_terms = agreement();
+    other_terms.long.amount += 1;
+    let funded = bitcoin_funded(&[0xf1, 0xf2, 0xf3], &[0x7e, 0x7f], 2, signature);
+    let cases = [
+        (
+            Body::LongFunded {
+                entry_id: LONG_ID,
+                pre_signature: signature,
+            },
+            Body::LongFunded {
+                entry_id: SHORT_ID,
+                pre_signature: signature,
+            },
+        ),
+        (
+            Body::LongFunded {
+                entry_id: LONG_ID,
+                pre_signature: signature,
+            },
+            Body::LongFunded {
+                entry_id: LONG_ID,
+                pre_signature: other_signature,
+            },
+        ),
+        (
+            Body::ShortFunded {
+                entry_id: SHORT_ID,
+                pre_signature: signature,
+            },
+            Body::ShortFunded {
+                entry_id: LONG_ID,
+                pre_signature: signature,
+            },
+        ),
+        (
+            Body::ShortFunded {
+                entry_id: SHORT_ID,
+                pre_signature: signature,
+            },
+            Body::ShortFunded {
+                entry_id: SHORT_ID,
+                pre_signature: other_signature,
+            },
+        ),
+        (
+            funded.clone(),
+            bitcoin_funded(&[0xf1, 0xf2, 0xf4], &[0x7e, 0x7f], 2, signature),
+        ),
+        (
+            funded.clone(),
+            bitcoin_funded(&[0xf1, 0xf2, 0xf3], &[0x7e, 0x70], 2, signature),
+        ),
+        (
+            funded.clone(),
+            bitcoin_funded(&[0xf1, 0xf2], &[0xf3, 0x7e, 0x7f], 2, signature),
+        ),
+        (
+            funded.clone(),
+            bitcoin_funded(&[0xf1, 0xf2, 0xf3], &[0x7e, 0x7f], 3, signature),
+        ),
+        (
+            funded,
+            bitcoin_funded(&[0xf1, 0xf2, 0xf3], &[0x7e, 0x7f], 2, other_signature),
+        ),
+        (
+            Body::NomFunded { entry_id: LONG_ID },
+            Body::NomFunded { entry_id: SHORT_ID },
+        ),
+        (
+            Body::Offer {
+                agreement: Box::new(terms()),
+            },
+            Body::Offer {
+                agreement: Box::new(Terms::V1a(other_terms)),
+            },
+        ),
+    ];
+    for (index, (body, changed)) in cases.iter().enumerate() {
+        assert_ne!(body.canonical(), changed.canonical(), "case {index}");
+    }
+}
+
+/// The canonical form and the JSON spelling of each body are part of
+/// envelope version 1. The canonical form is a kind byte, then the body's
+/// fields in order; BtcFunded gives each transaction's length and its
+/// output index as four bytes big-endian. These forms are written out from
+/// that layout, not read back from the encoder.
+#[test]
+fn the_forms_of_version_1_bodies_are_pinned() {
+    let signature = [0x65; 65];
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let cases = [
+        (Body::Accept, vec![2], json!({"kind": "accept"})),
+        (
+            Body::LongFunded {
+                entry_id: LONG_ID,
+                pre_signature: signature,
+            },
+            [&[3][..], &LONG_ID, &signature].concat(),
+            json!({
+                "kind": "long_funded",
+                "entry_id": hex(&LONG_ID),
+                "pre_signature": hex(&signature),
+            }),
+        ),
+        (
+            Body::ShortFunded {
+                entry_id: SHORT_ID,
+                pre_signature: signature,
+            },
+            [&[4][..], &SHORT_ID, &signature].concat(),
+            json!({
+                "kind": "short_funded",
+                "entry_id": hex(&SHORT_ID),
+                "pre_signature": hex(&signature),
+            }),
+        ),
+        (
+            bitcoin_funded(&[0xf1, 0xf2, 0xf3], &[0x7e, 0x7f], 0x0102_0304, signature),
+            [
+                &[6][..],
+                &[0, 0, 0, 3],
+                &[0xf1, 0xf2, 0xf3],
+                &[0, 0, 0, 2],
+                &[0x7e, 0x7f],
+                &[1, 2, 3, 4],
+                &signature,
+            ]
+            .concat(),
+            json!({
+                "kind": "btc_funded",
+                "funding": "f1f2f3",
+                "vout": 0x0102_0304,
+                "template": "7e7f",
+                "pre_signature": hex(&signature),
+            }),
+        ),
+        (
+            Body::NomFunded { entry_id: LONG_ID },
+            [&[7][..], &LONG_ID].concat(),
+            json!({"kind": "nom_funded", "entry_id": hex(&LONG_ID)}),
+        ),
+    ];
+    for (body, canonical, spelled) in cases {
+        assert_eq!(body.canonical(), canonical, "{spelled}");
+        assert_eq!(serde_json::to_value(&body).unwrap(), spelled);
+    }
+    for (reason, code, name) in REASONS {
+        let body = Body::Abort { reason };
+        assert_eq!(body.canonical(), [5, code]);
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            json!({"kind": "abort", "reason": name})
+        );
+    }
+    for agreement in [terms(), Terms::V1b(bitcoin_swap::bitcoin_agreement())] {
+        let canonical = [&[1][..], &agreement.canonical()].concat();
+        let body = Body::Offer {
+            agreement: Box::new(agreement),
+        };
+        assert_eq!(body.canonical(), canonical);
+    }
 }
 
 #[test]
