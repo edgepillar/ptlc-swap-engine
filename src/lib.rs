@@ -7,6 +7,7 @@
 
 pub mod bitcoin;
 pub mod btc;
+mod dial;
 mod files;
 pub mod http;
 pub mod nom;

@@ -4,7 +4,7 @@
 - **v1a** swaps NoM for NoM.
 - **v1b** swaps NoM for Bitcoin, on Bitcoin Core regtest.
 
-> **Local development networks and synthetic keys only.** The runtime refuses chain identifier 1. It also refuses a node whose chain identifier or genesis momentum differs from the agreement. Key custody is a plain file in the session directory. The core library still records application use as NO-GO.
+> **Local development networks and synthetic keys only.** The runtime refuses chain identifier 1. It also refuses a node whose chain identifier or genesis momentum differs from the agreement. Keys are kept in a file in the session directory, in plain text unless `--passphrase-file` seals it. The core library still records application use as NO-GO.
 
 ## Demo
 
