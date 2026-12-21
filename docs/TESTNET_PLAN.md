@@ -21,6 +21,10 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 
 **The clock lead.** A miner that sets most of the last eleven Bitcoin block timestamps can push the median time past up to about two hours ahead of the clocks, since nodes accept timestamps up to two hours in the future. Alice's refund would then open early, while Bob's claim window is measured against `E`. So a signet agreement is valid only with `L - E >= 7200 + confirm + btc_window`, and Bob's `answer_at_least` counts the time up to `L - 7200`. An independent review of the session machines found this. Regtest keeps its shorter windows.
 
+**Signet measurement.** `scripts/signet-clock-lead.sh` offers a private signet node six blocks from a second node whose clock runs ahead. Bitcoin Core 32.1 refuses a block 7,201 seconds ahead of its own clock as `time-too-new`, and takes it at 7,200. The six blocks put the median time past 7,200 seconds ahead.
+
+The same was done once, by hand, to a swap on the devnet and a private signet. Bob stopped after his Accept, and `L` was 7,320 seconds after `E`. The six blocks took the median time past beyond `L` 151 seconds after `E`. Alice's refund was confirmed about 7,160 seconds before `L`. So the lead is real, and an agreement without it would let a refund overtake Bob's claim.
+
 **Unresolved.**
 - Whether and when the engine may run on a public test network. Such a run broadcasts transactions that others can see.
 - Which Zenon test network, chain identifier and genesis to accept.
