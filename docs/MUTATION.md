@@ -28,7 +28,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | --- | --- | --- | --- | --- | --- | --- |
 | `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 28 | 19 | 28 | 0 | #127 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, the funding lookup | 22 | 16 | 21 | 1 | #130 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a start with one node down, the funding lookup | 29 | 22 | 28 | 1 | #130 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -44,7 +44,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
-| | | 337 | 185 | 323 | 14 | |
+| | | 344 | 191 | 330 | 14 | |
 
 ## What the sweeps found
 

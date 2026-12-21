@@ -90,20 +90,20 @@
   },
   {
    "id": "RG15 mainnet NoM allowed",
-   "file": "src/runtime.rs",
+   "file": "src/runtime/nodes.rs",
    "old": "    if terms.chain_id() == 1\n        || head.chain_id",
    "new": "    if head.chain_id"
   },
   {
    "id": "RG16 old Bitcoin Core allowed",
-   "file": "src/runtime.rs",
-   "old": "            if version < crate::btc::MIN_VERSION {",
-   "new": "            if false {"
+   "file": "src/runtime/nodes.rs",
+   "old": "        if version < crate::btc::MIN_VERSION {",
+   "new": "        if false {"
   },
   {
    "id": "RG17 Bitcoin genesis unchecked",
-   "file": "src/runtime.rs",
-   "old": "            || node.genesis_hash()? != agreement.bitcoin.genesis\n",
+   "file": "src/runtime/nodes.rs",
+   "old": "        || node.genesis_hash()? != agreement.bitcoin.genesis\n",
    "new": "\n"
   },
   {
@@ -135,6 +135,48 @@
    "file": "src/runtime.rs",
    "old": "                let deep = block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations >= required);",
    "new": "                let deep = block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations + 1 >= required);"
+  },
+  {
+   "id": "RG23 a node that is down stops a party with funds locked",
+   "file": "src/runtime.rs",
+   "old": "            Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
+   "new": "            Err(error)\n                if matches!(error, RuntimeError::BitcoinSyncing)\n                    && !journal.prepared_sends().is_empty() =>\n            {"
+  },
+  {
+   "id": "RG24 a party with nothing at stake starts without a node",
+   "file": "src/runtime.rs",
+   "old": "            Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
+   "new": "            Err(error) if error.is_transient() => {"
+  },
+  {
+   "id": "RG25 an unchecked NoM node used",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if !self.nom_checked {\n            return Err(RuntimeError::Unchecked);",
+   "new": "        if false {\n            return Err(RuntimeError::Unchecked);"
+  },
+  {
+   "id": "RG26 an unchecked Bitcoin node used",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if !self.bitcoin_checked {\n            return Err(RuntimeError::Unchecked);",
+   "new": "        if false {\n            return Err(RuntimeError::Unchecked);"
+  },
+  {
+   "id": "RG27 a node not checked again in a round",
+   "file": "src/runtime.rs",
+   "old": "        match self.nodes.check(&self.terms) {",
+   "new": "        match Ok::<(), RuntimeError>(()) {"
+  },
+  {
+   "id": "RG28 an outage hides the other node's wrong chain",
+   "file": "src/runtime/nodes.rs",
+   "old": "        errors.sort_by_key(RuntimeError::is_transient);\n",
+   "new": ""
+  },
+  {
+   "id": "RG29 a transaction index not ready stops a party with funds locked",
+   "file": "src/runtime.rs",
+   "old": "                | Self::BitcoinIndex\n",
+   "new": ""
   }
  ]
 }

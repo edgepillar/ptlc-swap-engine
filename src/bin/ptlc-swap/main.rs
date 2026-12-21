@@ -740,6 +740,9 @@ fn run(options: &Options) -> Result<(), Failure> {
                 "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
                  or later"
             ),
+            RuntimeError::BitcoinIndex => {
+                "the Bitcoin node has no synced transaction index (-txindex=1)".to_owned()
+            }
             RuntimeError::BitcoinSyncing => {
                 "the Bitcoin node is still downloading the chain: run again once it has caught up"
                     .to_owned()

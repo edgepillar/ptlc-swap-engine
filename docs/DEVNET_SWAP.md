@@ -144,6 +144,8 @@ The journal `session-v1.journal` records every decision before the runtime acts 
 - delivers every journaled message again;
 - republishes the exact bytes of every send it prepared and still needs.
 
+A first start needs both nodes. Once this party has journaled a send, `run` also starts while one of them does not answer or is not ready, and says so. What the other chain needs still goes out, such as Bob's Bitcoin claim while his NoM node is down. The missing node is checked each round and used once it passes. A node on a wrong chain always stops `run`, so fix its address before the deadline.
+
 It never signs a second block for the same step.
 
 `ptlc-swap status --dir <dir>` prints a party's view of both legs. Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the Bitcoin node options for v1b, checks that the blocks and momentums its runtime noted at the agreement's depth are still there. Run it once the session's `run` has stopped, since it opens the journal. It checks the nodes as `run` does, reads the chains, changes nothing, and fails if a deeper reorganization moved any of them or a node cannot tell.
