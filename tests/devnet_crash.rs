@@ -4,7 +4,9 @@
 //! Ignored by default. Each job runs a complete swap between two `ptlc-swap
 //! run` processes. One of them aborts right after a chosen journal write,
 //! before it acts on it, and is started again. Every job must still end in
-//! settlement, or in refunds where the scenario calls for them.
+//! settlement, or in refunds where the scenario calls for them. One v1b job
+//! starts Bob again without a NoM node: his Bitcoin claim must be final
+//! before he gets that node back.
 //!
 //! ```text
 //! PTLC_DEVNET_RPC=http://127.0.0.1:35997 \
@@ -250,6 +252,9 @@ struct Job {
     second_abort: Option<(Role, Vec<String>)>,
     /// Deliver Bob's `ShortFunded` only after Alice's unlock deadline.
     late_short_funded: bool,
+    /// Start the aborted role again with no NoM node behind its address. Its
+    /// Bitcoin leg must end before it is started once more with the node.
+    nom_outage: bool,
     /// The status lines both roles must end with.
     expected: [&'static str; 2],
 }
@@ -257,10 +262,15 @@ struct Job {
 impl Job {
     fn name(&self) -> String {
         format!(
-            "{} {} {}",
+            "{} {} {}{}",
             self.profile.name(),
             self.abort.0.name(),
-            self.abort.1.join(" ")
+            self.abort.1.join(" "),
+            if self.nom_outage {
+                " in a NoM outage"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -275,7 +285,13 @@ struct Party {
     bitcoin: Vec<String>,
     aborted: usize,
     finished: bool,
+    /// Whether the process runs without a NoM node.
+    outage: bool,
 }
+
+/// How long a process runs without a NoM node, in seconds. The claim needs
+/// two blocks, at one every two seconds.
+const OUTAGE: &str = "45";
 
 impl Party {
     fn start(&mut self, mailbox: &Path) {
@@ -284,8 +300,14 @@ impl Party {
             .with_extension(format!("run-{}.log", self.logs.len()));
         let output = fs::File::create(&log).unwrap();
         let mut command = Command::new(BINARY);
+        // Nothing listens on port 1.
+        let (rpc, limit) = if self.outage {
+            ("http://127.0.0.1:1".to_owned(), OUTAGE)
+        } else {
+            (rpc(), "900")
+        };
         command
-            .args(["run", "--rpc", &rpc(), "--poll", "1", "--for", "900"])
+            .args(["run", "--rpc", &rpc, "--poll", "1", "--for", limit])
             .arg("--dir")
             .arg(&self.directory)
             .arg("--mailbox")
@@ -366,6 +388,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
         bitcoin: Vec::new(),
         aborted: 0,
         finished: false,
+        outage: false,
     });
     for (party, seed) in parties.iter_mut().zip([pair.0, pair.1]) {
         let seed_file = root.join(format!("{}.seed", party.role.name()));
@@ -536,6 +559,20 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
             } else if status.signal() == Some(libc::SIGABRT) && party.aborted == 0 {
                 // The abort point was reached: start the process again.
                 party.aborted += 1;
+                party.outage = job.nom_outage;
+                party.start(&mailbox_of(party.role));
+            } else if party.outage && status.code().is_some() {
+                // The run without a NoM node reached its time limit. The
+                // Bitcoin leg did not wait for that node.
+                let state = cli(&["status"], &party.directory);
+                assert!(
+                    state.contains("long redeemed") && !state.contains("done"),
+                    "{}: {} left the outage as {state}\n{}",
+                    job.name(),
+                    party.role.name(),
+                    party.logs()
+                );
+                party.outage = false;
                 party.start(&mailbox_of(party.role));
             } else {
                 panic!(
@@ -615,6 +652,7 @@ fn records_job(profile: Profile, role: Role, count: usize) -> Job {
         ),
         second_abort: None,
         late_short_funded: false,
+        nom_outage: false,
         expected: ["long redeemed, short redeemed, done"; 2],
     }
 }
@@ -641,11 +679,25 @@ fn profile_jobs(profile: Profile) -> Vec<Job> {
             vec!["--abort-after-prepared".into(), alice_refund.into()],
         )),
         late_short_funded: true,
+        nom_outage: false,
         expected: [
             "long reclaimed, short not funded, done",
             "long left open, short reclaimed, done",
         ],
     });
+    if profile == Profile::V1b {
+        jobs.push(Job {
+            profile,
+            abort: (
+                Role::Bob,
+                vec!["--abort-after-prepared".into(), "claim_bitcoin".into()],
+            ),
+            second_abort: None,
+            late_short_funded: false,
+            nom_outage: true,
+            expected: ["long redeemed, short redeemed, done"; 2],
+        });
+    }
     jobs
 }
 
