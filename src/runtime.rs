@@ -38,6 +38,7 @@ mod removal;
 pub mod tcp;
 
 use std::{
+    collections::HashMap,
     num::NonZeroUsize,
     path::Path,
     thread,
@@ -306,6 +307,10 @@ pub struct Runtime<T: Transport> {
     scan_from: Option<u64>,
     /// How far the PTLC contract's receives are read for an entry's unlocks.
     contract_scan: Option<ContractScan>,
+    /// The Bitcoin blocks the spend search read, by funding output and
+    /// block hash. A block does not change, so the search reads each once
+    /// while it stays within the depth searched.
+    scanned: HashMap<(bitcoin::OutPoint, bitcoin::BlockHash), ScannedBlock>,
     /// A receive block published this run and not yet confirmed.
     receiving: Option<Hash>,
     /// The wallet's change address that this run's bump children pay.
@@ -454,6 +459,7 @@ impl<T: Transport> Runtime<T> {
             transport,
             scan_from: None,
             contract_scan: None,
+            scanned: HashMap::new(),
             round_started: Instant::now(),
             work_left: WORK_BUDGET,
             work_budget: WORK_BUDGET,
@@ -859,7 +865,7 @@ impl<T: Transport> Runtime<T> {
     /// least that deep comes with the block at that depth, which holds the
     /// spend or is above it, for the chain watch.
     fn funding_spend(
-        &self,
+        &mut self,
         tip: &str,
         txid: &Hash,
         vout: u32,
@@ -877,31 +883,23 @@ impl<T: Transport> Runtime<T> {
             .iter()
             .find(|send| send.intent == own_intent)
             .map(|send| send.hash);
-        let node = self.bitcoin()?;
-        let funding = crate::btc::txid_text(txid);
-        let mut hash = tip.to_owned();
-        let mut at_required = None;
-        for depth in 1..=required {
-            if depth == required {
-                at_required = Some(hash.clone());
-            }
-            let block = node.block(&hash)?;
-            if let Some(spender) = spender_in_block(&block, &funding, vout) {
-                let spender = spender
-                    .parse::<bitcoin::Txid>()
-                    .map_err(|_| RuntimeError::Bitcoin(BitcoinRpcError::Response))?
-                    .to_byte_array();
-                let spend = OutputSpend {
-                    own: Some(spender) == own,
-                    depth,
-                };
-                return Ok((spend, at_required));
-            }
-            let Some(previous) = block["previousblockhash"].as_str() else {
-                break;
+        let funding = bitcoin::OutPoint::new(bitcoin::Txid::from_byte_array(*txid), vout);
+        let tip = tip
+            .parse()
+            .map_err(|_| RuntimeError::Bitcoin(BitcoinRpcError::Response))?;
+        let node = self.bitcoin.as_ref().ok_or(RuntimeError::Network)?;
+        let search = search_spend(&mut self.scanned, funding, tip, required, |hash| {
+            Ok(node.block(&hash.to_string())?)
+        })?;
+        let at_required = search.at_required.map(|hash| hash.to_string());
+        if let Some((spender, depth)) = search.spender {
+            let spend = OutputSpend {
+                own: Some(spender.to_byte_array()) == own,
+                depth,
             };
-            hash = previous.to_owned();
+            return Ok((spend, at_required));
         }
+        let node = self.bitcoin()?;
         let own_deep = match own {
             Some(own) => node
                 .transaction_depth(&own)?
@@ -2217,8 +2215,6 @@ pub(crate) fn reclaim_verdict(block: Option<&ObservedBlock>, funder: &str) -> Op
     )
 }
 
-/// The txid of the transaction in `block`, as `getblock` prints it with
-/// verbosity 2, that spends `txid:vout`.
 /// How far the PTLC contract's receives are read for one entry's unlocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ContractScan {
@@ -2230,15 +2226,88 @@ struct ContractScan {
     created_deep: bool,
 }
 
-pub(crate) fn spender_in_block(block: &Value, txid: &str, vout: u32) -> Option<String> {
-    block["tx"].as_array()?.iter().find_map(|transaction| {
-        let spends = transaction["vin"].as_array()?.iter().any(|input| {
-            input["txid"].as_str() == Some(txid) && input["vout"].as_u64() == Some(u64::from(vout))
-        });
-        spends
-            .then(|| transaction["txid"].as_str().map(str::to_owned))
-            .flatten()
-    })
+/// The transaction in `block` that spends `funding`.
+pub(crate) fn spender_in_block(
+    block: &bitcoin::Block,
+    funding: bitcoin::OutPoint,
+) -> Option<bitcoin::Txid> {
+    block
+        .txdata
+        .iter()
+        .find(|transaction| {
+            transaction
+                .input
+                .iter()
+                .any(|input| input.previous_output == funding)
+        })
+        .map(bitcoin::Transaction::compute_txid)
+}
+
+/// What a search for the spender of a Bitcoin output found.
+#[derive(Debug, Eq, PartialEq)]
+struct SpendSearch {
+    /// The spender and its depth, one for the tip.
+    spender: Option<(bitcoin::Txid, u32)>,
+    /// The block `required` deep, once the search got that far.
+    at_required: Option<bitcoin::BlockHash>,
+}
+
+/// Search the `required` blocks from `tip` down for the spender of
+/// `funding`. `read` fetches a block that `scanned` does not hold yet. A
+/// block does not change, so the next search, from a tip a few blocks
+/// higher, reads only the new ones: `scanned` keeps the blocks this one
+/// went through, and no others.
+fn search_spend(
+    scanned: &mut HashMap<(bitcoin::OutPoint, bitcoin::BlockHash), ScannedBlock>,
+    funding: bitcoin::OutPoint,
+    tip: bitcoin::BlockHash,
+    required: u32,
+    mut read: impl FnMut(&bitcoin::BlockHash) -> Result<bitcoin::Block, RuntimeError>,
+) -> Result<SpendSearch, RuntimeError> {
+    use bitcoin::hashes::Hash as _;
+    let mut hash = tip;
+    let mut search = SpendSearch {
+        spender: None,
+        at_required: None,
+    };
+    let mut went = Vec::new();
+    for depth in 1..=required {
+        if depth == required {
+            search.at_required = Some(hash);
+        }
+        let block = match scanned.get(&(funding, hash)) {
+            Some(block) => *block,
+            None => {
+                let block = read(&hash)?;
+                let previous = block.header.prev_blockhash;
+                let found = ScannedBlock {
+                    spender: spender_in_block(&block, funding),
+                    previous: (previous != bitcoin::BlockHash::all_zeros()).then_some(previous),
+                };
+                scanned.insert((funding, hash), found);
+                found
+            }
+        };
+        went.push((funding, hash));
+        if let Some(spender) = block.spender {
+            search.spender = Some((spender, depth));
+            break;
+        }
+        let Some(previous) = block.previous else {
+            break;
+        };
+        hash = previous;
+    }
+    scanned.retain(|key, _| went.contains(key));
+    Ok(search)
+}
+
+/// What the spend search found in a Bitcoin block: the funding output's
+/// spender, if any, and the block's parent, unless it is the first.
+#[derive(Clone, Copy, Debug)]
+struct ScannedBlock {
+    spender: Option<bitcoin::Txid>,
+    previous: Option<bitcoin::BlockHash>,
 }
 
 /// A Bitcoin transaction's block once it was the required depth.

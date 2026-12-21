@@ -20,6 +20,7 @@ use bitcoin::{Txid, hashes::Hash as _};
 use serde_json::{Value, json};
 
 use crate::{
+    bitcoin::spend_capture::MAX_BLOCK_BYTES,
     http::{self, Endpoint, HttpError, Limits},
     nom::Hash,
     session::wire::hex,
@@ -436,9 +437,23 @@ impl BitcoinClient {
             .ok_or(BitcoinRpcError::Response)
     }
 
-    /// A block with its transactions decoded (`getblock` verbosity 2).
-    pub fn block(&self, hash: &str) -> Result<Value, BitcoinRpcError> {
-        self.call("getblock", json!([hash, 2]))
+    /// The block `hash` as the node serialized it (`getblock` verbosity
+    /// 0). Its hex is at most twice the largest block, which fits the
+    /// answer limit; the decoded form of a full block does not. The block
+    /// must have that hash and match its transaction root.
+    pub fn block(&self, hash: &str) -> Result<bitcoin::Block, BitcoinRpcError> {
+        let wanted: bitcoin::BlockHash = hash.parse().map_err(|_| BitcoinRpcError::Response)?;
+        let text = self.call("getblock", json!([hash, 0]))?;
+        let block = text
+            .as_str()
+            .filter(|text| text.len() <= 2 * MAX_BLOCK_BYTES)
+            .and_then(hex::decode)
+            .and_then(|bytes| bitcoin::consensus::deserialize::<bitcoin::Block>(&bytes).ok())
+            .ok_or(BitcoinRpcError::Response)?;
+        if block.block_hash() != wanted || !block.check_merkle_root() {
+            return Err(BitcoinRpcError::Response);
+        }
+        Ok(block)
     }
 
     /// The node's feerate estimate for confirmation within `blocks`, in
@@ -1302,5 +1317,43 @@ mod tests {
             BitcoinClient::new(url, &cookie, None),
             Err(BitcoinRpcError::Cookie)
         ));
+    }
+
+    /// A block is read as the node serialized it and checked against its
+    /// hash and transaction root. The hex of the largest block fits the
+    /// answer limit; the decoded form of a full block did not.
+    #[test]
+    fn a_block_is_read_raw_and_checked() {
+        use bitcoin::{
+            Network, blockdata::constants::genesis_block, consensus::encode::serialize_hex,
+        };
+
+        assert!(2 * MAX_BLOCK_BYTES + 64 <= Limits::default().max_body);
+        let block = genesis_block(Network::Regtest);
+        let hash = block.block_hash().to_string();
+        let mut changed = block.clone();
+        changed.txdata[0].output[0].value += bitcoin::Amount::from_sat(1);
+        let ok = "200 OK";
+        let (url, node) = scripted(vec![
+            (ok, result(json!(serialize_hex(&block)))),
+            (ok, result(json!(serialize_hex(&block)))),
+            (ok, result(json!(serialize_hex(&changed)))),
+            (ok, result(json!(serialize_hex(&block).to_uppercase()))),
+            (ok, result(json!(format!("{}00", serialize_hex(&block))))),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.block(&hash).unwrap(), block);
+        // Another block's hash, a changed transaction, another spelling and
+        // a trailing byte are each refused.
+        let other = bitcoin::BlockHash::all_zeros().to_string();
+        for wanted in [&other, &hash, &hash, &hash] {
+            assert!(matches!(
+                client.block(wanted),
+                Err(BitcoinRpcError::Response)
+            ));
+        }
+        let requests = node.join().unwrap();
+        assert_eq!(requests[0]["method"], "getblock");
+        assert_eq!(requests[0]["params"], json!([hash, 0]));
     }
 }
