@@ -162,10 +162,11 @@ impl DecodedUnlock {
 /// - a `bytes` value may start at any in-bounds offset, and its length word
 ///   may overlap other words.
 ///
-/// A counterparty may publish any encoding the contract accepts, so a
-/// stricter reader could miss the secret that an Unlock reveals. The node
-/// also refuses calls whose length differs from the canonical packing, but
-/// this reader does not need that rule.
+/// The node confirms only the canonical packing: while it validates a send,
+/// the contract's method packs the call again, and a block whose hash that
+/// changes is refused (`vm/supervisor.go` at e4d3b59). This reader does not
+/// need that rule. A secret counts only when it matches the agreement's
+/// adaptor point, so reading more forms than can be confirmed does no harm.
 pub fn decode_unlock(data: &[u8]) -> Option<DecodedUnlock> {
     let (selector, args) = data.split_at_checked(4)?;
     let proxy = if selector == UNLOCK {
