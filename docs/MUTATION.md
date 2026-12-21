@@ -28,7 +28,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | --- | --- | --- | --- | --- | --- | --- |
 | `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 28 | 19 | 28 | 0 | #127 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a start with one node down, the funding lookup | 29 | 22 | 28 | 1 | #130 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down, the funding lookup | 46 | 37 | 45 | 1 | #130 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -37,14 +37,14 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `nom` | The NoM client's reading of a node's answers, block templates, the parsers of hex, Bech32 and amount fields, the Unlock decoder and the runtime's reading of an Unlock | 48 | 30 | 47 | 1 | #137 |
 | `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list | 19 | 2 | 18 | 1 | #138 |
 | `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
-| `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 24 | 4 | 23 | 1 | #140 |
+| `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 26 | 6 | 25 | 1 | #140 |
 | `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, and the node's estimate | 11 | 6 | 11 | 0 | #141 |
 | `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
 | `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
-| | | 344 | 191 | 330 | 14 | |
+| | | 363 | 208 | 349 | 14 | |
 
 ## What the sweeps found
 

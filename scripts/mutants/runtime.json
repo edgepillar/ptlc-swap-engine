@@ -1,5 +1,6 @@
 {
  "stages": [
+  "--lib -- fake_node::outage nodes_off",
   "--lib -- runtime:: session::",
   "--lib"
  ],
@@ -139,14 +140,14 @@
   {
    "id": "RG23 a node that is down stops a party with funds locked",
    "file": "src/runtime.rs",
-   "old": "            Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
-   "new": "            Err(error)\n                if matches!(error, RuntimeError::BitcoinSyncing)\n                    && !journal.prepared_sends().is_empty() =>\n            {"
+   "old": "                Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
+   "new": "                Err(error)\n                    if matches!(error, RuntimeError::BitcoinSyncing)\n                        && !journal.prepared_sends().is_empty() =>\n                {"
   },
   {
    "id": "RG24 a party with nothing at stake starts without a node",
    "file": "src/runtime.rs",
-   "old": "            Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
-   "new": "            Err(error) if error.is_transient() => {"
+   "old": "                Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
+   "new": "                Err(error) if error.is_transient() => {"
   },
   {
    "id": "RG25 an unchecked NoM node used",
@@ -157,8 +158,8 @@
   {
    "id": "RG26 an unchecked Bitcoin node used",
    "file": "src/runtime/nodes.rs",
-   "old": "        if !self.bitcoin_checked {\n            return Err(RuntimeError::Unchecked);",
-   "new": "        if false {\n            return Err(RuntimeError::Unchecked);"
+   "old": "        if self.bitcoin.is_some() && !self.bitcoin_checked {",
+   "new": "        if false {"
   },
   {
    "id": "RG27 a node not checked again in a round",
@@ -177,6 +178,108 @@
    "file": "src/runtime.rs",
    "old": "                | Self::BitcoinIndex\n",
    "new": ""
+  },
+  {
+   "id": "RG30 a Create goes out while a node is down",
+   "file": "src/runtime.rs",
+   "old": "        if matches!(publish, Publish::Create { .. } | Publish::FundBitcoin)\n",
+   "new": "        if matches!(publish, Publish::FundBitcoin)\n"
+  },
+  {
+   "id": "RG31 a funding goes out while a node is down",
+   "file": "src/runtime.rs",
+   "old": "        if matches!(publish, Publish::Create { .. } | Publish::FundBitcoin)\n",
+   "new": "        if matches!(publish, Publish::Create { .. })\n"
+  },
+  {
+   "id": "RG32 a send commits funds while the Bitcoin node syncs",
+   "file": "src/runtime/nodes.rs",
+   "old": "            self.bitcoin()?.chain_info()?;\n        }\n        self.synced(terms)\n",
+   "new": "            self.bitcoin()?.chain_info()?;\n        }\n        Ok(())\n"
+  },
+  {
+   "id": "RG33 a checked node that went down again counts as answering",
+   "file": "src/runtime/nodes.rs",
+   "old": "            self.bitcoin()?.chain_info()?;\n        }\n        self.synced",
+   "new": "            self.bitcoin()?;\n        }\n        self.synced"
+  },
+  {
+   "id": "RG34 a NoM node that went down counts as answering",
+   "file": "src/runtime/nodes.rs",
+   "old": "        self.nom()?.frontier_momentum()?;\n        if let",
+   "new": "        self.nom()?;\n        if let"
+  },
+  {
+   "id": "RG35 a funding that was never deep restored with a node down",
+   "file": "src/runtime.rs",
+   "old": "        if !was_deep && self.nodes.answer",
+   "new": "        if false && self.nodes.answer"
+  },
+  {
+   "id": "RG36 a deep funding not restored while a node is down",
+   "file": "src/runtime.rs",
+   "old": "        if !was_deep && self.nodes.answer",
+   "new": "        if self.nodes.answer"
+  },
+  {
+   "id": "RG37 a broadcast waits for the transaction index",
+   "file": "src/runtime.rs",
+   "old": "        if let Ok(node) = self.nodes.bitcoin_on_chain()\n",
+   "new": "        if let Ok(node) = self.nodes.bitcoin()\n"
+  },
+  {
+   "id": "RG38 the tip waits for the transaction index",
+   "file": "src/runtime.rs",
+   "old": "self.nodes.bitcoin_on_chain()?.chain_info()?.median_time",
+   "new": "self.nodes.bitcoin()?.chain_info()?.median_time"
+  },
+  {
+   "id": "RG39 a Bitcoin node on no known chain gets a broadcast",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if self.bitcoin.is_some() && !self.bitcoin_on_chain {",
+   "new": "        if false {"
+  },
+  {
+   "id": "RG40 any failed check counts as the index",
+   "file": "src/runtime/nodes.rs",
+   "old": "matches!(error, RuntimeError::BitcoinIndex)",
+   "new": "true"
+  },
+  {
+   "id": "RG41 an outage hides missing plasma",
+   "file": "src/runtime.rs",
+   "old": "                None | Some(RuntimeError::Unchecked) => trouble = Some(error),",
+   "new": "                None | Some(_) => trouble = Some(error),"
+  },
+  {
+   "id": "RG42 an unchecked node hides a later error",
+   "file": "src/runtime.rs",
+   "old": "    if matches!(trouble, None | Some(RuntimeError::Unchecked)) {",
+   "new": "    if trouble.is_none() {"
+  },
+  {
+   "id": "RG43 a finished session waits for a node",
+   "file": "src/runtime.rs",
+   "old": "        if trouble.is_none() && progress.finished() {",
+   "new": "        if false {"
+  },
+  {
+   "id": "RG44 a momentum by height read from an unchecked node",
+   "file": "src/runtime/nodes.rs",
+   "old": "        (self.nom()?, None).momentum_at(height)",
+   "new": "        (&self.nom, None).momentum_at(height)"
+  },
+  {
+   "id": "RG45 a momentum by block read from an unchecked node",
+   "file": "src/runtime/nodes.rs",
+   "old": "        (self.nom()?, None).momentum_of(hash)",
+   "new": "        (&self.nom, None).momentum_of(hash)"
+  },
+  {
+   "id": "RG46 a Bitcoin block read from an unchecked node",
+   "file": "src/runtime/nodes.rs",
+   "old": "            Some(_) => Ok(self.bitcoin()?.block_in_active_chain(hash)?),",
+   "new": "            Some(ref node) => Ok(node.block_in_active_chain(hash)?),"
   }
  ]
 }

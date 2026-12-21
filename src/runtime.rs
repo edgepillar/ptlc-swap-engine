@@ -251,6 +251,15 @@ pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
         .collect()
 }
 
+/// Keep the first error of a round. One that says only that a node has not
+/// been checked yet gives way to any other: the check at the round's end
+/// says why.
+fn keep(trouble: &mut Option<RuntimeError>, error: RuntimeError) {
+    if matches!(trouble, None | Some(RuntimeError::Unchecked)) {
+        *trouble = Some(error);
+    }
+}
+
 /// Execute `actions` until one changes the session. An error that
 /// [fails one action](RuntimeError::fails_one_action) fails only its own:
 /// the others still run, and the first such error is kept in `trouble`.
@@ -265,9 +274,7 @@ pub(crate) fn attempt(
         match execute(action) {
             Ok(true) => return Ok(true),
             Ok(false) | Err(RuntimeError::Work) => {}
-            Err(error) if error.fails_one_action() => {
-                trouble.get_or_insert(error);
-            }
+            Err(error) if error.fails_one_action() => keep(trouble, error),
             Err(error) => return Err(error),
         }
     }
@@ -449,6 +456,10 @@ impl<T: Transport> Runtime<T> {
     /// and [`Runtime::round`] checks it again. The same holds for a signet
     /// node still downloading the chain, which may only have seen no block
     /// for a day.
+    ///
+    /// A journaled send may also never have left this process, so that
+    /// nothing is locked yet. A send that commits funds therefore still
+    /// waits for both nodes, a journaled one too.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -464,17 +475,19 @@ impl<T: Transport> Runtime<T> {
         }
         let mut nodes = Nodes::new(client, bitcoin);
         let mut notes = Vec::new();
-        match nodes.check(&terms).and_then(|()| nodes.synced(&terms)) {
-            Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {
-                notes.push(match error {
-                    RuntimeError::BitcoinSyncing => "the Bitcoin node says it is still \
-                                                     downloading the chain: it may not know the \
-                                                     newest blocks"
-                        .to_owned(),
-                    error => format!("starting although a node is not ready: {error:?}"),
-                });
+        for checked in [nodes.check(&terms), nodes.synced(&terms)] {
+            match checked {
+                Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {
+                    notes.push(match error {
+                        RuntimeError::BitcoinSyncing => "the Bitcoin node says it is still \
+                                                         downloading the chain: it may not know \
+                                                         the newest blocks"
+                            .to_owned(),
+                        error => format!("starting although a node is not ready: {error:?}"),
+                    });
+                }
+                checked => checked?,
             }
-            checked => checked?,
         }
         // A watch file that cannot be read may have held sends. Hold them
         // again, and keep the protective sends going.
@@ -621,24 +634,32 @@ impl<T: Transport> Runtime<T> {
             // A receive whose proof of work this round did not find.
             Err(RuntimeError::Work) => true,
             Err(error) if error.fails_one_action() => {
-                trouble.get_or_insert(error);
+                keep(&mut trouble, error);
                 true
             }
             Err(error) => return Err(error),
         };
+        let progress = Progress {
+            summary: self.session().summary(),
+            payouts_pending,
+        };
+        // A finished session needs no node any more.
+        if trouble.is_none() && progress.finished() {
+            return Ok(progress);
+        }
         // Only now, so that a node that does not answer has held up no action
         // on the other chain.
         match self.nodes.check(&self.terms) {
-            Err(error) if error.is_transient() => trouble = Some(error),
+            Err(error) if error.is_transient() => match &trouble {
+                None | Some(RuntimeError::Unchecked) => trouble = Some(error),
+                Some(_) => self.notes.push(format!("a node is not ready: {error:?}")),
+            },
             checked => checked?,
         }
-        if let Some(error) = trouble {
-            return Err(error);
+        match trouble {
+            Some(error) => Err(error),
+            None => Ok(progress),
         }
-        Ok(Progress {
-            summary: self.session().summary(),
-            payouts_pending,
-        })
     }
 
     fn execute(&mut self, action: Action, now: i64) -> Result<bool, RuntimeError> {
@@ -808,7 +829,7 @@ impl<T: Transport> Runtime<T> {
                 )
             }
             Action::Watch(Watch::BitcoinTip) => {
-                let median_time = self.nodes.bitcoin()?.chain_info()?.median_time;
+                let median_time = self.nodes.bitcoin_on_chain()?.chain_info()?.median_time;
                 self.record(Event::BitcoinTip { median_time }, now)
             }
         }
@@ -1361,6 +1382,17 @@ impl<T: Transport> Runtime<T> {
         if self.withheld.contains(&intent) {
             return Ok(false);
         }
+        // This also holds for a send journaled before: it may never have
+        // left, and then nothing is locked yet. One that did leave needs no
+        // help from here until both nodes are back.
+        if matches!(publish, Publish::Create { .. } | Publish::FundBitcoin)
+            && let Err(error) = self.nodes.answer(&self.terms)
+        {
+            self.notes.push(format!(
+                "holding {intent:?}: it commits funds, and a node is not ready: {error:?}"
+            ));
+            return Ok(false);
+        }
         if matches!(
             publish,
             Publish::Create { .. } | Publish::Reclaim { .. } | Publish::Unlock { .. }
@@ -1701,20 +1733,22 @@ impl<T: Transport> Runtime<T> {
         Ok(changed)
     }
 
-    /// Broadcast journaled Bitcoin bytes. A refusal does not stop the round;
-    /// the session keeps the request and the next round tries again.
     /// Alice broadcasts her funding again when the node knows it neither in
     /// a block nor in its mempool. This happens, for example, after a node
     /// restart that loses the mempool, or after a reorganization whose
     /// blocks the mempool did not take back. Her refund needs the funding's
-    /// output. The transaction was prepared and journaled before, so this
-    /// commits nothing new.
+    /// output. A funding that was never deep may never have left this
+    /// process: it waits for both nodes, as a new one does.
     fn restore_funding(&mut self, txid: &Hash) {
         let Some(send) =
             funding_to_restore(self.role(), self.journal.prepared_sends(), txid).cloned()
         else {
             return;
         };
+        let was_deep = self.watch.blocks.iter().any(|deep| deep.txid == *txid);
+        if !was_deep && self.nodes.answer(&self.terms).is_err() {
+            return;
+        }
         self.notes.push(format!(
             "the node does not know the funding transaction {}; broadcasting it again",
             &crate::btc::txid_text(txid)[..12]
@@ -1771,9 +1805,11 @@ impl<T: Transport> Runtime<T> {
         self.record(Event::Tick, at).unwrap_or(false)
     }
 
-    /// Broadcast a prepared Bitcoin send under [`fee_limit`].
+    /// Broadcast a prepared Bitcoin send under [`fee_limit`]. A refusal does
+    /// not stop the round; the session keeps the request and the next round
+    /// tries again.
     fn rebroadcast(&mut self, transaction: &[u8], intent: Intent) {
-        if let Ok(node) = self.nodes.bitcoin()
+        if let Ok(node) = self.nodes.bitcoin_on_chain()
             && let Err(error) = node.send_raw(transaction, fee_limit(intent))
         {
             self.notes.push(format!("broadcast refused: {error:?}"));

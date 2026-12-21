@@ -812,6 +812,9 @@ fn run(options: &Options) -> Result<(), Failure> {
                     println!("{name}: {note}");
                 }
                 match error {
+                    RuntimeError::BitcoinIndex => println!(
+                        "{name}: the Bitcoin node has no synced transaction index (-txindex=1)"
+                    ),
                     error if error.is_transient() => println!("{name}: node error {error:?}"),
                     RuntimeError::Plasma => println!(
                         "{name}: waiting for plasma: the block needs more work than the engine \

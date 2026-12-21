@@ -19,6 +19,9 @@ pub(super) struct Nodes {
     nom: NomClient,
     bitcoin: Option<BitcoinClient>,
     nom_checked: bool,
+    /// The Bitcoin node is on the agreed chain and new enough. Its
+    /// transaction index may not be ready.
+    bitcoin_on_chain: bool,
     bitcoin_checked: bool,
 }
 
@@ -29,6 +32,7 @@ impl Nodes {
             nom,
             bitcoin,
             nom_checked: false,
+            bitcoin_on_chain: false,
             bitcoin_checked: false,
         }
     }
@@ -46,25 +50,45 @@ impl Nodes {
         }
         if !self.bitcoin_checked {
             match check_bitcoin(terms, self.bitcoin.as_ref(), true) {
-                Ok(()) => self.bitcoin_checked = true,
-                Err(error) => errors.push(error),
+                Ok(()) => {
+                    self.bitcoin_on_chain = true;
+                    self.bitcoin_checked = true;
+                }
+                Err(error) => {
+                    // The index is the last check: the others passed.
+                    self.bitcoin_on_chain = matches!(error, RuntimeError::BitcoinIndex);
+                    errors.push(error);
+                }
             }
         }
         errors.sort_by_key(RuntimeError::is_transient);
         errors.into_iter().next().map_or(Ok(()), Err)
     }
 
-    /// Fail while the Bitcoin node of a v1b session says it is still
-    /// downloading the chain. On regtest, that says only that no recent
-    /// block was mined.
+    /// Fail while the Bitcoin node of a v1b session, once checked, says it
+    /// is still downloading the chain. On regtest, that says only that no
+    /// recent block was mined.
     pub(super) fn synced(&self, terms: &Terms) -> Result<(), RuntimeError> {
         if let Terms::V1b(agreement) = terms
+            && let Ok(node) = self.bitcoin()
             && !agreement.bitcoin.network.is_regtest()
-            && self.bitcoin()?.chain_info()?.syncing
+            && node.chain_info()?.syncing
         {
             return Err(RuntimeError::BitcoinSyncing);
         }
         Ok(())
+    }
+
+    /// Fail unless every node this session needs has passed its checks and
+    /// answers now. A party asks this before a send that commits its funds:
+    /// what it may have to do next, such as Bob's claim, can need the other
+    /// chain's node.
+    pub(super) fn answer(&self, terms: &Terms) -> Result<(), RuntimeError> {
+        self.nom()?.frontier_momentum()?;
+        if let Terms::V1b(_) = terms {
+            self.bitcoin()?.chain_info()?;
+        }
+        self.synced(terms)
     }
 
     pub(super) fn nom(&self) -> Result<&NomClient, RuntimeError> {
@@ -75,11 +99,20 @@ impl Nodes {
     }
 
     pub(super) fn bitcoin(&self) -> Result<&BitcoinClient, RuntimeError> {
-        let node = self.bitcoin.as_ref().ok_or(RuntimeError::Network)?;
-        if !self.bitcoin_checked {
+        if self.bitcoin.is_some() && !self.bitcoin_checked {
             return Err(RuntimeError::Unchecked);
         }
-        Ok(node)
+        self.bitcoin.as_ref().ok_or(RuntimeError::Network)
+    }
+
+    /// The Bitcoin node for what needs no transaction index: broadcasting,
+    /// and reading the tip. An index can take hours to build, longer than
+    /// Bob has for his claim.
+    pub(super) fn bitcoin_on_chain(&self) -> Result<&BitcoinClient, RuntimeError> {
+        if self.bitcoin.is_some() && !self.bitcoin_on_chain {
+            return Err(RuntimeError::Unchecked);
+        }
+        self.bitcoin.as_ref().ok_or(RuntimeError::Network)
     }
 }
 

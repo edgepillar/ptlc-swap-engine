@@ -119,7 +119,7 @@ When the peer's address is known, add `--accept-from IP` (several separated by c
 
 `run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step.
 
-A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. Other errors stop `run`; a restart resumes from the journal.
+A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. A `bitcoind` that has stopped leaves no cookie file: that counts as a node error, not as a wrong option. Other errors stop `run`; a restart resumes from the journal.
 
 The session decides with the local clock. Two NoM sends also wait for the chain's own clock, the frontier momentum's timestamp, because the contract judges each send by the momentum that confirms it:
 - **Reclaim.** A Reclaim goes out only once the chain has reached the entry's expiry. A local clock that runs ahead therefore cannot send a Reclaim that the contract refuses. Bob holds back his Reclaim only for an Unlock confirmed before the expiry. An Unlock he saw unconfirmed does not hold it back: the node may have dropped it, and once the chain has passed the expiry the contract can only refuse it.
@@ -144,7 +144,10 @@ The journal `session-v1.journal` records every decision before the runtime acts 
 - delivers every journaled message again;
 - republishes the exact bytes of every send it prepared and still needs.
 
-A first start needs both nodes. Once this party has journaled a send, `run` also starts while one of them does not answer or is not ready, and says so. What the other chain needs still goes out, such as Bob's Bitcoin claim while his NoM node is down. The missing node is checked each round and used once it passes. A node on a wrong chain always stops `run`, so fix its address before the deadline.
+A first start needs both nodes. Once this party has journaled a send, `run` also starts while one of them does not answer or is not ready, and says so. The missing node is checked each round and used once it passes.
+- **Still goes out:** a claim, a refund or a Reclaim whose own chain can be reached, such as Bob's Bitcoin claim while his NoM node is down. A Bitcoin node that still builds its transaction index takes a claim or refund too.
+- **Waits for both nodes:** a Create and Alice's funding, which commit funds, also when they were journaled before the stop. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
+- **Stops `run`:** a node on a wrong chain, or a Bitcoin Core that is too old. Correct it before the deadline.
 
 It never signs a second block for the same step.
 

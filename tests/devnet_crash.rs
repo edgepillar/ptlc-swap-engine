@@ -561,7 +561,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
                 party.aborted += 1;
                 party.outage = job.nom_outage;
                 party.start(&mailbox_of(party.role));
-            } else if party.outage && status.code().is_some() {
+            } else if party.outage && status.code() == Some(1) {
                 // The run without a NoM node reached its time limit. The
                 // Bitcoin leg did not wait for that node.
                 let state = cli(&["status"], &party.directory);
@@ -602,7 +602,13 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
             party.logs()
         );
     }
-    parties.iter().map(|party| party.aborted).sum()
+    let aborts = parties.iter().map(|party| party.aborted).sum();
+    assert!(
+        !job.nom_outage || aborts == 1,
+        "{}: no outage without the abort",
+        job.name()
+    );
+    aborts
 }
 
 fn hex(bytes: &[u8]) -> String {
