@@ -433,10 +433,11 @@ pub struct BitcoinTiming {
     /// Worst-case time for the funding to reach its confirmations.
     pub btc_confirm: u64,
     /// Time Bob needs, beyond one NoM confirmation margin after `E`, to get
-    /// his claim confirmed before `L`. It covers skew. The agreement checks
-    /// that it exceeds `skew` and fits before `L`, not that it is enough:
-    /// Alice chooses it, and Bob's `answer_at_least` decides whether
-    /// `L - E` leaves him enough.
+    /// his claim confirmed before Alice's refund can become valid
+    /// ([`BitcoinAgreement::earliest_refund`]). It covers skew. The
+    /// agreement checks that it exceeds `skew` and fits before that time,
+    /// not that it is enough: Alice chooses it, and Bob's `answer_at_least`
+    /// decides whether it leaves him enough.
     pub btc_window: u64,
 }
 

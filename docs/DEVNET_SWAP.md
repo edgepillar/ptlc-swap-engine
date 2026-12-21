@@ -163,7 +163,9 @@ v1b also needs Bitcoin Core 28.0 or later on regtest or signet with `-txindex=1`
     "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
    ```
 
-   `bitcoin.network` names the Bitcoin network. It is optional: `regtest`, the default, or `signet`. On signet, `locktime` must be at least 7,200 seconds plus `confirm` and `btc_window` after the NoM expiry. The agreement records the network. The runtime uses it to encode the funding address and to check the chain name that `getblockchaininfo` reports. On signet it also refuses to start while the node is still downloading the chain.
+   `bitcoin.network` names the Bitcoin network. It is optional: `regtest`, the default, or `signet`. On signet, `locktime` must be at least 7,200 seconds plus `confirm` and `btc_window` after the NoM expiry. The agreement records the network. The runtime uses it to encode the funding address and to check the chain name that `getblockchaininfo` reports. On signet it also refuses to start while the node says it is in its initial block download, that is, while its newest block is more than a day old. A party that has already journaled a send starts anyway, with a note, so that its claim, refund or Reclaim still goes out.
+
+   **Margins on signet.** The example's margins suit blocks every two seconds. Signet blocks come about every ten minutes, and the agreement checks do not ask whether the margins fit that. `btc_confirm` and `btc_window` each have to cover several blocks: with blocks at random every ten minutes on average, two of them take more than two hours less than once in 10,000 times. With `btc_confirm` and `btc_window` at 7,200 seconds, `locktime` is at least 14,400 seconds plus `confirm` after the NoM expiry. Alice chooses `btc_window`, so Bob sets the time he needs himself, in `answer_at_least`.
 
 3. **Running.** `run` additionally takes `--bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie` (`<datadir>/signet/.cookie` on signet). A node on another host is reached over TLS: see "Remote nodes" below. Alice also passes `--bitcoin-wallet <name>`. Bob passes it too when he bumps his claim. Either party can bump its own spend (see below).
 
@@ -179,10 +181,10 @@ What the two parties do:
   - A claim or refund the node refuses on its own, for instance because its fee is below the relay floor, goes out with its child as one package (`submitpackage`), at the first step and without waiting `--bump-after`.
   - At each later step the feerate doubles, and a new child replaces the last one.
   - The first step starts from the node's `estimatesmartfee` for two blocks when that is higher. Regtest has no estimate, so there the configured feerate applies.
-  - **Choosing the settings.** Do not count on the estimate to follow a sudden spike; see the plan's item 3. The doubling is what climbs: reaching a feerate `F` from `--bump-feerate f` takes `ceil(log2(F / f)) + 1` periods of `--bump-after`. With 10 sat/vB and 600 s, 100 sat/vB is reached after 50 minutes. Bob's claim has to be confirmed before `L`, so that climb and a block or two must fit in the time between Alice's Unlock and `L`.
+  - **Choosing the settings.** Do not count on the estimate to follow a sudden spike; see the plan's item 3. The doubling is what climbs: reaching a feerate `F` from `--bump-feerate f` takes `ceil(log2(F / f)) + 1` periods of `--bump-after`. With 10 sat/vB and 600 s, 100 sat/vB is reached after 50 minutes. Bob's claim has to be confirmed before Alice's refund can become valid: at `L` on regtest, and 7,200 seconds before `L` on signet. That climb and a block or two must fit in the time between Alice's Unlock and then.
   - A child pays at most `--bump-max-sat`, by default half the output.
   - The wallet named by `--bitcoin-wallet` must hold the key of the party's output.
-  - The claim must be confirmed before the median time past exceeds `L`. From then on, a refund that pays more than the claim and its child can replace them. A slow refund costs Alice only time.
+  - The claim must be confirmed before the median time past exceeds `L`, which on signet can happen 7,200 seconds before `L` by the clocks. From then on, a refund that pays more than the claim and its child can replace them. A slow refund costs Alice only time.
 - **Refunds.** Bob reclaims his entry from `E + skew`. Alice refunds once the median time past exceeds `L`, if the output is still unspent.
 
 Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast. A bump's child is the exception: the wallet signs it, and the runtime checks that the signature changed neither its inputs nor its outputs and is a single key-path signature. It is not journaled, since a restart builds a new one from the journaled claim or refund.
@@ -201,12 +203,12 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 | Alice unlocks only before | `E - confirm - skew` |
 | Bob reclaims the entry from | `E + skew` |
 | Alice refunds once | the median time past exceeds `L` |
-| The agreement requires | `E + confirm + btc_window <= L` |
+| The agreement requires | `E + confirm + btc_window <= L` on regtest, `<= L - 7200` on signet |
 
 ## Continuous acceptance
 
 `scripts/acceptance.sh demos|live|crash|all` runs the acceptance suites:
-- `demos` runs both demos on a fresh devnet: v1a over TCP and v1b over the mailbox, so both transports run end to end.
+- `demos` runs three demos on a fresh devnet: v1a over TCP, v1b over the mailbox, so both transports run end to end, and v1b again on a private signet.
 - `live` runs the ignored live tests.
 - `crash` runs the kill harness for both profiles.
 - `all` runs the three in that order.

@@ -12,7 +12,7 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 ## 1. Network enablement
 
 **State.**
-- `BitcoinNetwork` has two variants, `regtest` and `signet`. The runtime checks the chain name and genesis that `bitcoind` reports, and refuses a signet node that is still downloading the chain.
+- `BitcoinNetwork` has two variants, `regtest` and `signet`. The runtime checks the chain name and genesis that `bitcoind` reports, and a party with nothing at stake yet refuses a signet node in its initial block download.
 - Each party's card names the network of its Bitcoin address, and an Offer is made and taken only if both match the terms.
 - `make demo-v1b` with `DEMO_BITCOIN=signet` settles a swap on a private signet that connects to no other node. Nothing has run on a public network.
 - The NoM side refuses chain identifier 1 (mainnet) and any genesis other than the agreement's.
@@ -68,7 +68,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 - The first step starts from the node's `estimatesmartfee` when that is higher than the configured feerate (#84).
 - Live tests deprioritize a claim and a refund with `prioritisetransaction`, and the parties' children get each mined.
 
-**Remaining.** On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before `L`.
+**Remaining.** On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before Alice's refund can become valid.
 
 **Regtest measurement.** `scripts/fee-spike-regtest.sh` builds a small fee market on a private regtest node. It makes blocks small with `-blockmaxweight`, runs a calm phase of low-fee transactions that all confirm, then adds 50 sat/vB transactions that leave the low-fee ones waiting.
 - With Bitcoin Core 32.1, `estimatesmartfee` for targets 2 and 6 stayed at the 0.1 sat/vB relay floor, reported as `mempool_policy`, through 20 spike blocks. This held when the high-fee demand fit in each block.
@@ -76,7 +76,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 - It never showed the spike.
 
 **Decision.**
-- The engine does not rely on the estimate to follow a spike. The estimate can only raise the first step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before `L`.
+- The engine does not rely on the estimate to follow a spike. The estimate can only raise the first step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before Alice's refund can become valid.
 - Whether a node on a public network, with its longer history, reacts faster still needs item 1. This measurement covers one Bitcoin Core version, on an artificial market.
 
 ## 4. Funding message size

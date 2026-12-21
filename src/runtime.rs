@@ -151,8 +151,8 @@ pub enum RuntimeError {
     /// The Bitcoin node is older than [`crate::btc::MIN_VERSION`]; its
     /// release number is given.
     BitcoinVersion(u64),
-    /// The Bitcoin node is still downloading the chain, so it does not know
-    /// the newest blocks.
+    /// The Bitcoin node is still downloading the chain, and this party has
+    /// not journaled a send yet.
     BitcoinSyncing,
 }
 
@@ -423,6 +423,12 @@ impl<T: Transport> Runtime<T> {
     /// belong together, then deliver every journaled message again. A v1b
     /// session needs a Bitcoin node on the agreement's network and genesis,
     /// with a synced transaction index (`-txindex=1`).
+    ///
+    /// A signet node still downloading the chain does not know the newest
+    /// blocks, so a party with nothing at stake waits for it. Once a send is
+    /// journaled, the party's funds may be locked, and refusing to start
+    /// would keep back its Reclaim, refund or claim: it goes on with a note.
+    /// The node may also only have seen no block for a day.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -437,6 +443,10 @@ impl<T: Transport> Runtime<T> {
             return Err(RuntimeError::Keys);
         }
         check_nodes(&terms, &client, bitcoin.as_ref(), true)?;
+        let syncing = still_syncing(&terms, bitcoin.as_ref())?;
+        if syncing && journal.prepared_sends().is_empty() {
+            return Err(RuntimeError::BitcoinSyncing);
+        }
         // A watch file that cannot be read may have held sends. Hold them
         // again, and keep the protective sends going.
         let (watch, unreadable) = match ChainWatch::load(journal.directory()) {
@@ -486,6 +496,13 @@ impl<T: Transport> Runtime<T> {
         };
         if unreadable && let Some(reason) = runtime.watch.reorganized.clone() {
             runtime.notes.push(reason);
+        }
+        if syncing {
+            runtime.notes.push(
+                "the Bitcoin node says it is still downloading the chain: it may not know the \
+                 newest blocks"
+                    .to_owned(),
+            );
         }
         // A message that cannot be delivered now goes out again each minute.
         // It must not stop a restart before a Reclaim or a refund.
@@ -2674,8 +2691,7 @@ pub(crate) fn fee_limit(intent: Intent) -> FeeLimit {
 /// Refuse a NoM node on mainnet, or on another chain or genesis than the
 /// agreement names, and for v1b a Bitcoin node on another network or
 /// genesis. A runtime also refuses a Bitcoin node whose transaction index
-/// is not ready, one older than [`crate::btc::MIN_VERSION`], or one that is
-/// still downloading the chain of a network others mine.
+/// is not ready, or one older than [`crate::btc::MIN_VERSION`].
 pub(crate) fn check_nodes(
     terms: &Terms,
     client: &NomClient,
@@ -2691,8 +2707,7 @@ pub(crate) fn check_nodes(
     }
     if let Terms::V1b(agreement) = terms {
         let node = bitcoin.ok_or(RuntimeError::Network)?;
-        let (info, network) = (node.chain_info()?, agreement.bitcoin.network);
-        if info.chain != network.chain()
+        if node.chain_info()?.chain != agreement.bitcoin.network.chain()
             || node.genesis_hash()? != agreement.bitcoin.genesis
             || (index && !node.transaction_index_ready()?)
         {
@@ -2703,13 +2718,18 @@ pub(crate) fn check_nodes(
             if version < crate::btc::MIN_VERSION {
                 return Err(RuntimeError::BitcoinVersion(version));
             }
-            // On regtest, the flag says only that no recent block was mined.
-            if info.syncing && !network.is_regtest() {
-                return Err(RuntimeError::BitcoinSyncing);
-            }
         }
     }
     Ok(())
+}
+
+/// Whether the Bitcoin node of a v1b session says it is still downloading
+/// the chain. On regtest, that says only that no recent block was mined.
+fn still_syncing(terms: &Terms, bitcoin: Option<&BitcoinClient>) -> Result<bool, RuntimeError> {
+    let (Terms::V1b(agreement), Some(node)) = (terms, bitcoin) else {
+        return Ok(false);
+    };
+    Ok(!agreement.bitcoin.network.is_regtest() && node.chain_info()?.syncing)
 }
 
 /// The sends a runtime holds once it has seen such a reorganization: those

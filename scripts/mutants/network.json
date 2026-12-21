@@ -1,7 +1,7 @@
 {
  "stages": [
   "--bin ptlc-swap",
-  "--lib -- bitcoin_swap:: expectation:: runtime::tests::a_ nodes_off",
+  "--lib -- bitcoin_swap:: expectation:: runtime::tests::a_ nodes_off a_syncing_node",
   "--lib"
  ],
  "mutants": [
@@ -38,14 +38,14 @@
   {
    "id": "BN6 a syncing signet node accepted",
    "file": "src/runtime.rs",
-   "old": "            if info.syncing && !network.is_regtest() {",
-   "new": "            if false && info.syncing && !network.is_regtest() {"
+   "old": "        if syncing && journal.prepared_sends().is_empty() {",
+   "new": "        if false && journal.prepared_sends().is_empty() {"
   },
   {
    "id": "BN7 a syncing regtest node refused",
    "file": "src/runtime.rs",
-   "old": "            if info.syncing && !network.is_regtest() {",
-   "new": "            if info.syncing {"
+   "old": "    Ok(!agreement.bitcoin.network.is_regtest() && node.chain_info()?.syncing)",
+   "new": "    Ok(node.chain_info()?.syncing)"
   },
   {
    "id": "BN8 an Offer that ignores the cards' networks",
@@ -70,6 +70,12 @@
    "file": "src/runtime/keystore.rs",
    "old": "            bitcoin_network: bitcoin_output\n                .map(|output| output.network)\n                .unwrap_or_default(),",
    "new": "            bitcoin_network: BitcoinNetwork::default(),"
+  },
+  {
+   "id": "BN12 a syncing node stops a party with funds locked",
+   "file": "src/runtime.rs",
+   "old": "        if syncing && journal.prepared_sends().is_empty() {",
+   "new": "        if syncing {"
   }
  ]
 }

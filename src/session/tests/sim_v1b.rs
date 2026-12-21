@@ -46,7 +46,10 @@ use crate::{
     nom::abi::{self, PointType},
     session::{
         Action, Draft, Event, Intent, LegEnd, OutputSpend, Publish, Session, Summary, Watch,
-        agreement::BitcoinAgreement, journal::SessionJournal, message::Body, v1b,
+        agreement::{BitcoinAgreement, BitcoinNetwork},
+        journal::SessionJournal,
+        message::Body,
+        v1b,
     },
 };
 
@@ -883,7 +886,11 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
     let btc_confirm = i64::try_from(agreement.timing.btc_confirm).unwrap();
     let unlock_deadline = agreement.alice_unlock_deadline();
     let locktime = i64::from(agreement.bitcoin.locktime);
-    let most_lead = agreement.bitcoin.network.median_time_lead();
+    // Stated here, not taken from the code under test.
+    let most_lead = match agreement.bitcoin.network {
+        BitcoinNetwork::Regtest => 0,
+        BitcoinNetwork::Signet => 7_200,
+    };
     let mut seen: BTreeMap<String, u64> = BTreeMap::new();
     for seed in 1..=runs {
         let mut rng = Rng::new(seed);

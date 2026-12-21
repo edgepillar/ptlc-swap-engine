@@ -2835,9 +2835,8 @@ mod fake_node {
     /// chains: NoM mainnet even when the agreement names it, another NoM
     /// chain or genesis, and for v1b a missing Bitcoin node, another
     /// Bitcoin network or genesis, a transaction index still syncing, or a
-    /// release older than [`MIN_VERSION`], or on signet a node that is still
-    /// downloading the chain. A recheck needs no index, so it asks for
-    /// neither the index nor the release.
+    /// release older than [`MIN_VERSION`]. A recheck needs no index, so it
+    /// asks for neither the index nor the release.
     #[test]
     fn nodes_off_the_agreed_chains_are_refused() {
         use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
@@ -2936,28 +2935,143 @@ mod fake_node {
         assert!(check(false).is_ok());
         answer("getnetworkinfo", json!({"version": MIN_VERSION}));
 
-        // Regtest reads as syncing whenever no recent block was mined. A
-        // signet node that says so does not know the newest blocks yet.
         let mut signet = swap;
         signet.bitcoin.network = BitcoinNetwork::Signet;
         let signet = Terms::V1b(signet);
         let check_signet = |index| check_nodes(&signet, &nom, Some(&bitcoin), index);
-        let info = |chain, syncing| {
-            json!({"chain": chain, "blocks": 200, "mediantime": 1_000,
-                "initialblockdownload": syncing})
-        };
-        answer("getblockchaininfo", info("regtest", true));
-        assert!(check(true).is_ok());
         assert!(refused(check_signet(true)));
-        answer("getblockchaininfo", info("signet", false));
+        answer(
+            "getblockchaininfo",
+            json!({"chain": "signet", "blocks": 200, "mediantime": 1_000}),
+        );
         assert!(check_signet(true).is_ok());
         assert!(refused(check(true)));
-        answer("getblockchaininfo", info("signet", true));
-        assert!(matches!(
-            check_signet(true),
-            Err(RuntimeError::BitcoinSyncing)
-        ));
-        assert!(check_signet(false).is_ok());
+    }
+
+    /// A signet node still downloading the chain stops a party that has
+    /// journaled no send. Once it has, its funds may be locked, and a
+    /// refused start would keep back its refund: it starts, with a note.
+    /// Regtest reads as syncing whenever no recent block was mined.
+    #[test]
+    fn a_syncing_node_stops_only_a_party_with_nothing_at_stake() {
+        use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+
+        use bitcoin::{
+            Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
+            absolute::LockTime, consensus::serialize, hashes::Hash as _, transaction::Version,
+        };
+
+        use crate::{
+            runtime::keystore::BitcoinOutput,
+            session::{
+                Event, Intent,
+                agreement::BitcoinNetwork,
+                message::Body,
+                tests::bitcoin_swap::{bitcoin_agreement, signet_agreement},
+            },
+        };
+
+        let node = Arc::new(Mutex::new(Node::default()));
+        let url = serve(node);
+        let cookie = directory().join(".cookie");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&cookie)
+            .unwrap()
+            .write_all(b"__cookie__:node")
+            .unwrap();
+        for mut agreement in [bitcoin_agreement(), signet_agreement()] {
+            let network = agreement.bitcoin.network;
+            let output = BitcoinOutput {
+                network,
+                key: agreement.bitcoin.alice_output_key,
+            };
+            let folder = directory();
+            let card = Keystore::generate(&folder, Role::Alice, &[0x11; 32], Some(output))
+                .unwrap()
+                .card();
+            agreement.chain_id = 69;
+            agreement.genesis = GENESIS;
+            agreement.adaptor = card.adaptor.unwrap();
+            agreement.alice.identity = card.identity;
+            agreement.alice.account = card.account;
+            agreement.bitcoin.alice_key = card.bitcoin_key;
+            let terms = Terms::V1b(agreement.clone());
+            let journal = SessionJournal::create(&folder, Role::Alice, terms.clone()).unwrap();
+            let answers = Arc::new(Mutex::new(HashMap::from([
+                (
+                    "getblockchaininfo",
+                    json!({"chain": network.chain(), "blocks": 200, "mediantime": 1_000,
+                        "initialblockdownload": true}),
+                ),
+                (
+                    "getblockhash",
+                    json!(encode::hex(&agreement.bitcoin.genesis)),
+                ),
+                (
+                    "getindexinfo",
+                    json!({"txindex": {"synced": true, "best_block_height": 200}}),
+                ),
+                ("getnetworkinfo", json!({"version": MIN_VERSION})),
+            ])));
+            let mail = directory();
+            let start = |journal| {
+                Runtime::new(
+                    journal,
+                    Keystore::open(&folder).unwrap(),
+                    NomClient::new(&url, Limits::default()).unwrap(),
+                    Some(
+                        BitcoinClient::new(&bitcoin_node(answers.clone()), &cookie, None).unwrap(),
+                    ),
+                    Mailbox::open(&mail, Role::Alice).unwrap(),
+                )
+            };
+            if network == BitcoinNetwork::Regtest {
+                assert!(start(journal).unwrap().take_notes().is_empty());
+                continue;
+            }
+            assert!(matches!(start(journal), Err(RuntimeError::BitcoinSyncing)));
+
+            let script = agreement.contract().commitment().script_pubkey();
+            let funding = Transaction {
+                version: Version::TWO,
+                lock_time: LockTime::ZERO,
+                input: vec![TxIn {
+                    previous_output: OutPoint::new(bitcoin::Txid::from_byte_array([0x99; 32]), 3),
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::MAX,
+                    witness: Witness::from_slice(&[[0x01; 64]]),
+                }],
+                output: vec![TxOut {
+                    value: Amount::from_sat(agreement.bitcoin.amount_sat),
+                    script_pubkey: ScriptBuf::from_bytes(script.to_vec()),
+                }],
+            };
+            let mut journal = SessionJournal::open(&folder).unwrap();
+            for event in [
+                Event::Sent {
+                    body: Body::Offer {
+                        agreement: Box::new(terms),
+                    },
+                },
+                Event::Received { body: Body::Accept },
+                Event::Prepared {
+                    intent: Intent::FundBitcoin,
+                    hash: funding.compute_txid().to_byte_array(),
+                    signed: serialize(&funding),
+                },
+            ] {
+                let now = agreement.nom.expiry - 10_000;
+                assert!(journal.record(&event, now).unwrap());
+            }
+            let notes = start(journal).unwrap().take_notes();
+            assert!(
+                matches!(notes.as_slice(), [note] if note.contains("still downloading")),
+                "{notes:?}"
+            );
+        }
     }
 
     /// An own send counts as confirmed only at the agreement's depth: here
