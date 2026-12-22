@@ -3,7 +3,8 @@ name: Devnet acceptance
 # Runs both swap profiles end to end on the upstream go-zenon devnet and, for
 # v1b, Bitcoin Core regtest and a private signet: the demos on every pull
 # request that changes the engine, its live tests or this workflow,
-# everything nightly, and a chosen suite on demand. Synthetic devnet keys
+# everything nightly, and a chosen suite on demand. The parts of `live` and of
+# `all` run side by side, each on a devnet of its own. Synthetic devnet keys
 # only; see docs/DEVNET_SWAP.md.
 
 "on":
@@ -20,7 +21,7 @@ name: Devnet acceptance
         required: true
         default: demos
         type: choice
-        options: [demos, live, crash, all]
+        options: [demos, nom, bitcoin, live, crash, all]
   pull_request:
     paths:
       - .github/workflows/devnet.yml
@@ -53,13 +54,20 @@ env:
   # From https://bitcoincore.org/bin/bitcoin-core-32.1/SHA256SUMS.
   BITCOIN_SHA256: 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
   RUSTUP_TOOLCHAIN: '1.100.0'
-  SUITE: ${{ inputs.suite || (github.event_name == 'schedule' && 'all') || 'demos' }}
 
 jobs:
   devnet:
-    name: Devnet acceptance (${{ inputs.suite || (github.event_name == 'schedule' && 'all') || 'demos' }})
+    name: Devnet acceptance (${{ matrix.suite }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 120
+    strategy:
+      # A suite that fails says nothing about the others.
+      fail-fast: false
+      matrix:
+        # The parts of `live` and `all`; any other suite is one job.
+        suite: ${{ fromJSON('{"live":["nom","bitcoin"],"all":["demos","nom","bitcoin","crash"]}')[inputs.suite || (github.event_name == 'schedule' && 'all')] || fromJSON(format('["{0}"]', inputs.suite || 'demos')) }}
+    env:
+      SUITE: ${{ matrix.suite }}
     steps:
       - name: Check the requested commit
         shell: bash
@@ -172,6 +180,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: devnet-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          name: devnet-acceptance-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/acceptance/logs
           if-no-files-found: warn

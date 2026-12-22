@@ -2,23 +2,28 @@
 # Live acceptance on local development networks, as the devnet workflow runs
 # it: the demos, the ignored live tests, and the kill harness.
 #
-#   GO_ZENON=$HOME/go-zenon scripts/acceptance.sh demos|live|crash|all
+#   GO_ZENON=$HOME/go-zenon scripts/acceptance.sh demos|nom|bitcoin|live|crash|all
 #
-# `demos` starts a fresh devnet with test/devnet/up.sh fast. `live` and
-# `crash` reuse a devnet that answers at PTLC_DEVNET_RPC, and otherwise start
-# one the same way, so each suite also runs on its own. They derive devnet
-# test accounts 1, 3, 8 and 9 from the devnet mnemonic of the GO_ZENON
-# checkout, fuse plasma for 3, 8 and 9 from account 1, and start a private
-# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Three
-# live tests split the devnet with docker and join it again. Logs go to
+# `live` is `nom`, the live tests that need only the devnet, and `bitcoin`,
+# those that also need a bitcoind. The workflow runs the two side by side.
+# `demos` starts a fresh devnet with test/devnet/up.sh fast. The others reuse
+# a devnet that answers at PTLC_DEVNET_RPC, and otherwise start one the same
+# way, so each suite also runs on its own. They derive devnet test accounts 1,
+# 3, 8 and 9 from the devnet mnemonic of the GO_ZENON checkout, and fuse
+# plasma for 3, 8 and 9 from account 1. `bitcoin` and `crash` start a private
+# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Three of
+# the `nom` tests split the devnet with docker and join it again. Logs go to
 # $ACCEPTANCE_WORK/logs. Synthetic devnet keys only. Account 0 is left
 # out: it is the producing address of the devnet pillar dev1, whose node
 # sends contract updates from it on its own, so a test's block there can
 # lose its height to one of them.
 set -euo pipefail
 
-SUITE="${1:?usage: scripts/acceptance.sh demos|live|crash|all}"
-case "$SUITE" in demos|live|crash|all) ;; *) echo "unknown suite $SUITE" >&2; exit 2 ;; esac
+SUITE="${1:?usage: scripts/acceptance.sh demos|nom|bitcoin|live|crash|all}"
+case "$SUITE" in
+  demos|nom|bitcoin|live|crash|all) ;;
+  *) echo "unknown suite $SUITE" >&2; exit 2 ;;
+esac
 : "${GO_ZENON:?set GO_ZENON to an upstream go-zenon checkout}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${ACCEPTANCE_WORK:-$(mktemp -d)}"
@@ -122,25 +127,38 @@ ignored() {
   echo "$status" > "$WORK/logs/$name.status"
 }
 
-live() {
+nom_tests() {
   devnet
   accounts
-  bitcoin
   (
     PTLC_DEVNET_FUNDER_SEED=$(seed 1) PTLC_DEVNET_RECIPIENT_SEED=$(seed 3)
     export PTLC_DEVNET_FUNDER_SEED PTLC_DEVNET_RECIPIENT_SEED
     ignored devnet_nom
   )
-  (
-    PTLC_DEVNET_ALICE_SEED=$(seed 1) PTLC_DEVNET_BOB_SEED=$(seed 3)
-    export PTLC_DEVNET_ALICE_SEED PTLC_DEVNET_BOB_SEED
-    ignored devnet_swap --test-threads 1
-    ignored devnet_bitcoin --test-threads 1
-  )
+  swap_seeds
+  ignored devnet_swap --test-threads 1
+}
+
+bitcoin_tests() {
+  devnet
+  accounts
+  bitcoin
+  swap_seeds
+  ignored devnet_bitcoin --test-threads 1
   (
     FEATURES=tls
     ignored devnet_tls
   )
+}
+
+swap_seeds() {
+  PTLC_DEVNET_ALICE_SEED=$(seed 1) PTLC_DEVNET_BOB_SEED=$(seed 3)
+  export PTLC_DEVNET_ALICE_SEED PTLC_DEVNET_BOB_SEED
+}
+
+live() {
+  nom_tests
+  bitcoin_tests
   check devnet_nom devnet_swap devnet_bitcoin devnet_tls
 }
 
@@ -187,6 +205,8 @@ demos_settled() {
 
 case "$SUITE" in
   demos) demos; demos_settled ;;
+  nom) nom_tests; check devnet_nom devnet_swap ;;
+  bitcoin) bitcoin_tests; check devnet_bitcoin devnet_tls ;;
   live) live ;;
   crash) crash ;;
   all) demos; demos_settled; live; crash ;;
