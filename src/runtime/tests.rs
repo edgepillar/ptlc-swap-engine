@@ -970,6 +970,26 @@ mod rounds {
         assert!(matches!(trouble, Some(RuntimeError::Chain(_))));
     }
 
+    /// That a node has not been checked yet says nothing by itself: any
+    /// other error of the round takes its place, and none gives way to it.
+    #[test]
+    fn an_unchecked_node_hides_no_other_error() {
+        for unchecked_first in [true, false] {
+            let mut trouble = None;
+            let mut calls = 0;
+            let changed = attempt(actions(), &mut trouble, |_| {
+                calls += 1;
+                Err(if (calls == 1) == unchecked_first {
+                    RuntimeError::Unchecked
+                } else {
+                    RuntimeError::Plasma
+                })
+            });
+            assert!(!changed.unwrap());
+            assert!(matches!(trouble, Some(RuntimeError::Plasma)));
+        }
+    }
+
     #[test]
     fn any_other_error_stops_the_round() {
         let mut trouble = None;
@@ -1910,6 +1930,8 @@ mod payouts {
 /// Runtimes against a fake NoM node that answers their JSON-RPC calls: a
 /// stream of payouts, blocks held in the pool, and the contract's chain.
 mod fake_node {
+    mod outage;
+
     use std::{
         collections::HashMap,
         io::{BufRead, BufReader, Read, Write},
@@ -1983,6 +2005,8 @@ mod fake_node {
         depth: Option<u64>,
         /// The hashes `getAccountBlockByHash` was asked for.
         asked: Vec<String>,
+        /// Whether the node answers every call with an error.
+        down: bool,
     }
 
     impl Node {
@@ -2004,6 +2028,9 @@ mod fake_node {
         }
 
         fn handle(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
+            if self.down {
+                return Err("down");
+            }
             Ok(match method {
                 "ledger.getFrontierMomentum" => json!({"chainIdentifier": self.chain.unwrap_or(69),
                     "hash": encode::hex(&[0xaa; 32]), "height": 100 + self.momentum,
@@ -2795,7 +2822,9 @@ mod fake_node {
     }
 
     /// A Bitcoin node that answers each method from `answers`, which a test
-    /// may change between calls.
+    /// may change between calls. It keeps the last transaction broadcast to
+    /// it under `sent`. It refuses the methods named under `failing`, or
+    /// every one for `all`.
     fn bitcoin_node(answers: Arc<Mutex<HashMap<&'static str, Value>>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2818,9 +2847,25 @@ mod fake_node {
                 reader.read_exact(&mut body).unwrap();
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
-                let result = answers.lock().unwrap()[method].clone();
+                let (result, error) = {
+                    let mut answers = answers.lock().unwrap();
+                    let failing = answers.get("failing").and_then(Value::as_str);
+                    if failing.is_some_and(|calls| {
+                        calls == "all" || calls.split(' ').any(|call| call == method)
+                    }) {
+                        (Value::Null, json!({"code": -28, "message": "Loading"}))
+                    } else {
+                        if method == "sendrawtransaction" {
+                            answers.insert("sent", request["params"][0].clone());
+                        }
+                        match answers.get(method) {
+                            Some(answer) => (answer.clone(), Value::Null),
+                            None => panic!("no answer for {method}"),
+                        }
+                    }
+                };
                 let text =
-                    json!({"result": result, "error": null, "id": request["id"]}).to_string();
+                    json!({"result": result, "error": error, "id": request["id"]}).to_string();
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
@@ -2921,7 +2966,7 @@ mod fake_node {
             "getindexinfo",
             json!({"txindex": {"synced": false, "best_block_height": 100}}),
         );
-        assert!(refused(check(true)));
+        assert!(matches!(check(true), Err(RuntimeError::BitcoinIndex)));
         assert!(check(false).is_ok());
         answer(
             "getindexinfo",
@@ -2946,132 +2991,6 @@ mod fake_node {
         );
         assert!(check_signet(true).is_ok());
         assert!(refused(check(true)));
-    }
-
-    /// A signet node still downloading the chain stops a party that has
-    /// journaled no send. Once it has, its funds may be locked, and a
-    /// refused start would keep back its refund: it starts, with a note.
-    /// Regtest reads as syncing whenever no recent block was mined.
-    #[test]
-    fn a_syncing_node_stops_only_a_party_with_nothing_at_stake() {
-        use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
-
-        use bitcoin::{
-            Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
-            absolute::LockTime, consensus::serialize, hashes::Hash as _, transaction::Version,
-        };
-
-        use crate::{
-            runtime::keystore::BitcoinOutput,
-            session::{
-                Event, Intent,
-                agreement::BitcoinNetwork,
-                message::Body,
-                tests::bitcoin_swap::{bitcoin_agreement, signet_agreement},
-            },
-        };
-
-        let node = Arc::new(Mutex::new(Node::default()));
-        let url = serve(node);
-        let cookie = directory().join(".cookie");
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&cookie)
-            .unwrap()
-            .write_all(b"__cookie__:node")
-            .unwrap();
-        for mut agreement in [bitcoin_agreement(), signet_agreement()] {
-            let network = agreement.bitcoin.network;
-            let output = BitcoinOutput {
-                network,
-                key: agreement.bitcoin.alice_output_key,
-            };
-            let folder = directory();
-            let card = Keystore::generate(&folder, Role::Alice, &[0x11; 32], Some(output))
-                .unwrap()
-                .card();
-            agreement.chain_id = 69;
-            agreement.genesis = GENESIS;
-            agreement.adaptor = card.adaptor.unwrap();
-            agreement.alice.identity = card.identity;
-            agreement.alice.account = card.account;
-            agreement.bitcoin.alice_key = card.bitcoin_key;
-            let terms = Terms::V1b(agreement.clone());
-            let journal = SessionJournal::create(&folder, Role::Alice, terms.clone()).unwrap();
-            let answers = Arc::new(Mutex::new(HashMap::from([
-                (
-                    "getblockchaininfo",
-                    json!({"chain": network.chain(), "blocks": 200, "mediantime": 1_000,
-                        "initialblockdownload": true}),
-                ),
-                (
-                    "getblockhash",
-                    json!(encode::hex(&agreement.bitcoin.genesis)),
-                ),
-                (
-                    "getindexinfo",
-                    json!({"txindex": {"synced": true, "best_block_height": 200}}),
-                ),
-                ("getnetworkinfo", json!({"version": MIN_VERSION})),
-            ])));
-            let mail = directory();
-            let start = |journal| {
-                Runtime::new(
-                    journal,
-                    Keystore::open(&folder).unwrap(),
-                    NomClient::new(&url, Limits::default()).unwrap(),
-                    Some(
-                        BitcoinClient::new(&bitcoin_node(answers.clone()), &cookie, None).unwrap(),
-                    ),
-                    Mailbox::open(&mail, Role::Alice).unwrap(),
-                )
-            };
-            if network == BitcoinNetwork::Regtest {
-                assert!(start(journal).unwrap().take_notes().is_empty());
-                continue;
-            }
-            assert!(matches!(start(journal), Err(RuntimeError::BitcoinSyncing)));
-
-            let script = agreement.contract().commitment().script_pubkey();
-            let funding = Transaction {
-                version: Version::TWO,
-                lock_time: LockTime::ZERO,
-                input: vec![TxIn {
-                    previous_output: OutPoint::new(bitcoin::Txid::from_byte_array([0x99; 32]), 3),
-                    script_sig: ScriptBuf::new(),
-                    sequence: Sequence::MAX,
-                    witness: Witness::from_slice(&[[0x01; 64]]),
-                }],
-                output: vec![TxOut {
-                    value: Amount::from_sat(agreement.bitcoin.amount_sat),
-                    script_pubkey: ScriptBuf::from_bytes(script.to_vec()),
-                }],
-            };
-            let mut journal = SessionJournal::open(&folder).unwrap();
-            for event in [
-                Event::Sent {
-                    body: Body::Offer {
-                        agreement: Box::new(terms),
-                    },
-                },
-                Event::Received { body: Body::Accept },
-                Event::Prepared {
-                    intent: Intent::FundBitcoin,
-                    hash: funding.compute_txid().to_byte_array(),
-                    signed: serialize(&funding),
-                },
-            ] {
-                let now = agreement.nom.expiry - 10_000;
-                assert!(journal.record(&event, now).unwrap());
-            }
-            let notes = start(journal).unwrap().take_notes();
-            assert!(
-                matches!(notes.as_slice(), [note] if note.contains("still downloading")),
-                "{notes:?}"
-            );
-        }
     }
 
     /// An own send counts as confirmed only at the agreement's depth: here

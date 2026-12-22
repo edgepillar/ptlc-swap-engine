@@ -147,6 +147,18 @@
    "file": "src/btc.rs",
    "old": "cookie.len() > 200",
    "new": "cookie.len() > 256"
+  },
+  {
+   "id": "Q25 a stopped node's missing cookie refused at once",
+   "file": "src/btc.rs",
+   "old": "            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),\n",
+   "new": ""
+  },
+  {
+   "id": "Q26 a call sent without a cookie",
+   "file": "src/btc.rs",
+   "old": "                if last.is_empty() {",
+   "new": "                if false {"
   }
  ]
 }

@@ -34,6 +34,7 @@ pub mod bump;
 pub mod devnet;
 pub mod keystore;
 pub mod mailbox;
+mod nodes;
 mod removal;
 pub mod tcp;
 
@@ -74,6 +75,8 @@ use crate::{
 };
 use keystore::{BitcoinOutput, Keystore};
 use mailbox::Transport;
+use nodes::Nodes;
+pub(crate) use nodes::check_nodes;
 
 /// The first four bytes of the PTLC contract's Unlock call data.
 /// Blocks read per request when looking for Unlock sends.
@@ -151,18 +154,32 @@ pub enum RuntimeError {
     /// The Bitcoin node is older than [`crate::btc::MIN_VERSION`]; its
     /// release number is given.
     BitcoinVersion(u64),
+    /// The Bitcoin node has no transaction index, or one that has not caught
+    /// up yet.
+    BitcoinIndex,
     /// The Bitcoin node is still downloading the chain, and this party has
     /// not journaled a send yet.
     BitcoinSyncing,
+    /// This node has not answered the checks against the agreement yet, so
+    /// nothing is read from it or sent to it.
+    Unchecked,
 }
 
 impl RuntimeError {
-    /// A NoM or Bitcoin node error that a later round may not meet again. It
+    /// A NoM or Bitcoin node error that a later round may not meet again,
+    /// including a node that is not ready or has not been checked yet. It
     /// fails one action of a round, not the round: actions on the other
     /// chain, or the next ones on the same chain, still run. Each has its own
     /// deadline.
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Chain(_) | Self::Bitcoin(_))
+        matches!(
+            self,
+            Self::Chain(_)
+                | Self::Bitcoin(_)
+                | Self::BitcoinIndex
+                | Self::BitcoinSyncing
+                | Self::Unchecked
+        )
     }
 
     /// An error that fails only its own action, so that the round's other
@@ -199,10 +216,10 @@ pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_t
                 Role::Alice => agreement.alice_fund_deadline(),
                 Role::Bob => agreement.bob_fund_deadline(),
             };
-            chain_time < deadline || chain_time >= agreement.leg(leg).expiry
+            chain_time < deadline || chain_time >= entry_expiry(terms, leg)
         }
-        (Publish::Create { .. }, Terms::V1b(agreement)) => {
-            chain_time < agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry
+        (Publish::Create { leg }, Terms::V1b(agreement)) => {
+            chain_time < agreement.bob_fund_deadline() || chain_time >= entry_expiry(terms, leg)
         }
         (Publish::Reclaim { leg, .. }, Terms::V1a(agreement)) => {
             chain_time >= agreement.leg(leg).expiry
@@ -215,6 +232,14 @@ pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_t
             chain_time < agreement.alice_unlock_deadline()
         }
         _ => true,
+    }
+}
+
+/// When the NoM entry of `leg` expires.
+fn entry_expiry(terms: &Terms, leg: LegId) -> i64 {
+    match terms {
+        Terms::V1a(agreement) => agreement.leg(leg).expiry,
+        Terms::V1b(agreement) => agreement.nom.expiry,
     }
 }
 
@@ -234,6 +259,15 @@ pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
         .collect()
 }
 
+/// Keep the first error of a round. One that says only that a node has not
+/// been checked yet gives way to any other: the check at the round's end
+/// says why.
+fn keep(trouble: &mut Option<RuntimeError>, error: RuntimeError) {
+    if matches!(trouble, None | Some(RuntimeError::Unchecked)) {
+        *trouble = Some(error);
+    }
+}
+
 /// Execute `actions` until one changes the session. An error that
 /// [fails one action](RuntimeError::fails_one_action) fails only its own:
 /// the others still run, and the first such error is kept in `trouble`.
@@ -248,9 +282,7 @@ pub(crate) fn attempt(
         match execute(action) {
             Ok(true) => return Ok(true),
             Ok(false) | Err(RuntimeError::Work) => {}
-            Err(error) if error.fails_one_action() => {
-                trouble.get_or_insert(error);
-            }
+            Err(error) if error.fails_one_action() => keep(trouble, error),
             Err(error) => return Err(error),
         }
     }
@@ -303,8 +335,7 @@ pub struct Runtime<T: Transport> {
     journal: SessionJournal,
     terms: Terms,
     keys: Keystore,
-    client: NomClient,
-    bitcoin: Option<BitcoinClient>,
+    nodes: Nodes,
     transport: T,
     /// Next height to read in the unlocking account's chain, once known.
     scan_from: Option<u64>,
@@ -424,11 +455,21 @@ impl<T: Transport> Runtime<T> {
     /// session needs a Bitcoin node on the agreement's network and genesis,
     /// with a synced transaction index (`-txindex=1`).
     ///
-    /// A signet node still downloading the chain does not know the newest
-    /// blocks, so a party with nothing at stake waits for it. Once a send is
-    /// journaled, the party's funds may be locked, and refusing to start
-    /// would keep back its Reclaim, refund or claim: it goes on with a note.
-    /// The node may also only have seen no block for a day.
+    /// A party that has journaled no send has nothing at stake, and waits
+    /// for nodes that answer, are on the agreed chains and are ready. Once a
+    /// send is journaled, its funds may be locked, and refusing to start
+    /// would keep back a claim, refund or Reclaim that the other node could
+    /// still take. It then starts although a node does not answer or is not
+    /// ready, with a note, and [`Runtime::round`] checks that node again.
+    /// [`nodes::Nodes`] gives none out before it has passed its checks,
+    /// except that a Bitcoin node which lacks only its index takes a claim
+    /// or refund. A signet node still downloading the chain has passed them
+    /// and is used: it may only have seen no block for a day.
+    ///
+    /// A journaled send may also never have left this process, so that
+    /// nothing is locked yet. A send that commits funds, and the message by
+    /// which Bob has Alice unlock his entry, therefore wait until every node
+    /// answers and knows the newest blocks, journaled ones too.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -442,10 +483,21 @@ impl<T: Transport> Runtime<T> {
         if !keys_match(&keys, &terms, role) {
             return Err(RuntimeError::Keys);
         }
-        check_nodes(&terms, &client, bitcoin.as_ref(), true)?;
-        let syncing = still_syncing(&terms, bitcoin.as_ref())?;
-        if syncing && journal.prepared_sends().is_empty() {
-            return Err(RuntimeError::BitcoinSyncing);
+        let mut nodes = Nodes::new(client, bitcoin);
+        let mut notes = Vec::new();
+        for checked in [nodes.check(&terms), nodes.synced(&terms)] {
+            match checked {
+                Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {
+                    notes.push(match error {
+                        RuntimeError::BitcoinSyncing => "the Bitcoin node says it is still \
+                                                         downloading the chain: it may not know \
+                                                         the newest blocks"
+                            .to_owned(),
+                        error => format!("starting although a node is not ready: {error:?}"),
+                    });
+                }
+                checked => checked?,
+            }
         }
         // A watch file that cannot be read may have held sends. Hold them
         // again, and keep the protective sends going.
@@ -471,8 +523,7 @@ impl<T: Transport> Runtime<T> {
             journal,
             terms,
             keys,
-            client,
-            bitcoin,
+            nodes,
             transport,
             scan_from: None,
             contract_scan: None,
@@ -486,7 +537,7 @@ impl<T: Transport> Runtime<T> {
             refusals: Vec::new(),
             underpay: false,
             withheld: Vec::new(),
-            notes: Vec::new(),
+            notes,
             abort_after: None,
             delivered_at: None,
             removals: removal::Removals::default(),
@@ -497,24 +548,9 @@ impl<T: Transport> Runtime<T> {
         if unreadable && let Some(reason) = runtime.watch.reorganized.clone() {
             runtime.notes.push(reason);
         }
-        if syncing {
-            runtime.notes.push(
-                "the Bitcoin node says it is still downloading the chain: it may not know the \
-                 newest blocks"
-                    .to_owned(),
-            );
-        }
         // A message that cannot be delivered now goes out again each minute.
         // It must not stop a restart before a Reclaim or a refund.
-        let sent = runtime.journal.sent().to_vec();
-        for (sequence, body) in sent.into_iter().enumerate() {
-            if let Err(error) = runtime.deliver(sequence as u64, body) {
-                runtime
-                    .notes
-                    .push(format!("could not deliver a message: {error:?}"));
-                break;
-            }
-        }
+        runtime.deliver_all("could not deliver a message");
         Ok(runtime)
     }
 
@@ -581,7 +617,6 @@ impl<T: Transport> Runtime<T> {
         self.round_started = Instant::now();
         self.work_left = self.work_budget;
         self.record(Event::Tick, now)?;
-        self.deliver_again(now);
         // A node error, or a block without plasma, fails one action. The
         // round still tries the others and reports the first such error at
         // its end.
@@ -592,6 +627,8 @@ impl<T: Transport> Runtime<T> {
                 break;
             }
         }
+        // After the actions, since it can ask a node that does not answer.
+        self.deliver_again(now);
         let payouts = self
             .receive_payouts()
             .and_then(|receiving| Ok(receiving | self.payouts_owed()?));
@@ -600,23 +637,42 @@ impl<T: Transport> Runtime<T> {
             // A receive whose proof of work this round did not find.
             Err(RuntimeError::Work) => true,
             Err(error) if error.fails_one_action() => {
-                trouble.get_or_insert(error);
+                keep(&mut trouble, error);
                 true
             }
             Err(error) => return Err(error),
         };
-        if let Some(error) = trouble {
-            return Err(error);
-        }
-        Ok(Progress {
+        let progress = Progress {
             summary: self.session().summary(),
             payouts_pending,
-        })
+        };
+        // A finished session needs no node any more.
+        if trouble.is_none() && progress.finished() {
+            return Ok(progress);
+        }
+        // Only now, so that a node that does not answer has held up no action
+        // on the other chain.
+        match self.nodes.check(&self.terms) {
+            Err(error) if error.is_transient() => match &trouble {
+                None | Some(RuntimeError::Unchecked) => trouble = Some(error),
+                Some(_) => self.notes.push(format!("a node is not ready: {error:?}")),
+            },
+            checked => checked?,
+        }
+        match trouble {
+            Some(error) => Err(error),
+            None => Ok(progress),
+        }
     }
 
     fn execute(&mut self, action: Action, now: i64) -> Result<bool, RuntimeError> {
         match action {
             Action::Send(draft) => {
+                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })
+                    && !self.may_invite_unlock()
+                {
+                    return Ok(false);
+                }
                 let body = self.build(draft)?;
                 let changed = self.record(Event::Sent { body: body.clone() }, now)?;
                 let sequence = self.journal.sent().len() as u64 - 1;
@@ -642,7 +698,7 @@ impl<T: Transport> Runtime<T> {
             Action::Publish(publish) => self.publish(publish, now),
             Action::Watch(Watch::Peer) => self.receive_messages(now),
             Action::Watch(Watch::Entry { leg, id }) => {
-                let entry = self.client.ptlc_entry(&id)?;
+                let entry = self.nodes.nom()?.ptlc_entry(&id)?;
                 // A noted Create must keep its momentum whether or not the
                 // entry is still in the pool: a deeper reorganization can
                 // drop the Create itself.
@@ -656,19 +712,21 @@ impl<T: Transport> Runtime<T> {
                 // this watch reports nothing.
                 if entry.is_some() {
                     self.removals.present(&id);
-                    let create = self.client.account_block(&id)?;
+                    let create = self.nodes.nom()?.account_block(&id)?;
                     self.note_momentum(&id, create.as_ref())?;
                     if !deep_enough(create.as_ref(), self.terms.confirmations()) {
                         return Ok(false);
                     }
                 } else {
-                    let deep =
-                        self.removals
-                            .deep_enough(&self.client, &id, self.terms.confirmations())?;
+                    let deep = self.removals.deep_enough(
+                        self.nodes.nom()?,
+                        &id,
+                        self.terms.confirmations(),
+                    )?;
                     // The contract's frontier was read after `getById`. If a
                     // reorganization in between brought the entry back, the
                     // frontier noted for it is forgotten.
-                    if self.client.ptlc_entry(&id)?.is_some() {
+                    if self.nodes.nom()?.ptlc_entry(&id)?.is_some() {
                         self.removals.present(&id);
                         return Ok(false);
                     }
@@ -684,7 +742,7 @@ impl<T: Transport> Runtime<T> {
             }
             Action::Watch(Watch::Confirmation { intent, hash }) => {
                 let required = self.terms.confirmations();
-                let block = self.client.account_block(&hash)?;
+                let block = self.nodes.nom()?.account_block(&hash)?;
                 // Note the momentum, so that the checks before a held send,
                 // and a recheck after the session, can tell whether the
                 // send still has it.
@@ -707,7 +765,7 @@ impl<T: Transport> Runtime<T> {
                 }
             }
             Action::Watch(Watch::Verdict { intent, hash }) => match reclaim_verdict(
-                self.client.account_block(&hash)?.as_ref(),
+                self.nodes.nom()?.account_block(&hash)?.as_ref(),
                 &crate::nom::encode::address(&self.keys.account().address()),
             ) {
                 Some(executed) => {
@@ -722,7 +780,7 @@ impl<T: Transport> Runtime<T> {
             },
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
-                let place = self.bitcoin()?.transaction_place(&txid)?;
+                let place = self.nodes.bitcoin()?.transaction_place(&txid)?;
                 self.track_place(&format!("{intent:?}"), &txid, place.as_ref())?;
                 let confirmations = place.map(|(depth, _)| depth);
                 self.record(
@@ -734,7 +792,7 @@ impl<T: Transport> Runtime<T> {
                 )
             }
             Action::Watch(Watch::Funding { txid, vout }) => {
-                let node = self.bitcoin()?;
+                let node = self.nodes.bitcoin()?;
                 // Every answer below must describe one chain. Read the tip
                 // first and again at the end, and try again next round if a
                 // block arrived in between.
@@ -745,7 +803,7 @@ impl<T: Transport> Runtime<T> {
                     self.restore_funding(&txid);
                     return Ok(false);
                 };
-                let node = self.bitcoin()?;
+                let node = self.nodes.bitcoin()?;
                 // Only a spend in a block counts. The parties keep publishing
                 // their own spend until one is final. A claim that dropped out
                 // of the mempool must not read as Alice's refund.
@@ -756,7 +814,7 @@ impl<T: Transport> Runtime<T> {
                 } else {
                     (None, None)
                 };
-                if self.bitcoin()?.best_block_hash()? != tip {
+                if self.nodes.bitcoin()?.best_block_hash()? != tip {
                     return Ok(false);
                 }
                 match (self.watch.spend.clone(), deep_block) {
@@ -779,14 +837,10 @@ impl<T: Transport> Runtime<T> {
                 )
             }
             Action::Watch(Watch::BitcoinTip) => {
-                let median_time = self.bitcoin()?.chain_info()?.median_time;
+                let median_time = self.nodes.bitcoin_on_chain()?.chain_info()?.median_time;
                 self.record(Event::BitcoinTip { median_time }, now)
             }
         }
-    }
-
-    fn bitcoin(&self) -> Result<&BitcoinClient, RuntimeError> {
-        self.bitcoin.as_ref().ok_or(RuntimeError::Network)
     }
 
     /// Note the block of a watched Bitcoin transaction once it is
@@ -824,8 +878,8 @@ impl<T: Transport> Runtime<T> {
     /// active chain. `relation` says what it held. A node that cannot tell,
     /// or an error, is asked again next round.
     fn check_block(&mut self, relation: &str, block: &str) -> Result<(), RuntimeError> {
-        let chains = (&self.client, self.bitcoin.as_ref());
-        if let Ok(Standing::Moved(line)) = ChainWatch::block_standing(relation, block, &chains) {
+        if let Ok(Standing::Moved(line)) = ChainWatch::block_standing(relation, block, &self.nodes)
+        {
             return self.reorganized(deeper(&line));
         }
         Ok(())
@@ -863,8 +917,7 @@ impl<T: Transport> Runtime<T> {
         let Some(deep) = self.watch.momentum(id).cloned() else {
             return Ok(());
         };
-        let chains = (&self.client, self.bitcoin.as_ref());
-        if let Ok(Standing::Moved(line)) = ChainWatch::momentum_standing(&deep, &chains) {
+        if let Ok(Standing::Moved(line)) = ChainWatch::momentum_standing(&deep, &self.nodes) {
             return self.reorganized(deeper(&line));
         }
         Ok(())
@@ -911,7 +964,7 @@ impl<T: Transport> Runtime<T> {
         let tip = tip
             .parse()
             .map_err(|_| RuntimeError::Bitcoin(BitcoinRpcError::Response))?;
-        let node = self.bitcoin.as_ref().ok_or(RuntimeError::Network)?;
+        let node = self.nodes.bitcoin()?;
         let search = search_spend(&mut self.scanned, funding, tip, required, |hash| {
             Ok(node.block(&hash.to_string())?)
         })?;
@@ -923,7 +976,7 @@ impl<T: Transport> Runtime<T> {
             };
             return Ok((spend, at_required));
         }
-        let node = self.bitcoin()?;
+        let node = self.nodes.bitcoin()?;
         let own_deep = match own {
             Some(own) => node
                 .transaction_depth(&own)?
@@ -988,13 +1041,18 @@ impl<T: Transport> Runtime<T> {
         // A node whose transaction index lags reports a confirmed spend as
         // unknown. Its output in the chain tells: a confirmed spend needs no
         // child.
-        if packaged && !self.bitcoin()?.output_spent(txid, 0)? {
+        if packaged && !self.nodes.bitcoin_on_chain()?.output_spent(txid, 0)? {
             return Ok(());
         }
         // On a network with fee data, start from the node's estimate for the
         // next two blocks when it is higher. A failed estimate changes
         // nothing.
-        let estimate = self.bitcoin()?.fee_estimate(2).ok().flatten();
+        let estimate = self
+            .nodes
+            .bitcoin_on_chain()?
+            .fee_estimate(2)
+            .ok()
+            .flatten();
         let base = policy.feerate.max(estimate.unwrap_or(0));
         let Some(target) = policy.target_from(base, waited) else {
             return Ok(());
@@ -1015,7 +1073,7 @@ impl<T: Transport> Runtime<T> {
             return Err(review());
         };
         let (value, parent_vsize) = (output.value.to_sat(), spend.vsize() as u64);
-        let node = self.bitcoin()?;
+        let node = self.nodes.bitcoin_on_chain()?;
         let mut paid = 0;
         if !packaged
             && let Some(existing) = node.mempool_spender(txid, 0)?
@@ -1046,12 +1104,12 @@ impl<T: Transport> Runtime<T> {
         let address = match self.bump_address.clone() {
             Some(address) => address,
             None => {
-                let address = self.bitcoin()?.change_address()?;
+                let address = self.nodes.bitcoin_on_chain()?.change_address()?;
                 self.bump_address = Some(address.clone());
                 address
             }
         };
-        let node = self.bitcoin()?;
+        let node = self.nodes.bitcoin_on_chain()?;
         let script = address
             .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
             .ok()
@@ -1157,16 +1215,43 @@ impl<T: Transport> Runtime<T> {
         if !redelivery_due(&mut self.delivered_at, now, done) {
             return;
         }
+        self.deliver_all("could not deliver a message again");
+        let problems = self.transport.take_problems();
+        self.notes.extend(problems);
+    }
+
+    /// Deliver every journaled message, up to the first that fails.
+    fn deliver_all(&mut self, failure: &str) {
         let sent = self.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
+            // It may have been journaled and never delivered.
+            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })
+                && !self.may_invite_unlock()
+            {
+                continue;
+            }
             if let Err(error) = self.deliver(sequence as u64, body) {
-                self.notes
-                    .push(format!("could not deliver a message again: {error:?}"));
+                self.notes.push(format!("{failure}: {error:?}"));
                 break;
             }
         }
-        let problems = self.transport.take_problems();
-        self.notes.extend(problems);
+    }
+
+    /// Whether Bob may tell Alice of his entry, with `ShortFunded` in v1a or
+    /// `NomFunded` in v1b. She then unlocks it, which reveals `t`, and he
+    /// must be able to read `t` and take his side: like a send that commits
+    /// funds, this waits until every node of the session answers. If they
+    /// come back too late, he reclaims the entry.
+    fn may_invite_unlock(&mut self) -> bool {
+        match self.nodes.answer(&self.terms) {
+            Ok(()) => true,
+            Err(error) => {
+                self.notes.push(format!(
+                    "holding the message about our entry: Alice would unlock it, and a node is not ready: {error:?}"
+                ));
+                false
+            }
+        }
     }
 
     fn deliver(&mut self, sequence: u64, body: Body) -> Result<(), RuntimeError> {
@@ -1281,8 +1366,8 @@ impl<T: Transport> Runtime<T> {
         let account = self.keys.account();
         let address = account.address();
         let chain_id = self.terms.chain_id();
-        let unpaid = template(self.client.next_position(chain_id, &address)?);
-        let quote = self.client.plasma_quote(
+        let unpaid = template(self.nodes.nom()?.next_position(chain_id, &address)?);
+        let quote = self.nodes.nom()?.plasma_quote(
             &address,
             unpaid.block_type,
             &unpaid.to_address,
@@ -1337,11 +1422,12 @@ impl<T: Transport> Runtime<T> {
         if self.withheld.contains(&intent) {
             return Ok(false);
         }
+        let mut commits = matches!(publish, Publish::Create { .. } | Publish::FundBitcoin);
         if matches!(
             publish,
             Publish::Create { .. } | Publish::Reclaim { .. } | Publish::Unlock { .. }
         ) {
-            let head = self.client.frontier_momentum()?;
+            let head = self.nodes.nom()?.frontier_momentum()?;
             let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
             if !chain_permits(&self.terms, self.role(), publish, chain_time) {
                 self.notes.push(format!(
@@ -1349,6 +1435,22 @@ impl<T: Transport> Runtime<T> {
                 ));
                 return Ok(false);
             }
+            // The contract refuses a Create after the expiry and pays it
+            // back, which ends the leg.
+            if let Publish::Create { leg } = publish
+                && chain_time >= entry_expiry(&self.terms, leg)
+            {
+                commits = false;
+            }
+        }
+        // This also holds for a send journaled before: it may never have
+        // left, and then nothing is locked yet. One that did leave needs no
+        // help from here until both nodes are back.
+        if commits && let Err(error) = self.nodes.answer(&self.terms) {
+            self.notes.push(format!(
+                "holding {intent:?}: it commits funds, and a node is not ready: {error:?}"
+            ));
+            return Ok(false);
         }
         let prepared = self
             .journal
@@ -1366,7 +1468,10 @@ impl<T: Transport> Runtime<T> {
                 if self.bump.is_some()
                     && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin)
                 {
-                    let depth = self.bitcoin()?.transaction_depth(&send.hash)?;
+                    let depth = self
+                        .nodes
+                        .bitcoin_on_chain()?
+                        .transaction_depth(&send.hash)?;
                     if let Err(error) = self.bump_spend(intent, &send.hash, depth, now) {
                         self.notes
                             .push(format!("could not bump {intent:?}: {error:?}"));
@@ -1382,8 +1487,7 @@ impl<T: Transport> Runtime<T> {
         // momentum is checked first, since the watches that note them may
         // not have run since: a latched depth, a restart or a long wait.
         if self.watch.reorganized.is_none() && holds_after_reorganization(publish, self.role()) {
-            let chains = (&self.client, self.bitcoin.as_ref());
-            match before_held_send(self.watch.recheck(&chains)) {
+            match before_held_send(self.watch.recheck(&self.nodes)) {
                 BeforeHeldSend::Proceed => {}
                 BeforeHeldSend::Hold(reason) => self.reorganized(reason)?,
                 BeforeHeldSend::Wait(why) => {
@@ -1626,6 +1730,7 @@ impl<T: Transport> Runtime<T> {
                 )
                 .map_err(|_| RuntimeError::Network)?;
                 let funding = self
+                    .nodes
                     .bitcoin()?
                     .fund_address(&address.to_string(), agreement.bitcoin.amount_sat)?;
                 // Refuse a transaction Bob could not receive before it is
@@ -1661,14 +1766,31 @@ impl<T: Transport> Runtime<T> {
             .map_err(|_| RuntimeError::BitcoinTransaction(BitcoinError::Review))?;
         let txid = bitcoin::hashes::Hash::to_byte_array(parsed.compute_txid());
         let intent = publish.intent();
-        let changed = self.record(
+        // The node and wallet calls before this can take a while, and a
+        // funding has a deadline. A claim or refund has none that it would
+        // help to keep.
+        let at = match publish {
+            Publish::FundBitcoin => later(now, self.round_started),
+            _ => now,
+        };
+        let changed = match self.record(
             Event::Prepared {
                 intent,
                 hash: txid,
                 signed: transaction.clone(),
             },
-            now,
-        )?;
+            at,
+        ) {
+            Err(RuntimeError::Fault(Fault::Unrequested)) if intent == Intent::FundBitcoin => {
+                self.notes.push(
+                    "the wallet keeps the coins of the dropped funding locked until its node \
+                     restarts or lockunspent frees them"
+                        .to_owned(),
+                );
+                return Ok(self.dropped(intent, at));
+            }
+            recorded => recorded?,
+        };
         self.notes.push(format!(
             "prepared {intent:?} {}",
             <bitcoin::Txid as bitcoin::hashes::Hash>::from_byte_array(txid)
@@ -1677,20 +1799,22 @@ impl<T: Transport> Runtime<T> {
         Ok(changed)
     }
 
-    /// Broadcast journaled Bitcoin bytes. A refusal does not stop the round;
-    /// the session keeps the request and the next round tries again.
     /// Alice broadcasts her funding again when the node knows it neither in
     /// a block nor in its mempool. This happens, for example, after a node
     /// restart that loses the mempool, or after a reorganization whose
     /// blocks the mempool did not take back. Her refund needs the funding's
-    /// output. The transaction was prepared and journaled before, so this
-    /// commits nothing new.
+    /// output. A funding that was never deep may never have left this
+    /// process: it waits for both nodes, as a new one does.
     fn restore_funding(&mut self, txid: &Hash) {
         let Some(send) =
             funding_to_restore(self.role(), self.journal.prepared_sends(), txid).cloned()
         else {
             return;
         };
+        let was_deep = self.watch.blocks.iter().any(|deep| deep.txid == *txid);
+        if !was_deep && self.nodes.answer(&self.terms).is_err() {
+            return;
+        }
         self.notes.push(format!(
             "the node does not know the funding transaction {}; broadcasting it again",
             &crate::btc::txid_text(txid)[..12]
@@ -1729,27 +1853,29 @@ impl<T: Transport> Runtime<T> {
         {
             return Ok(true);
         }
-        let head = self.client.frontier_momentum()?;
+        let head = self.nodes.nom()?.frontier_momentum()?;
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
         Ok(chain_permits(&self.terms, self.role(), publish, chain_time))
     }
 
-    /// A block built with proof of work can outlast its send's deadline:
-    /// the session then no longer wants the send. Nothing was published,
-    /// so the block is dropped and the round goes on. Before, the refused
-    /// record stopped the process. A tick at `at`, the time the search
-    /// ended, records the passed deadline, so that the round does not
-    /// search again for the same send.
+    /// A block built with proof of work can outlast its send's deadline, and
+    /// so can a funding behind slow nodes: the session then no longer wants
+    /// the send. Nothing was published, so it is dropped and the round goes
+    /// on. Before, the refused record stopped the process. A tick at `at`,
+    /// the time the send was ready, records the passed deadline, so that the
+    /// round does not build the same send again.
     fn dropped(&mut self, intent: Intent, at: i64) -> bool {
         self.notes.push(format!(
-            "dropped {intent:?}: its deadline passed while the block was being built"
+            "dropped {intent:?}: its deadline passed while it was being built"
         ));
         self.record(Event::Tick, at).unwrap_or(false)
     }
 
-    /// Broadcast a prepared Bitcoin send under [`fee_limit`].
+    /// Broadcast a prepared Bitcoin send under [`fee_limit`]. A refusal does
+    /// not stop the round; the session keeps the request and the next round
+    /// tries again.
     fn rebroadcast(&mut self, transaction: &[u8], intent: Intent) {
-        if let Some(node) = &self.bitcoin
+        if let Ok(node) = self.nodes.bitcoin_on_chain()
             && let Err(error) = node.send_raw(transaction, fee_limit(intent))
         {
             self.notes.push(format!("broadcast refused: {error:?}"));
@@ -1760,7 +1886,10 @@ impl<T: Transport> Runtime<T> {
     /// refuses it now, does not stop the round: the session keeps the
     /// request and the next round tries again.
     fn republish(&mut self, signed: &[u8]) -> Delivery {
-        let Err(error) = self.client.publish_raw(signed) else {
+        let Ok(node) = self.nodes.nom() else {
+            return Delivery::Failed;
+        };
+        let Err(error) = node.publish_raw(signed) else {
             return Delivery::Accepted;
         };
         let hash = serde_json::from_slice::<Value>(signed)
@@ -1813,10 +1942,10 @@ impl<T: Transport> Runtime<T> {
         let mut next = match self.scan_from {
             Some(next) => next,
             None => {
-                let frontier = self.client.frontier_account_block(&unlocker)?;
+                let node = self.nodes.nom()?;
+                let frontier = node.frontier_account_block(&unlocker)?;
                 unconfirmed_tail(frontier.map(|block| block.height), |start, count| {
-                    self.client
-                        .account_blocks_by_height(&unlocker, start, count)
+                    node.account_blocks_by_height(&unlocker, start, count)
                 })?
             }
         };
@@ -1824,7 +1953,8 @@ impl<T: Transport> Runtime<T> {
         let mut first_unconfirmed = None;
         loop {
             let blocks = self
-                .client
+                .nodes
+                .nom()?
                 .account_blocks_by_height(&unlocker, next, SCAN_PAGE)?;
             let count = blocks.len() as u64;
             for block in blocks {
@@ -1855,7 +1985,8 @@ impl<T: Transport> Runtime<T> {
                 // move that receive lower until it is deep, and an unlock
                 // with it, so its height is read again until then.
                 let created = self
-                    .client
+                    .nodes
+                    .nom()?
                     .account_block(&id)?
                     .and_then(|block| json(&block))
                     .and_then(|send| send["pairedAccountBlock"]["height"].as_u64());
@@ -1872,9 +2003,10 @@ impl<T: Transport> Runtime<T> {
         let mut first_shallow = None;
         let mut created_deep = scanned.is_some_and(|scan| scan.created_deep);
         loop {
-            let blocks = self
-                .client
-                .account_blocks_by_height(&PTLC_CONTRACT, next, SCAN_PAGE)?;
+            let blocks =
+                self.nodes
+                    .nom()?
+                    .account_blocks_by_height(&PTLC_CONTRACT, next, SCAN_PAGE)?;
             let count = blocks.len() as u64;
             for block in blocks {
                 next = next.max(block.height + 1);
@@ -1902,7 +2034,7 @@ impl<T: Transport> Runtime<T> {
                     created_deep |= deep;
                     continue;
                 }
-                let Some(send) = self.client.account_block(&from)? else {
+                let Some(send) = self.nodes.nom()?.account_block(&from)? else {
                     continue;
                 };
                 if let Some(event) = unlock_event(leg, &id, &send) {
@@ -1946,7 +2078,7 @@ impl<T: Transport> Runtime<T> {
             // closed first, still counts once the contract has received
             // it. Until then it owes nothing: it may never be confirmed.
             let confirmed = send.confirmed;
-            let Some(block) = self.client.account_block(&send.hash)? else {
+            let Some(block) = self.nodes.nom()?.account_block(&send.hash)? else {
                 owed |= confirmed;
                 continue;
             };
@@ -1977,7 +2109,8 @@ impl<T: Transport> Runtime<T> {
                     continue;
                 };
                 let paid = self
-                    .client
+                    .nodes
+                    .nom()?
                     .account_block(&hash)?
                     .and_then(|block| json(&block))
                     .is_some_and(|payout| !payout["pairedAccountBlock"].is_null());
@@ -2007,7 +2140,7 @@ impl<T: Transport> Runtime<T> {
     /// pool. `ledger.getAccountBlockByHash` reads only blocks a momentum
     /// has confirmed, while an account's blocks by height include the pool.
     fn holds(&self, hash: &Hash) -> Result<bool, RuntimeError> {
-        if self.client.account_block(hash)?.is_some() {
+        if self.nodes.nom()?.account_block(hash)?.is_some() {
             return Ok(true);
         }
         Ok(self.pooled(|block| block.hash == *hash)?.is_some())
@@ -2020,7 +2153,7 @@ impl<T: Transport> Runtime<T> {
         wanted: impl Fn(&ObservedBlock) -> bool,
     ) -> Result<Option<ObservedBlock>, RuntimeError> {
         let address = self.keys.account().address();
-        let Some(frontier) = self.client.frontier_account_block(&address)? else {
+        let Some(frontier) = self.nodes.nom()?.frontier_account_block(&address)? else {
             return Ok(None);
         };
         if wanted(&frontier) {
@@ -2032,7 +2165,8 @@ impl<T: Transport> Runtime<T> {
         }
         let start = top.saturating_sub(POOL_DEPTH as u64).max(1);
         let blocks = self
-            .client
+            .nodes
+            .nom()?
             .account_blocks_by_height(&address, start, top - start)?;
         Ok(blocks.into_iter().rev().find(|block| wanted(block)))
     }
@@ -2056,9 +2190,12 @@ impl<T: Transport> Runtime<T> {
     /// Whether receiving `from` now would need proof of work.
     fn receive_needs_work(&self, from: Hash) -> Result<bool, RuntimeError> {
         let address = self.keys.account().address();
-        let position = self.client.next_position(self.terms.chain_id(), &address)?;
+        let position = self
+            .nodes
+            .nom()?
+            .next_position(self.terms.chain_id(), &address)?;
         let unpaid = Template::receive(position, from);
-        let quote = self.client.plasma_quote(
+        let quote = self.nodes.nom()?.plasma_quote(
             &address,
             unpaid.block_type,
             &unpaid.to_address,
@@ -2094,7 +2231,7 @@ impl<T: Transport> Runtime<T> {
     /// runs, so they cannot keep a finished one from ending.
     fn receive_payouts(&mut self) -> Result<bool, RuntimeError> {
         if let Some(hash) = self.receiving {
-            match self.client.account_block(&hash)? {
+            match self.nodes.nom()?.account_block(&hash)? {
                 Some(block) if block.confirmation.is_some() => {
                     self.receiving = None;
                     self.receive_misses = 0;
@@ -2149,7 +2286,8 @@ impl<T: Transport> Runtime<T> {
                 let proceeds = self.proceeds();
                 let Some(hash) = first_payout(
                     |page| {
-                        self.client
+                        self.nodes
+                            .nom()?
                             .unreceived_blocks(&address, page, UNRECEIVED_PAGE)
                             .map_err(RuntimeError::from)
                     },
@@ -2176,7 +2314,7 @@ impl<T: Transport> Runtime<T> {
         }
         let block = self.sign(|position| Template::receive(position, from))?;
         debug_assert_eq!(block.template().block_type, USER_RECEIVE);
-        self.client.publish(&block)?;
+        self.nodes.nom()?.publish(&block)?;
         self.receiving = Some(block.hash());
         self.notes
             .push(format!("receiving payout {}", short(&from)));
@@ -2686,50 +2824,6 @@ pub(crate) fn fee_limit(intent: Intent) -> FeeLimit {
         Intent::ClaimBitcoin | Intent::RefundBitcoin => FeeLimit::Engine,
         _ => FeeLimit::Node,
     }
-}
-
-/// Refuse a NoM node on mainnet, or on another chain or genesis than the
-/// agreement names, and for v1b a Bitcoin node on another network or
-/// genesis. A runtime also refuses a Bitcoin node whose transaction index
-/// is not ready, or one older than [`crate::btc::MIN_VERSION`].
-pub(crate) fn check_nodes(
-    terms: &Terms,
-    client: &NomClient,
-    bitcoin: Option<&BitcoinClient>,
-    index: bool,
-) -> Result<(), RuntimeError> {
-    let head = client.frontier_momentum()?;
-    if terms.chain_id() == 1
-        || head.chain_id != terms.chain_id()
-        || client.genesis_hash()? != *terms.genesis()
-    {
-        return Err(RuntimeError::Network);
-    }
-    if let Terms::V1b(agreement) = terms {
-        let node = bitcoin.ok_or(RuntimeError::Network)?;
-        if node.chain_info()?.chain != agreement.bitcoin.network.chain()
-            || node.genesis_hash()? != agreement.bitcoin.genesis
-            || (index && !node.transaction_index_ready()?)
-        {
-            return Err(RuntimeError::Network);
-        }
-        if index {
-            let version = node.version()?;
-            if version < crate::btc::MIN_VERSION {
-                return Err(RuntimeError::BitcoinVersion(version));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Whether the Bitcoin node of a v1b session says it is still downloading
-/// the chain. On regtest, that says only that no recent block was mined.
-fn still_syncing(terms: &Terms, bitcoin: Option<&BitcoinClient>) -> Result<bool, RuntimeError> {
-    let (Terms::V1b(agreement), Some(node)) = (terms, bitcoin) else {
-        return Ok(false);
-    };
-    Ok(!agreement.bitcoin.network.is_regtest() && node.chain_info()?.syncing)
 }
 
 /// The sends a runtime holds once it has seen such a reorganization: those

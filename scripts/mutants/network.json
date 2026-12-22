@@ -37,15 +37,15 @@
   },
   {
    "id": "BN6 a syncing signet node accepted",
-   "file": "src/runtime.rs",
-   "old": "        if syncing && journal.prepared_sends().is_empty() {",
-   "new": "        if false && journal.prepared_sends().is_empty() {"
+   "file": "src/runtime/nodes.rs",
+   "old": "            && node.chain_info()?.syncing",
+   "new": "            && node.chain_info()?.syncing\n            && false"
   },
   {
    "id": "BN7 a syncing regtest node refused",
-   "file": "src/runtime.rs",
-   "old": "    Ok(!agreement.bitcoin.network.is_regtest() && node.chain_info()?.syncing)",
-   "new": "    Ok(node.chain_info()?.syncing)"
+   "file": "src/runtime/nodes.rs",
+   "old": "            && !agreement.bitcoin.network.is_regtest()\n",
+   "new": "            && (true || agreement.bitcoin.network.is_regtest())\n"
   },
   {
    "id": "BN8 an Offer that ignores the cards' networks",
@@ -74,8 +74,8 @@
   {
    "id": "BN12 a syncing node stops a party with funds locked",
    "file": "src/runtime.rs",
-   "old": "        if syncing && journal.prepared_sends().is_empty() {",
-   "new": "        if syncing {"
+   "old": "                Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
+   "new": "                Err(error)\n                    if error.is_transient()\n                        && !matches!(error, RuntimeError::BitcoinSyncing)\n                        && !journal.prepared_sends().is_empty() =>\n                {"
   }
  ]
 }

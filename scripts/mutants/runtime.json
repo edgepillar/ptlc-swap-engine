@@ -1,5 +1,6 @@
 {
  "stages": [
+  "--lib -- fake_node::outage nodes_off",
   "--lib -- runtime:: session::",
   "--lib"
  ],
@@ -7,20 +8,20 @@
   {
    "id": "RG1 v1a Create at the funding deadline",
    "file": "src/runtime.rs",
-   "old": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry",
-   "new": "            chain_time <= deadline || chain_time >= agreement.leg(leg).expiry"
+   "old": "            chain_time < deadline || chain_time >= entry_expiry(terms, leg)",
+   "new": "            chain_time <= deadline || chain_time >= entry_expiry(terms, leg)"
   },
   {
    "id": "RG2 v1b Create at Bob's funding deadline",
    "file": "src/runtime.rs",
-   "old": "chain_time < agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry",
-   "new": "chain_time <= agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry"
+   "old": "chain_time < agreement.bob_fund_deadline() || chain_time >= entry_expiry(terms, leg)",
+   "new": "chain_time <= agreement.bob_fund_deadline() || chain_time >= entry_expiry(terms, leg)"
   },
   {
    "id": "RG3 v1a Create between deadline and expiry",
    "file": "src/runtime.rs",
-   "old": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry",
-   "new": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry - 1"
+   "old": "            chain_time < deadline || chain_time >= entry_expiry(terms, leg)",
+   "new": "            chain_time < deadline || chain_time >= entry_expiry(terms, leg) - 1"
   },
   {
    "id": "RG4 v1a Alice Unlock at her deadline",
@@ -90,20 +91,20 @@
   },
   {
    "id": "RG15 mainnet NoM allowed",
-   "file": "src/runtime.rs",
+   "file": "src/runtime/nodes.rs",
    "old": "    if terms.chain_id() == 1\n        || head.chain_id",
    "new": "    if head.chain_id"
   },
   {
    "id": "RG16 old Bitcoin Core allowed",
-   "file": "src/runtime.rs",
-   "old": "            if version < crate::btc::MIN_VERSION {",
-   "new": "            if false {"
+   "file": "src/runtime/nodes.rs",
+   "old": "        if version < crate::btc::MIN_VERSION {",
+   "new": "        if false {"
   },
   {
    "id": "RG17 Bitcoin genesis unchecked",
-   "file": "src/runtime.rs",
-   "old": "            || node.genesis_hash()? != agreement.bitcoin.genesis\n",
+   "file": "src/runtime/nodes.rs",
+   "old": "        || node.genesis_hash()? != agreement.bitcoin.genesis\n",
    "new": "\n"
   },
   {
@@ -135,6 +136,210 @@
    "file": "src/runtime.rs",
    "old": "                let deep = block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations >= required);",
    "new": "                let deep = block\n                    .confirmation\n                    .as_ref()\n                    .is_some_and(|confirmation| confirmation.confirmations + 1 >= required);"
+  },
+  {
+   "id": "RG23 a node that is down stops a party with funds locked",
+   "file": "src/runtime.rs",
+   "old": "                Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
+   "new": "                Err(error)\n                    if matches!(error, RuntimeError::BitcoinSyncing)\n                        && !journal.prepared_sends().is_empty() =>\n                {"
+  },
+  {
+   "id": "RG24 a party with nothing at stake starts without a node",
+   "file": "src/runtime.rs",
+   "old": "                Err(error) if error.is_transient() && !journal.prepared_sends().is_empty() => {",
+   "new": "                Err(error) if error.is_transient() => {"
+  },
+  {
+   "id": "RG25 an unchecked NoM node used",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if !self.nom_checked {\n            return Err(RuntimeError::Unchecked);",
+   "new": "        if false {\n            return Err(RuntimeError::Unchecked);"
+  },
+  {
+   "id": "RG26 an unchecked Bitcoin node used",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if self.bitcoin.is_some() && !self.bitcoin_checked {",
+   "new": "        if false {"
+  },
+  {
+   "id": "RG27 a node not checked again in a round",
+   "file": "src/runtime.rs",
+   "old": "        match self.nodes.check(&self.terms) {",
+   "new": "        match Ok::<(), RuntimeError>(()) {"
+  },
+  {
+   "id": "RG28 an outage hides the other node's wrong chain",
+   "file": "src/runtime/nodes.rs",
+   "old": "        errors.sort_by_key(RuntimeError::is_transient);\n",
+   "new": ""
+  },
+  {
+   "id": "RG29 a transaction index not ready stops a party with funds locked",
+   "file": "src/runtime.rs",
+   "old": "                | Self::BitcoinIndex\n",
+   "new": ""
+  },
+  {
+   "id": "RG30 a Create goes out while a node is down",
+   "file": "src/runtime.rs",
+   "old": "        let mut commits = matches!(publish, Publish::Create { .. } | Publish::FundBitcoin);\n",
+   "new": "        let mut commits = matches!(publish, Publish::FundBitcoin);\n"
+  },
+  {
+   "id": "RG31 a funding goes out while a node is down",
+   "file": "src/runtime.rs",
+   "old": "        let mut commits = matches!(publish, Publish::Create { .. } | Publish::FundBitcoin);\n",
+   "new": "        let mut commits = matches!(publish, Publish::Create { .. });\n"
+  },
+  {
+   "id": "RG32 a send commits funds while the Bitcoin node syncs",
+   "file": "src/runtime/nodes.rs",
+   "old": "            self.bitcoin()?.chain_info()?;\n        }\n        self.synced(terms)\n",
+   "new": "            self.bitcoin()?.chain_info()?;\n        }\n        Ok(())\n"
+  },
+  {
+   "id": "RG33 a checked node that went down again counts as answering",
+   "file": "src/runtime/nodes.rs",
+   "old": "            self.bitcoin()?.chain_info()?;\n        }\n        self.synced",
+   "new": "            self.bitcoin()?;\n        }\n        self.synced"
+  },
+  {
+   "id": "RG34 a NoM node that went down counts as answering",
+   "file": "src/runtime/nodes.rs",
+   "old": "        self.nom()?.frontier_momentum()?;\n        if let",
+   "new": "        self.nom()?;\n        if let"
+  },
+  {
+   "id": "RG35 a funding that was never deep restored with a node down",
+   "file": "src/runtime.rs",
+   "old": "        if !was_deep && self.nodes.answer",
+   "new": "        if false && self.nodes.answer"
+  },
+  {
+   "id": "RG36 a deep funding not restored while a node is down",
+   "file": "src/runtime.rs",
+   "old": "        if !was_deep && self.nodes.answer",
+   "new": "        if self.nodes.answer"
+  },
+  {
+   "id": "RG37 a broadcast waits for the transaction index",
+   "file": "src/runtime.rs",
+   "old": "        if let Ok(node) = self.nodes.bitcoin_on_chain()\n",
+   "new": "        if let Ok(node) = self.nodes.bitcoin()\n"
+  },
+  {
+   "id": "RG38 the tip waits for the transaction index",
+   "file": "src/runtime.rs",
+   "old": "self.nodes.bitcoin_on_chain()?.chain_info()?.median_time",
+   "new": "self.nodes.bitcoin()?.chain_info()?.median_time"
+  },
+  {
+   "id": "RG39 a Bitcoin node on no known chain gets a broadcast",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if self.bitcoin.is_some() && !self.bitcoin_on_chain {",
+   "new": "        if false {"
+  },
+  {
+   "id": "RG40 any failed check counts as the index",
+   "file": "src/runtime/nodes.rs",
+   "old": "matches!(error, RuntimeError::BitcoinIndex)",
+   "new": "true"
+  },
+  {
+   "id": "RG41 an outage hides missing plasma",
+   "file": "src/runtime.rs",
+   "old": "                None | Some(RuntimeError::Unchecked) => trouble = Some(error),",
+   "new": "                None | Some(_) => trouble = Some(error),"
+  },
+  {
+   "id": "RG42 an unchecked node hides a later error",
+   "file": "src/runtime.rs",
+   "old": "    if matches!(trouble, None | Some(RuntimeError::Unchecked)) {",
+   "new": "    if trouble.is_none() {"
+  },
+  {
+   "id": "RG43 a finished session waits for a node",
+   "file": "src/runtime.rs",
+   "old": "        if trouble.is_none() && progress.finished() {",
+   "new": "        if false {"
+  },
+  {
+   "id": "RG44 a momentum by height read from an unchecked node",
+   "file": "src/runtime/nodes.rs",
+   "old": "        (self.nom()?, None).momentum_at(height)",
+   "new": "        (&self.nom, None).momentum_at(height)"
+  },
+  {
+   "id": "RG45 a momentum by block read from an unchecked node",
+   "file": "src/runtime/nodes.rs",
+   "old": "        (self.nom()?, None).momentum_of(hash)",
+   "new": "        (&self.nom, None).momentum_of(hash)"
+  },
+  {
+   "id": "RG46 a Bitcoin block read from an unchecked node",
+   "file": "src/runtime/nodes.rs",
+   "old": "            Some(_) => Ok(self.bitcoin()?.block_in_active_chain(hash)?),",
+   "new": "            Some(ref node) => Ok(node.block_in_active_chain(hash)?),"
+  },
+  {
+   "id": "RG47 Bob invites an unlock while a node is down",
+   "file": "src/runtime.rs",
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
+   "new": "                if matches!(draft, Draft::ShortFunded { .. })\n                    && !self.may_invite_unlock()\n"
+  },
+  {
+   "id": "RG48 a journaled invitation to unlock delivered while a node is down",
+   "file": "src/runtime.rs",
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
+   "new": "            if matches!(body, Body::ShortFunded { .. })\n                && !self.may_invite_unlock()\n"
+  },
+  {
+   "id": "RG49 only a journaled send waits for both nodes",
+   "file": "src/runtime.rs",
+   "old": "        if commits && let Err(error)",
+   "new": "        if commits\n            && self.journal.prepared_sends().iter().any(|send| send.intent == intent)\n            && let Err(error)"
+  },
+  {
+   "id": "RG50 an expired Create waits for both nodes",
+   "file": "src/runtime.rs",
+   "old": "                commits = false;\n",
+   "new": ""
+  },
+  {
+   "id": "RG51 a funding timed from the start of its round",
+   "file": "src/runtime.rs",
+   "old": "            Publish::FundBitcoin => later(now, self.round_started),",
+   "new": "            Publish::FundBitcoin => now,"
+  },
+  {
+   "id": "RG52 a funding ready too late stops the runtime",
+   "file": "src/runtime.rs",
+   "old": "            Err(RuntimeError::Fault(Fault::Unrequested)) if intent == Intent::FundBitcoin => {",
+   "new": "            Err(RuntimeError::Fault(Fault::Unrequested)) if false => {"
+  },
+  {
+   "id": "RG53 a session ends while a payout is owed",
+   "file": "src/runtime.rs",
+   "old": "        if trouble.is_none() && progress.finished() {",
+   "new": "        if trouble.is_none() && progress.summary.done {"
+  },
+  {
+   "id": "RG54 a bump waits for the transaction index",
+   "file": "src/runtime.rs",
+   "old": "                        .bitcoin_on_chain()?\n                        .transaction_depth(&send.hash)?;",
+   "new": "                        .bitcoin()?\n                        .transaction_depth(&send.hash)?;"
+  },
+  {
+   "id": "RG55 Bob invites a v1a unlock while his node is down",
+   "file": "src/runtime.rs",
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
+   "new": "                if matches!(draft, Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n"
+  },
+  {
+   "id": "RG56 a journaled v1a invitation to unlock delivered while his node is down",
+   "file": "src/runtime.rs",
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
+   "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n"
   }
  ]
 }

@@ -119,7 +119,7 @@ When the peer's address is known, add `--accept-from IP` (several separated by c
 
 `run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step.
 
-A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. Other errors stop `run`; a restart resumes from the journal.
+A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. A `bitcoind` that has stopped leaves no cookie file: that counts as a node error, not as a wrong option. Other errors stop `run`; a restart resumes from the journal.
 
 The session decides with the local clock. Two NoM sends also wait for the chain's own clock, the frontier momentum's timestamp, because the contract judges each send by the momentum that confirms it:
 - **Reclaim.** A Reclaim goes out only once the chain has reached the entry's expiry. A local clock that runs ahead therefore cannot send a Reclaim that the contract refuses. Bob holds back his Reclaim only for an Unlock confirmed before the expiry. An Unlock he saw unconfirmed does not hold it back: the node may have dropped it, and once the chain has passed the expiry the contract can only refuse it.
@@ -143,6 +143,11 @@ The journal `session-v1.journal` records every decision before the runtime acts 
 - replays the journal;
 - delivers every journaled message again;
 - republishes the exact bytes of every send it prepared and still needs.
+
+A first start needs both nodes. Once this party has journaled a send, `run` also starts while one of them does not answer or is not ready, and says so. The missing node is checked each round and used once it passes.
+- **Still goes out:** a claim, a refund or a Reclaim whose own chain can be reached, such as Bob's Bitcoin claim while his NoM node is down. A Bitcoin node that still builds its transaction index takes a claim, a refund or its bump too.
+- **Waits for both nodes:** a Create and Alice's funding, which commit funds, and Bob's message that his entry is there, since Alice then unlocks it and he must be able to claim. This also holds for one journaled before the stop, and while a signet node is still downloading the chain. If the node comes back too late, Bob reclaims his entry. In v1a, whose only node is the NoM node, the same message waits for that one. A held message that was journaled goes out within a minute after the node is back. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
+- **Stops `run`:** a node on a wrong chain, or a Bitcoin Core that is too old. Correct it before the deadline.
 
 It never signs a second block for the same step.
 
@@ -234,7 +239,7 @@ The script records each test binary's exit status beside its log. A suite passes
 
 Either way the abort comes after a durable write and before the action that follows. The harness then starts `run` again and checks that every job still ends in settlement or in the expected refunds. With a regtest node configured, it runs the same jobs for v1b.
 
-Each role is aborted once after each write `run` makes in a prompt settlement, and after two more as a margin: up to 14 in v1a, where each role writes 12, and up to 17 in v1b, where Alice writes 14 and Bob 15. A settlement that outlives one of its party's deadlines writes one more `Tick` for each, so a slow job can reach the last abort point. A full run then aborts that role later, one job at a time, until a job settles before its point. It fails if three more jobs still reach theirs, since no deadline explains those writes. In the refund job, Bob is aborted right after he journals his Reclaim, and Alice right after she journals her Reclaim or Bitcoin refund. The in-memory models of both profiles crash each party after every write of a settlement, of a refund, and of a swap Bob never funds (`every_crash_point_still_*`, `every_v1b_crash_point_still_*`).
+Each role is aborted once after each write `run` makes in a prompt settlement, and after two more as a margin: up to 14 in v1a, where each role writes 12, and up to 17 in v1b, where Alice writes 14 and Bob 15. A settlement that outlives one of its party's deadlines writes one more `Tick` for each, so a slow job can reach the last abort point. A full run then aborts that role later, one job at a time, until a job settles before its point. It fails if three more jobs still reach theirs, since no deadline explains those writes. In the refund job, Bob is aborted right after he journals his Reclaim, and Alice right after she journals her Reclaim or Bitcoin refund. In one more v1b job, Bob is aborted right after he journals his Bitcoin claim, before he broadcasts it, and runs again for 45 seconds with nothing behind his NoM node's address. His Bitcoin leg must be redeemed by then; only after that does he get his NoM node back. The in-memory models of both profiles crash each party after every write of a settlement, of a refund, and of a swap Bob never funds (`every_crash_point_still_*`, `every_v1b_crash_point_still_*`).
 
 ## Remote nodes
 

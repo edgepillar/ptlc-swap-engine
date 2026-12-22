@@ -6,7 +6,7 @@
 
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{ErrorKind, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
@@ -88,8 +88,9 @@ pub struct BitcoinClient {
     endpoint: Endpoint,
     wallet: Option<Endpoint>,
     cookie_file: PathBuf,
-    /// The `Authorization` header from the cookie last read. A node writes a
-    /// new cookie each time it starts.
+    /// The `Authorization` header from the cookie last read, or empty while
+    /// none was read. A node writes a new cookie each time it starts, and
+    /// deletes it when it stops.
     authorization: Mutex<String>,
     limits: Limits,
     next_id: AtomicU64,
@@ -129,12 +130,19 @@ fn btc_text(amount_sat: u64) -> String {
 impl BitcoinClient {
     /// Connect to `url` with the cookie in `cookie_file`. With `wallet`,
     /// wallet calls go to that loaded wallet.
+    ///
+    /// A node that has stopped leaves no cookie file. That is an outage, not
+    /// a mistake here: each call then fails until the file is back. A file
+    /// that is there must be a private cookie.
     pub fn new(
         url: &str,
         cookie_file: &Path,
         wallet: Option<&str>,
     ) -> Result<Self, BitcoinRpcError> {
-        let authorization = read_cookie(cookie_file)?;
+        let authorization = match fs::symlink_metadata(cookie_file) {
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            _ => read_cookie(cookie_file)?,
+        };
         let base = url.trim_end_matches('/');
         let wallet = wallet
             .map(|name| {
@@ -185,11 +193,16 @@ impl BitcoinClient {
         .map_err(|_| BitcoinRpcError::Response)?;
         let mut reread = false;
         let response = loop {
-            let authorization = self
-                .authorization
-                .lock()
-                .map_err(|_| BitcoinRpcError::Response)?
-                .clone();
+            let authorization = {
+                let mut last = self
+                    .authorization
+                    .lock()
+                    .map_err(|_| BitcoinRpcError::Response)?;
+                if last.is_empty() {
+                    *last = read_cookie(&self.cookie_file)?;
+                }
+                last.clone()
+            };
             let response = http::post_json(
                 endpoint,
                 &[("Authorization", authorization.as_str())],
@@ -654,6 +667,23 @@ mod tests {
             BitcoinClient::new(url, &password, None),
             Err(BitcoinRpcError::Cookie)
         ));
+    }
+
+    /// A stopped node leaves no cookie file. The client is built all the
+    /// same, sends nothing without a cookie, and reads the file once the
+    /// node has written it.
+    #[test]
+    fn a_missing_cookie_file_is_read_once_it_is_there() {
+        let cookie = directory().join(".cookie");
+        // It answers one request: one sent without a cookie would use it up.
+        let url = node("__cookie__:node", 1);
+        let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+        assert!(matches!(
+            client.call("getblockcount", json!([])),
+            Err(BitcoinRpcError::Cookie)
+        ));
+        write_cookie(&cookie, "__cookie__:node");
+        assert_eq!(client.call("getblockcount", json!([])).unwrap(), "ok");
     }
 
     #[test]
