@@ -66,6 +66,7 @@ if [ "${DEMO_REUSE_DEVNET:-0}" != 1 ]; then
   fi
   (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null)
 fi
+"$REPO/scripts/own-devnet.sh" "$RPC"
 
 rpc() {
   curl -s -m 10 -H 'Content-Type: application/json' \

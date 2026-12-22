@@ -230,20 +230,26 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 
 ## Continuous acceptance
 
-`scripts/acceptance.sh demos|live|crash|all` runs the acceptance suites:
+`scripts/acceptance.sh demos|nom|bitcoin|live|crash|all` runs the acceptance suites:
 - `demos` runs three demos on a fresh devnet: v1a over TCP, v1b over the mailbox, so both transports run end to end, and v1b again on a private signet.
-- `live` runs the ignored live tests. Three of them split the devnet, so it needs the `docker` command. Two others fill its momentums.
+- `nom` runs the ignored live tests that need only the devnet. Three of them split it, so this suite needs the `docker` command. Two others fill its momentums.
+- `bitcoin` runs those that also need Bitcoin.
+- `live` runs `nom` and `bitcoin`.
 - `crash` runs the kill harness for both profiles.
-- `all` runs the three in that order.
+- `all` runs `demos`, `live` and `crash` in that order.
 
-`live` and `crash` derive the funded devnet accounts and fuse plasma, then start their own regtest node.
+All but `demos` derive the funded devnet accounts and fuse plasma. `bitcoin` and `crash` then start their own regtest node.
 
 The `Devnet acceptance` workflow runs this script on GitHub:
 - **Nightly:** every suite.
 - **On demand:** the suite you choose.
 - **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos.
 
+There, the parts of `live` and `all` run side by side, each on a runner and a devnet of its own. One that fails can be run again without the others.
+
 Each run builds the go-zenon devnet image at a pinned `dev` commit. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
+
+Before they send anything, the demo and the suites compare the first momentum behind the RPC URL with the one in the devnet's container (`scripts/own-devnet.sh`). Another node may hold the port, and its chain is not theirs to write to. `PTLC_DEVNET_ELSEWHERE=1` skips that.
 
 The script records each test binary's exit status beside its log. A suite passes only if every binary exited with 0, passed at least one test and failed none, so a binary that compiled to no tests does not count as a pass. `crash` asks for both profiles, and the harness refuses v1b without a Bitcoin node instead of skipping it. A reused `ACCEPTANCE_WORK` directory gets its regtest node started again.
 
