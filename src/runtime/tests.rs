@@ -1954,6 +1954,7 @@ mod payouts {
 /// stream of payouts, blocks held in the pool, and the contract's chain.
 mod fake_node {
     mod behind;
+    mod damaged;
     mod dropped;
     mod outage;
     mod outbid;
@@ -1961,7 +1962,7 @@ mod fake_node {
     use std::{
         collections::HashMap,
         io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         sync::{Arc, Mutex},
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -2066,6 +2067,10 @@ mod fake_node {
         mute: bool,
         /// Whether each publication itself is.
         deaf: bool,
+        /// Which answers arrive damaged, and how.
+        damage: Option<damaged::Damage>,
+        /// The next call ends the node.
+        stopped: bool,
     }
 
     impl Node {
@@ -2351,6 +2356,9 @@ mod fake_node {
         let url = format!("http://{}", listener.local_addr().unwrap());
         thread::spawn(move || {
             for stream in listener.incoming() {
+                if node.lock().unwrap().stopped {
+                    break;
+                }
                 let mut stream = stream.unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut length = 0;
@@ -2393,15 +2401,26 @@ mod fake_node {
                     Err(message) => json!({"jsonrpc": "2.0", "id": request["id"],
                                            "error": {"code": -32000, "message": message}}),
                 };
-                let text = response.to_string();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                );
+                let damage = &mut node.lock().unwrap().damage;
+                let _ = stream.write_all(&answer_with(&response, damage));
             }
         });
         url
+    }
+
+    /// An HTTP answer that carries `response`, damaged if it is to be.
+    fn answer_with(response: &Value, damage: &mut Option<damaged::Damage>) -> Vec<u8> {
+        let body = match damage {
+            Some(damage) => damage.of(response),
+            None => response.to_string().into_bytes(),
+        };
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        answer.extend(body);
+        answer
     }
 
     fn now() -> i64 {
@@ -3028,12 +3047,19 @@ mod fake_node {
     /// A Bitcoin node that answers each method from `answers`, which a test
     /// may change between calls. It keeps the last transaction broadcast to
     /// it under `sent`. It refuses the methods named under `failing`, or
-    /// every one for `all`.
-    fn bitcoin_node(answers: Arc<Mutex<HashMap<&'static str, Value>>>) -> String {
+    /// every one for `all`. While `damage` is there, answers arrive damaged,
+    /// and a method without one gets an error.
+    fn bitcoin_node(
+        answers: Arc<Mutex<HashMap<&'static str, Value>>>,
+        damage: Arc<Mutex<Option<damaged::Damage>>>,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         thread::spawn(move || {
             for stream in listener.incoming() {
+                if answers.lock().unwrap().contains_key("stopped") {
+                    break;
+                }
                 let mut stream = stream.unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut length = 0;
@@ -3064,17 +3090,15 @@ mod fake_node {
                         }
                         match answers.get(method) {
                             Some(answer) => (answer.clone(), Value::Null),
+                            None if damage.lock().unwrap().is_some() => {
+                                (Value::Null, json!({"code": -5, "message": "nothing"}))
+                            }
                             None => panic!("no answer for {method}"),
                         }
                     }
                 };
-                let text =
-                    json!({"result": result, "error": error, "id": request["id"]}).to_string();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                );
+                let response = json!({"result": result, "error": error, "id": request["id"]});
+                let _ = stream.write_all(&answer_with(&response, &mut damage.lock().unwrap()));
             }
         });
         url
@@ -3147,7 +3171,12 @@ mod fake_node {
             .unwrap()
             .write_all(b"__cookie__:node")
             .unwrap();
-        let bitcoin = BitcoinClient::new(&bitcoin_node(answers.clone()), &cookie, None).unwrap();
+        let bitcoin = BitcoinClient::new(
+            &bitcoin_node(answers.clone(), Arc::default()),
+            &cookie,
+            None,
+        )
+        .unwrap();
         let check = |index| check_nodes(&v1b, &nom, Some(&bitcoin), index);
         assert!(check(true).is_ok());
         assert!(refused(check_nodes(&v1b, &nom, None, true)));

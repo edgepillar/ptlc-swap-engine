@@ -8,7 +8,7 @@ use bitcoin::{
     transaction::Version,
 };
 
-use super::*;
+use super::{damaged::Damage, *};
 use crate::{
     nom::{abi, amount_from_u128},
     runtime::{Placement, keystore::BitcoinOutput, nodes::Nodes},
@@ -31,6 +31,8 @@ pub(super) struct Swap {
     pub(super) node: Arc<Mutex<Node>>,
     url: String,
     answers: Arc<Mutex<HashMap<&'static str, Value>>>,
+    /// What happens to the Bitcoin node's answers on their way.
+    pub(super) bitcoin_damage: Arc<Mutex<Option<Damage>>>,
     bitcoin_url: String,
     pub(super) funding: Vec<u8>,
     txid: [u8; 32],
@@ -94,14 +96,16 @@ impl Swap {
                 json!({"confirmations": 0, "blockhash": "ab".repeat(32)}),
             ),
         ])));
+        let bitcoin_damage = Arc::default();
         let swap = Self {
             folders,
             mail: directory(),
             cookie: directory().join(".cookie"),
             url: serve(node.clone()),
             node,
-            bitcoin_url: bitcoin_node(answers.clone()),
+            bitcoin_url: bitcoin_node(answers.clone(), Arc::clone(&bitcoin_damage)),
             answers,
+            bitcoin_damage,
             txid: funding.compute_txid().to_byte_array(),
             funding: serialize(&funding),
             agreement,
@@ -123,6 +127,27 @@ impl Swap {
             .unwrap()
             .write_all(b"__cookie__:node")
             .unwrap();
+    }
+
+    /// Stop both nodes and remove the folders. A test with many swaps would
+    /// run out of threads.
+    pub(super) fn end(self) {
+        self.node.lock().unwrap().stopped = true;
+        self.answer("stopped", json!(true));
+        for url in [&self.url, &self.bitcoin_url] {
+            // The node looks at the flag when a call comes in.
+            let _ = TcpStream::connect(url.strip_prefix("http://").unwrap());
+        }
+        let cookie = self.cookie.parent().unwrap();
+        let [alice, bob] = &self.folders;
+        for folder in [alice, bob, &self.mail, cookie] {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    /// The folder in which the parties leave each other's messages.
+    pub(super) fn mail(&self) -> &std::path::Path {
+        &self.mail
     }
 
     /// Start `role` with a local clock that agrees with the NoM node's.
@@ -243,7 +268,7 @@ impl Swap {
 
     /// The chain holds the funding, unspent, and is past the refund's
     /// locktime. Returns a time after it.
-    fn open_refund(&self) -> i64 {
+    pub(super) fn open_refund(&self) -> i64 {
         self.chain(self.agreement.bitcoin.locktime + 10, false);
         self.answer(
             "getrawtransaction",
@@ -386,7 +411,7 @@ impl Swap {
     }
 
     /// Bob learned `t` from Alice's Unlock of his entry `id`.
-    fn bob_learns_t(&self, id: [u8; 32], at: i64) {
+    pub(super) fn bob_learns_t(&self, id: [u8; 32], at: i64) {
         let alice = Keystore::open(&self.folders[Role::Alice as usize]).unwrap();
         let scalar = alice.adaptor_scalar().unwrap();
         let data = abi::unlock(&id, abi::PointType::Secp256k1Point, &*scalar).unwrap();
@@ -947,8 +972,9 @@ impl Bumping {
         bumping
     }
 
-    fn tip(&self, (hash, time): (&str, i64)) {
+    fn tip(&self, (name, time): (&str, i64)) {
         let chain = self.swap.agreement.bitcoin.network.chain();
+        let hash = format!("{:0>64}", encode::hex(name.as_bytes()));
         self.swap.answer(
             "getblockchaininfo",
             json!({"chain": chain, "blocks": 200, "mediantime": 1_000,

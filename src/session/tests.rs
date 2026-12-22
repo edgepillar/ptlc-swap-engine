@@ -8,6 +8,7 @@ mod journal;
 mod machine;
 mod scenarios;
 mod sim;
+pub(crate) use sim::Rng;
 mod sim_v1b;
 
 use std::{
