@@ -116,6 +116,12 @@
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "        .mode(0o700)\n        .create(&directory)\n        .map_err(|error| fail(\"session directory\", error))?;",
    "new": "        .mode(0o755)\n        .create(&directory)\n        .map_err(|error| fail(\"session directory\", error))?;"
+  },
+  {
+   "id": "C20 a least Unlock price for Bob in v1b",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        Some(_) if !unlocks => {",
+   "new": "        Some(_) if false => {"
   }
  ]
 }

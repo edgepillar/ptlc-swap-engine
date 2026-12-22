@@ -863,6 +863,9 @@ impl Drop for Flood {
     }
 }
 
+/// How a party's note on what its Unlock pays starts.
+const UNLOCK_PAYS: &str = "with the QSR fused for this account, its Unlock pays ";
+
 /// What follows `start` in the first note of the running test that starts
 /// with it.
 fn noted(start: &str) -> Option<String> {
@@ -939,9 +942,29 @@ fn finish(swap: &mut Swap, bob: &mut Runtime<Mailbox>) -> (Progress, Progress) {
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn both_parties_settle() {
     let _devnet = lock(&DEVNET);
-    let (alice, bob, _) = run(propose(), |mailbox| mailbox, |_| false);
+    lock(&NOTES).clear();
+    let (alice, bob, swap) = run(propose(), |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
+
+    // Each Unlock paid what its party had been told before the start.
+    drop(swap.alice);
+    for (name, directory, unlock) in [
+        ("alice", swap.alice_directory, Intent::UnlockShort),
+        ("bob", swap.bob_directory, Intent::UnlockLong),
+    ] {
+        let journal = SessionJournal::open(&directory).unwrap();
+        let mut sends = journal.prepared_sends().iter();
+        let hash = sends.find(|send| send.intent == unlock).unwrap().hash;
+        let block = client().account_block(&hash).unwrap().unwrap();
+        let block: Value = serde_json::from_str(block.json.get()).unwrap();
+        let [fused, base] =
+            ["fusedPlasma", "basePlasma"].map(|field| block[field].as_u64().unwrap());
+        assert_eq!(
+            noted(&format!("{name}: {UNLOCK_PAYS}")),
+            Some(format!("{} times the least price", fused / base))
+        );
+    }
 }
 
 #[test]
@@ -1050,6 +1073,10 @@ fn a_party_without_fused_plasma_pays_with_work() {
     let (alice, bob, _) = run(propose_to(bob_seed, windows), |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(
+        noted(&format!("bob: {UNLOCK_PAYS}")).as_deref(),
+        Some("2 times the least price, with proof of work")
+    );
     let notes = lock(&NOTES);
     let worked = notes
         .iter()

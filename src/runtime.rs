@@ -458,6 +458,10 @@ pub struct Runtime<T: Transport> {
     receive_misses: u32,
     /// How the current block of each journaled NoM send fared.
     attempts: Vec<Attempt>,
+    /// The least that this party's Unlock has to be able to pay before the
+    /// party commits to the swap, and what it could pay when last noted.
+    min_unlock_price: u64,
+    noted_unlock_price: Option<outbid::UnlockPrice>,
     /// A test aid: sign the next block with too little plasma.
     underpay: bool,
     /// A test aid: intents this runtime never prepares or publishes.
@@ -640,6 +644,8 @@ impl<T: Transport> Runtime<T> {
             started: Instant::now(),
             receive_misses: 0,
             attempts: Vec::new(),
+            min_unlock_price: 0,
+            noted_unlock_price: None,
             underpay: false,
             withheld: Vec::new(),
             notes,
@@ -792,6 +798,11 @@ impl<T: Transport> Runtime<T> {
             Action::Send(draft) => {
                 if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })
                     && !self.may_invite_unlock(now)
+                {
+                    return Ok(false);
+                }
+                if matches!(draft, Draft::Offer | Draft::Accept)
+                    && !self.unlock_can_pay(&format!("{draft:?}"))?
                 {
                     return Ok(false);
                 }
@@ -1755,6 +1766,9 @@ impl<T: Transport> Runtime<T> {
             return self.republish_or_replace(publish, &send, commits, now);
         }
         if self.reorganization_holds(publish)? {
+            return Ok(false);
+        }
+        if commits && !self.unlock_can_pay(&format!("{intent:?}"))? {
             return Ok(false);
         }
         if on_bitcoin(intent) {

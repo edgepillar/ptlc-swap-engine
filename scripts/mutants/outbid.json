@@ -585,6 +585,42 @@
    "file": "src/runtime/outbid.rs",
    "old": "        let times = self.offers.saturating_sub(2);\n",
    "new": "        let times = self.offers;\n"
+  },
+  {
+   "id": "OB98 an account without the plasma it asks for starts the swap",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if times < asked {",
+   "new": "        if times < asked && false {"
+  },
+  {
+   "id": "OB99 a least price that the Unlock only just reaches is not enough",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if times < asked {",
+   "new": "        if times <= asked {"
+  },
+  {
+   "id": "OB100 a party commits its funds whatever its Unlock can pay",
+   "file": "src/runtime.rs",
+   "old": "        if commits && !self.unlock_can_pay(&format!(\"{intent:?}\"))? {",
+   "new": "        if false && !self.unlock_can_pay(&format!(\"{intent:?}\"))? {"
+  },
+  {
+   "id": "OB101 a party answers an Offer whatever its Unlock can pay",
+   "file": "src/runtime.rs",
+   "old": "                if matches!(draft, Draft::Offer | Draft::Accept)",
+   "new": "                if matches!(draft, Draft::Offer)"
+  },
+  {
+   "id": "OB102 Bob in v1b held for an Unlock he does not have",
+   "file": "src/runtime/outbid.rs",
+   "old": "            (Terms::V1b(_), Role::Bob) => return Ok(None),",
+   "new": "            (Terms::V1b(_), Role::Bob) => (PointType::Secp256k1Point, &[0; 32][..]),"
+  },
+  {
+   "id": "OB103 a v1b Unlock taken for a v1a one",
+   "file": "src/runtime/outbid.rs",
+   "old": "            (Terms::V1b(_), Role::Alice) => (PointType::Secp256k1Point, &[0; 32][..]),",
+   "new": "            (Terms::V1b(_), Role::Alice) => (PointType::Bip340, &[0; 64][..]),"
   }
  ]
 }

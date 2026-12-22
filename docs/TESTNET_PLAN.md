@@ -72,7 +72,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 
 **Remaining.**
 - On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before Alice's refund can become valid.
-- Say how much QSR each account has to have fused for the amounts of a swap. `docs/SAFETY.md` says what a peer needs to hold back an Unlock (Known limitations). The engine does not check it.
+- Say how much QSR each account has to have fused for the amounts of a swap. `docs/SAFETY.md` says what a peer needs to hold back an Unlock (Known limitations). A party can ask for a least price with `--min-unlock-price`; none is asked for by default.
 
 **Regtest measurement.** `scripts/fee-spike-regtest.sh` builds a small fee market on a private regtest node. It makes blocks small with `-blockmaxweight`, runs a calm phase of low-fee transactions that all confirm, then adds 50 sat/vB transactions that leave the low-fee ones waiting.
 - With Bitcoin Core 32.1, `estimatesmartfee` for targets 2 and 6 stayed at the 0.1 sat/vB relay floor, reported as `mempool_policy`, through 20 spike blocks. This held when the high-fee demand fit in each block.
