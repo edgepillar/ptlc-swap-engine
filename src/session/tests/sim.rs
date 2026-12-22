@@ -12,7 +12,7 @@
 //! reorganizations on, the nodes may forget it before it is final, and its
 //! sender signs another one in its place ([`Blocks`], [`Reorgs`]).
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, thread};
 
 use bitcoin::secp256k1::{Message, Secp256k1, XOnlyPublicKey, schnorr};
 use ptlc_crypto_core::nom_unlock::FixedUnlock;
@@ -484,6 +484,16 @@ impl Runtime {
 
     pub fn session(&self) -> &Session {
         self.journal.as_ref().unwrap().session()
+    }
+}
+
+/// A run leaves no journal behind, unless it fails: thousands of runs would
+/// fill a small disk.
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
     }
 }
 
