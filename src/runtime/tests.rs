@@ -2019,6 +2019,8 @@ mod fake_node {
         momentum: u64,
         /// A pause before the next answer, once.
         stall: Option<Duration>,
+        /// A pause before the next answer to a call of this method, once.
+        slow: Option<(&'static str, Duration)>,
         /// The contract's own chain, as its blocks by height read it.
         contract: Vec<Value>,
         /// The proof of work the node asks of every block, without fused
@@ -2212,8 +2214,12 @@ mod fake_node {
                 reader.read_exact(&mut body).unwrap();
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap();
-                let stall = node.lock().unwrap().stall.take();
-                if let Some(pause) = stall {
+                let pause = {
+                    let mut node = node.lock().unwrap();
+                    let slow = node.slow.take_if(|(slow, _)| *slow == method);
+                    node.stall.take().or(slow.map(|(_, pause)| pause))
+                };
+                if let Some(pause) = pause {
                     thread::sleep(pause);
                 }
                 let outcome = {
@@ -2656,11 +2662,8 @@ mod fake_node {
             (agreement.long.expiry, true),
         ] {
             node.lock().unwrap().now = chain_time as u64;
-            assert_eq!(
-                alice_rt.chain_still_permits(create).unwrap(),
-                permitted,
-                "at {chain_time}"
-            );
+            let objection = alice_rt.chain_objects(create, chain_time).unwrap();
+            assert_eq!(objection.is_none(), permitted, "at {chain_time}");
         }
     }
 

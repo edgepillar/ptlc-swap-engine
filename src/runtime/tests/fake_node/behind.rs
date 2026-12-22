@@ -42,6 +42,50 @@ fn a_first_unlock_waits_for_a_node_that_follows_the_chain() {
     }
 }
 
+/// The momentum ages while the node takes its time to answer. That counts
+/// when the round reads it, and again once the block is built: no first
+/// Unlock goes out over a momentum that is too old by then, and no Create.
+#[test]
+fn a_slow_round_ages_the_momentum() {
+    let second = Duration::from_millis(1_100);
+    for (slow, why) in [
+        (
+            "ledger.getFrontierMomentum",
+            "holding UnlockShort: it reveals",
+        ),
+        (
+            "embedded.plasma.getRequiredPoWForAccountBlock",
+            "dropped UnlockShort: it reveals",
+        ),
+    ] {
+        let swap = swap();
+        alice_may_unlock(&swap);
+        let lag = Terms::V1b(swap.agreement.clone()).momentum_lag();
+        let now = swap.agreement.alice_unlock_deadline() - 100;
+        let mut alice = swap.start(Role::Alice).unwrap();
+        behind(&swap.node, now, lag);
+        swap.node.lock().unwrap().slow = Some((slow, second));
+        alice.round(now).unwrap();
+        assert!(noted(&mut alice, why), "{slow}");
+        assert!(alice.journal.prepared(Intent::UnlockShort).is_none());
+        assert_eq!(forget(&swap), 0);
+    }
+
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.early();
+    swap.bob_creates(at);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    behind(
+        &swap.node,
+        at + 1,
+        Terms::V1b(swap.agreement.clone()).momentum_lag(),
+    );
+    swap.node.lock().unwrap().slow = Some(("ledger.getFrontierMomentum", second));
+    bob.round(at + 1).unwrap();
+    assert!(noted(&mut bob, "holding CreateShort"));
+    assert_eq!(swap.contract_sends(), 0);
+}
+
 /// `t` is out once her node took the Unlock. If the node then loses it and
 /// falls behind, she publishes it there all the same.
 #[test]
@@ -96,9 +140,66 @@ fn funds_are_committed_only_while_the_node_follows_the_chain() {
     }
 }
 
+/// In v1a, Alice's Create and Bob's wait in the same way.
+#[test]
+fn v1a_funds_wait_for_a_node_that_follows_the_chain() {
+    let node = Arc::new(Mutex::new(Node {
+        now: now() as u64,
+        ..Node::default()
+    }));
+    let url = serve(node.clone());
+    let (mut alice, mut bob) = parties(&node, &url, 1);
+    let lag = alice.terms.momentum_lag();
+    let at = now();
+    let creates = || {
+        let node = node.lock().unwrap();
+        let sends = node.blocks.values().filter(|block| block["blockType"] == 2);
+        sends.count()
+    };
+    for (alice_age, bob_age, expected) in [(lag + 1, 0, 0), (lag, lag + 1, 1), (0, lag, 2)] {
+        let (mut held_alice, mut held_bob) = (false, false);
+        for _ in 0..6 {
+            behind(&node, at, alice_age);
+            let _ = alice.round(at);
+            held_alice |= noted(&mut alice, "holding CreateLong");
+            behind(&node, at, bob_age);
+            let _ = bob.round(at);
+            held_bob |= noted(&mut bob, "holding CreateShort");
+        }
+        assert_eq!(creates(), expected);
+        assert_eq!((held_alice, held_bob), (expected == 0, expected == 1));
+    }
+}
+
+/// So does her first Unlock in v1a.
+#[test]
+fn a_first_v1a_unlock_waits_for_a_node_that_follows_the_chain() {
+    let V1a {
+        node,
+        mut alice,
+        mut bob,
+        at,
+        ..
+    } = V1a::entry_is_live();
+    let lag = alice.terms.momentum_lag();
+    let mut held = false;
+    for _ in 0..4 {
+        behind(&node, at, 0);
+        let _ = bob.round(at);
+        behind(&node, at, lag + 1);
+        let _ = alice.round(at);
+        held |= noted(&mut alice, "holding UnlockShort");
+    }
+    assert!(held && !alice.session().revealed());
+    assert!(alice.journal.prepared(Intent::UnlockShort).is_none());
+    behind(&node, at, lag);
+    let _ = alice.round(at);
+    assert!(alice.session().revealed(), "{:?}", alice.take_notes());
+}
+
 /// Bob does not tell Alice of his entry either: she would unlock it, and he
 /// could not read `t` on a node that is behind. That holds for a journaled
-/// message at a start, too.
+/// message too, at a start and each time it is due again.
 #[test]
 fn bob_does_not_invite_an_unlock_while_his_node_is_behind() {
     for journaled in [false, true] {
@@ -122,14 +223,40 @@ fn bob_does_not_invite_an_unlock_while_his_node_is_behind() {
         }
         behind(&swap.node, at + 2, lag + 1);
         let mut bob = swap.start_at(Role::Bob, at + 2).unwrap();
-        let _ = bob.round(at + 2);
-        assert!(noted(&mut bob, "holding the message about our entry"));
-        assert!(!swap.alice_told(id));
+        for second in [2, 63, 124] {
+            behind(&swap.node, at + second, lag + 1);
+            let _ = bob.round(at + second);
+            assert!(noted(&mut bob, "holding the message about our entry"));
+            assert!(!swap.alice_told(id), "{second}");
+        }
 
-        behind(&swap.node, at + 63, lag);
-        let _ = bob.round(at + 63);
+        behind(&swap.node, at + 185, lag);
+        let _ = bob.round(at + 185);
         assert!(swap.alice_told(id), "{:?}", bob.take_notes());
     }
+}
+
+/// A Reclaim commits nothing and reveals nothing. It goes to a node that is
+/// behind as soon as that node has reached the expiry: before, the contract
+/// would refuse it.
+#[test]
+fn a_reclaim_waits_only_for_the_expiry_on_the_node() {
+    let swap = swap();
+    let at = swap.early();
+    let id = swap.bob_creates(at);
+    swap.entry_is_live(id, at + 1, at + 1);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    let before = swap.contract_sends();
+    let age = 10 * bob.terms.momentum_lag();
+    let late = swap.agreement.nom.expiry + age;
+    behind(&swap.node, late, age + 1);
+    let _ = bob.round(late);
+    assert!(noted(&mut bob, "holding ReclaimShort"));
+    assert_eq!(swap.contract_sends(), before);
+    behind(&swap.node, late, age);
+    let _ = bob.round(late);
+    let notes = bob.take_notes();
+    assert_eq!(swap.contract_sends(), before + 1, "{notes:?}");
 }
 
 /// Bob knows `t`. His own Unlock takes his side and reveals nothing new, so

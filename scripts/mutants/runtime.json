@@ -212,14 +212,14 @@
   {
    "id": "RG35 a funding that was never deep restored with a node down",
    "file": "src/runtime.rs",
-   "old": "        if !was_deep && self.nodes.answer",
-   "new": "        if false && self.nodes.answer"
+   "old": "        if !was_deep && self.nodes_answer",
+   "new": "        if false && self.nodes_answer"
   },
   {
    "id": "RG36 a deep funding not restored while a node is down",
    "file": "src/runtime.rs",
-   "old": "        if !was_deep && self.nodes.answer",
-   "new": "        if self.nodes.answer"
+   "old": "        if !was_deep && self.nodes_answer",
+   "new": "        if self.nodes_answer"
   },
   {
    "id": "RG37 a broadcast waits for the transaction index",
@@ -398,14 +398,14 @@
   {
    "id": "RG66 an Unlock her node took held at Alice's deadline",
    "file": "src/runtime.rs",
-   "old": "            Publish::Unlock { leg, .. } if self.session().revealed() => {\n",
-   "new": "            Publish::Unlock { leg, .. } if false && self.session().revealed() => {\n"
+   "old": "        Publish::Unlock { leg, .. } if revealed => chain_time < entry_expiry(terms, leg),\n",
+   "new": "        Publish::Unlock { leg, .. } if false && revealed => chain_time < entry_expiry(terms, leg),\n"
   },
   {
    "id": "RG67 an Unlock her node took published at the expiry",
    "file": "src/runtime.rs",
-   "old": "                chain_time < entry_expiry(&self.terms, leg)\n",
-   "new": "                chain_time <= entry_expiry(&self.terms, leg)\n"
+   "old": "        Publish::Unlock { leg, .. } if revealed => chain_time < entry_expiry(terms, leg),\n",
+   "new": "        Publish::Unlock { leg, .. } if revealed => chain_time <= entry_expiry(terms, leg),\n"
   },
   {
    "id": "RG68 the node's taking of the Unlock not journaled",
@@ -440,20 +440,20 @@
   {
    "id": "RG73 a first Unlock given to a node that is behind",
    "file": "src/runtime.rs",
-   "old": "                && !nodes::follows(&self.terms, chain_time, now)\n",
-   "new": "                && false\n"
+   "old": "            && !nodes::follows(&self.terms, chain_time, at);\n",
+   "new": "            && false;\n"
   },
   {
    "id": "RG74 an Unlock that is out kept from a node that is behind",
    "file": "src/runtime.rs",
-   "old": "                && !self.session().revealed()\n                && !nodes::follows(",
-   "new": "                && !nodes::follows("
+   "old": "            && !self.session().revealed()\n            && !nodes::follows(",
+   "new": "            && !nodes::follows("
   },
   {
    "id": "RG75 Bob's claim kept from a node that is behind",
    "file": "src/runtime.rs",
-   "old": "            if intent == Intent::UnlockShort\n                && !self.session().revealed()\n                && !nodes::follows(",
-   "new": "            if matches!(publish, Publish::Unlock { .. })\n                && !self.session().revealed()\n                && !nodes::follows("
+   "old": "        let waits = intent == Intent::UnlockShort\n",
+   "new": "        let waits = matches!(intent, Intent::UnlockShort | Intent::UnlockLong)\n"
   },
   {
    "id": "RG76 funds committed on a node that is behind",
@@ -478,6 +478,42 @@
    "file": "src/session/agreement.rs",
    "old": "        seconds(confirm) + seconds(skew)\n",
    "new": "        seconds(confirm)\n"
+  },
+  {
+   "id": "RG80 a slow round not counted in the age of the momentum behind an Unlock",
+   "file": "src/runtime.rs",
+   "old": "        let at = later(now, self.round_started);\n        let waits =",
+   "new": "        let at = now;\n        let waits ="
+  },
+  {
+   "id": "RG81 a slow round not counted in the age of the momentum behind funds",
+   "file": "src/runtime.rs",
+   "old": "            .answer(&self.terms, later(now, self.round_started))\n",
+   "new": "            .answer(&self.terms, now)\n"
+  },
+  {
+   "id": "RG82 the momentum's age not read again once an Unlock is built",
+   "file": "src/runtime.rs",
+   "old": "            return Ok(self.keeps_t_back(publish.intent(), chain_time, now));\n",
+   "new": "            return Ok(None);\n"
+  },
+  {
+   "id": "RG83 a first v1a Unlock given to a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "        let waits = intent == Intent::UnlockShort\n",
+   "new": "        let waits = intent == Intent::UnlockShort\n            && matches!(self.terms, Terms::V1b(_))\n"
+  },
+  {
+   "id": "RG84 v1a funds committed on a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "        if commits && let Err(error) = self.nodes_answer(now) {\n",
+   "new": "        if commits\n            && let Err(error) = self.nodes_answer(now)\n            && !(matches!(self.terms, Terms::V1a(_)) && matches!(error, RuntimeError::NomBehind))\n        {\n"
+  },
+  {
+   "id": "RG85 a journaled invitation to unlock delivered again while his node is behind",
+   "file": "src/runtime.rs",
+   "old": "                && !self.may_invite_unlock(now)\n            {\n                continue;\n",
+   "new": "                && !self.may_invite_unlock(now)\n                && !failure.ends_with(\"again\")\n            {\n                continue;\n"
   }
  ]
 }

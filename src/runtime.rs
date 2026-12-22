@@ -207,8 +207,7 @@ impl RuntimeError {
 /// - Alice's Unlock reveals `t`, so it goes out only while the frontier is
 ///   still before her unlock deadline, even when the local clock runs behind.
 ///   This also holds for journaled bytes published again after a restart.
-///   Only an Unlock that her node took before goes out for longer
-///   ([`Runtime::chain_lets`]).
+///   Only an Unlock whose `t` is out goes out for longer ([`chain_lets`]).
 /// - A Create goes out only while the frontier is still before this role's
 ///   funding deadline, which the peer's own decision to fund relies on, or
 ///   once it has reached the entry's expiry. The contract refuses a Create
@@ -238,6 +237,21 @@ pub(crate) fn chain_permits(terms: &Terms, role: Role, publish: Publish, chain_t
             chain_time < agreement.alice_unlock_deadline()
         }
         _ => true,
+    }
+}
+
+/// [`chain_permits`], except that Alice's Unlock goes out until the contract
+/// refuses it at the expiry once its `t` is out (`revealed`).
+pub(crate) fn chain_lets(
+    terms: &Terms,
+    role: Role,
+    revealed: bool,
+    publish: Publish,
+    chain_time: i64,
+) -> bool {
+    match publish {
+        Publish::Unlock { leg, .. } if revealed => chain_time < entry_expiry(terms, leg),
+        _ => chain_permits(terms, role, publish, chain_time),
     }
 }
 
@@ -1296,7 +1310,7 @@ impl<T: Transport> Runtime<T> {
     /// node follows its chain. If they come back too late, he reclaims the
     /// entry.
     fn may_invite_unlock(&mut self, now: i64) -> bool {
-        match self.nodes.answer(&self.terms, now) {
+        match self.nodes_answer(now) {
             Ok(()) => true,
             Err(error) => {
                 self.notes.push(format!(
@@ -1488,16 +1502,8 @@ impl<T: Transport> Runtime<T> {
                 ));
                 return Ok(false);
             }
-            // Alice's Unlock reveals `t`, and has to be confirmed before the
-            // expiry. One that her node took before is out already.
-            if intent == Intent::UnlockShort
-                && !self.session().revealed()
-                && !nodes::follows(&self.terms, chain_time, now)
-            {
-                self.notes.push(format!(
-                    "holding {intent:?}: it reveals `t`, and the NoM node may not follow the chain: its newest momentum is {} s old",
-                    now.saturating_sub(chain_time)
-                ));
+            if let Some(reason) = self.keeps_t_back(intent, chain_time, now) {
+                self.notes.push(format!("holding {intent:?}: {reason}"));
                 return Ok(false);
             }
             // The contract refuses a Create after the expiry and pays it
@@ -1511,7 +1517,7 @@ impl<T: Transport> Runtime<T> {
         // This also holds for a send journaled before: it may never have
         // left, and then nothing is locked yet. One that did leave needs no
         // help from here until both nodes are back.
-        if commits && let Err(error) = self.nodes.answer(&self.terms, now) {
+        if commits && let Err(error) = self.nodes_answer(now) {
             self.notes.push(format!(
                 "holding {intent:?}: it commits funds, and a node is not ready: {error:?}"
             ));
@@ -1577,10 +1583,8 @@ impl<T: Transport> Runtime<T> {
         let (block, signed) = self.build_block(publish)?;
         // A proof-of-work search can take minutes, so the chain's clock read
         // before it may be stale: read it again before the block is kept.
-        if !self.chain_still_permits(publish)? {
-            self.notes.push(format!(
-                "dropped {intent:?}: the chain passed its deadline while the block was being built"
-            ));
+        if let Some(reason) = self.chain_objects(publish, now)? {
+            self.notes.push(format!("dropped {intent:?}: {reason}"));
             return Ok(false);
         }
         let changed = match self.record(
@@ -1680,10 +1684,9 @@ impl<T: Transport> Runtime<T> {
             ));
             return Ok(false);
         }
-        if !self.chain_still_permits(publish)? {
-            self.notes.push(format!(
-                "dropped the replacement of {intent:?}: the chain passed its deadline while the block was being built"
-            ));
+        if let Some(reason) = self.chain_objects(publish, now)? {
+            self.notes
+                .push(format!("dropped the replacement of {intent:?}: {reason}"));
             return Ok(false);
         }
         let changed = match self.record(
@@ -1877,7 +1880,7 @@ impl<T: Transport> Runtime<T> {
             return;
         };
         let was_deep = self.watch.blocks.iter().any(|deep| deep.txid == *txid);
-        if !was_deep && self.nodes.answer(&self.terms, now).is_err() {
+        if !was_deep && self.nodes_answer(now).is_err() {
             return;
         }
         self.notes.push(format!(
@@ -1907,29 +1910,53 @@ impl<T: Transport> Runtime<T> {
         Ok(false)
     }
 
-    /// [`chain_permits`], except that an Unlock whose `t` is out goes out
-    /// until the contract refuses it at the expiry.
+    /// [`chain_lets`], for this session.
     fn chain_lets(&self, publish: Publish, chain_time: i64) -> bool {
-        match publish {
-            Publish::Unlock { leg, .. } if self.session().revealed() => {
-                chain_time < entry_expiry(&self.terms, leg)
-            }
-            _ => chain_permits(&self.terms, self.role(), publish, chain_time),
-        }
+        let revealed = self.session().revealed();
+        chain_lets(&self.terms, self.role(), revealed, publish, chain_time)
     }
 
-    /// Whether the chain's clock, read now, still lets `publish` go out.
-    fn chain_still_permits(&self, publish: Publish) -> Result<bool, RuntimeError> {
+    /// Why the chain's clock, read again once the block is built, does not
+    /// let `publish` go out any more, if it does not.
+    fn chain_objects(&self, publish: Publish, now: i64) -> Result<Option<String>, RuntimeError> {
         // A send with no deadline, such as a Reclaim, which time only
         // permits more, needs no new reading. A Create is permitted again
         // from the entry's expiry on, but not between its deadline and the
         // expiry, so it is read again.
         if !matches!(publish, Publish::Create { .. }) && self.chain_lets(publish, i64::MAX) {
-            return Ok(true);
+            return Ok(None);
         }
         let head = self.nodes.nom()?.frontier_momentum()?;
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-        Ok(self.chain_lets(publish, chain_time))
+        if self.chain_lets(publish, chain_time) {
+            return Ok(self.keeps_t_back(publish.intent(), chain_time, now));
+        }
+        Ok(Some(
+            "the chain passed its deadline while the block was being built".to_owned(),
+        ))
+    }
+
+    /// Why Alice's Unlock waits, if it does, with a node whose newest
+    /// momentum is from `chain_time`. It reveals `t`, and has to be
+    /// confirmed before the expiry. Once `t` is out, nothing is left to keep
+    /// back. A slow round counts: the momentum has aged in it.
+    fn keeps_t_back(&self, intent: Intent, chain_time: i64, now: i64) -> Option<String> {
+        let at = later(now, self.round_started);
+        let waits = intent == Intent::UnlockShort
+            && !self.session().revealed()
+            && !nodes::follows(&self.terms, chain_time, at);
+        waits.then(|| {
+            format!(
+                "it reveals `t`, and the NoM node may not follow the chain: its newest momentum is {} s old",
+                at.saturating_sub(chain_time)
+            )
+        })
+    }
+
+    /// [`Nodes::answer`], at the time this round has reached.
+    fn nodes_answer(&self, now: i64) -> Result<(), RuntimeError> {
+        self.nodes
+            .answer(&self.terms, later(now, self.round_started))
     }
 
     /// A block built with proof of work can outlast its send's deadline, and
