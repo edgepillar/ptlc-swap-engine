@@ -19,7 +19,7 @@
 //! for each PTLC contract receive the scenario caused; see
 //! [`contract_rules_hold`].
 //!
-//! Two scenarios split the devnet and join it again; see [`Split`]. They use
+//! Three scenarios split the devnet and join it again; see [`Split`]. They use
 //! `docker`, and expect the containers of the upstream devnet. Two fill the
 //! momentums; see [`Flood`]. The price of plasma that they leave falls by a
 //! twentieth with each momentum.
@@ -55,6 +55,7 @@ use ptlc_swap_engine::{
         Progress, Runtime,
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
+        recheck,
     },
     session::{
         Action, Intent, LegEnd, LegId, Publish, Role, Witness,
@@ -1296,6 +1297,104 @@ fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert!(contract_rules_hold(contract_from) >= 2);
+}
+
+/// A reorganization deeper than the agreed depth takes both Creates away
+/// before Alice has unlocked. Her session still asks for the Unlock, which
+/// would show Bob `t` for an entry that no longer exists. She keeps it back,
+/// although her runtime was not running when it happened.
+///
+/// The parties' node is on the side of the split with one of the three
+/// pillars. That pillar stops once it has confirmed both Creates as deep as
+/// agreed, so the other side gets ahead.
+#[test]
+#[ignore = "splits a local go-zenon devnet; see the module documentation"]
+fn alice_keeps_t_after_a_deep_reorganization() {
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
+    let mut swap = propose_with(Windows {
+        short_after: 1_200,
+        long_after_short: 250,
+        timing: Timing {
+            confirm: 180,
+            skew: 10,
+            alice_window: 300,
+            bob_window: 60,
+        },
+        ..Windows::default()
+    });
+    let deadline = swap.agreement.alice_unlock_deadline();
+    let client = client();
+
+    let split = Split::new(2);
+    swap.alice.withhold(Intent::UnlockShort);
+    let mut bob = fund_both(&mut swap);
+    let unlocks = |action: &Action| match action {
+        Action::Publish(publish) => publish.intent() == Intent::UnlockShort,
+        _ => false,
+    };
+    while !swap.alice.session().actions().iter().any(unlocks) {
+        assert!(
+            unix_now() < deadline,
+            "Alice did not see Bob's entry in time"
+        );
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    let creates = [&swap.agreement.alice, &swap.agreement.bob].map(|party| {
+        let create = client.frontier_account_block(&party.account);
+        let create = create.unwrap().unwrap();
+        assert!(client.ptlc_entry(&create.hash).unwrap().is_some());
+        (create.hash, create.confirmation.unwrap())
+    });
+    drop((swap.alice, bob));
+    let still = Paused::new(NODES[2]);
+    while height(NODES[0]) < client.frontier_momentum().unwrap().height + 2 {
+        assert!(unix_now() < deadline, "the other side did not get ahead");
+        sleep(POLL);
+    }
+    drop(split);
+    for (_, confirmed) in &creates {
+        let taken = Some(confirmed.momentum_hash);
+        while client.momentum_hash_at(confirmed.momentum_height).unwrap() == taken {
+            assert!(unix_now() < deadline, "a Create was not rolled back");
+            sleep(POLL);
+        }
+    }
+    drop(still);
+    log("both Creates are rolled back");
+
+    let mut alice = Runtime::new(
+        SessionJournal::open(&swap.alice_directory).unwrap(),
+        Keystore::open(&swap.alice_directory).unwrap(),
+        crate::client(),
+        None,
+        Mailbox::open(&swap.mailbox, Role::Alice).unwrap(),
+        unix_now(),
+    )
+    .unwrap();
+    for _ in 0..5 {
+        attempt("alice", &mut alice);
+        sleep(POLL);
+    }
+    assert!(alice.session().actions().iter().any(unlocks));
+    assert!(
+        unix_now() < deadline,
+        "her deadline alone would keep it back"
+    );
+    let held = noted("alice: holding UnlockShort: ").expect("Alice says why she waits");
+    assert!(held.contains("a reorganization deeper"), "{held}");
+    assert_eq!(noted("alice: prepared UnlockShort"), None);
+    for (create, _) in &creates {
+        assert!(client.ptlc_entry(create).unwrap().is_none());
+    }
+
+    drop(alice);
+    let report = recheck(&swap.alice_directory, &client, None).unwrap();
+    println!("alice: recheck {report:?}");
+    assert!(report.reorganized.is_some());
+    assert_eq!(report.lost.len(), 2, "{report:?}");
 }
 
 /// Settle a swap whose Unlocks go out while someone fills the momentums.
