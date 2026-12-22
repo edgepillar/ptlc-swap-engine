@@ -24,6 +24,10 @@ pub const VERSION: u8 = 1;
 const MAX_EXPIRY: i64 = 1 << 40;
 /// The largest single timing margin accepted: 365 days.
 const MAX_MARGIN: u64 = 365 * 24 * 60 * 60;
+/// The longest that a node's newest momentum may lie behind, whatever `confirm`
+/// is. A momentum comes about every ten seconds. After five minutes without
+/// one, the node is cut off or the chain stands still.
+const MOST_LAG: u64 = 5 * 60;
 
 /// One party's public identity and NoM account.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -693,15 +697,16 @@ impl Terms {
     }
 
     /// How far a node's newest momentum can lie behind the local clock while
-    /// the agreement's timing holds: a send is confirmed within `confirm`
+    /// the node follows its chain: a send is confirmed within `confirm`
     /// seconds, so a momentum comes at least that often, and the two clocks
-    /// differ by at most `skew`.
+    /// differ by at most `skew`. A long `confirm` leaves time for bids and not
+    /// for such a node, so it counts for [`MOST_LAG`] at most.
     pub fn momentum_lag(&self) -> i64 {
         let (confirm, skew) = match self {
             Self::V1a(agreement) => (agreement.timing.confirm, agreement.timing.skew),
             Self::V1b(agreement) => (agreement.timing.confirm, agreement.timing.skew),
         };
-        seconds(confirm) + seconds(skew)
+        seconds(confirm.min(MOST_LAG)) + seconds(skew)
     }
 
     pub fn party(&self, role: Role) -> &Party {

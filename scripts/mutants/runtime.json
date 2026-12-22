@@ -476,8 +476,8 @@
   {
    "id": "RG79 a momentum's age without the clocks' difference",
    "file": "src/session/agreement.rs",
-   "old": "        seconds(confirm) + seconds(skew)\n",
-   "new": "        seconds(confirm)\n"
+   "old": "        seconds(confirm.min(MOST_LAG)) + seconds(skew)\n",
+   "new": "        seconds(confirm.min(MOST_LAG))\n"
   },
   {
    "id": "RG80 a slow round not counted in the age of the momentum behind an Unlock",

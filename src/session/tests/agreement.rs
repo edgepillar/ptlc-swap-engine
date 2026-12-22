@@ -167,6 +167,20 @@ fn deadlines_follow_the_plan() {
     );
 }
 
+/// A long `confirm` leaves time for the bids of a send. It says nothing for a
+/// node that has seen no momentum for five minutes.
+#[test]
+fn a_long_confirm_excuses_no_node_that_is_behind() {
+    for (confirm, lag) in [(299, 329), (300, 330), (301, 330), (1_800, 330)] {
+        let mut v1a = agreement();
+        let mut v1b = bitcoin_swap::bitcoin_agreement();
+        (v1a.timing.confirm, v1b.timing.confirm) = (confirm, confirm);
+        for terms in [Terms::V1a(v1a), Terms::V1b(v1b)] {
+            assert_eq!(terms.momentum_lag(), lag, "{confirm}");
+        }
+    }
+}
+
 const REASONS: [(AbortReason, u8, &str); 5] = [
     (AbortReason::Declined, 1, "declined"),
     (AbortReason::Timing, 2, "timing"),
