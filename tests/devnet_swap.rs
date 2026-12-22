@@ -899,11 +899,11 @@ fn attempt(name: &str, runtime: &mut Runtime<Mailbox>) -> Option<Progress> {
     }
 }
 
-/// Run both parties until Bob's Create has its confirmations. Alice has not
-/// heard of that yet: her Unlock comes next.
+/// Run both parties until Bob has sent Alice the message about his entry. She
+/// has not read it yet: her Unlock comes next.
 fn fund_both(swap: &mut Swap) -> Runtime<Mailbox> {
     let mut bob = None;
-    while noted("bob: CreateShort confirmed").is_none() {
+    while noted("bob: sent ShortFunded").is_none() {
         assert!(
             unix_now() < swap.agreement.alice_unlock_deadline(),
             "the legs were not funded in time"
