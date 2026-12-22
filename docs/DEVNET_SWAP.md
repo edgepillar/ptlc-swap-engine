@@ -69,6 +69,8 @@ Alice writes the terms. Tokens are 20 hexadecimal digits, amounts are decimal st
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
 ```
 
+`confirm` is the time that a NoM send gets to be confirmed. The example's 40 seconds suit a devnet. Where a peer could hold an Unlock back, half an hour or more leaves far fewer who can (`docs/SAFETY.md`, Known limitations). The other times have to grow with it: `alice_window` has to be longer than `confirm + skew`. With a `confirm` of half an hour, `E_short` is at least an hour and a half after Alice funds the long leg, and Bob needs a `lock_at_most` and an `answer_at_least` to match.
+
 Bob writes his own limits before any Offer arrives. They are measured against what the chain allows, not against what an honest Alice would do:
 - **`receive`.** What Bob takes in, with the least amount.
 - **`pay`.** What Bob funds, with the most.
