@@ -6,7 +6,8 @@
 //! node: Bob's Bitcoin claim has a deadline, and needs no NoM node. So the
 //! runtime starts with the node that answers, and checks the other again
 //! after each round. Until a node has been checked, nothing here gives it
-//! out.
+//! out. One exception: a Bitcoin node on the agreed chain that lacks only
+//! its transaction index is given out for what needs no index.
 
 use super::{Placement, RuntimeError};
 use crate::{
@@ -106,8 +107,9 @@ impl Nodes {
     }
 
     /// The Bitcoin node for what needs no transaction index: broadcasting,
-    /// and reading the tip. An index can take hours to build, longer than
-    /// Bob has for his claim.
+    /// reading the tip, and bumping an own spend, which is in the mempool or
+    /// unknown. An index can take hours to build, longer than Bob has for
+    /// his claim.
     pub(super) fn bitcoin_on_chain(&self) -> Result<&BitcoinClient, RuntimeError> {
         if self.bitcoin.is_some() && !self.bitcoin_on_chain {
             return Err(RuntimeError::Unchecked);

@@ -8,20 +8,20 @@
   {
    "id": "RG1 v1a Create at the funding deadline",
    "file": "src/runtime.rs",
-   "old": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry",
-   "new": "            chain_time <= deadline || chain_time >= agreement.leg(leg).expiry"
+   "old": "            chain_time < deadline || chain_time >= entry_expiry(terms, leg)",
+   "new": "            chain_time <= deadline || chain_time >= entry_expiry(terms, leg)"
   },
   {
    "id": "RG2 v1b Create at Bob's funding deadline",
    "file": "src/runtime.rs",
-   "old": "chain_time < agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry",
-   "new": "chain_time <= agreement.bob_fund_deadline() || chain_time >= agreement.nom.expiry"
+   "old": "chain_time < agreement.bob_fund_deadline() || chain_time >= entry_expiry(terms, leg)",
+   "new": "chain_time <= agreement.bob_fund_deadline() || chain_time >= entry_expiry(terms, leg)"
   },
   {
    "id": "RG3 v1a Create between deadline and expiry",
    "file": "src/runtime.rs",
-   "old": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry",
-   "new": "            chain_time < deadline || chain_time >= agreement.leg(leg).expiry - 1"
+   "old": "            chain_time < deadline || chain_time >= entry_expiry(terms, leg)",
+   "new": "            chain_time < deadline || chain_time >= entry_expiry(terms, leg) - 1"
   },
   {
    "id": "RG4 v1a Alice Unlock at her deadline",
@@ -182,14 +182,14 @@
   {
    "id": "RG30 a Create goes out while a node is down",
    "file": "src/runtime.rs",
-   "old": "        if matches!(publish, Publish::Create { .. } | Publish::FundBitcoin)\n",
-   "new": "        if matches!(publish, Publish::FundBitcoin)\n"
+   "old": "        let mut commits = matches!(publish, Publish::Create { .. } | Publish::FundBitcoin);\n",
+   "new": "        let mut commits = matches!(publish, Publish::FundBitcoin);\n"
   },
   {
    "id": "RG31 a funding goes out while a node is down",
    "file": "src/runtime.rs",
-   "old": "        if matches!(publish, Publish::Create { .. } | Publish::FundBitcoin)\n",
-   "new": "        if matches!(publish, Publish::Create { .. })\n"
+   "old": "        let mut commits = matches!(publish, Publish::Create { .. } | Publish::FundBitcoin);\n",
+   "new": "        let mut commits = matches!(publish, Publish::Create { .. });\n"
   },
   {
    "id": "RG32 a send commits funds while the Bitcoin node syncs",
@@ -280,6 +280,54 @@
    "file": "src/runtime/nodes.rs",
    "old": "            Some(_) => Ok(self.bitcoin()?.block_in_active_chain(hash)?),",
    "new": "            Some(ref node) => Ok(node.block_in_active_chain(hash)?),"
+  },
+  {
+   "id": "RG47 Bob invites an unlock while a node is down",
+   "file": "src/runtime.rs",
+   "old": "                if matches!(draft, Draft::NomFunded { .. }) && !self.may_invite_unlock() {",
+   "new": "                if false {"
+  },
+  {
+   "id": "RG48 a journaled invitation to unlock delivered while a node is down",
+   "file": "src/runtime.rs",
+   "old": "            if matches!(body, Body::NomFunded { .. }) && !self.may_invite_unlock() {",
+   "new": "            if false {"
+  },
+  {
+   "id": "RG49 only a journaled send waits for both nodes",
+   "file": "src/runtime.rs",
+   "old": "        if commits && let Err(error)",
+   "new": "        if commits\n            && self.journal.prepared_sends().iter().any(|send| send.intent == intent)\n            && let Err(error)"
+  },
+  {
+   "id": "RG50 an expired Create waits for both nodes",
+   "file": "src/runtime.rs",
+   "old": "                commits = false;\n",
+   "new": ""
+  },
+  {
+   "id": "RG51 a funding timed from the start of its round",
+   "file": "src/runtime.rs",
+   "old": "            Publish::FundBitcoin => later(now, self.round_started),",
+   "new": "            Publish::FundBitcoin => now,"
+  },
+  {
+   "id": "RG52 a funding ready too late stops the runtime",
+   "file": "src/runtime.rs",
+   "old": "            Err(RuntimeError::Fault(Fault::Unrequested)) if intent == Intent::FundBitcoin => {",
+   "new": "            Err(RuntimeError::Fault(Fault::Unrequested)) if false => {"
+  },
+  {
+   "id": "RG53 a session ends while a payout is owed",
+   "file": "src/runtime.rs",
+   "old": "        if trouble.is_none() && progress.finished() {",
+   "new": "        if trouble.is_none() && progress.summary.done {"
+  },
+  {
+   "id": "RG54 a bump waits for the transaction index",
+   "file": "src/runtime.rs",
+   "old": "                        .bitcoin_on_chain()?\n                        .transaction_depth(&send.hash)?;",
+   "new": "                        .bitcoin()?\n                        .transaction_depth(&send.hash)?;"
   }
  ]
 }

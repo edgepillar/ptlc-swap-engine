@@ -566,7 +566,9 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
                 // Bitcoin leg did not wait for that node.
                 let state = cli(&["status"], &party.directory);
                 assert!(
-                    state.contains("long redeemed") && !state.contains("done"),
+                    party.logs().contains("did not finish in time")
+                        && state.contains("long redeemed")
+                        && !state.contains("done"),
                     "{}: {} left the outage as {state}\n{}",
                     job.name(),
                     party.role.name(),

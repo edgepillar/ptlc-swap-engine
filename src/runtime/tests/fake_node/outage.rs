@@ -141,14 +141,14 @@ impl Swap {
     }
 
     fn bitcoin(&self) -> BitcoinClient {
-        BitcoinClient::new(&self.bitcoin_url, &self.cookie, None).unwrap()
+        BitcoinClient::new(&self.bitcoin_url, &self.cookie, Some("alice")).unwrap()
     }
 
     fn nom_down(&self, down: bool) {
         self.node.lock().unwrap().down = down;
     }
 
-    /// Which calls the Bitcoin node refuses: `all`, one method, or none.
+    /// Which calls the Bitcoin node refuses: `all`, some methods, or none.
     fn bitcoin_fails(&self, calls: Option<&str>) {
         self.answer("failing", json!(calls));
     }
@@ -323,6 +323,11 @@ impl Swap {
                 },
             ],
         );
+        self.entry_exists(id, now);
+    }
+
+    /// The chain holds Bob's entry `id` at `now`.
+    fn entry_exists(&self, id: [u8; 32], now: i64) {
         let id = encode::hex(&id);
         self.node.lock().unwrap().entries.insert(
             id.clone(),
@@ -334,6 +339,59 @@ impl Swap {
                 "destination": encode::address(&self.agreement.alice.account)}),
         );
         self.confirm(&id, now);
+    }
+
+    /// Whether a message to Alice names the entry `id`.
+    fn alice_told(&self, id: [u8; 32]) -> bool {
+        let id = encode::hex(&id);
+        std::fs::read_dir(self.mail.join("to-alice"))
+            .unwrap()
+            .any(|file| {
+                std::fs::read_to_string(file.unwrap().path())
+                    .unwrap()
+                    .contains(&id)
+            })
+    }
+
+    /// Alice's Offer is accepted, and her wallet can fund it.
+    fn alice_may_fund(&self, at: i64) {
+        self.journal(
+            Role::Alice,
+            at,
+            [
+                Event::Sent {
+                    body: Body::Offer {
+                        agreement: Box::new(Terms::V1b(self.agreement.clone())),
+                    },
+                },
+                Event::Received { body: Body::Accept },
+            ],
+        );
+        self.answer("createrawtransaction", json!("00"));
+        self.answer("fundrawtransaction", json!({"hex": "00"}));
+        self.answer(
+            "signrawtransactionwithwallet",
+            json!({"complete": true, "hex": encode::hex(&self.funding)}),
+        );
+    }
+
+    /// Bob learned `t` from Alice's Unlock of his entry `id`.
+    fn bob_learns_t(&self, id: [u8; 32], at: i64) {
+        let alice = Keystore::open(&self.folders[Role::Alice as usize]).unwrap();
+        let scalar = alice.adaptor_scalar().unwrap();
+        let data = abi::unlock(&id, abi::PointType::Secp256k1Point, &*scalar).unwrap();
+        self.journal(
+            Role::Bob,
+            at,
+            [Event::UnlockSend {
+                leg: LegId::Short,
+                hash: [0x55; 32],
+                sender: self.agreement.alice.account,
+                amount: [0; 32],
+                data,
+                confirmed_at: Some(at),
+            }],
+        );
     }
 
     /// Bob's send `hash` to the contract is confirmed at `now`.
@@ -462,21 +520,7 @@ fn a_claim_waits_neither_for_the_nom_node_nor_for_the_index() {
         let at = swap.early();
         let id = swap.bob_creates(at);
         swap.entry_is_live(id, at + 1, at + 1);
-        let alice = Keystore::open(&swap.folders[Role::Alice as usize]).unwrap();
-        let scalar = alice.adaptor_scalar().unwrap();
-        let data = abi::unlock(&id, abi::PointType::Secp256k1Point, &*scalar).unwrap();
-        swap.journal(
-            Role::Bob,
-            at + 2,
-            [Event::UnlockSend {
-                leg: LegId::Short,
-                hash: [0x55; 32],
-                sender: swap.agreement.alice.account,
-                amount: [0; 32],
-                data,
-                confirmed_at: Some(at + 2),
-            }],
-        );
+        swap.bob_learns_t(id, at + 2);
         swap.nom_down(nom_down);
         swap.index(nom_down);
         let mut bob = swap.start(Role::Bob).unwrap();
@@ -563,20 +607,88 @@ fn a_journaled_create_waits_for_the_bitcoin_node() {
     }
 }
 
+/// Once the entry has expired, the contract refuses a Create and pays it
+/// back. So the Create that never left goes out then, whatever the Bitcoin
+/// node does, and ends the leg.
+#[test]
+fn an_expired_create_commits_nothing_and_goes_out() {
+    let swap = Swap::new(bitcoin_agreement());
+    swap.bob_creates(swap.early());
+    let late = swap.agreement.nom.expiry;
+    swap.bitcoin_fails(Some("all"));
+    let mut bob = swap.start(Role::Bob).unwrap();
+    swap.node.lock().unwrap().now = late as u64 - 1;
+    let _ = bob.round(late - 1);
+    assert_eq!(swap.contract_sends(), 0);
+    swap.node.lock().unwrap().now = late as u64;
+    let _ = bob.round(late);
+    assert_eq!(swap.contract_sends(), 1, "{:?}", bob.take_notes());
+}
+
+/// Bob's entry is live, and his Bitcoin node is down. He does not tell Alice
+/// of it: she would unlock, and he could not claim. That holds for a message
+/// he has journaled, too, at a start and each time it would go out again.
+#[test]
+fn bob_does_not_invite_an_unlock_while_the_bitcoin_node_is_down() {
+    for journaled in [false, true] {
+        let swap = Swap::new(bitcoin_agreement());
+        let at = swap.early();
+        let id = swap.bob_creates(at);
+        if journaled {
+            swap.entry_is_live(id, at + 1, at + 1);
+        } else {
+            let intent = Intent::CreateShort;
+            swap.journal(
+                Role::Bob,
+                at + 1,
+                [Event::Confirmed {
+                    intent,
+                    momentum_timestamp: at + 1,
+                }],
+            );
+            swap.entry_exists(id, at + 1);
+        }
+        swap.bitcoin_fails(Some("all"));
+        let mut bob = swap.start(Role::Bob).unwrap();
+        for second in [2, 63, 124] {
+            let _ = bob.round(at + second);
+            assert!(noted(&mut bob, "holding NomFunded") || (journaled && second == 2));
+            assert!(!swap.alice_told(id));
+        }
+
+        swap.bitcoin_fails(None);
+        for second in [125, 186] {
+            let _ = bob.round(at + second);
+        }
+        assert!(swap.alice_told(id), "{:?}", bob.take_notes());
+    }
+}
+
 /// Alice's funding, too, may be journaled and never broadcast. While her
 /// NoM node is down she keeps it, also when she finds that her Bitcoin node
 /// does not know it. A funding that was deep before is restored at once:
 /// Bob may have locked his side for it.
 #[test]
 fn a_journaled_funding_waits_for_the_nom_node() {
-    // The same holds when the node goes down after it passed its checks.
-    let swap = Swap::new(bitcoin_agreement());
-    let at = swap.alice_funds();
-    let mut alice = swap.start(Role::Alice).unwrap();
-    swap.nom_down(true);
-    let _ = alice.round(at + 1);
-    assert!(noted(&mut alice, "holding FundBitcoin"));
-    assert!(swap.broadcast().is_none());
+    // The same holds when the node goes down after it passed its checks,
+    // for a journaled funding and for a new one.
+    for journaled in [true, false] {
+        let swap = Swap::new(bitcoin_agreement());
+        let at = swap.agreement.alice_fund_deadline() - 300;
+        if journaled {
+            swap.alice_funds();
+        } else {
+            swap.alice_may_fund(at);
+        }
+        let mut alice = swap.start(Role::Alice).unwrap();
+        swap.nom_down(true);
+        let _ = alice.round(at + 1);
+        assert!(noted(&mut alice, "holding FundBitcoin"));
+        assert!(swap.broadcast().is_none());
+        swap.nom_down(false);
+        let _ = alice.round(at + 2);
+        assert!(swap.broadcast().is_some(), "{:?}", alice.take_notes());
+    }
 
     for was_deep in [false, true] {
         let swap = Swap::new(bitcoin_agreement());
@@ -604,6 +716,47 @@ fn a_journaled_funding_waits_for_the_nom_node() {
         let sent = swap.broadcast().unwrap();
         assert_eq!(sent.compute_txid().to_byte_array(), swap.txid);
     }
+}
+
+/// A round begins before Alice's deadline to fund, and her NoM node takes
+/// until after it to answer. The funding counts as ready only then, so it is
+/// dropped, and the round goes on.
+#[test]
+fn a_funding_ready_after_its_deadline_is_dropped() {
+    let swap = Swap::new(bitcoin_agreement());
+    let deadline = swap.agreement.alice_fund_deadline();
+    swap.alice_may_fund(deadline - 100);
+    let mut alice = swap.start(Role::Alice).unwrap();
+    swap.node.lock().unwrap().stall = Some(Duration::from_secs(2));
+    let _ = alice.round(deadline - 1);
+    assert!(noted(&mut alice, "dropped FundBitcoin"));
+    assert!(swap.broadcast().is_none());
+    assert!(alice.journal.prepared_sends().is_empty());
+}
+
+/// Bob's claim is below the relay floor, so it needs its child, and his
+/// Bitcoin node still builds its index. The bump asks that node all the
+/// same: here it gets as far as the wallet's address for the child.
+#[test]
+fn a_bump_does_not_wait_for_the_index() {
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.early();
+    let id = swap.bob_creates(at);
+    swap.entry_is_live(id, at + 1, at + 1);
+    swap.bob_learns_t(id, at + 2);
+    swap.index(false);
+    swap.answer("gettxout", Value::Null);
+    swap.answer("estimatesmartfee", json!({"errors": ["no data"]}));
+    swap.bitcoin_fails(Some("sendrawtransaction getrawchangeaddress"));
+    let mut bob = swap.start(Role::Bob).unwrap();
+    bob.bump_spends(crate::runtime::bump::Bump {
+        after: 1,
+        feerate: 10,
+        max_fee_sat: 50_000,
+    });
+    let _ = bob.round(at + 3);
+    let _ = bob.round(at + 100);
+    assert!(noted(&mut bob, "could not bump ClaimBitcoin: Bitcoin(Rpc"));
 }
 
 /// A Bitcoin node that has not passed its checks gets no transaction,
@@ -730,8 +883,10 @@ fn a_finished_session_ends_while_a_node_is_down() {
             },
         ],
     );
-    swap.confirm(&encode::hex(&hash), late);
     swap.bitcoin_fails(Some("all"));
     let mut bob = swap.start(Role::Bob).unwrap();
-    assert!(bob.round(late + 1).unwrap().finished());
+    // The NoM node does not know the Reclaim yet: its payout is still owed.
+    assert!(matches!(bob.round(late + 1), Err(RuntimeError::Bitcoin(_))));
+    swap.confirm(&encode::hex(&hash), late);
+    assert!(bob.round(late + 2).unwrap().finished());
 }

@@ -2823,7 +2823,7 @@ mod fake_node {
 
     /// A Bitcoin node that answers each method from `answers`, which a test
     /// may change between calls. It keeps the last transaction broadcast to
-    /// it under `sent`. It refuses the method named under `failing`, or
+    /// it under `sent`. It refuses the methods named under `failing`, or
     /// every one for `all`.
     fn bitcoin_node(answers: Arc<Mutex<HashMap<&'static str, Value>>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2850,7 +2850,9 @@ mod fake_node {
                 let (result, error) = {
                     let mut answers = answers.lock().unwrap();
                     let failing = answers.get("failing").and_then(Value::as_str);
-                    if failing.is_some_and(|calls| calls == "all" || calls == method) {
+                    if failing.is_some_and(|calls| {
+                        calls == "all" || calls.split(' ').any(|call| call == method)
+                    }) {
                         (Value::Null, json!({"code": -28, "message": "Loading"}))
                     } else {
                         if method == "sendrawtransaction" {
