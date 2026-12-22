@@ -75,15 +75,16 @@ jobs:
           cargo +1.100.0 test --locked --offline
           cargo +1.100.0 test --locked --offline --features tls
       - name: Run more random schedules
-        # The regressions run 40 to 60 of each model. Some faults show only in
-        # an order of events that is rarer than that. Each record of a journal
-        # is synced to its disk, so the journals are in memory here.
+        # The regressions run 40 to 60 of each model, and few damaged answers
+        # and messages. Some faults show only in an order of events that is
+        # rarer than that. Each record of a journal is synced to its disk, so
+        # the journals are in memory here.
         working-directory: ptlc-swap-engine
         run: |
           cargo +1.100.0 test --release --locked --offline --lib --no-run
-          TMPDIR=/dev/shm PTLC_SIM_RUNS=4000 \
+          TMPDIR=/dev/shm PTLC_SIM_RUNS=20000 PTLC_DAMAGE_RUNS=100 \
             cargo +1.100.0 test --release --locked --offline --lib -- \
-            schedules_keep_the_swap_atomic
+            schedules_keep_the_swap_atomic fake_node::damaged
       - name: Retain the resolved Cargo lockfile
         if: ${{ always() && hashFiles('ptlc-swap-engine/Cargo.lock') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

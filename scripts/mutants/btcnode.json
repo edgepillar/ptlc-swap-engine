@@ -159,6 +159,12 @@
    "file": "src/btc.rs",
    "old": "                if last.is_empty() {",
    "new": "                if false {"
+  },
+  {
+   "id": "Q27 any text taken for the hash of a block",
+   "file": "src/btc.rs",
+   "old": "    crate::rpc::as_hex::<32>(text).map_err(|_| BitcoinRpcError::Response)?;\n",
+   "new": ""
   }
  ]
 }

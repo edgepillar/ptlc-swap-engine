@@ -35,7 +35,7 @@ pub(super) const STEP: i64 = 10;
 
 /// A seeded xorshift64* generator for reproducible random schedules.
 #[derive(Clone, Debug)]
-pub(super) struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self {

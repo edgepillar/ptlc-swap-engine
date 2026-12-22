@@ -84,6 +84,14 @@ pub struct ChainInfo {
     pub syncing: bool,
 }
 
+/// The hash of a block, as Bitcoin Core prints it. The runtime keeps it as
+/// text, so nothing else may pass for one.
+fn block_hash(value: &Value) -> Result<String, BitcoinRpcError> {
+    let text = value.as_str().ok_or(BitcoinRpcError::Response)?;
+    crate::rpc::as_hex::<32>(text).map_err(|_| BitcoinRpcError::Response)?;
+    Ok(text.to_owned())
+}
+
 pub struct BitcoinClient {
     endpoint: Endpoint,
     wallet: Option<Endpoint>,
@@ -294,10 +302,8 @@ impl BitcoinClient {
     /// Unix seconds. Bitcoin Core reports that time from 23.0 on.
     pub fn tip(&self) -> Result<(String, i64), BitcoinRpcError> {
         let info = self.call("getblockchaininfo", json!([]))?;
-        match (info["bestblockhash"].as_str(), info["time"].as_i64()) {
-            (Some(hash), Some(time)) => Ok((hash.to_owned(), time)),
-            _ => Err(BitcoinRpcError::Response),
-        }
+        let time = info["time"].as_i64().ok_or(BitcoinRpcError::Response)?;
+        Ok((block_hash(&info["bestblockhash"])?, time))
     }
 
     /// The genesis block hash as `getblockhash 0` prints it.
@@ -332,7 +338,10 @@ impl BitcoinClient {
                 let depth = transaction["confirmations"]
                     .as_u64()
                     .map_or(0, |depth| u32::try_from(depth).unwrap_or(u32::MAX));
-                let block = transaction["blockhash"].as_str().map(str::to_owned);
+                let block = match &transaction["blockhash"] {
+                    Value::Null => None,
+                    hash => Some(block_hash(hash)?),
+                };
                 if depth == 0 && block.is_some() {
                     return Ok(None);
                 }
@@ -457,10 +466,7 @@ impl BitcoinClient {
 
     /// The hash of the best block, as Bitcoin Core prints it.
     pub fn best_block_hash(&self) -> Result<String, BitcoinRpcError> {
-        self.call("getbestblockhash", json!([]))?
-            .as_str()
-            .map(str::to_owned)
-            .ok_or(BitcoinRpcError::Response)
+        block_hash(&self.call("getbestblockhash", json!([]))?)
     }
 
     /// The block `hash` as the node serialized it (`getblock` verbosity
@@ -644,15 +650,46 @@ mod tests {
                 .transaction_place(&[1; 32])
                 .unwrap()
         };
+        let hash = "0a".repeat(32);
         assert_eq!(place(json!({"txid": "01"})), Some((0, None)));
         assert_eq!(
-            place(json!({"txid": "01", "blockhash": "00ab", "confirmations": 3})),
-            Some((3, Some("00ab".to_owned())))
+            place(json!({"txid": "01", "blockhash": hash, "confirmations": 3})),
+            Some((3, Some(hash.clone())))
         );
         assert_eq!(
-            place(json!({"txid": "01", "blockhash": "00ab", "confirmations": 0})),
+            place(json!({"txid": "01", "blockhash": hash, "confirmations": 0})),
             None
         );
+    }
+
+    /// The runtime keeps the hash of a block as text and shows the first
+    /// digits of it. Where those end within a character, that would stop the
+    /// process. So only 64 digits pass for a hash.
+    #[test]
+    fn a_block_hash_is_64_digits() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        for (hash, reads) in [
+            (json!("0a".repeat(32)), true),
+            (json!("0A".repeat(32)), false),
+            (json!("0a".repeat(31)), false),
+            (json!(format!("a{}", "\u{e9}".repeat(32))), false),
+            (json!(7), false),
+        ] {
+            let node = |result: Value| {
+                let (url, _) = answering("__cookie__:node", result);
+                BitcoinClient::new(&url, &cookie, None).unwrap()
+            };
+            let place = node(json!({"txid": "01", "blockhash": hash, "confirmations": 3}))
+                .transaction_place(&[1; 32]);
+            let tip = node(json!({"bestblockhash": hash, "time": 5})).tip();
+            let best = node(hash.clone()).best_block_hash();
+            assert_eq!(
+                [place.is_ok(), tip.is_ok(), best.is_ok()],
+                [reads; 3],
+                "{hash}"
+            );
+        }
     }
 
     /// The cookie is read only from a private file, and only in the form

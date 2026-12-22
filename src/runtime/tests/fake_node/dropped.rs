@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-const ENTRY: [u8; 32] = [0x77; 32];
+pub(super) const ENTRY: [u8; 32] = [0x77; 32];
 
 /// A v1b swap whose NoM sends need two confirmations.
 pub(super) fn swap() -> Swap {
