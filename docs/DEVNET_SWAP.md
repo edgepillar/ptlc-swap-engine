@@ -146,7 +146,7 @@ The journal `session-v1.journal` records every decision before the runtime acts 
 
 A first start needs both nodes. Once this party has journaled a send, `run` also starts while one of them does not answer or is not ready, and says so. The missing node is checked each round and used once it passes.
 - **Still goes out:** a claim, a refund or a Reclaim whose own chain can be reached, such as Bob's Bitcoin claim while his NoM node is down. A Bitcoin node that still builds its transaction index takes a claim, a refund or its bump too.
-- **Waits for both nodes:** a Create and Alice's funding, which commit funds, and Bob's message that his entry is there, since Alice then unlocks it and he must be able to claim. This also holds for one journaled before the stop, and while a signet node is still downloading the chain. If the node comes back too late, Bob reclaims his entry. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
+- **Waits for both nodes:** a Create and Alice's funding, which commit funds, and Bob's message that his entry is there, since Alice then unlocks it and he must be able to claim. This also holds for one journaled before the stop, and while a signet node is still downloading the chain. If the node comes back too late, Bob reclaims his entry. In v1a, whose only node is the NoM node, the same message waits for that one. A held message that was journaled goes out within a minute after the node is back. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
 - **Stops `run`:** a node on a wrong chain, or a Bitcoin Core that is too old. Correct it before the deadline.
 
 It never signs a second block for the same step.

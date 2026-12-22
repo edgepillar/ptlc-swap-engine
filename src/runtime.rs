@@ -468,8 +468,8 @@ impl<T: Transport> Runtime<T> {
     ///
     /// A journaled send may also never have left this process, so that
     /// nothing is locked yet. A send that commits funds, and the message by
-    /// which Bob has Alice unlock his entry, therefore wait until both nodes
-    /// answer and know the newest blocks, journaled ones too.
+    /// which Bob has Alice unlock his entry, therefore wait until every node
+    /// answers and knows the newest blocks, journaled ones too.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -668,7 +668,9 @@ impl<T: Transport> Runtime<T> {
     fn execute(&mut self, action: Action, now: i64) -> Result<bool, RuntimeError> {
         match action {
             Action::Send(draft) => {
-                if matches!(draft, Draft::NomFunded { .. }) && !self.may_invite_unlock() {
+                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })
+                    && !self.may_invite_unlock()
+                {
                     return Ok(false);
                 }
                 let body = self.build(draft)?;
@@ -1223,7 +1225,9 @@ impl<T: Transport> Runtime<T> {
         let sent = self.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
             // It may have been journaled and never delivered.
-            if matches!(body, Body::NomFunded { .. }) && !self.may_invite_unlock() {
+            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })
+                && !self.may_invite_unlock()
+            {
                 continue;
             }
             if let Err(error) = self.deliver(sequence as u64, body) {
@@ -1233,16 +1237,17 @@ impl<T: Transport> Runtime<T> {
         }
     }
 
-    /// Whether Bob may tell Alice of his entry. She then unlocks it, which
-    /// reveals `t`, and he must be able to claim: like a send that commits
-    /// funds, this waits until both nodes answer. If they come back too
-    /// late, he reclaims the entry.
+    /// Whether Bob may tell Alice of his entry, with `ShortFunded` in v1a or
+    /// `NomFunded` in v1b. She then unlocks it, which reveals `t`, and he
+    /// must be able to read `t` and take his side: like a send that commits
+    /// funds, this waits until every node of the session answers. If they
+    /// come back too late, he reclaims the entry.
     fn may_invite_unlock(&mut self) -> bool {
         match self.nodes.answer(&self.terms) {
             Ok(()) => true,
             Err(error) => {
                 self.notes.push(format!(
-                    "holding NomFunded: Alice would unlock, and a node is not ready: {error:?}"
+                    "holding the message about our entry: Alice would unlock it, and a node is not ready: {error:?}"
                 ));
                 false
             }

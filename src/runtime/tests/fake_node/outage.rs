@@ -1,4 +1,4 @@
-//! A v1b party that starts, or goes on, while one of its nodes is down.
+//! A party that starts, or goes on, while one of its nodes is down.
 
 use bitcoin::{
     Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
@@ -652,7 +652,10 @@ fn bob_does_not_invite_an_unlock_while_the_bitcoin_node_is_down() {
         let mut bob = swap.start(Role::Bob).unwrap();
         for second in [2, 63, 124] {
             let _ = bob.round(at + second);
-            assert!(noted(&mut bob, "holding NomFunded") || (journaled && second == 2));
+            assert!(
+                noted(&mut bob, "holding the message about our entry")
+                    || (journaled && second == 2)
+            );
             assert!(!swap.alice_told(id));
         }
 
@@ -661,6 +664,98 @@ fn bob_does_not_invite_an_unlock_while_the_bitcoin_node_is_down() {
             let _ = bob.round(at + second);
         }
         assert!(swap.alice_told(id), "{:?}", bob.take_notes());
+    }
+}
+
+/// The same in v1a, where Bob needs his NoM node both to read `t` and to
+/// unlock the long leg, and where Alice cannot unlock without the
+/// pre-signature in his message.
+#[test]
+fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
+    for journaled in [false, true] {
+        let at = now();
+        let node = Arc::new(Mutex::new(Node {
+            now: at as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice, mut bob) = parties(&node, &url, 1);
+        let Terms::V1a(agreement) = alice.terms.clone() else {
+            unreachable!()
+        };
+        for _ in 0..20 {
+            let _ = alice.round(at);
+            let _ = bob.round(at);
+            if !bob.journal.prepared_sends().is_empty() {
+                break;
+            }
+        }
+        let folder = bob.journal.directory().to_path_buf();
+        let id = bob.journal.prepared_sends()[0].hash;
+        let entry = EntryView {
+            id,
+            creator: agreement.bob.account,
+            token: TOKEN,
+            amount: amount_from_u128(agreement.short.amount),
+            expiration_time: agreement.short.expiry,
+            point_type: 1,
+            point_lock: agreement.short.lock_key.to_vec(),
+            destination: agreement.alice.account,
+        };
+        let live = Event::Entry {
+            leg: LegId::Short,
+            id,
+            entry: Some(entry),
+        };
+        assert!(bob.journal.record(&live, at).unwrap());
+        node.lock().unwrap().entries.insert(
+            encode::hex(&id),
+            json!({"id": encode::hex(&id), "timeLocked": encode::address(&agreement.bob.account),
+                   "tokenStandard": encode::token(&TOKEN), "amount": agreement.short.amount.to_string(),
+                   "expirationTime": agreement.short.expiry, "pointType": 1,
+                   "pointLock": STANDARD.encode(agreement.short.lock_key),
+                   "destination": encode::address(&agreement.alice.account)}),
+        );
+        if journaled {
+            let _ = bob.round(at);
+            assert!(noted(&mut bob, "sent ShortFunded"));
+        }
+        drop(bob);
+
+        // The message has not reached Alice: her mailbox is empty.
+        let mail = directory();
+        let told = || {
+            std::fs::read_dir(mail.join("to-alice"))
+                .unwrap()
+                .any(|file| {
+                    std::fs::read_to_string(file.unwrap().path())
+                        .unwrap()
+                        .contains("short_funded")
+                })
+        };
+        node.lock().unwrap().down = true;
+        let mut bob = Runtime::new(
+            SessionJournal::open(&folder).unwrap(),
+            Keystore::open(&folder).unwrap(),
+            NomClient::new(&url, Limits::default()).unwrap(),
+            None,
+            Mailbox::open(&mail, Role::Bob).unwrap(),
+        )
+        .unwrap();
+        for second in [1, 62, 123] {
+            let _ = bob.round(at + second);
+            assert!(
+                noted(&mut bob, "holding the message about our entry")
+                    || (journaled && second == 1)
+            );
+            assert!(!told());
+        }
+
+        node.lock().unwrap().down = false;
+        for second in [124, 185] {
+            let _ = bob.round(at + second);
+        }
+        assert!(told(), "{:?}", bob.take_notes());
     }
 }
 

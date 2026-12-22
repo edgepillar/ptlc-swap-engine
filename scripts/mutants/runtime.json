@@ -284,14 +284,14 @@
   {
    "id": "RG47 Bob invites an unlock while a node is down",
    "file": "src/runtime.rs",
-   "old": "                if matches!(draft, Draft::NomFunded { .. }) && !self.may_invite_unlock() {",
-   "new": "                if false {"
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
+   "new": "                if matches!(draft, Draft::ShortFunded { .. })\n                    && !self.may_invite_unlock()\n"
   },
   {
    "id": "RG48 a journaled invitation to unlock delivered while a node is down",
    "file": "src/runtime.rs",
-   "old": "            if matches!(body, Body::NomFunded { .. }) && !self.may_invite_unlock() {",
-   "new": "            if false {"
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
+   "new": "            if matches!(body, Body::ShortFunded { .. })\n                && !self.may_invite_unlock()\n"
   },
   {
    "id": "RG49 only a journaled send waits for both nodes",
@@ -328,6 +328,18 @@
    "file": "src/runtime.rs",
    "old": "                        .bitcoin_on_chain()?\n                        .transaction_depth(&send.hash)?;",
    "new": "                        .bitcoin()?\n                        .transaction_depth(&send.hash)?;"
+  },
+  {
+   "id": "RG55 Bob invites a v1a unlock while his node is down",
+   "file": "src/runtime.rs",
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
+   "new": "                if matches!(draft, Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n"
+  },
+  {
+   "id": "RG56 a journaled v1a invitation to unlock delivered while his node is down",
+   "file": "src/runtime.rs",
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
+   "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n"
   }
  ]
 }
