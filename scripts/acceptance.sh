@@ -62,6 +62,7 @@ devnet() {
   if curl -s -m 5 -H 'Content-Type: application/json' \
     -d '{"jsonrpc":"2.0","id":1,"method":"ledger.getFrontierMomentum","params":[]}' \
     "$PTLC_DEVNET_RPC" | grep -q '"result"'; then
+    "$REPO/scripts/own-devnet.sh" "$PTLC_DEVNET_RPC"
     return 0
   fi
   say "starting the devnet (fast variant)"
@@ -69,6 +70,7 @@ devnet() {
     (cd "$GO_ZENON" && FAST=1 test/devnet/build-image.sh)
   fi
   (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null)
+  "$REPO/scripts/own-devnet.sh" "$PTLC_DEVNET_RPC"
 }
 
 accounts() {

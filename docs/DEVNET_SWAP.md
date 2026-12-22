@@ -249,6 +249,8 @@ There, the parts of `live` and `all` run side by side, each on a runner and a de
 
 Each run builds the go-zenon devnet image at a pinned `dev` commit. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
 
+Before they send anything, the demo and the suites compare the first momentum behind the RPC URL with the one in the devnet's container (`scripts/own-devnet.sh`). Another node may hold the port, and its chain is not theirs to write to. `PTLC_DEVNET_ELSEWHERE=1` skips that.
+
 The script records each test binary's exit status beside its log. A suite passes only if every binary exited with 0, passed at least one test and failed none, so a binary that compiled to no tests does not count as a pass. `crash` asks for both profiles, and the harness refuses v1b without a Bitcoin node instead of skipping it. A reused `ACCEPTANCE_WORK` directory gets its regtest node started again.
 
 ## Live tests
