@@ -1206,6 +1206,27 @@ fn alice_publishes_a_v1b_unlock_her_node_took_until_the_expiry() {
     assert_eq!(late.apply(&replacement, deadline), Ok(true));
     assert!(publishes(&late, Intent::UnlockShort));
 
+    // Bob's claim in a block tells it too, also once a reorganization has
+    // taken that block away. Her own refund does not.
+    let (_, txid, vout) = funding();
+    let output = |own: Option<bool>| Event::Funding {
+        txid,
+        vout,
+        confirmations: 9,
+        spent: own.is_some(),
+        spend: own.map(|own| OutputSpend { own, depth: 1 }),
+    };
+    for (own, out) in [(false, true), (true, false)] {
+        let mut spent = tick(&prepared, deadline);
+        for event in [output(Some(own)), output(None)] {
+            assert_eq!(spent.apply(&event, deadline), Ok(true));
+            assert_eq!(spent.revealed(), out);
+        }
+        for (now, asked) in [(deadline, out), (until - 1, out), (until, false)] {
+            assert_eq!(publishes(&tick(&spent, now), Intent::UnlockShort), asked);
+        }
+    }
+
     for (role, fault) in [
         (Role::Alice, Fault::Unrequested),
         (Role::Bob, Fault::Unexpected),
@@ -1400,7 +1421,13 @@ fn bob_reclaims_the_nom_leg_unless_alice_s_unlock_was_confirmed_in_time() {
 
     let mut in_time = waiting.clone();
     in_time.apply(&nom_unlock(Some(E - 1)), T0).unwrap();
-    assert!(!publishes(&tick(&in_time, from), Intent::ReclaimShort));
+    let confirm = i64::try_from(bitcoin_agreement().timing.confirm).unwrap();
+    for (now, reclaims) in [(from + confirm - 1, false), (from + confirm, true)] {
+        assert_eq!(
+            publishes(&tick(&in_time, now), Intent::ReclaimShort),
+            reclaims
+        );
+    }
 
     // A late Unlock is refused by the contract but still reveals `t`.
     let mut late = waiting.clone();

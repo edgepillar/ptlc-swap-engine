@@ -304,6 +304,13 @@ impl Agreement {
         self.leg(leg).expiry + seconds(self.timing.skew)
     }
 
+    /// An Unlock confirmed before `E_short` has removed the short entry by
+    /// this time. If the entry is still there, a reorganization took that
+    /// Unlock away, and Bob reclaims.
+    pub fn bob_reclaims_anyway_from(&self) -> i64 {
+        self.reclaim_from(LegId::Short) + seconds(self.timing.confirm)
+    }
+
     /// Bob stops publishing the long Unlock from this time on, when the
     /// contract would refuse it.
     pub fn bob_unlock_until(&self) -> i64 {
@@ -615,6 +622,12 @@ impl BitcoinAgreement {
     /// Bob reclaims the NoM leg only from `E + skew` on.
     pub fn reclaim_from(&self) -> i64 {
         self.nom.expiry + seconds(self.timing.skew)
+    }
+
+    /// As in v1a: an Unlock confirmed before `E` has removed the entry by
+    /// this time, or a reorganization took it away.
+    pub fn bob_reclaims_anyway_from(&self) -> i64 {
+        self.reclaim_from() + seconds(self.timing.confirm)
     }
 }
 

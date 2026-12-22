@@ -12,8 +12,9 @@
 //!
 //! Timing follows the MVP plan. Alice funds only while
 //! `now < E - btc_confirm - confirm - alice_window`, Bob funds only while
-//! `now < E - confirm - alice_window`, Alice unlocks only while
-//! `now < E - confirm - skew`, and Bob reclaims only from `E + skew`. In the
+//! `now < E - confirm - alice_window`, Alice reveals `t` only while
+//! `now < E - confirm - skew`, and Bob reclaims only from `E + skew`. What
+//! v1a says of an Unlock that a reorganization drops holds here too. In the
 //! summary, `long` is the Bitcoin leg and `short` the NoM leg.
 
 use bitcoin::{
@@ -428,7 +429,9 @@ pub struct Alice {
     fund_closed: bool,
     /// `now >= alice_unlock_deadline`.
     unlock_closed: bool,
-    /// Our node took the Unlock: `t` is out.
+    /// `t` is out: our node took the Unlock, or Bob's claim, which needs
+    /// `t`, was in a block. The second tells it to a process that stopped
+    /// before it journaled the first.
     revealed: bool,
     /// `now >= E + skew`: the contract refuses an Unlock.
     unlock_over: bool,
@@ -491,8 +494,8 @@ impl Alice {
         self.unlock_over |= now >= self.agreement.reclaim_from();
     }
 
-    /// As in v1a: the Unlock goes out only before the deadline, or, once our
-    /// node took it and `t` is out, until the contract refuses it.
+    /// As in v1a: the Unlock goes out only before the deadline, or, once `t`
+    /// is out, until the contract refuses it.
     fn may_unlock(&self) -> bool {
         !self.unlock_closed || (self.revealed && !self.unlock_over)
     }
@@ -565,6 +568,7 @@ impl Alice {
                     return Err(Fault::Unrequested);
                 }
                 self.output.observe(*spent, *spend, required);
+                self.revealed |= self.output.spend.is_some_and(|spend| !spend.own);
                 Ok(())
             }
             Event::BitcoinTip { median_time } => {
@@ -817,6 +821,8 @@ pub struct Bob {
     fund_closed: bool,
     /// `now >= E + skew`.
     reclaim_open: bool,
+    /// `now >= E + skew + confirm`.
+    reclaim_anyway: bool,
     offer: Option<ClaimOffer>,
     offer_fault: Option<AbortReason>,
     /// The funding depth, capped at the required confirmations.
@@ -845,6 +851,7 @@ impl Bob {
             peer_abort: None,
             fund_closed: false,
             reclaim_open: false,
+            reclaim_anyway: false,
             offer: None,
             offer_fault: None,
             funding_depth: 0,
@@ -872,6 +879,7 @@ impl Bob {
     fn latch(&mut self, now: i64) {
         self.fund_closed |= now >= self.agreement.bob_fund_deadline();
         self.reclaim_open |= now >= self.agreement.reclaim_from();
+        self.reclaim_anyway |= now >= self.agreement.bob_reclaims_anyway_from();
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -1086,7 +1094,7 @@ impl Bob {
 
     /// As in v1a: an Unlock confirmed before `E` will be executed, while an
     /// unconfirmed one, which the node may have dropped, does not hold back
-    /// Bob's Reclaim.
+    /// Bob's Reclaim. Nor does one that the entry outlives.
     fn unlock_in_time(&self) -> bool {
         let expiry = self.agreement.nom.expiry;
         self.unlocks.iter().any(|seen| {
@@ -1127,7 +1135,7 @@ impl Bob {
                 if !self.nom_funded_sent && !self.nom.fault {
                     out.push(Action::Send(Draft::NomFunded { entry_id: id }));
                 }
-                if self.reclaim_open && !self.unlock_in_time() {
+                if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {
                     self.nom.reclaim_actions(LegId::Short, id, &mut out);
                 }
                 out.push(Action::Watch(Watch::Entry {

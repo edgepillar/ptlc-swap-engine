@@ -113,7 +113,7 @@ The MVP implements the two profiles already exercised on the RC3 devnet and regt
 
 **Alice's deadline.** Alice sends the Unlock only before `E_short - t_confirm - skew`. After that she never sends it for the first time. A late Unlock is refused, but its data still reveals `t`, so Bob could take her leg and reclaim his own. Past the deadline she waits for `E_long` or `L` and reclaims or refunds. An Unlock that her node took before the deadline has revealed `t` already: if a reorganization drops it, she sends it again until `E_short`.
 
-**Bob reacts immediately.** Bob acts on an Unlock send as soon as it appears, whatever its confirmation state, because knowing `t` never hurts him. He reclaims the short leg only after `E_short`, and only when no Unlock of it was confirmed before then.
+**Bob reacts immediately.** Bob acts on an Unlock send as soon as it appears, whatever its confirmation state, because knowing `t` never hurts him. He reclaims the short leg only after `E_short`. An Unlock that he saw with the required confirmations, from before then, holds his Reclaim back, but only until `E_short + skew + t_confirm`: an entry still there by then was not unlocked. One that he saw with fewer does not hold it back. If that Unlock stands after all, the contract executes it first and refuses his Reclaim.
 
 **Locktime type.** v1b uses a Unix-time `L`, which BIP65 compares with the median time past, so both chains share one clock domain. On regtest with current timestamps, median time past trails wall time, which only lengthens Bob's claim window. On signet a miner can push it up to two hours ahead, which the agreement's checks allow for (`docs/TESTNET_PLAN.md`, item 1). The demo mines regtest blocks with current timestamps.
 

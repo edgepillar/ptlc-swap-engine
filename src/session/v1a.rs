@@ -7,11 +7,13 @@
 //! to complete Alice's pre-signature and unlock the long leg.
 //!
 //! The timing rules are those of the MVP plan: Bob funds only while
-//! `now < E_short - confirm - alice_window`, Alice unlocks only while
+//! `now < E_short - confirm - alice_window`, Alice reveals `t` only while
 //! `now < E_short - confirm - skew`, and a funder reclaims only from
-//! `expiry + skew` on. Bob does not reclaim the short leg once an Unlock send
-//! for it was confirmed before `E_short`. A funder reports a leg as reclaimed
-//! only when the contract executed its Reclaim.
+//! `expiry + skew` on. Once `t` is out, Alice publishes a dropped Unlock
+//! again until `E_short + skew`. Bob does not reclaim the short leg once an
+//! Unlock send for it was confirmed before `E_short`, unless the entry is
+//! still there at `E_short + skew + confirm`. A funder reports a leg as
+//! reclaimed only when the contract executed its Reclaim.
 
 use ptlc_crypto_core::{
     AdaptorPoint, CompletionSecret, PreSignature, VerificationKey,
@@ -504,8 +506,12 @@ impl Alice {
         &self.agreement
     }
 
+    /// Whether `t` is out: our node took the short Unlock, or Bob used `t`,
+    /// which alone removes the long entry before we may reclaim it. The
+    /// second tells it to a process that stopped before it journaled the
+    /// first.
     pub(super) fn revealed(&self) -> bool {
-        self.revealed
+        self.revealed || self.long.presence == Presence::Gone
     }
 
     fn latch(&mut self, now: i64) {
@@ -517,11 +523,11 @@ impl Alice {
     }
 
     /// Whether the short Unlock may go out. It reveals `t`, so it does only
-    /// before the deadline. Once our node took it, `t` is out and silence
-    /// protects nothing: if a reorganization drops the Unlock, it goes out
-    /// again until the contract refuses it.
+    /// before the deadline. Once `t` is out, silence protects nothing: if a
+    /// reorganization drops the Unlock, it goes out again until the contract
+    /// refuses it.
     fn may_unlock(&self) -> bool {
-        !self.unlock_closed || (self.revealed && !self.unlock_over)
+        !self.unlock_closed || (self.revealed() && !self.unlock_over)
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -761,6 +767,8 @@ pub struct Bob {
     fund_closed: bool,
     /// `now >= E_short + skew`.
     reclaim_open: bool,
+    /// `now >= E_short + skew + confirm`.
+    reclaim_anyway: bool,
     /// `now >= E_long + skew`.
     unlock_closed: bool,
     long: Received,
@@ -781,6 +789,7 @@ impl Bob {
             peer_abort: None,
             fund_closed: false,
             reclaim_open: false,
+            reclaim_anyway: false,
             unlock_closed: false,
             long: Received::default(),
             short: Funded::default(),
@@ -798,6 +807,7 @@ impl Bob {
         let agreement = &self.agreement;
         self.fund_closed |= now >= agreement.bob_fund_deadline();
         self.reclaim_open |= now >= agreement.reclaim_from(LegId::Short);
+        self.reclaim_anyway |= now >= agreement.bob_reclaims_anyway_from();
         self.unlock_closed |= now >= agreement.bob_unlock_until();
     }
 
@@ -1016,7 +1026,9 @@ impl Bob {
     }
 
     /// An Unlock send confirmed before `E_short` will be executed, so Bob
-    /// does not reclaim once he has seen one.
+    /// does not reclaim once he has seen one, unless the entry outlives it:
+    /// then a reorganization deeper than the agreed confirmations took the
+    /// Unlock away.
     ///
     /// An unconfirmed one does not hold him back: the node may have dropped
     /// it. The runtime publishes his Reclaim only once its frontier momentum
@@ -1066,7 +1078,7 @@ impl Bob {
                 if self.short_pre_signature.is_none() && !self.short.fault {
                     out.push(Action::Send(Draft::ShortFunded { entry_id: short_id }));
                 }
-                if self.reclaim_open && !self.unlock_in_time() {
+                if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {
                     self.short.reclaim_actions(LegId::Short, short_id, &mut out);
                 }
                 out.push(Action::Watch(Watch::Entry {

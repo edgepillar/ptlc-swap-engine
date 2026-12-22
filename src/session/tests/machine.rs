@@ -483,6 +483,15 @@ fn alice_publishes_an_unlock_her_node_took_until_the_expiry() {
     assert_eq!(late.apply(&replacement, deadline), Ok(true));
     assert!(publishes(&late, Intent::UnlockShort));
 
+    // Bob's use of `t` tells it too: only his Unlock removes the long entry
+    // before she may reclaim it.
+    let mut used = tick(&prepared, deadline);
+    assert_eq!(used.apply(&gone(LegId::Long), deadline), Ok(true));
+    assert!(used.revealed());
+    assert!(publishes(&used, Intent::UnlockShort));
+    assert!(publishes(&tick(&used, until - 1), Intent::UnlockShort));
+    assert!(!publishes(&tick(&used, until), Intent::UnlockShort));
+
     // Without an Unlock nothing is out, and Bob's reveals nothing.
     for (role, steps, fault) in [
         (Role::Alice, 8, Fault::Unrequested),
@@ -610,9 +619,17 @@ fn bob_reclaims_unless_an_unlock_was_confirmed_in_time() {
     assert!(publishes(&dropped, Intent::ReclaimShort));
     assert!(publishes(&dropped, Intent::UnlockLong));
 
+    // One confirmed in time removes the entry soon. If it is still there
+    // `confirm` seconds later, a deep reorganization took the Unlock away.
     let mut in_time = unconfirmed.clone();
     in_time.apply(&short_unlock(Some(E_SHORT - 1)), T0).unwrap();
-    assert!(!publishes(&tick(&in_time, from), Intent::ReclaimShort));
+    let confirm = i64::try_from(agreement().timing.confirm).unwrap();
+    for (now, reclaims) in [(from + confirm - 1, false), (from + confirm, true)] {
+        assert_eq!(
+            publishes(&tick(&in_time, now), Intent::ReclaimShort),
+            reclaims
+        );
+    }
 
     // A late Unlock is refused by the contract but still reveals `t`.
     let mut late = unconfirmed.clone();

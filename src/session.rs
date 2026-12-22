@@ -464,8 +464,8 @@ impl Session {
         }
     }
 
-    /// Whether our node took Alice's Unlock, so that `t` is out. Never for
-    /// Bob, whose own Unlock reveals nothing.
+    /// Whether Alice's `t` is known to be out: our node took her Unlock, or
+    /// Bob used `t`. Never for Bob, whose own Unlock reveals nothing.
     pub fn revealed(&self) -> bool {
         match self {
             Self::Alice(alice) => alice.revealed(),

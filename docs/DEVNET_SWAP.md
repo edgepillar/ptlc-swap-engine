@@ -122,7 +122,7 @@ When the peer's address is known, add `--accept-from IP` (several separated by c
 A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. A `bitcoind` that has stopped leaves no cookie file: that counts as a node error, not as a wrong option. Other errors stop `run`; a restart resumes from the journal.
 
 The session decides with the local clock. Two NoM sends also wait for the chain's own clock, the frontier momentum's timestamp, because the contract judges each send by the momentum that confirms it:
-- **Reclaim.** A Reclaim goes out only once the chain has reached the entry's expiry. A local clock that runs ahead therefore cannot send a Reclaim that the contract refuses. Bob holds back his Reclaim only for an Unlock that has the agreement's `confirmations`, from a momentum before the expiry. One he saw with fewer does not hold it back: the node may have dropped it. If it stands after all, the contract refuses the Reclaim.
+- **Reclaim.** A Reclaim goes out only once the chain has reached the entry's expiry. A local clock that runs ahead therefore cannot send a Reclaim that the contract refuses. Bob holds back his Reclaim only for an Unlock that has the agreement's `confirmations`, from a momentum before the expiry. One he saw with fewer does not hold it back: the node may have dropped it. If it stands after all, the contract refuses the Reclaim. If the entry is still there `skew + confirm` after the expiry, he reclaims it in any case.
 - **Alice's Unlock.** Alice's Unlock reveals `t`. It goes out only while the chain is still before her unlock deadline, including after a restart. A local clock that runs behind therefore cannot publish it too late. Once her node has taken it, `t` is out: if a reorganization then drops the Unlock, it goes out again until the chain reaches the expiry.
 
 The same clock shows whether the NoM node follows its chain. While its newest momentum is more than `confirm + skew` older than the local clock, a party sends no Create, no Bitcoin funding and no first Unlock, and Bob does not tell Alice of his entry. The note says `NomBehind`, or how old the momentum is. Check that the node has peers and is synced, and that the local clock is right. Claims, refunds and Reclaims still go out.
@@ -138,6 +138,7 @@ The timing rules come from the agreement:
 | Alice unlocks the short leg only before | `E_short - confirm - skew` |
 | Alice publishes an Unlock that her node took and then lost again until | `E_short` |
 | Each funder reclaims from | `expiry + skew` |
+| Bob reclaims even if he saw an Unlock confirmed in time, once the entry is still there at | `E_short + skew + confirm` |
 | Bob unlocks the long leg until | `E_long + skew` |
 
 ## 5. Stop and restart
