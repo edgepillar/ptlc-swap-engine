@@ -802,7 +802,7 @@ impl<T: Transport> Runtime<T> {
                     return Ok(false);
                 }
                 if matches!(draft, Draft::Offer | Draft::Accept)
-                    && !self.unlock_can_pay(&format!("{draft:?}"))?
+                    && !self.unlock_can_pay(&format!("{draft:?}"), 2)?
                 {
                     return Ok(false);
                 }
@@ -1768,7 +1768,7 @@ impl<T: Transport> Runtime<T> {
         if self.reorganization_holds(publish)? {
             return Ok(false);
         }
-        if commits && !self.unlock_can_pay(&format!("{intent:?}"))? {
+        if commits && !self.may_lock(intent)? {
             return Ok(false);
         }
         if on_bitcoin(intent) {
@@ -1893,6 +1893,9 @@ impl<T: Transport> Runtime<T> {
         // ends the leg.
         let pays_back = matches!(publish, Publish::Create { .. }) && !commits;
         if held.is_none() && !pays_back && self.reorganization_holds(publish)? {
+            return Ok(false);
+        }
+        if held.is_none() && commits && !self.may_lock(intent)? {
             return Ok(false);
         }
         let refused = self.attempt(intent, old).refused;

@@ -259,6 +259,9 @@ pub(super) struct UnlockPrice {
     works: bool,
     /// The base plasma of the Unlock.
     base: u64,
+    /// How many times the price that the newest momentum sets it could pay:
+    /// not even once, once, or at least twice.
+    now: u64,
 }
 
 impl<T: Transport> Runtime<T> {
@@ -270,14 +273,19 @@ impl<T: Transport> Runtime<T> {
     }
 
     /// Whether the account can pay for this party's Unlock as
-    /// [`min_unlock_price`](Self::min_unlock_price) asks. The party has to
-    /// know before `step`, which commits it to the swap: once its funds are
-    /// locked, the peer chooses when to fill the momentums.
-    pub(super) fn unlock_can_pay(&mut self, step: &str) -> Result<bool, RuntimeError> {
+    /// [`min_unlock_price`](Self::min_unlock_price) asks, and `least` times the
+    /// price of now. The party has to know before `step`, which commits it to
+    /// the swap: once its funds are locked, the peer chooses when to fill the
+    /// momentums. Someone who keeps the prices up for good would hold back
+    /// every Unlock that pays less, and can only do so to those who lock funds
+    /// all the same.
+    pub(super) fn unlock_can_pay(&mut self, step: &str, least: u64) -> Result<bool, RuntimeError> {
         let Some(price) = self.unlock_price()? else {
             return Ok(true);
         };
-        let UnlockPrice { times, works, base } = price;
+        let UnlockPrice {
+            times, works, base, ..
+        } = price;
         let asked = self.min_unlock_price;
         if times < asked {
             let plasma = asked.saturating_add(2).saturating_mul(base);
@@ -285,6 +293,13 @@ impl<T: Transport> Runtime<T> {
                 "holding {step}: with the QSR fused for this account, its Unlock would pay \
                  {times} times the least price, not {asked}; {} fused QSR are enough",
                 plasma.div_ceil(PLASMA_PER_QSR)
+            ));
+            return Ok(false);
+        }
+        if price.now < least {
+            self.notes.push(format!(
+                "holding {step}: plasma is expensive now, and this party's Unlock could not pay \
+                 {least} times its price; wait, or fuse QSR for the account"
             ));
             return Ok(false);
         }
@@ -297,6 +312,15 @@ impl<T: Transport> Runtime<T> {
             ));
         }
         Ok(true)
+    }
+
+    /// As [`unlock_can_pay`](Self::unlock_can_pay), before `intent` locks this
+    /// party's own funds. Bob's are the second. By then Alice waits for them, or
+    /// for her entry to expire. So a price that has risen since his first
+    /// message holds him back only if his Unlock could not go out at all.
+    pub(super) fn may_lock(&mut self, intent: Intent) -> Result<bool, RuntimeError> {
+        let least = if intent == Intent::CreateShort { 1 } else { 2 };
+        self.unlock_can_pay(&format!("{intent:?}"), least)
     }
 
     /// `None` if the party has no NoM Unlock, as Bob in v1b.
@@ -317,10 +341,19 @@ impl<T: Transport> Runtime<T> {
         let pays = quote
             .in_full(Prices::LEAST, pow::MAX_DIFFICULTY, None)
             .ok_or(NomError::Response)?;
+        let prices = node.frontier_momentum()?.prices;
+        let (base, fused) = (quote.base, quote.available);
+        let once = plasma::least_work(prices, base, fused, None);
+        let twice = plasma::twice_the_price(prices, base, fused, pow::NODE_LIMIT);
+        let works = |work: Option<u64>| work.is_some_and(|work| work <= pow::MAX_DIFFICULTY);
         Ok(Some(UnlockPrice {
             times: pays.plasma() / quote.base,
             works: pays.difficulty > 0,
             base: quote.base,
+            now: match works(twice.map(|twice| twice.difficulty)) {
+                true => 2,
+                false => works(once).into(),
+            },
         }))
     }
 
