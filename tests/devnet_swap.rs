@@ -30,7 +30,7 @@ use std::{
     path::PathBuf,
     process::{self, Command},
     sync::{
-        LazyLock, Mutex,
+        LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     thread::{self, sleep},
@@ -70,6 +70,11 @@ const ONE: u128 = 100_000_000;
 const CONTRACT_RECEIVE: u64 = 5;
 const POLL: Duration = Duration::from_secs(2);
 static DEVNET: Mutex<()> = Mutex::new(());
+
+/// The lock, also after a test that failed with it: the others still run.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn unix_now() -> i64 {
     SystemTime::now()
@@ -421,7 +426,7 @@ fn round<T: Transport>(name: &str, runtime: &mut Runtime<T>) -> Progress {
     let progress = runtime.round(unix_now()).unwrap();
     for note in runtime.take_notes() {
         println!("{name}: {note}");
-        NOTES.lock().unwrap().push(format!("{name}: {note}"));
+        lock(&NOTES).push(format!("{name}: {note}"));
     }
     progress
 }
@@ -711,7 +716,7 @@ impl Drop for Paused {
 /// What follows `start` in the first note of the running test that starts
 /// with it.
 fn noted(start: &str) -> Option<String> {
-    let notes = NOTES.lock().unwrap();
+    let notes = lock(&NOTES);
     notes
         .iter()
         .find_map(|note| note.strip_prefix(start))
@@ -732,7 +737,7 @@ fn attempt(name: &str, runtime: &mut Runtime<Mailbox>) -> Option<Progress> {
     for note in runtime.take_notes() {
         let note = format!("{name}: {note}");
         log(&note);
-        NOTES.lock().unwrap().push(note);
+        lock(&NOTES).push(note);
     }
     match result {
         Ok(progress) => Some(progress),
@@ -783,7 +788,7 @@ fn finish(swap: &mut Swap, bob: &mut Runtime<Mailbox>) -> (Progress, Progress) {
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn both_parties_settle() {
-    let _devnet = DEVNET.lock().unwrap();
+    let _devnet = lock(&DEVNET);
     let (alice, bob, _) = run(propose(), |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
@@ -792,7 +797,7 @@ fn both_parties_settle() {
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn alice_reclaims_when_bob_never_funds() {
-    let _devnet = DEVNET.lock().unwrap();
+    let _devnet = lock(&DEVNET);
     // Bob accepts and then disappears.
     let (alice, _, swap) = run(
         propose(),
@@ -826,7 +831,7 @@ fn alice_reclaims_when_bob_never_funds() {
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn alice_does_not_unlock_after_her_deadline_and_both_reclaim() {
-    let _devnet = DEVNET.lock().unwrap();
+    let _devnet = lock(&DEVNET);
     let swap = propose();
     let late = swap.agreement.alice_unlock_deadline() + 5;
     let root = swap.mailbox.clone();
@@ -846,8 +851,8 @@ fn alice_does_not_unlock_after_her_deadline_and_both_reclaim() {
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn a_refused_block_is_replaced_and_the_swap_settles() {
-    let _devnet = DEVNET.lock().unwrap();
-    NOTES.lock().unwrap().clear();
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
     let mut swap = propose();
     // Alice's first block, her long Create, pays one unit of plasma, so the
     // node refuses it until the runtime replaces it.
@@ -855,7 +860,7 @@ fn a_refused_block_is_replaced_and_the_swap_settles() {
     let (alice, bob, _) = run(swap, |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
-    let notes = NOTES.lock().unwrap();
+    let notes = lock(&NOTES);
     assert!(
         notes
             .iter()
@@ -867,8 +872,8 @@ fn a_refused_block_is_replaced_and_the_swap_settles() {
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn a_party_without_fused_plasma_pays_with_work() {
-    let _devnet = DEVNET.lock().unwrap();
-    NOTES.lock().unwrap().clear();
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
     // A new Bob holds only the QSR for his leg and never fuses plasma, so
     // each of his blocks pays with proof of work: the receive of his QSR, his
     // short Create, his long Unlock and the receive of his payout.
@@ -895,7 +900,7 @@ fn a_party_without_fused_plasma_pays_with_work() {
     let (alice, bob, _) = run(propose_to(bob_seed, windows), |mailbox| mailbox, |_| false);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob.unwrap()), (LegEnd::Redeemed, LegEnd::Redeemed));
-    let notes = NOTES.lock().unwrap();
+    let notes = lock(&NOTES);
     let worked = notes
         .iter()
         .filter(|note| note.starts_with("bob: paid with proof of work"))
@@ -914,8 +919,8 @@ fn a_party_without_fused_plasma_pays_with_work() {
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn bob_learns_t_from_a_proxy_unlock_by_another_account() {
-    let _devnet = DEVNET.lock().unwrap();
-    NOTES.lock().unwrap().clear();
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
     // The relayer's search can take a minute on a slow machine.
     let windows = Windows {
         confirmations: 1,
@@ -1001,8 +1006,8 @@ fn bob_learns_t_from_a_proxy_unlock_by_another_account() {
 #[test]
 #[ignore = "splits a local go-zenon devnet; see the module documentation"]
 fn an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again() {
-    let _devnet = DEVNET.lock().unwrap();
-    NOTES.lock().unwrap().clear();
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
     let contract_from = contract_height();
     let mut swap = propose_with(Windows {
         confirmations: 3,
@@ -1024,7 +1029,7 @@ fn an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again() {
     let split = Split::new(2);
     assert!(unix_now() < deadline - 20, "the split took too long");
     let mut unlock = None;
-    let held = loop {
+    let confirmed = loop {
         attempt("alice", &mut swap.alice);
         attempt("bob", &mut bob);
         if unlock.is_none()
@@ -1056,17 +1061,24 @@ fn an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again() {
         assert!(unix_now() < latest, "the other side did not get ahead");
         sleep(POLL);
     }
-    drop(still);
     drop(split);
+    // The pillar would add momentums to its own branch until the nodes have
+    // found each other, and the Unlock could reach the agreed depth there.
+    let taken = Some(confirmed.momentum_hash);
+    while client.momentum_hash_at(confirmed.momentum_height).unwrap() == taken {
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        assert!(
+            unix_now() < swap.agreement.short.expiry,
+            "the momentum with the Unlock was not rolled back"
+        );
+        sleep(POLL);
+    }
+    drop(still);
 
     let (alice, bob) = finish(&mut swap, &mut bob);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
-    assert_ne!(
-        client.momentum_hash_at(held.momentum_height).unwrap(),
-        Some(held.momentum_hash),
-        "the momentum with the Unlock was not rolled back"
-    );
     assert!(contract_rules_hold(contract_from) >= 2);
 }
 
@@ -1076,8 +1088,8 @@ fn an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again() {
 #[test]
 #[ignore = "splits a local go-zenon devnet; see the module documentation"]
 fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
-    let _devnet = DEVNET.lock().unwrap();
-    NOTES.lock().unwrap().clear();
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
     let contract_from = contract_height();
     let mut swap = propose_with(Windows {
         short_after: 420,

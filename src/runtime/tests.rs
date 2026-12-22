@@ -2213,6 +2213,22 @@ mod fake_node {
         }
     }
 
+    /// Run both parties at time `at` until `done`.
+    fn run_until(
+        (alice, bob): (&mut Runtime<Mailbox>, &mut Runtime<Mailbox>),
+        at: i64,
+        done: impl Fn(&Runtime<Mailbox>, &Runtime<Mailbox>) -> bool,
+    ) {
+        for _ in 0..30 {
+            if done(alice, bob) {
+                return;
+            }
+            let _ = bob.round(at);
+            let _ = alice.round(at);
+        }
+        panic!("{:?} {:?}", alice.take_notes(), bob.take_notes());
+    }
+
     fn serve(node: Arc<Mutex<Node>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

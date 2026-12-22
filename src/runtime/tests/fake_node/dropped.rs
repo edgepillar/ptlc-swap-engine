@@ -456,10 +456,9 @@ fn two_sends_dropped_together_are_both_replaced() {
         at,
         ..
     } = V1a::entry_is_live();
-    while !alice.session().revealed() {
-        let _ = bob.round(at);
-        let _ = alice.round(at);
-    }
+    run_until((&mut alice, &mut bob), at, |alice, _| {
+        alice.session().revealed()
+    });
     let unlock = alice.journal.prepared_sends().last().unwrap().clone();
     assert_eq!(unlock.intent, Intent::UnlockShort);
     let data: Value = serde_json::from_slice(&unlock.signed).unwrap();
@@ -872,10 +871,9 @@ fn no_create_goes_out_after_a_deeper_reorganization() {
         let at = now();
         let create = Publish::Create { leg: LegId::Short };
         bob.withhold(Intent::CreateShort);
-        while !bob.session().actions().contains(&Action::Publish(create)) {
-            let _ = alice.round(at);
-            let _ = bob.round(at);
-        }
+        run_until((&mut alice, &mut bob), at, |_, bob| {
+            bob.session().actions().contains(&Action::Publish(create))
+        });
         bob.withheld.clear();
         if journaled {
             let (block, signed) = bob.build_block(create).unwrap();
