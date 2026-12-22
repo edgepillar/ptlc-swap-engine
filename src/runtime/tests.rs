@@ -1164,7 +1164,7 @@ mod unlocks {
         nom::{
             Address, PLASMA_CONTRACT, PTLC_CONTRACT,
             abi::{self, PointType},
-            client::ObservedBlock,
+            client::{Confirmation, ObservedBlock},
             encode,
         },
         runtime::unlock_event,
@@ -1201,6 +1201,29 @@ mod unlocks {
         }
     }
 
+    /// Bob learns `t` from an Unlock at any depth. It counts as confirmed,
+    /// which holds back his Reclaim, only once no shallower reorganization
+    /// can drop it.
+    #[test]
+    fn an_unlock_counts_as_confirmed_at_the_agreed_depth() {
+        let data = abi::unlock(&SHORT_ID, PointType::Bip340, &[0x55; 64]).unwrap();
+        let mut unlock = send(ALICE_ACCOUNT, PTLC_CONTRACT, &data);
+        for (confirmations, expected) in [(None, None), (Some(1), None), (Some(2), Some(1_000))] {
+            unlock.confirmation = confirmations.map(|confirmations| Confirmation {
+                confirmations,
+                momentum_height: 10,
+                momentum_hash: [0x10; 32],
+                momentum_timestamp: 1_000,
+            });
+            match unlock_event(LegId::Short, &SHORT_ID, &unlock, 2) {
+                Some(Event::UnlockSend { confirmed_at, .. }) => {
+                    assert_eq!(confirmed_at, expected, "{confirmations:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     /// A ProxyUnlock may come from any account, so the runtime reports it
     /// whoever sent it; the session decides whether it pays Alice.
     #[test]
@@ -1213,7 +1236,7 @@ mod unlocks {
             abi::proxy_unlock(&SHORT_ID, &ALICE_ACCOUNT, PointType::Bip340, &witness).unwrap();
         let unlock = abi::unlock(&SHORT_ID, PointType::Bip340, &witness).unwrap();
         let event =
-            |from, to, data: &[u8]| unlock_event(LegId::Short, &SHORT_ID, &send(from, to, data));
+            |from, to, data: &[u8]| unlock_event(LegId::Short, &SHORT_ID, &send(from, to, data), 1);
         assert_eq!(sender(event(relayer, PTLC_CONTRACT, &proxy)), Some(relayer));
         assert_eq!(
             sender(event(ALICE_ACCOUNT, PTLC_CONTRACT, &proxy)),
@@ -1233,7 +1256,7 @@ mod unlocks {
         // the same fields is no unlock.
         for block_type in [1, 3, 4, 5] {
             let block = block(block_type, relayer, PTLC_CONTRACT, &proxy);
-            assert!(unlock_event(LegId::Short, &SHORT_ID, &block).is_none());
+            assert!(unlock_event(LegId::Short, &SHORT_ID, &block, 1).is_none());
         }
     }
 }
@@ -1930,6 +1953,7 @@ mod payouts {
 /// Runtimes against a fake NoM node that answers their JSON-RPC calls: a
 /// stream of payouts, blocks held in the pool, and the contract's chain.
 mod fake_node {
+    mod dropped;
     mod outage;
 
     use std::{
@@ -2007,6 +2031,9 @@ mod fake_node {
         asked: Vec<String>,
         /// Whether the node answers every call with an error.
         down: bool,
+        /// Whether the node takes each published block and loses it at once,
+        /// as in a reorganization before anyone reads it back.
+        loses: bool,
     }
 
     impl Node {
@@ -2092,6 +2119,7 @@ mod fake_node {
                         .collect();
                     json!({"list": list, "count": list.len()})
                 }
+                "ledger.publishRawTransaction" if self.loses => Value::Null,
                 "ledger.publishRawTransaction" if self.pool_only => {
                     let block = params[0].clone();
                     if self.evicted.iter().any(|hash| block["hash"] == *hash)

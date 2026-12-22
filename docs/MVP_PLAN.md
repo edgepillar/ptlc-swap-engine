@@ -104,16 +104,16 @@ The MVP implements the two profiles already exercised on the RC3 devnet and regt
 - A delayed contract receive keeps the momentum that confirmed the send (`zenon/mock/ptlc_delayed_receive_test.go`). Deadlines therefore apply to when the send is confirmed.
 
 **Margins.** The state machine enforces these rules with configured margins:
-- `t_confirm` is the worst-case time for a send to reach the required confirmations.
+- `t_confirm` is the worst-case time for a send to reach the required confirmations, publishing it again after a shallower reorganization included.
 - `skew` bounds the clock difference between the local host and the chain timestamps.
 
 **Bob funds only if** both conditions hold:
 - `now + t_confirm + alice_window < E_short`, and
 - `E_short + t_confirm + bob_window <= E_long` for v1a, or `E_short + btc_claim_window <= L` for v1b.
 
-**Alice's deadline.** Alice sends the Unlock only before `E_short - t_confirm - skew`. After that she never sends it. A late Unlock is refused, but its data still reveals `t`, so Bob could take her leg and reclaim his own. Past the deadline she waits for `E_long` or `L` and reclaims or refunds.
+**Alice's deadline.** Alice sends the Unlock only before `E_short - t_confirm - skew`. After that she never sends it for the first time. A late Unlock is refused, but its data still reveals `t`, so Bob could take her leg and reclaim his own. Past the deadline she waits for `E_long` or `L` and reclaims or refunds. An Unlock that her node took before the deadline has revealed `t` already: if a reorganization drops it, she sends it again until `E_short`.
 
-**Bob reacts immediately.** Bob acts on an Unlock send as soon as it appears, whatever its confirmation state, because knowing `t` never hurts him. He reclaims the short leg only after `E_short`, and only when no Unlock send for it exists.
+**Bob reacts immediately.** Bob acts on an Unlock send as soon as it appears, whatever its confirmation state, because knowing `t` never hurts him. He reclaims the short leg only after `E_short`, and only when no Unlock of it was confirmed before then.
 
 **Locktime type.** v1b uses a Unix-time `L`, which BIP65 compares with the median time past, so both chains share one clock domain. On regtest with current timestamps, median time past trails wall time, which only lengthens Bob's claim window. On signet a miner can push it up to two hours ahead, which the agreement's checks allow for (`docs/TESTNET_PLAN.md`, item 1). The demo mines regtest blocks with current timestamps.
 

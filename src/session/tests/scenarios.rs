@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::{
-    sim::{Outcome, Rng, Sim},
+    sim::{Offline, Outcome, Reorgs, Rng, STEP, Sim},
     *,
 };
 use crate::session::{
@@ -133,6 +133,95 @@ fn bob_reclaims_after_the_node_drops_alices_unlock() {
         sim.summary(Role::Alice),
         done(LegEnd::Redeemed, LegEnd::Reclaimed)
     );
+}
+
+/// Alice's unlock deadline in the fixture agreement, computed once, as
+/// [`bob_fund_deadline`].
+fn alice_unlock_deadline() -> i64 {
+    static DEADLINE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *DEADLINE.get_or_init(|| agreement().alice_unlock_deadline())
+}
+
+/// Alice publishes her Unlock in one of the last rounds before her deadline.
+/// Bob reads `t` in it, and a reorganization shallower than the agreement's
+/// confirmations drops it, mostly after the deadline. Her node had taken it,
+/// so `t` is out: she publishes it again, and both legs settle. She does the
+/// same after a crash before she journaled that the node took it, if the
+/// restarted process still finds it there, and after a time away, if she is
+/// back early enough for it to be confirmed before the expiry.
+#[test]
+fn a_dropped_unlock_goes_out_again_past_alice_s_deadline() {
+    let late: [Offline; 3] = [
+        |actions, now| unlocks(actions) && now < alice_unlock_deadline() - 30,
+        |actions, now| unlocks(actions) && now < alice_unlock_deadline() - 20,
+        |actions, now| unlocks(actions) && now < alice_unlock_deadline() - 10,
+    ];
+    let timing = agreement().timing;
+    let away = alice_away(E_SHORT, timing.confirm, timing.skew);
+    let mut dropped = 0;
+    for (offline, then, seed) in dropped_unlock_runs(late) {
+        let crash = then == Then::Crashes;
+        let mut sim = Sim::new(START);
+        sim.alice.offline = offline;
+        sim.alice.crash_unrecorded = crash;
+        sim.alice.pause = (then == Then::Leaves).then_some(away);
+        sim.chain.reorgs = Some(Reorgs {
+            rng: Rng::new(seed),
+            one_in: 1,
+            after: if crash { (11, 30) } else { (1, 30) },
+        });
+        sim.run(UNTIL);
+        let context = format!("seed {seed}, then {then:?}");
+        assert!(sim.done(), "{context}: unfinished at {}", sim.now);
+        assert!(sim.chain.entries.is_empty(), "{context}");
+        assert_eq!(
+            [ALICE_ACCOUNT, BOB_ACCOUNT].map(|creator| leg_outcome(&sim, creator)),
+            [Some(Outcome::Unlocked); 2],
+            "{context}: long and short"
+        );
+        let settled = done(LegEnd::Redeemed, LegEnd::Redeemed);
+        assert_eq!(sim.summary(Role::Alice), settled, "{context}");
+        assert_eq!(sim.summary(Role::Bob), settled, "{context}");
+        assert_eq!(sim.alice.restarts, usize::from(crash), "{context}");
+        dropped += usize::from(sim.chain.dropped_past(alice_unlock_deadline()));
+    }
+    assert!(
+        dropped >= 18,
+        "{dropped} reorganizations after the deadline"
+    );
+}
+
+pub(super) fn unlocks(actions: &[Action]) -> bool {
+    actions
+        .iter()
+        .any(|action| matches!(action, Action::Publish(Publish::Unlock { .. })))
+}
+
+/// What Alice does right after she published her Unlock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Then {
+    Stays,
+    Crashes,
+    /// She is away from her deadline on, as [`alice_away`] says.
+    Leaves,
+}
+
+/// How long Alice waits with her Unlock, what she does then, and a seed.
+pub(super) fn dropped_unlock_runs(late: [Offline; 3]) -> Vec<(Offline, Then, u64)> {
+    let mut runs = Vec::new();
+    for offline in late {
+        for then in [Then::Stays, Then::Crashes, Then::Leaves] {
+            runs.extend((1..=4).map(|seed| (offline, then, seed)));
+        }
+    }
+    runs
+}
+
+/// From Alice's unlock deadline until the last round in which an Unlock she
+/// publishes is confirmed before the `expiry`.
+pub(super) fn alice_away(expiry: i64, confirm: u64, skew: u64) -> (i64, i64) {
+    let [confirm, skew] = [confirm, skew].map(|time| i64::try_from(time).unwrap());
+    (expiry - confirm - skew, expiry - confirm - STEP)
 }
 
 #[test]
@@ -300,7 +389,10 @@ fn leg_outcome(sim: &Sim, funder: Address) -> Option<Outcome> {
 /// - for each party, possibly a pause: either up to 3,000 s anywhere, or one
 ///   that ends around Alice's unlock deadline or Bob's funding deadline, so
 ///   the delayed action races the expiry;
-/// - for each party, possibly a crash after one of its first journal writes.
+/// - for each party, possibly a crash after one of its first journal writes;
+/// - in half of the runs, a reorganization for every other send, which drops
+///   it up to 30 s after its publication. An Unlock whose sender is away is
+///   dropped only if the sender is back in time to publish it again.
 ///
 /// Every run must finish with nothing left in the contract. A leg must be
 /// unlocked exactly when the other one is: neither party may pay without
@@ -338,11 +430,23 @@ fn random_schedules_keep_the_swap_atomic() {
                 sim.runtime(role).crash_at = Some(usize::try_from(rng.range(1, 16)).unwrap());
             }
         }
+        if rng.one_in(2) {
+            sim.chain.reorgs = Some(Reorgs {
+                rng: Rng::new(seed ^ 0x4e0f),
+                one_in: 2,
+                after: (1, 30),
+            });
+        }
         sim.run(E_LONG + 5_000);
 
         let context = format!(
-            "seed {seed}: start {start}, messages up to {most} s, pauses {:?} {:?}, crashes {:?} {:?}",
-            sim.alice.pause, sim.bob.pause, sim.alice.crash_at, sim.bob.crash_at
+            "seed {seed}: start {start}, messages up to {most} s, pauses {:?} {:?}, crashes {:?} \
+             {:?}, reorganizations {}",
+            sim.alice.pause,
+            sim.bob.pause,
+            sim.alice.crash_at,
+            sim.bob.crash_at,
+            sim.chain.reorgs.is_some()
         );
         // Alice may start too late to fund. Then she sends no Offer, and Bob
         // has no session to start.

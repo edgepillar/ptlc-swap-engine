@@ -428,6 +428,10 @@ pub struct Alice {
     fund_closed: bool,
     /// `now >= alice_unlock_deadline`.
     unlock_closed: bool,
+    /// Our node took the Unlock: `t` is out.
+    revealed: bool,
+    /// `now >= E + skew`: the contract refuses an Unlock.
+    unlock_over: bool,
     /// The tip's median time past exceeds `L`.
     refund_open: bool,
     fund: BitcoinSend,
@@ -452,6 +456,8 @@ impl Alice {
             peer_abort: None,
             fund_closed: false,
             unlock_closed: false,
+            revealed: false,
+            unlock_over: false,
             refund_open: false,
             fund: BitcoinSend::default(),
             funding: None,
@@ -475,9 +481,20 @@ impl Alice {
         self.funding.as_ref().map(|(bytes, _)| bytes.as_slice())
     }
 
+    pub(super) fn revealed(&self) -> bool {
+        self.revealed
+    }
+
     fn latch(&mut self, now: i64) {
         self.fund_closed |= now >= self.agreement.alice_fund_deadline();
         self.unlock_closed |= now >= self.agreement.alice_unlock_deadline();
+        self.unlock_over |= now >= self.agreement.reclaim_from();
+    }
+
+    /// As in v1a: the Unlock goes out only before the deadline, or, once our
+    /// node took it and `t` is out, until the contract refuses it.
+    fn may_unlock(&self) -> bool {
+        !self.unlock_closed || (self.revealed && !self.unlock_over)
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -522,6 +539,11 @@ impl Alice {
                 intent: Intent::UnlockShort,
                 momentum_timestamp,
             } => self.unlock.confirm(*momentum_timestamp),
+            Event::Revealed if self.unlock.hash.is_none() => Err(Fault::Unrequested),
+            Event::Revealed => {
+                self.revealed = true;
+                Ok(())
+            }
             Event::BitcoinTx {
                 intent: Intent::FundBitcoin,
                 confirmations,
@@ -714,7 +736,8 @@ impl Alice {
                         entry_id: id,
                         witness: UnlockWitness::Scalar,
                     };
-                    if !self.unlock_closed {
+                    let open = self.may_unlock();
+                    if open {
                         out.push(Action::Publish(publish));
                     }
                     if let Some(hash) = prepared {
@@ -723,7 +746,7 @@ impl Alice {
                             hash,
                         }));
                     }
-                    if !self.unlock_closed || prepared.is_some() {
+                    if open || prepared.is_some() {
                         out.push(Action::Watch(Watch::Entry {
                             leg: LegId::Short,
                             id,

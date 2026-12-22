@@ -454,6 +454,46 @@ fn alice_unlocks_only_before_her_unlock_deadline() {
     );
 }
 
+/// Once Alice's node took her Unlock, `t` is out. If a reorganization drops
+/// the Unlock past her deadline, she publishes it again, under a replacement
+/// too, until the contract refuses it.
+#[test]
+fn alice_publishes_an_unlock_her_node_took_until_the_expiry() {
+    let agreement = agreement();
+    let deadline = agreement.alice_unlock_deadline();
+    let until = agreement.reclaim_from(LegId::Short);
+    let prepared = advanced(Role::Alice, 9);
+    let mut taken = prepared.clone();
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(true));
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(false));
+    assert!(taken.revealed() && !prepared.revealed());
+    for now in [deadline, until - 1] {
+        assert!(publishes(&tick(&taken, now), Intent::UnlockShort));
+        assert!(!publishes(&tick(&prepared, now), Intent::UnlockShort));
+    }
+    assert_eq!(
+        tick(&taken, until).actions(),
+        tick(&prepared, until).actions()
+    );
+
+    // A restarted process can find only then that the node took it.
+    let mut late = tick(&prepared, deadline);
+    assert_eq!(late.apply(&Event::Revealed, deadline), Ok(true));
+    let replacement = replaced(Intent::UnlockShort, UNLOCK_SHORT, [0x71; 32]);
+    assert_eq!(late.apply(&replacement, deadline), Ok(true));
+    assert!(publishes(&late, Intent::UnlockShort));
+
+    // Without an Unlock nothing is out, and Bob's reveals nothing.
+    for (role, steps, fault) in [
+        (Role::Alice, 8, Fault::Unrequested),
+        (Role::Bob, 8, Fault::Unexpected),
+    ] {
+        let mut session = advanced(role, steps);
+        assert_eq!(session.apply(&Event::Revealed, T0), Err(fault));
+        assert!(!session.revealed());
+    }
+}
+
 /// The contract refuses an Unlock confirmed at the expiry. Alice then stops
 /// watching the short entry, and once Bob reclaims it the leg reads as
 /// reclaimed, not redeemed.

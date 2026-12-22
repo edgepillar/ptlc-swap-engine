@@ -166,6 +166,10 @@ pub enum Event {
         intent: Intent,
         momentum_timestamp: i64,
     },
+    /// Our node took Alice's Unlock, so `t` is out: the node sends the block
+    /// to its peers by itself. A reorganization can still drop the Unlock
+    /// until it is confirmed.
+    Revealed,
     /// Whether the contract executed a Reclaim of ours: `false` once it
     /// refused it, or once the entry is gone while the Reclaim is still
     /// unconfirmed, so that the contract can only refuse it.
@@ -178,7 +182,9 @@ pub enum Event {
         entry: Option<EntryView>,
     },
     /// A send to the PTLC contract that may unlock the given entry, with the
-    /// timestamp of its confirming momentum once it is confirmed.
+    /// timestamp of its confirming momentum once it has the agreement's
+    /// confirmations. Until then a reorganization can drop it, so it only
+    /// tells Bob `t`.
     UnlockSend {
         leg: LegId,
         #[serde(with = "hex")]
@@ -455,6 +461,16 @@ impl Session {
         match self {
             Self::BitcoinBob(bob) => bob.claim_parts(),
             _ => None,
+        }
+    }
+
+    /// Whether our node took Alice's Unlock, so that `t` is out. Never for
+    /// Bob, whose own Unlock reveals nothing.
+    pub fn revealed(&self) -> bool {
+        match self {
+            Self::Alice(alice) => alice.revealed(),
+            Self::BitcoinAlice(alice) => alice.revealed(),
+            Self::Bob(_) | Self::BitcoinBob(_) => false,
         }
     }
 

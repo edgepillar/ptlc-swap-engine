@@ -428,4 +428,8 @@ fn events_round_trip_through_json() {
         let json = serde_json::to_vec(&event).unwrap();
         assert_eq!(serde_json::from_slice::<Event>(&json).unwrap(), event);
     }
+    assert_eq!(
+        serde_json::to_value(Event::Revealed).unwrap(),
+        json!({"event": "revealed"})
+    );
 }

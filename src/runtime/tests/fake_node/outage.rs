@@ -23,22 +23,22 @@ use crate::{
 
 /// Both sides of a v1b session between a fake NoM node and a fake Bitcoin
 /// node. Every party started here uses the same two nodes.
-struct Swap {
-    agreement: BitcoinAgreement,
-    folders: [std::path::PathBuf; 2],
+pub(super) struct Swap {
+    pub(super) agreement: BitcoinAgreement,
+    pub(super) folders: [std::path::PathBuf; 2],
     mail: std::path::PathBuf,
     cookie: std::path::PathBuf,
-    node: Arc<Mutex<Node>>,
+    pub(super) node: Arc<Mutex<Node>>,
     url: String,
     answers: Arc<Mutex<HashMap<&'static str, Value>>>,
     bitcoin_url: String,
-    funding: Vec<u8>,
+    pub(super) funding: Vec<u8>,
     txid: [u8; 32],
 }
 
 impl Swap {
     /// Nothing is journaled yet, and both nodes pass every check.
-    fn new(mut agreement: BitcoinAgreement) -> Self {
+    pub(super) fn new(mut agreement: BitcoinAgreement) -> Self {
         let folders = [directory(), directory()];
         let network = agreement.bitcoin.network;
         let card = |role: Role, seed, key| {
@@ -125,7 +125,7 @@ impl Swap {
             .unwrap();
     }
 
-    fn start(&self, role: Role) -> Result<Runtime<Mailbox>, RuntimeError> {
+    pub(super) fn start(&self, role: Role) -> Result<Runtime<Mailbox>, RuntimeError> {
         let folder = &self.folders[role as usize];
         Runtime::new(
             SessionJournal::open(folder).unwrap(),
@@ -136,7 +136,7 @@ impl Swap {
         )
     }
 
-    fn nom(&self) -> NomClient {
+    pub(super) fn nom(&self) -> NomClient {
         NomClient::new(&self.url, Limits::default()).unwrap()
     }
 
@@ -153,7 +153,7 @@ impl Swap {
         self.answer("failing", json!(calls));
     }
 
-    fn answer(&self, method: &'static str, value: Value) {
+    pub(super) fn answer(&self, method: &'static str, value: Value) {
         self.answers.lock().unwrap().insert(method, value);
     }
 
@@ -166,7 +166,7 @@ impl Swap {
 
     /// The chain's median time past, and whether the node says it is still
     /// downloading the chain.
-    fn chain(&self, median_time: u32, syncing: bool) {
+    pub(super) fn chain(&self, median_time: u32, syncing: bool) {
         self.answer(
             "getblockchaininfo",
             json!({"chain": self.agreement.bitcoin.network.chain(), "blocks": 200,
@@ -174,7 +174,7 @@ impl Swap {
         );
     }
 
-    fn journal(&self, role: Role, at: i64, events: impl IntoIterator<Item = Event>) {
+    pub(super) fn journal(&self, role: Role, at: i64, events: impl IntoIterator<Item = Event>) {
         let mut journal = SessionJournal::open(&self.folders[role as usize]).unwrap();
         for event in events {
             assert!(journal.record(&event, at).unwrap(), "{event:?}");
@@ -190,14 +190,14 @@ impl Swap {
 
     /// Whether the last broadcast spends the funding, and its locktime: the
     /// refund has the agreement's, the claim none.
-    fn spend_sent(&self) -> Option<u32> {
+    pub(super) fn spend_sent(&self) -> Option<u32> {
         let sent = self.broadcast()?;
         (sent.input[0].previous_output.txid.to_byte_array() == self.txid)
             .then(|| sent.lock_time.to_consensus_u32())
     }
 
     /// The sends to the PTLC contract that the NoM node holds.
-    fn contract_sends(&self) -> usize {
+    pub(super) fn contract_sends(&self) -> usize {
         let node = self.node.lock().unwrap();
         node.blocks
             .values()
@@ -210,7 +210,7 @@ impl Swap {
 
     /// Alice journaled her funding, and stopped before she broadcast it.
     /// Returns when.
-    fn alice_funds(&self) -> i64 {
+    pub(super) fn alice_funds(&self) -> i64 {
         let at = self.agreement.alice_fund_deadline() - 300;
         self.journal(
             Role::Alice,
@@ -247,7 +247,7 @@ impl Swap {
 
     /// Bob journaled his Create, and stopped before he published it.
     /// Returns its hash, the entry's id.
-    fn bob_creates(&self, at: i64) -> [u8; 32] {
+    pub(super) fn bob_creates(&self, at: i64) -> [u8; 32] {
         self.node.lock().unwrap().now = at as u64;
         let alice = Keystore::open(&self.folders[Role::Alice as usize]).unwrap();
         let (vout, template, pre_signature) =
@@ -294,7 +294,7 @@ impl Swap {
     }
 
     /// Bob's entry `id` is live at `now`, on the chain and in his journal.
-    fn entry_is_live(&self, id: [u8; 32], at: i64, now: i64) {
+    pub(super) fn entry_is_live(&self, id: [u8; 32], at: i64, now: i64) {
         let entry = EntryView {
             id,
             creator: self.agreement.bob.account,
@@ -327,7 +327,7 @@ impl Swap {
     }
 
     /// The chain holds Bob's entry `id` at `now`.
-    fn entry_exists(&self, id: [u8; 32], now: i64) {
+    pub(super) fn entry_exists(&self, id: [u8; 32], now: i64) {
         let id = encode::hex(&id);
         self.node.lock().unwrap().entries.insert(
             id.clone(),
@@ -410,17 +410,17 @@ impl Swap {
     }
 
     /// A time at which Bob may still fund his leg.
-    fn early(&self) -> i64 {
+    pub(super) fn early(&self) -> i64 {
         self.agreement.bob_fund_deadline() - 300
     }
 
     /// A time at which Bob may reclaim his leg.
-    fn late(&self) -> i64 {
+    pub(super) fn late(&self) -> i64 {
         self.agreement.reclaim_from() + 60
     }
 }
 
-fn noted(runtime: &mut Runtime<Mailbox>, text: &str) -> bool {
+pub(super) fn noted(runtime: &mut Runtime<Mailbox>, text: &str) -> bool {
     let notes = runtime.take_notes();
     notes.iter().any(|note| note.contains(text))
 }

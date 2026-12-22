@@ -6,6 +6,10 @@
 //! and needs a valid BIP340 signature over the sender's fixed-recipient
 //! message, and a Reclaim is refused before the expiry or from anyone but the
 //! creator.
+//!
+//! A send is final once it is confirmed: it then has the agreement's
+//! confirmations. The peer sees it from its publication on. With
+//! reorganizations on, the node may forget it before it is final ([`Reorgs`]).
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -18,8 +22,8 @@ use super::*;
 use crate::{
     nom::abi::{self, PointType},
     session::{
-        Action, Draft, Event, Publish, Session, Summary, Watch, Witness, journal::SessionJournal,
-        message::Body,
+        Action, Draft, Event, Intent, Publish, Session, Summary, Watch, Witness,
+        journal::SessionJournal, message::Body,
     },
 };
 
@@ -54,6 +58,43 @@ impl Rng {
     }
 }
 
+/// NoM reorganizations shallower than the agreement's confirmations. Each
+/// takes away one send that is not final yet: go-zenon forgets the blocks of
+/// a momentum it rolls back, and those in its pool that acknowledge it. The
+/// sender has to publish the send again.
+pub(super) struct Reorgs {
+    pub rng: Rng,
+    /// One in so many sends is dropped, once.
+    pub one_in: u64,
+    /// How many seconds after its publication, at least and at most.
+    pub after: (i64, i64),
+}
+
+impl Reorgs {
+    /// When a send published at `now` is dropped, if it is, and when it is
+    /// final. That is still within `confirm` seconds of its publication, if
+    /// its sender goes on publishing it. A sender that is down until `back`
+    /// has `confirm` seconds from then. An Unlock, which has to be final
+    /// before its entry's `expiry`, is dropped only if that is in time.
+    pub fn draw(
+        &mut self,
+        now: i64,
+        confirm: i64,
+        back: Option<i64>,
+        expiry: Option<i64>,
+    ) -> Option<(i64, i64)> {
+        let from = back.unwrap_or(now);
+        if back.is_some() && expiry.is_some_and(|expiry| from + confirm >= expiry)
+            || !self.rng.one_in(self.one_in)
+        {
+            return None;
+        }
+        let dropped = now + self.rng.range(self.after.0, self.after.1);
+        let again = dropped.max(from) + STEP;
+        Some((dropped, self.rng.range(again, from + confirm)))
+    }
+}
+
 /// How an entry left the contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Outcome {
@@ -77,6 +118,10 @@ pub(super) struct ChainSend {
     /// The timestamp of the momentum that will confirm the send.
     due: i64,
     pub confirmed: Option<i64>,
+    /// When a reorganization drops the send.
+    dropped_at: Option<i64>,
+    /// The node no longer holds the send.
+    forgotten: bool,
 }
 
 pub(super) struct Chain {
@@ -85,6 +130,9 @@ pub(super) struct Chain {
     pub delay: i64,
     /// When set, each send waits a random delay in `low..=high` instead.
     pub random_delay: Option<(Rng, i64, i64)>,
+    pub reorgs: Option<Reorgs>,
+    /// When a reorganization dropped an Unlock.
+    dropped_unlocks: Vec<i64>,
     pub sends: Vec<ChainSend>,
     pub entries: BTreeMap<Hash, EntryView>,
     /// How each entry the contract held was removed.
@@ -125,6 +173,8 @@ impl Chain {
             agreement,
             delay: 20,
             random_delay: None,
+            reorgs: None,
+            dropped_unlocks: Vec::new(),
             sends: Vec::new(),
             entries: BTreeMap::new(),
             outcomes: BTreeMap::new(),
@@ -134,10 +184,16 @@ impl Chain {
         }
     }
 
-    /// Accept signed bytes once; a repeat is a no-op, as on a node.
-    pub fn publish(&mut self, sender: Address, signed: &[u8], now: i64) {
+    /// Accept signed bytes once; a repeat is a no-op, as on a node, unless
+    /// the node forgot the send. `back`: when the sender's runtime comes
+    /// back, if it is down before the send is final.
+    pub fn publish(&mut self, sender: Address, signed: &[u8], now: i64, back: Option<i64>) {
         let hash: Hash = Sha256::digest(signed).into();
-        if self.sends.iter().any(|send| send.hash == hash) {
+        if let Some(send) = self.sends.iter_mut().find(|send| send.hash == hash) {
+            if send.forgotten {
+                send.forgotten = false;
+                send.due = send.due.max(now + 1);
+            }
             return;
         }
         let (_, op): (Role, Op) = serde_json::from_slice(signed).unwrap();
@@ -171,25 +227,50 @@ impl Chain {
             .map(|send| send.due)
             .max()
             .unwrap_or(i64::MIN);
+        let confirm = i64::try_from(self.agreement.timing.confirm).unwrap();
+        let expiry = match &op {
+            Op::Unlock { id, .. } => self.entries.get(id).map(|entry| entry.expiration_time),
+            _ => None,
+        };
+        let drawn = match &mut self.reorgs {
+            Some(reorgs) => reorgs.draw(now, confirm, back, expiry),
+            None => None,
+        };
+        let (dropped_at, due) = match drawn {
+            Some((dropped, due)) => (Some(dropped), due),
+            None => (None, now + delay),
+        };
         self.sends.push(ChainSend {
             hash,
             sender,
             op,
             data,
-            due: (now + delay).max(after),
+            due: due.max(after),
             confirmed: None,
+            dropped_at,
+            forgotten: false,
         });
     }
 
     /// Confirm every send whose momentum is due and execute them in the order
     /// momentums confirmed them, as the contract receives them.
     pub fn advance(&mut self, now: i64) {
+        for send in &mut self.sends {
+            if send.dropped_at.is_some_and(|dropped| dropped <= now) {
+                send.dropped_at = None;
+                send.forgotten = true;
+                if matches!(send.op, Op::Unlock { .. }) {
+                    self.dropped_unlocks.push(now);
+                }
+            }
+        }
         let mut due: Vec<usize> = (0..self.sends.len())
             .filter(|index| {
                 let send = &self.sends[*index];
                 let dropped = self.drop_unlocks_by == Some(send.sender)
                     && matches!(send.op, Op::Unlock { .. });
-                send.confirmed.is_none() && send.due <= now && !dropped
+                let held = !send.forgotten && send.dropped_at.is_none();
+                send.confirmed.is_none() && held && send.due <= now && !dropped
             })
             .collect();
         due.sort_by_key(|index| (self.sends[*index].due, *index));
@@ -251,10 +332,23 @@ impl Chain {
             .and_then(|send| send.confirmed)
     }
 
+    /// Whether a reorganization dropped an Unlock from `time` on.
+    pub fn dropped_past(&self, time: i64) -> bool {
+        self.dropped_unlocks.iter().any(|dropped| *dropped >= time)
+    }
+
+    /// Whether the node holds the send, in a momentum or in its pool.
+    pub fn holds(&self, hash: &Hash) -> bool {
+        self.sends
+            .iter()
+            .any(|send| send.hash == *hash && !send.forgotten)
+    }
+
     /// Sends to the contract that name this entry in an Unlock.
     pub fn unlocks(&self, id: &Hash) -> Vec<ChainSend> {
         self.sends
             .iter()
+            .filter(|send| !send.forgotten)
             .filter(|send| matches!(&send.op, Op::Unlock { id: target, .. } if target == id))
             .cloned()
             .collect()
@@ -273,6 +367,8 @@ pub(super) struct Runtime {
     pub records: usize,
     /// Crash right after this many records, before acting on the last one.
     pub crash_at: Option<usize>,
+    /// Crash once the node took Alice's Unlock, before that is journaled.
+    pub crash_unrecorded: bool,
     pub crashed_state: Option<Session>,
     pub restarts: usize,
     pub offline: Offline,
@@ -291,6 +387,7 @@ impl Runtime {
             inbox: Vec::new(),
             records: 0,
             crash_at: None,
+            crash_unrecorded: false,
             crashed_state: None,
             restarts: 0,
             offline: |_, _| false,
@@ -377,6 +474,11 @@ impl Sim {
         let now = self.now;
         let runtime = self.runtime(role);
         let journal = runtime.journal.as_mut().unwrap();
+        if event == Event::Revealed && std::mem::take(&mut runtime.crash_unrecorded) {
+            runtime.crashed_state = Some(journal.session().clone());
+            runtime.journal = None;
+            return (true, false);
+        }
         let changed = journal
             .record(&event, now)
             .unwrap_or_else(|error| panic!("{role:?} refused {event:?}: {error:?}"));
@@ -416,10 +518,28 @@ impl Sim {
         for body in sent {
             self.deliver(role.peer(), body);
         }
-        let sender = self.agreement.party(role).account;
         for signed in republish {
-            self.chain.publish(sender, &signed, now);
+            self.publish(role, &signed, now);
         }
+    }
+
+    /// Publish journaled bytes, and journal that the node took Alice's
+    /// Unlock. Returns the same as [`Sim::feed`].
+    fn broadcast(&mut self, role: Role, intent: Intent, signed: &[u8]) -> (bool, bool) {
+        self.publish(role, signed, self.now);
+        match intent {
+            Intent::UnlockShort => self.feed(role, Event::Revealed),
+            _ => (false, true),
+        }
+    }
+
+    fn publish(&mut self, role: Role, signed: &[u8], now: i64) {
+        let sender = self.agreement.party(role).account;
+        let last = now + i64::try_from(self.agreement.timing.confirm).unwrap() + STEP;
+        let pause = self.runtime(role).pause;
+        let back = pause.filter(|(from, to)| *from <= last && now < *to);
+        self.chain
+            .publish(sender, signed, now, back.map(|(_, to)| to));
     }
 
     fn drive(&mut self, role: Role) {
@@ -538,13 +658,11 @@ impl Sim {
                 (changed, running)
             }
             Action::Publish(publish) => {
-                let sender = self.agreement.party(role).account;
                 let intent = publish.intent();
                 let journal = self.runtime(role).journal.as_ref().unwrap();
                 if let Some(signed) = journal.prepared(intent) {
                     let signed = signed.to_vec();
-                    self.chain.publish(sender, &signed, now);
-                    return (false, true);
+                    return self.broadcast(role, intent, &signed);
                 }
                 let signed = self.sign(role, publish);
                 let hash = Sha256::digest(&signed).into();
@@ -556,10 +674,10 @@ impl Sim {
                         signed: signed.clone(),
                     },
                 );
-                if running {
-                    self.chain.publish(sender, &signed, now);
+                if !running {
+                    return (changed, false);
                 }
-                (changed, running)
+                (true, self.broadcast(role, intent, &signed).1)
             }
             Action::Watch(Watch::Peer) => {
                 let runtime = self.runtime(role);
@@ -594,6 +712,9 @@ impl Sim {
                             momentum_timestamp,
                         },
                     ),
+                    None if intent == Intent::UnlockShort && self.chain.holds(&hash) => {
+                        self.feed(role, Event::Revealed)
+                    }
                     None => (false, true),
                 }
             }

@@ -69,15 +69,16 @@ const ONE: u128 = 100_000_000;
 /// job at a time, until a job settles before its point.
 fn settlement_records(profile: Profile) -> usize {
     match profile {
-        // Each role writes 12, with up to three deadlines to outlive.
-        Profile::V1a => 14,
-        // Alice writes 14 and Bob 15, with up to two deadlines each.
+        // Alice writes 13 and Bob 12, with up to four deadlines to outlive.
+        Profile::V1a => 15,
+        // Each role writes 15, with up to three deadlines.
         Profile::V1b => 17,
     }
 }
 
 /// The most jobs a full run adds for one role. A settlement outlives at
-/// most three deadlines, so more points reached mean more writes.
+/// most four deadlines, and two writes are a margin already, so more points
+/// reached mean more writes.
 const LATE_JOBS: usize = 3;
 
 fn unix_now() -> i64 {

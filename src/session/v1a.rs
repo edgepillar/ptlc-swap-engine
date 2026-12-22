@@ -470,6 +470,10 @@ pub struct Alice {
     fund_closed: bool,
     /// `now >= alice_unlock_deadline`.
     unlock_closed: bool,
+    /// Our node took the short Unlock: `t` is out.
+    revealed: bool,
+    /// `now >= E_short + skew`: the contract refuses an Unlock.
+    unlock_over: bool,
     /// `now >= E_long + skew`.
     reclaim_open: bool,
     long: Funded,
@@ -487,6 +491,8 @@ impl Alice {
             peer_abort: None,
             fund_closed: false,
             unlock_closed: false,
+            revealed: false,
+            unlock_over: false,
             reclaim_open: false,
             long: Funded::default(),
             long_funded_sent: false,
@@ -498,11 +504,24 @@ impl Alice {
         &self.agreement
     }
 
+    pub(super) fn revealed(&self) -> bool {
+        self.revealed
+    }
+
     fn latch(&mut self, now: i64) {
         let agreement = &self.agreement;
         self.fund_closed |= now >= agreement.alice_fund_deadline();
         self.unlock_closed |= now >= agreement.alice_unlock_deadline();
+        self.unlock_over |= now >= agreement.reclaim_from(LegId::Short);
         self.reclaim_open |= now >= agreement.reclaim_from(LegId::Long);
+    }
+
+    /// Whether the short Unlock may go out. It reveals `t`, so it does only
+    /// before the deadline. Once our node took it, `t` is out and silence
+    /// protects nothing: if a reorganization drops the Unlock, it goes out
+    /// again until the contract refuses it.
+    fn may_unlock(&self) -> bool {
+        !self.unlock_closed || (self.revealed && !self.unlock_over)
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -543,6 +562,11 @@ impl Alice {
                 Intent::ReclaimLong => self.long.reclaim.confirm(*momentum_timestamp),
                 _ => Err(Fault::Unexpected),
             },
+            Event::Revealed if self.short.unlock.hash.is_none() => Err(Fault::Unrequested),
+            Event::Revealed => {
+                self.revealed = true;
+                Ok(())
+            }
             Event::Verdict {
                 intent: Intent::ReclaimLong,
                 executed,
@@ -688,7 +712,7 @@ impl Alice {
                     LegId::Short,
                     self.agreement.short.expiry,
                     Witness::CompleteWithSecret { pre_signature },
-                    !self.unlock_closed,
+                    self.may_unlock(),
                 ));
             }
             _ => {
@@ -844,7 +868,8 @@ impl Bob {
                 data,
                 confirmed_at,
             } => self.unlock_seen(hash, sender, amount, data, *confirmed_at),
-            Event::UnlockSend { .. }
+            Event::Revealed
+            | Event::UnlockSend { .. }
             | Event::BitcoinTx { .. }
             | Event::Funding { .. }
             | Event::BitcoinTip { .. } => Err(Fault::Unexpected),

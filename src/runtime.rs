@@ -203,6 +203,8 @@ impl RuntimeError {
 /// - Alice's Unlock reveals `t`, so it goes out only while the frontier is
 ///   still before her unlock deadline, even when the local clock runs behind.
 ///   This also holds for journaled bytes published again after a restart.
+///   Only an Unlock that her node took before goes out for longer
+///   ([`Runtime::chain_lets`]).
 /// - A Create goes out only while the frontier is still before this role's
 ///   funding deadline, which the peer's own decision to fund relies on, or
 ///   once it has reached the entry's expiry. The contract refuses a Create
@@ -774,11 +776,8 @@ impl<T: Transport> Runtime<T> {
                 // and a recheck after the session, can tell whether the
                 // send still has it.
                 self.note_momentum(&hash, block.as_ref())?;
-                let confirmation = block
-                    .and_then(|block| block.confirmation)
-                    .filter(|confirmation| confirmation.confirmations >= required);
-                match confirmation {
-                    Some(confirmation) => {
+                match block.and_then(|block| block.confirmation) {
+                    Some(confirmation) if confirmation.confirmations >= required => {
                         self.notes.push(format!("{intent:?} confirmed"));
                         self.record(
                             Event::Confirmed {
@@ -788,7 +787,15 @@ impl<T: Transport> Runtime<T> {
                             now,
                         )
                     }
-                    None => Ok(false),
+                    // The process can stop, or lose the answer, right after
+                    // the node took Alice's Unlock. See `submit`.
+                    _ if intent == Intent::UnlockShort
+                        && !self.session().revealed()
+                        && self.holds(&hash)? =>
+                    {
+                        self.record(Event::Revealed, now)
+                    }
+                    _ => Ok(false),
                 }
             }
             Action::Watch(Watch::Verdict { intent, hash }) => match reclaim_verdict(
@@ -1469,7 +1476,7 @@ impl<T: Transport> Runtime<T> {
         ) {
             let head = self.nodes.nom()?.frontier_momentum()?;
             let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-            if !chain_permits(&self.terms, self.role(), publish, chain_time) {
+            if !self.chain_lets(publish, chain_time) {
                 self.notes.push(format!(
                     "holding {intent:?}: the chain's time {chain_time} disagrees with the local clock {now}"
                 ));
@@ -1574,7 +1581,7 @@ impl<T: Transport> Runtime<T> {
         };
         self.notes
             .push(format!("prepared {intent:?} {}", short(&block.hash())));
-        self.republish(&signed);
+        self.submit(intent, &signed, now)?;
         Ok(changed)
     }
 
@@ -1601,7 +1608,7 @@ impl<T: Transport> Runtime<T> {
         now: i64,
     ) -> Result<bool, RuntimeError> {
         let intent = publish.intent();
-        let refusals = match self.republish(signed) {
+        let refusals = match self.submit(intent, signed, now)? {
             Delivery::Accepted => {
                 self.refusals.retain(|(refused, _)| *refused != intent);
                 return Ok(false);
@@ -1682,7 +1689,7 @@ impl<T: Transport> Runtime<T> {
             short(&old),
             short(&block.hash())
         ));
-        self.republish(&signed);
+        self.submit(intent, &signed, now)?;
         Ok(changed)
     }
 
@@ -1882,20 +1889,29 @@ impl<T: Transport> Runtime<T> {
         Ok(false)
     }
 
+    /// [`chain_permits`], except that an Unlock whose `t` is out goes out
+    /// until the contract refuses it at the expiry.
+    fn chain_lets(&self, publish: Publish, chain_time: i64) -> bool {
+        match publish {
+            Publish::Unlock { leg, .. } if self.session().revealed() => {
+                chain_time < entry_expiry(&self.terms, leg)
+            }
+            _ => chain_permits(&self.terms, self.role(), publish, chain_time),
+        }
+    }
+
     /// Whether the chain's clock, read now, still lets `publish` go out.
     fn chain_still_permits(&self, publish: Publish) -> Result<bool, RuntimeError> {
         // A send with no deadline, such as a Reclaim, which time only
         // permits more, needs no new reading. A Create is permitted again
         // from the entry's expiry on, but not between its deadline and the
         // expiry, so it is read again.
-        if !matches!(publish, Publish::Create { .. })
-            && chain_permits(&self.terms, self.role(), publish, i64::MAX)
-        {
+        if !matches!(publish, Publish::Create { .. }) && self.chain_lets(publish, i64::MAX) {
             return Ok(true);
         }
         let head = self.nodes.nom()?.frontier_momentum()?;
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-        Ok(chain_permits(&self.terms, self.role(), publish, chain_time))
+        Ok(self.chain_lets(publish, chain_time))
     }
 
     /// A block built with proof of work can outlast its send's deadline, and
@@ -1920,6 +1936,23 @@ impl<T: Transport> Runtime<T> {
         {
             self.notes.push(format!("broadcast refused: {error:?}"));
         }
+    }
+
+    /// [`Runtime::republish`]. A node that took a block sends it to its peers
+    /// by itself, so with Alice's Unlock `t` is out. That is journaled: her
+    /// session then no longer holds the Unlock back after her deadline, if a
+    /// reorganization drops it.
+    fn submit(
+        &mut self,
+        intent: Intent,
+        signed: &[u8],
+        now: i64,
+    ) -> Result<Delivery, RuntimeError> {
+        let delivery = self.republish(signed);
+        if delivery == Delivery::Accepted && intent == Intent::UnlockShort {
+            self.record(Event::Revealed, now)?;
+        }
+        Ok(delivery)
     }
 
     /// Publish journaled bytes. A node that already holds the block, or that
@@ -1964,6 +1997,10 @@ impl<T: Transport> Runtime<T> {
     ///   entry on. A ProxyUnlock may come from any account, so only the
     ///   contract sees every send that can unlock the entry. A send is
     ///   received once a momentum confirms it.
+    ///
+    /// A send reveals `t` whether or not it is confirmed. It counts as
+    /// confirmed only with the agreement's confirmations, since a
+    /// reorganization can drop it until then.
     fn scan_unlocks(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
         let own = self.scan_unlocker(leg, id, now)?;
         let contract = self.scan_contract(leg, id, now)?;
@@ -1971,6 +2008,7 @@ impl<T: Transport> Runtime<T> {
     }
 
     fn scan_unlocker(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
+        let required = self.terms.confirmations();
         let unlocker = match leg {
             LegId::Long => self.terms.party(Role::Bob).account,
             LegId::Short => self.terms.party(Role::Alice).account,
@@ -2002,7 +2040,7 @@ impl<T: Transport> Runtime<T> {
                 if block.confirmation.is_none() {
                     first_unconfirmed.get_or_insert(block.height);
                 }
-                if let Some(event) = unlock_event(leg, &id, &block) {
+                if let Some(event) = unlock_event(leg, &id, &block, required) {
                     changed |= self.record(event, now)?;
                 }
             }
@@ -2077,7 +2115,7 @@ impl<T: Transport> Runtime<T> {
                 let Some(send) = self.nodes.nom()?.account_block(&from)? else {
                     continue;
                 };
-                if let Some(event) = unlock_event(leg, &id, &send) {
+                if let Some(event) = unlock_event(leg, &id, &send, required) {
                     changed |= self.record(event, now)?;
                 }
             }
@@ -2971,11 +3009,10 @@ fn sender(block: &ObservedBlock) -> Option<Address> {
     as_bech32(json(block)?["address"].as_str()?, "z").ok()
 }
 
-/// The event for a user send from `unlocker` to the PTLC contract whose call
-/// is an Unlock of `id`.
 /// An Unlock or ProxyUnlock of entry `id` in `block`, from any sender. The
-/// session decides whether it reveals the secret and whom it would pay.
-fn unlock_event(leg: LegId, id: &Hash, block: &ObservedBlock) -> Option<Event> {
+/// session decides whether it reveals the secret and whom it would pay. It
+/// counts as confirmed under `required` momentums.
+fn unlock_event(leg: LegId, id: &Hash, block: &ObservedBlock, required: u64) -> Option<Event> {
     let json = json(block)?;
     if json["blockType"].as_u64()? != USER_SEND
         || as_bech32::<20>(json["toAddress"].as_str()?, "z").ok()? != PTLC_CONTRACT
@@ -2999,6 +3036,7 @@ fn unlock_event(leg: LegId, id: &Hash, block: &ObservedBlock) -> Option<Event> {
         confirmed_at: block
             .confirmation
             .as_ref()
+            .filter(|confirmation| confirmation.confirmations >= required)
             .map(|confirmation| confirmation.momentum_timestamp),
     })
 }

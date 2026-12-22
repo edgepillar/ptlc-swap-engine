@@ -1,6 +1,6 @@
 {
  "stages": [
-  "--lib -- fake_node::outage nodes_off",
+  "--lib -- fake_node::outage fake_node::dropped nodes_off",
   "--lib -- runtime:: session::",
   "--lib"
  ],
@@ -122,14 +122,14 @@
   {
    "id": "RG20 Create re-read skipped",
    "file": "src/runtime.rs",
-   "old": "        if !matches!(publish, Publish::Create { .. })\n            && chain_permits",
-   "new": "        if chain_permits"
+   "old": "        if !matches!(publish, Publish::Create { .. }) && self.chain_lets(publish, i64::MAX) {\n",
+   "new": "        if self.chain_lets(publish, i64::MAX) {\n"
   },
   {
    "id": "RG21 own send confirmed one short",
    "file": "src/runtime.rs",
-   "old": ".filter(|confirmation| confirmation.confirmations >= required);",
-   "new": ".filter(|confirmation| confirmation.confirmations + 1 >= required);"
+   "old": "                    Some(confirmation) if confirmation.confirmations >= required => {\n",
+   "new": "                    Some(confirmation) if confirmation.confirmations + 1 >= required => {\n"
   },
   {
    "id": "RG22 contract scan treats a shallow block as deep",
@@ -394,6 +394,48 @@
    "file": "src/runtime.rs",
    "old": "        let at = later(now, self.round_started);\n        if self.bump.is_some() {\n",
    "new": "        let at = now;\n        if self.bump.is_some() {\n"
+  },
+  {
+   "id": "RG66 an Unlock her node took held at Alice's deadline",
+   "file": "src/runtime.rs",
+   "old": "            Publish::Unlock { leg, .. } if self.session().revealed() => {\n",
+   "new": "            Publish::Unlock { leg, .. } if false && self.session().revealed() => {\n"
+  },
+  {
+   "id": "RG67 an Unlock her node took published at the expiry",
+   "file": "src/runtime.rs",
+   "old": "                chain_time < entry_expiry(&self.terms, leg)\n",
+   "new": "                chain_time <= entry_expiry(&self.terms, leg)\n"
+  },
+  {
+   "id": "RG68 the node's taking of the Unlock not journaled",
+   "file": "src/runtime.rs",
+   "old": "        if delivery == Delivery::Accepted && intent == Intent::UnlockShort {\n",
+   "new": "        if false && delivery == Delivery::Accepted && intent == Intent::UnlockShort {\n"
+  },
+  {
+   "id": "RG69 a refused Unlock journaled as taken",
+   "file": "src/runtime.rs",
+   "old": "        if delivery == Delivery::Accepted && intent == Intent::UnlockShort {\n",
+   "new": "        if intent == Intent::UnlockShort {\n"
+  },
+  {
+   "id": "RG70 an Unlock on the node not found after a restart",
+   "file": "src/runtime.rs",
+   "old": "                        && self.holds(&hash)? =>\n",
+   "new": "                        && false =>\n"
+  },
+  {
+   "id": "RG71 an Unlock the node does not hold found after a restart",
+   "file": "src/runtime.rs",
+   "old": "                        && self.holds(&hash)? =>\n",
+   "new": "                        && true =>\n"
+  },
+  {
+   "id": "RG72 an Unlock confirmed one momentum early",
+   "file": "src/runtime.rs",
+   "old": "            .filter(|confirmation| confirmation.confirmations >= required)\n            .map(|confirmation| confirmation.momentum_timestamp),",
+   "new": "            .filter(|confirmation| confirmation.confirmations + 1 >= required)\n            .map(|confirmation| confirmation.momentum_timestamp),"
   }
  ]
 }

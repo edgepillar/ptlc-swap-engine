@@ -15,7 +15,7 @@ use crate::{
     nom::abi::{self, PointType},
     session::{
         Action::{self, Publish as P, Send as S, Watch as W},
-        Draft, Event, Intent, LegEnd, OutputSpend, Publish, Session, Summary, Watch,
+        Draft, Event, Fault, Intent, LegEnd, OutputSpend, Publish, Session, Summary, Watch,
         Witness as UnlockWitness,
         agreement::{
             AgreementError, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, NomLeg,
@@ -1172,6 +1172,47 @@ fn alice_s_unlock_confirmed_at_the_expiry_does_not_redeem() {
     };
     assert_eq!(late.apply(&gone, T0), Ok(true));
     assert_eq!(late.summary().short, LegEnd::Reclaimed);
+}
+
+/// As in v1a: an Unlock that Alice's node took goes out again past her
+/// deadline, under a replacement too, until the contract refuses it.
+#[test]
+fn alice_publishes_a_v1b_unlock_her_node_took_until_the_expiry() {
+    let agreement = bitcoin_agreement();
+    let (deadline, until) = (agreement.alice_unlock_deadline(), agreement.reclaim_from());
+    let prepared = advanced(Role::Alice, 8);
+    let mut taken = prepared.clone();
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(true));
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(false));
+    assert!(taken.revealed() && !prepared.revealed());
+    for now in [deadline, until - 1] {
+        assert!(publishes(&tick(&taken, now), Intent::UnlockShort));
+        assert!(!publishes(&tick(&prepared, now), Intent::UnlockShort));
+    }
+    assert_eq!(
+        tick(&taken, until).actions(),
+        tick(&prepared, until).actions()
+    );
+
+    let mut late = tick(&prepared, deadline);
+    assert_eq!(late.apply(&Event::Revealed, deadline), Ok(true));
+    let replacement = Event::Replaced {
+        intent: Intent::UnlockShort,
+        old: UNLOCK,
+        hash: [0x71; 32],
+        signed: Vec::new(),
+    };
+    assert_eq!(late.apply(&replacement, deadline), Ok(true));
+    assert!(publishes(&late, Intent::UnlockShort));
+
+    for (role, fault) in [
+        (Role::Alice, Fault::Unrequested),
+        (Role::Bob, Fault::Unexpected),
+    ] {
+        let mut session = advanced(role, 7);
+        assert_eq!(session.apply(&Event::Revealed, T0), Err(fault));
+        assert!(!session.revealed());
+    }
 }
 
 #[test]
