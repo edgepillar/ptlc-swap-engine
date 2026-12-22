@@ -21,10 +21,12 @@
 //!   pre-signature; the Unlock send then yields the adaptor secret;
 //! - a `PointTypeSecp256k1Point` Create and the Unlock that reveals its scalar;
 //! - a Create that expires and its Reclaim;
-//! - the receive block for each payout and refund.
+//! - the receive block for each payout and refund;
+//! - three sends for one height, each of which pays one unit more.
 
 use std::{
     env,
+    sync::Mutex,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -42,8 +44,9 @@ use ptlc_swap_engine::{
         Address, Hash, PTLC_CONTRACT, ZNN,
         abi::{self, PointType},
         amount_from_u128,
-        block::{Account, Position, SignedBlock, Template},
+        block::{Account, Position, SignedBlock, Template, USER_SEND},
         client::{NomClient, ObservedBlock, PtlcEntry},
+        pow,
     },
 };
 use serde_json::Value;
@@ -51,6 +54,9 @@ use serde_json::Value;
 const ONE_ZNN: u128 = 100_000_000;
 const WAIT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_secs(1);
+
+/// The tests send from the same account.
+static DEVNET: Mutex<()> = Mutex::new(());
 
 fn seed(name: &str) -> [u8; 32] {
     let text = env::var(name).unwrap_or_else(|_| panic!("set {name}"));
@@ -81,6 +87,10 @@ impl Devnet {
 
     fn now(&self) -> i64 {
         self.client.frontier_momentum().unwrap().timestamp as i64
+    }
+
+    fn height(&self) -> u64 {
+        self.client.frontier_momentum().unwrap().height
     }
 
     fn wait<T>(&self, what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
@@ -218,6 +228,7 @@ fn expected(
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn create_unlock_reclaim_and_receive_on_a_devnet() {
+    let _devnet = DEVNET.lock().unwrap_or_else(|failed| failed.into_inner());
     let devnet = Devnet::connect();
     let funder = Account::from_seed(&mut seed("PTLC_DEVNET_FUNDER_SEED"));
     let recipient = Account::from_seed(&mut seed("PTLC_DEVNET_RECIPIENT_SEED"));
@@ -323,4 +334,66 @@ fn create_unlock_reclaim_and_receive_on_a_devnet() {
     devnet.entry(&id, false);
     devnet.receive_from_contract(&funder, contract_payout(3 * ONE_ZNN));
     println!("reclaim {} refunded", hex(&reclaimed.hash()));
+}
+
+/// Three blocks of one account for the same height, `[first, fused, worked]`.
+/// The second pays one unit of fused plasma more than the first, and the third
+/// also one unit of proof of work.
+fn each_one_unit_more(devnet: &Devnet, account: &Account, to: Address) -> [SignedBlock; 3] {
+    let address = account.address();
+    let position = devnet.client.next_position(devnet.chain_id, &address);
+    let position = position.unwrap();
+    let quote = devnet.client.plasma_quote(&address, USER_SEND, &to, &[]);
+    let paid = quote.unwrap().fused_with_margin().expect("fused plasma");
+    let unpaid = |amount| Template::send(position, to, amount_from_u128(amount), ZNN, Vec::new());
+    let data = pow::data_hash(&address, &position.previous_hash);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let unit = pow::DIFFICULTY_PER_PLASMA;
+    let work = pow::solve(&data, unit, 0, 1, deadline);
+    [
+        unpaid(1).with_fused_plasma(paid),
+        unpaid(2).with_fused_plasma(paid + 1),
+        unpaid(3).with_work(paid + 1, unit, work.nonce),
+    ]
+    .map(|block| account.sign(block).unwrap())
+}
+
+/// A send that waits although no momentum is full is offered to the network
+/// again by a block that pays a little more (`runtime::outbid`). One unit of
+/// plasma is enough for the node to take it in place of the other, and a block
+/// that pays less does not come back. A momentum takes the last one only.
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn one_unit_more_takes_the_place_of_a_block_that_waits() {
+    let _devnet = DEVNET.lock().unwrap_or_else(|failed| failed.into_inner());
+    let devnet = Devnet::connect();
+    let funder = Account::from_seed(&mut seed("PTLC_DEVNET_FUNDER_SEED"));
+    let recipient = Account::from_seed(&mut seed("PTLC_DEVNET_RECIPIENT_SEED"));
+    for _ in 0..5 {
+        // There is time for all of it before the next momentum.
+        let before = devnet.height();
+        devnet.wait("a momentum", || (devnet.height() > before).then_some(()));
+        let height = devnet.height();
+        let blocks = each_one_unit_more(&devnet, &funder, recipient.address());
+        let [first, fused, worked] = &blocks;
+        let takes = [first, fused, first, worked, fused, worked].map(|block| {
+            let taken = devnet.client.publish(block).is_ok();
+            let top = devnet.client.frontier_account_block(&funder.address());
+            (taken, top.unwrap().unwrap().hash == block.hash())
+        });
+        if devnet.height() != height {
+            // A momentum has one of them already.
+            continue;
+        }
+        let (yes, no) = ((true, true), (false, false));
+        assert_eq!(takes, [yes, yes, no, yes, no, yes]);
+        devnet.confirmed(&worked.hash());
+        for replaced in [first, fused] {
+            let block = devnet.client.account_block(&replaced.hash());
+            assert!(block.unwrap().is_none());
+        }
+        println!("one unit of fused plasma more, then one of work, took the place");
+        return;
+    }
+    panic!("a momentum came in between each time");
 }
