@@ -68,7 +68,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 - A claim or refund the node refuses on its own, such as one below the relay floor, goes out with its child as a package. The climb counts from the journaled preparation, so a restart does not restart it (#107). A live test runs a claim that pays 10 sat.
 - The first step starts from the node's `estimatesmartfee` when that is higher than the configured feerate (#84).
 - Live tests deprioritize a claim and a refund with `prioritisetransaction`, and the parties' children get each mined.
-- On NoM, a block pays with plasma, and full momentums raise its price. An Unlock pays with nearly all the fused plasma of its account, and any send that three momentums pass over is replaced by one that pays more (`runtime::outbid`).
+- On NoM, a block pays with plasma, and full momentums raise its price. An Unlock pays with nearly all the fused plasma of its account, and any send that three momentums pass over is replaced by one that pays more (`runtime::outbid`). Two live tests fill the devnet's momentums.
 
 **Remaining.**
 - On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before Alice's refund can become valid.

@@ -228,7 +228,7 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 
 `scripts/acceptance.sh demos|live|crash|all` runs the acceptance suites:
 - `demos` runs three demos on a fresh devnet: v1a over TCP, v1b over the mailbox, so both transports run end to end, and v1b again on a private signet.
-- `live` runs the ignored live tests. Two of them split the devnet, so it needs the `docker` command.
+- `live` runs the ignored live tests. Two of them split the devnet, so it needs the `docker` command. Two others fill its momentums.
 - `crash` runs the kill harness for both profiles.
 - `all` runs the three in that order.
 
@@ -252,6 +252,10 @@ Two `devnet_swap.rs` scenarios split the devnet's five nodes in two and join the
 - **Alice's node is cut off.** It keeps no pillar, so its newest momentum grows old, and she holds her Unlock until the sides are joined.
 
 The routes and the pause end with the test, also when it fails. If a run is killed before that, start the devnet again.
+
+Two others have a third account fill the momentums. Its blocks pay three times the price and leave no room for another call of the contract. Each full momentum raises the price of fused plasma by a tenth:
+- **Once both legs are funded.** Alice's Unlock and Bob's are confirmed all the same, since they pay enough from the start.
+- **From the first send on.** The momentums pass over each party's Create, which then pays more.
 
 `tests/devnet_crash.rs` is the kill harness. It starts `run` with one of three test aids:
 - `--abort-after-records N` aborts the process right after its N-th journal write;
