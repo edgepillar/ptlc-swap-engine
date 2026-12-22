@@ -10,6 +10,7 @@ pub mod abi;
 pub mod block;
 pub mod client;
 pub(crate) mod encode;
+pub mod plasma;
 pub mod pow;
 
 pub use encode::amount_from_u128;

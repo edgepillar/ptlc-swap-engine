@@ -1745,7 +1745,6 @@ mod reorganizations {
             signed: vec![hash[0]],
             confirmed: false,
             prepared_at: 0,
-            replaced: 0,
             earlier: Vec::new(),
         };
         let prepared = [
@@ -1957,6 +1956,7 @@ mod fake_node {
     mod behind;
     mod dropped;
     mod outage;
+    mod outbid;
 
     use std::{
         collections::HashMap,
@@ -1973,7 +1973,12 @@ mod fake_node {
     use crate::{
         btc::{BitcoinClient, MIN_VERSION},
         http::Limits,
-        nom::{PTLC_CONTRACT, block::Template, client::NomClient, encode},
+        nom::{
+            PTLC_CONTRACT,
+            block::Template,
+            client::{NomClient, PlasmaQuote},
+            encode,
+        },
         runtime::{Runtime, RuntimeError, check_nodes, keystore::Keystore, mailbox::Mailbox},
         session::{
             Intent, LegEnd, LegId, Publish, Role,
@@ -1985,6 +1990,8 @@ mod fake_node {
 
     const GENESIS: [u8; 32] = [0x47; 32];
     const TOKEN: [u8; 10] = [0x14, 0xe6, 0x63, 0x18, 0xc6, 0x31, 0x8c, 0x63, 0x18, 0xc6];
+
+    type Change = Box<dyn FnOnce(&mut Node) + Send>;
 
     #[derive(Default)]
     struct Node {
@@ -2002,7 +2009,8 @@ mod fake_node {
         /// Published blocks stay in the pool: the frontier and the blocks by
         /// height show them, `getAccountBlockByHash` does not, and the node
         /// refuses to take one of them again, as go-zenon does while its
-        /// acknowledgement rule cannot be read.
+        /// acknowledgement rule cannot be read. In place of one, it takes a
+        /// block that pays more, and drops those above it.
         pool_only: bool,
         pool: Vec<Value>,
         published: Vec<Value>,
@@ -2016,7 +2024,8 @@ mod fake_node {
         /// not hold them, as the replacement reads its position: at the
         /// first frontier read that follows a frontier momentum read.
         returning: Vec<Value>,
-        /// Whether the returning blocks are gone again after that read.
+        /// Whether the returning blocks are there for such a read only, for
+        /// each one until the test takes them out.
         flickers: bool,
         last_method: String,
         /// How many momentums the frontier is past height 100.
@@ -2029,9 +2038,17 @@ mod fake_node {
         slow: Option<(&'static str, Duration)>,
         /// The contract's own chain, as its blocks by height read it.
         contract: Vec<Value>,
-        /// The proof of work the node asks of every block, without fused
-        /// plasma; none if zero.
-        difficulty: u64,
+        /// The base plasma of every block, if not 21,000.
+        base: Option<u64>,
+        /// The plasma of each account's fused QSR, if not 10,000,000. Its
+        /// blocks in the pool take from it.
+        fused: Option<u64>,
+        /// The momentum's prices for fused plasma and for proof of work.
+        prices: Option<(u64, u64)>,
+        /// What happens right after the next quote, once.
+        after_quote: Option<Change>,
+        /// What happens once the node has answered so many more calls.
+        after_calls: Option<(usize, Change)>,
         /// The chain identifier the node reports, if not 69.
         chain: Option<u64>,
         /// The confirmations the node gives every block, if not one.
@@ -2045,6 +2062,8 @@ mod fake_node {
         loses: bool,
         /// Whether the answer to each publication is lost on its way.
         mute: bool,
+        /// Whether each publication itself is.
+        deaf: bool,
     }
 
     impl Node {
@@ -2065,6 +2084,48 @@ mod fake_node {
                    "momentumHash": self.momentum_hash(), "momentumTimestamp": self.now})
         }
 
+        /// A momentum takes every block in the pool.
+        fn confirm_pool(&mut self) {
+            for block in std::mem::take(&mut self.pool) {
+                self.confirm(block);
+            }
+        }
+
+        /// The newest momentum takes `block`.
+        fn confirm(&mut self, mut block: Value) {
+            block["confirmationDetail"] = self.detail();
+            block["confirmationDetail"]["momentumHeight"] = json!(self.height());
+            let hash = block["hash"].as_str().unwrap().to_owned();
+            self.blocks.insert(hash, block);
+        }
+
+        fn height(&self) -> u64 {
+            100 + self.momentum
+        }
+
+        /// The fused plasma left to the account's block at `height`, as of
+        /// the momentum at `head`: each block below it that no momentum had
+        /// by then has its own.
+        fn plasma_below(&self, address: &str, height: u64, head: u64) -> u64 {
+            let below = self.blocks.values().chain(&self.pool).filter(|block| {
+                let taken_at = block["confirmationDetail"]["momentumHeight"].as_u64();
+                block["address"] == *address
+                    && block["height"].as_u64() < Some(height)
+                    && taken_at.is_none_or(|taken_at| taken_at > head)
+            });
+            let taken: u64 = below
+                .filter_map(|block| block["fusedPlasma"].as_u64())
+                .sum();
+            self.fused.unwrap_or(10_000_000).saturating_sub(taken)
+        }
+
+        /// What a block pays, for the comparison of two of the same size.
+        fn worth(&self, block: &Value) -> u64 {
+            let (fusion, work) = self.prices.unwrap_or((1_000, 1_000));
+            let number = |field: &str| block[field].as_u64().unwrap();
+            number("fusedPlasma") * work + number("difficulty") / 1_500 * fusion
+        }
+
         fn momentum_hash(&self) -> String {
             encode::hex(&[if self.forked { 0xbb } else { 0xaa }; 32])
         }
@@ -2073,10 +2134,22 @@ mod fake_node {
             if self.down {
                 return Err("down");
             }
+            match self.after_calls.take() {
+                Some((0, then)) => then(self),
+                Some((calls, then)) => self.after_calls = Some((calls - 1, then)),
+                None => {}
+            }
             Ok(match method {
-                "ledger.getFrontierMomentum" => json!({"chainIdentifier": self.chain.unwrap_or(69),
-                    "hash": self.momentum_hash(), "height": 100 + self.momentum,
-                    "timestamp": self.now}),
+                "ledger.getFrontierMomentum" => {
+                    let mut head = json!({"chainIdentifier": self.chain.unwrap_or(69),
+                        "hash": self.momentum_hash(), "height": self.height(),
+                        "timestamp": self.now});
+                    if let Some((fusion, work)) = self.prices {
+                        head["nextFusionPrice"] = json!(fusion);
+                        head["nextWorkPrice"] = json!(work);
+                    }
+                    head
+                }
                 "ledger.getMomentumsByHeight" => {
                     let height = params[0].as_u64().unwrap();
                     let hash = if height == 1 {
@@ -2089,13 +2162,12 @@ mod fake_node {
                 }
                 "ledger.getFrontierAccountBlock" => {
                     if self.last_method == "ledger.getFrontierMomentum" {
-                        let returning = std::mem::take(&mut self.returning);
                         if self.flickers
-                            && let Some(top) = returning.last()
+                            && let Some(top) = self.returning.last()
                         {
                             return Ok(top.clone());
                         }
-                        for block in returning {
+                        for block in std::mem::take(&mut self.returning) {
                             let address = block["address"].as_str().unwrap().to_owned();
                             self.evicted.retain(|hash| block["hash"] != *hash);
                             self.frontiers.insert(address, block.clone());
@@ -2129,13 +2201,18 @@ mod fake_node {
                 "ledger.getAccountBlocksByHeight" => {
                     let address = params[0].as_str().unwrap();
                     let (from, count) = (params[1].as_u64().unwrap(), params[2].as_u64().unwrap());
-                    let blocks = if address == encode::address(&PTLC_CONTRACT) {
-                        &self.contract
+                    let confirmed = self
+                        .blocks
+                        .values()
+                        .filter(|block| block["height"].is_u64());
+                    let mut blocks: Vec<&Value> = if address == encode::address(&PTLC_CONTRACT) {
+                        self.contract.iter().collect()
                     } else {
-                        &self.pool
+                        confirmed.chain(&self.pool).collect()
                     };
+                    blocks.sort_by_key(|block| block["height"].as_u64());
                     let list: Vec<Value> = blocks
-                        .iter()
+                        .into_iter()
                         .filter(|block| {
                             let height = block["height"].as_u64().unwrap();
                             block["address"] == address && height >= from && height < from + count
@@ -2147,7 +2224,7 @@ mod fake_node {
                 "ledger.publishRawTransaction" if self.refuses => return Err("refused"),
                 "ledger.publishRawTransaction" if self.loses => Value::Null,
                 "ledger.publishRawTransaction" if self.pool_only => {
-                    let block = params[0].clone();
+                    let mut block = params[0].clone();
                     if self.evicted.iter().any(|hash| block["hash"] == *hash)
                         || self
                             .pool
@@ -2160,18 +2237,50 @@ mod fake_node {
                         );
                     }
                     let address = block["address"].as_str().unwrap().to_owned();
+                    let height = block["height"].as_u64().unwrap();
+                    block["basePlasma"] = json!(self.base.unwrap_or(21_000));
+                    let mut own = self
+                        .blocks
+                        .values()
+                        .filter(|held| held["address"] == address);
+                    if own.any(|held| held["height"].as_u64() >= Some(height)) {
+                        return Err("older than stable identifier");
+                    }
+                    let head = block["momentumAcknowledged"]["height"].as_u64().unwrap();
+                    let left = self.plasma_below(&address, height, head);
+                    if block["fusedPlasma"].as_u64() > Some(left) {
+                        return Err("not enough fused plasma");
+                    }
+                    let mut own = self.pool.iter().filter(|held| held["address"] == address);
+                    let rival = own.find(|held| held["height"].as_u64() == Some(height));
+                    if rival.is_some_and(|rival| self.worth(&block) <= self.worth(rival)) {
+                        return Err("block price is smaller for current block");
+                    }
+                    self.pool.retain(|held| {
+                        held["address"] != address || held["height"].as_u64() < Some(height)
+                    });
                     self.published.push(block.clone());
                     self.frontiers.insert(address, block.clone());
                     self.pool.push(block);
                     Value::Null
                 }
-                "embedded.plasma.getRequiredPoWForAccountBlock" if self.difficulty > 0 => {
-                    json!({"availablePlasma": 0, "basePlasma": 21_000,
-                           "requiredDifficulty": self.difficulty, "requiredFusedPlasma": 21_000})
+                "embedded.plasma.getRequiredPoWForAccountBlock" => {
+                    let base = self.base.unwrap_or(21_000);
+                    let address = params[0]["address"].as_str().unwrap();
+                    let available = self.plasma_below(address, u64::MAX, self.height());
+                    let (fusion, work) = self.prices.unwrap_or((1_000, 1_000));
+                    let required = (base * fusion).div_ceil(1_000);
+                    let short = match available < required {
+                        true => base - available * 1_000 / fusion,
+                        false => 0,
+                    };
+                    if let Some(then) = self.after_quote.take() {
+                        then(self);
+                    }
+                    json!({"availablePlasma": available, "basePlasma": base,
+                           "requiredDifficulty": (short * work).div_ceil(1_000) * 1_500,
+                           "requiredFusedPlasma": required})
                 }
-                "embedded.plasma.getRequiredPoWForAccountBlock" => json!({
-                    "availablePlasma": 10_000_000u64, "basePlasma": 21_000,
-                    "requiredDifficulty": 0, "requiredFusedPlasma": 21_000}),
                 "embedded.ptlc.getById" => match self.entries.get(params[0].as_str().unwrap()) {
                     Some(entry) => entry.clone(),
                     None => return Err("data non existent"),
@@ -2261,6 +2370,9 @@ mod fake_node {
                 }
                 let outcome = {
                     let mut node = node.lock().unwrap();
+                    if node.deaf && method == "ledger.publishRawTransaction" {
+                        continue;
+                    }
                     let outcome = node.handle(method, &request["params"]);
                     node.last_method = method.to_owned();
                     if node.mute && method == "ledger.publishRawTransaction" {
@@ -2458,7 +2570,7 @@ mod fake_node {
                 .journal
                 .prepared_sends()
                 .iter()
-                .all(|send| send.replaced == 0)
+                .all(|send| send.earlier.is_empty())
         );
     }
 
@@ -2492,6 +2604,7 @@ mod fake_node {
         let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
         let alice = address(&alice_rt);
         let (mut evicted, mut failed) = (false, false);
+        let mut back = 0;
         for _ in 1..=40 {
             let at = now();
             {
@@ -2512,7 +2625,10 @@ mod fake_node {
                 node.returning.extend(comes_back.then_some(create));
                 evicted = true;
             }
-            if creates(&node).len() >= 2 {
+            // Once it is back, two more rounds are enough: a momentum later
+            // it could be time to pay more for it.
+            back += u32::from(comes_back && evicted && node.returning.is_empty());
+            if creates(&node).len() >= 2 || back > 2 {
                 break;
             }
         }
@@ -2716,7 +2832,9 @@ mod fake_node {
     fn a_round_searches_for_proof_of_work_for_its_budget_in_all() {
         let node = Arc::new(Mutex::new(Node {
             now: now() as u64,
-            difficulty: 500_000_000,
+            // Twice this is just within the engine's limit.
+            base: Some(333_333),
+            fused: Some(0),
             ..Node::default()
         }));
         let url = serve(node.clone());
@@ -2728,7 +2846,7 @@ mod fake_node {
         // A search may find a nonce by chance and spend only part of the
         // budget; the next one goes on with what is left.
         loop {
-            match alice_rt.sign(receive) {
+            match alice_rt.sign(receive, PlasmaQuote::with_margin, None) {
                 Err(RuntimeError::Work) => break,
                 Ok(_) => {}
                 Err(error) => panic!("{error:?}"),
@@ -2737,7 +2855,10 @@ mod fake_node {
         assert!(started.elapsed() >= alice_rt.work_budget);
         assert!(alice_rt.work_left.is_zero());
         let again = Instant::now();
-        assert!(matches!(alice_rt.sign(receive), Err(RuntimeError::Work)));
+        assert!(matches!(
+            alice_rt.sign(receive, PlasmaQuote::with_margin, None),
+            Err(RuntimeError::Work)
+        ));
         assert!(again.elapsed() < alice_rt.work_budget / 2);
         let _ = alice_rt.round(now());
         assert_eq!(alice_rt.work_left, alice_rt.work_budget);
@@ -3120,12 +3241,9 @@ mod fake_node {
     }
 
     /// Without the fix, eight streamed payouts held a party's Create back
-    /// for eight rounds. Two rules keep Bob free: no receive is signed while
-    /// a send waits to be prepared, and a receive the node holds does not
-    /// hold up a send. With both removed, his Create is prepared in round
-    /// 10 against 2, and with the second removed, in round 3. Alice, whose
-    /// Unlock reveals her secret, also takes no payout but her own before
-    /// that Unlock is confirmed.
+    /// for eight rounds. No receive is signed while a send waits to be
+    /// prepared, a receive the node holds does not hold up a send, and before
+    /// its Unlock is confirmed, a party takes no payout but its own.
     #[test]
     fn a_stream_of_payouts_does_not_hold_back_a_send() {
         for party in [Role::Alice, Role::Bob] {

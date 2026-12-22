@@ -106,6 +106,7 @@ The MVP implements the two profiles already exercised on the RC3 devnet and regt
 **Margins.** The state machine enforces these rules with configured margins:
 - `t_confirm` is the worst-case time for a send to reach the required confirmations. It includes a shallower reorganization that drops the send, and the new block after it.
   - go-zenon makes a momentum about every 10 seconds. A send then needs about `10 * (confirmations + 1)` seconds, and about twice that if it is dropped just before it is deep enough. Missed momentums and a proof-of-work search add to it.
+  - Someone can fill the momentums with blocks that pay more. The party then pays more, twice as much if its account can, three momentums later, and again after three more. So each bid adds about 30 seconds, and the search for its proof of work if fused plasma falls short. For an Unlock whose `t` is out, one full momentum is enough, about 10 seconds. An Unlock pays with nearly all the fused plasma of its account from the start, so the more QSR is fused for the account, the fewer bids it needs (`docs/SAFETY.md`, Known limitations).
   - A node whose newest momentum is older than `confirm + skew` counts as behind, so a sum near 10 seconds would hold sends back most of the time.
   - The agreement's checks do not relate `confirm` to `confirmations`, and `accept --expect` does not limit it. It comes with Alice's terms, and Bob has to look at it before he accepts.
 - `skew` bounds the clock difference between the local host and the chain timestamps.
@@ -141,7 +142,7 @@ Design principles:
    - Events are peer messages, chain observations and timer ticks.
    - Actions publish a block or transaction, send a message, or wait.
    - Table-driven tests cover every transition without a network.
-2. **Write-ahead actions.** The runtime journals each action with its exact signed bytes as pending before the bytes leave the process. After a restart it republishes the same bytes or settles the outcome by observation. It signs a different block for the same intent only in place of one that its node does not hold, and at most one of them can execute (`docs/SAFETY.md`, Replaced blocks). This keeps the engine's existing unknown-outcome discipline.
+2. **Write-ahead actions.** The runtime journals each action with its exact signed bytes as pending before the bytes leave the process. After a restart it republishes the same bytes or settles the outcome by observation. It signs a different block for the same intent only in place of one that its node does not hold, or that waits in its pool and pays too little, and at most one of them can execute (`docs/SAFETY.md`, Replaced blocks). This keeps the engine's existing unknown-outcome discipline.
 3. **MVP custody.** Secrets live in a per-session keystore file with mode 0600 inside the session directory: lock keys, `t`, the account key and the Bitcoin keys. Values are held in `Zeroizing` buffers, and extracted witnesses are held as `CompletionSecret`. Production custody is out of scope.
 4. **Synchronous code.** The engine uses only the standard library and no async runtime. The HTTP client speaks HTTP/1.1 over a standard `TcpStream` for loopback endpoints. TLS can follow behind the same trait when remote nodes come into scope.
 5. **Reuse.** Existing modules are used through their public functions. `RecoveryJournal` keeps its format and becomes Bob's recovery step inside a session.
@@ -177,7 +178,7 @@ The engine uses these go-zenon `dev` methods:
 - **Write:** `ledger.publishRawTransaction`.
 - **Plasma:** `embedded.plasma.getRequiredPoWForAccountBlock`.
 
-A block pays with fused plasma when the account has enough; the demo fuses QSR for Bob during setup, and Alice's devnet account already has fused plasma. Otherwise the block pays with the account's available plasma plus proof of work at twice the node's quoted difficulty (decision 7). The engine refuses a block that would need more work than `pow::MAX_DIFFICULTY`.
+A block pays with fused plasma when the account has enough; the demo fuses QSR for Bob during setup, and Alice's devnet account already has fused plasma. Otherwise the block pays with the account's available plasma plus proof of work at twice the node's quoted difficulty (decision 7). The engine refuses a block that would need more work than `pow::MAX_DIFFICULTY`. An Unlock pays with all the fused plasma of its account but what one more block takes. If that is less than twice the price, it adds proof of work up to that limit. Once `t` is out, it goes out as soon as it pays the price, and takes more work as it is found, without a limit. A send that three momentums pass over is replaced by one that pays more (`runtime::outbid`).
 
 Block hashes are computed with core `nom_send`. A parity test also compares complete blocks with fixtures produced by the upstream e2e driver.
 

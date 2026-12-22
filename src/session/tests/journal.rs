@@ -442,10 +442,12 @@ fn a_replaced_send_keeps_the_blocks_before_it() {
         assert_eq!(unlocks.len(), 1);
         assert_eq!(unlocks[0].hash, current.0);
         assert_eq!(unlocks[0].earlier.iter().collect::<Vec<_>>(), earlier);
-        assert_eq!(unlocks[0].replaced, 2.min(earlier.len() as u32));
         // The other sends keep theirs.
-        assert!(sends.iter().all(|send| send.intent == Intent::UnlockShort
-            || (send.replaced == 0 && send.earlier.is_empty())));
+        assert!(
+            sends
+                .iter()
+                .all(|send| send.intent == Intent::UnlockShort || send.earlier.is_empty())
+        );
     }
 }
 

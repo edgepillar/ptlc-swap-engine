@@ -198,19 +198,19 @@ fn fund_new_account(alice: &Account, bob: &Account, token: [u8; 10], amount: u12
         .unwrap();
     assert_eq!(quote.available, 0, "the new account has no fused plasma");
     let work = quote.work_with_margin().unwrap();
-    let nonce = pow::solve(
+    let found = pow::solve(
         &pow::data_hash(&bob.address(), &position.previous_hash),
         work.difficulty,
         0,
         thread::available_parallelism().map_or(1, |threads| threads.get()),
         Instant::now() + Duration::from_secs(1800),
-    )
-    .expect("the work is found in time");
+    );
+    assert!(found.difficulty >= work.difficulty, "not found in time");
     let receive = bob
         .sign(Template::receive(position, send.hash()).with_work(
             work.fused,
             work.difficulty,
-            nonce,
+            found.nonce,
         ))
         .unwrap();
     client.publish(&receive).unwrap();
@@ -229,17 +229,17 @@ fn send_with_work(account: &Account, data: Vec<u8>) {
     let work = quote
         .work_with_margin()
         .expect("a new account pays with work");
-    let nonce = pow::solve(
+    let found = pow::solve(
         &pow::data_hash(&account.address(), &position.previous_hash),
         work.difficulty,
         0,
         thread::available_parallelism().map_or(1, |threads| threads.get()),
         Instant::now() + Duration::from_secs(1800),
-    )
-    .expect("the work is found in time");
+    );
+    assert!(found.difficulty >= work.difficulty, "not found in time");
     let template = Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, data);
     let block = account
-        .sign(template.with_work(work.fused, work.difficulty, nonce))
+        .sign(template.with_work(work.fused, work.difficulty, found.nonce))
         .unwrap();
     client.publish(&block).unwrap();
     await_confirmation(&block.hash());

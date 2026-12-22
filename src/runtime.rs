@@ -12,7 +12,8 @@
 //!   and then published. While the session still requests it, those bytes are
 //!   published again as long as the node holds the block. A second block for
 //!   one intent is signed only in place of one that the node does not hold,
-//!   because it refused it or a reorganization dropped it.
+//!   because it refused it or a reorganization dropped it, or of one that
+//!   waits in its pool and pays too little.
 //!   The runtime prepares a new block only when the node holds every
 //!   requested send it prepared earlier, confirmed or in its pool, so blocks
 //!   keep their heights.
@@ -23,7 +24,8 @@
 //! account. It refuses NoM mainnet, chain identifier 1, and a node on
 //! another chain or genesis than the agreement names, which for Bitcoin can
 //! only be regtest or signet. It also refuses a block that would need more
-//! proof of work than [`pow::MAX_DIFFICULTY`].
+//! proof of work than [`pow::MAX_DIFFICULTY`], unless it is for an Unlock
+//! whose `t` is out or pays only a little more than the block it replaces.
 //!
 //! A block that the account's fused plasma cannot pay for carries proof of
 //! work instead. The search runs on every core before the block is journaled.
@@ -36,6 +38,7 @@ pub mod devnet;
 pub mod keystore;
 pub mod mailbox;
 mod nodes;
+mod outbid;
 mod removal;
 pub mod tcp;
 
@@ -58,8 +61,11 @@ use crate::{
         Address, Hash, PTLC_CONTRACT, ZNN,
         abi::{self, AbiError, PointType},
         amount_from_u128,
-        block::{BlockError, CONTRACT_RECEIVE, SignedBlock, Template, USER_RECEIVE, USER_SEND},
-        client::{NomClient, NomError, ObservedBlock},
+        block::{
+            BlockError, CONTRACT_RECEIVE, Position, SignedBlock, Template, USER_RECEIVE, USER_SEND,
+        },
+        client::{NomClient, NomError, ObservedBlock, PlasmaQuote},
+        plasma::{self, Payment},
         pow,
     },
     peer::envelope::{Envelope, EnvelopeError},
@@ -78,6 +84,7 @@ use keystore::{BitcoinOutput, Keystore};
 use mailbox::Transport;
 use nodes::Nodes;
 pub(crate) use nodes::check_nodes;
+use outbid::Hurry;
 use removal::ContractChain as _;
 
 /// The first four bytes of the PTLC contract's Unlock call data.
@@ -99,13 +106,14 @@ const POOL_DEPTH: usize = 16;
 /// round's rather than each search's.
 const WORK_BUDGET: Duration = Duration::from_secs(30);
 
-/// The refusals before a send replaced `replaced` times is replaced again:
+/// How often in a row the node must not hold a block before the next one
+/// replaces it, if it refused or lost `before` others in a row right before:
 /// [`REPLACE_AFTER`], then twice as many each time, up to 32 times as many.
 /// At a two-second poll that is about three minutes between replacements
 /// at most, which keeps a send with a deadline moving, while filling the
 /// journal would take days.
-pub(crate) fn replace_after(replaced: u32) -> u32 {
-    REPLACE_AFTER << replaced.min(5)
+pub(crate) fn replace_after(before: u32) -> u32 {
+    REPLACE_AFTER << before.min(5)
 }
 
 /// go-zenon's largest page of unreceived sends, and the most of them it
@@ -129,15 +137,27 @@ enum Delivery {
 struct Attempt {
     intent: Intent,
     block: Hash,
-    /// This process signed it, and the node refused it each time. Any other
-    /// block may be out: the node took it, its answer was lost, or another
-    /// process signed it.
-    refused: bool,
+    /// How many blocks in a row, this one included, this process signed and
+    /// the node refused each time. Zero if this one may be out: the node
+    /// took it, its answer was lost, or another process signed it.
+    refused: u32,
     /// How many blocks in a row, this one included, were signed in place of
     /// a dropped one since this process last saw the node hold one.
     lost: u32,
     /// How often in a row the node did not hold it when it was to go out.
     missed: u32,
+    /// The answer to its first publication was lost.
+    unanswered: bool,
+    /// The chain's height when the node was first seen to hold it, or when
+    /// this process last looked whether to pay more for it.
+    held_at: Option<u64>,
+    /// How many blocks in a row that were to pay more for this send the node
+    /// refused, or did not answer. This count outlives the block.
+    refused_bids: u32,
+    /// How many blocks in a row paid only a little more than the one before
+    /// them, also those that the node refused. This count outlives the block,
+    /// unless the node has dropped it.
+    offers: u32,
 }
 
 impl Attempt {
@@ -145,26 +165,30 @@ impl Attempt {
         Self {
             intent,
             block,
-            refused: false,
+            refused: 0,
             lost: 0,
             missed: 0,
+            unanswered: false,
+            held_at: None,
+            refused_bids: 0,
+            offers: 0,
         }
     }
 
     /// How often in a row the node must not have held the block before a new
-    /// one replaces it, for a send replaced `replaced` times.
+    /// one replaces it.
     ///
     /// Publishing a block again that may be out can get it nowhere
     /// ([`Runtime::republish_or_replace`]), and time counts: it is replaced
     /// at once. Only a node that takes block after block and loses each has
     /// to wait, as long as one that refuses them, so that it cannot fill the
     /// journal.
-    fn replace_after(&self, replaced: u32) -> u32 {
-        match (self.refused, self.lost.checked_sub(1)) {
-            (true, _) => replace_after(replaced),
-            (false, Some(before)) => replace_after(before),
-            (false, None) => 1,
-        }
+    fn replace_after(&self) -> u32 {
+        let before = match self.refused {
+            0 => self.lost.checked_sub(1),
+            refused => Some(refused - 1),
+        };
+        before.map_or(1, replace_after)
     }
 }
 
@@ -235,9 +259,7 @@ impl RuntimeError {
 
     /// An error that fails only its own action, so that the round's other
     /// actions still run: a node error, or a NoM block the account cannot
-    /// pay for yet. Without plasma, a Reclaim that comes first must not
-    /// keep the party's Bitcoin claim, its bump or its NoM Unlock from
-    /// going out.
+    /// pay for yet.
     pub fn fails_one_action(&self) -> bool {
         self.is_transient() || matches!(self, Self::Plasma | Self::Work)
     }
@@ -471,6 +493,11 @@ pub enum AbortAfter {
     Message(u8),
 }
 
+/// The bytes in which a block is journaled and published.
+fn wire_form(block: &SignedBlock) -> Result<Vec<u8>, RuntimeError> {
+    serde_json::to_vec(&block.rpc_json()).map_err(|_| RuntimeError::Network)
+}
+
 fn short(hash: &Hash) -> String {
     crate::session::wire::hex::encode(&hash[..6])
 }
@@ -645,9 +672,9 @@ impl<T: Transport> Runtime<T> {
         self.session().role()
     }
 
-    /// A test aid: sign the next block with a single unit of fused plasma, or
-    /// with difficulty 1 when it pays with work, so that the node refuses it
-    /// and the runtime has to replace it.
+    /// A test aid: sign the next block with at most one unit of fused plasma
+    /// and proof of work of difficulty 1, so that the node refuses it and the
+    /// runtime has to replace it.
     pub fn underpay_next_block(&mut self) {
         self.underpay = true;
     }
@@ -1439,13 +1466,9 @@ impl<T: Transport> Runtime<T> {
 
     /// Whether the node holds every send the session still requests and this
     /// runtime prepared, confirmed or in its pool, so a new block can follow
-    /// it.
-    fn ready_to_prepare(&self) -> Result<bool, RuntimeError> {
-        self.ready_to_prepare_except(None)
-    }
-
-    /// As `ready_to_prepare`, leaving out the send that is being replaced.
-    fn ready_to_prepare_except(&self, replaced: Option<Intent>) -> Result<bool, RuntimeError> {
+    /// it. `intent` is the send that the block is for, new or in the place of
+    /// an earlier one, and `None` for a receive.
+    fn ready_to_prepare(&self, intent: Option<Intent>) -> Result<bool, RuntimeError> {
         // A send can follow a receive the node holds, as it follows a send:
         // should the node drop the receive, it refuses the send, which is
         // then replaced. Only a receive the node does not know holds it up.
@@ -1463,15 +1486,20 @@ impl<T: Transport> Runtime<T> {
                 _ => None,
             })
             .collect();
-        // A send prepared after the one being replaced was built on it, so
-        // the node cannot know it either: it waits for the replacement
-        // instead of holding it up.
+        // The sends prepared after the one being replaced do not hold it up:
+        // most were built on it, so the node cannot know them either. Nor
+        // does an Unlock wait for a Reclaim, which has no deadline and is
+        // then built on it.
         let sends = self.journal.prepared_sends();
-        let before = replaced
-            .and_then(|intent| sends.iter().position(|send| send.intent == intent))
-            .unwrap_or(sends.len());
+        let place = |intent| sends.iter().position(|send| send.intent == intent);
+        let before = intent.and_then(place).unwrap_or(sends.len());
+        let unlocks = intent.is_some_and(outbid::must_not_wait);
+        if intent.is_some_and(outbid::reclaims) && self.unlock_to_come()? {
+            return Ok(false);
+        }
         for send in &sends[..before] {
             if !send.confirmed
+                && !(unlocks && outbid::reclaims(send.intent))
                 && !on_bitcoin(send.intent)
                 && requested.contains(&send.intent)
                 && !self.holds(&send.hash)?
@@ -1482,72 +1510,165 @@ impl<T: Transport> Runtime<T> {
         Ok(true)
     }
 
-    /// Fill and sign a block of this account on its current frontier.
+    /// Fill and sign a block of this account on its current frontier. It
+    /// pays what `pay` makes of the node's quote. `publish` is what it is for,
+    /// unless it is a receive. An Unlock whose `t` is out does not wait for all
+    /// of its proof of work (see [`Hurry`]).
     fn sign(
         &mut self,
-        template: impl FnOnce(crate::nom::block::Position) -> Template,
+        template: impl FnOnce(Position) -> Template,
+        pay: impl FnOnce(&PlasmaQuote) -> Option<Payment>,
+        publish: Option<Publish>,
     ) -> Result<SignedBlock, RuntimeError> {
         let account = self.keys.account();
         let address = account.address();
         let chain_id = self.terms.chain_id();
-        let unpaid = template(self.nodes.nom()?.next_position(chain_id, &address)?);
+        let mut unpaid = template(self.nodes.nom()?.next_position(chain_id, &address)?);
         let quote = self.nodes.nom()?.plasma_quote(
             &address,
             unpaid.block_type,
             &unpaid.to_address,
             &unpaid.data,
         )?;
-        let underpay = std::mem::take(&mut self.underpay);
-        let paid = match quote.fused_with_margin() {
-            Some(fused) => unpaid.with_fused_plasma(if underpay { 1 } else { fused }),
-            None => {
-                let mut work = quote.work_with_margin().ok_or(RuntimeError::Plasma)?;
-                if underpay {
-                    work.difficulty = 1;
-                }
-                let data = pow::data_hash(&address, &unpaid.position.previous_hash);
-                let started = Instant::now();
-                let found = match self.known_work(&data, work.difficulty) {
-                    Some(nonce) => Some(nonce),
-                    None if self.work_left.is_zero() => return Err(RuntimeError::Work),
-                    None => {
-                        let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-                        let mut start = [0; 8];
-                        start.copy_from_slice(&keystore::random()?[..8]);
-                        pow::solve(
-                            &data,
-                            work.difficulty,
-                            u64::from_le_bytes(start),
-                            threads,
-                            started + self.work_left,
-                        )
-                    }
-                };
-                self.work_left = self.work_left.saturating_sub(started.elapsed());
-                let Some(nonce) = found else {
-                    self.work_left = Duration::ZERO;
-                    self.notes.push(format!(
-                        "no proof of work for difficulty {} within this round's {} s; searching again next round",
-                        work.difficulty,
-                        self.work_budget.as_secs()
-                    ));
-                    return Err(RuntimeError::Work);
-                };
-                self.notes.push(format!(
-                    "paid with proof of work: difficulty {} in {:.1} s",
-                    work.difficulty,
-                    started.elapsed().as_secs_f64()
-                ));
-                unpaid.with_work(work.fused, work.difficulty, nonce)
-            }
+        // A momentum in between can have given plasma back to the account.
+        // Only a block that acknowledges it has that plasma.
+        unpaid.position = self.nodes.nom()?.next_position(chain_id, &address)?;
+        let mut payment = pay(&quote).ok_or(RuntimeError::Plasma)?;
+        if std::mem::take(&mut self.underpay) {
+            payment.fused = payment.fused.min(1);
+            payment.difficulty = payment.difficulty.min(1);
+        }
+        let hurry = Hurry {
+            base: quote.base,
+            rival: None,
+            limit: None,
         };
-        account.sign(paid).map_err(RuntimeError::Block)
+        let hurry = publish
+            .is_some_and(|publish| self.hurries(publish))
+            .then_some(hurry);
+        let whole = publish.is_some_and(|publish| !outbid::reclaims(publish.intent()));
+        self.sign_paid(unpaid, payment, whole, hurry)
     }
 
-    /// The proof of work of a journaled block, if it pays for a block with
-    /// this data hash too. Work covers only the block's position, and a
-    /// replacement often takes that of the block it replaces.
-    fn known_work(&self, data: &Hash, difficulty: u64) -> Option<[u8; 8]> {
+    /// Sign `unpaid` with `payment`, once its proof of work is there.
+    fn sign_paid(
+        &mut self,
+        unpaid: Template,
+        payment: Payment,
+        whole: bool,
+        hurry: Option<Hurry>,
+    ) -> Result<SignedBlock, RuntimeError> {
+        let started = Instant::now();
+        let work = self.work(&unpaid.position, payment, whole, hurry)?;
+        let pow::Work { difficulty, nonce } = work;
+        let fused = payment.fused;
+        let paid = if difficulty > 0 {
+            self.notes.push(format!(
+                "paid with proof of work: difficulty {difficulty} in {:.1} s",
+                started.elapsed().as_secs_f64()
+            ));
+            unpaid.with_work(fused, difficulty, nonce)
+        } else {
+            if payment.difficulty > 0 {
+                self.notes
+                    .push(format!("paid with fused plasma {fused} alone"));
+            }
+            unpaid.with_fused_plasma(fused)
+        };
+        self.keys.account().sign(paid).map_err(RuntimeError::Block)
+    }
+
+    /// The proof of work for a block at `position` that pays `payment`: that
+    /// of a journaled block, or one found in the time that this round has
+    /// left for it. For a block in a [`Hurry`] it can be less than `payment`
+    /// says, down to none. The block names nearly the `whole` of what its nonce
+    /// is worth, or only what it asks for: an Unlock has to pay more than a
+    /// Reclaim or a receive that waits below it.
+    fn work(
+        &mut self,
+        position: &Position,
+        payment: Payment,
+        whole: bool,
+        hurry: Option<Hurry>,
+    ) -> Result<pow::Work, RuntimeError> {
+        let asked = payment.difficulty;
+        let address = self.keys.account().address();
+        let data = pow::data_hash(&address, &position.previous_hash);
+        let Some(Hurry { base, rival, limit }) = hurry else {
+            if asked == 0 {
+                return Ok(pow::Work::default());
+            }
+            let mut best = self.known_work(&data);
+            if best.difficulty < asked {
+                best = best.max(self.search(&data, asked, self.work_left)?);
+            }
+            if best.difficulty < asked {
+                return Err(RuntimeError::Work);
+            }
+            return Ok(match whole {
+                true => best.named(asked),
+                false => pow::Work {
+                    difficulty: asked,
+                    ..best
+                },
+            });
+        };
+        let mut best = self.known_work(&data);
+        if let Some(limit) = limit
+            && best.difficulty < asked
+        {
+            best = best.max(self.search(&data, asked, limit.min(self.work_left))?);
+            // What the nodes say comes before the next search.
+            self.work_left = Duration::ZERO;
+        }
+        loop {
+            // The price may have risen during the search.
+            let prices = self.nodes.nom()?.frontier_momentum()?.prices;
+            let least = plasma::least_work(prices, base, payment.fused, rival);
+            let least = least.ok_or(RuntimeError::Work)?;
+            if best.difficulty >= least {
+                // Never less than was asked for, if it is worth that.
+                let enough = best.difficulty >= asked;
+                return Ok(best.named(if enough { least.max(asked) } else { least }));
+            }
+            if self.work_left.is_zero() {
+                return Err(RuntimeError::Work);
+            }
+            best = best.max(self.search(&data, least, self.work_left)?);
+        }
+    }
+
+    /// The best nonce that a search of at most `limit` finds. One that meets
+    /// `difficulty` ends it.
+    fn search(
+        &mut self,
+        data: &Hash,
+        difficulty: u64,
+        limit: Duration,
+    ) -> Result<pow::Work, RuntimeError> {
+        if limit.is_zero() {
+            return Ok(pow::Work::default());
+        }
+        let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        let mut start = [0; 8];
+        start.copy_from_slice(&keystore::random()?[..8]);
+        let start = u64::from_le_bytes(start);
+        let started = Instant::now();
+        let found = pow::solve(data, difficulty, start, threads, started + limit);
+        self.work_left = self.work_left.saturating_sub(started.elapsed());
+        if found.difficulty < difficulty {
+            self.notes.push(format!(
+                "no proof of work for difficulty {difficulty} within {:.0} s",
+                limit.as_secs_f64()
+            ));
+        }
+        Ok(found)
+    }
+
+    /// The best proof of work of a journaled block for one with this data
+    /// hash. Work covers only the block's position, and a replacement often
+    /// takes that of the block it replaces.
+    fn known_work(&self, data: &Hash) -> pow::Work {
         let sends = self.journal.prepared_sends().iter();
         sends
             .flat_map(|send| {
@@ -1556,9 +1677,13 @@ impl<T: Transport> Runtime<T> {
             })
             .filter_map(|signed| {
                 let block: Value = serde_json::from_slice(signed).ok()?;
-                crate::rpc::as_hex::<8>(block["nonce"].as_str()?).ok()
+                // A block that pays with fused plasma alone has no nonce.
+                block["difficulty"].as_u64().filter(|paid| *paid > 0)?;
+                let nonce = crate::rpc::as_hex(block["nonce"].as_str()?).ok()?;
+                Some(pow::Work::on(nonce, data))
             })
-            .find(|nonce| pow::meets(nonce, data, difficulty))
+            .max()
+            .unwrap_or_default()
     }
 
     fn publish(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
@@ -1635,11 +1760,14 @@ impl<T: Transport> Runtime<T> {
         if on_bitcoin(intent) {
             return self.publish_bitcoin(publish, now);
         }
-        if !self.ready_to_prepare()? {
+        if !self.ready_to_prepare(Some(intent))? {
             return Ok(false);
         }
         let started = self.round_started;
-        let (block, signed) = self.build_block(publish)?;
+        let (block, signed) = match self.below_the_others(publish, now)? {
+            Some(built) => built,
+            None => self.build_block(publish)?,
+        };
         // A proof-of-work search can take minutes, so the chain's clock read
         // before it may be stale: read it again before the block is kept.
         if let Some(reason) = self.chain_objects(publish, now)? {
@@ -1693,19 +1821,32 @@ impl<T: Transport> Runtime<T> {
         Ok(true)
     }
 
-    /// Fill and sign the block for a send to the PTLC contract.
+    /// Fill and sign the block for a send to the PTLC contract. An Unlock
+    /// whose `t` is out is in a [`Hurry`].
     fn build_block(&mut self, publish: Publish) -> Result<(SignedBlock, Vec<u8>), RuntimeError> {
         let (amount, token, data) = self.nom_call(publish)?;
-        let block =
-            self.sign(|position| Template::send(position, PTLC_CONTRACT, amount, token, data))?;
-        let signed = serde_json::to_vec(&block.rpc_json()).map_err(|_| RuntimeError::Network)?;
+        let prices = match outbid::must_not_wait(publish.intent()) {
+            true => Some(self.nodes.nom()?.frontier_momentum()?.prices),
+            false => None,
+        };
+        let most = outbid::most_work(self.hurries(publish));
+        let block = self.sign(
+            |position| Template::send(position, PTLC_CONTRACT, amount, token, data),
+            |quote| match prices {
+                Some(prices) => quote.in_full(prices, most, None),
+                None => quote.with_margin(),
+            },
+            Some(publish),
+        )?;
+        let signed = wire_form(&block)?;
         Ok((block, signed))
     }
 
     /// Publish a journaled block again, or sign a new one in its place.
     ///
     /// A block the node holds, or has only refused, goes out again as it is.
-    /// After [`replace_after`] refusals a new one replaces it.
+    /// After some refusals a new one replaces it ([`Attempt::replace_after`]),
+    /// and so it does when it waits and pays too little ([`Runtime::outbid`]).
     ///
     /// A block that may be out, but that the node does not hold, is not
     /// published again: a reorganization may have dropped it. A go-zenon node
@@ -1741,21 +1882,22 @@ impl<T: Transport> Runtime<T> {
             return Ok(false);
         }
         let refused = self.attempt(intent, old).refused;
-        if held.is_some() || refused {
+        if held.is_some() || refused > 0 {
             let delivery = self.submit(intent, &send.signed, now)?;
             let attempt = self.attempt(intent, old);
             match delivery {
                 Delivery::Accepted => {
-                    attempt.refused = false;
+                    attempt.refused = 0;
                     attempt.missed = 0;
-                    if held.is_some() {
-                        attempt.lost = 0;
+                    if held.is_none() {
+                        return Ok(false);
                     }
-                    return Ok(false);
+                    attempt.lost = 0;
+                    return self.outbid(publish, send, pays_back, now);
                 }
                 // The node may have taken it all the same.
                 Delivery::Failed => {
-                    attempt.refused = false;
+                    attempt.refused = 0;
                     return Ok(false);
                 }
                 Delivery::Refused => {}
@@ -1763,11 +1905,12 @@ impl<T: Transport> Runtime<T> {
         }
         let attempt = self.attempt(intent, old);
         attempt.missed += 1;
-        let ready = attempt.missed >= attempt.replace_after(send.replaced);
-        if !ready || !self.ready_to_prepare_except(Some(intent))? {
+        attempt.held_at = None;
+        attempt.offers = 0;
+        let ready = attempt.missed >= attempt.replace_after();
+        if !ready || !self.ready_to_prepare(Some(intent))? {
             return Ok(false);
         }
-        let started = self.round_started;
         let (block, signed) = self.build_block(publish)?;
         let known =
             |hash: Hash| hash == old || send.earlier.iter().any(|(earlier, _)| *earlier == hash);
@@ -1778,7 +1921,7 @@ impl<T: Transport> Runtime<T> {
         if known(below) || self.held(send)?.is_some() {
             self.notes.push(format!(
                 "the node took the {} {intent:?} after all; it is not replaced",
-                if refused { "refused" } else { "dropped" }
+                if refused > 0 { "refused" } else { "dropped" }
             ));
             return Ok(false);
         }
@@ -1807,30 +1950,49 @@ impl<T: Transport> Runtime<T> {
                 .push(format!("dropped the replacement of {intent:?}: {reason}"));
             return Ok(false);
         }
-        let changed = match self.record(
-            Event::Replaced {
-                intent,
-                old,
-                hash,
-                signed: signed.clone(),
-            },
-            later(now, started),
-        ) {
-            Ok(changed) => changed,
-            Err(RuntimeError::Fault(Fault::Unrequested)) => {
-                return Ok(self.dropped(intent, later(now, started)));
+        let lost = self.attempt(intent, old).lost;
+        let why = if refused > 0 { "refused" } else { "dropped" };
+        let changed = self.replace(intent, old, (hash, signed), why, now)?;
+        let attempt = self.attempt(intent, hash);
+        if refused > 0 {
+            attempt.lost = lost;
+            if attempt.refused > 0 {
+                attempt.refused += refused;
             }
+        } else {
+            attempt.lost = lost + 1;
+        }
+        Ok(changed)
+    }
+
+    /// Journal the block `hash`, `signed`, in place of `old`, and publish it.
+    /// `why` says what became of `old`.
+    fn replace(
+        &mut self,
+        intent: Intent,
+        old: Hash,
+        (hash, signed): (Hash, Vec<u8>),
+        why: &str,
+        now: i64,
+    ) -> Result<bool, RuntimeError> {
+        let at = later(now, self.round_started);
+        let event = Event::Replaced {
+            intent,
+            old,
+            hash,
+            signed: signed.clone(),
+        };
+        let changed = match self.record(event, at) {
+            Ok(changed) => changed,
+            Err(RuntimeError::Fault(Fault::Unrequested)) => return Ok(self.dropped(intent, at)),
             Err(error) => return Err(error),
         };
         self.notes.push(format!(
-            "replaced {} {intent:?} {} with {}",
-            if refused { "refused" } else { "dropped" },
+            "replaced {why} {intent:?} {} with {}",
             short(&old),
             short(&hash)
         ));
-        let lost = self.attempt(intent, old).lost;
         self.submit_new(intent, hash, &signed, now)?;
-        self.attempt(intent, hash).lost = if refused { lost } else { lost + 1 };
         Ok(changed)
     }
 
@@ -1847,7 +2009,11 @@ impl<T: Transport> Runtime<T> {
         });
         let attempt = &mut self.attempts[index];
         if attempt.block != block {
-            *attempt = Attempt::new(intent, block);
+            *attempt = Attempt {
+                refused_bids: attempt.refused_bids,
+                offers: attempt.offers,
+                ..Attempt::new(intent, block)
+            };
         }
         attempt
     }
@@ -2191,8 +2357,10 @@ impl<T: Transport> Runtime<T> {
         signed: &[u8],
         now: i64,
     ) -> Result<(), RuntimeError> {
-        let refused = self.submit(intent, signed, now)? == Delivery::Refused;
-        self.attempt(intent, block).refused = refused;
+        let delivery = self.submit(intent, signed, now)?;
+        let attempt = self.attempt(intent, block);
+        attempt.refused = (delivery == Delivery::Refused).into();
+        attempt.unanswered = delivery == Delivery::Failed;
         Ok(())
     }
 
@@ -2461,18 +2629,31 @@ impl<T: Transport> Runtime<T> {
         Ok(self.held_of(&[*hash])?.is_some())
     }
 
-    /// The first of `blocks`, all ours, that the node holds, confirmed or
-    /// still in its pool. `ledger.getAccountBlockByHash` reads only blocks a
-    /// momentum has confirmed, while an account's blocks by height include
-    /// the pool.
+    /// The one of `blocks`, all of one send of ours, that the node holds,
+    /// confirmed or still in its pool. `ledger.getAccountBlockByHash` reads
+    /// only blocks a momentum has confirmed, while an account's blocks by
+    /// height include the pool.
     fn held_of(&self, blocks: &[Hash]) -> Result<Option<Hash>, RuntimeError> {
-        for hash in blocks {
-            if self.nodes.nom()?.account_block(hash)?.is_some() {
-                return Ok(Some(*hash));
+        let confirmed = |hash: &Hash| -> Result<Option<Hash>, RuntimeError> {
+            Ok(self.nodes.nom()?.account_block(hash)?.map(|_| *hash))
+        };
+        let Some((current, earlier)) = blocks.split_first() else {
+            return Ok(None);
+        };
+        if let Some(hash) = confirmed(current)? {
+            return Ok(Some(hash));
+        }
+        // Many blocks can have come before this one, each a request of its own.
+        // If one of them all waits, it is among the account's last blocks.
+        if let Some(block) = self.pooled(|block| blocks.contains(&block.hash))? {
+            return Ok(Some(block.hash));
+        }
+        for hash in earlier {
+            if let Some(hash) = confirmed(hash)? {
+                return Ok(Some(hash));
             }
         }
-        let pooled = self.pooled(|block| blocks.contains(&block.hash))?;
-        Ok(pooled.map(|block| block.hash))
+        Ok(None)
     }
 
     /// The topmost of this account's last [`POOL_DEPTH`] blocks, read with
@@ -2555,9 +2736,11 @@ impl<T: Transport> Runtime<T> {
     /// Anyone can make the contract pay this account, by creating and
     /// unlocking an entry for it. So a receive never goes ahead of a send
     /// the session still has to prepare. The session's own payouts come
-    /// first and are found by hash. Others, such as an entry of ours that
-    /// someone else unlocked for us, are received only while the session
-    /// runs, so they cannot keep a finished one from ending.
+    /// first and are found by hash. Others are received once this party's
+    /// NoM Unlock is confirmed, while the session runs. At its end only those
+    /// that pay what a leg pays are, such as that of an entry of ours that
+    /// someone else unlocked for us, so that no stream of them keeps it from
+    /// ending.
     fn receive_payouts(&mut self) -> Result<bool, RuntimeError> {
         if let Some(hash) = self.receiving {
             match self.nodes.nom()?.account_block(&hash)? {
@@ -2589,22 +2772,22 @@ impl<T: Transport> Runtime<T> {
         let address = self.keys.account().address();
         let from = match own {
             Some(hash) => hash,
-            // Alice's Unlock reveals her secret, and a send follows a receive
-            // the node holds. A payout timed by someone else must not be
-            // what her Unlock is built on: should its receive drop, the
-            // Unlock would drop with it after the secret is out.
-            None if self.role() == Role::Alice
-                && !self.session().summary().done
+            // A send follows a receive the node holds. A payout timed by
+            // someone else must not be what an Unlock is built on. The
+            // Unlock would drop with its receive, Alice's after her secret is
+            // out. And full momentums that would take the Unlock can pass
+            // over the receive, which pays less, and so over both.
+            None if !self.session().summary().done
                 && !self
                     .journal
                     .prepared_sends()
                     .iter()
-                    .any(|send| send.intent == Intent::UnlockShort && send.confirmed) =>
+                    .any(|send| outbid::must_not_wait(send.intent) && send.confirmed) =>
             {
                 return Ok(owed);
             }
             None => {
-                // While the session runs, any payout of the contract is
+                // While the session runs, any payout of the contract is now
                 // received, but only if it needs no proof of work, which
                 // would hold up the next round. Once it is done, only one
                 // that pays what a leg pays this party: someone else's
@@ -2638,10 +2821,14 @@ impl<T: Transport> Runtime<T> {
             self.receiving = Some(pending);
             return Ok(true);
         }
-        if !self.ready_to_prepare()? {
+        if !self.ready_to_prepare(None)? {
             return Ok(true);
         }
-        let block = self.sign(|position| Template::receive(position, from))?;
+        let block = self.sign(
+            |position| Template::receive(position, from),
+            PlasmaQuote::with_margin,
+            None,
+        )?;
         debug_assert_eq!(block.template().block_type, USER_RECEIVE);
         self.nodes.nom()?.publish(&block)?;
         self.receiving = Some(block.hash());

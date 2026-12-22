@@ -1,0 +1,590 @@
+{
+ "stages": [
+  "--lib -- outbid plasma",
+  "--lib -- runtime:: nom::"
+ ],
+ "mutants": [
+  {
+   "id": "OB1 a fusion price below the least",
+   "file": "src/nom/plasma.rs",
+   "old": "            fusion: fusion.max(SCALE),\n",
+   "new": "            fusion,\n"
+  },
+  {
+   "id": "OB2 a work price below the least",
+   "file": "src/nom/plasma.rs",
+   "old": "            work: work.max(SCALE),\n",
+   "new": "            work,\n"
+  },
+  {
+   "id": "OB3 each kind of plasma worth its own price",
+   "file": "src/nom/plasma.rs",
+   "old": "        let fused = u128::from(self.fused).checked_mul(prices.work.into())?;",
+   "new": "        let fused = u128::from(self.fused).checked_mul(prices.fusion.into())?;"
+  },
+  {
+   "id": "OB4 a bid below twice the momentum's price",
+   "file": "src/nom/plasma.rs",
+   "old": "    let target = level.max(prices.of(base)?).checked_mul(2)?;",
+   "new": "    let target = level.checked_mul(2)?;"
+  },
+  {
+   "id": "OB5 a bid that pays no more than the block it replaces",
+   "file": "src/nom/plasma.rs",
+   "old": "    let target = level.max(prices.of(base)?).checked_mul(2)?;",
+   "new": "    let target = level.max(prices.of(base)?);"
+  },
+  {
+   "id": "OB6 the blocks' sizes left out of the comparison",
+   "file": "src/nom/plasma.rs",
+   "old": "    let level = rival_worth.div_ceil(rival.base.into());",
+   "new": "    let level = rival_worth / u128::from(base);"
+  },
+  {
+   "id": "OB7 a bid of more fused plasma than the account has",
+   "file": "src/nom/plasma.rs",
+   "old": "    u64::try_from(needed).map_or(available, |needed| needed.min(available))",
+   "new": "    u64::try_from(needed).map_or(available, |needed| needed)"
+  },
+  {
+   "id": "OB8 a bid of more proof of work than the engine searches for",
+   "file": "src/nom/plasma.rs",
+   "old": "|work| work.min(most));",
+   "new": "|work| work);"
+  },
+  {
+   "id": "OB9 a bid that a node refuses as no higher",
+   "file": "src/nom/plasma.rs",
+   "old": "    Some(price.max(more))",
+   "new": "    Some(price.max(more.min(0)))"
+  },
+  {
+   "id": "OB10 a bid at the same rate",
+   "file": "src/nom/plasma.rs",
+   "old": "    let more = worth.checked_div(rival.base.into())?.checked_add(1)?;",
+   "new": "    let more = worth.checked_div(rival.base.into())?;"
+  },
+  {
+   "id": "OB11 a bid below the price",
+   "file": "src/nom/plasma.rs",
+   "old": "    Some(price.max(more))",
+   "new": "    Some(more)"
+  },
+  {
+   "id": "OB12 the momentum's prices swapped",
+   "file": "src/nom/client.rs",
+   "old": "Prices::new(momentum.next_fusion_price, momentum.next_work_price)",
+   "new": "Prices::new(momentum.next_work_price, momentum.next_fusion_price)"
+  },
+  {
+   "id": "OB13 a send that waits for good",
+   "file": "src/runtime.rs",
+   "old": "                    return self.outbid(publish, send, pays_back, now);",
+   "new": "                    return Ok(false);"
+  },
+  {
+   "id": "OB14 the wait counted across a drop",
+   "file": "src/runtime.rs",
+   "old": "        attempt.missed += 1;\n        attempt.held_at = None;\n",
+   "new": "        attempt.missed += 1;\n"
+  },
+  {
+   "id": "OB15 refused bids forgotten with the block",
+   "file": "src/runtime.rs",
+   "old": "                refused_bids: attempt.refused_bids,\n",
+   "new": ""
+  },
+  {
+   "id": "OB16 a bid from a node that is behind",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let passed = if follows { head.height - since } else { 0 };",
+   "new": "        let passed = head.height - since;"
+  },
+  {
+   "id": "OB17 momentums counted while the node is behind",
+   "file": "src/runtime/outbid.rs",
+   "old": "        attempt.held_at = follows.then_some(since);",
+   "new": "        attempt.held_at = Some(since);"
+  },
+  {
+   "id": "OB18 a wait counted from a height that was rolled back",
+   "file": "src/runtime/outbid.rs",
+   "old": "attempt.held_at.unwrap_or(head.height).min(head.height)",
+   "new": "attempt.held_at.unwrap_or(head.height)"
+  },
+  {
+   "id": "OB19 a wait that starts again each round",
+   "file": "src/runtime/outbid.rs",
+   "old": "        attempt.held_at = follows.then_some(since);",
+   "new": "        attempt.held_at = None;"
+  },
+  {
+   "id": "OB20 a bid after two momentums",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let after = |first: u64, times: u32| self.passed >= first << times.min(5);\n",
+   "new": "        let after = |first: u64, times: u32| self.passed + 1 >= first << times.min(5);\n"
+  },
+  {
+   "id": "OB21 refused bids fill the journal",
+   "file": "src/runtime/outbid.rs",
+   "old": "            refused => after(OUTBID_AFTER, refused),\n",
+   "new": "            _ => true,\n"
+  },
+  {
+   "id": "OB22 no pause after a look without a bid",
+   "file": "src/runtime/outbid.rs",
+   "old": "            self.attempt(intent, old).held_at = Some(head.height);\n",
+   "new": ""
+  },
+  {
+   "id": "OB23 a search for work that starts over after another wait",
+   "file": "src/runtime/outbid.rs",
+   "old": "self.bid(publish, why, Some(send), waiting, pays_back, now)?;",
+   "new": "self.bid(publish, why, Some(send), waiting, pays_back, now).unwrap_or(None);"
+  },
+  {
+   "id": "OB24 a long wait after a bid that was taken",
+   "file": "src/runtime/outbid.rs",
+   "old": "            true => refused + 1,\n            false => 0,",
+   "new": "            _ => refused + 1,"
+  },
+  {
+   "id": "OB25 a bid on top of the send's own block",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if send.is_some_and(|send| self.bidder(&waiting) != Some(send.hash))\n",
+   "new": "        if send.is_some_and(|send| self.bidder(&waiting).is_some_and(|hash| hash != send.hash))\n"
+  },
+  {
+   "id": "OB26 a bid in the way of another send",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if send.is_some_and(|send| self.bidder(&waiting) != Some(send.hash))\n",
+   "new": "        if send.is_some_and(|send| waiting.hashes().all(|hash| hash != send.hash))\n"
+  },
+  {
+   "id": "OB27 a send that came too late in the way of another",
+   "file": "src/runtime/outbid.rs",
+   "old": "            .filter(|send| wanted(send.intent))",
+   "new": "            .filter(|send| wanted(send.intent) || send.prepared_at > 0)"
+  },
+  {
+   "id": "OB28 an Unlock that pays as little as the other sends",
+   "file": "src/runtime.rs",
+   "old": "                Some(prices) => quote.in_full(prices, most, None),",
+   "new": "                Some(_) => quote.with_margin(),"
+  },
+  {
+   "id": "OB29 Bob's Unlock paid like the other sends",
+   "file": "src/runtime/outbid.rs",
+   "old": "    matches!(intent, Intent::UnlockLong | Intent::UnlockShort)",
+   "new": "    matches!(intent, Intent::UnlockShort)"
+  },
+  {
+   "id": "OB30 Alice's Unlock paid like the other sends",
+   "file": "src/runtime/outbid.rs",
+   "old": "    matches!(intent, Intent::UnlockLong | Intent::UnlockShort)",
+   "new": "    matches!(intent, Intent::UnlockLong)"
+  },
+  {
+   "id": "OB31 a bid for an Unlock that pays less than it could",
+   "file": "src/runtime/outbid.rs",
+   "old": "            let twice_as_much = || quote.in_full(head.prices, most, Some(rival)).filter(enough);",
+   "new": "            let twice_as_much = || {\n                plasma::outbid(head.prices, quote.base, quote.available, most, rival).filter(enough)\n            };"
+  },
+  {
+   "id": "OB32 every bid pays all the account has",
+   "file": "src/runtime/outbid.rs",
+   "old": "                return plasma::outbid(head.prices, quote.base, quote.available, most, rival);",
+   "new": "                return quote.in_full(head.prices, most, Some(rival));"
+  },
+  {
+   "id": "OB33 no plasma left for the next block",
+   "file": "src/nom/client.rs",
+   "old": "        self.available.saturating_sub(self.base.saturating_mul(2))\n",
+   "new": "        self.available\n"
+  },
+  {
+   "id": "OB34 an Unlock below twice the price",
+   "file": "src/nom/client.rs",
+   "old": "            fused: payment.fused.max(self.all_but_one_more()),",
+   "new": "            fused: self.all_but_one_more(),"
+  },
+  {
+   "id": "OB35 a bid after a deeper reorganization",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if send.is_some() && !pays_back && self.reorganization_holds(publish)? {",
+   "new": "        if false {"
+  },
+  {
+   "id": "OB36 the plasma of the blocks in the way left out",
+   "file": "src/runtime/outbid.rs",
+   "old": "                available: quote.available.saturating_add(fused),",
+   "new": "                available: quote.available.max(fused.min(0)),"
+  },
+  {
+   "id": "OB37 a bid for blocks that a momentum has by now",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if !after.is_some_and(|after| after.hashes().eq(waiting.hashes())) {",
+   "new": "        if false {"
+  },
+  {
+   "id": "OB38 a bid past the deadline",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if let Some(reason) = self.chain_objects(publish, now)? {",
+   "new": "        if let Some(reason) = None::<String> {"
+  },
+  {
+   "id": "OB39 blocks of two chains read as one",
+   "file": "src/runtime/outbid.rs",
+   "old": "            if !linked || pair[1].height",
+   "new": "            if pair[1].height"
+  },
+  {
+   "id": "OB40 a gap in the chain not seen",
+   "file": "src/runtime/outbid.rs",
+   "old": "            if !linked || pair[1].height != pair[0].height.checked_add(1)? {",
+   "new": "            if !linked {"
+  },
+  {
+   "id": "OB41 a page that ends above the confirmed blocks",
+   "file": "src/runtime/outbid.rs",
+   "old": "        whole.then_some(Self { below, blocks })",
+   "new": "        Some(Self { below, blocks })"
+  },
+  {
+   "id": "OB42 a bid above the oldest confirmed block",
+   "file": "src/runtime/outbid.rs",
+   "old": "page.iter().rposition(|block| block.confirmation.is_some())",
+   "new": "page.iter().position(|block| block.confirmation.is_some())"
+  },
+  {
+   "id": "OB43 plasma of a later momentum than the block's",
+   "file": "src/runtime.rs",
+   "old": "        unpaid.position = self.nodes.nom()?.next_position(chain_id, &address)?;\n",
+   "new": ""
+  },
+  {
+   "id": "OB44 a bid on a momentum from before its blocks",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let Some(waiting) = waiting else {\n            return Ok(None);\n        };\n        // The bid acknowledges this momentum, and has the plasma that the\n        // account has as of it. A later one that takes one of these blocks\n        // gives more back, and then the bid is dropped.\n        let head = self.nodes.nom()?.frontier_momentum()?;\n",
+   "new": "        let head = self.nodes.nom()?.frontier_momentum()?;\n        let Some(waiting) = waiting.and(self.waiting()?) else {\n            return Ok(None);\n        };\n"
+  },
+  {
+   "id": "OB45 no bid for a Create that the contract pays back",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if send.is_some() && !pays_back && self.reorganization_holds(publish)? {",
+   "new": "        if send.is_some() && self.reorganization_holds(publish)? {"
+  },
+  {
+   "id": "OB46 an Unlock that waits for the send below it",
+   "file": "src/runtime/outbid.rs",
+   "old": "        unlock.or(ours.first()).map(|send| send.hash)",
+   "new": "        ours.first().or(unlock).map(|send| send.hash)"
+  },
+  {
+   "id": "OB47 Bob's Unlock on a receive that someone else timed",
+   "file": "src/runtime.rs",
+   "old": "            None if !self.session().summary().done\n",
+   "new": "            None if self.role() == Role::Alice\n                && !self.session().summary().done\n"
+  },
+  {
+   "id": "OB48 someone else's payout before the Unlock is confirmed",
+   "file": "src/runtime.rs",
+   "old": ".any(|send| outbid::must_not_wait(send.intent) && send.confirmed) =>",
+   "new": ".any(|send| outbid::must_not_wait(send.intent)) =>"
+  },
+  {
+   "id": "OB49 an Unlock that pays less when the price is high",
+   "file": "src/nom/client.rs",
+   "old": "        self.available.saturating_sub(self.base.saturating_mul(2))\n",
+   "new": "        self.available\n            .saturating_sub(self.required_fused.saturating_mul(2))\n"
+  },
+  {
+   "id": "OB50 an Unlock on the edge of the price where fused plasma falls short",
+   "file": "src/nom/client.rs",
+   "old": "            None => plasma::twice_the_price(prices, self.base, self.available, most),",
+   "new": "            None => self.with_margin(),"
+  },
+  {
+   "id": "OB51 an Unlock that pays twice the least price at any price",
+   "file": "src/runtime.rs",
+   "old": "            true => Some(self.nodes.nom()?.frontier_momentum()?.prices),",
+   "new": "            true => Some(crate::nom::plasma::Prices::new(0, 0)),"
+  },
+  {
+   "id": "OB52 an Unlock that waits for a dropped Reclaim",
+   "file": "src/runtime.rs",
+   "old": "                && !(unlocks && outbid::reclaims(send.intent))\n",
+   "new": ""
+  },
+  {
+   "id": "OB53 no proof of work for a send without a deadline",
+   "file": "src/nom/client.rs",
+   "old": "            .or_else(|| self.work_with_margin())\n",
+   "new": ""
+  },
+  {
+   "id": "OB54 Bob's Unlock waiting for its proof of work",
+   "file": "src/runtime/outbid.rs",
+   "old": "must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())",
+   "new": "must_not_wait(publish.intent()) && self.session().revealed()"
+  },
+  {
+   "id": "OB55 a dropped Unlock waiting for its proof of work",
+   "file": "src/runtime/outbid.rs",
+   "old": "must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())",
+   "new": "must_not_wait(publish.intent()) && self.role() == Role::Bob"
+  },
+  {
+   "id": "OB56 a first Unlock not waiting for its proof of work",
+   "file": "src/runtime/outbid.rs",
+   "old": "must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())",
+   "new": "must_not_wait(publish.intent())"
+  },
+  {
+   "id": "OB57 a Reclaim ahead of an Unlock still to come",
+   "file": "src/runtime.rs",
+   "old": "        if intent.is_some_and(outbid::reclaims) && self.unlock_to_come()? {",
+   "new": "        if false {"
+  },
+  {
+   "id": "OB58 a Reclaim ahead of an Unlock that the node dropped",
+   "file": "src/runtime/outbid.rs",
+   "old": "                Some(send) => send.confirmed || self.holds(&send.hash)?,\n                None => false,",
+   "new": "                Some(_) => true,\n                None => false,"
+  },
+  {
+   "id": "OB59 a Reclaim that pays more while an Unlock is still to come",
+   "file": "src/runtime/outbid.rs",
+   "old": "            || (reclaims(intent) && self.unlock_to_come()?)\n",
+   "new": "            || (reclaims(intent) && false)\n"
+  },
+  {
+   "id": "OB60 the work of a search that ended early thrown away",
+   "file": "src/runtime.rs",
+   "old": "            best = best.max(self.search(&data, asked, limit.min(self.work_left))?);",
+   "new": "            let found = self.search(&data, asked, limit.min(self.work_left))?;\n            if found.difficulty >= asked {\n                best = found;\n            }"
+  },
+  {
+   "id": "OB61 the last nonce of a search taken for its best",
+   "file": "src/nom/pow.rs",
+   "old": "                        best = best.max((reached, count));",
+   "new": "                        best = (reached, count);"
+  },
+  {
+   "id": "OB62 a dropped Unlock's work forgotten when it is not enough",
+   "file": "src/runtime.rs",
+   "old": "        };\n        let mut best = self.known_work(&data);\n",
+   "new": "        };\n        let mut best = self.known_work(&data);\n        if best.difficulty < asked {\n            best = pow::Work::default();\n        }\n"
+  },
+  {
+   "id": "OB63 an Unlock that goes out below the price",
+   "file": "src/runtime.rs",
+   "old": "            if best.difficulty >= least {",
+   "new": "            if best.difficulty >= least.min(0) {"
+  },
+  {
+   "id": "OB64 a search for the whole round just before the expiry",
+   "file": "src/runtime.rs",
+   "old": "            best = best.max(self.search(&data, asked, limit.min(self.work_left))?);",
+   "new": "            best = best.max(self.search(&data, asked, self.work_left)?);"
+  },
+  {
+   "id": "OB65 an Unlock that lacks work left to wait for three momentums",
+   "file": "src/runtime/outbid.rs",
+   "old": "            Self { weak: true, .. } => Some(Why::Weak),\n",
+   "new": ""
+  },
+  {
+   "id": "OB66 a refused bid for an Unlock that lacks work tried again each round",
+   "file": "src/runtime/outbid.rs",
+   "old": "            refused if self.urgent => after(1, refused - 1),\n",
+   "new": "            _ if self.urgent => true,\n"
+  },
+  {
+   "id": "OB67 a search that ends before the Unlock can go out",
+   "file": "src/runtime.rs",
+   "old": "            if self.work_left.is_zero() {\n                return Err(RuntimeError::Work);\n            }\n            best",
+   "new": "            if asked > 0 {\n                return Err(RuntimeError::Work);\n            }\n            best"
+  },
+  {
+   "id": "OB68 an Unlock's first block on top of a Reclaim that waits",
+   "file": "src/runtime.rs",
+   "old": "        let (block, signed) = match self.below_the_others(publish, now)? {",
+   "new": "        let (block, signed) = match None {"
+  },
+  {
+   "id": "OB69 a first block that waits for all its work",
+   "file": "src/runtime.rs",
+   "old": "            limit: None,\n        };\n        let hurry = publish\n",
+   "new": "            limit: Some(Duration::MAX),\n        };\n        let hurry = publish\n"
+  },
+  {
+   "id": "OB70 a bid that gains next to nothing",
+   "file": "src/runtime/outbid.rs",
+   "old": "            Why::Weak | Why::Outpaid => rival.with_gain(),",
+   "new": "            Why::Weak | Why::Outpaid => rival,"
+  },
+  {
+   "id": "OB71 a first Unlock that takes a place for less than its rival pays",
+   "file": "src/runtime.rs",
+   "old": "            let least = plasma::least_work(prices, base, payment.fused, rival);",
+   "new": "            let least = plasma::least_work(prices, base, payment.fused, rival.filter(|_| false));"
+  },
+  {
+   "id": "OB72 an Unlock that waits for three full momentums",
+   "file": "src/runtime/outbid.rs",
+   "old": "            } => Some(Why::Outpaid),\n",
+   "new": "            } => None,\n"
+  },
+  {
+   "id": "OB73 an Unlock that bids although no momentum was full",
+   "file": "src/runtime/outbid.rs",
+   "old": "                risen: true,\n                passed: 1..,\n",
+   "new": "                passed: 1..,\n"
+  },
+  {
+   "id": "OB74 a bid for twice what an Unlock paid although nothing passed over it",
+   "file": "src/runtime/outbid.rs",
+   "old": "                    twice_the_price.filter(enough).or_else(twice_as_much)",
+   "new": "                    twice_the_price.filter(|_| false).or_else(twice_as_much)"
+  },
+  {
+   "id": "OB75 a bid for twice the price only after momentums passed over",
+   "file": "src/runtime/outbid.rs",
+   "old": "                Why::Outpaid | Why::Stuck => twice_as_much(),",
+   "new": "                Why::Outpaid | Why::Stuck => quote.in_full(head.prices, most, None).filter(enough),"
+  },
+  {
+   "id": "OB76 a first block that names only the work it asked for",
+   "file": "src/runtime.rs",
+   "old": "                true => best.named(asked),\n                false => pow::Work {\n",
+   "new": "                _ => pow::Work {\n"
+  },
+  {
+   "id": "OB77 all the work of a nonce named, so that nothing is left for the next block",
+   "file": "src/nom/pow.rs",
+   "old": "        let most = self.difficulty.saturating_sub(KEPT_BACK).min(NODE_LIMIT);\n",
+   "new": "        let most = self.difficulty.min(NODE_LIMIT);\n"
+  },
+  {
+   "id": "OB78 the same block recorded again after a bid that never arrived",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if send.earlier.iter().any(|(earlier, _)| *earlier == hash) {",
+   "new": "        if false {"
+  },
+  {
+   "id": "OB79 a bid that never arrived not counted",
+   "file": "src/runtime/outbid.rs",
+   "old": "        attempt.refused_bids = match attempt.refused > 0 || attempt.unanswered {",
+   "new": "        attempt.refused_bids = match attempt.refused > 0 {"
+  },
+  {
+   "id": "OB80 a stuck Unlock that must gain a twentieth",
+   "file": "src/runtime/outbid.rs",
+   "old": "            Why::First | Why::Stuck => rival,",
+   "new": "            Why::First | Why::Stuck => rival.with_gain(),"
+  },
+  {
+   "id": "OB81 a stuck send that asks for twice as much though no momentum is full",
+   "file": "src/runtime/outbid.rs",
+   "old": "            if why == Why::Stuck && !head.prices.risen() {\n",
+   "new": "            if false {\n"
+  },
+  {
+   "id": "OB82 an Unlock that pays too little and stops with a node that is behind",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let since = attempt.held_at.unwrap_or(head.height).min(head.height);\n",
+   "new": "        if !follows {\n            attempt.held_at = None;\n            return Ok(false);\n        }\n        let since = attempt.held_at.unwrap_or(head.height).min(head.height);\n"
+  },
+  {
+   "id": "OB83 an urgent Unlock that asks for no more work than the engine waits for",
+   "file": "src/runtime/outbid.rs",
+   "old": "        true => pow::NODE_LIMIT,",
+   "new": "        true => pow::MAX_DIFFICULTY,"
+  },
+  {
+   "id": "OB84 another block's work not used where fused plasma is enough",
+   "file": "src/runtime.rs",
+   "old": "        let mut best = self.known_work(&data);\n        if let Some(limit) = limit",
+   "new": "        if asked == 0 {\n            return Ok(pow::Work::default());\n        }\n        let mut best = self.known_work(&data);\n        if let Some(limit) = limit"
+  },
+  {
+   "id": "OB85 a block that names less work than was asked for",
+   "file": "src/runtime.rs",
+   "old": "                return Ok(best.named(if enough { least.max(asked) } else { least }));\n",
+   "new": "                return Ok(best.named(least));\n"
+  },
+  {
+   "id": "OB86 an offer after every three momentums",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let stuck = after(OUTBID_AFTER, times).then_some(Why::Stuck);\n",
+   "new": "        let stuck = after(OUTBID_AFTER, 0).then_some(Why::Stuck);\n"
+  },
+  {
+   "id": "OB87 offers that hold back a bid for more",
+   "file": "src/runtime/outbid.rs",
+   "old": "            let outpaid = after(OUTBID_AFTER, 0).then_some(Why::Outpaid);\n",
+   "new": "            let outpaid = after(OUTBID_AFTER, self.offers).then_some(Why::Outpaid);\n"
+  },
+  {
+   "id": "OB88 offers not counted",
+   "file": "src/runtime/outbid.rs",
+   "old": "            Why::Stuck => offers + 1,\n",
+   "new": "            Why::Stuck => 0,\n"
+  },
+  {
+   "id": "OB89 a stuck send that pays only a little more though momentums are full",
+   "file": "src/runtime/outbid.rs",
+   "old": "            if why == Why::Stuck && !head.prices.risen() {\n",
+   "new": "            if why == Why::Stuck {\n"
+  },
+  {
+   "id": "OB90 an account that cannot pay more asked in every round",
+   "file": "src/runtime/outbid.rs",
+   "old": "            if why == Why::Stuck || !urgent {\n",
+   "new": "            if why == Why::Stuck {\n"
+  },
+  {
+   "id": "OB91 an offer that takes all the plasma of the account",
+   "file": "src/runtime/outbid.rs",
+   "old": "                let usual = if unlocks { quote.all_but_one_more() } else { 0 };\n",
+   "new": "                let usual = quote.all_but_one_more();\n"
+  },
+  {
+   "id": "OB92 an Unlock's offer that leaves the account its plasma",
+   "file": "src/runtime/outbid.rs",
+   "old": "                let usual = if unlocks { quote.all_but_one_more() } else { 0 };\n",
+   "new": "                let usual = 0;\n"
+  },
+  {
+   "id": "OB93 a Reclaim that names more work than it asked for",
+   "file": "src/runtime.rs",
+   "old": "                true => best.named(asked),\n                false => pow::Work {\n                    difficulty: asked,\n                    ..best\n                },\n",
+   "new": "                _ => best.named(asked),\n"
+  },
+  {
+   "id": "OB94 a Create that names only the work it asked for",
+   "file": "src/runtime.rs",
+   "old": "        let whole = publish.is_some_and(|publish| !outbid::reclaims(publish.intent()));\n",
+   "new": "        let whole = publish.is_some_and(|publish| outbid::must_not_wait(publish.intent()));\n"
+  },
+  {
+   "id": "OB95 a refused offer that does not count",
+   "file": "src/runtime.rs",
+   "old": "                offers: attempt.offers,\n",
+   "new": ""
+  },
+  {
+   "id": "OB96 offers for a dropped block that count on",
+   "file": "src/runtime.rs",
+   "old": "        attempt.offers = 0;\n",
+   "new": ""
+  },
+  {
+   "id": "OB97 twice the wait after the first offer already",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let times = self.offers.saturating_sub(2);\n",
+   "new": "        let times = self.offers;\n"
+  }
+ ]
+}

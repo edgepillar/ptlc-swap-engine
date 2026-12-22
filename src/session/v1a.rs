@@ -195,7 +195,7 @@ impl ChainSend {
         Ok(())
     }
 
-    /// Swap a refused or dropped, unconfirmed block for its replacement.
+    /// Swap an unconfirmed block for its replacement.
     pub(super) fn replace(&mut self, old: Hash, hash: Hash) -> Result<(), Fault> {
         if self.hash != Some(old) {
             return Err(Fault::Unrequested);
@@ -1118,9 +1118,6 @@ impl Bob {
                 if self.short_pre_signature.is_none() && !self.short.fault {
                     out.push(Action::Send(Draft::ShortFunded { entry_id: short_id }));
                 }
-                if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {
-                    self.short.reclaim_actions(LegId::Short, short_id, &mut out);
-                }
                 out.push(Action::Watch(Watch::Entry {
                     leg: LegId::Short,
                     id: short_id,
@@ -1151,6 +1148,15 @@ impl Bob {
                 Witness::Signature(signature),
                 !self.unlock_closed,
             ));
+        }
+        // Last: the search for her Unlock and the answer to it have a
+        // deadline, and the Reclaim has none. After a long stop, her Unlock
+        // may already have taken the entry.
+        if self.short.presence == Presence::Live
+            && self.reclaim_open
+            && (self.reclaim_anyway || !self.unlock_in_time())
+        {
+            self.short.reclaim_actions(LegId::Short, short_id, &mut out);
         }
         out
     }

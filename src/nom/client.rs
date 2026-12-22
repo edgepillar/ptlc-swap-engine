@@ -15,6 +15,7 @@ use super::{
     Address, Hash, TokenStandard,
     block::{Position, SignedBlock},
     encode,
+    plasma::{self, Payment, Prices, Rival},
 };
 use crate::{
     http::{self, Endpoint, HttpError, Limits},
@@ -78,6 +79,8 @@ pub struct MomentumHead {
     pub hash: Hash,
     pub height: u64,
     pub timestamp: u64,
+    /// What the next momentum asks of the blocks it takes.
+    pub prices: Prices,
 }
 
 /// The momentum that confirmed an account block.
@@ -126,14 +129,52 @@ pub struct PlasmaQuote {
 impl PlasmaQuote {
     /// The fused plasma to put in the block: twice the quote, capped at what
     /// the account has. Dynamic plasma pricing can raise the price between
-    /// the quote and the block's inclusion, and a journaled block cannot be
-    /// re-signed. `None` when the block would need proof of work or more
-    /// plasma than the account has.
+    /// the quote and the block's inclusion, and a block below the price
+    /// waits. `None` when the block would need proof of work or more plasma
+    /// than the account has.
     pub fn fused_with_margin(&self) -> Option<u64> {
         if self.required_difficulty != 0 || self.available < self.required_fused {
             return None;
         }
         Some(self.available.min(self.required_fused.saturating_mul(2)))
+    }
+
+    /// The payment with a margin over the quote:
+    /// [`fused_with_margin`](Self::fused_with_margin), or
+    /// [`work_with_margin`](Self::work_with_margin) where fused plasma falls
+    /// short. `None` if neither pays for the block.
+    pub fn with_margin(&self) -> Option<Payment> {
+        let fused = self.fused_with_margin();
+        fused
+            .map(|fused| Payment {
+                fused,
+                difficulty: 0,
+            })
+            .or_else(|| self.work_with_margin())
+    }
+
+    /// The payment of a block that must not wait, in the place of `rival` if
+    /// it takes one: what [`plasma::outbid`] asks for, so twice the price or
+    /// more if the account and the limit of its proof of work allow that. And
+    /// no less than [`all_but_one_more`](Self::all_but_one_more): the account
+    /// has it back once a momentum holds the block.
+    pub fn in_full(&self, prices: Prices, most: u64, rival: Option<Rival>) -> Option<Payment> {
+        let payment = match rival {
+            Some(rival) => plasma::outbid(prices, self.base, self.available, most, rival),
+            None => plasma::twice_the_price(prices, self.base, self.available, most),
+        }?;
+        Some(Payment {
+            fused: payment.fused.max(self.all_but_one_more()),
+            ..payment
+        })
+    }
+
+    /// The account's plasma without what one more block like this one takes
+    /// at twice the least price. A block that follows at once would otherwise
+    /// need proof of work. This share does not grow with the price: whoever
+    /// drives that up would make this block pay less.
+    pub fn all_but_one_more(&self) -> u64 {
+        self.available.saturating_sub(self.base.saturating_mul(2))
     }
 
     /// The payment when fused plasma falls short: all the account's
@@ -142,24 +183,37 @@ impl PlasmaQuote {
     /// node quotes that difficulty on the assumption that the block carries
     /// the available plasma. `None` when fused plasma suffices or the work
     /// would exceed [`pow::MAX_DIFFICULTY`](super::pow::MAX_DIFFICULTY).
-    pub fn work_with_margin(&self) -> Option<Work> {
+    pub fn work_with_margin(&self) -> Option<Payment> {
         if self.required_difficulty == 0 {
             return None;
         }
         let difficulty = self.required_difficulty.checked_mul(2)?;
-        (difficulty <= super::pow::MAX_DIFFICULTY).then_some(Work {
+        (difficulty <= super::pow::MAX_DIFFICULTY).then_some(Payment {
             fused: self.available,
             difficulty,
         })
     }
 }
 
-/// A block payment that includes proof of work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Work {
-    /// Fused plasma the block also carries.
-    pub fused: u64,
-    pub difficulty: u64,
+/// The position of an account's block on top of `below`, a block of the
+/// account and its height, or of its first block if `None`. The block
+/// acknowledges `momentum`.
+pub fn position_on(
+    chain_id: u64,
+    momentum: &MomentumHead,
+    below: Option<(Hash, u64)>,
+) -> Result<Position, NomError> {
+    let (previous_hash, height) = match below {
+        Some((hash, height)) => (hash, height.checked_add(1).ok_or(NomError::Response)?),
+        None => ([0; 32], 1),
+    };
+    Ok(Position {
+        chain_id,
+        previous_hash,
+        height,
+        momentum_hash: momentum.hash,
+        momentum_height: momentum.height,
+    })
 }
 
 pub struct NomClient {
@@ -200,6 +254,11 @@ struct MomentumJson {
     hash: String,
     height: u64,
     timestamp: u64,
+    /// A momentum from before dynamic plasma names no price.
+    #[serde(default)]
+    next_fusion_price: u64,
+    #[serde(default)]
+    next_work_price: u64,
 }
 
 #[derive(Deserialize)]
@@ -329,6 +388,7 @@ impl NomClient {
             hash: as_hex(&momentum.hash)?,
             height: momentum.height,
             timestamp: momentum.timestamp,
+            prices: Prices::new(momentum.next_fusion_price, momentum.next_work_price),
         })
     }
 
@@ -398,20 +458,9 @@ impl NomClient {
                 actual: momentum.chain_id,
             });
         }
-        let (previous_hash, height) = match self.frontier_account_block(address)? {
-            Some(frontier) => (
-                frontier.hash,
-                frontier.height.checked_add(1).ok_or(NomError::Response)?,
-            ),
-            None => ([0; 32], 1),
-        };
-        Ok(Position {
-            chain_id,
-            previous_hash,
-            height,
-            momentum_hash: momentum.hash,
-            momentum_height: momentum.height,
-        })
+        let top = self.frontier_account_block(address)?;
+        let below = top.map(|block| (block.hash, block.height));
+        position_on(chain_id, &momentum, below)
     }
 
     /// A committed block with its confirmation detail, or `None` if unknown.

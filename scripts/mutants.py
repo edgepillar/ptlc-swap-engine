@@ -10,7 +10,9 @@ mutant the script applies the change, runs `cargo test -q --offline` with
 each stage's arguments in turn until one fails, restores the file, and
 prints one line: the mutant is caught by the first failing stage and its
 failing tests, or it SURVIVED every stage. A mutant whose text is no
-longer unique is SKIPPED. Given ids, only those mutants run.
+longer unique is SKIPPED. A stage that has not ended after half an hour is
+stopped, and the mutant is a TIMEOUT: look at it, a test may wait without a
+limit. Given ids, only those mutants run.
 
 With --check, nothing is changed or built. The script names each mutant of
 every list whose text no longer occurs exactly once, and fails if there is
@@ -28,11 +30,14 @@ no evidence that the protocol is secure.
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# The seconds a stage may take.
+LIMIT = 1800
 
 
 def failures(output):
@@ -48,6 +53,26 @@ def failures(output):
     ]
 
 
+def run(command, env):
+    """Run `command`. If it takes too long, stop it with the tests it started."""
+    process = subprocess.Popen(
+        command,
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        output, _ = process.communicate(timeout=LIMIT)
+        return process.returncode, output
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+
+
 def verdict(mutant, stages, env):
     path = ROOT / mutant["file"]
     original = path.read_text()
@@ -61,12 +86,9 @@ def verdict(mutant, stages, env):
             if env.get("CARGO_TOOLCHAIN"):
                 command.append(env["CARGO_TOOLCHAIN"])
             command += ["test", "-q", "--offline", *stage.split()]
-            run = subprocess.run(
-                command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=1800
-            )
-            if run.returncode == 0:
+            status, output = run(command, env)
+            if status == 0:
                 continue
-            output = run.stdout + run.stderr
             if "error[E" in output or "could not compile" in output:
                 return "COMPILE ERROR"
             failed = failures(output)
@@ -103,6 +125,8 @@ def main():
     )
     if status.stdout.strip():
         sys.exit("the working tree has changes: commit or stash them first")
+    # A run that is stopped restores the file and ends its tests too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
     env = dict(os.environ)
     env.setdefault("CARGO_TARGET_DIR", str(ROOT / "target" / "mutants"))
     survived = 0

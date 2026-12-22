@@ -1633,39 +1633,21 @@ fn a_coinbase_cannot_fund_the_contract() {
     );
 }
 
-/// Bob's NoM Reclaim comes before his Bitcoin claim in a round. When his
-/// account cannot pay for the Reclaim, the claim, which rebroadcasts and
-/// bumps a prepared spend, must still run: otherwise Alice's refund could
-/// win after `L`.
+/// As in v1a, Bob looks for Alice's Unlock, and claims, before he reclaims:
+/// both have a deadline, and the Reclaim may need a long search for proof of
+/// work.
 #[test]
-fn a_reclaim_without_plasma_does_not_hold_back_the_claim() {
-    use crate::runtime::{RuntimeError, attempt};
-
+fn bob_claims_the_bitcoin_before_he_reclaims() {
     let from = bitcoin_agreement().reclaim_from();
-    let mut seen = advanced(Role::Bob, 8);
-    seen.apply(&nom_unlock(None), T0).unwrap();
-    let actions = tick(&seen, from).actions();
-    let position = |intent| {
-        actions
-            .iter()
-            .position(|action| matches!(action, P(publish) if publish.intent() == intent))
-            .unwrap()
+    let place = |bob: &Session, wanted: &dyn Fn(&Action) -> bool| {
+        let actions = bob.actions();
+        actions.iter().position(wanted).unwrap()
     };
-    assert!(position(Intent::ReclaimShort) < position(Intent::ClaimBitcoin));
-    let mut trouble = None;
-    let mut ran = Vec::new();
-    let result = attempt(actions.clone(), &mut trouble, |action| {
-        ran.push(action);
-        match action {
-            P(publish) if publish.intent() == Intent::ReclaimShort => Err(RuntimeError::Plasma),
-            _ => Ok(false),
-        }
-    });
-    assert!(!result.unwrap());
-    assert!(matches!(trouble, Some(RuntimeError::Plasma)));
-    assert!(
-        ran.iter()
-            .any(|action| matches!(action, P(publish) if publish.intent() == Intent::ClaimBitcoin)),
-        "{ran:?}"
-    );
+    let publishes = |intent: Intent| move |action: &Action| matches!(action, P(publish) if publish.intent() == intent);
+    let watches = |action: &Action| matches!(action, W(Watch::Unlocks { .. }));
+    let reclaim = publishes(Intent::ReclaimShort);
+    let mut late = tick(&advanced(Role::Bob, 8), from);
+    assert!(place(&late, &watches) < place(&late, &reclaim));
+    late.apply(&nom_unlock(None), from).unwrap();
+    assert!(place(&late, &publishes(Intent::ClaimBitcoin)) < place(&late, &reclaim));
 }

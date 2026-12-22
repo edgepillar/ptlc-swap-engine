@@ -1144,9 +1144,6 @@ impl Bob {
                 if !self.nom_funded_sent && !self.nom.fault {
                     out.push(Action::Send(Draft::NomFunded { entry_id: id }));
                 }
-                if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {
-                    self.nom.reclaim_actions(LegId::Short, id, &mut out);
-                }
                 out.push(Action::Watch(Watch::Entry {
                     leg: LegId::Short,
                     id,
@@ -1180,10 +1177,9 @@ impl Bob {
 
         // The Bitcoin leg: once `t` is known, claim while no block spends
         // the output, and watch until a spend of it is final.
-        let Some(offer) = &self.offer else {
-            return out;
-        };
-        if let (Some(alice_signature), None) = (self.alice_signature, settled) {
+        if let (Some(offer), Some(alice_signature), None) =
+            (&self.offer, self.alice_signature, settled)
+        {
             if !self.output.spent {
                 out.push(Action::Publish(Publish::ClaimBitcoin { alice_signature }));
             }
@@ -1197,6 +1193,14 @@ impl Bob {
                 txid: offer.txid,
                 vout: offer.vout,
             }));
+        }
+        // Last, as in v1a: the search for `t` and the claim have a deadline,
+        // and the Reclaim, which may need proof of work, has none.
+        if self.nom.presence == Presence::Live
+            && self.reclaim_open
+            && (self.reclaim_anyway || !self.unlock_in_time())
+        {
+            self.nom.reclaim_actions(LegId::Short, id, &mut out);
         }
         out
     }

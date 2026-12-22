@@ -11,7 +11,8 @@
 //!   bytes, report its hash as [`Event::Prepared`] and publish it. Once a send
 //!   is prepared, the runtime republishes the same bytes while the request
 //!   stands. It signs a different send for the same [`Intent`] only as an
-//!   [`Event::Replaced`] of one the node refuses and does not hold.
+//!   [`Event::Replaced`] of one that the node does not hold, or that waits
+//!   in its pool and pays too little.
 //! - `Watch` asks the runtime to keep observing the chain or the peer and to
 //!   report what it sees.
 //!
@@ -146,13 +147,13 @@ pub enum Event {
         #[serde(with = "hex")]
         signed: Vec<u8>,
     },
-    /// A prepared NoM send that the node does not hold, because it refused
-    /// the block or a reorganization dropped it, replaced by a new block for
-    /// the same intent. The new block is not built on the old one, and an
-    /// account height holds one block, so at most one of the two can ever
-    /// execute. The session accepts it only while it still requests the
-    /// send, before the send is confirmed and, for a Create, before its
-    /// entry appears.
+    /// A prepared NoM send replaced by a new block for the same intent. The
+    /// node does not hold the old one, because it refused it or a
+    /// reorganization dropped it, or it waits there and pays too little. The
+    /// new block is not built on the old one, and an account height holds one
+    /// block, so at most one of the two can ever execute. The session accepts
+    /// it only while it still requests the send, before the send is confirmed
+    /// and, for a Create, before its entry appears.
     Replaced {
         intent: Intent,
         #[serde(with = "hex")]
