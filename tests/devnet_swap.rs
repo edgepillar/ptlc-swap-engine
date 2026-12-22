@@ -596,6 +596,13 @@ fn ask(node: &str, method: &str) -> Value {
     serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
 }
 
+/// The address of each of [`NODES`] on the devnet's network.
+fn addresses() -> Result<Vec<String>, String> {
+    let format = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+    let inspect = |node: &&str| docker(&["inspect", "--format", format, node]);
+    NODES.iter().map(inspect).collect()
+}
+
 /// The height of a node's newest momentum.
 fn height(node: &str) -> u64 {
     ask(node, "ledger.getFrontierMomentum")["height"]
@@ -623,15 +630,29 @@ struct Split {
 impl Split {
     /// Split the devnet, and wait until no connection between the sides is
     /// left. One that lives on would still deliver what waits in its buffers
-    /// once the sides are joined.
+    /// once the sides are joined. A node need not be connected to all of its
+    /// own side.
     fn new(cut: usize) -> Self {
         let split = Self { cut };
+        let addresses = addresses().unwrap();
+        let connected = |index: usize| {
+            let others = split.others(index, &addresses);
+            let peers = ask(NODES[index], "stats.networkInfo")["peers"].take();
+            let peers = peers.as_array().expect("a node lists its peers");
+            let mut peers = peers.iter().filter_map(|peer| peer["ip"].as_str());
+            peers.any(|peer| others.iter().any(|other| other == peer))
+        };
+        // A connection to lose shows that the nodes name these addresses.
+        let limit = Instant::now() + Duration::from_secs(120);
+        while !(0..NODES.len()).any(connected) {
+            assert!(Instant::now() < limit, "the sides were not connected");
+            sleep(POLL);
+        }
         split.routes("add").unwrap();
         log("the devnet is split");
         let limit = Instant::now() + Duration::from_secs(120);
         for (index, node) in NODES.iter().enumerate() {
-            let side = if index < cut { cut } else { NODES.len() - cut };
-            while ask(node, "stats.networkInfo")["numPeers"] != side - 1 {
+            while connected(index) {
                 assert!(Instant::now() < limit, "{node} keeps its old peers");
                 sleep(POLL);
             }
@@ -640,24 +661,25 @@ impl Split {
         split
     }
 
+    /// The `addresses` of the other side, for the node at `index`.
+    fn others<'a>(&self, index: usize, addresses: &'a [String]) -> &'a [String] {
+        if index < self.cut {
+            &addresses[self.cut..]
+        } else {
+            &addresses[..self.cut]
+        }
+    }
+
     /// `add` or `del` each node's routes that drop its packets to the other
     /// side, from a helper container in that node's network namespace.
     fn routes(&self, verb: &str) -> Result<String, String> {
         let image = docker(&["inspect", "--format", "{{.Config.Image}}", NODES[0]])?;
-        let format = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
-        let mut addresses = Vec::new();
-        for node in NODES {
-            addresses.push(docker(&["inspect", "--format", format, node])?);
-        }
+        let addresses = addresses()?;
         let changes: Vec<_> = NODES
             .iter()
             .enumerate()
             .map(|(index, node)| {
-                let others = if index < self.cut {
-                    &addresses[self.cut..]
-                } else {
-                    &addresses[..self.cut]
-                };
+                let others = self.others(index, &addresses);
                 let script: String = others
                     .iter()
                     .map(|address| format!("ip route {verb} blackhole {address}/32; "))
