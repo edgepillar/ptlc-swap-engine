@@ -15,7 +15,7 @@ use crate::{
     nom::abi::{self, PointType},
     session::{
         Action::{self, Publish as P, Send as S, Watch as W},
-        Draft, Event, Intent, LegEnd, OutputSpend, Publish, Session, Summary, Watch,
+        Draft, Event, Fault, Intent, LegEnd, OutputSpend, Publish, Session, Summary, Watch,
         Witness as UnlockWitness,
         agreement::{
             AgreementError, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, NomLeg,
@@ -866,6 +866,60 @@ fn advanced(role: Role, steps: usize) -> Session {
     session
 }
 
+/// A NoM block that was replaced can become the send again, as in v1a.
+#[test]
+fn a_replaced_nom_block_can_become_the_send_again() {
+    use super::machine::takes_replaced_blocks_back;
+
+    takes_replaced_blocks_back(&advanced(Role::Alice, 8), Intent::UnlockShort, UNLOCK, T0);
+    takes_replaced_blocks_back(&advanced(Role::Bob, 5), Intent::CreateShort, NOM_ID, T0);
+    let from = bitcoin_agreement().reclaim_from();
+    let mut reclaiming = tick(&advanced(Role::Bob, 8), from);
+    let reclaim = [0x57; 32];
+    let prepared = Event::Prepared {
+        intent: Intent::ReclaimShort,
+        hash: reclaim,
+        signed: Vec::new(),
+    };
+    assert_eq!(reclaiming.apply(&prepared, from), Ok(true));
+    takes_replaced_blocks_back(&reclaiming, Intent::ReclaimShort, reclaim, from);
+
+    // Once his entry was seen, no other Create is the send. Bitcoin sends
+    // are never replaced.
+    let restored = |intent, hash| Event::Restored { intent, hash };
+    let old = [0x70; 32];
+    let mut seen = advanced(Role::Bob, 4);
+    for event in [
+        Event::Prepared {
+            intent: Intent::CreateShort,
+            hash: old,
+            signed: Vec::new(),
+        },
+        Event::Replaced {
+            intent: Intent::CreateShort,
+            old,
+            hash: NOM_ID,
+            signed: Vec::new(),
+        },
+        before_nom_entry(Role::Bob).1,
+    ] {
+        assert_eq!(seen.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    assert_eq!(
+        seen.apply(&restored(Intent::CreateShort, old), T0),
+        Err(Fault::Conflict)
+    );
+    for (role, intent) in [
+        (Role::Alice, Intent::FundBitcoin),
+        (Role::Bob, Intent::ClaimBitcoin),
+    ] {
+        assert_eq!(
+            advanced(role, 9).apply(&restored(intent, old), T0),
+            Err(Fault::Unexpected)
+        );
+    }
+}
+
 /// The session of `role` just before it first sees the NoM entry live, and
 /// that event.
 fn before_nom_entry(role: Role) -> (Session, Event) {
@@ -1105,6 +1159,7 @@ fn v1b_deadlines_follow_the_plan() {
     assert_eq!(agreement.bob_fund_deadline(), E - 660);
     assert_eq!(agreement.alice_unlock_deadline(), E - 90);
     assert_eq!(agreement.reclaim_from(), E + 30);
+    assert_eq!(Terms::V1b(agreement.clone()).momentum_lag(), 90);
     // Alice's funding, deep within `btc_confirm`, reaches Bob before his
     // deadline.
     assert!(agreement.alice_fund_deadline() + btc_confirm <= agreement.bob_fund_deadline());
@@ -1172,6 +1227,68 @@ fn alice_s_unlock_confirmed_at_the_expiry_does_not_redeem() {
     };
     assert_eq!(late.apply(&gone, T0), Ok(true));
     assert_eq!(late.summary().short, LegEnd::Reclaimed);
+}
+
+/// As in v1a: an Unlock that Alice's node took goes out again past her
+/// deadline, under a replacement too, until the contract refuses it.
+#[test]
+fn alice_publishes_a_v1b_unlock_her_node_took_until_the_expiry() {
+    let agreement = bitcoin_agreement();
+    let (deadline, until) = (agreement.alice_unlock_deadline(), agreement.reclaim_from());
+    let prepared = advanced(Role::Alice, 8);
+    let mut taken = prepared.clone();
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(true));
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(false));
+    assert!(taken.revealed() && !prepared.revealed());
+    for now in [deadline, until - 1] {
+        assert!(publishes(&tick(&taken, now), Intent::UnlockShort));
+        assert!(!publishes(&tick(&prepared, now), Intent::UnlockShort));
+    }
+    assert_eq!(
+        tick(&taken, until).actions(),
+        tick(&prepared, until).actions()
+    );
+
+    let mut late = tick(&prepared, deadline);
+    assert_eq!(late.apply(&Event::Revealed, deadline), Ok(true));
+    let replacement = Event::Replaced {
+        intent: Intent::UnlockShort,
+        old: UNLOCK,
+        hash: [0x71; 32],
+        signed: Vec::new(),
+    };
+    assert_eq!(late.apply(&replacement, deadline), Ok(true));
+    assert!(publishes(&late, Intent::UnlockShort));
+
+    // Bob's claim in a block tells it too, also once a reorganization has
+    // taken that block away. Her own refund does not.
+    let (_, txid, vout) = funding();
+    let output = |own: Option<bool>| Event::Funding {
+        txid,
+        vout,
+        confirmations: 9,
+        spent: own.is_some(),
+        spend: own.map(|own| OutputSpend { own, depth: 1 }),
+    };
+    for (own, out) in [(false, true), (true, false)] {
+        let mut spent = tick(&prepared, deadline);
+        for event in [output(Some(own)), output(None)] {
+            assert_eq!(spent.apply(&event, deadline), Ok(true));
+            assert_eq!(spent.revealed(), out);
+        }
+        for (now, asked) in [(deadline, out), (until - 1, out), (until, false)] {
+            assert_eq!(publishes(&tick(&spent, now), Intent::UnlockShort), asked);
+        }
+    }
+
+    for (role, fault) in [
+        (Role::Alice, Fault::Unrequested),
+        (Role::Bob, Fault::Unexpected),
+    ] {
+        let mut session = advanced(role, 7);
+        assert_eq!(session.apply(&Event::Revealed, T0), Err(fault));
+        assert!(!session.revealed());
+    }
 }
 
 #[test]
@@ -1358,7 +1475,13 @@ fn bob_reclaims_the_nom_leg_unless_alice_s_unlock_was_confirmed_in_time() {
 
     let mut in_time = waiting.clone();
     in_time.apply(&nom_unlock(Some(E - 1)), T0).unwrap();
-    assert!(!publishes(&tick(&in_time, from), Intent::ReclaimShort));
+    let confirm = i64::try_from(bitcoin_agreement().timing.confirm).unwrap();
+    for (now, reclaims) in [(from + confirm - 1, false), (from + confirm, true)] {
+        assert_eq!(
+            publishes(&tick(&in_time, now), Intent::ReclaimShort),
+            reclaims
+        );
+    }
 
     // A late Unlock is refused by the contract but still reveals `t`.
     let mut late = waiting.clone();

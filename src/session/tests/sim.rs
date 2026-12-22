@@ -6,6 +6,11 @@
 //! and needs a valid BIP340 signature over the sender's fixed-recipient
 //! message, and a Reclaim is refused before the expiry or from anyone but the
 //! creator.
+//!
+//! A send is final once it is confirmed: it then has the agreement's
+//! confirmations. The peer sees it from its publication on. With
+//! reorganizations on, the nodes may forget it before it is final, and its
+//! sender signs another one in its place ([`Blocks`], [`Reorgs`]).
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -17,8 +22,10 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::{
     nom::abi::{self, PointType},
+    runtime::chain_lets,
     session::{
-        Action, Draft, Event, Publish, Session, Summary, Watch, Witness, journal::SessionJournal,
+        Action, Draft, Event, Intent, Publish, Session, Summary, Watch, Witness,
+        journal::{PreparedSend, SessionJournal},
         message::Body,
     },
 };
@@ -54,6 +61,214 @@ impl Rng {
     }
 }
 
+/// NoM reorganizations shallower than the agreement's confirmations. Each
+/// takes away one block that is not final yet: go-zenon forgets the blocks of
+/// a momentum it rolls back, and those in its pool that acknowledge it. One
+/// in three comes back: a node that still has it gets it confirmed.
+pub(super) struct Reorgs {
+    pub rng: Rng,
+    /// One in so many blocks is dropped.
+    pub one_in: u64,
+    /// How many seconds after its publication, at least and at most.
+    pub after: (i64, i64),
+}
+
+impl Reorgs {
+    /// When a block published at `now` is dropped, if it is, and when its
+    /// call is final. That is still within `confirm` seconds of the
+    /// publication, if the sender signs another block in its place at once.
+    /// A sender that is down until `back` has `confirm` seconds from then. An
+    /// Unlock, which has to be final before its entry's `expiry`, is dropped
+    /// only if that is in time.
+    fn draw(
+        &mut self,
+        now: i64,
+        confirm: i64,
+        back: Option<i64>,
+        expiry: Option<i64>,
+    ) -> Option<(i64, i64)> {
+        let from = back.unwrap_or(now);
+        if back.is_some() && expiry.is_some_and(|expiry| from + confirm >= expiry)
+            || !self.rng.one_in(self.one_in)
+        {
+            return None;
+        }
+        let dropped = now + self.rng.range(self.after.0, self.after.1);
+        let again = dropped.max(from) + STEP;
+        Some((dropped, self.rng.range(again, from + confirm)))
+    }
+
+    /// When a block that took the place of a dropped one at `now` is dropped
+    /// in turn, if it is. That leaves its sender, who stays, two rounds for
+    /// another one before the call is `due` to be final.
+    fn draw_again(&mut self, now: i64, due: i64) -> Option<i64> {
+        let first = now + self.after.0;
+        let last = (now + self.after.1).min(due - 2 * STEP);
+        (first <= last && self.rng.one_in(self.one_in)).then(|| self.rng.range(first, last))
+    }
+}
+
+/// A block of a party's account chain that calls the contract.
+#[derive(Clone, Debug)]
+pub(super) struct Block<Op> {
+    pub hash: Hash,
+    pub sender: Address,
+    pub op: Op,
+    pub data: Vec<u8>,
+    /// The timestamp of the momentum that will confirm the block.
+    pub due: i64,
+    pub confirmed: Option<i64>,
+    /// Whether the nodes hold it, in a momentum or in their pools.
+    pub held: bool,
+    /// When a reorganization drops it.
+    drops_at: Option<i64>,
+    /// When it comes back after that.
+    returns_at: Option<i64>,
+    /// When it was dropped.
+    pub dropped: Option<i64>,
+}
+
+/// Every block the parties published.
+///
+/// Publishing one again does nothing. A node offers a block to a connected
+/// peer once, so one that the nodes dropped would wait in its sender's node
+/// alone. Its sender signs another block for the same call. Both take the
+/// same place on the account's chain, so at most one of them is confirmed.
+pub(super) struct Blocks<Op> {
+    pub list: Vec<Block<Op>>,
+    /// Seconds from a publication to the confirming momentum: drawn between
+    /// a least and a most for each call.
+    pub delay: (Rng, i64, i64),
+    /// The agreement's bound on that time.
+    confirm: i64,
+    pub reorgs: Option<Reorgs>,
+}
+
+impl<Op: Clone + PartialEq> Blocks<Op> {
+    pub fn new(delay: (Rng, i64, i64), confirm: u64) -> Self {
+        Self {
+            list: Vec::new(),
+            delay,
+            confirm: i64::try_from(confirm).unwrap(),
+            reorgs: None,
+        }
+    }
+
+    /// Take a new block of `sender` at `now`, and return it. `back`: when the
+    /// sender's runtime comes back, if it is down before the block is final.
+    /// `expiry`: that of the entry an Unlock names.
+    pub fn publish(
+        &mut self,
+        (hash, sender, op, data): (Hash, Address, Op, Vec<u8>),
+        now: i64,
+        back: Option<i64>,
+        expiry: Option<i64>,
+    ) -> Option<&mut Block<Op>> {
+        if self.list.iter().any(|block| block.hash == hash) {
+            return None;
+        }
+        let own = |block: &&Block<Op>| block.sender == sender;
+        let mut due = None;
+        for block in self.list.iter().filter(own).filter(|b| b.op == op) {
+            assert!(!block.held, "two blocks for the same call");
+            due = Some(block.due);
+        }
+        let (drops_at, due) = if let Some(due) = due {
+            // In place of a dropped block, and final when that one would
+            // have been.
+            let due = due.max(now + 1);
+            let reorgs = self.reorgs.as_mut().filter(|_| back.is_none());
+            (reorgs.and_then(|reorgs| reorgs.draw_again(now, due)), due)
+        } else {
+            let (rng, low, high) = &mut self.delay;
+            let delay = rng.range(*low, *high);
+            let reorgs = self.reorgs.as_mut();
+            let drawn = reorgs.and_then(|reorgs| reorgs.draw(now, self.confirm, back, expiry));
+            let due = drawn.map_or(now + delay, |(_, due)| due);
+            // An account's blocks are confirmed in order.
+            let after = self.list.iter().filter(own).map(|block| block.due).max();
+            (
+                drawn.map(|(dropped, _)| dropped),
+                due.max(after.unwrap_or(due)),
+            )
+        };
+        let returns_at = drops_at.and_then(|dropped| {
+            let rng = &mut self.reorgs.as_mut()?.rng;
+            rng.one_in(3).then(|| rng.range(dropped + 1, due))
+        });
+        self.list.push(Block {
+            hash,
+            sender,
+            op,
+            data,
+            due,
+            confirmed: None,
+            held: true,
+            drops_at,
+            returns_at,
+            dropped: None,
+        });
+        self.list.last_mut()
+    }
+
+    /// The reorganizations up to `now`. Then the blocks that momentums
+    /// confirm up to `now`, in their order, as the contract receives them.
+    pub fn advance(&mut self, now: i64) -> Vec<Block<Op>> {
+        for index in 0..self.list.len() {
+            let block = &mut self.list[index];
+            if block.drops_at.take_if(|at| *at <= now).is_some() {
+                block.held = false;
+                block.dropped = Some(now);
+            }
+            if block.returns_at.take_if(|at| *at <= now).is_some() {
+                self.put_back(index);
+            }
+        }
+        let mut due: Vec<usize> = (0..self.list.len())
+            .filter(|index| {
+                let block = &self.list[*index];
+                block.confirmed.is_none() && block.held && block.due <= now
+            })
+            .collect();
+        due.sort_by_key(|index| (self.list[*index].due, *index));
+        due.into_iter()
+            .map(|index| {
+                let block = &mut self.list[index];
+                block.confirmed = Some(block.due);
+                block.clone()
+            })
+            .collect()
+    }
+
+    /// A dropped block comes back, and the one in its place goes for good.
+    fn put_back(&mut self, index: usize) {
+        let returning = self.list[index].clone();
+        for (other, block) in self.list.iter_mut().enumerate() {
+            if block.sender == returning.sender && block.op == returning.op {
+                assert!(block.confirmed.is_none(), "two blocks for the same call");
+                block.held = other == index;
+                (block.drops_at, block.returns_at) = (None, None);
+            }
+        }
+    }
+
+    pub fn confirmed(&self, hash: &Hash) -> Option<i64> {
+        self.list
+            .iter()
+            .find(|block| block.hash == *hash)
+            .and_then(|block| block.confirmed)
+    }
+
+    /// Which block of a journaled send the nodes hold, as `Runtime::held`.
+    pub fn held(&self, send: &PreparedSend) -> Option<Hash> {
+        let earlier = send.earlier.iter().map(|(hash, _)| *hash);
+        [send.hash]
+            .into_iter()
+            .chain(earlier)
+            .find(|hash| self.list.iter().any(|b| b.hash == *hash && b.held))
+    }
+}
+
 /// How an entry left the contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Outcome {
@@ -61,31 +276,16 @@ pub(super) enum Outcome {
     Reclaimed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-enum Op {
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) enum Op {
     Create { leg: LegId },
     Unlock { id: Hash, signature: Vec<u8> },
     Reclaim { id: Hash },
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct ChainSend {
-    pub hash: Hash,
-    pub sender: Address,
-    op: Op,
-    pub data: Vec<u8>,
-    /// The timestamp of the momentum that will confirm the send.
-    due: i64,
-    pub confirmed: Option<i64>,
-}
-
 pub(super) struct Chain {
     agreement: Agreement,
-    /// Seconds from publication to the confirming momentum.
-    pub delay: i64,
-    /// When set, each send waits a random delay in `low..=high` instead.
-    pub random_delay: Option<(Rng, i64, i64)>,
-    pub sends: Vec<ChainSend>,
+    pub blocks: Blocks<Op>,
     pub entries: BTreeMap<Hash, EntryView>,
     /// How each entry the contract held was removed.
     pub outcomes: BTreeMap<Hash, Outcome>,
@@ -122,10 +322,8 @@ fn valid_signature(
 impl Chain {
     fn new(agreement: Agreement) -> Self {
         Self {
+            blocks: Blocks::new((Rng::new(0), 20, 20), agreement.timing.confirm),
             agreement,
-            delay: 20,
-            random_delay: None,
-            sends: Vec::new(),
             entries: BTreeMap::new(),
             outcomes: BTreeMap::new(),
             executed: BTreeMap::new(),
@@ -134,13 +332,10 @@ impl Chain {
         }
     }
 
-    /// Accept signed bytes once; a repeat is a no-op, as on a node.
-    pub fn publish(&mut self, sender: Address, signed: &[u8], now: i64) {
+    /// Accept signed bytes. `back`: see [`Blocks::publish`].
+    fn publish(&mut self, sender: Address, signed: &[u8], now: i64, back: Option<i64>) {
         let hash: Hash = Sha256::digest(signed).into();
-        if self.sends.iter().any(|send| send.hash == hash) {
-            return;
-        }
-        let (_, op): (Role, Op) = serde_json::from_slice(signed).unwrap();
+        let (_, op, _): (Role, Op, u32) = serde_json::from_slice(signed).unwrap();
         let data = match &op {
             Op::Create { leg } => {
                 let terms = self.agreement.leg(*leg);
@@ -159,49 +354,32 @@ impl Chain {
             Op::Unlock { id, signature } => abi::unlock(id, PointType::Bip340, signature).unwrap(),
             Op::Reclaim { id } => abi::reclaim(id),
         };
-        let delay = match &mut self.random_delay {
-            Some((rng, low, high)) => rng.range(*low, *high),
-            None => self.delay,
+        let (unlocks, expiry) = match &op {
+            Op::Unlock { id, .. } => (
+                true,
+                self.entries.get(id).map(|entry| entry.expiration_time),
+            ),
+            _ => (false, None),
         };
-        // An account's blocks are confirmed in order.
-        let after = self
-            .sends
-            .iter()
-            .filter(|send| send.sender == sender)
-            .map(|send| send.due)
-            .max()
-            .unwrap_or(i64::MIN);
-        self.sends.push(ChainSend {
-            hash,
-            sender,
-            op,
-            data,
-            due: (now + delay).max(after),
-            confirmed: None,
-        });
-    }
-
-    /// Confirm every send whose momentum is due and execute them in the order
-    /// momentums confirmed them, as the contract receives them.
-    pub fn advance(&mut self, now: i64) {
-        let mut due: Vec<usize> = (0..self.sends.len())
-            .filter(|index| {
-                let send = &self.sends[*index];
-                let dropped = self.drop_unlocks_by == Some(send.sender)
-                    && matches!(send.op, Op::Unlock { .. });
-                send.confirmed.is_none() && send.due <= now && !dropped
-            })
-            .collect();
-        due.sort_by_key(|index| (self.sends[*index].due, *index));
-        for index in due {
-            let timestamp = self.sends[index].due;
-            self.sends[index].confirmed = Some(timestamp);
-            let send = self.sends[index].clone();
-            self.execute(&send, timestamp);
+        let block = self
+            .blocks
+            .publish((hash, sender, op, data), now, back, expiry);
+        if let Some(block) = block
+            && unlocks
+            && self.drop_unlocks_by == Some(sender)
+        {
+            block.due = i64::MAX;
         }
     }
 
-    fn execute(&mut self, send: &ChainSend, timestamp: i64) {
+    /// Confirm every send whose momentum is due and execute them.
+    pub fn advance(&mut self, now: i64) {
+        for block in self.blocks.advance(now) {
+            self.execute(&block, block.due);
+        }
+    }
+
+    fn execute(&mut self, send: &Block<Op>, timestamp: i64) {
         match &send.op {
             Op::Create { leg } => {
                 let mut entry = entry(*leg, send.hash);
@@ -244,18 +422,20 @@ impl Chain {
         }
     }
 
-    pub fn confirmed(&self, hash: &Hash) -> Option<i64> {
-        self.sends
-            .iter()
-            .find(|send| send.hash == *hash)
-            .and_then(|send| send.confirmed)
+    /// Whether a reorganization dropped an Unlock from `time` on.
+    pub fn dropped_past(&self, time: i64) -> bool {
+        self.blocks.list.iter().any(|block| {
+            matches!(block.op, Op::Unlock { .. }) && block.dropped.is_some_and(|at| at >= time)
+        })
     }
 
     /// Sends to the contract that name this entry in an Unlock.
-    pub fn unlocks(&self, id: &Hash) -> Vec<ChainSend> {
-        self.sends
+    pub fn unlocks(&self, id: &Hash) -> Vec<Block<Op>> {
+        self.blocks
+            .list
             .iter()
-            .filter(|send| matches!(&send.op, Op::Unlock { id: target, .. } if target == id))
+            .filter(|block| block.held)
+            .filter(|block| matches!(&block.op, Op::Unlock { id: target, .. } if target == id))
             .cloned()
             .collect()
     }
@@ -273,6 +453,8 @@ pub(super) struct Runtime {
     pub records: usize,
     /// Crash right after this many records, before acting on the last one.
     pub crash_at: Option<usize>,
+    /// Crash once the node took Alice's Unlock, before that is journaled.
+    pub crash_unrecorded: bool,
     pub crashed_state: Option<Session>,
     pub restarts: usize,
     pub offline: Offline,
@@ -291,6 +473,7 @@ impl Runtime {
             inbox: Vec::new(),
             records: 0,
             crash_at: None,
+            crash_unrecorded: false,
             crashed_state: None,
             restarts: 0,
             offline: |_, _| false,
@@ -304,9 +487,40 @@ impl Runtime {
     }
 }
 
+/// The journaled send for `intent`.
+pub(super) fn prepared(journal: &SessionJournal, intent: Intent) -> Option<PreparedSend> {
+    let mut sends = journal.prepared_sends().iter();
+    sends.find(|send| send.intent == intent).cloned()
+}
+
+/// `signed` is the block for `intent`, in place of that of `send` if there
+/// is one.
+pub(super) fn signed_event(
+    intent: Intent,
+    send: Option<PreparedSend>,
+    hash: Hash,
+    signed: &[u8],
+) -> Event {
+    let signed = signed.to_vec();
+    match send {
+        None => Event::Prepared {
+            intent,
+            hash,
+            signed,
+        },
+        Some(send) => Event::Replaced {
+            intent,
+            old: send.hash,
+            hash,
+            signed,
+        },
+    }
+}
+
 pub(super) struct Sim {
     pub now: i64,
     pub agreement: Agreement,
+    terms: Terms,
     pub chain: Chain,
     pub alice: Runtime,
     pub bob: Runtime,
@@ -327,6 +541,7 @@ impl Sim {
         Self {
             now,
             chain: Chain::new(agreement.clone()),
+            terms: Terms::V1a(agreement.clone()),
             agreement,
             alice,
             bob: Runtime::new(),
@@ -377,6 +592,11 @@ impl Sim {
         let now = self.now;
         let runtime = self.runtime(role);
         let journal = runtime.journal.as_mut().unwrap();
+        if event == Event::Revealed && std::mem::take(&mut runtime.crash_unrecorded) {
+            runtime.crashed_state = Some(journal.session().clone());
+            runtime.journal = None;
+            return (true, false);
+        }
         let changed = journal
             .record(&event, now)
             .unwrap_or_else(|error| panic!("{role:?} refused {event:?}: {error:?}"));
@@ -391,8 +611,9 @@ impl Sim {
         (changed, true)
     }
 
+    /// A process that starts delivers its messages again, and publishes
+    /// nothing before its first round.
     fn restart(&mut self, role: Role) {
-        let now = self.now;
         let runtime = self.runtime(role);
         let journal = SessionJournal::open(&runtime.directory).unwrap();
         assert_eq!(journal.discarded_bytes(), 0);
@@ -403,23 +624,29 @@ impl Sim {
         );
         runtime.restarts += 1;
         let sent = journal.sent().to_vec();
-        let republish: Vec<Vec<u8>> = journal
-            .session()
-            .actions()
-            .into_iter()
-            .filter_map(|action| match action {
-                Action::Publish(publish) => journal.prepared(publish.intent()).map(<[u8]>::to_vec),
-                _ => None,
-            })
-            .collect();
         runtime.journal = Some(journal);
         for body in sent {
             self.deliver(role.peer(), body);
         }
-        let sender = self.agreement.party(role).account;
-        for signed in republish {
-            self.chain.publish(sender, &signed, now);
+    }
+
+    /// The node holds the send: with Alice's Unlock, that is journaled.
+    /// Returns the same as [`Sim::feed`].
+    fn taken(&mut self, role: Role, intent: Intent) -> (bool, bool) {
+        match intent {
+            Intent::UnlockShort => self.feed(role, Event::Revealed),
+            _ => (false, true),
         }
+    }
+
+    fn publish(&mut self, role: Role, signed: &[u8]) {
+        let now = self.now;
+        let sender = self.agreement.party(role).account;
+        let last = now + i64::try_from(self.agreement.timing.confirm).unwrap() + STEP;
+        let pause = self.runtime(role).pause;
+        let back = pause.filter(|(from, to)| *from <= last && now < *to);
+        self.chain
+            .publish(sender, signed, now, back.map(|(_, to)| to));
     }
 
     fn drive(&mut self, role: Role) {
@@ -499,7 +726,9 @@ impl Sim {
         }
     }
 
-    fn sign(&self, role: Role, publish: Publish) -> Vec<u8> {
+    /// Bytes for `publish`, unlike those signed for it after fewer
+    /// replacements.
+    fn sign(&self, role: Role, publish: Publish, replaced: u32) -> Vec<u8> {
         let op = match publish {
             Publish::Create { leg } => Op::Create { leg },
             Publish::Unlock {
@@ -523,7 +752,7 @@ impl Sim {
             Publish::Reclaim { entry_id, .. } => Op::Reclaim { id: entry_id },
             _ => unreachable!("v1a only"),
         };
-        serde_json::to_vec(&(role, op)).unwrap()
+        serde_json::to_vec(&(role, op, replaced)).unwrap()
     }
 
     fn execute(&mut self, role: Role, action: Action) -> (bool, bool) {
@@ -538,28 +767,29 @@ impl Sim {
                 (changed, running)
             }
             Action::Publish(publish) => {
-                let sender = self.agreement.party(role).account;
                 let intent = publish.intent();
                 let journal = self.runtime(role).journal.as_ref().unwrap();
-                if let Some(signed) = journal.prepared(intent) {
-                    let signed = signed.to_vec();
-                    self.chain.publish(sender, &signed, now);
+                let revealed = journal.session().revealed();
+                let send = prepared(journal, intent);
+                if !chain_lets(&self.terms, role, revealed, publish, now) {
                     return (false, true);
                 }
-                let signed = self.sign(role, publish);
-                let hash = Sha256::digest(&signed).into();
-                let (changed, running) = self.feed(
-                    role,
-                    Event::Prepared {
-                        intent,
-                        hash,
-                        signed: signed.clone(),
+                let replaced = match &send {
+                    None => 0,
+                    Some(send) => match self.chain.blocks.held(send) {
+                        Some(hash) if hash == send.hash => return self.taken(role, intent),
+                        Some(hash) => return self.feed(role, Event::Restored { intent, hash }),
+                        None => send.replaced + 1,
                     },
-                );
-                if running {
-                    self.chain.publish(sender, &signed, now);
+                };
+                let signed = self.sign(role, publish, replaced);
+                let event = signed_event(intent, send, Sha256::digest(&signed).into(), &signed);
+                let (changed, running) = self.feed(role, event);
+                if !running {
+                    return (changed, false);
                 }
-                (changed, running)
+                self.publish(role, &signed);
+                (true, self.taken(role, intent).1)
             }
             Action::Watch(Watch::Peer) => {
                 let runtime = self.runtime(role);
@@ -586,15 +816,21 @@ impl Sim {
                 self.feed(role, Event::Entry { leg, id, entry })
             }
             Action::Watch(Watch::Confirmation { intent, hash }) => {
-                match self.chain.confirmed(&hash) {
-                    Some(momentum_timestamp) => self.feed(
+                let send = prepared(self.runtime(role).journal.as_ref().unwrap(), intent).unwrap();
+                match (
+                    self.chain.blocks.confirmed(&hash),
+                    self.chain.blocks.held(&send),
+                ) {
+                    (Some(momentum_timestamp), _) => self.feed(
                         role,
                         Event::Confirmed {
                             intent,
                             momentum_timestamp,
                         },
                     ),
-                    None => (false, true),
+                    (None, Some(held)) if held == hash => self.taken(role, intent),
+                    (None, Some(hash)) => self.feed(role, Event::Restored { intent, hash }),
+                    (None, None) => (false, true),
                 }
             }
             // The contract receives a send when it is confirmed. One that is

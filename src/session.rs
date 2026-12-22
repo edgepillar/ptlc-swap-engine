@@ -146,11 +146,13 @@ pub enum Event {
         #[serde(with = "hex")]
         signed: Vec<u8>,
     },
-    /// A prepared NoM send that the node refused and does not hold, replaced
-    /// by a new block for the same intent. An account height holds one block,
-    /// so at most one of the two can ever execute. The session accepts it
-    /// only while it still requests the send, before the send is confirmed
-    /// and, for a Create, before its entry appears.
+    /// A prepared NoM send that the node does not hold, because it refused
+    /// the block or a reorganization dropped it, replaced by a new block for
+    /// the same intent. The new block is not built on the old one, and an
+    /// account height holds one block, so at most one of the two can ever
+    /// execute. The session accepts it only while it still requests the
+    /// send, before the send is confirmed and, for a Create, before its
+    /// entry appears.
     Replaced {
         intent: Intent,
         #[serde(with = "hex")]
@@ -160,12 +162,25 @@ pub enum Event {
         #[serde(with = "hex")]
         signed: Vec<u8>,
     },
+    /// Our node holds a block of ours that was replaced, in a momentum or in
+    /// its pool: another node still had it. It is the send again, and its
+    /// replacement can no longer execute. The session accepts it before the
+    /// send is confirmed and, for a Create, before its entry appears.
+    Restored {
+        intent: Intent,
+        #[serde(with = "hex")]
+        hash: Hash,
+    },
     /// A send of ours reached the required confirmations in a momentum with
     /// this timestamp.
     Confirmed {
         intent: Intent,
         momentum_timestamp: i64,
     },
+    /// Our node took Alice's Unlock, so `t` is out: the node sends the block
+    /// to its peers by itself. A reorganization can still drop the Unlock
+    /// until it is confirmed.
+    Revealed,
     /// Whether the contract executed a Reclaim of ours: `false` once it
     /// refused it, or once the entry is gone while the Reclaim is still
     /// unconfirmed, so that the contract can only refuse it.
@@ -178,7 +193,9 @@ pub enum Event {
         entry: Option<EntryView>,
     },
     /// A send to the PTLC contract that may unlock the given entry, with the
-    /// timestamp of its confirming momentum once it is confirmed.
+    /// timestamp of its confirming momentum once it has the agreement's
+    /// confirmations. Until then a reorganization can drop it, so it only
+    /// tells Bob `t`.
     UnlockSend {
         leg: LegId,
         #[serde(with = "hex")]
@@ -455,6 +472,16 @@ impl Session {
         match self {
             Self::BitcoinBob(bob) => bob.claim_parts(),
             _ => None,
+        }
+    }
+
+    /// Whether Alice's `t` is known to be out: our node took her Unlock, or
+    /// Bob used `t`. Never for Bob, whose own Unlock reveals nothing.
+    pub fn revealed(&self) -> bool {
+        match self {
+            Self::Alice(alice) => alice.revealed(),
+            Self::BitcoinAlice(alice) => alice.revealed(),
+            Self::Bob(_) | Self::BitcoinBob(_) => false,
         }
     }
 

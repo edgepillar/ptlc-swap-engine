@@ -1,6 +1,6 @@
 {
  "stages": [
-  "--lib -- fake_node::outage nodes_off",
+  "--lib -- fake_node::outage fake_node::dropped fake_node::behind nodes_off",
   "--lib -- runtime:: session::",
   "--lib"
  ],
@@ -122,14 +122,14 @@
   {
    "id": "RG20 Create re-read skipped",
    "file": "src/runtime.rs",
-   "old": "        if !matches!(publish, Publish::Create { .. })\n            && chain_permits",
-   "new": "        if chain_permits"
+   "old": "        if !matches!(publish, Publish::Create { .. }) && self.chain_lets(publish, i64::MAX) {\n",
+   "new": "        if self.chain_lets(publish, i64::MAX) {\n"
   },
   {
    "id": "RG21 own send confirmed one short",
    "file": "src/runtime.rs",
-   "old": ".filter(|confirmation| confirmation.confirmations >= required);",
-   "new": ".filter(|confirmation| confirmation.confirmations + 1 >= required);"
+   "old": "                    Some(confirmation) if confirmation.confirmations >= required => {\n",
+   "new": "                    Some(confirmation) if confirmation.confirmations + 1 >= required => {\n"
   },
   {
    "id": "RG22 contract scan treats a shallow block as deep",
@@ -206,20 +206,20 @@
   {
    "id": "RG34 a NoM node that went down counts as answering",
    "file": "src/runtime/nodes.rs",
-   "old": "        self.nom()?.frontier_momentum()?;\n        if let",
-   "new": "        self.nom()?;\n        if let"
+   "old": "        let head = self.nom()?.frontier_momentum()?;\n        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);\n",
+   "new": "        let head = self.nom()?.frontier_momentum();\n        let chain_time = head.map_or(now, |head| head.timestamp as i64);\n"
   },
   {
    "id": "RG35 a funding that was never deep restored with a node down",
    "file": "src/runtime.rs",
-   "old": "        if !was_deep && self.nodes.answer",
-   "new": "        if false && self.nodes.answer"
+   "old": "        if !was_deep && self.nodes_answer",
+   "new": "        if false && self.nodes_answer"
   },
   {
    "id": "RG36 a deep funding not restored while a node is down",
    "file": "src/runtime.rs",
-   "old": "        if !was_deep && self.nodes.answer",
-   "new": "        if self.nodes.answer"
+   "old": "        if !was_deep && self.nodes_answer",
+   "new": "        if self.nodes_answer"
   },
   {
    "id": "RG37 a broadcast waits for the transaction index",
@@ -284,14 +284,14 @@
   {
    "id": "RG47 Bob invites an unlock while a node is down",
    "file": "src/runtime.rs",
-   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
-   "new": "                if matches!(draft, Draft::ShortFunded { .. })\n                    && !self.may_invite_unlock()\n"
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock(now)\n",
+   "new": "                if matches!(draft, Draft::ShortFunded { .. })\n                    && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG48 a journaled invitation to unlock delivered while a node is down",
    "file": "src/runtime.rs",
-   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
-   "new": "            if matches!(body, Body::ShortFunded { .. })\n                && !self.may_invite_unlock()\n"
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n",
+   "new": "            if matches!(body, Body::ShortFunded { .. })\n                && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG49 only a journaled send waits for both nodes",
@@ -332,14 +332,14 @@
   {
    "id": "RG55 Bob invites a v1a unlock while his node is down",
    "file": "src/runtime.rs",
-   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
-   "new": "                if matches!(draft, Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n"
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock(now)\n",
+   "new": "                if matches!(draft, Draft::NomFunded { .. })\n                    && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG56 a journaled v1a invitation to unlock delivered while his node is down",
    "file": "src/runtime.rs",
-   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
-   "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n"
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n",
+   "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG57 a bump on a node that is catching up",
@@ -394,6 +394,288 @@
    "file": "src/runtime.rs",
    "old": "        let at = later(now, self.round_started);\n        if self.bump.is_some() {\n",
    "new": "        let at = now;\n        if self.bump.is_some() {\n"
+  },
+  {
+   "id": "RG66 an Unlock her node took held at Alice's deadline",
+   "file": "src/runtime.rs",
+   "old": "        Publish::Unlock { leg, .. } if revealed => chain_time < entry_expiry(terms, leg),\n",
+   "new": "        Publish::Unlock { leg, .. } if false && revealed => chain_time < entry_expiry(terms, leg),\n"
+  },
+  {
+   "id": "RG67 an Unlock her node took published at the expiry",
+   "file": "src/runtime.rs",
+   "old": "        Publish::Unlock { leg, .. } if revealed => chain_time < entry_expiry(terms, leg),\n",
+   "new": "        Publish::Unlock { leg, .. } if revealed => chain_time <= entry_expiry(terms, leg),\n"
+  },
+  {
+   "id": "RG68 the node's taking of the Unlock not journaled",
+   "file": "src/runtime.rs",
+   "old": "        if delivery == Delivery::Accepted && intent == Intent::UnlockShort {\n",
+   "new": "        if false && delivery == Delivery::Accepted && intent == Intent::UnlockShort {\n"
+  },
+  {
+   "id": "RG69 a refused Unlock journaled as taken",
+   "file": "src/runtime.rs",
+   "old": "        if delivery == Delivery::Accepted && intent == Intent::UnlockShort {\n",
+   "new": "        if intent == Intent::UnlockShort {\n"
+  },
+  {
+   "id": "RG70 an Unlock on the node not found after a restart",
+   "file": "src/runtime.rs",
+   "old": "                        && self.holds(&hash)? =>\n",
+   "new": "                        && false =>\n"
+  },
+  {
+   "id": "RG71 an Unlock the node does not hold found after a restart",
+   "file": "src/runtime.rs",
+   "old": "                        && self.holds(&hash)? =>\n",
+   "new": "                        && true =>\n"
+  },
+  {
+   "id": "RG72 an Unlock confirmed one momentum early",
+   "file": "src/runtime.rs",
+   "old": "            .filter(|confirmation| confirmation.confirmations >= required)\n            .map(|confirmation| confirmation.momentum_timestamp),",
+   "new": "            .filter(|confirmation| confirmation.confirmations + 1 >= required)\n            .map(|confirmation| confirmation.momentum_timestamp),"
+  },
+  {
+   "id": "RG73 a first Unlock given to a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "            && !nodes::follows(&self.terms, chain_time, at);\n",
+   "new": "            && false;\n"
+  },
+  {
+   "id": "RG74 an Unlock that is out kept from a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "            && !self.session().revealed()\n            && !nodes::follows(",
+   "new": "            && !nodes::follows("
+  },
+  {
+   "id": "RG75 Bob's claim kept from a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "        let waits = intent == Intent::UnlockShort\n",
+   "new": "        let waits = matches!(intent, Intent::UnlockShort | Intent::UnlockLong)\n"
+  },
+  {
+   "id": "RG76 funds committed on a node that is behind",
+   "file": "src/runtime/nodes.rs",
+   "old": "            return Err(RuntimeError::NomBehind);\n",
+   "new": ""
+  },
+  {
+   "id": "RG77 a momentum one second older allowed",
+   "file": "src/runtime/nodes.rs",
+   "old": "    now.saturating_sub(chain_time) <= terms.momentum_lag()\n",
+   "new": "    now.saturating_sub(chain_time) <= terms.momentum_lag() + 1\n"
+  },
+  {
+   "id": "RG78 the oldest momentum allowed refused",
+   "file": "src/runtime/nodes.rs",
+   "old": "    now.saturating_sub(chain_time) <= terms.momentum_lag()\n",
+   "new": "    now.saturating_sub(chain_time) < terms.momentum_lag()\n"
+  },
+  {
+   "id": "RG79 a momentum's age without the clocks' difference",
+   "file": "src/session/agreement.rs",
+   "old": "        seconds(confirm) + seconds(skew)\n",
+   "new": "        seconds(confirm)\n"
+  },
+  {
+   "id": "RG80 a slow round not counted in the age of the momentum behind an Unlock",
+   "file": "src/runtime.rs",
+   "old": "        let at = later(now, self.round_started);\n        let waits =",
+   "new": "        let at = now;\n        let waits ="
+  },
+  {
+   "id": "RG81 a slow round not counted in the age of the momentum behind funds",
+   "file": "src/runtime.rs",
+   "old": "            .answer(&self.terms, later(now, self.round_started))\n",
+   "new": "            .answer(&self.terms, now)\n"
+  },
+  {
+   "id": "RG82 the momentum's age not read again once an Unlock is built",
+   "file": "src/runtime.rs",
+   "old": "            return Ok(self.keeps_t_back(publish.intent(), chain_time, now));\n",
+   "new": "            return Ok(None);\n"
+  },
+  {
+   "id": "RG83 a first v1a Unlock given to a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "        let waits = intent == Intent::UnlockShort\n",
+   "new": "        let waits = intent == Intent::UnlockShort\n            && matches!(self.terms, Terms::V1b(_))\n"
+  },
+  {
+   "id": "RG84 v1a funds committed on a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "        if commits && let Err(error) = self.nodes_answer(now) {\n",
+   "new": "        if commits\n            && let Err(error) = self.nodes_answer(now)\n            && !(matches!(self.terms, Terms::V1a(_)) && matches!(error, RuntimeError::NomBehind))\n        {\n"
+  },
+  {
+   "id": "RG85 a journaled invitation to unlock delivered again while his node is behind",
+   "file": "src/runtime.rs",
+   "old": "                && !self.may_invite_unlock(now)\n            {\n                continue;\n",
+   "new": "                && !self.may_invite_unlock(now)\n                && !failure.ends_with(\"again\")\n            {\n                continue;\n"
+  },
+  {
+   "id": "RG86 a dropped block published again as it was",
+   "file": "src/runtime.rs",
+   "old": "        if held.is_some() || refused {\n",
+   "new": "        if true {\n"
+  },
+  {
+   "id": "RG87 a refused block replaced at once",
+   "file": "src/runtime.rs",
+   "old": "        let refused = self.attempt(intent, old).refused;\n",
+   "new": "        let refused = false;\n"
+  },
+  {
+   "id": "RG88 a dropped block replaced only after three rounds",
+   "file": "src/runtime.rs",
+   "old": "            (false, None) => 1,\n",
+   "new": "            (false, None) => REPLACE_AFTER,\n"
+  },
+  {
+   "id": "RG89 a node that loses every block given one each round",
+   "file": "src/runtime.rs",
+   "old": "            (false, Some(before)) => replace_after(before),\n",
+   "new": "            (false, Some(_)) => 1,\n"
+  },
+  {
+   "id": "RG90 a node that held a block still taken to lose every one",
+   "file": "src/runtime.rs",
+   "old": "                    if held.is_some() {\n                        attempt.lost = 0;\n                    }\n",
+   "new": ""
+  },
+  {
+   "id": "RG91 a block whose answer was lost taken as refused",
+   "file": "src/runtime.rs",
+   "old": "                Delivery::Failed => {\n                    attempt.refused = false;\n",
+   "new": "                Delivery::Failed => {\n"
+  },
+  {
+   "id": "RG92 a replacement built on a block it replaces",
+   "file": "src/runtime.rs",
+   "old": "        if known(below) || self.held(send)?.is_some() {\n",
+   "new": "        if self.held(send)?.is_some() {\n"
+  },
+  {
+   "id": "RG93 a replacement signed although the block is back",
+   "file": "src/runtime.rs",
+   "old": "        if known(below) || self.held(send)?.is_some() {\n",
+   "new": "        if known(below) {\n"
+  },
+  {
+   "id": "RG94 a replacement that is the same block",
+   "file": "src/runtime.rs",
+   "old": "        if known(hash) {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "RG95 a replacement that is a block before the last",
+   "file": "src/runtime.rs",
+   "old": "            |hash: Hash| hash == old || send.earlier.iter().any(|(earlier, _)| *earlier == hash);\n",
+   "new": "            |hash: Hash| hash == old;\n"
+  },
+  {
+   "id": "RG96 a replaced block on the node not taken back before a publication",
+   "file": "src/runtime.rs",
+   "old": "        if let Some(hash) = held\n            && hash != old\n        {\n",
+   "new": "        if let Some(hash) = held\n            && hash != old\n            && false\n        {\n"
+  },
+  {
+   "id": "RG97 a replaced block on the node not found by the confirmation watch",
+   "file": "src/runtime.rs",
+   "old": "                        Some(earlier) => self.restore(intent, earlier, now),\n",
+   "new": "                        Some(_) => Ok(false),\n"
+  },
+  {
+   "id": "RG98 the dropped block's work searched for again",
+   "file": "src/runtime.rs",
+   "old": "match self.known_work(&data, work.difficulty) {",
+   "new": "match self.known_work(&data, u64::MAX) {"
+  },
+  {
+   "id": "RG99 work of another position reused",
+   "file": "src/runtime.rs",
+   "old": "            .find(|nonce| pow::meets(nonce, data, difficulty))\n",
+   "new": "            .find(|nonce| pow::meets(nonce, data, difficulty.min(1)))\n"
+  },
+  {
+   "id": "RG100 a shallow Unlock in Alice's account counted as final",
+   "file": "src/runtime.rs",
+   "old": "        let required = self.terms.confirmations();\n        let unlocker = match leg {",
+   "new": "        let required = 1;\n        let unlocker = match leg {"
+  },
+  {
+   "id": "RG101 a shallow Unlock among the contract's receives counted as final",
+   "file": "src/runtime.rs",
+   "old": "        let required = self.terms.confirmations();\n        let mut first_shallow = None;",
+   "new": "        let required = 1;\n        let mut first_shallow = None;"
+  },
+  {
+   "id": "RG102 an entry gone on a node that has not reached its Create",
+   "file": "src/runtime/removal.rs",
+   "old": "        if !chain.received_create(id)? {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "RG103 an entry gone before the contract received its Create",
+   "file": "src/runtime/removal.rs",
+   "old": "            .is_some_and(|create| !create[\"pairedAccountBlock\"].is_null()))\n",
+   "new": "            .is_some())\n"
+  },
+  {
+   "id": "RG104 a new send not held after a deeper reorganization",
+   "file": "src/runtime.rs",
+   "old": "        if self.reorganization_holds(publish)? {\n            return Ok(false);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RG105 a dropped send signed again after a deeper reorganization",
+   "file": "src/runtime.rs",
+   "old": "        if held.is_none() && !pays_back && self.reorganization_holds(publish)? {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "RG106 a Create the contract pays back held",
+   "file": "src/runtime.rs",
+   "old": "        if held.is_none() && !pays_back && self",
+   "new": "        if held.is_none() && self"
+  },
+  {
+   "id": "RG107 an Unlock that is out held after a deeper reorganization",
+   "file": "src/runtime.rs",
+   "old": "        if revealed || !holds_after_reorganization(publish, self.role()) {\n",
+   "new": "        if !holds_after_reorganization(publish, self.role()) {\n"
+  },
+  {
+   "id": "RG108 the notes not checked before a held send",
+   "file": "src/runtime.rs",
+   "old": "            match before_held_send(self.watch.recheck(&self.nodes)) {\n",
+   "new": "            match BeforeHeldSend::Proceed {\n"
+  },
+  {
+   "id": "RG109 a replacement built on a block that is gone again",
+   "file": "src/runtime.rs",
+   "old": "        if top.map_or([0; 32], |top| top.hash) != below {\n",
+   "new": "        if false && top.map_or([0; 32], |top| top.hash) != below {\n"
+  },
+  {
+   "id": "RG110 a verdict read on a node that is still syncing",
+   "file": "src/runtime.rs",
+   "old": "                if !self.own_entry_removed(intent)? {\n",
+   "new": "                if false {\n"
+  },
+  {
+   "id": "RG111 a verdict read on a node that still has the entry",
+   "file": "src/runtime.rs",
+   "old": "        Ok(node.received_create(&create.hash)? && node.ptlc_entry(&create.hash)?.is_none())\n",
+   "new": "        Ok(node.received_create(&create.hash)?)\n"
+  },
+  {
+   "id": "RG112 a verdict read on a node that has not reached the entry",
+   "file": "src/runtime.rs",
+   "old": "        Ok(node.received_create(&create.hash)? && node.ptlc_entry(&create.hash)?.is_none())\n",
+   "new": "        Ok(node.ptlc_entry(&create.hash)?.is_none())\n"
   }
  ]
 }

@@ -10,7 +10,13 @@
 //! and with it the receive, is unchanged. If another block has taken its
 //! place, the receive may have moved higher, and the check starts again
 //! from the new frontier.
+//!
+//! A node that is still syncing, or that lost its data, misses the entry as
+//! well, although nothing removed it: it has not reached the Create. So has
+//! a node whose chain dropped the Create. An entry counts as gone only on a
+//! chain where the contract has received its Create.
 
+use super::json;
 use crate::nom::{
     Hash, PTLC_CONTRACT,
     client::{NomClient, NomError, ObservedBlock},
@@ -22,6 +28,9 @@ pub(crate) trait ContractChain {
     fn contract_frontier(&self) -> Result<Option<ObservedBlock>, NomError>;
     /// The contract's account block at `height`.
     fn contract_block(&self, height: u64) -> Result<Option<ObservedBlock>, NomError>;
+    /// Whether a momentum holds the contract's receive of the Create that
+    /// makes entry `id`.
+    fn received_create(&self, id: &Hash) -> Result<bool, NomError>;
 }
 
 impl ContractChain for NomClient {
@@ -34,6 +43,14 @@ impl ContractChain for NomClient {
             .account_blocks_by_height(&PTLC_CONTRACT, height, 1)?
             .into_iter()
             .next())
+    }
+
+    fn received_create(&self, id: &Hash) -> Result<bool, NomError> {
+        let create = self.account_block(id)?;
+        Ok(create
+            .as_ref()
+            .and_then(json)
+            .is_some_and(|create| !create["pairedAccountBlock"].is_null()))
     }
 }
 
@@ -57,6 +74,10 @@ impl Removals {
         id: &Hash,
         required: u64,
     ) -> Result<bool, NomError> {
+        if !chain.received_create(id)? {
+            self.present(id);
+            return Ok(false);
+        }
         if let Some(index) = self.0.iter().position(|(gone, ..)| gone == id) {
             let (_, height, hash) = self.0[index];
             match chain.contract_block(height)? {
@@ -69,7 +90,7 @@ impl Removals {
             }
         }
         let Some(frontier) = chain.contract_frontier()? else {
-            return Ok(true);
+            return Ok(false);
         };
         self.0.push((*id, frontier.height, frontier.hash));
         Ok(super::deep_enough(Some(&frontier), required))
@@ -85,10 +106,18 @@ mod tests {
 
     const ID: Hash = [7; 32];
 
+    /// What a receive of the contract does to entry `ID`.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Does {
+        /// It receives the Create.
+        Make,
+        Remove,
+        Nothing,
+    }
+
     struct Block {
         hash: Hash,
-        /// Whether this receive removes entry `ID`.
-        removes: bool,
+        does: Does,
         /// The momentum height that confirmed it.
         confirmed: Option<u64>,
     }
@@ -123,11 +152,11 @@ mod tests {
             }
         }
 
-        fn append(&mut self, removes: bool) {
+        fn append(&mut self, does: Does) {
             self.next_hash = self.next_hash.wrapping_add(1);
             self.blocks.push(Block {
                 hash: [self.next_hash; 32],
-                removes,
+                does,
                 confirmed: None,
             });
         }
@@ -159,16 +188,18 @@ mod tests {
             }
         }
 
-        /// Whether `getById` still finds the entry.
+        fn block(&self, does: Does) -> Option<&Block> {
+            self.blocks.iter().find(|block| block.does == does)
+        }
+
+        /// Whether `getById` finds the entry.
         fn present(&self) -> bool {
-            !self.blocks.iter().any(|block| block.removes)
+            self.block(Does::Make).is_some() && self.block(Does::Remove).is_none()
         }
 
         /// How deep the receive that removed the entry is, if there is one.
         fn removal_depth(&self) -> Option<u64> {
-            self.blocks
-                .iter()
-                .find(|block| block.removes)
+            self.block(Does::Remove)
                 .map(|block| self.confirmations(block))
         }
     }
@@ -187,6 +218,12 @@ mod tests {
             Ok(index
                 .filter(|index| *index < self.blocks.len())
                 .map(|index| self.observed(index)))
+        }
+
+        fn received_create(&self, _: &Hash) -> Result<bool, NomError> {
+            Ok(self
+                .block(Does::Make)
+                .is_some_and(|block| block.confirmed.is_some()))
         }
     }
 
@@ -209,16 +246,16 @@ mod tests {
         let required = 2;
         let mut chain = Chain::default();
         let mut removals = Removals::default();
-        chain.append(false);
+        chain.append(Does::Make);
         chain.momentum(1);
-        chain.append(true);
+        chain.append(Does::Remove);
         assert!(!gone(&mut removals, &chain, required));
 
         chain.reorganize(1, required);
         assert!(chain.present());
-        chain.append(false);
+        chain.append(Does::Nothing);
         chain.momentum(1);
-        chain.append(true);
+        chain.append(Does::Remove);
         chain.momentum(1);
         // The block at the old frontier height has two confirmations, the
         // receive one.
@@ -235,15 +272,36 @@ mod tests {
         let required = 1;
         let mut chain = Chain::default();
         let mut removals = Removals::default();
-        chain.append(true);
+        chain.append(Does::Make);
+        chain.momentum(1);
+        chain.append(Does::Remove);
         assert!(!gone(&mut removals, &chain, required));
         chain.reorganize(1, required);
         assert!(!gone(&mut removals, &chain, required));
         assert!(removals.0.is_empty());
-        chain.append(false);
-        chain.append(true);
+        chain.append(Does::Nothing);
+        chain.append(Does::Remove);
         chain.momentum(2);
         assert!(gone(&mut removals, &chain, required));
+    }
+
+    /// A reorganization drops the contract's receive of the Create, or the
+    /// node is syncing and has not reached it. Nothing removed the entry,
+    /// however deep the contract's newest block is.
+    #[test]
+    fn an_entry_whose_create_the_contract_has_not_received_is_not_gone() {
+        let mut chain = Chain::default();
+        let mut removals = Removals::default();
+        assert!(!gone(&mut removals, &chain, 1));
+        chain.append(Does::Nothing);
+        chain.momentum(1);
+        assert!(!gone(&mut removals, &chain, 1));
+        chain.append(Does::Make);
+        assert!(!gone(&mut removals, &chain, 1));
+        chain.append(Does::Remove);
+        assert!(!gone(&mut removals, &chain, 1));
+        chain.momentum(2);
+        assert!(gone(&mut removals, &chain, 1));
     }
 
     /// Random schedules of contract blocks, momentums that confirm them in
@@ -268,7 +326,14 @@ mod tests {
             let mut reported = false;
             for _ in 0..60 {
                 match next(4) {
-                    0 => chain.append(chain.present() && next(3) == 0),
+                    0 => {
+                        let made = chain.block(Does::Make).is_some();
+                        chain.append(match next(3) {
+                            0 if chain.present() => Does::Remove,
+                            0 | 1 if !made => Does::Make,
+                            _ => Does::Nothing,
+                        });
+                    }
                     1 => chain.momentum(1 + next(3) as usize),
                     2 => chain.reorganize(1 + next(3) as usize, required),
                     _ => {
@@ -293,7 +358,7 @@ mod tests {
             for _ in 0..required {
                 chain.momentum(usize::MAX);
             }
-            let removed = !chain.present();
+            let removed = chain.removal_depth().is_some();
             let seen =
                 gone(&mut removals, &chain, required) || gone(&mut removals, &chain, required);
             assert_eq!(seen, removed, "run {run}");

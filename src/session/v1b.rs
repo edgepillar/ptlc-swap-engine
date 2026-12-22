@@ -12,8 +12,9 @@
 //!
 //! Timing follows the MVP plan. Alice funds only while
 //! `now < E - btc_confirm - confirm - alice_window`, Bob funds only while
-//! `now < E - confirm - alice_window`, Alice unlocks only while
-//! `now < E - confirm - skew`, and Bob reclaims only from `E + skew`. In the
+//! `now < E - confirm - alice_window`, Alice reveals `t` only while
+//! `now < E - confirm - skew`, and Bob reclaims only from `E + skew`. What
+//! v1a says of an Unlock that a reorganization drops holds here too. In the
 //! summary, `long` is the Bitcoin leg and `short` the NoM leg.
 
 use bitcoin::{
@@ -428,6 +429,12 @@ pub struct Alice {
     fund_closed: bool,
     /// `now >= alice_unlock_deadline`.
     unlock_closed: bool,
+    /// `t` is out: our node took the Unlock, or Bob's claim, which needs
+    /// `t`, was in a block. The second tells it to a process that stopped
+    /// before it journaled the first.
+    revealed: bool,
+    /// `now >= E + skew`: the contract refuses an Unlock.
+    unlock_over: bool,
     /// The tip's median time past exceeds `L`.
     refund_open: bool,
     fund: BitcoinSend,
@@ -452,6 +459,8 @@ impl Alice {
             peer_abort: None,
             fund_closed: false,
             unlock_closed: false,
+            revealed: false,
+            unlock_over: false,
             refund_open: false,
             fund: BitcoinSend::default(),
             funding: None,
@@ -475,9 +484,20 @@ impl Alice {
         self.funding.as_ref().map(|(bytes, _)| bytes.as_slice())
     }
 
+    pub(super) fn revealed(&self) -> bool {
+        self.revealed
+    }
+
     fn latch(&mut self, now: i64) {
         self.fund_closed |= now >= self.agreement.alice_fund_deadline();
         self.unlock_closed |= now >= self.agreement.alice_unlock_deadline();
+        self.unlock_over |= now >= self.agreement.reclaim_from();
+    }
+
+    /// As in v1a: the Unlock goes out only before the deadline, or, once `t`
+    /// is out, until the contract refuses it.
+    fn may_unlock(&self) -> bool {
+        !self.unlock_closed || (self.revealed && !self.unlock_over)
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -518,10 +538,19 @@ impl Alice {
                 requests_publish(&self.actions(), Intent::UnlockShort)?;
                 self.unlock.replace(*old, *hash)
             }
+            Event::Restored {
+                intent: Intent::UnlockShort,
+                hash,
+            } => self.unlock.restore(*hash),
             Event::Confirmed {
                 intent: Intent::UnlockShort,
                 momentum_timestamp,
             } => self.unlock.confirm(*momentum_timestamp),
+            Event::Revealed if self.unlock.hash.is_none() => Err(Fault::Unrequested),
+            Event::Revealed => {
+                self.revealed = true;
+                Ok(())
+            }
             Event::BitcoinTx {
                 intent: Intent::FundBitcoin,
                 confirmations,
@@ -543,6 +572,7 @@ impl Alice {
                     return Err(Fault::Unrequested);
                 }
                 self.output.observe(*spent, *spend, required);
+                self.revealed |= self.output.spend.is_some_and(|spend| !spend.own);
                 Ok(())
             }
             Event::BitcoinTip { median_time } => {
@@ -714,7 +744,8 @@ impl Alice {
                         entry_id: id,
                         witness: UnlockWitness::Scalar,
                     };
-                    if !self.unlock_closed {
+                    let open = self.may_unlock();
+                    if open {
                         out.push(Action::Publish(publish));
                     }
                     if let Some(hash) = prepared {
@@ -723,7 +754,7 @@ impl Alice {
                             hash,
                         }));
                     }
-                    if !self.unlock_closed || prepared.is_some() {
+                    if open || prepared.is_some() {
                         out.push(Action::Watch(Watch::Entry {
                             leg: LegId::Short,
                             id,
@@ -794,6 +825,8 @@ pub struct Bob {
     fund_closed: bool,
     /// `now >= E + skew`.
     reclaim_open: bool,
+    /// `now >= E + skew + confirm`.
+    reclaim_anyway: bool,
     offer: Option<ClaimOffer>,
     offer_fault: Option<AbortReason>,
     /// The funding depth, capped at the required confirmations.
@@ -822,6 +855,7 @@ impl Bob {
             peer_abort: None,
             fund_closed: false,
             reclaim_open: false,
+            reclaim_anyway: false,
             offer: None,
             offer_fault: None,
             funding_depth: 0,
@@ -849,6 +883,7 @@ impl Bob {
     fn latch(&mut self, now: i64) {
         self.fund_closed |= now >= self.agreement.bob_fund_deadline();
         self.reclaim_open |= now >= self.agreement.reclaim_from();
+        self.reclaim_anyway |= now >= self.agreement.bob_reclaims_anyway_from();
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -879,6 +914,11 @@ impl Bob {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Restored { intent, hash } => match intent {
+                Intent::CreateShort => self.nom.restore_create(*hash),
+                Intent::ReclaimShort => self.nom.reclaim.restore(*hash),
+                _ => Err(Fault::Unexpected),
+            },
             Event::Confirmed {
                 intent,
                 momentum_timestamp,
@@ -1063,7 +1103,7 @@ impl Bob {
 
     /// As in v1a: an Unlock confirmed before `E` will be executed, while an
     /// unconfirmed one, which the node may have dropped, does not hold back
-    /// Bob's Reclaim.
+    /// Bob's Reclaim. Nor does one that the entry outlives.
     fn unlock_in_time(&self) -> bool {
         let expiry = self.agreement.nom.expiry;
         self.unlocks.iter().any(|seen| {
@@ -1104,7 +1144,7 @@ impl Bob {
                 if !self.nom_funded_sent && !self.nom.fault {
                     out.push(Action::Send(Draft::NomFunded { entry_id: id }));
                 }
-                if self.reclaim_open && !self.unlock_in_time() {
+                if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {
                     self.nom.reclaim_actions(LegId::Short, id, &mut out);
                 }
                 out.push(Action::Watch(Watch::Entry {

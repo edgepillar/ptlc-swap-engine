@@ -7,11 +7,13 @@
 //! to complete Alice's pre-signature and unlock the long leg.
 //!
 //! The timing rules are those of the MVP plan: Bob funds only while
-//! `now < E_short - confirm - alice_window`, Alice unlocks only while
+//! `now < E_short - confirm - alice_window`, Alice reveals `t` only while
 //! `now < E_short - confirm - skew`, and a funder reclaims only from
-//! `expiry + skew` on. Bob does not reclaim the short leg once an Unlock send
-//! for it was confirmed before `E_short`. A funder reports a leg as reclaimed
-//! only when the contract executed its Reclaim.
+//! `expiry + skew` on. Once `t` is out, Alice publishes a dropped Unlock
+//! again until `E_short + skew`. Bob does not reclaim the short leg once an
+//! Unlock send for it was confirmed before `E_short`, unless the entry is
+//! still there at `E_short + skew + confirm`. A funder reports a leg as
+//! reclaimed only when the contract executed its Reclaim.
 
 use ptlc_crypto_core::{
     AdaptorPoint, CompletionSecret, PreSignature, VerificationKey,
@@ -174,10 +176,13 @@ pub(super) enum Presence {
 
 /// A chain send of this role: its hash once prepared and the timestamp of its
 /// confirming momentum once confirmed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ChainSend {
     pub(super) hash: Option<Hash>,
     pub(super) confirmed: Option<i64>,
+    /// The blocks that `hash` replaced. One of them can still be confirmed
+    /// in its place.
+    earlier: Vec<Hash>,
 }
 
 impl ChainSend {
@@ -190,15 +195,31 @@ impl ChainSend {
         Ok(())
     }
 
-    /// Swap a refused, unconfirmed block for its replacement.
+    /// Swap a refused or dropped, unconfirmed block for its replacement.
     pub(super) fn replace(&mut self, old: Hash, hash: Hash) -> Result<(), Fault> {
         if self.hash != Some(old) {
             return Err(Fault::Unrequested);
         }
-        if self.confirmed.is_some() || hash == old {
+        if self.confirmed.is_some() || hash == old || self.earlier.contains(&hash) {
             return Err(Fault::Conflict);
         }
         self.hash = Some(hash);
+        self.earlier.push(old);
+        Ok(())
+    }
+
+    /// Take a replaced block back as the send, in place of its replacement.
+    pub(super) fn restore(&mut self, hash: Hash) -> Result<(), Fault> {
+        let (Some(current), Some(earlier)) = (
+            &mut self.hash,
+            self.earlier.iter_mut().find(|earlier| **earlier == hash),
+        ) else {
+            return Err(Fault::Unrequested);
+        };
+        if self.confirmed.is_some() {
+            return Err(Fault::Conflict);
+        }
+        std::mem::swap(current, earlier);
         Ok(())
     }
 
@@ -247,6 +268,15 @@ impl Funded {
             (Presence::Live, None) => self.presence = Presence::Gone,
             _ => {}
         }
+    }
+
+    /// Take a replaced Create back. The entry's id is the Create's hash, so
+    /// this ends once an entry was seen.
+    pub(super) fn restore_create(&mut self, hash: Hash) -> Result<(), Fault> {
+        if self.presence != Presence::Unseen {
+            return Err(Fault::Conflict);
+        }
+        self.create.restore(hash)
     }
 
     /// The contract refuses a Create confirmed at or after its expiry.
@@ -470,6 +500,10 @@ pub struct Alice {
     fund_closed: bool,
     /// `now >= alice_unlock_deadline`.
     unlock_closed: bool,
+    /// Our node took the short Unlock: `t` is out.
+    revealed: bool,
+    /// `now >= E_short + skew`: the contract refuses an Unlock.
+    unlock_over: bool,
     /// `now >= E_long + skew`.
     reclaim_open: bool,
     long: Funded,
@@ -487,6 +521,8 @@ impl Alice {
             peer_abort: None,
             fund_closed: false,
             unlock_closed: false,
+            revealed: false,
+            unlock_over: false,
             reclaim_open: false,
             long: Funded::default(),
             long_funded_sent: false,
@@ -498,11 +534,28 @@ impl Alice {
         &self.agreement
     }
 
+    /// Whether `t` is out: our node took the short Unlock, or Bob used `t`,
+    /// which alone removes the long entry before we may reclaim it. The
+    /// second tells it to a process that stopped before it journaled the
+    /// first.
+    pub(super) fn revealed(&self) -> bool {
+        self.revealed || self.long.presence == Presence::Gone
+    }
+
     fn latch(&mut self, now: i64) {
         let agreement = &self.agreement;
         self.fund_closed |= now >= agreement.alice_fund_deadline();
         self.unlock_closed |= now >= agreement.alice_unlock_deadline();
+        self.unlock_over |= now >= agreement.reclaim_from(LegId::Short);
         self.reclaim_open |= now >= agreement.reclaim_from(LegId::Long);
+    }
+
+    /// Whether the short Unlock may go out. It reveals `t`, so it does only
+    /// before the deadline. Once `t` is out, silence protects nothing: if a
+    /// reorganization drops the Unlock, it goes out again until the contract
+    /// refuses it.
+    fn may_unlock(&self) -> bool {
+        !self.unlock_closed || (self.revealed() && !self.unlock_over)
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -534,6 +587,12 @@ impl Alice {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Restored { intent, hash } => match intent {
+                Intent::CreateLong => self.long.restore_create(*hash),
+                Intent::UnlockShort => self.short.unlock.restore(*hash),
+                Intent::ReclaimLong => self.long.reclaim.restore(*hash),
+                _ => Err(Fault::Unexpected),
+            },
             Event::Confirmed {
                 intent,
                 momentum_timestamp,
@@ -543,6 +602,11 @@ impl Alice {
                 Intent::ReclaimLong => self.long.reclaim.confirm(*momentum_timestamp),
                 _ => Err(Fault::Unexpected),
             },
+            Event::Revealed if self.short.unlock.hash.is_none() => Err(Fault::Unrequested),
+            Event::Revealed => {
+                self.revealed = true;
+                Ok(())
+            }
             Event::Verdict {
                 intent: Intent::ReclaimLong,
                 executed,
@@ -688,7 +752,7 @@ impl Alice {
                     LegId::Short,
                     self.agreement.short.expiry,
                     Witness::CompleteWithSecret { pre_signature },
-                    !self.unlock_closed,
+                    self.may_unlock(),
                 ));
             }
             _ => {
@@ -737,6 +801,8 @@ pub struct Bob {
     fund_closed: bool,
     /// `now >= E_short + skew`.
     reclaim_open: bool,
+    /// `now >= E_short + skew + confirm`.
+    reclaim_anyway: bool,
     /// `now >= E_long + skew`.
     unlock_closed: bool,
     long: Received,
@@ -757,6 +823,7 @@ impl Bob {
             peer_abort: None,
             fund_closed: false,
             reclaim_open: false,
+            reclaim_anyway: false,
             unlock_closed: false,
             long: Received::default(),
             short: Funded::default(),
@@ -774,6 +841,7 @@ impl Bob {
         let agreement = &self.agreement;
         self.fund_closed |= now >= agreement.bob_fund_deadline();
         self.reclaim_open |= now >= agreement.reclaim_from(LegId::Short);
+        self.reclaim_anyway |= now >= agreement.bob_reclaims_anyway_from();
         self.unlock_closed |= now >= agreement.bob_unlock_until();
     }
 
@@ -806,6 +874,12 @@ impl Bob {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Restored { intent, hash } => match intent {
+                Intent::CreateShort => self.short.restore_create(*hash),
+                Intent::UnlockLong => self.long.unlock.restore(*hash),
+                Intent::ReclaimShort => self.short.reclaim.restore(*hash),
+                _ => Err(Fault::Unexpected),
+            },
             Event::Confirmed {
                 intent,
                 momentum_timestamp,
@@ -844,7 +918,8 @@ impl Bob {
                 data,
                 confirmed_at,
             } => self.unlock_seen(hash, sender, amount, data, *confirmed_at),
-            Event::UnlockSend { .. }
+            Event::Revealed
+            | Event::UnlockSend { .. }
             | Event::BitcoinTx { .. }
             | Event::Funding { .. }
             | Event::BitcoinTip { .. } => Err(Fault::Unexpected),
@@ -991,7 +1066,9 @@ impl Bob {
     }
 
     /// An Unlock send confirmed before `E_short` will be executed, so Bob
-    /// does not reclaim once he has seen one.
+    /// does not reclaim once he has seen one, unless the entry outlives it:
+    /// then a reorganization deeper than the agreed confirmations took the
+    /// Unlock away.
     ///
     /// An unconfirmed one does not hold him back: the node may have dropped
     /// it. The runtime publishes his Reclaim only once its frontier momentum
@@ -1041,7 +1118,7 @@ impl Bob {
                 if self.short_pre_signature.is_none() && !self.short.fault {
                     out.push(Action::Send(Draft::ShortFunded { entry_id: short_id }));
                 }
-                if self.reclaim_open && !self.unlock_in_time() {
+                if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {
                     self.short.reclaim_actions(LegId::Short, short_id, &mut out);
                 }
                 out.push(Action::Watch(Watch::Entry {

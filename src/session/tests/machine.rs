@@ -454,6 +454,55 @@ fn alice_unlocks_only_before_her_unlock_deadline() {
     );
 }
 
+/// Once Alice's node took her Unlock, `t` is out. If a reorganization drops
+/// the Unlock past her deadline, she publishes it again, under a replacement
+/// too, until the contract refuses it.
+#[test]
+fn alice_publishes_an_unlock_her_node_took_until_the_expiry() {
+    let agreement = agreement();
+    let deadline = agreement.alice_unlock_deadline();
+    let until = agreement.reclaim_from(LegId::Short);
+    let prepared = advanced(Role::Alice, 9);
+    let mut taken = prepared.clone();
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(true));
+    assert_eq!(taken.apply(&Event::Revealed, T0), Ok(false));
+    assert!(taken.revealed() && !prepared.revealed());
+    for now in [deadline, until - 1] {
+        assert!(publishes(&tick(&taken, now), Intent::UnlockShort));
+        assert!(!publishes(&tick(&prepared, now), Intent::UnlockShort));
+    }
+    assert_eq!(
+        tick(&taken, until).actions(),
+        tick(&prepared, until).actions()
+    );
+
+    // A restarted process can find only then that the node took it.
+    let mut late = tick(&prepared, deadline);
+    assert_eq!(late.apply(&Event::Revealed, deadline), Ok(true));
+    let replacement = replaced(Intent::UnlockShort, UNLOCK_SHORT, [0x71; 32]);
+    assert_eq!(late.apply(&replacement, deadline), Ok(true));
+    assert!(publishes(&late, Intent::UnlockShort));
+
+    // Bob's use of `t` tells it too: only his Unlock removes the long entry
+    // before she may reclaim it.
+    let mut used = tick(&prepared, deadline);
+    assert_eq!(used.apply(&gone(LegId::Long), deadline), Ok(true));
+    assert!(used.revealed());
+    assert!(publishes(&used, Intent::UnlockShort));
+    assert!(publishes(&tick(&used, until - 1), Intent::UnlockShort));
+    assert!(!publishes(&tick(&used, until), Intent::UnlockShort));
+
+    // Without an Unlock nothing is out, and Bob's reveals nothing.
+    for (role, steps, fault) in [
+        (Role::Alice, 8, Fault::Unrequested),
+        (Role::Bob, 8, Fault::Unexpected),
+    ] {
+        let mut session = advanced(role, steps);
+        assert_eq!(session.apply(&Event::Revealed, T0), Err(fault));
+        assert!(!session.revealed());
+    }
+}
+
 /// The contract refuses an Unlock confirmed at the expiry. Alice then stops
 /// watching the short entry, and once Bob reclaims it the leg reads as
 /// reclaimed, not redeemed.
@@ -570,9 +619,17 @@ fn bob_reclaims_unless_an_unlock_was_confirmed_in_time() {
     assert!(publishes(&dropped, Intent::ReclaimShort));
     assert!(publishes(&dropped, Intent::UnlockLong));
 
+    // One confirmed in time removes the entry soon. If it is still there
+    // `confirm` seconds later, a deep reorganization took the Unlock away.
     let mut in_time = unconfirmed.clone();
     in_time.apply(&short_unlock(Some(E_SHORT - 1)), T0).unwrap();
-    assert!(!publishes(&tick(&in_time, from), Intent::ReclaimShort));
+    let confirm = i64::try_from(agreement().timing.confirm).unwrap();
+    for (now, reclaims) in [(from + confirm - 1, false), (from + confirm, true)] {
+        assert_eq!(
+            publishes(&tick(&in_time, now), Intent::ReclaimShort),
+            reclaims
+        );
+    }
 
     // A late Unlock is refused by the contract but still reveals `t`.
     let mut late = unconfirmed.clone();
@@ -950,6 +1007,113 @@ fn refused_sends_are_replaced_only_before_they_take_effect() {
         intent: Intent::UnlockLong,
         hash: NEW,
     })));
+}
+
+/// `session` has prepared `intent` at `now`, as the block `first`. Each block
+/// that was replaced can become the send again, until one of them is
+/// confirmed. No replacement takes the hash of an earlier block, so a hash
+/// names one block.
+pub(super) fn takes_replaced_blocks_back(session: &Session, intent: Intent, first: Hash, now: i64) {
+    const SECOND: Hash = [0x71; 32];
+    const THIRD: Hash = [0x72; 32];
+    let restored = |hash| Event::Restored { intent, hash };
+    let watches = |session: &Session, hash| {
+        let watch = W(Watch::Confirmation { intent, hash });
+        session.actions().contains(&watch)
+    };
+    let mut session = session.clone();
+    let refuses = |session: &Session, event, fault| {
+        assert_eq!(session.clone().apply(&event, now), Err(fault), "{event:?}");
+    };
+    assert!(watches(&session, first), "{intent:?}");
+    refuses(&session, restored(first), Fault::Unrequested);
+    refuses(&session, restored(SECOND), Fault::Unrequested);
+    for (old, hash) in [(first, SECOND), (SECOND, THIRD)] {
+        assert_eq!(session.apply(&replaced(intent, old, hash), now), Ok(true));
+        assert!(watches(&session, hash), "{intent:?}");
+    }
+    refuses(&session, replaced(intent, THIRD, first), Fault::Conflict);
+    for hash in [first, THIRD, SECOND] {
+        assert_eq!(session.apply(&restored(hash), now), Ok(true));
+        assert!(watches(&session, hash), "{intent:?}");
+        refuses(&session, restored(hash), Fault::Unrequested);
+    }
+    for hash in [first, THIRD] {
+        refuses(&session, replaced(intent, SECOND, hash), Fault::Conflict);
+    }
+    assert_eq!(session.apply(&confirmed(intent, now), now), Ok(true));
+    refuses(&session, restored(first), Fault::Conflict);
+}
+
+#[test]
+fn a_replaced_block_can_become_the_send_again() {
+    let deadline = agreement().alice_unlock_deadline();
+    let reclaim = |role, steps, intent, hash| {
+        let leg = match role {
+            Role::Alice => LegId::Long,
+            Role::Bob => LegId::Short,
+        };
+        let from = agreement().reclaim_from(leg);
+        let mut session = tick(&advanced(role, steps), from);
+        assert_eq!(session.apply(&prepared(intent, hash), from), Ok(true));
+        takes_replaced_blocks_back(&session, intent, hash, from);
+    };
+    for (role, steps, intent, hash) in [
+        (Role::Alice, 3, Intent::CreateLong, LONG_ID),
+        (Role::Alice, 9, Intent::UnlockShort, UNLOCK_SHORT),
+        (Role::Bob, 4, Intent::CreateShort, SHORT_ID),
+        (Role::Bob, 9, Intent::UnlockLong, UNLOCK_LONG),
+    ] {
+        takes_replaced_blocks_back(&advanced(role, steps), intent, hash, T0);
+    }
+    reclaim(Role::Alice, 6, Intent::ReclaimLong, RECLAIM_LONG);
+    reclaim(Role::Bob, 7, Intent::ReclaimShort, RECLAIM_SHORT);
+
+    // Alice no longer publishes her Unlock, and still follows it.
+    const NEW: Hash = [0x71; 32];
+    let restored = |intent, hash| Event::Restored { intent, hash };
+    let mut unlock = advanced(Role::Alice, 9);
+    unlock
+        .apply(&replaced(Intent::UnlockShort, UNLOCK_SHORT, NEW), T0)
+        .unwrap();
+    let mut late = tick(&unlock, deadline);
+    assert!(!publishes(&late, Intent::UnlockShort));
+    assert_eq!(
+        late.apply(&restored(Intent::UnlockShort, UNLOCK_SHORT), deadline),
+        Ok(true)
+    );
+
+    // An entry has the hash of its Create. Once it was seen, no other
+    // Create is the send, for either role.
+    for (role, steps, leg, intent) in [
+        (Role::Alice, 3, LegId::Long, Intent::CreateLong),
+        (Role::Bob, 4, LegId::Short, Intent::CreateShort),
+    ] {
+        const OLD: Hash = [0x70; 32];
+        let mut session = advanced(role, steps - 1);
+        for event in [
+            prepared(intent, OLD),
+            replaced(intent, OLD, id(leg)),
+            seen(leg),
+        ] {
+            assert_eq!(session.apply(&event, T0), Ok(true), "{event:?}");
+        }
+        assert_eq!(
+            session.apply(&restored(intent, OLD), T0),
+            Err(Fault::Conflict)
+        );
+    }
+
+    // Each role restores only its own sends.
+    for (role, intent) in [
+        (Role::Alice, Intent::CreateShort),
+        (Role::Bob, Intent::CreateLong),
+    ] {
+        assert_eq!(
+            advanced(role, 9).apply(&restored(intent, NEW), T0),
+            Err(Fault::Unexpected)
+        );
+    }
 }
 
 /// A leg closes once its entry is gone, and with it the watch on the

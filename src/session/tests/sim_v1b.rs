@@ -5,7 +5,8 @@
 //! The NoM side applies the contract rules at the timestamp of each send's
 //! confirming momentum, in account order: a Create is refused at or after
 //! `E`, an Unlock needs `t` and a momentum before `E`, and a Reclaim needs one
-//! at or after `E` and the creator as sender.
+//! at or after `E` and the creator as sender. With reorganizations on, the
+//! nodes may forget a send before it is final (`Blocks`, `Reorgs`).
 //!
 //! The Bitcoin side mines a block at random intervals. A transaction enters
 //! the first block after its own random delay, if it is still valid then. At
@@ -39,11 +40,13 @@ use super::{
     bitcoin_swap::{
         ALICE_BTC, BOB_BTC, E, L, SECRET_T, T0, alice_bitcoin, bitcoin_agreement, signet_agreement,
     },
-    sim::{Outcome, Rng, Runtime, STEP},
+    scenarios::{Then, alice_away, dropped_unlock_runs, unlocks},
+    sim::{Block, Blocks, Offline, Outcome, Reorgs, Rng, Runtime, STEP, prepared, signed_event},
     *,
 };
 use crate::{
     nom::abi::{self, PointType},
+    runtime::chain_lets,
     session::{
         Action, Draft, Event, Intent, LegEnd, OutputSpend, Publish, Session, Summary, Watch,
         agreement::{BitcoinAgreement, BitcoinNetwork},
@@ -53,39 +56,26 @@ use crate::{
     },
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum NomOp {
     Create,
     Unlock { id: Hash, scalar: [u8; 32] },
     Reclaim { id: Hash },
 }
 
-#[derive(Clone, Debug)]
-struct NomSend {
-    hash: Hash,
-    sender: Address,
-    op: NomOp,
-    data: Vec<u8>,
-    due: i64,
-    confirmed: Option<i64>,
-}
-
 struct Nom {
     agreement: BitcoinAgreement,
-    sends: Vec<NomSend>,
+    blocks: Blocks<NomOp>,
     entry: Option<EntryView>,
     outcome: Option<Outcome>,
     verdicts: BTreeMap<Hash, bool>,
-    delay: (Rng, i64, i64),
 }
 
 impl Nom {
-    fn publish(&mut self, sender: Address, signed: &[u8], now: i64) {
+    /// `back`: see [`Blocks::publish`].
+    fn publish(&mut self, sender: Address, signed: &[u8], now: i64, back: Option<i64>) {
         let hash: Hash = Sha256::digest(signed).into();
-        if self.sends.iter().any(|send| send.hash == hash) {
-            return;
-        }
-        let (_, op): (Role, NomOp) = serde_json::from_slice(signed).unwrap();
+        let (_, op, _): (Role, NomOp, u32) = serde_json::from_slice(signed).unwrap();
         let data = match &op {
             NomOp::Create => abi::create(
                 self.agreement.nom.expiry,
@@ -99,40 +89,18 @@ impl Nom {
             }
             NomOp::Reclaim { id } => abi::reclaim(id),
         };
-        let (rng, low, high) = &mut self.delay;
-        let delay = rng.range(*low, *high);
-        // An account's blocks are confirmed in order.
-        let after = self
-            .sends
-            .iter()
-            .filter(|send| send.sender == sender)
-            .map(|send| send.due)
-            .max()
-            .unwrap_or(i64::MIN);
-        self.sends.push(NomSend {
-            hash,
-            sender,
-            op,
-            data,
-            due: (now + delay).max(after),
-            confirmed: None,
-        });
+        let expiry = matches!(op, NomOp::Unlock { .. }).then_some(self.agreement.nom.expiry);
+        self.blocks
+            .publish((hash, sender, op, data), now, back, expiry);
     }
 
     fn advance(&mut self, now: i64) {
-        let mut due: Vec<usize> = (0..self.sends.len())
-            .filter(|index| self.sends[*index].confirmed.is_none() && self.sends[*index].due <= now)
-            .collect();
-        due.sort_by_key(|index| (self.sends[*index].due, *index));
-        for index in due {
-            let timestamp = self.sends[index].due;
-            self.sends[index].confirmed = Some(timestamp);
-            let send = self.sends[index].clone();
-            self.execute(&send, timestamp);
+        for block in self.blocks.advance(now) {
+            self.execute(&block, block.due);
         }
     }
 
-    fn execute(&mut self, send: &NomSend, timestamp: i64) {
+    fn execute(&mut self, send: &Block<NomOp>, timestamp: i64) {
         let expiry = self.agreement.nom.expiry;
         match &send.op {
             NomOp::Create => {
@@ -174,11 +142,11 @@ impl Nom {
         }
     }
 
-    fn confirmed(&self, hash: &Hash) -> Option<i64> {
-        self.sends
-            .iter()
-            .find(|send| send.hash == *hash)
-            .and_then(|send| send.confirmed)
+    /// Whether a reorganization dropped an Unlock from `time` on.
+    fn dropped_past(&self, time: i64) -> bool {
+        self.blocks.list.iter().any(|block| {
+            matches!(block.op, NomOp::Unlock { .. }) && block.dropped.is_some_and(|at| at >= time)
+        })
     }
 }
 
@@ -388,6 +356,7 @@ fn funding_transaction(agreement: &BitcoinAgreement, tag: u8) -> Vec<u8> {
 pub(super) struct V1bSim {
     pub now: i64,
     agreement: BitcoinAgreement,
+    terms: Terms,
     nom: Nom,
     pub btc: Btc,
     pub alice: Runtime,
@@ -429,11 +398,13 @@ impl V1bSim {
             now,
             nom: Nom {
                 agreement: agreement.clone(),
-                sends: Vec::new(),
+                blocks: Blocks::new(
+                    (Rng::new(seed ^ 0x0a0a), 1, confirm),
+                    agreement.timing.confirm,
+                ),
                 entry: None,
                 outcome: None,
                 verdicts: BTreeMap::new(),
-                delay: (Rng::new(seed ^ 0x0a0a), 1, confirm),
             },
             btc: Btc::new(
                 now,
@@ -442,6 +413,7 @@ impl V1bSim {
                 delay,
                 i64::from(agreement.bitcoin.locktime),
             ),
+            terms: Terms::V1b(agreement.clone()),
             agreement,
             alice,
             bob: Runtime::new(),
@@ -479,6 +451,11 @@ impl V1bSim {
         let now = self.now;
         let runtime = self.runtime(role);
         let journal = runtime.journal.as_mut().unwrap();
+        if event == Event::Revealed && std::mem::take(&mut runtime.crash_unrecorded) {
+            runtime.crashed_state = Some(journal.session().clone());
+            runtime.journal = None;
+            return (true, false);
+        }
         let changed = journal
             .record(&event, now)
             .unwrap_or_else(|error| panic!("{role:?} refused {event:?}: {error:?}"));
@@ -493,7 +470,16 @@ impl V1bSim {
         (changed, true)
     }
 
-    fn broadcast(&mut self, role: Role, intent: Intent, signed: &[u8]) {
+    /// The node holds the send: with Alice's Unlock, that is journaled.
+    /// Returns the same as [`V1bSim::feed`].
+    fn taken(&mut self, role: Role, intent: Intent) -> (bool, bool) {
+        match intent {
+            Intent::UnlockShort => self.feed(role, Event::Revealed),
+            _ => (false, true),
+        }
+    }
+
+    fn publish(&mut self, role: Role, intent: Intent, signed: &[u8]) {
         let now = self.now;
         let kind = match intent {
             Intent::FundBitcoin => Some(Kind::Funding),
@@ -505,11 +491,17 @@ impl V1bSim {
             Some(kind) => self.btc.publish(kind, txid(signed), now),
             None => {
                 let sender = self.agreement.party(role).account;
-                self.nom.publish(sender, signed, now);
+                let last = now + i64::try_from(self.agreement.timing.confirm).unwrap() + STEP;
+                let pause = self.runtime_ref(role).pause;
+                let back = pause.filter(|(from, to)| *from <= last && now < *to);
+                self.nom
+                    .publish(sender, signed, now, back.map(|(_, to)| to));
             }
         }
     }
 
+    /// As in v1a, a process that starts publishes nothing before its first
+    /// round.
     fn restart(&mut self, role: Role) {
         let runtime = self.runtime(role);
         let journal = SessionJournal::open(&runtime.directory).unwrap();
@@ -521,23 +513,9 @@ impl V1bSim {
         );
         runtime.restarts += 1;
         let sent = journal.sent().to_vec();
-        let republish: Vec<(Intent, Vec<u8>)> = journal
-            .session()
-            .actions()
-            .into_iter()
-            .filter_map(|action| match action {
-                Action::Publish(publish) => journal
-                    .prepared(publish.intent())
-                    .map(|signed| (publish.intent(), signed.to_vec())),
-                _ => None,
-            })
-            .collect();
         runtime.journal = Some(journal);
         for body in sent {
             self.deliver(role.peer(), body);
-        }
-        for (intent, signed) in republish {
-            self.broadcast(role, intent, &signed);
         }
     }
 
@@ -616,8 +594,10 @@ impl V1bSim {
         }
     }
 
-    fn sign(&self, role: Role, publish: Publish) -> Vec<u8> {
-        let nom = |op: NomOp| serde_json::to_vec(&(role, op)).unwrap();
+    /// Bytes for `publish`: for a NoM send, unlike those signed for it after
+    /// fewer replacements.
+    fn sign(&self, role: Role, publish: Publish, replaced: u32) -> Vec<u8> {
+        let nom = |op: NomOp| serde_json::to_vec(&(role, op, replaced)).unwrap();
         let session = self.runtime_ref(role).session();
         match publish {
             Publish::Create { .. } => nom(NomOp::Create),
@@ -668,31 +648,40 @@ impl V1bSim {
             }
             Action::Publish(publish) => {
                 let intent = publish.intent();
+                let on_bitcoin = matches!(
+                    intent,
+                    Intent::FundBitcoin | Intent::ClaimBitcoin | Intent::RefundBitcoin
+                );
                 let journal = self.runtime(role).journal.as_ref().unwrap();
-                if let Some(signed) = journal.prepared(intent) {
-                    let signed = signed.to_vec();
-                    self.broadcast(role, intent, &signed);
+                let revealed = journal.session().revealed();
+                let send = prepared(journal, intent);
+                if !chain_lets(&self.terms, role, revealed, publish, self.now) {
                     return (false, true);
                 }
-                let signed = self.sign(role, publish);
-                let hash = match intent {
-                    Intent::FundBitcoin | Intent::ClaimBitcoin | Intent::RefundBitcoin => {
-                        txid(&signed)
+                let replaced = match &send {
+                    None => 0,
+                    Some(send) if on_bitcoin => {
+                        self.publish(role, intent, &send.signed);
+                        return (false, true);
                     }
-                    _ => Sha256::digest(&signed).into(),
-                };
-                let (changed, running) = self.feed(
-                    role,
-                    Event::Prepared {
-                        intent,
-                        hash,
-                        signed: signed.clone(),
+                    Some(send) => match self.nom.blocks.held(send) {
+                        Some(hash) if hash == send.hash => return self.taken(role, intent),
+                        Some(hash) => return self.feed(role, Event::Restored { intent, hash }),
+                        None => send.replaced + 1,
                     },
-                );
-                if running {
-                    self.broadcast(role, intent, &signed);
+                };
+                let signed = self.sign(role, publish, replaced);
+                let hash = if on_bitcoin {
+                    txid(&signed)
+                } else {
+                    Sha256::digest(&signed).into()
+                };
+                let (changed, running) = self.feed(role, signed_event(intent, send, hash, &signed));
+                if !running {
+                    return (changed, false);
                 }
-                (changed, running)
+                self.publish(role, intent, &signed);
+                (true, self.taken(role, intent).1)
             }
             Action::Watch(Watch::Peer) => {
                 let now = self.now;
@@ -718,22 +707,30 @@ impl V1bSim {
                 self.feed(role, Event::Entry { leg, id, entry })
             }
             Action::Watch(Watch::Confirmation { intent, hash }) => {
-                match self.nom.confirmed(&hash) {
-                    Some(momentum_timestamp) => self.feed(
+                let send = prepared(self.runtime(role).journal.as_ref().unwrap(), intent).unwrap();
+                match (
+                    self.nom.blocks.confirmed(&hash),
+                    self.nom.blocks.held(&send),
+                ) {
+                    (Some(momentum_timestamp), _) => self.feed(
                         role,
                         Event::Confirmed {
                             intent,
                             momentum_timestamp,
                         },
                     ),
-                    None => (false, true),
+                    (None, Some(held)) if held == hash => self.taken(role, intent),
+                    (None, Some(hash)) => self.feed(role, Event::Restored { intent, hash }),
+                    (None, None) => (false, true),
                 }
             }
             Action::Watch(Watch::Unlocks { leg, id }) => {
-                let unlocks: Vec<NomSend> = self
+                let unlocks: Vec<Block<NomOp>> = self
                     .nom
-                    .sends
+                    .blocks
+                    .list
                     .iter()
+                    .filter(|send| send.held)
                     .filter(|send| matches!(&send.op, NomOp::Unlock { id: target, .. } if *target == id))
                     .cloned()
                     .collect();
@@ -860,7 +857,9 @@ impl V1bSim {
 /// - a pause for Alice anywhere, and for Bob one that ends by Alice's unlock
 ///   deadline, since Bob must be online from her last possible Unlock until
 ///   his claim is confirmed;
-/// - for each party, possibly a crash after one of its first journal writes.
+/// - for each party, possibly a crash after one of its first journal writes;
+/// - in half of the runs, reorganizations of the NoM chain, and in half of
+///   those an Alice who waits with her Unlock, as in v1a.
 ///
 /// Every run must finish with nothing left locked. Bob's NoM entry must be
 /// unlocked exactly when his claim spends Alice's output: neither party may
@@ -892,6 +891,7 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
         BitcoinNetwork::Signet => 7_200,
     };
     let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+    let mut dropped = 0;
     for seed in 1..=runs {
         let mut rng = Rng::new(seed);
         let start = rng.range(T0 - 2_000, agreement.alice_fund_deadline() + 200);
@@ -923,14 +923,25 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
                 sim.runtime(role).crash_at = Some(usize::try_from(rng.range(1, 40)).unwrap());
             }
         }
+        if rng.one_in(2) {
+            sim.nom.blocks.reorgs = Some(Reorgs {
+                rng: Rng::new(seed ^ 0x4e0f),
+                one_in: 2,
+                after: (1, 30),
+            });
+            if rng.one_in(2) {
+                sim.alice.offline = LATE_UNLOCKS[usize::try_from(rng.range(0, 2)).unwrap()];
+            }
+        }
         sim.run(locktime + 10_000);
 
         let context = format!(
             "seed {seed}: start {start}, blocks {interval:?} ahead by {}, delays {delay:?}, \
-             messages up to {most} s, {required} confirmations, reorganizations left {}, pauses \
-             {:?} {:?}, crashes {:?} {:?}",
+             messages up to {most} s, {required} confirmations, reorganizations left {}, on NoM {}, \
+             pauses {:?} {:?}, crashes {:?} {:?}",
             sim.btc.lead,
             sim.btc.reorgs,
+            sim.nom.blocks.reorgs.is_some(),
             sim.alice.pause,
             sim.bob.pause,
             sim.alice.crash_at,
@@ -996,8 +1007,9 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
             }
         }
         *seen.entry(format!("{nom:?}/{bitcoin:?}")).or_default() += 1;
+        dropped += usize::from(sim.nom.dropped_past(unlock_deadline));
     }
-    eprintln!("random v1b outcomes (nom/bitcoin): {seen:?}");
+    eprintln!("random v1b outcomes (nom/bitcoin): {seen:?}, {dropped} Unlocks dropped late");
     let settled = seen.get("Some(Unlocked)/Some(Claim)").copied().unwrap_or(0);
     let refunded: u64 = seen
         .iter()
@@ -1005,6 +1017,7 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
         .map(|(_, count)| count)
         .sum();
     assert!(settled > 0 && refunded > 0, "outcomes {seen:?}");
+    assert!(dropped > 0, "no Unlock was dropped past the deadline");
 }
 
 /// A short smoke run: a prompt schedule settles both legs.
@@ -1030,6 +1043,60 @@ fn prompt_schedule(configure: fn(&mut V1bSim)) -> V1bSim {
     let mut sim = V1bSim::new(T0, 7, ((60, 60), (0, 0)), 0, 2);
     configure(&mut sim);
     sim
+}
+
+/// Alice's unlock deadline in the fixture agreements, computed once.
+fn alice_unlock_deadline() -> i64 {
+    static DEADLINE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *DEADLINE.get_or_init(|| bitcoin_agreement().alice_unlock_deadline())
+}
+
+/// As in v1a (`scenarios.rs`).
+const LATE_UNLOCKS: [Offline; 3] = [
+    |actions, now| unlocks(actions) && now < alice_unlock_deadline() - 30,
+    |actions, now| unlocks(actions) && now < alice_unlock_deadline() - 20,
+    |actions, now| unlocks(actions) && now < alice_unlock_deadline() - 10,
+];
+
+/// As the v1a test of the same name in `scenarios.rs`.
+#[test]
+fn a_dropped_v1b_unlock_goes_out_again_past_alice_s_deadline() {
+    let timing = bitcoin_agreement().timing;
+    let away = alice_away(E, timing.confirm, timing.skew);
+    let mut dropped = 0;
+    for (offline, then, seed) in dropped_unlock_runs(LATE_UNLOCKS) {
+        let crash = then == Then::Crashes;
+        let mut sim = V1bSim::new(T0, seed, ((60, 60), (0, 0)), 0, 2);
+        sim.alice.offline = offline;
+        sim.alice.crash_unrecorded = crash;
+        sim.alice.pause = (then == Then::Leaves).then_some(away);
+        sim.nom.blocks.reorgs = Some(Reorgs {
+            rng: Rng::new(seed),
+            one_in: 1,
+            after: (1, 30),
+        });
+        sim.run(i64::from(L) + 10_000);
+        let context = format!("seed {seed}, then {then:?}");
+        assert!(sim.done(), "{context}: unfinished at {}", sim.now);
+        assert_eq!(
+            (sim.nom.outcome, sim.btc.spender),
+            (Some(Outcome::Unlocked), Some(Kind::Claim)),
+            "{context}: nom and bitcoin"
+        );
+        let settled = Summary {
+            long: LegEnd::Redeemed,
+            short: LegEnd::Redeemed,
+            done: true,
+        };
+        assert_eq!(sim.summary(Role::Alice), settled, "{context}");
+        assert_eq!(sim.summary(Role::Bob), settled, "{context}");
+        assert_eq!(sim.alice.restarts, usize::from(crash), "{context}");
+        dropped += usize::from(sim.nom.dropped_past(alice_unlock_deadline()));
+    }
+    assert!(
+        dropped >= 18,
+        "{dropped} reorganizations after the deadline"
+    );
 }
 
 /// Crash each runtime right after each of its journaled events, before it
@@ -1096,7 +1163,7 @@ fn every_v1b_crash_point_still_refunds_when_bob_never_funds() {
     let mut sim = prompt_schedule(bob_never_funds);
     sim.run(i64::from(L) + 10_000);
     assert_eq!(sim.nom.outcome, None);
-    assert!(sim.nom.sends.is_empty());
+    assert!(sim.nom.blocks.list.is_empty());
     assert_eq!(sim.btc.spender, Some(Kind::Refund));
     let ended = |long, short| Summary {
         long,

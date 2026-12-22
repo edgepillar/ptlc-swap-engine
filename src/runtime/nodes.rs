@@ -81,11 +81,16 @@ impl Nodes {
     }
 
     /// Fail unless every node this session needs has passed its checks and
-    /// answers now. A party asks this before a send that commits its funds:
+    /// answers at `now`, and the NoM node can be following its chain
+    /// ([`follows`]). A party asks this before a send that commits its funds:
     /// what it may have to do next, such as Bob's claim, can need the other
     /// chain's node.
-    pub(super) fn answer(&self, terms: &Terms) -> Result<(), RuntimeError> {
-        self.nom()?.frontier_momentum()?;
+    pub(super) fn answer(&self, terms: &Terms, now: i64) -> Result<(), RuntimeError> {
+        let head = self.nom()?.frontier_momentum()?;
+        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+        if !follows(terms, chain_time, now) {
+            return Err(RuntimeError::NomBehind);
+        }
         if let Terms::V1b(_) = terms {
             self.bitcoin()?.chain_info()?;
         }
@@ -116,6 +121,15 @@ impl Nodes {
         }
         self.bitcoin.as_ref().ok_or(RuntimeError::Network)
     }
+}
+
+/// Whether a NoM node whose frontier momentum is from `chain_time` can be
+/// following the chain at the local time `now` ([`Terms::momentum_lag`]). An
+/// older frontier means that the node is behind or cut off from its peers,
+/// that the chain stands still, or that the local clock runs ahead. Nobody
+/// can then tell when a send will be confirmed, or see what the peer sends.
+pub(super) fn follows(terms: &Terms, chain_time: i64, now: i64) -> bool {
+    now.saturating_sub(chain_time) <= terms.momentum_lag()
 }
 
 impl Placement for Nodes {

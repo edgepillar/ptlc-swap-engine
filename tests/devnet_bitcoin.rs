@@ -25,7 +25,7 @@ use std::{
     path::PathBuf,
     process,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, sleep},
@@ -66,6 +66,11 @@ use serde_json::json;
 const POLL: Duration = Duration::from_secs(2);
 const AMOUNT_SAT: u64 = 200_000;
 static SERIAL: Mutex<()> = Mutex::new(());
+
+/// One test at a time. One that failed does not hold back the others.
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn unix_now() -> i64 {
     SystemTime::now()
@@ -310,6 +315,7 @@ fn propose_paying(lead: i64, amount_sat: u64, fee_sat: u64) -> Swap {
         client,
         Some(bitcoin(Some("alice"))),
         Mailbox::open(&mailbox, Role::Alice).unwrap(),
+        unix_now(),
     )
     .unwrap();
     Swap {
@@ -340,6 +346,7 @@ fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Ru
         nom(),
         Some(bitcoin(Some("bob"))),
         transport(mailbox),
+        unix_now(),
     )
     .unwrap()
 }
@@ -398,7 +405,7 @@ fn run<T: Transport>(
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn nom_and_bitcoin_settle() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let swap = propose();
     let directories = [swap.alice_directory.clone(), swap.bob_directory.clone()];
     let (alice, bob) = run(swap, |mailbox| mailbox, |_| false);
@@ -422,7 +429,7 @@ fn nom_and_bitcoin_settle() {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_claims_with_a_fee_above_the_node_s_fee_rate_ceiling() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let (alice, bob) = run(
         propose_paying(300, 3_000_000, 2_000_000),
         |mailbox| mailbox,
@@ -435,7 +442,7 @@ fn bob_claims_with_a_fee_above_the_node_s_fee_rate_ceiling() {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn alice_refunds_when_bob_never_funds() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let (alice, _) = run(
         propose(),
         |mailbox| mailbox,
@@ -453,7 +460,7 @@ fn alice_refunds_when_bob_never_funds() {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn both_refund_when_alice_misses_her_deadline() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let swap = propose();
     let late = swap.agreement.alice_unlock_deadline() + 5;
     let root = swap.mailbox.clone();
@@ -517,7 +524,7 @@ fn send_with_work(account: &Account, data: Vec<u8>) {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_claims_after_a_proxy_unlock_by_another_account() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _miner = Miner::start();
     // The relayer's search can take a minute on a slow machine.
     let mut swap = propose_expiring(600);
@@ -595,7 +602,7 @@ fn claim_txid(runtime: &Runtime<Mailbox>) -> Option<[u8; 32]> {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_packages_a_claim_below_the_relay_floor() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let address = mining_address();
     // A 161-vbyte claim paying 10 sat is below the 0.1 sat/vB floor.
     let mut swap = propose_with(300, 10);
@@ -641,7 +648,7 @@ fn bob_packages_a_claim_below_the_relay_floor() {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_bumps_a_stuck_claim_with_a_child() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     // Blocks come only from this loop, after the node deprioritized the
     // claim: Bob prepares it inside a round.
     let address = mining_address();
@@ -703,7 +710,7 @@ fn bob_bumps_a_stuck_claim_with_a_child() {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_follows_a_reorganization_that_removes_his_claim() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let node = bitcoin(None);
     let address = bitcoin(Some("alice"))
         .wallet_call("getnewaddress", json!(["", "bech32m"]))
@@ -756,7 +763,7 @@ fn bob_follows_a_reorganization_that_removes_his_claim() {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn alice_bumps_a_stuck_refund_with_a_child() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     // Blocks come only from this loop, after the node deprioritized the
     // refund: Alice prepares it inside a round.
     let address = mining_address();
@@ -843,7 +850,7 @@ fn alice_bumps_a_stuck_refund_with_a_child() {
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn alice_holds_her_unlock_after_a_deep_reorganization() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let address = mining_address();
     let node = bitcoin(None);
     let mut swap = propose();

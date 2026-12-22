@@ -736,21 +736,21 @@ fn run(options: &Options) -> Result<(), Failure> {
     };
     let bitcoin = bitcoin_client(options)?;
     let terms = journal.session().terms();
-    let mut runtime =
-        Runtime::new(journal, keys, client, bitcoin, mailbox).map_err(|error| match error {
-            RuntimeError::BitcoinVersion(version) => format!(
-                "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
-                 or later"
-            ),
-            RuntimeError::BitcoinIndex => {
-                "the Bitcoin node has no synced transaction index (-txindex=1)".to_owned()
-            }
-            RuntimeError::BitcoinSyncing => {
-                "the Bitcoin node is still downloading the chain: run again once it has caught up"
-                    .to_owned()
-            }
-            error => fail("runtime", error),
-        })?;
+    let started = Runtime::new(journal, keys, client, bitcoin, mailbox, unix_now());
+    let mut runtime = started.map_err(|error| match error {
+        RuntimeError::BitcoinVersion(version) => format!(
+            "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
+             or later"
+        ),
+        RuntimeError::BitcoinIndex => {
+            "the Bitcoin node has no synced transaction index (-txindex=1)".to_owned()
+        }
+        RuntimeError::BitcoinSyncing => {
+            "the Bitcoin node is still downloading the chain: run again once it has caught up"
+                .to_owned()
+        }
+        error => fail("runtime", error),
+    })?;
     if let Some(feerate) = options.0.get("bump-feerate") {
         let Terms::V1b(agreement) = &terms else {
             return Err("only a v1b swap has a Bitcoin spend to bump".into());

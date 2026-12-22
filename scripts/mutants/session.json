@@ -13,14 +13,14 @@
   {
    "id": "B2",
    "file": "src/session/v1b.rs",
-   "old": "if self.reclaim_open && !self.unlock_in_time() {",
+   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
    "new": "if self.reclaim_open {"
   },
   {
    "id": "B3",
    "file": "src/session/v1b.rs",
-   "old": "                    if !self.unlock_closed {\n                        out.push(Action::Publish(publish));",
-   "new": "                    if true {\n                        out.push(Action::Publish(publish));"
+   "old": "                    let open = self.may_unlock();\n",
+   "new": "                    let open = true;\n"
   },
   {
    "id": "B4",
@@ -55,13 +55,13 @@
   {
    "id": "A1",
    "file": "src/session/v1a.rs",
-   "old": "if self.reclaim_open && !self.unlock_in_time() {",
+   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
    "new": "if self.reclaim_open {"
   },
   {
    "id": "A2",
    "file": "src/session/v1a.rs",
-   "old": "Witness::CompleteWithSecret { pre_signature },\n                    !self.unlock_closed,",
+   "old": "Witness::CompleteWithSecret { pre_signature },\n                    self.may_unlock(),",
    "new": "Witness::CompleteWithSecret { pre_signature },\n                    true,"
   },
   {
@@ -171,6 +171,132 @@
    "file": "src/session/agreement.rs",
    "old": "common.confirmations > 1000",
    "new": "common.confirmations > 1001"
+  },
+  {
+   "id": "A8 a v1a Unlock her node took held at the deadline",
+   "file": "src/session/v1a.rs",
+   "old": "!self.unlock_closed || (self.revealed() && !self.unlock_over)",
+   "new": "!self.unlock_closed"
+  },
+  {
+   "id": "A9 a v1a Unlock her node took asked for past the expiry",
+   "file": "src/session/v1a.rs",
+   "old": "!self.unlock_closed || (self.revealed() && !self.unlock_over)",
+   "new": "!self.unlock_closed || self.revealed()"
+  },
+  {
+   "id": "A10 a v1a Unlock revealed before it is prepared",
+   "file": "src/session/v1a.rs",
+   "old": "            Event::Revealed if self.short.unlock.hash.is_none() => Err(Fault::Unrequested),\n",
+   "new": ""
+  },
+  {
+   "id": "B10 a v1b Unlock her node took held at the deadline",
+   "file": "src/session/v1b.rs",
+   "old": "!self.unlock_closed || (self.revealed && !self.unlock_over)",
+   "new": "!self.unlock_closed"
+  },
+  {
+   "id": "B11 a v1b Unlock her node took asked for past the expiry",
+   "file": "src/session/v1b.rs",
+   "old": "!self.unlock_closed || (self.revealed && !self.unlock_over)",
+   "new": "!self.unlock_closed || self.revealed"
+  },
+  {
+   "id": "B12 a v1b Unlock revealed before it is prepared",
+   "file": "src/session/v1b.rs",
+   "old": "            Event::Revealed if self.unlock.hash.is_none() => Err(Fault::Unrequested),\n",
+   "new": ""
+  },
+  {
+   "id": "A11 Bob's v1a Unlock not taken as proof that `t` is out",
+   "file": "src/session/v1a.rs",
+   "old": "        self.revealed || self.long.presence == Presence::Gone\n",
+   "new": "        self.revealed\n"
+  },
+  {
+   "id": "B13 Bob's claim not taken as proof that `t` is out",
+   "file": "src/session/v1b.rs",
+   "old": "                self.revealed |= self.output.spend.is_some_and(|spend| !spend.own);\n",
+   "new": ""
+  },
+  {
+   "id": "B14 Alice's refund taken as proof that `t` is out",
+   "file": "src/session/v1b.rs",
+   "old": "self.output.spend.is_some_and(|spend| !spend.own)",
+   "new": "self.output.spend.is_some()"
+  },
+  {
+   "id": "B15 the proof lost with the block that holds Bob's claim",
+   "file": "src/session/v1b.rs",
+   "old": "                self.revealed |= self.output",
+   "new": "                self.revealed = self.output"
+  },
+  {
+   "id": "A12 a v1a entry that outlives an Unlock never reclaimed",
+   "file": "src/session/v1a.rs",
+   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
+   "new": "if self.reclaim_open && !self.unlock_in_time() {"
+  },
+  {
+   "id": "B16 a v1b entry that outlives an Unlock never reclaimed",
+   "file": "src/session/v1b.rs",
+   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
+   "new": "if self.reclaim_open && !self.unlock_in_time() {"
+  },
+  {
+   "id": "A13 a v1a entry that outlives an Unlock reclaimed a second early",
+   "file": "src/session/agreement.rs",
+   "old": "        self.reclaim_from(LegId::Short) + seconds(self.timing.confirm)\n",
+   "new": "        self.reclaim_from(LegId::Short) + seconds(self.timing.confirm) - 1\n"
+  },
+  {
+   "id": "B17 a v1b entry that outlives an Unlock reclaimed a second early",
+   "file": "src/session/agreement.rs",
+   "old": "        self.reclaim_from() + seconds(self.timing.confirm)\n",
+   "new": "        self.reclaim_from() + seconds(self.timing.confirm) - 1\n"
+  },
+  {
+   "id": "A14 a send replaced by a block it had before",
+   "file": "src/session/v1a.rs",
+   "old": "if self.confirmed.is_some() || hash == old || self.earlier.contains(&hash) {",
+   "new": "if self.confirmed.is_some() || hash == old {"
+  },
+  {
+   "id": "A15 a replaced block forgotten by the session",
+   "file": "src/session/v1a.rs",
+   "old": "        self.earlier.push(old);\n",
+   "new": ""
+  },
+  {
+   "id": "A16 a replaced block taken back after a confirmation",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.confirmed.is_some() {\n            return Err(Fault::Conflict);\n        }\n        std::mem::swap(current, earlier);\n",
+   "new": "        std::mem::swap(current, earlier);\n"
+  },
+  {
+   "id": "A17 the replacement lost when the block before it comes back",
+   "file": "src/session/v1a.rs",
+   "old": "        std::mem::swap(current, earlier);\n",
+   "new": "        *current = *earlier;\n"
+  },
+  {
+   "id": "A18 a replaced Create taken back once an entry was seen",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.presence != Presence::Unseen {\n            return Err(Fault::Conflict);\n        }\n        self.create.restore(hash)\n",
+   "new": "        self.create.restore(hash)\n"
+  },
+  {
+   "id": "G13 a replaced block's bytes not kept",
+   "file": "src/session/journal.rs",
+   "old": "                        send.earlier.push((*old, bytes));\n",
+   "new": "                        let _ = (old, bytes);\n"
+  },
+  {
+   "id": "G14 a block that came back published with the bytes of its replacement",
+   "file": "src/session/journal.rs",
+   "old": "                        std::mem::swap(&mut send.signed, bytes);\n",
+   "new": "                        let _ = bytes;\n"
   }
  ]
 }

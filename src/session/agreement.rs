@@ -304,6 +304,13 @@ impl Agreement {
         self.leg(leg).expiry + seconds(self.timing.skew)
     }
 
+    /// An Unlock confirmed before `E_short` has removed the short entry by
+    /// this time. If the entry is still there, a reorganization took that
+    /// Unlock away, and Bob reclaims.
+    pub fn bob_reclaims_anyway_from(&self) -> i64 {
+        self.reclaim_from(LegId::Short) + seconds(self.timing.confirm)
+    }
+
     /// Bob stops publishing the long Unlock from this time on, when the
     /// contract would refuse it.
     pub fn bob_unlock_until(&self) -> i64 {
@@ -616,6 +623,12 @@ impl BitcoinAgreement {
     pub fn reclaim_from(&self) -> i64 {
         self.nom.expiry + seconds(self.timing.skew)
     }
+
+    /// As in v1a: an Unlock confirmed before `E` has removed the entry by
+    /// this time, or a reorganization took it away.
+    pub fn bob_reclaims_anyway_from(&self) -> i64 {
+        self.reclaim_from() + seconds(self.timing.confirm)
+    }
 }
 
 /// The agreement of either profile, tagged by `profile` in JSON.
@@ -677,6 +690,18 @@ impl Terms {
             Self::V1a(agreement) => agreement.confirmations,
             Self::V1b(agreement) => agreement.confirmations,
         }
+    }
+
+    /// How far a node's newest momentum can lie behind the local clock while
+    /// the agreement's timing holds: a send is confirmed within `confirm`
+    /// seconds, so a momentum comes at least that often, and the two clocks
+    /// differ by at most `skew`.
+    pub fn momentum_lag(&self) -> i64 {
+        let (confirm, skew) = match self {
+            Self::V1a(agreement) => (agreement.timing.confirm, agreement.timing.skew),
+            Self::V1b(agreement) => (agreement.timing.confirm, agreement.timing.skew),
+        };
+        seconds(confirm) + seconds(skew)
     }
 
     pub fn party(&self, role: Role) -> &Party {
