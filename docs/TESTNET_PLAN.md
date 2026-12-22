@@ -27,7 +27,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 
 **Unresolved.**
 - Whether and when the engine may run on a public test network. Such a run broadcasts transactions that others can see.
-- Which Zenon test network, chain identifier and genesis to accept.
+- Which Zenon test network, chain identifier and genesis to accept. On 2026-12-22, go-zenon's `testnet` branch ([590f43c](https://github.com/zenon-network/go-zenon/tree/590f43ca7a24dccd8e883bc8903a0cb02e54528a)) did not have the PTLC contract. `dev` and the release candidates of 0.0.11 have it. So a first run on public networks could use signet for the Bitcoin leg, and only a devnet of its own for the NoM leg.
 
 ## 2. Finality and reorganizations
 
