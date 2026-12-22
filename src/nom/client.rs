@@ -311,6 +311,12 @@ struct QuoteJson {
     required_fused_plasma: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlasmaJson {
+    max_plasma: u64,
+}
+
 fn parse<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T, NomError> {
     serde_json::from_str(raw.get()).map_err(|_| NomError::Response)
 }
@@ -558,6 +564,14 @@ impl NomClient {
             required_difficulty: quote.required_difficulty,
             required_fused: quote.required_fused_plasma,
         })
+    }
+
+    /// The plasma of all the QSR fused for `address`, with none of it taken
+    /// by a block that waits.
+    pub fn fused_plasma(&self, address: &Address) -> Result<u64, NomError> {
+        let raw = self.call_some("embedded.plasma.get", json!([encode::address(address)]))?;
+        let plasma: PlasmaJson = parse(&raw)?;
+        Ok(plasma.max_plasma)
     }
 
     /// Submit a signed block. Success means the node accepted it for its

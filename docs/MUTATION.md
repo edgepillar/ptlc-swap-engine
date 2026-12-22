@@ -35,7 +35,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `http` | Reading a node's response; URL and header rules | 26 | 17 | 26 | 0 | #134 |
 | `tcp` | The TCP transport's limits and allow list | 13 | 7 | 12 | 1 | #135 |
 | `nom` | The NoM client's reading of a node's answers, block templates, the parsers of hex, Bech32 and amount fields, the Unlock decoder and the runtime's reading of an Unlock | 48 | 30 | 47 | 1 | #137 |
-| `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list | 19 | 2 | 18 | 1 | #138 |
+| `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list | 20 | 3 | 19 | 1 | #138 |
 | `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
 | `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 26 | 6 | 25 | 1 | #140 |
 | `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, the node's estimate, and the watch on a node that may be catching up | 23 | 18 | 23 | 0 | #141 |
@@ -44,8 +44,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
-| `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim | 97 | 95 | 97 | 0 | #156 |
-| | | 567 | 394 | 553 | 14 | |
+| `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 103 | 101 | 103 | 0 | #156 |
+| | | 574 | 401 | 560 | 14 | |
 
 ## What the sweeps found
 

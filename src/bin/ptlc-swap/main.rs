@@ -12,6 +12,7 @@
 //!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE
 //!                   --bitcoin-wallet NAME]
 //!                  [--bump-feerate SAT_PER_VB [--bump-after S] [--bump-max-sat N]]
+//!                  [--min-unlock-price N]
 //!                  [--abort-after-records N | --abort-after-prepared SEND |
 //!                   --abort-after-message KIND]
 //! ptlc-swap status --dir D
@@ -33,6 +34,11 @@
 //! its child as a package. A child
 //! pays at most `--bump-max-sat`, by default half the output. The wallet
 //! named by `--bitcoin-wallet` must hold the key of the party's output.
+//!
+//! With `--min-unlock-price`, a party sends no first message and locks no
+//! funds until the QSR fused for its account lets its NoM Unlock pay N times
+//! the least price of plasma. The more the Unlock pays, the more it costs a
+//! peer to hold it back by filling the momentums.
 //!
 //! With `--passphrase-file P`, `keygen` seals the keystore with the first
 //! line of P, and `card`, `offer`, `accept` and `run` open it with that
@@ -716,6 +722,20 @@ fn recheck(options: &Options) -> Result<(), Failure> {
     }
 }
 
+/// What `--min-unlock-price` asks for, by default nothing. `unlocks` says
+/// whether the party has an Unlock on NoM.
+fn least_unlock_price(options: &Options, unlocks: bool) -> Result<u64, Failure> {
+    match options.0.get("min-unlock-price") {
+        None => Ok(0),
+        Some(_) if !unlocks => {
+            Err("Bob has no NoM Unlock in a v1b swap: --min-unlock-price is not his".into())
+        }
+        Some(times) => times
+            .parse()
+            .map_err(|_| "--min-unlock-price needs a whole number".into()),
+    }
+}
+
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
@@ -776,6 +796,8 @@ fn run(options: &Options) -> Result<(), Failure> {
             max_fee_sat,
         });
     }
+    let unlocks = matches!(terms, Terms::V1a(_)) || role == Role::Alice;
+    runtime.min_unlock_price(least_unlock_price(options, unlocks)?);
     // Crash test aids for kill harnesses; see `Runtime::abort_after`.
     if let Some(count) = options.0.get("abort-after-records") {
         let count = count
@@ -1013,6 +1035,7 @@ fn main() -> ExitCode {
                     "bump-feerate",
                     "bump-after",
                     "bump-max-sat",
+                    "min-unlock-price",
                     "abort-after-records",
                     "abort-after-prepared",
                     "abort-after-message",
@@ -1268,6 +1291,23 @@ mod tests {
         }
         for network in ["testnet", "testnet4", "main", "bitcoin"] {
             assert!(parse(format!(r#"{{"network": "{network}", {terms}}}"#)).is_err());
+        }
+    }
+
+    /// Bob in v1b would wait for nothing if he could ask for a price.
+    #[test]
+    fn a_least_unlock_price_is_for_a_party_with_an_unlock() {
+        let price = |words: &[&str], unlocks| least_unlock_price(&options(words), unlocks);
+        for unlocks in [true, false] {
+            assert_eq!(price(&["--dir", "d"], unlocks).unwrap(), 0);
+        }
+        assert_eq!(price(&["--min-unlock-price", "23"], true).unwrap(), 23);
+        assert!(price(&["--min-unlock-price", "23"], false).is_err());
+        for word in ["", "-1", "2.5", "many"] {
+            assert!(
+                price(&["--min-unlock-price", word], true).is_err(),
+                "{word}"
+            );
         }
     }
 

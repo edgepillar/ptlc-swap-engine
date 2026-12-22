@@ -20,6 +20,9 @@
 
 use super::pow::{DIFFICULTY_PER_PLASMA, NODE_LIMIT};
 
+/// The plasma that an account has for each QSR fused for it.
+pub const PLASMA_PER_QSR: u64 = 2100;
+
 /// The scale of the prices, and the least price: one unit of plasma for each
 /// unit of a block's base plasma.
 const SCALE: u64 = 1000;
@@ -71,6 +74,12 @@ pub struct Payment {
 }
 
 impl Payment {
+    /// The plasma in all, which counts alike at the least price.
+    pub fn plasma(&self) -> u64 {
+        let work = self.difficulty / DIFFICULTY_PER_PLASMA;
+        self.fused.saturating_add(work)
+    }
+
     /// What the payment is worth at `prices`. Plasma counts at the price of
     /// the other kind, so that both kinds are worth the same where each buys
     /// the same share of a momentum.

@@ -2045,6 +2045,8 @@ mod fake_node {
         fused: Option<u64>,
         /// The momentum's prices for fused plasma and for proof of work.
         prices: Option<(u64, u64)>,
+        /// The length of the data in the last block a quote was for.
+        quoted: usize,
         /// What happens right after the next quote, once.
         after_quote: Option<Change>,
         /// What happens once the node has answered so many more calls.
@@ -2266,6 +2268,8 @@ mod fake_node {
                 }
                 "embedded.plasma.getRequiredPoWForAccountBlock" => {
                     let base = self.base.unwrap_or(21_000);
+                    let data = STANDARD.decode(params[0]["data"].as_str().unwrap());
+                    self.quoted = data.unwrap().len();
                     let address = params[0]["address"].as_str().unwrap();
                     let available = self.plasma_below(address, u64::MAX, self.height());
                     let (fusion, work) = self.prices.unwrap_or((1_000, 1_000));
@@ -2280,6 +2284,10 @@ mod fake_node {
                     json!({"availablePlasma": available, "basePlasma": base,
                            "requiredDifficulty": (short * work).div_ceil(1_000) * 1_500,
                            "requiredFusedPlasma": required})
+                }
+                "embedded.plasma.get" => {
+                    let fused = self.fused.unwrap_or(10_000_000);
+                    json!({"currentPlasma": 0, "maxPlasma": fused, "qsrAmount": "0"})
                 }
                 "embedded.ptlc.getById" => match self.entries.get(params[0].as_str().unwrap()) {
                     Some(entry) => entry.clone(),

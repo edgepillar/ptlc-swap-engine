@@ -15,7 +15,7 @@ use crate::{
         WORK_BUDGET,
         outbid::{Hurry, Wait, Why, patience},
     },
-    session::{Action, Event, journal::PreparedSend},
+    session::{Action, Event, journal::PreparedSend, tests::bitcoin_swap::bitcoin_agreement},
 };
 
 /// Bob's Create is in his node's pool, and the momentums pass it over from
@@ -1472,5 +1472,110 @@ fn a_create_is_not_outbid_after_a_deeper_reorganization() {
         assert_eq!(noted(&mut bob, "holding CreateShort: "), !bids);
         assert_eq!(last_send(&bob).hash != first.hash, bids);
         assert_eq!(node.lock().unwrap().pool.len(), 1);
+    }
+}
+
+/// An account whose QSR is fused for `fused` plasma, on a node that asks
+/// what an Unlock of a v1a swap costs on the devnet.
+fn fused_for(fused: u64) -> Arc<Mutex<Node>> {
+    Arc::new(Mutex::new(Node {
+        now: now() as u64,
+        base: Some(84_380),
+        fused: Some(fused),
+        ..Node::default()
+    }))
+}
+
+/// A party that asks for an Unlock which its account cannot pay sends
+/// neither its first message nor its funds. Its Unlock then pays what the
+/// notes said.
+#[test]
+fn no_party_commits_to_an_unlock_that_pays_too_little() {
+    let (short, enough) = (2_109_499, 1_005 * 2_100);
+    let node = fused_for(short);
+    let url = serve(node.clone());
+    let (mut alice, mut bob) = parties(&node, &url, 1);
+    let at = now();
+    alice.min_unlock_price(22);
+    bob.min_unlock_price(23);
+    let few = |alice: &mut Runtime<Mailbox>, bob: &mut Runtime<Mailbox>| {
+        for _ in 0..3 {
+            let _ = alice.round(at);
+            let _ = bob.round(at);
+        }
+    };
+    few(&mut alice, &mut bob);
+    assert_eq!(
+        (alice.journal.sent().len(), bob.journal.sent().len()),
+        (1, 0)
+    );
+    assert!(noted(
+        &mut bob,
+        "holding Accept: with the QSR fused for this account, its Unlock would pay 22 times the \
+         least price, not 23; 1005 fused QSR are enough"
+    ));
+    assert_eq!(node.lock().unwrap().quoted, 4 + 5 * 32);
+
+    // Enough for both, until Alice's leg is funded.
+    node.lock().unwrap().fused = Some(enough);
+    run_until((&mut alice, &mut bob), at, |alice, _| {
+        !alice.journal.prepared_sends().is_empty()
+    });
+    node.lock().unwrap().fused = Some(short);
+    few(&mut alice, &mut bob);
+    assert!(bob.journal.prepared_sends().is_empty());
+    let notes = bob.take_notes();
+    let count = |text: &str| notes.iter().filter(|note| note.contains(text)).count();
+    assert_eq!(count("its Unlock pays 23 times"), 1, "{notes:?}");
+    assert!(count("holding CreateShort: with the QSR") > 0, "{notes:?}");
+
+    node.lock().unwrap().fused = Some(enough);
+    run_until((&mut alice, &mut bob), at, |_, bob| {
+        !bob.journal.prepared_sends().is_empty()
+    });
+}
+
+/// In v1b only Alice has an Unlock on NoM, and what she locks is bitcoin.
+#[test]
+fn alice_locks_no_bitcoin_for_an_unlock_that_pays_too_little() {
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.agreement.alice_fund_deadline() - 300;
+    swap.alice_may_fund(at);
+    swap.node.lock().unwrap().fused = Some(12 * 21_000 - 1);
+    let mut alice = swap.start(Role::Alice).unwrap();
+    alice.min_unlock_price(10);
+    let _ = alice.round(at + 1);
+    assert!(noted(&mut alice, "holding FundBitcoin: with the QSR"));
+    assert!(alice.journal.prepared_sends().is_empty());
+    assert_eq!(swap.node.lock().unwrap().quoted, 4 + 4 * 32);
+
+    let mut bob = swap.start(Role::Bob).unwrap();
+    bob.min_unlock_price(u64::MAX);
+    let _ = bob.round(at + 1);
+    let _ = bob.round(at + 1);
+    assert_eq!(bob.journal.sent().len(), 1, "{:?}", bob.take_notes());
+
+    swap.node.lock().unwrap().fused = Some(12 * 21_000);
+    let _ = alice.round(at + 2);
+    assert!(swap.broadcast().is_some(), "{:?}", alice.take_notes());
+}
+
+/// A party that asks for no least price goes on, and is told what its Unlock
+/// pays. With too little fused plasma for twice the least price, that takes
+/// proof of work.
+#[test]
+fn a_party_learns_that_its_unlock_needs_work() {
+    for (fused, works) in [(0, true), (168_759, true), (168_760, false)] {
+        let node = fused_for(fused);
+        let url = serve(node.clone());
+        let (mut alice, _) = parties(&node, &url, 1);
+        let _ = alice.round(now());
+        let notes = alice.take_notes();
+        let said = |note: &String| {
+            note.contains("its Unlock pays 2 times the least price")
+                && note.ends_with("with proof of work") == works
+        };
+        assert!(notes.iter().any(said), "{fused}: {notes:?}");
+        assert_eq!(alice.journal.sent().len(), 1);
     }
 }

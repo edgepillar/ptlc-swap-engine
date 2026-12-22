@@ -749,6 +749,18 @@ fn a_margin_is_paid_in_fused_plasma_or_in_work() {
     assert_eq!(quote(0, u64::MAX).with_margin(), None);
 }
 
+/// Fused plasma and that of proof of work count together. Difficulty that
+/// does not buy a whole unit counts for nothing.
+#[test]
+fn a_payment_counts_the_plasma_of_both_kinds() {
+    use super::plasma::Payment;
+    let plasma = |fused, difficulty| Payment { fused, difficulty }.plasma();
+    assert_eq!(plasma(7, 0), 7);
+    assert_eq!(plasma(7, 1_499), 7);
+    assert_eq!(plasma(7, 4_500), 10);
+    assert_eq!(plasma(u64::MAX, 1_500), u64::MAX);
+}
+
 #[test]
 fn short_plasma_pays_with_twice_the_quoted_work() {
     use super::{client::PlasmaQuote, plasma::Payment, pow::MAX_DIFFICULTY};

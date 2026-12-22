@@ -36,13 +36,14 @@ use super::{
 use crate::{
     nom::{
         Hash, PTLC_CONTRACT,
+        abi::{self, PointType},
         block::{SignedBlock, Template, USER_SEND},
-        client::{self, ObservedBlock, PlasmaQuote},
+        client::{self, NomError, ObservedBlock, PlasmaQuote},
         encode,
-        plasma::{self, Payment, Prices, Rival},
+        plasma::{self, PLASMA_PER_QSR, Payment, Prices, Rival},
         pow,
     },
-    session::{Action, Intent, Publish, Role, journal::PreparedSend},
+    session::{Action, Intent, Publish, Role, agreement::Terms, journal::PreparedSend},
 };
 
 /// How many momentums may pass over a block that the node holds before the
@@ -248,7 +249,81 @@ impl Waiting {
     }
 }
 
+/// What a party's NoM Unlock pays from the start at the least price, with the
+/// QSR fused for its account and no other block of the account waiting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct UnlockPrice {
+    /// How many times that price, rounded down.
+    times: u64,
+    /// Whether it takes proof of work.
+    works: bool,
+    /// The base plasma of the Unlock.
+    base: u64,
+}
+
 impl<T: Transport> Runtime<T> {
+    /// Have this party lock no funds while the QSR fused for its account
+    /// lets its NoM Unlock pay less than `times` the least price. A peer who
+    /// fills the momentums has to pay more than the Unlock to hold it back.
+    pub fn min_unlock_price(&mut self, times: u64) {
+        self.min_unlock_price = times;
+    }
+
+    /// Whether the account can pay for this party's Unlock as
+    /// [`min_unlock_price`](Self::min_unlock_price) asks. The party has to
+    /// know before `step`, which commits it to the swap: once its funds are
+    /// locked, the peer chooses when to fill the momentums.
+    pub(super) fn unlock_can_pay(&mut self, step: &str) -> Result<bool, RuntimeError> {
+        let Some(price) = self.unlock_price()? else {
+            return Ok(true);
+        };
+        let UnlockPrice { times, works, base } = price;
+        let asked = self.min_unlock_price;
+        if times < asked {
+            let plasma = asked.saturating_add(2).saturating_mul(base);
+            self.notes.push(format!(
+                "holding {step}: with the QSR fused for this account, its Unlock would pay \
+                 {times} times the least price, not {asked}; {} fused QSR are enough",
+                plasma.div_ceil(PLASMA_PER_QSR)
+            ));
+            return Ok(false);
+        }
+        if self.noted_unlock_price != Some(price) {
+            self.noted_unlock_price = Some(price);
+            self.notes.push(format!(
+                "with the QSR fused for this account, its Unlock pays {times} times the least \
+                 price{}",
+                if works { ", with proof of work" } else { "" }
+            ));
+        }
+        Ok(true)
+    }
+
+    /// `None` if the party has no NoM Unlock, as Bob in v1b.
+    fn unlock_price(&self) -> Result<Option<UnlockPrice>, RuntimeError> {
+        let (point_type, witness) = match (&self.terms, self.role()) {
+            (Terms::V1a(_), _) => (PointType::Bip340, &[0; 64][..]),
+            (Terms::V1b(_), Role::Alice) => (PointType::Secp256k1Point, &[0; 32][..]),
+            (Terms::V1b(_), Role::Bob) => return Ok(None),
+        };
+        // The base plasma depends on the length of the data only.
+        let data = abi::unlock(&[0; 32], point_type, witness).map_err(RuntimeError::Abi)?;
+        let address = self.keys.account().address();
+        let node = self.nodes.nom()?;
+        let quote = PlasmaQuote {
+            available: node.fused_plasma(&address)?,
+            ..node.plasma_quote(&address, USER_SEND, &PTLC_CONTRACT, &data)?
+        };
+        let pays = quote
+            .in_full(Prices::LEAST, pow::MAX_DIFFICULTY, None)
+            .ok_or(NomError::Response)?;
+        Ok(Some(UnlockPrice {
+            times: pays.plasma() / quote.base,
+            works: pays.difficulty > 0,
+            base: quote.base,
+        }))
+    }
+
     /// Replace the block of `send`, which the node holds, by one that pays
     /// more, once it has waited for long enough ([`Wait::over`]).
     ///
