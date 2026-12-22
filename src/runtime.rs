@@ -77,6 +77,7 @@ use keystore::{BitcoinOutput, Keystore};
 use mailbox::Transport;
 use nodes::Nodes;
 pub(crate) use nodes::check_nodes;
+use removal::ContractChain as _;
 
 /// The first four bytes of the PTLC contract's Unlock call data.
 /// Blocks read per request when looking for Unlock sends.
@@ -817,20 +818,26 @@ impl<T: Transport> Runtime<T> {
                     _ => Ok(false),
                 }
             }
-            Action::Watch(Watch::Verdict { intent, hash }) => match reclaim_verdict(
-                self.nodes.nom()?.account_block(&hash)?.as_ref(),
-                &crate::nom::encode::address(&self.keys.account().address()),
-            ) {
-                Some(executed) => {
-                    self.notes.push(if executed {
-                        format!("the contract executed {intent:?}")
-                    } else {
-                        format!("the contract did not execute {intent:?}")
-                    });
-                    self.record(Event::Verdict { intent, executed }, now)
+            Action::Watch(Watch::Verdict { intent, hash }) => {
+                // A node that is still syncing knows no Reclaim either.
+                if !self.own_entry_removed(intent)? {
+                    return Ok(false);
                 }
-                None => Ok(false),
-            },
+                match reclaim_verdict(
+                    self.nodes.nom()?.account_block(&hash)?.as_ref(),
+                    &crate::nom::encode::address(&self.keys.account().address()),
+                ) {
+                    Some(executed) => {
+                        self.notes.push(if executed {
+                            format!("the contract executed {intent:?}")
+                        } else {
+                            format!("the contract did not execute {intent:?}")
+                        });
+                        self.record(Event::Verdict { intent, executed }, now)
+                    }
+                    None => Ok(false),
+                }
+            }
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
                 let place = self.nodes.bitcoin()?.transaction_place(&txid)?;
@@ -1908,6 +1915,21 @@ impl<T: Transport> Runtime<T> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether the node's chain made the entry that `reclaim` takes back,
+    /// and removed it.
+    fn own_entry_removed(&self, reclaim: Intent) -> Result<bool, RuntimeError> {
+        let create = match reclaim {
+            Intent::ReclaimLong => Intent::CreateLong,
+            _ => Intent::CreateShort,
+        };
+        let mut sends = self.journal.prepared_sends().iter();
+        let Some(create) = sends.find(|send| send.intent == create) else {
+            return Ok(false);
+        };
+        let node = self.nodes.nom()?;
+        Ok(node.received_create(&create.hash)? && node.ptlc_entry(&create.hash)?.is_none())
     }
 
     /// [`chain_lets`], for this session.

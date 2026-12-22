@@ -6,13 +6,27 @@ use super::{
     outage::{Swap, V1a, noted},
     *,
 };
-use crate::session::{Event, Witness, message::Body, tests::bitcoin_swap::bitcoin_agreement};
+use crate::session::{
+    Event, LegEnd, Witness, message::Body, tests::bitcoin_swap::bitcoin_agreement,
+};
 
 /// Put the node's newest momentum `age` seconds before `now`.
 fn behind(node: &Mutex<Node>, now: i64, age: i64) {
     let mut node = node.lock().unwrap();
     node.now = (now - age) as u64;
     node.momentum += 1;
+}
+
+/// The node is syncing and has not reached the Create of entry `id`. The
+/// contract has a block of someone else's by then. Returns the Create.
+fn before_the_create(node: &Mutex<Node>, id: &str) -> Value {
+    let mut node = node.lock().unwrap();
+    node.entries.remove(id).unwrap();
+    let contract = encode::address(&PTLC_CONTRACT);
+    let top = json!({"hash": "ee".repeat(32), "height": 1, "address": contract,
+        "confirmationDetail": node.detail()});
+    node.frontiers.insert(contract, top);
+    node.blocks.remove(id).unwrap()
 }
 
 /// Alice's node is behind, or cut off from its peers. It would take her
@@ -27,7 +41,7 @@ fn a_first_unlock_waits_for_a_node_that_follows_the_chain() {
             prepared_unlock(&swap);
         }
         let lag = Terms::V1b(swap.agreement.clone()).momentum_lag();
-        let now = swap.agreement.alice_unlock_deadline() - 1;
+        let now = swap.agreement.alice_unlock_deadline() - 5;
         let mut alice = swap.start(Role::Alice).unwrap();
         behind(&swap.node, now, lag + 1);
         alice.round(now).unwrap();
@@ -93,7 +107,7 @@ fn an_unlock_that_is_out_goes_to_a_node_that_is_behind() {
     let swap = swap();
     alice_may_unlock(&swap);
     let lag = Terms::V1b(swap.agreement.clone()).momentum_lag();
-    let now = swap.agreement.alice_unlock_deadline() - 1;
+    let now = swap.agreement.alice_unlock_deadline() - 5;
     let mut alice = swap.start(Role::Alice).unwrap();
     behind(&swap.node, now, 0);
     alice.round(now).unwrap();
@@ -171,7 +185,9 @@ fn v1a_funds_wait_for_a_node_that_follows_the_chain() {
     }
 }
 
-/// So does her first Unlock in v1a.
+/// So does her first Unlock in v1a, also when the node is so far behind that
+/// it has not reached her own Create. Were her entry gone, Bob would know
+/// `t`, and she would keep nothing back.
 #[test]
 fn a_first_v1a_unlock_waits_for_a_node_that_follows_the_chain() {
     let V1a {
@@ -191,7 +207,20 @@ fn a_first_v1a_unlock_waits_for_a_node_that_follows_the_chain() {
         held |= noted(&mut alice, "holding UnlockShort");
     }
     assert!(held && !alice.session().revealed());
+    let create = &alice.journal.prepared_sends()[0];
+    assert_eq!(create.intent, Intent::CreateLong);
+    let id = encode::hex(&create.hash);
+    let entry = node.lock().unwrap().entries[&id].clone();
+    let create = before_the_create(&node, &id);
+    behind(&node, at, lag + 1);
+    let _ = alice.round(at);
+    assert!(noted(&mut alice, "holding UnlockShort"));
     assert!(alice.journal.prepared(Intent::UnlockShort).is_none());
+    {
+        let mut node = node.lock().unwrap();
+        node.entries.insert(id.clone(), entry);
+        node.blocks.insert(id, create);
+    }
     behind(&node, at, lag);
     let _ = alice.round(at);
     assert!(alice.session().revealed(), "{:?}", alice.take_notes());
@@ -315,4 +344,90 @@ fn bob_claims_on_a_node_that_is_behind() {
         block["address"] == *mine && block["toAddress"] == encode::address(&PTLC_CONTRACT)
     });
     assert_eq!(sent.count(), 2, "his Create and his Unlock: {notes:?}");
+}
+
+/// Bob's node lost its data and is syncing again. It has no entry of his,
+/// because it has not reached his Create: he does not take that for an
+/// Unlock, which would end the session with his funds in the contract. The
+/// entry is gone once the node has the contract's receive of the Create.
+#[test]
+fn an_entry_a_syncing_node_has_not_reached_is_not_gone() {
+    let swap = swap();
+    let at = swap.early();
+    let id = swap.bob_creates(at);
+    swap.entry_is_live(id, at + 1, at + 1);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    bob.round(at + 1).unwrap();
+    assert_eq!(bob.session().summary().short, LegEnd::Open);
+
+    let id = encode::hex(&id);
+    let mut create = before_the_create(&swap.node, &id);
+    let received = create["pairedAccountBlock"].take();
+    for reached in [None, Some(create.clone())] {
+        if let Some(create) = reached {
+            swap.node.lock().unwrap().blocks.insert(id.clone(), create);
+        }
+        let _ = bob.round(at + 2);
+        let notes = bob.take_notes();
+        assert_eq!(bob.session().summary().short, LegEnd::Open, "{notes:?}");
+    }
+
+    create["pairedAccountBlock"] = received;
+    swap.node.lock().unwrap().blocks.insert(id, create);
+    let _ = bob.round(at + 3);
+    let notes = bob.take_notes();
+    assert_eq!(bob.session().summary().short, LegEnd::Redeemed, "{notes:?}");
+}
+
+/// Bob's entry is gone. Before he could read whether his Reclaim took it,
+/// his node was changed for one that is still syncing. It knows no Reclaim,
+/// which says nothing: he asks again until it has removed the entry too.
+#[test]
+fn a_verdict_waits_for_a_node_that_has_removed_the_entry() {
+    let swap = swap();
+    let at = swap.early();
+    let id = swap.bob_creates(at);
+    swap.entry_is_live(id, at + 1, at + 1);
+    let late = swap.late();
+    behind(&swap.node, late, 0);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    let _ = bob.round(late);
+    let reclaim = bob.journal.prepared_sends().last().unwrap().clone();
+    assert_eq!(reclaim.intent, Intent::ReclaimShort);
+    let gone = Event::Entry {
+        leg: LegId::Short,
+        id,
+        entry: None,
+    };
+    assert!(bob.record(gone, late).unwrap());
+
+    let (id, reclaim) = (encode::hex(&id), encode::hex(&reclaim.hash));
+    let entry = swap.node.lock().unwrap().entries[&id].clone();
+    let create = before_the_create(&swap.node, &id);
+    let mut taken = swap.node.lock().unwrap().blocks.remove(&reclaim).unwrap();
+    for reached in [false, true] {
+        if reached {
+            let mut node = swap.node.lock().unwrap();
+            node.blocks.insert(id.clone(), create.clone());
+            node.entries.insert(id.clone(), entry.clone());
+        }
+        let _ = bob.round(late + 1);
+        let notes = bob.take_notes();
+        assert_eq!(bob.session().summary().short, LegEnd::Open, "{notes:?}");
+    }
+
+    taken["pairedAccountBlock"] = json!({"height": 6, "descendantBlocks": [
+        {"toAddress": encode::address(&swap.agreement.bob.account), "amount": "1"}]});
+    {
+        let mut node = swap.node.lock().unwrap();
+        node.entries.clear();
+        node.blocks.insert(reclaim, taken);
+    }
+    let _ = bob.round(late + 2);
+    let notes = bob.take_notes();
+    assert_eq!(
+        bob.session().summary().short,
+        LegEnd::Reclaimed,
+        "{notes:?}"
+    );
 }

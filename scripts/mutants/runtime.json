@@ -514,6 +514,36 @@
    "file": "src/runtime.rs",
    "old": "                && !self.may_invite_unlock(now)\n            {\n                continue;\n",
    "new": "                && !self.may_invite_unlock(now)\n                && !failure.ends_with(\"again\")\n            {\n                continue;\n"
+  },
+  {
+   "id": "RG102 an entry gone on a node that has not reached its Create",
+   "file": "src/runtime/removal.rs",
+   "old": "        if !chain.received_create(id)? {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "RG103 an entry gone before the contract received its Create",
+   "file": "src/runtime/removal.rs",
+   "old": "            .is_some_and(|create| !create[\"pairedAccountBlock\"].is_null()))\n",
+   "new": "            .is_some())\n"
+  },
+  {
+   "id": "RG110 a verdict read on a node that is still syncing",
+   "file": "src/runtime.rs",
+   "old": "                if !self.own_entry_removed(intent)? {\n",
+   "new": "                if false {\n"
+  },
+  {
+   "id": "RG111 a verdict read on a node that still has the entry",
+   "file": "src/runtime.rs",
+   "old": "        Ok(node.received_create(&create.hash)? && node.ptlc_entry(&create.hash)?.is_none())\n",
+   "new": "        Ok(node.received_create(&create.hash)?)\n"
+  },
+  {
+   "id": "RG112 a verdict read on a node that has not reached the entry",
+   "file": "src/runtime.rs",
+   "old": "        Ok(node.received_create(&create.hash)? && node.ptlc_entry(&create.hash)?.is_none())\n",
+   "new": "        Ok(node.ptlc_entry(&create.hash)?.is_none())\n"
   }
  ]
 }
