@@ -854,6 +854,170 @@ fn a_bump_does_not_wait_for_the_index() {
     assert!(noted(&mut bob, "could not bump ClaimBitcoin: Bitcoin(Rpc"));
 }
 
+/// Bob's claim is out, his NoM node is down, and his Bitcoin node still
+/// builds its index at the start. Neither keeps him from watching that node,
+/// or from a bump.
+struct Bumping {
+    swap: Swap,
+    at: i64,
+    /// The second of the last round.
+    second: i64,
+    bob: Runtime<Mailbox>,
+}
+
+impl Bumping {
+    /// `place` is what the node says of the claim, and `tip` its newest
+    /// block, as a name and a time after `at`.
+    fn new(agreement: BitcoinAgreement, place: Value, tip: (&str, i64)) -> Self {
+        let swap = Swap::new(agreement);
+        let at = swap.early();
+        let id = swap.bob_creates(at);
+        swap.entry_is_live(id, at + 1, at + 1);
+        swap.bob_learns_t(id, at + 2);
+        swap.answer("getrawtransaction", place);
+        swap.answer("gettxout", Value::Null);
+        swap.answer("gettxspendingprevout", json!([{}]));
+        swap.answer("estimatesmartfee", json!({"errors": ["no data"]}));
+        swap.index(false);
+        swap.nom_down(true);
+        let mut bob = swap.start(Role::Bob).unwrap();
+        bob.bump_spends(crate::runtime::bump::Bump {
+            after: 50,
+            feerate: 10,
+            max_fee_sat: 50_000,
+        });
+        let bumping = Self {
+            swap,
+            at,
+            second: 0,
+            bob,
+        };
+        bumping.tip(tip);
+        bumping.away(false);
+        bumping
+    }
+
+    fn tip(&self, (hash, time): (&str, i64)) {
+        let chain = self.swap.agreement.bitcoin.network.chain();
+        self.swap.answer(
+            "getblockchaininfo",
+            json!({"chain": chain, "blocks": 200, "mediantime": 1_000,
+                   "bestblockhash": hash, "time": self.at + time}),
+        );
+    }
+
+    /// The node answers nothing, or only refuses the wallet's address: the
+    /// first call of a bump that comes after the check.
+    fn away(&self, away: bool) {
+        let refused = if away { "all" } else { "getrawchangeaddress" };
+        self.swap.bitcoin_fails(Some(refused));
+    }
+
+    /// Run the round `second` seconds after `at`, in a process that ran all
+    /// the time since the last one. Whether it tried to bump.
+    fn round(&mut self, second: i64) -> bool {
+        let ran = Duration::from_secs(u64::try_from(second - self.second).unwrap());
+        self.bob.started = self.bob.started.checked_sub(ran).unwrap();
+        self.round_after_sleep(second)
+    }
+
+    /// The same, but the machine slept since the last round.
+    fn round_after_sleep(&mut self, second: i64) -> bool {
+        self.second = second;
+        let _ = self.bob.round(self.at + second);
+        let notes = self.bob.take_notes().join("; ");
+        let tried = notes.contains("could not bump ClaimBitcoin: Bitcoin(Rpc");
+        let held = notes.contains("not bumping ClaimBitcoin yet");
+        assert!(!(tried && held), "{notes}");
+        tried
+    }
+}
+
+/// Bob's node was stopped for a while and is catching up. It still holds his
+/// claim in its mempool, although the network may have confirmed it, and a
+/// child would then pay its fee for nothing. The bump waits until the node
+/// has caught up. On regtest it does not: blocks come there only when
+/// someone mines.
+#[test]
+fn a_bump_waits_for_a_node_that_is_catching_up() {
+    // In its mempool, or refused on its own and so bumped without a wait.
+    for (place, at_once) in [
+        (json!({"confirmations": 0}), false),
+        (
+            json!({"confirmations": 0, "blockhash": "ab".repeat(32)}),
+            true,
+        ),
+    ] {
+        for agreement in [signet_agreement(), bitcoin_agreement()] {
+            let signet = !agreement.bitcoin.network.is_regtest();
+            let mut bumping = Bumping::new(agreement, place.clone(), ("old", -9_000));
+            assert_eq!(bumping.round(3), !signet && at_once);
+            assert_eq!(bumping.round(100), !signet);
+            bumping.tip(("later", -6_000));
+            assert_eq!(bumping.round(290), !signet);
+            assert_eq!(bumping.round(400), !signet);
+            bumping.tip(("newest", 380));
+            assert!(bumping.round(410));
+        }
+    }
+}
+
+/// A round can take minutes before it comes to the Bitcoin node, here behind
+/// a slow NoM node. The watch begins when it does, not with the round.
+#[test]
+fn a_slow_round_does_not_count_as_watched_time() {
+    let place = json!({"confirmations": 0});
+    let mut bumping = Bumping::new(signet_agreement(), place, ("newest", 0));
+    bumping.swap.node.lock().unwrap().stall = Some(Duration::from_secs(5));
+    assert!(!bumping.round(3));
+    // 302 seconds after that round began, and 297 after it saw the node.
+    assert!(!bumping.round(305));
+    assert!(bumping.round(320));
+}
+
+/// A node that does not say what its newest block is has not shown that it
+/// has caught up, whatever else it answers.
+#[test]
+fn a_bump_waits_for_a_node_that_names_no_block() {
+    let refused_alone = json!({"confirmations": 0, "blockhash": "ab".repeat(32)});
+    let mut bumping = Bumping::new(signet_agreement(), refused_alone, ("newest", 0));
+    let failing = Some("getblockchaininfo getrawchangeaddress");
+    bumping.swap.bitcoin_fails(failing);
+    assert!(!bumping.round(3));
+}
+
+/// The node stops while Bob's process goes on, and comes back behind. The
+/// round that finds it back must not go by what was known before.
+#[test]
+fn a_bump_waits_for_a_node_that_was_away() {
+    let place = json!({"confirmations": 0});
+    let mut bumping = Bumping::new(signet_agreement(), place, ("before", 0));
+    // A node that has passed every check is used in the round it is back.
+    bumping.swap.index(true);
+    assert!(!bumping.round(3));
+    assert!(!bumping.round(200));
+    assert!(bumping.round(310));
+
+    bumping.away(true);
+    for second in [400, 600, 800] {
+        assert!(!bumping.round(second));
+    }
+    bumping.away(false);
+    assert!(!bumping.round(810));
+    assert!(!bumping.round(1_100));
+    assert!(bumping.round(1_120));
+
+    // A short outage costs nothing more.
+    bumping.away(true);
+    assert!(!bumping.round(1_200));
+    bumping.away(false);
+    assert!(bumping.round(1_400));
+
+    // Nor does a slow round. The node was away, though, if the machine slept.
+    assert!(bumping.round(1_800));
+    assert!(!bumping.round_after_sleep(2_200));
+}
+
 /// A Bitcoin node that has not passed its checks gets no transaction,
 /// although it would take one. Here it does not tell its release.
 #[test]

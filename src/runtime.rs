@@ -352,6 +352,10 @@ pub struct Runtime<T: Transport> {
     /// confirms; a child the node refuses does not take another address
     /// from the wallet next round.
     bump_address: Option<String>,
+    /// The Bitcoin node's newest block, watched for the sake of a bump.
+    tip: Option<bump::TipWatch>,
+    /// When this process made the runtime.
+    started: Instant,
     /// When the current round began, by the monotonic clock. A round's
     /// `now` is the wall clock at that moment; a block prepared later in
     /// the round is timed from it, so that the session judges its deadline
@@ -469,7 +473,8 @@ impl<T: Transport> Runtime<T> {
     /// A journaled send may also never have left this process, so that
     /// nothing is locked yet. A send that commits funds, and the message by
     /// which Bob has Alice unlock his entry, therefore wait until every node
-    /// answers and knows the newest blocks, journaled ones too.
+    /// answers and no signet node is in its initial block download, journaled
+    /// ones too.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
@@ -533,6 +538,8 @@ impl<T: Transport> Runtime<T> {
             work_budget: WORK_BUDGET,
             receiving: None,
             bump_address: None,
+            tip: None,
+            started: Instant::now(),
             receive_misses: 0,
             refusals: Vec::new(),
             underpay: false,
@@ -659,10 +666,24 @@ impl<T: Transport> Runtime<T> {
             },
             checked => checked?,
         }
+        self.watch_tip(now);
         match trouble {
             Some(error) => Err(error),
             None => Ok(progress),
         }
+    }
+
+    /// Note the Bitcoin node's newest block for the sake of a bump. Returns
+    /// the time, which a slow round has moved on from `now`.
+    fn watch_tip(&mut self, now: i64) -> i64 {
+        let at = later(now, self.round_started);
+        if self.bump.is_some() {
+            let tip = self.nodes.bitcoin_on_chain().map(BitcoinClient::tip);
+            let tip = tip.ok().and_then(Result::ok);
+            let up = i64::try_from(self.started.elapsed().as_secs()).unwrap_or(i64::MAX);
+            bump::TipWatch::note(&mut self.tip, tip, at, up);
+        }
+        at
     }
 
     fn execute(&mut self, action: Action, now: i64) -> Result<bool, RuntimeError> {
@@ -1036,6 +1057,19 @@ impl<T: Transport> Runtime<T> {
             now - since
         };
         if policy.target(waited).is_none() {
+            return Ok(());
+        }
+        // The node may have come back only since the last round. On regtest a
+        // new block comes only when someone mines one.
+        let at = self.watch_tip(now);
+        let agreement = self.session().bitcoin_pair().ok_or(RuntimeError::Keys)?;
+        if !agreement.bitcoin.network.is_regtest()
+            && !self.tip.as_ref().is_some_and(|tip| tip.settled(at))
+        {
+            self.notes.push(format!(
+                "not bumping {intent:?} yet: the Bitcoin node may still be catching up, and \
+                 the network may have confirmed it"
+            ));
             return Ok(());
         }
         // A node whose transaction index lags reports a confirmed spend as

@@ -290,6 +290,16 @@ impl BitcoinClient {
         })
     }
 
+    /// The hash of the node's newest block, and the time in its header in
+    /// Unix seconds. Bitcoin Core reports that time from 23.0 on.
+    pub fn tip(&self) -> Result<(String, i64), BitcoinRpcError> {
+        let info = self.call("getblockchaininfo", json!([]))?;
+        match (info["bestblockhash"].as_str(), info["time"].as_i64()) {
+            (Some(hash), Some(time)) => Ok((hash.to_owned(), time)),
+            _ => Err(BitcoinRpcError::Response),
+        }
+    }
+
     /// The genesis block hash as `getblockhash 0` prints it.
     pub fn genesis_hash(&self) -> Result<[u8; 32], BitcoinRpcError> {
         let text = self.call("getblockhash", json!([0]))?;
