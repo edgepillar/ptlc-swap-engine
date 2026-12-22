@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::{
     nom::abi::{self, PointType},
-    runtime::chain_lets,
+    runtime::{chain_lets, own_confirmations},
     session::{
         Action, Draft, Event, Intent, Publish, Session, Summary, Watch, Witness,
         journal::{PreparedSend, SessionJournal},
@@ -779,7 +779,7 @@ impl Sim {
                     Some(send) => match self.chain.blocks.held(send) {
                         Some(hash) if hash == send.hash => return self.taken(role, intent),
                         Some(hash) => return self.feed(role, Event::Restored { intent, hash }),
-                        None => send.replaced + 1,
+                        None => send.earlier.len() as u32 + 1,
                     },
                 };
                 let signed = self.sign(role, publish, replaced);
@@ -813,6 +813,17 @@ impl Sim {
             }
             Action::Watch(Watch::Entry { leg, id }) => {
                 let entry = self.chain.entries.get(&id).cloned();
+                // As the runtime does, look at one's own sends before the
+                // entry counts as gone.
+                if entry.is_none() {
+                    let actions = self.runtime(role).session().actions();
+                    for own in own_confirmations(&actions, leg) {
+                        let (changed, running) = self.execute(role, own);
+                        if changed || !running {
+                            return (changed, running);
+                        }
+                    }
+                }
                 self.feed(role, Event::Entry { leg, id, entry })
             }
             Action::Watch(Watch::Confirmation { intent, hash }) => {

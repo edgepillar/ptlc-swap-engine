@@ -490,17 +490,17 @@ fn send_with_work(account: &Account, data: Vec<u8>) {
     let work = quote
         .work_with_margin()
         .expect("a new account pays with work");
-    let nonce = pow::solve(
+    let found = pow::solve(
         &pow::data_hash(&account.address(), &position.previous_hash),
         work.difficulty,
         0,
         thread::available_parallelism().map_or(1, |threads| threads.get()),
         Instant::now() + Duration::from_secs(1800),
-    )
-    .expect("the work is found in time");
+    );
+    assert!(found.difficulty >= work.difficulty, "not found in time");
     let template = Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, data);
     let block = account
-        .sign(template.with_work(work.fused, work.difficulty, nonce))
+        .sign(template.with_work(work.fused, work.difficulty, found.nonce))
         .unwrap();
     client.publish(&block).unwrap();
     for _ in 0..60 {

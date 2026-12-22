@@ -26,10 +26,20 @@ use super::{Address, Hash};
 /// The difficulty that buys one unit of plasma.
 pub const DIFFICULTY_PER_PLASMA: u64 = 1500;
 
-/// The most work the engine does for one block, about 667,000 plasma. On one
-/// core that is several minutes; the runtime spreads the search over all
-/// cores.
+/// The most work the engine asks for in one block, about 667,000 plasma. On
+/// one core that is several minutes; the runtime spreads the search over all
+/// cores. An Unlock whose `t` is out may ask for more, and any block for the
+/// little more that takes the place of one that asked for this much.
 pub const MAX_DIFFICULTY: u64 = 1_000_000_000;
+
+/// The most difficulty that a go-zenon node takes in one block
+/// ([`dp.go` at e4d3b59](https://github.com/zenon-network/go-zenon/blob/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254/dp/dp.go)).
+/// No search comes near it.
+pub const NODE_LIMIT: u64 = 210_000_000_000 * DIFFICULTY_PER_PLASMA;
+
+/// What a block keeps back of its nonce's worth, enough for 16 more blocks at
+/// its place ([`Work::named`]).
+const KEPT_BACK: u64 = 16 * DIFFICULTY_PER_PLASMA;
 
 /// The hash the work commits to: the issuer and its previous block.
 pub fn data_hash(address: &Address, previous: &Hash) -> Hash {
@@ -55,6 +65,40 @@ pub fn meets(nonce: &[u8; 8], data: &Hash, difficulty: u64) -> bool {
     prefix(nonce, data) >= threshold(difficulty)
 }
 
+/// A nonce, and the most difficulty that it meets.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Work {
+    pub difficulty: u64,
+    pub nonce: [u8; 8],
+}
+
+impl Work {
+    /// What `nonce` is worth on `data`.
+    pub fn on(nonce: [u8; 8], data: &Hash) -> Self {
+        let difficulty = most(prefix(&nonce, data));
+        Self { difficulty, nonce }
+    }
+
+    /// The same work as a block names it, in whole units of plasma. A nonce is
+    /// often worth more than its search asked for, and that costs nothing.
+    /// [`KEPT_BACK`] stays unnamed, unless the block needs it to reach `least`:
+    /// the next blocks at the same place can then each pay a little more
+    /// without another search.
+    pub fn named(self, least: u64) -> Self {
+        let most = self.difficulty.saturating_sub(KEPT_BACK).min(NODE_LIMIT);
+        let whole = most - most % DIFFICULTY_PER_PLASMA;
+        let difficulty = whole.max(least);
+        Self { difficulty, ..self }
+    }
+}
+
+/// The most difficulty that a digest with this prefix meets, the inverse of
+/// [`threshold`].
+fn most(prefix: u64) -> u64 {
+    let whole = 1u128 << 64;
+    u64::try_from(whole / (whole - u128::from(prefix))).unwrap_or(u64::MAX)
+}
+
 fn prefix(nonce: &[u8; 8], data: &Hash) -> u64 {
     let digest = Sha3_256::new()
         .chain_update(nonce)
@@ -70,54 +114,49 @@ fn prefix(nonce: &[u8; 8], data: &Hash) -> u64 {
 /// millisecond in a release build, and well within a second in a debug one.
 const CLOCK_EVERY: u64 = 1 << 10;
 
-/// Find a nonce that meets `difficulty` on `data` before `deadline`. The
-/// search counts up from `start` on `threads` threads, at least one, and
-/// encodes each count little-endian as the nonce. `None` once the deadline
-/// passes. Each count succeeds with the same chance whatever came before,
-/// so a search that starts again elsewhere, from a fresh random `start`,
-/// expects to take no longer than one that went on.
-pub fn solve(
-    data: &Hash,
-    difficulty: u64,
-    start: u64,
-    threads: usize,
-    deadline: Instant,
-) -> Option<[u8; 8]> {
+/// Search for a nonce that meets `difficulty` on `data`, until one is found
+/// or `deadline` passes. The result is the best nonce tried, which in the
+/// second case meets less. The search counts up from `start` on `threads`
+/// threads, at least one, and encodes each count little-endian as the nonce.
+/// Each count succeeds with the same chance whatever came before, so a search
+/// that starts again elsewhere, from a fresh random `start`, expects to take
+/// no longer than one that went on.
+pub fn solve(data: &Hash, difficulty: u64, start: u64, threads: usize, deadline: Instant) -> Work {
     let lanes = u64::try_from(threads.max(1)).unwrap_or(1);
     let target = threshold(difficulty);
     // Set once a thread finds a nonce or sees the deadline pass.
     let stop = AtomicBool::new(false);
-    thread::scope(|scope| {
+    let (_, count) = thread::scope(|scope| {
         let workers: Vec<_> = (0..lanes)
             .map(|lane| {
                 let stop = &stop;
                 scope.spawn(move || {
                     let mut count = start.wrapping_add(lane);
+                    let mut best = (0, count);
                     let mut tried = 0u64;
                     loop {
-                        let nonce = count.to_le_bytes();
-                        if prefix(&nonce, data) >= target {
+                        let reached = prefix(&count.to_le_bytes(), data);
+                        best = best.max((reached, count));
+                        tried += 1;
+                        if reached >= target
+                            || tried.is_multiple_of(CLOCK_EVERY) && Instant::now() >= deadline
+                        {
                             stop.store(true, Ordering::Relaxed);
-                            return Some(nonce);
                         }
                         if stop.load(Ordering::Relaxed) {
-                            return None;
-                        }
-                        tried += 1;
-                        if tried.is_multiple_of(CLOCK_EVERY) && Instant::now() >= deadline {
-                            stop.store(true, Ordering::Relaxed);
-                            return None;
+                            return best;
                         }
                         count = count.wrapping_add(lanes);
                     }
                 })
             })
             .collect();
-        workers
+        let best = workers
             .into_iter()
-            .filter_map(|worker| worker.join().expect("a work thread does not panic"))
-            .next()
-    })
+            .map(|worker| worker.join().expect("a work thread does not panic"));
+        best.max().expect("there is at least one thread")
+    });
+    Work::on(count.to_le_bytes(), data)
 }
 
 #[cfg(test)]
@@ -188,25 +227,62 @@ mod tests {
         let data = data_hash(&[7; 20], &[9; 32]);
         let later = || Instant::now() + std::time::Duration::from_secs(600);
         for threads in [1, 3] {
-            let nonce = solve(&data, 50_000, 0, threads, later()).unwrap();
+            let nonce = solve(&data, 50_000, 0, threads, later()).nonce;
             assert!(meets(&nonce, &data, 50_000), "{threads} threads");
             assert!(meets(&nonce, &data, 0));
         }
-        let nonce = solve(&data, 1 << 20, 0, 4, later()).unwrap();
+        let nonce = solve(&data, 1 << 20, 0, 4, later()).nonce;
         assert!(meets(&nonce, &data, 1 << 20));
         let mut nonces = (0..64u64).map(|count| count.to_le_bytes());
         assert!(nonces.any(|nonce| !meets(&nonce, &data, 1 << 20)));
     }
 
+    /// The difficulty that a nonce is worth, and not one more.
+    #[test]
+    fn work_is_worth_the_most_difficulty_that_it_meets() {
+        assert_eq!([0, 1, 1 << 63, 3 << 62].map(most), [1, 1, 2, 4]);
+        assert_eq!([(3 << 62) - 1, u64::MAX - 1].map(most), [3, 1 << 63]);
+        assert_eq!(most(u64::MAX), u64::MAX);
+        let data = data_hash(&[7; 20], &[9; 32]);
+        for count in 0..64u64 {
+            let Work { difficulty, nonce } = Work::on(count.to_le_bytes(), &data);
+            assert!(meets(&nonce, &data, difficulty));
+            assert!(!meets(&nonce, &data, difficulty + 1));
+        }
+    }
+
+    /// A block names whole units of plasma, not quite all that its nonce is
+    /// worth, and no more than a node takes. The rest is there for a block
+    /// that needs it.
+    #[test]
+    fn work_is_named_in_whole_units_of_plasma() {
+        let named = |difficulty, least| {
+            let nonce = [7; 8];
+            let work = Work { difficulty, nonce }.named(least);
+            assert_eq!(work.nonce, nonce);
+            work.difficulty
+        };
+        assert_eq!(
+            [0, 24_000, 25_499, 25_500].map(|worth| named(worth, 0)),
+            [0, 0, 0, 1_500]
+        );
+        assert_eq!(named(30_000_000, 0), 29_976_000);
+        assert_eq!(named(30_000_000, 29_000_000), 29_976_000);
+        assert_eq!(named(30_000_000, 29_998_500), 29_998_500);
+        assert_eq!(named(u64::MAX, 0), NODE_LIMIT);
+    }
+
     /// A search stops at its deadline: work a block cannot get in time
-    /// does not hold up the round.
+    /// does not hold up the round. What it found by then is the best of all
+    /// that it tried.
     #[test]
     fn a_search_stops_at_its_deadline() {
         let data = data_hash(&[7; 20], &[9; 32]);
         let started = Instant::now();
-        for threads in [1, 3] {
-            assert_eq!(solve(&data, u64::MAX, 0, threads, Instant::now()), None);
-        }
+        let search = |threads| solve(&data, u64::MAX, 5, threads, started);
+        let tried = (5..5 + CLOCK_EVERY).map(|count| Work::on(count.to_le_bytes(), &data));
+        assert_eq!(search(1), tried.max().unwrap());
+        assert!(search(3).difficulty >= CLOCK_EVERY / 16);
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }

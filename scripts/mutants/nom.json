@@ -61,8 +61,8 @@
   {
    "id": "N10 the next height not the frontier's plus one",
    "file": "src/nom/client.rs",
-   "old": "frontier.height.checked_add(1)",
-   "new": "frontier.height.checked_add(0)"
+   "old": "(hash, height.checked_add(1)",
+   "new": "(hash, height.checked_add(0)"
   },
   {
    "id": "N11 a new account's first block at height 0",
@@ -103,8 +103,8 @@
   {
    "id": "N17 no fused margin",
    "file": "src/nom/client.rs",
-   "old": ".saturating_mul(2)",
-   "new": ".saturating_mul(1)"
+   "old": "self.available.min(self.required_fused.saturating_mul(2))",
+   "new": "self.available.min(self.required_fused)"
   },
   {
    "id": "N18 work above the budget",

@@ -26,9 +26,9 @@ The script refuses to run in a working tree with changes, so a restore never ove
 
 | List | Area | Mutants | Caught at first | Caught now | Left | Tests added in |
 | --- | --- | --- | --- | --- | --- | --- |
-| `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 49 | 40 | 49 | 0 | #127 |
+| `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 51 | 42 | 51 | 0 | #127 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped, the funding lookup | 112 | 89 | 111 | 1 | #130 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped, the funding lookup | 118 | 93 | 117 | 1 | #130 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -44,11 +44,12 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
-| | | 462 | 293 | 448 | 14 | |
+| `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim | 97 | 95 | 97 | 0 | #156 |
+| | | 567 | 394 | 553 | 14 | |
 
 ## What the sweeps found
 
-None of the misses was a bug in the engine. Each was a guard no test depended on.
+None of the misses was a bug in a published engine. Each was a guard no test depended on.
 
 The most important:
 - **v1b's NoM entry check:** no test changed v1b's NoM entry, so `v1b::entry_matches` could have dropped any of its eight fields unseen. Alice's Unlock of that entry reveals `t`.
@@ -60,12 +61,16 @@ The most important:
 - **The journal's limits:** no test wrote a record or a journal past its size limit, opened a journal over its limit, or wrote after a write whose outcome was unknown. Without its first privacy check, opening a journal that others can read would still have refused it, but only after truncating an interrupted write at its end.
 - **The hold after a deeper reorganization:** the rule and the check of the notes each had a test, but no test sent a Create through both. Without the hold, a party would have locked its funds on a chain that had just proved less final than agreed.
 - **A dropped send's replacement:** no test let the dropped block come back with another block of the account on top of it. A replacement built on that one would have executed too.
+- **A bid above another send:** no test needed the rule that a bid leaves the place of another send alone, since both were due for one in the same momentum. The rule was wrong too. It held back a Reclaim above an Unlock whose entry had expired, and Bob's Unlock above his Reclaim. Now a bid is for the Unlock first, and a send that the session no longer wants is only in the way (`Runtime::bidder`). The code was not published yet.
+- **An entry that is gone:** the runtime reads the confirmation of a party's own sends before it reports an entry as gone. No test noticed when it did not: Bob's Reclaim came first in a round, which hid it. Once the Reclaim had moved to the end, 40,000 random schedules of the v1b model found a Bob who waited for an Unlock for good. The engine has the step, and the models had left it out. They have it now, and a test of the runtime needs it (#156).
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
 - **A node's answers:** no test gave the parsers of hex, Bech32 or amount fields a malformed value. Without the bound on its digits, the amount 2^256 + 1 would have read as 1. Nor did a test refuse an answer with another HTTP status or JSON-RPC version, or a genesis momentum at another height.
 
 Some tests did not reach the check they named:
 - The FIFO in the passphrase test had mode 0644, so the permission check refused it before the file-type check.
 - Two HTTP framing cases lacked a body. Without the rule they named, each still failed, for the missing body.
+
+Two loops in the tests of dropped sends had no limit. Under mutant RG68, which leaves the node's taking of an Unlock out of the journal, one of them never ended. The script stopped waiting after half an hour, but the test ran on. Both loops now have a limit, and the script stops a test that hangs.
 
 ## What is left
 

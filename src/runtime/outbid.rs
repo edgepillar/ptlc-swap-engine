@@ -1,0 +1,638 @@
+//! A NoM send that the momentums pass over.
+//!
+//! On a network with dynamic plasma, whoever fills the momentums decides what
+//! a block has to pay ([`crate::nom::plasma`]), and has the plasma back once
+//! the blocks are confirmed. Bob could so keep Alice's Unlock waiting until
+//! his entry expires. By then it has shown him `t`: he would take her leg
+//! with it, and reclaim his own. Alice could do the same to his Unlock.
+//!
+//! So an Unlock pays with nearly all the fused plasma of its account from the
+//! start ([`must_not_wait`]), and with proof of work if that is less than
+//! twice the price. Once `t` is out, it goes out as soon as it pays the price,
+//! and pays more as the search goes on ([`Hurry`]).
+//!
+//! And no send waits as it is while the account can pay more. Once enough
+//! momentums have passed it over ([`Wait::over`]), the party signs another
+//! block for the same call that does, twice as much if the account can
+//! ([`plasma::outbid`]), and again if that one waits too. If those momentums
+//! were not full, a little more will do ([`plasma::just_above`]).
+//!
+//! The new block takes the place of the lowest block of the account that
+//! waits, and so does an Unlock's first one. A pillar takes an account's
+//! blocks in their order, so the lowest one holds up all the others. The new
+//! block and every one from that height on exclude each other: at most one
+//! block of the send can execute. If one that it replaced is confirmed all
+//! the same, the session goes on with that one
+//! ([`Event::Restored`](crate::session::Event::Restored)).
+
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use super::{
+    Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, nodes, short,
+    wire_form,
+};
+use crate::{
+    nom::{
+        Hash, PTLC_CONTRACT,
+        block::{SignedBlock, Template, USER_SEND},
+        client::{self, ObservedBlock, PlasmaQuote},
+        encode,
+        plasma::{self, Payment, Prices, Rival},
+        pow,
+    },
+    session::{Action, Intent, Publish, Role, journal::PreparedSend},
+};
+
+/// How many momentums may pass over a block that the node holds before the
+/// party pays more. The first of them can be older than the block.
+const OUTBID_AFTER: u64 = 3;
+
+/// How the block of a send waits, as far as a bid for it depends on that.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Wait {
+    /// The send is an Unlock whose `t` is out ([`Runtime::hurries`]).
+    pub(crate) urgent: bool,
+    /// How many momentums have passed over the block.
+    pub(crate) passed: u64,
+    /// The prices have risen, as they do when momentums are full.
+    pub(crate) risen: bool,
+    /// The block pays less than twice the price.
+    pub(crate) weak: bool,
+    /// The bids in a row that the node refused or did not answer.
+    pub(crate) refused: u32,
+    /// The bids in a row that paid only a little more.
+    pub(crate) offers: u32,
+}
+
+impl Wait {
+    /// Why it is time for a bid, if it is.
+    ///
+    /// Each refused bid and each offer for a little more leaves records in the
+    /// journal. So the wait after one is twice as long each time, up to 32
+    /// times as long. The first three offers follow each other soon: more than
+    /// one block can be lost.
+    pub(crate) fn over(self) -> Option<Why> {
+        let after = |first: u64, times: u32| self.passed >= first << times.min(5);
+        let next = match self.refused {
+            0 => true,
+            refused if self.urgent => after(1, refused - 1),
+            refused => after(OUTBID_AFTER, refused),
+        };
+        if !next {
+            return None;
+        }
+        let times = self.offers.saturating_sub(2);
+        let stuck = after(OUTBID_AFTER, times).then_some(Why::Stuck);
+        if !self.urgent {
+            // One bid for twice as much after the other soon asks for more
+            // than the account has.
+            let outpaid = after(OUTBID_AFTER, 0).then_some(Why::Outpaid);
+            return if self.risen { outpaid } else { stuck };
+        }
+        stuck.or(match self {
+            // A momentum that passes over a block because others pay more is
+            // full, and raises the prices. Otherwise the block may only have
+            // come too late for it.
+            Self {
+                risen: true,
+                passed: 1..,
+                ..
+            } => Some(Why::Outpaid),
+            Self { weak: true, .. } => Some(Why::Weak),
+            // The bid that got no further was an offer.
+            Self { refused: 1.., .. } => Some(Why::Stuck),
+            _ => None,
+        })
+    }
+}
+
+/// The most work that a block may ask for: what the engine waits for, or
+/// whatever is found in time for an Unlock that `hurries`.
+pub(super) fn most_work(hurries: bool) -> u64 {
+    match hurries {
+        true => pow::NODE_LIMIT,
+        false => pow::MAX_DIFFICULTY,
+    }
+}
+
+/// Why a block is to take the place of the lowest one that waits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Why {
+    /// It is an Unlock's first.
+    First,
+    /// The Unlock pays less than twice the price.
+    Weak,
+    /// Full momentums have passed over the send.
+    Outpaid,
+    /// It has waited for so long that something else may be wrong too: other
+    /// nodes may not have it. They take any block that they do not know, so
+    /// one that pays a little more is an offer to them.
+    Stuck,
+}
+
+/// Whether a send has to be confirmed in time once it is out. Alice's Unlock
+/// shows `t`, and Bob needs his before the long leg expires. Its account has
+/// the fused plasma back with the momentum that confirms the send. So the
+/// send can pay as much as the account has at once, and whoever wants to hold
+/// it back has to pay more than that from the first momentum on, unless a
+/// block that pays less waits below it. The other sends lock or return funds
+/// of their own account: one that waits costs time only.
+pub(super) fn must_not_wait(intent: Intent) -> bool {
+    matches!(intent, Intent::UnlockLong | Intent::UnlockShort)
+}
+
+/// Whether a send takes back an entry of its own. That has no deadline, so
+/// an Unlock goes first.
+pub(super) fn reclaims(intent: Intent) -> bool {
+    matches!(intent, Intent::ReclaimLong | Intent::ReclaimShort)
+}
+
+/// How a block waits for its proof of work when it is for an Unlock whose `t`
+/// is out. The first one goes out as soon as it pays the price. The search
+/// for more goes on while it waits, and each better block takes its place
+/// ([`Runtime::outbid`]).
+#[derive(Clone, Copy)]
+pub(super) struct Hurry {
+    /// Its base plasma.
+    pub(super) base: u64,
+    /// What it has to pay more than, if it takes the place of another block.
+    pub(super) rival: Option<Rival>,
+    /// If the Unlock is out already, how long a search may look for all the
+    /// work that is asked for. The most that it finds is enough after that.
+    pub(super) limit: Option<Duration>,
+}
+
+/// How long a search may look for a better block for such an Unlock, `left`
+/// seconds before its entry expires: a quarter of that. The rest is for the
+/// momentums.
+pub(crate) fn patience(left: i64) -> Duration {
+    Duration::from_secs(u64::try_from(left).unwrap_or(0)) / 4
+}
+
+/// What the engine reads of a block that waits.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Paid {
+    previous_hash: String,
+    fused_plasma: u64,
+    difficulty: u64,
+    base_plasma: u64,
+}
+
+fn paid(block: &ObservedBlock) -> Option<Paid> {
+    serde_json::from_str(block.json.get()).ok()
+}
+
+/// The blocks of an account that no momentum has confirmed.
+struct Waiting {
+    /// The account's newest confirmed block and its height, if it has one.
+    below: Option<(Hash, u64)>,
+    /// The lowest first.
+    blocks: Vec<ObservedBlock>,
+}
+
+impl Waiting {
+    /// From the top `page` of the account's chain, the lowest block first.
+    /// `None` if the page is no chain, which the account may have changed
+    /// under the node's answer, or if it ends above the confirmed blocks.
+    fn from_page(mut page: Vec<ObservedBlock>) -> Option<Self> {
+        for pair in page.windows(2) {
+            let linked = paid(&pair[1])?.previous_hash == encode::hex(&pair[0].hash);
+            if !linked || pair[1].height != pair[0].height.checked_add(1)? {
+                return None;
+            }
+        }
+        let confirmed = page.iter().rposition(|block| block.confirmation.is_some());
+        let blocks = page.split_off(confirmed.map_or(0, |index| index + 1));
+        let below = page.last().map(|block| (block.hash, block.height));
+        let whole = below.is_some() || blocks.first().is_none_or(|block| block.height == 1);
+        whole.then_some(Self { below, blocks })
+    }
+
+    fn hashes(&self) -> impl Iterator<Item = Hash> {
+        self.blocks.iter().map(|block| block.hash)
+    }
+
+    /// The lowest block, which a bid has to pay more than.
+    fn rival(&self) -> Option<Rival> {
+        let paid = paid(self.blocks.first()?)?;
+        Some(Rival {
+            payment: Payment {
+                fused: paid.fused_plasma,
+                difficulty: paid.difficulty,
+            },
+            base: paid.base_plasma,
+        })
+    }
+
+    /// Whether the block `hash` is here and has less proof of work than twice
+    /// the price asks for besides its fused plasma: that is not found yet, or
+    /// the price has risen.
+    fn lacks_work(&self, hash: &Hash, prices: Prices) -> bool {
+        let block = self.blocks.iter().find(|block| block.hash == *hash);
+        block.and_then(paid).is_some_and(|paid| {
+            let (base, fused) = (paid.base_plasma, paid.fused_plasma);
+            plasma::twice_the_price(prices, base, fused, pow::NODE_LIMIT)
+                .is_some_and(|asked| paid.difficulty < asked.difficulty)
+        })
+    }
+
+    /// The fused plasma that the account has back once another block takes
+    /// the place of the lowest one: that of every block here.
+    fn fused(&self) -> Option<u64> {
+        self.blocks.iter().try_fold(0u64, |sum, block| {
+            sum.checked_add(paid(block)?.fused_plasma)
+        })
+    }
+}
+
+impl<T: Transport> Runtime<T> {
+    /// Replace the block of `send`, which the node holds, by one that pays
+    /// more, once it has waited for long enough ([`Wait::over`]).
+    ///
+    /// The caller has found no other block of the send in the node, and has
+    /// made the checks of a send that goes out again. `pays_back` says that
+    /// the contract would refuse the send and pay it back.
+    pub(super) fn outbid(
+        &mut self,
+        publish: Publish,
+        send: &PreparedSend,
+        pays_back: bool,
+        now: i64,
+    ) -> Result<bool, RuntimeError> {
+        let (intent, old) = (publish.intent(), send.hash);
+        let head = self.nodes.nom()?.frontier_momentum()?;
+        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+        let follows = nodes::follows(&self.terms, chain_time, later(now, self.round_started));
+        let urgent = self.hurries(publish);
+        let attempt = self.attempt(intent, old);
+        let (refused, offers) = (attempt.refused_bids, attempt.offers);
+        // A node that is behind may not know the momentum that has it. So its
+        // momentums do not count. An Unlock that pays too little searches on
+        // all the same.
+        let since = attempt.held_at.unwrap_or(head.height).min(head.height);
+        attempt.held_at = follows.then_some(since);
+        let passed = if follows { head.height - since } else { 0 };
+        let wait = |weak| Wait {
+            urgent,
+            passed,
+            risen: head.prices.risen(),
+            weak,
+            refused,
+            offers,
+        };
+        // Most sends need no closer look.
+        if wait(urgent).over().is_none() {
+            return Ok(false);
+        }
+        let waiting = self.waiting()?;
+        let lacks_work = |waiting: &Waiting| waiting.lacks_work(&old, head.prices);
+        let weak = urgent && waiting.as_ref().is_some_and(lacks_work);
+        let Some(why) = wait(weak).over() else {
+            return Ok(false);
+        };
+        // A search for proof of work that did not finish goes on in the next
+        // round.
+        let bid = self.bid(publish, why, Some(send), waiting, pays_back, now)?;
+        let Some((block, payment)) = bid else {
+            if why == Why::Stuck || !urgent {
+                self.attempt(intent, old).held_at = Some(head.height);
+            }
+            return Ok(false);
+        };
+        let (hash, signed) = (block.hash(), wire_form(&block)?);
+        // The answer to an earlier bid was lost, or the process stopped before
+        // it published that one, and no momentum has come since. It is this
+        // block, and the journal has it.
+        if send.earlier.iter().any(|(earlier, _)| *earlier == hash) {
+            self.notes
+                .push(format!("publishing {intent:?} {} again", short(&hash)));
+            self.submit(intent, &signed, now)?;
+            return Ok(false);
+        }
+        self.notes.push(format!(
+            "{}: paying more, fused plasma {} and proof of work of difficulty {}",
+            match why {
+                Why::Weak | Why::First => format!("{intent:?} pays less than twice the price"),
+                _ => format!("{passed} momentums passed {intent:?} over"),
+            },
+            payment.fused,
+            payment.difficulty
+        ));
+        let changed = self.replace(intent, old, (hash, signed), "waiting", now)?;
+        let attempt = self.attempt(intent, hash);
+        attempt.refused_bids = match attempt.refused > 0 || attempt.unanswered {
+            true => refused + 1,
+            false => 0,
+        };
+        attempt.offers = match why {
+            Why::Stuck => offers + 1,
+            _ => 0,
+        };
+        Ok(changed)
+    }
+
+    /// A block for `publish`, and what it pays, that takes the place of every
+    /// block of the account that waits, the one of `send` among them. `None`
+    /// if there is nothing to take, or nothing to take it with. `waiting` has
+    /// just been read. An Unlock's first block comes without `send`.
+    ///
+    /// It is built on the newest confirmed block, which the block of `send` is
+    /// built on too, directly or not. No block of a send is built on another
+    /// block of it. So none is below the new one either.
+    fn bid(
+        &mut self,
+        publish: Publish,
+        why: Why,
+        send: Option<&PreparedSend>,
+        waiting: Option<Waiting>,
+        pays_back: bool,
+        now: i64,
+    ) -> Result<Option<(SignedBlock, Payment)>, RuntimeError> {
+        let intent = publish.intent();
+        let Some(waiting) = waiting else {
+            return Ok(None);
+        };
+        // The bid acknowledges this momentum, and has the plasma that the
+        // account has as of it. A later one that takes one of these blocks
+        // gives more back, and then the bid is dropped.
+        let head = self.nodes.nom()?.frontier_momentum()?;
+        // Otherwise a momentum has the block and it is not deep enough yet, or
+        // another send goes first.
+        if send.is_some_and(|send| self.bidder(&waiting) != Some(send.hash))
+            || (reclaims(intent) && self.unlock_to_come()?)
+        {
+            return Ok(None);
+        }
+        // The caller has just looked before the first block of a send.
+        if send.is_some() && !pays_back && self.reorganization_holds(publish)? {
+            return Ok(None);
+        }
+
+        let (amount, token, data) = self.nom_call(publish)?;
+        let address = self.keys.account().address();
+        let quote = self
+            .nodes
+            .nom()?
+            .plasma_quote(&address, USER_SEND, &PTLC_CONTRACT, &data)?;
+        let hurries = self.hurries(publish);
+        let most = most_work(hurries);
+        let rival = waiting.rival();
+        // What a block for an Unlock has to pay more than.
+        let floor = rival.map(|rival| match why {
+            Why::Weak | Why::Outpaid => rival.with_gain(),
+            Why::First | Why::Stuck => rival,
+        });
+        let payment = rival.zip(waiting.fused()).and_then(|(rival, fused)| {
+            let quote = PlasmaQuote {
+                available: quote.available.saturating_add(fused),
+                ..quote
+            };
+            let unlocks = must_not_wait(intent);
+            let least =
+                |paid: &Payment| plasma::least_work(head.prices, quote.base, paid.fused, floor);
+            // Nobody pays more than this one. A little more will do, and leaves
+            // the others their plasma.
+            if why == Why::Stuck && !head.prices.risen() {
+                let above = plasma::just_above(head.prices, quote.base, quote.available, rival)?;
+                let usual = if unlocks { quote.all_but_one_more() } else { 0 };
+                let fused = above.fused.max(usual);
+                let paid = Payment { fused, ..above };
+                let difficulty = least(&paid)?;
+                return Some(Payment { difficulty, ..paid });
+            }
+            if !unlocks {
+                return plasma::outbid(head.prices, quote.base, quote.available, most, rival);
+            }
+            let enough = |paid: &Payment| least(paid).is_some_and(|least| paid.difficulty >= least);
+            let twice_as_much = || quote.in_full(head.prices, most, Some(rival)).filter(enough);
+            match why {
+                // It is out sooner with twice the price than with twice as much
+                // as the other one pays.
+                Why::First | Why::Weak => {
+                    let twice_the_price = quote.in_full(head.prices, most, None);
+                    twice_the_price.filter(enough).or_else(twice_as_much)
+                }
+                Why::Outpaid | Why::Stuck => twice_as_much(),
+            }
+        });
+        let Some(payment) = payment else {
+            if send.is_some() {
+                self.notes.push(format!(
+                    "{intent:?} waits for a momentum, and the account cannot pay more for it: fuse QSR for the account"
+                ));
+            }
+            return Ok(None);
+        };
+        let hurry = hurries.then(|| Hurry {
+            base: quote.base,
+            rival: floor,
+            limit: send.map(|_| self.patience(publish, now)),
+        });
+        let position = client::position_on(self.terms.chain_id(), &head, waiting.below)?;
+        let unpaid = Template::send(position, PTLC_CONTRACT, amount, token, data);
+        let block = self.sign_paid(unpaid, payment, !reclaims(intent), hurry)?;
+        let payment = Payment {
+            difficulty: block.template().difficulty,
+            ..payment
+        };
+
+        // The search for its proof of work can take a while. By now, a
+        // momentum may have one of these blocks, or the node another one.
+        let after = self.waiting()?;
+        if !after.is_some_and(|after| after.hashes().eq(waiting.hashes())) {
+            self.notes.push(format!(
+                "the account changed while a block that pays more for {intent:?} was built"
+            ));
+            return Ok(None);
+        }
+        if let Some(reason) = self.chain_objects(publish, now)? {
+            self.notes.push(format!(
+                "dropped a block that pays more for {intent:?}: {reason}"
+            ));
+            return Ok(None);
+        }
+        Ok(Some((block, payment)))
+    }
+
+    /// The send in `waiting` that a bid is for: the Unlock, if one is there,
+    /// and otherwise the lowest. The bid takes the lowest place, and the
+    /// other sends are then built on it again. A send that the session no
+    /// longer wants out, as an Unlock past its entry's expiry, is only in the
+    /// way.
+    fn bidder(&self, waiting: &Waiting) -> Option<Hash> {
+        let actions = self.session().actions();
+        let wanted = |intent: Intent| {
+            actions.iter().any(
+                |action| matches!(action, Action::Publish(publish) if publish.intent() == intent),
+            )
+        };
+        let sends = self.journal.prepared_sends();
+        let ours: Vec<_> = waiting
+            .hashes()
+            .filter_map(|hash| sends.iter().find(|send| send.hash == hash))
+            .filter(|send| wanted(send.intent))
+            .collect();
+        let unlock = ours.iter().find(|send| must_not_wait(send.intent));
+        unlock.or(ours.first()).map(|send| send.hash)
+    }
+
+    /// An Unlock's first block in the place of the blocks of the account that
+    /// wait, as a Reclaim. On top of them it would be passed over with them,
+    /// and it would lack their plasma. `None` if nothing waits, or if the
+    /// account cannot pay more than what does.
+    pub(super) fn below_the_others(
+        &mut self,
+        publish: Publish,
+        now: i64,
+    ) -> Result<Option<(SignedBlock, Vec<u8>)>, RuntimeError> {
+        if !must_not_wait(publish.intent()) {
+            return Ok(None);
+        }
+        let waiting = self.waiting()?;
+        let waiting = waiting.filter(|waiting| !waiting.blocks.is_empty());
+        let bid = self.bid(publish, Why::First, None, waiting, false, now)?;
+        let Some((block, _)) = bid else {
+            return Ok(None);
+        };
+        let signed = wire_form(&block)?;
+        Ok(Some((block, signed)))
+    }
+
+    /// Whether `publish` is an Unlock whose `t` is out ([`Hurry`]).
+    pub(super) fn hurries(&self, publish: Publish) -> bool {
+        must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())
+    }
+
+    /// [`patience`], for the entry that `publish` unlocks.
+    fn patience(&self, publish: Publish, now: i64) -> Duration {
+        let Publish::Unlock { leg, .. } = publish else {
+            return Duration::ZERO;
+        };
+        let now = later(now, self.round_started);
+        patience(entry_expiry(&self.terms, leg).saturating_sub(now))
+    }
+
+    /// Whether the session asks for an Unlock that the node does not hold:
+    /// its proof of work is not found yet, or a reorganization dropped it. A
+    /// Reclaim waits for it. It would take the lower place, and plasma that
+    /// the Unlock pays with.
+    pub(super) fn unlock_to_come(&self) -> Result<bool, RuntimeError> {
+        let sends = self.journal.prepared_sends();
+        for action in self.session().actions() {
+            let Action::Publish(publish) = action else {
+                continue;
+            };
+            let intent = publish.intent();
+            if !must_not_wait(intent) {
+                continue;
+            }
+            let held = match sends.iter().find(|send| send.intent == intent) {
+                Some(send) => send.confirmed || self.holds(&send.hash)?,
+                None => false,
+            };
+            if !held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The blocks of this account that no momentum has confirmed, as the
+    /// node holds them.
+    fn waiting(&self) -> Result<Option<Waiting>, RuntimeError> {
+        let address = self.keys.account().address();
+        let node = self.nodes.nom()?;
+        let Some(top) = node.frontier_account_block(&address)? else {
+            return Ok(None);
+        };
+        let start = top.height.saturating_sub(SCAN_PAGE - 1).max(1);
+        let page = node.account_blocks_by_height(&address, start, SCAN_PAGE)?;
+        Ok(Waiting::from_page(page))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, value::to_raw_value};
+
+    use super::*;
+    use crate::nom::client::Confirmation;
+
+    fn hash(height: u64) -> Hash {
+        [height as u8; 32]
+    }
+
+    /// The account's blocks at `heights`, each on the one below. The first
+    /// `confirmed` have a momentum.
+    fn page(heights: std::ops::Range<u64>, confirmed: usize) -> Vec<ObservedBlock> {
+        heights
+            .enumerate()
+            .map(|(index, height)| ObservedBlock {
+                hash: hash(height),
+                height,
+                confirmation: (index < confirmed).then_some(Confirmation {
+                    confirmations: 1,
+                    momentum_height: 10,
+                    momentum_hash: [0x10; 32],
+                    momentum_timestamp: 1_000,
+                }),
+                json: to_raw_value(&json!({"previousHash": encode::hex(&hash(height - 1)),
+                    "fusedPlasma": 100 * height, "difficulty": height, "basePlasma": 21_000}))
+                .unwrap(),
+            })
+            .collect()
+    }
+
+    fn read(page: Vec<ObservedBlock>) -> Option<(Option<u64>, Vec<u64>)> {
+        let waiting = Waiting::from_page(page)?;
+        let below = waiting.below.map(|(below, height)| {
+            assert_eq!(below, hash(height));
+            height
+        });
+        let blocks = waiting.blocks.iter().map(|block| block.height);
+        Some((below, blocks.collect()))
+    }
+
+    /// The bid is built on the newest confirmed block. An account whose
+    /// blocks all wait begins with it. A page that does not reach down to a
+    /// confirmed block does not say what is below.
+    #[test]
+    fn the_blocks_that_wait_are_above_the_newest_confirmed_one() {
+        assert_eq!(read(page(5..9, 2)), Some((Some(6), vec![7, 8])));
+        assert_eq!(read(page(5..9, 4)), Some((Some(8), vec![])));
+        assert_eq!(read(page(1..4, 0)), Some((None, vec![1, 2, 3])));
+        assert_eq!(read(page(2..4, 0)), None);
+        assert_eq!(read(Vec::new()), Some((None, vec![])));
+    }
+
+    /// The account can change while the node answers. Blocks of two chains
+    /// say nothing about what is below what.
+    #[test]
+    fn a_page_of_two_chains_is_not_read() {
+        let mut gap = page(5..9, 1);
+        gap.remove(2);
+        assert_eq!(read(gap), None);
+        let mut other = page(5..9, 1);
+        other[1].hash = [0x99; 32];
+        assert_eq!(read(other), None);
+        let mut twice = page(5..9, 1);
+        twice[3].height = 7;
+        assert_eq!(read(twice), None);
+    }
+
+    /// The bid has to beat the lowest block, and the plasma of all of them
+    /// is there for it.
+    #[test]
+    fn a_bid_has_the_plasma_of_every_block_it_takes_the_place_of() {
+        let waiting = Waiting::from_page(page(5..9, 1)).unwrap();
+        assert_eq!(waiting.fused(), Some(600 + 700 + 800));
+        let rival = waiting.rival().unwrap();
+        assert_eq!((rival.payment.fused, rival.payment.difficulty), (600, 6));
+        assert_eq!(rival.base, 21_000);
+        let none = Waiting::from_page(page(5..9, 4)).unwrap();
+        assert_eq!((none.fused(), none.rival()), (Some(0), None));
+    }
+}

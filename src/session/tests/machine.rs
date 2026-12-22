@@ -645,6 +645,27 @@ fn bob_reclaims_unless_an_unlock_was_confirmed_in_time() {
     );
 }
 
+/// Bob looks for Alice's Unlock, and answers it, before he reclaims: only the
+/// answer has a deadline. After a long stop, her Unlock may already have taken
+/// the entry.
+#[test]
+fn bob_answers_alice_s_unlock_before_he_reclaims() {
+    let from = agreement().reclaim_from(LegId::Short);
+    let late = tick(&advanced(Role::Bob, 7), from);
+    let place = |bob: &Session, wanted: &dyn Fn(&Action) -> bool| {
+        let actions = bob.actions();
+        actions.iter().position(wanted).unwrap()
+    };
+    let publishes = |intent: Intent| move |action: &Action| matches!(action, P(publish) if publish.intent() == intent);
+    let watches = |action: &Action| matches!(action, W(Watch::Unlocks { .. }));
+    let reclaim = publishes(Intent::ReclaimShort);
+    assert!(place(&late, &watches) < place(&late, &reclaim));
+    // Hers came too late for the contract: he takes both legs.
+    let mut both = late;
+    both.apply(&short_unlock(Some(E_SHORT)), from).unwrap();
+    assert!(place(&both, &publishes(Intent::UnlockLong)) < place(&both, &reclaim));
+}
+
 #[test]
 fn bob_unlocks_the_long_leg_until_its_expiry_plus_skew() {
     let until = agreement().bob_unlock_until();

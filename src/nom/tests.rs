@@ -689,12 +689,69 @@ fn plasma_quotes_pay_a_margin_within_the_budget() {
     );
 }
 
+/// A block that must not wait leaves the plasma for one more, unless it then
+/// paid less than twice the price itself. What it leaves does not grow with
+/// the price. What fused plasma lacks of twice the price, proof of work pays.
 #[test]
-fn short_plasma_pays_with_twice_the_quoted_work() {
+fn a_block_that_must_not_wait_pays_all_but_one_more() {
     use super::{
-        client::{PlasmaQuote, Work},
+        client::PlasmaQuote,
+        plasma::{Payment, Prices, Rival},
         pow::MAX_DIFFICULTY,
     };
+    let pays = |available, price: u64, rival: Option<u64>| {
+        let quote = PlasmaQuote {
+            available,
+            base: 21_000,
+            required_difficulty: 0,
+            required_fused: 21_000 * price,
+        };
+        let rival = rival.map(|fused| Rival {
+            payment: Payment {
+                fused,
+                difficulty: 0,
+            },
+            base: 21_000,
+        });
+        let payment = quote.in_full(Prices::new(1_000 * price, 1_000), MAX_DIFFICULTY, rival)?;
+        Some((payment.fused, payment.difficulty))
+    };
+    assert_eq!(pays(1_000_000, 1, None), Some((958_000, 0)));
+    assert_eq!(pays(84_001, 1, None), Some((42_001, 0)));
+    assert_eq!(pays(83_999, 1, None), Some((42_000, 0)));
+    assert_eq!(pays(42_000, 1, None), Some((42_000, 0)));
+    assert_eq!(pays(41_999, 1, None), Some((41_999, 1_500)));
+    assert_eq!(pays(30_000, 1, None), Some((30_000, 18_000_000)));
+    assert_eq!(pays(0, 1, None), Some((0, 63_000_000)));
+    assert_eq!(pays(1_000_000, 20, None), Some((958_000, 0)));
+    assert_eq!(pays(1_000_000, 23, None), Some((966_000, 0)));
+    assert_eq!(pays(1_000_000, 24, None), Some((1_000_000, 501_000)));
+
+    assert_eq!(pays(1_000_000, 1, Some(50_000)), Some((958_000, 0)));
+    assert_eq!(pays(1_000_000, 1, Some(490_000)), Some((980_000, 0)));
+    assert_eq!(pays(100_000, 1, Some(60_000)), Some((100_000, 30_000_000)));
+}
+
+/// The two ways to pay with a margin: fused plasma where it suffices, and
+/// proof of work otherwise.
+#[test]
+fn a_margin_is_paid_in_fused_plasma_or_in_work() {
+    use super::{client::PlasmaQuote, plasma::Payment};
+    let quote = |available, required_difficulty| PlasmaQuote {
+        available,
+        base: 21_000,
+        required_difficulty,
+        required_fused: 21_000,
+    };
+    let pays = |fused, difficulty| Some(Payment { fused, difficulty });
+    assert_eq!(quote(30_000, 0).with_margin(), pays(30_000, 0));
+    assert_eq!(quote(1_000, 1_500).with_margin(), pays(1_000, 3_000));
+    assert_eq!(quote(0, u64::MAX).with_margin(), None);
+}
+
+#[test]
+fn short_plasma_pays_with_twice_the_quoted_work() {
+    use super::{client::PlasmaQuote, plasma::Payment, pow::MAX_DIFFICULTY};
     let quote = |available, required_difficulty| PlasmaQuote {
         available,
         base: 21_000,
@@ -704,14 +761,14 @@ fn short_plasma_pays_with_twice_the_quoted_work() {
     assert_eq!(quote(30_000, 0).work_with_margin(), None);
     assert_eq!(
         quote(0, 31_500_000).work_with_margin(),
-        Some(Work {
+        Some(Payment {
             fused: 0,
             difficulty: 63_000_000
         })
     );
     assert_eq!(
         quote(1_000, 30_000_000).work_with_margin(),
-        Some(Work {
+        Some(Payment {
             fused: 1_000,
             difficulty: 60_000_000
         })

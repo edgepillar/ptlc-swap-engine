@@ -20,9 +20,12 @@
 //! [`contract_rules_hold`].
 //!
 //! Two scenarios split the devnet and join it again; see [`Split`]. They use
-//! `docker`, and expect the containers of the upstream devnet.
+//! `docker`, and expect the containers of the upstream devnet. Two fill the
+//! momentums; see [`Flood`]. The price of plasma that they leave falls by a
+//! twentieth with each momentum.
 
 use std::{
+    collections::VecDeque,
     env,
     fs::DirBuilder,
     io,
@@ -30,8 +33,8 @@ use std::{
     path::PathBuf,
     process::{self, Command},
     sync::{
-        LazyLock, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, sleep},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -43,7 +46,7 @@ use ptlc_swap_engine::{
         PLASMA_CONTRACT, PTLC_CONTRACT, QSR, ZNN,
         abi::{self, PointType},
         amount_from_u128,
-        block::{Account, Template, USER_RECEIVE, USER_SEND},
+        block::{Account, MAX_DATA, Position, Template, USER_RECEIVE, USER_SEND},
         client::NomClient,
         pow,
     },
@@ -119,39 +122,45 @@ fn directory(name: &str) -> PathBuf {
 /// Fuse QSR from Alice's account for Bob when Bob cannot pay for a send.
 fn ensure_plasma(alice: &Account, bob: &Account) {
     let client = client();
-    let chain_id = client.frontier_momentum().unwrap().chain_id;
     let bob_quote = client
         .plasma_quote(&bob.address(), USER_SEND, &alice.address(), &[])
         .unwrap();
     if bob_quote.required_difficulty == 0 && bob_quote.available >= 4 * bob_quote.required_fused {
         return;
     }
-    let data = abi::fuse(&bob.address());
-    let position = client.next_position(chain_id, &alice.address()).unwrap();
+    fuse(alice, bob, 1_000);
+}
+
+/// Fuse `qsr` of the sponsor's QSR for `account`, and wait for the plasma.
+fn fuse(sponsor: &Account, account: &Account, qsr: u128) {
+    let client = client();
+    let chain_id = client.frontier_momentum().unwrap().chain_id;
+    let data = abi::fuse(&account.address());
+    let position = client.next_position(chain_id, &sponsor.address()).unwrap();
     let template = Template::send(
         position,
         PLASMA_CONTRACT,
-        amount_from_u128(1_000 * ONE),
+        amount_from_u128(qsr * ONE),
         QSR,
         data.clone(),
     );
     let quote = client
-        .plasma_quote(&alice.address(), USER_SEND, &PLASMA_CONTRACT, &data)
+        .plasma_quote(&sponsor.address(), USER_SEND, &PLASMA_CONTRACT, &data)
         .unwrap();
-    let block = alice
+    let block = sponsor
         .sign(template.with_fused_plasma(quote.fused_with_margin().unwrap_or(quote.required_fused)))
         .unwrap();
     client.publish(&block).unwrap();
     for _ in 0..60 {
         let quote = client
-            .plasma_quote(&bob.address(), USER_SEND, &alice.address(), &[])
+            .plasma_quote(&account.address(), USER_SEND, &sponsor.address(), &[])
             .unwrap();
         if quote.required_difficulty == 0 && quote.available >= quote.required_fused {
             return;
         }
         sleep(POLL);
     }
-    panic!("Bob's plasma did not arrive");
+    panic!("the plasma did not arrive");
 }
 
 /// Wait until the node confirms the block `hash`.
@@ -198,19 +207,19 @@ fn fund_new_account(alice: &Account, bob: &Account, token: [u8; 10], amount: u12
         .unwrap();
     assert_eq!(quote.available, 0, "the new account has no fused plasma");
     let work = quote.work_with_margin().unwrap();
-    let nonce = pow::solve(
+    let found = pow::solve(
         &pow::data_hash(&bob.address(), &position.previous_hash),
         work.difficulty,
         0,
         thread::available_parallelism().map_or(1, |threads| threads.get()),
         Instant::now() + Duration::from_secs(1800),
-    )
-    .expect("the work is found in time");
+    );
+    assert!(found.difficulty >= work.difficulty, "not found in time");
     let receive = bob
         .sign(Template::receive(position, send.hash()).with_work(
             work.fused,
             work.difficulty,
-            nonce,
+            found.nonce,
         ))
         .unwrap();
     client.publish(&receive).unwrap();
@@ -229,17 +238,17 @@ fn send_with_work(account: &Account, data: Vec<u8>) {
     let work = quote
         .work_with_margin()
         .expect("a new account pays with work");
-    let nonce = pow::solve(
+    let found = pow::solve(
         &pow::data_hash(&account.address(), &position.previous_hash),
         work.difficulty,
         0,
         thread::available_parallelism().map_or(1, |threads| threads.get()),
         Instant::now() + Duration::from_secs(1800),
-    )
-    .expect("the work is found in time");
+    );
+    assert!(found.difficulty >= work.difficulty, "not found in time");
     let template = Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, data);
     let block = account
-        .sign(template.with_work(work.fused, work.difficulty, nonce))
+        .sign(template.with_work(work.fused, work.difficulty, found.nonce))
         .unwrap();
     client.publish(&block).unwrap();
     await_confirmation(&block.hash());
@@ -713,6 +722,147 @@ impl Drop for Paused {
     }
 }
 
+/// Someone who fills every momentum until this is dropped. Their blocks pay
+/// three times the price: more than a party's first block for a send, which
+/// pays twice the price, and less than the next one. Full momentums raise
+/// the price by a tenth each.
+struct Flood {
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Flood {
+    /// The base plasma that a momentum has for user blocks.
+    const MOMENTUM: u64 = 4_200_000;
+    /// The bytes of data in a large block and in a small one. A large block
+    /// that does not fit leaves room for several others, so small ones come
+    /// at the end of each momentum. No call of the contract fits into what
+    /// they leave: the smallest, a Create, takes 65,556 base plasma.
+    const LARGE: usize = MAX_DATA;
+    const SMALL: usize = 588;
+    /// The base plasma of an Unlock.
+    const UNLOCK: u64 = 84_380;
+
+    const fn base(data: usize) -> u64 {
+        21_000 + 68 * data as u64
+    }
+
+    /// Fill the momentums from `account`, which has sent nothing yet. When
+    /// this returns, enough waits to fill the next one.
+    fn new(account: Account) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let full = Arc::new(AtomicBool::new(false));
+        let (stopped, filled) = (stop.clone(), full.clone());
+        let thread = thread::spawn(move || {
+            let (client, address) = (client(), account.address());
+            let (mut newest, mut sent) = ([0; 32], 0);
+            // The base plasma of the blocks that wait, the lowest first, and
+            // whether the account could pay for all that should wait.
+            let (mut waiting, mut able) = (VecDeque::new(), true);
+            while !stopped.load(Ordering::Relaxed) {
+                let lowest = sent - waiting.len() as u64 + 1;
+                let blocks = client.account_blocks_by_height(&address, lowest, 64);
+                let blocks = blocks.unwrap().into_iter();
+                let taken = blocks.take_while(|block| block.confirmation.is_some());
+                let taken = waiting.drain(..taken.count()).count();
+                if taken > 0 && able {
+                    let next = Self::fills(&waiting);
+                    assert!(
+                        next || !filled.load(Ordering::Relaxed),
+                        "the node takes the blocks too slowly to fill the momentums"
+                    );
+                    filled.store(next, Ordering::Relaxed);
+                }
+
+                // The quote first: a momentum that comes in between gives back
+                // plasma, and a block that acknowledges an older one has not
+                // got it.
+                let quote = client.plasma_quote(&address, USER_SEND, &address, &[]);
+                let quote = quote.unwrap();
+                let head = client.frontier_momentum().unwrap();
+                let mut available = quote.available;
+                // Two momentums' worth wait, so that none finds too few.
+                able = loop {
+                    if waiting.iter().sum::<u64>() >= 2 * Self::MOMENTUM {
+                        break true;
+                    }
+                    let data = vec![0; Self::data_after(&waiting)];
+                    let base = Self::base(data.len());
+                    let fused = 3 * quote.required_fused * base / quote.base;
+                    if fused > available {
+                        break false;
+                    }
+                    let position = Position {
+                        chain_id: head.chain_id,
+                        previous_hash: newest,
+                        height: sent + 1,
+                        momentum_hash: head.hash,
+                        momentum_height: head.height,
+                    };
+                    let block = Template::send(position, address, [0; 32], ZNN, data);
+                    let block = account.sign(block.with_fused_plasma(fused)).unwrap();
+                    client.publish(&block).unwrap();
+                    (newest, sent) = (block.hash(), sent + 1);
+                    waiting.push_back(base);
+                    available -= fused;
+                };
+                sleep(Duration::from_millis(300));
+            }
+        });
+        let flood = Self {
+            stop,
+            thread: Some(thread),
+        };
+        let started = Instant::now();
+        while !full.load(Ordering::Relaxed) {
+            assert!(started.elapsed() < Duration::from_secs(120), "no momentum");
+            sleep(Duration::from_millis(300));
+        }
+        log("the momentums are full");
+        flood
+    }
+
+    /// The bytes of data in the block that follows those in `waiting`. A
+    /// momentum has large ones as long as they leave room for 8 small ones.
+    /// A block that pays more takes the place of small ones then, and the
+    /// next momentum begins with these.
+    fn data_after(waiting: &VecDeque<u64>) -> usize {
+        let left = waiting.iter().fold(Self::MOMENTUM, |left, base| {
+            left.checked_sub(*base).unwrap_or(Self::MOMENTUM - base)
+        });
+        let (large, small) = (Self::base(Self::LARGE), Self::base(Self::SMALL));
+        if left < small || left >= large + 8 * small {
+            Self::LARGE
+        } else {
+            Self::SMALL
+        }
+    }
+
+    /// Whether `waiting` leaves no room in the next momentum for a small
+    /// block, also when both parties have an Unlock in it that pays more.
+    fn fills(waiting: &VecDeque<u64>) -> bool {
+        (0..=2).all(|unlocks| {
+            let mut left = Self::MOMENTUM - unlocks * Self::UNLOCK;
+            for base in waiting {
+                let Some(rest) = left.checked_sub(*base) else {
+                    break;
+                };
+                left = rest;
+            }
+            left < Self::base(Self::SMALL)
+        })
+    }
+}
+
+impl Drop for Flood {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let ended = self.thread.take().unwrap().join();
+        log("nobody fills the momentums any more");
+        assert!(ended.is_ok() || thread::panicking(), "the flood broke off");
+    }
+}
+
 /// What follows `start` in the first note of the running test that starts
 /// with it.
 fn noted(start: &str) -> Option<String> {
@@ -749,11 +899,11 @@ fn attempt(name: &str, runtime: &mut Runtime<Mailbox>) -> Option<Progress> {
     }
 }
 
-/// Run both parties until Bob's Create has its confirmations. Alice has not
-/// heard of that yet: her Unlock comes next.
+/// Run both parties until Bob has sent Alice the message about his entry. She
+/// has not read it yet: her Unlock comes next.
 fn fund_both(swap: &mut Swap) -> Runtime<Mailbox> {
     let mut bob = None;
-    while noted("bob: CreateShort confirmed").is_none() {
+    while noted("bob: sent ShortFunded").is_none() {
         assert!(
             unix_now() < swap.agreement.alice_unlock_deadline(),
             "the legs were not funded in time"
@@ -1119,4 +1269,84 @@ fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert!(contract_rules_hold(contract_from) >= 2);
+}
+
+/// Settle a swap whose Unlocks go out while someone fills the momentums.
+/// `start` starts the flood from the account it gets, and has both legs
+/// funded.
+fn settle_in_full_momentums(start: fn(&mut Swap, Account) -> (Flood, Runtime<Mailbox>)) {
+    lock(&NOTES).clear();
+    let contract_from = contract_height();
+    let flooder = Account::from_seed(&mut random().unwrap());
+    let [alice, sponsor] = ["PTLC_DEVNET_ALICE_SEED", "PTLC_DEVNET_BOB_SEED"]
+        .map(|name| Account::from_seed(&mut seed(name)));
+    // Another flood may have left the price high, and Bob's plasma pays for
+    // about 23 times the least price. Each empty momentum lowers it by a
+    // twentieth.
+    let started = Instant::now();
+    loop {
+        let (client, own) = (client(), flooder.address());
+        let quote = client.plasma_quote(&own, USER_SEND, &own, &[]).unwrap();
+        if 10 * quote.required_fused <= 12 * quote.base {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(900),
+            "still {quote:?}"
+        );
+        sleep(POLL);
+    }
+    ensure_plasma(&alice, &sponsor);
+    fuse(&sponsor, &flooder, 40_000);
+    let mut swap = propose_with(Windows {
+        short_after: 600,
+        ..Windows::default()
+    });
+    let (flood, mut bob) = start(&mut swap, flooder);
+    while noted("alice: UnlockShort confirmed").is_none()
+        || noted("bob: UnlockLong confirmed").is_none()
+    {
+        let late = unix_now() >= swap.agreement.short.expiry;
+        assert!(!late, "no momentum took both Unlocks in time");
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    drop(flood);
+
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert!(contract_rules_hold(contract_from) >= 2);
+}
+
+/// Bob can fill the momentums once Alice's Unlock shows `t`. Were it to wait
+/// until his entry expires, he would take the long leg with `t` and reclaim
+/// his own. Her Unlock pays too much for that from the start, and so does
+/// his. Neither needs a bid. Bob's may get one all the same, if it came just
+/// too late for a full momentum. Hers pays more than any bid could add to.
+#[test]
+#[ignore = "fills the momentums of a local go-zenon devnet; see the module documentation"]
+fn full_momentums_do_not_hold_back_an_unlock() {
+    let _devnet = lock(&DEVNET);
+    settle_in_full_momentums(|swap, flooder| {
+        let bob = fund_both(swap);
+        (Flood::new(flooder), bob)
+    });
+    assert_eq!(noted("alice: replaced waiting UnlockShort"), None);
+}
+
+/// The momentums are full from the first send on. They pass over each
+/// party's Create, which then pays more.
+#[test]
+#[ignore = "fills the momentums of a local go-zenon devnet; see the module documentation"]
+fn full_momentums_make_a_send_pay_more() {
+    let _devnet = lock(&DEVNET);
+    settle_in_full_momentums(|swap, flooder| {
+        let flood = Flood::new(flooder);
+        let bob = fund_both(swap);
+        (flood, bob)
+    });
+    assert!(noted("alice: replaced waiting CreateLong").is_some());
+    assert!(noted("bob: replaced waiting CreateShort").is_some());
 }

@@ -80,7 +80,7 @@ pub(super) fn alice_may_unlock(swap: &Swap) {
 }
 
 /// One round, with the chain's clock at `now` too, under a new momentum.
-fn round(swap: &Swap, party: &mut Runtime<Mailbox>, now: i64) {
+pub(super) fn round(swap: &Swap, party: &mut Runtime<Mailbox>, now: i64) {
     {
         let mut node = swap.node.lock().unwrap();
         node.now = now as u64;
@@ -110,7 +110,7 @@ pub(super) fn prepared_unlock(swap: &Swap) -> Vec<u8> {
     signed
 }
 
-fn account(swap: &Swap, role: Role) -> String {
+pub(super) fn account(swap: &Swap, role: Role) -> String {
     encode::address(match role {
         Role::Alice => &swap.agreement.alice.account,
         Role::Bob => &swap.agreement.bob.account,
@@ -125,7 +125,7 @@ pub(super) fn forget(swap: &Swap) -> usize {
 }
 
 /// As [`forget`], for `role`. Returns the blocks that called the contract.
-fn forget_sends(swap: &Swap, role: Role) -> Vec<Value> {
+pub(super) fn forget_sends(swap: &Swap, role: Role) -> Vec<Value> {
     let account = account(swap, role);
     let mut node = swap.node.lock().unwrap();
     let sent = |block: &Value| block["address"] == *account && block["blockType"] == 2;
@@ -153,7 +153,7 @@ fn comes_back(swap: &Swap, role: Role, mut block: Value, now: i64) {
 
 /// The block that calls the contract at the top of `role`'s chain, as its
 /// node reads it.
-fn on_top(swap: &Swap, role: Role) -> Option<Value> {
+pub(super) fn on_top(swap: &Swap, role: Role) -> Option<Value> {
     let node = swap.node.lock().unwrap();
     let top = node.frontiers.get(&account(swap, role))?;
     (top["blockType"] == 2).then(|| top.clone())
@@ -161,14 +161,14 @@ fn on_top(swap: &Swap, role: Role) -> Option<Value> {
 
 /// `block` calls the contract as `earlier` did, at the same height of the
 /// same chain, and is another block.
-fn assert_in_place_of(block: &Value, earlier: &Value, context: &str) {
+pub(super) fn assert_in_place_of(block: &Value, earlier: &Value, context: &str) {
     assert_ne!(block["hash"], earlier["hash"], "{context}");
     for field in ["address", "height", "previousHash", "data", "amount"] {
         assert_eq!(block[field], earlier[field], "{field}: {context}");
     }
 }
 
-fn hash_of(block: &Value) -> [u8; 32] {
+pub(super) fn hash_of(block: &Value) -> [u8; 32] {
     crate::rpc::as_hex::<32>(block["hash"].as_str().unwrap()).unwrap()
 }
 
@@ -235,10 +235,10 @@ fn an_unlock_counts_as_out_once_the_node_took_it() {
         assert!(alice.session().revealed(), "journaled before: {journaled}");
         let replaced = |alice: &Runtime<Mailbox>| {
             let sends = alice.journal.prepared_sends().iter();
-            sends.last().unwrap().replaced
+            sends.last().unwrap().earlier.len()
         };
         let first = replaced(&alice);
-        assert_eq!(first, u32::from(journaled));
+        assert_eq!(first, usize::from(journaled));
         let mut rounds = Vec::new();
         for second in 0..40 {
             let before = replaced(&alice);
@@ -337,6 +337,58 @@ fn a_dropped_create_or_reclaim_is_replaced_at_once() {
     assert_eq!(again["data"], reclaim["data"]);
 }
 
+/// The contract has executed Bob's Reclaim, and his node shows that and the
+/// missing entry at once. He looks at his own sends before the entry counts
+/// as gone. Otherwise he would take the Reclaim for not executed, and wait
+/// for an Unlock for good. The block that executed can be one that he had
+/// replaced, and that a peer brought back after the reorganization.
+#[test]
+fn bob_s_reclaim_is_seen_before_his_entry_counts_as_gone() {
+    for replaced in [false, true] {
+        let swap = swap();
+        let own = account(&swap, Role::Bob);
+        let at = swap.early();
+        let id = swap.bob_creates(at);
+        swap.entry_is_live(id, at + 1, at + 1);
+        swap.node.lock().unwrap().depth = Some(1);
+        let late = swap.late();
+        let mut bob = swap.start(Role::Bob).unwrap();
+        round(&swap, &mut bob, late);
+        let mut reclaim = on_top(&swap, Role::Bob).unwrap();
+        if replaced {
+            assert!(!forget_sends(&swap, Role::Bob).is_empty());
+            swap.entry_exists(id, late + 1);
+            round(&swap, &mut bob, late + 1);
+            assert_ne!(on_top(&swap, Role::Bob).unwrap()["hash"], reclaim["hash"]);
+            assert!(!forget_sends(&swap, Role::Bob).is_empty());
+            swap.entry_exists(id, late + 1);
+        }
+        {
+            let mut node = swap.node.lock().unwrap();
+            node.depth = Some(2);
+            let contract = encode::address(&PTLC_CONTRACT);
+            let detail = node.detail();
+            let hash = reclaim["hash"].as_str().unwrap().to_owned();
+            let receive = json!({"hash": "56".repeat(32), "height": 6, "blockType": 5,
+                "address": contract, "fromBlockHash": hash, "confirmationDetail": detail});
+            reclaim["confirmationDetail"] = detail;
+            reclaim["pairedAccountBlock"] = json!({"height": 6,
+                "descendantBlocks": [{"toAddress": own, "amount": "1"}]});
+            node.blocks.insert(hash, reclaim);
+            node.entries.clear();
+            node.frontiers.insert(contract, receive.clone());
+            node.contract = vec![receive];
+        }
+        for second in 2..8 {
+            round(&swap, &mut bob, late + second);
+        }
+        let summary = bob.session().summary();
+        let notes = bob.take_notes();
+        let ends = (summary.short, summary.done);
+        assert_eq!(ends, (LegEnd::Reclaimed, true), "{replaced}: {notes:?}");
+    }
+}
+
 /// A block the node only refused is not out, so it goes out again as it is
 /// for a while, in case the node takes it after all, and then a new one
 /// replaces it.
@@ -358,15 +410,15 @@ fn a_refused_block_goes_out_again_before_it_is_replaced() {
             assert!(!note.contains("replaced dropped") || second == 1, "{note}");
         }
         let after = send(&bob);
-        if after.replaced > before.replaced {
+        if after.earlier.len() > before.earlier.len() {
             assert_eq!(after.earlier.last(), Some(&(before.hash, before.signed)));
             replaced.push((second, refusals));
         }
     }
     // The first may have been out: another process had signed it. Each
-    // later one goes out once when it is signed, and is replaced after 6,
+    // later one goes out once when it is signed, and is replaced after 3, 6,
     // 12 and 24 more refusals, the first of them in the same round.
-    assert_eq!(replaced, [(1, 2), (6, 9), (17, 22), (40, 47)]);
+    assert_eq!(replaced, [(1, 2), (3, 6), (8, 13), (19, 26), (42, 51)]);
 
     // The node takes the last one as it is.
     swap.node.lock().unwrap().refuses = false;
@@ -377,14 +429,14 @@ fn a_refused_block_goes_out_again_before_it_is_replaced() {
 }
 
 /// Another block of the account, built on `block`.
-fn built_on(block: &Value) -> Value {
+pub(super) fn built_on(block: &Value) -> Value {
     json!({"hash": "5c".repeat(32), "height": block["height"].as_u64().unwrap() + 1,
         "blockType": 3, "address": block["address"], "previousHash": block["hash"],
         "confirmationDetail": null})
 }
 
 /// The blocks of `address` that the node holds, the lowest first.
-fn chain_of(node: &Mutex<Node>, address: &str) -> Vec<Value> {
+pub(super) fn chain_of(node: &Mutex<Node>, address: &str) -> Vec<Value> {
     let node = node.lock().unwrap();
     let held = node.blocks.values().chain(&node.pool);
     let mut own: Vec<Value> = held
@@ -395,11 +447,11 @@ fn chain_of(node: &Mutex<Node>, address: &str) -> Vec<Value> {
     own
 }
 
-/// Someone's payout had Bob build a receive on his Create. A reorganization
-/// drops both, from a momentum or from the pool. The Create is replaced at
-/// its height, and the payout is received again above it.
+/// Another program with Bob's keys built a block on his Create. A
+/// reorganization drops both, from a momentum or from the pool. The Create is
+/// replaced at its height.
 #[test]
-fn a_create_is_replaced_below_the_receive_that_was_built_on_it() {
+fn a_create_is_replaced_below_the_block_that_was_built_on_it() {
     for pool_only in [false, true] {
         let swap = swap();
         let at = swap.early();
@@ -412,34 +464,35 @@ fn a_create_is_replaced_below_the_receive_that_was_built_on_it() {
             node.pool_only = pool_only;
         }
         round(&swap, &mut bob, at + 1);
-        let payout = {
+        let create = on_top(&swap, Role::Bob).unwrap();
+        {
             let mut node = swap.node.lock().unwrap();
-            node.payout(&bob_s);
-            node.unreceived[&bob_s].clone()
-        };
-        for second in 2..5 {
-            round(&swap, &mut bob, at + second);
+            let above = built_on(&create);
+            node.frontiers.insert(bob_s.clone(), above.clone());
+            if pool_only {
+                node.pool.push(above);
+            } else {
+                node.confirm(above);
+            }
         }
-        let first = chain_of(&swap.node, &bob_s);
-        assert_eq!(first.len(), 2, "{:?}", bob.take_notes());
-        assert_eq!(first[1]["previousHash"], first[0]["hash"]);
+        round(&swap, &mut bob, at + 2);
+        assert_eq!(chain_of(&swap.node, &bob_s).len(), 2);
 
         {
             let mut node = swap.node.lock().unwrap();
             node.blocks.retain(|_, block| block["address"] != *bob_s);
             node.pool.clear();
             node.frontiers.remove(&bob_s);
-            node.unreceived.insert(bob_s.clone(), payout);
         }
-        for second in 5..12 {
-            round(&swap, &mut bob, at + second);
+        round(&swap, &mut bob, at + 3);
+        for second in 4..9 {
+            // No new momentum: the Create would soon have to pay more.
+            bob.round(at + second).unwrap();
         }
         let notes = format!("{:?}", bob.take_notes());
-        let second = chain_of(&swap.node, &bob_s);
-        assert_eq!(second.len(), 2, "{notes}");
-        assert_in_place_of(&second[0], &first[0], &notes);
-        assert_eq!(second[1]["previousHash"], second[0]["hash"]);
-        assert_eq!(second[1]["fromBlockHash"], first[1]["fromBlockHash"]);
+        let again = chain_of(&swap.node, &bob_s);
+        assert_eq!(again.len(), 1, "{notes}");
+        assert_in_place_of(&again[0], &create, &notes);
     }
 }
 
@@ -517,7 +570,8 @@ fn two_sends_dropped_together_are_both_replaced() {
 /// The dropped block can come back just as its replacement reads its
 /// position, alone or with another block on top of it, and be gone again
 /// when the runtime looks for it. The replacement would be built on top of
-/// it, and if it came back once more, both would execute.
+/// it, and if it came back once more, both would execute. It is made once
+/// the block stays away.
 #[test]
 fn a_replacement_is_not_built_on_a_block_that_comes_and_goes() {
     for (alone, why) in [
@@ -542,10 +596,13 @@ fn a_replacement_is_not_built_on_a_block_that_comes_and_goes() {
         }
         for second in 3..6 {
             round(&swap, &mut bob, at + second);
+            let notes = bob.take_notes();
+            assert!(notes.iter().any(|note| note.contains(why)), "{notes:?}");
+            assert_eq!(on_top(&swap, Role::Bob), None);
         }
+        swap.node.lock().unwrap().returning.clear();
+        round(&swap, &mut bob, at + 6);
         let notes = bob.take_notes();
-        assert!(notes.iter().any(|note| note.contains(why)), "{notes:?}");
-        assert!(swap.node.lock().unwrap().returning.is_empty());
         let again = on_top(&swap, Role::Bob).unwrap();
         assert_in_place_of(&again, &create, &format!("{notes:?}"));
         let sends = bob.journal.prepared_sends();
@@ -646,7 +703,10 @@ fn a_refused_block_whose_answer_was_lost_may_be_out() {
 fn a_replacement_reuses_the_work_of_the_dropped_block() {
     let swap = swap();
     alice_may_unlock(&swap);
-    swap.node.lock().unwrap().difficulty = 5_000;
+    {
+        let mut node = swap.node.lock().unwrap();
+        (node.base, node.fused) = (Some(4), Some(0));
+    }
     let deadline = swap.agreement.alice_unlock_deadline();
     let mut alice = swap.start(Role::Alice).unwrap();
     round(&swap, &mut alice, deadline - 100);
@@ -672,6 +732,28 @@ fn a_replacement_reuses_the_work_of_the_dropped_block() {
     let higher = on_top(&swap, Role::Alice).unwrap();
     assert_eq!(higher["height"], 8);
     assert_ne!(higher["nonce"], unlock["nonce"]);
+}
+
+/// The same for a send without a deadline, which waits for all of its work.
+#[test]
+fn a_dropped_create_s_work_is_used_again() {
+    let swap = swap();
+    {
+        let mut node = swap.node.lock().unwrap();
+        (node.base, node.fused, node.depth) = (Some(4), Some(0), Some(1));
+    }
+    let at = swap.early();
+    swap.bob_creates(at);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    round(&swap, &mut bob, at + 1);
+    let create = on_top(&swap, Role::Bob).unwrap();
+    assert_ne!(create["nonce"], "0000000000000000");
+    assert!(!forget_sends(&swap, Role::Bob).is_empty());
+    bob.work_budget = Duration::ZERO;
+    round(&swap, &mut bob, at + 2);
+    let again = on_top(&swap, Role::Bob).unwrap();
+    assert_in_place_of(&again, &create, &format!("{:?}", bob.take_notes()));
+    assert_eq!(again["nonce"], create["nonce"]);
 }
 
 /// Another node still had the Unlock that Alice's node dropped, and gets it

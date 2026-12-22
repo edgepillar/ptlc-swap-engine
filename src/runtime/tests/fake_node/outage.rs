@@ -1141,7 +1141,11 @@ fn a_node_outage_does_not_hide_missing_plasma() {
     let (at, late) = (swap.early(), swap.late());
     let id = swap.bob_creates(at);
     swap.entry_is_live(id, at + 1, late);
-    swap.node.lock().unwrap().difficulty = 10_000_000_000;
+    {
+        // Proof of work for this block is beyond what the engine does.
+        let mut node = swap.node.lock().unwrap();
+        (node.base, node.fused) = (Some(10_000_000), Some(0));
+    }
     swap.bitcoin_fails(Some("all"));
     let mut bob = swap.start(Role::Bob).unwrap();
     let _ = bob.take_notes();

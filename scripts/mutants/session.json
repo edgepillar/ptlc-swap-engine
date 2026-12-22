@@ -13,8 +13,8 @@
   {
    "id": "B2",
    "file": "src/session/v1b.rs",
-   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
-   "new": "if self.reclaim_open {"
+   "old": "            && self.reclaim_open\n            && (self.reclaim_anyway || !self.unlock_in_time())\n",
+   "new": "            && self.reclaim_open\n"
   },
   {
    "id": "B3",
@@ -55,8 +55,8 @@
   {
    "id": "A1",
    "file": "src/session/v1a.rs",
-   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
-   "new": "if self.reclaim_open {"
+   "old": "            && self.reclaim_open\n            && (self.reclaim_anyway || !self.unlock_in_time())\n",
+   "new": "            && self.reclaim_open\n"
   },
   {
    "id": "A2",
@@ -235,14 +235,14 @@
   {
    "id": "A12 a v1a entry that outlives an Unlock never reclaimed",
    "file": "src/session/v1a.rs",
-   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
-   "new": "if self.reclaim_open && !self.unlock_in_time() {"
+   "old": "            && (self.reclaim_anyway || !self.unlock_in_time())\n",
+   "new": "            && !self.unlock_in_time()\n"
   },
   {
    "id": "B16 a v1b entry that outlives an Unlock never reclaimed",
    "file": "src/session/v1b.rs",
-   "old": "if self.reclaim_open && (self.reclaim_anyway || !self.unlock_in_time()) {",
-   "new": "if self.reclaim_open && !self.unlock_in_time() {"
+   "old": "            && (self.reclaim_anyway || !self.unlock_in_time())\n",
+   "new": "            && !self.unlock_in_time()\n"
   },
   {
    "id": "A13 a v1a entry that outlives an Unlock reclaimed a second early",
@@ -297,6 +297,18 @@
    "file": "src/session/journal.rs",
    "old": "                        std::mem::swap(&mut send.signed, bytes);\n",
    "new": "                        let _ = bytes;\n"
+  },
+  {
+   "id": "A19 Bob's Reclaim ahead of his answer to Alice's Unlock",
+   "file": "src/session/v1a.rs",
+   "old": "            self.short.reclaim_actions(LegId::Short, short_id, &mut out);\n",
+   "new": "            let mut first = Vec::new();\n            self.short.reclaim_actions(LegId::Short, short_id, &mut first);\n            out.splice(0..0, first);\n"
+  },
+  {
+   "id": "B18 Bob's Reclaim ahead of his claim",
+   "file": "src/session/v1b.rs",
+   "old": "            self.nom.reclaim_actions(LegId::Short, id, &mut out);\n",
+   "new": "            let mut first = Vec::new();\n            self.nom.reclaim_actions(LegId::Short, id, &mut first);\n            out.splice(0..0, first);\n"
   }
  ]
 }

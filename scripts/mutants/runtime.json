@@ -518,37 +518,37 @@
   {
    "id": "RG86 a dropped block published again as it was",
    "file": "src/runtime.rs",
-   "old": "        if held.is_some() || refused {\n",
+   "old": "        if held.is_some() || refused > 0 {\n",
    "new": "        if true {\n"
   },
   {
    "id": "RG87 a refused block replaced at once",
    "file": "src/runtime.rs",
    "old": "        let refused = self.attempt(intent, old).refused;\n",
-   "new": "        let refused = false;\n"
+   "new": "        let refused = 0;\n"
   },
   {
    "id": "RG88 a dropped block replaced only after three rounds",
    "file": "src/runtime.rs",
-   "old": "            (false, None) => 1,\n",
-   "new": "            (false, None) => REPLACE_AFTER,\n"
+   "old": "        before.map_or(1, replace_after)\n",
+   "new": "        before.map_or(REPLACE_AFTER, replace_after)\n"
   },
   {
    "id": "RG89 a node that loses every block given one each round",
    "file": "src/runtime.rs",
-   "old": "            (false, Some(before)) => replace_after(before),\n",
-   "new": "            (false, Some(_)) => 1,\n"
+   "old": "            0 => self.lost.checked_sub(1),\n",
+   "new": "            0 => None,\n"
   },
   {
    "id": "RG90 a node that held a block still taken to lose every one",
    "file": "src/runtime.rs",
-   "old": "                    if held.is_some() {\n                        attempt.lost = 0;\n                    }\n",
+   "old": "                    attempt.lost = 0;\n",
    "new": ""
   },
   {
    "id": "RG91 a block whose answer was lost taken as refused",
    "file": "src/runtime.rs",
-   "old": "                Delivery::Failed => {\n                    attempt.refused = false;\n",
+   "old": "                Delivery::Failed => {\n                    attempt.refused = 0;\n",
    "new": "                Delivery::Failed => {\n"
   },
   {
@@ -590,14 +590,14 @@
   {
    "id": "RG98 the dropped block's work searched for again",
    "file": "src/runtime.rs",
-   "old": "match self.known_work(&data, work.difficulty) {",
-   "new": "match self.known_work(&data, u64::MAX) {"
+   "old": "        };\n        let mut best = self.known_work(&data);\n",
+   "new": "        };\n        let mut best = pow::Work::default();\n"
   },
   {
    "id": "RG99 work of another position reused",
    "file": "src/runtime.rs",
-   "old": "            .find(|nonce| pow::meets(nonce, data, difficulty))\n",
-   "new": "            .find(|nonce| pow::meets(nonce, data, difficulty.min(1)))\n"
+   "old": "                Some(pow::Work::on(nonce, data))",
+   "new": "                let difficulty = block[\"difficulty\"].as_u64()?;\n                Some(pow::Work { difficulty, nonce })"
   },
   {
    "id": "RG100 a shallow Unlock in Alice's account counted as final",
@@ -676,6 +676,42 @@
    "file": "src/runtime.rs",
    "old": "        Ok(node.received_create(&create.hash)? && node.ptlc_entry(&create.hash)?.is_none())\n",
    "new": "        Ok(node.ptlc_entry(&create.hash)?.is_none())\n"
+  },
+  {
+   "id": "RG113 each refused block replaced after three refusals",
+   "file": "src/runtime.rs",
+   "old": "                attempt.refused += refused;\n",
+   "new": ""
+  },
+  {
+   "id": "RG114 a refused block kept for twice the refusals",
+   "file": "src/runtime.rs",
+   "old": "            refused => Some(refused - 1),\n",
+   "new": "            refused => Some(refused),\n"
+  },
+  {
+   "id": "RG115 an entry gone before one's own sends are read",
+   "file": "src/runtime.rs",
+   "old": "                    if self.confirm_before_gone(leg, now)? {",
+   "new": "                    if false {"
+  },
+  {
+   "id": "RG116 the work of a dropped block that is no Unlock searched for again",
+   "file": "src/runtime.rs",
+   "old": "            let mut best = self.known_work(&data);\n            if best.difficulty < asked {",
+   "new": "            let mut best = pow::Work::default();\n            if best.difficulty < asked {"
+  },
+  {
+   "id": "RG117 a replaced block that waits not looked for",
+   "file": "src/runtime.rs",
+   "old": "        if let Some(block) = self.pooled(|block| blocks.contains(&block.hash))? {\n",
+   "new": "        if let Some(block) = self.pooled(|block| block.hash == *current)? {\n"
+  },
+  {
+   "id": "RG118 a replaced block that a momentum has not looked for",
+   "file": "src/runtime.rs",
+   "old": "        for hash in earlier {\n            if let Some(hash) = confirmed(hash)? {\n",
+   "new": "        for hash in &earlier[..0] {\n            if let Some(hash) = confirmed(hash)? {\n"
   }
  ]
 }
