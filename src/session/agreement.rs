@@ -679,6 +679,18 @@ impl Terms {
         }
     }
 
+    /// How far a node's newest momentum can lie behind the local clock while
+    /// the agreement's timing holds: a send is confirmed within `confirm`
+    /// seconds, so a momentum comes at least that often, and the two clocks
+    /// differ by at most `skew`.
+    pub fn momentum_lag(&self) -> i64 {
+        let (confirm, skew) = match self {
+            Self::V1a(agreement) => (agreement.timing.confirm, agreement.timing.skew),
+            Self::V1b(agreement) => (agreement.timing.confirm, agreement.timing.skew),
+        };
+        seconds(confirm) + seconds(skew)
+    }
+
     pub fn party(&self, role: Role) -> &Party {
         match self {
             Self::V1a(agreement) => agreement.party(role),

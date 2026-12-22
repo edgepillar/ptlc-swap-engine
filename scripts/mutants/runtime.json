@@ -1,6 +1,6 @@
 {
  "stages": [
-  "--lib -- fake_node::outage fake_node::dropped nodes_off",
+  "--lib -- fake_node::outage fake_node::dropped fake_node::behind nodes_off",
   "--lib -- runtime:: session::",
   "--lib"
  ],
@@ -206,8 +206,8 @@
   {
    "id": "RG34 a NoM node that went down counts as answering",
    "file": "src/runtime/nodes.rs",
-   "old": "        self.nom()?.frontier_momentum()?;\n        if let",
-   "new": "        self.nom()?;\n        if let"
+   "old": "        let head = self.nom()?.frontier_momentum()?;\n        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);\n",
+   "new": "        let head = self.nom()?.frontier_momentum();\n        let chain_time = head.map_or(now, |head| head.timestamp as i64);\n"
   },
   {
    "id": "RG35 a funding that was never deep restored with a node down",
@@ -284,14 +284,14 @@
   {
    "id": "RG47 Bob invites an unlock while a node is down",
    "file": "src/runtime.rs",
-   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
-   "new": "                if matches!(draft, Draft::ShortFunded { .. })\n                    && !self.may_invite_unlock()\n"
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock(now)\n",
+   "new": "                if matches!(draft, Draft::ShortFunded { .. })\n                    && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG48 a journaled invitation to unlock delivered while a node is down",
    "file": "src/runtime.rs",
-   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
-   "new": "            if matches!(body, Body::ShortFunded { .. })\n                && !self.may_invite_unlock()\n"
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n",
+   "new": "            if matches!(body, Body::ShortFunded { .. })\n                && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG49 only a journaled send waits for both nodes",
@@ -332,14 +332,14 @@
   {
    "id": "RG55 Bob invites a v1a unlock while his node is down",
    "file": "src/runtime.rs",
-   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n",
-   "new": "                if matches!(draft, Draft::NomFunded { .. })\n                    && !self.may_invite_unlock()\n"
+   "old": "                if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })\n                    && !self.may_invite_unlock(now)\n",
+   "new": "                if matches!(draft, Draft::NomFunded { .. })\n                    && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG56 a journaled v1a invitation to unlock delivered while his node is down",
    "file": "src/runtime.rs",
-   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
-   "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n"
+   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n",
+   "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n"
   },
   {
    "id": "RG57 a bump on a node that is catching up",
@@ -436,6 +436,48 @@
    "file": "src/runtime.rs",
    "old": "            .filter(|confirmation| confirmation.confirmations >= required)\n            .map(|confirmation| confirmation.momentum_timestamp),",
    "new": "            .filter(|confirmation| confirmation.confirmations + 1 >= required)\n            .map(|confirmation| confirmation.momentum_timestamp),"
+  },
+  {
+   "id": "RG73 a first Unlock given to a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "                && !nodes::follows(&self.terms, chain_time, now)\n",
+   "new": "                && false\n"
+  },
+  {
+   "id": "RG74 an Unlock that is out kept from a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "                && !self.session().revealed()\n                && !nodes::follows(",
+   "new": "                && !nodes::follows("
+  },
+  {
+   "id": "RG75 Bob's claim kept from a node that is behind",
+   "file": "src/runtime.rs",
+   "old": "            if intent == Intent::UnlockShort\n                && !self.session().revealed()\n                && !nodes::follows(",
+   "new": "            if matches!(publish, Publish::Unlock { .. })\n                && !self.session().revealed()\n                && !nodes::follows("
+  },
+  {
+   "id": "RG76 funds committed on a node that is behind",
+   "file": "src/runtime/nodes.rs",
+   "old": "            return Err(RuntimeError::NomBehind);\n",
+   "new": ""
+  },
+  {
+   "id": "RG77 a momentum one second older allowed",
+   "file": "src/runtime/nodes.rs",
+   "old": "    now.saturating_sub(chain_time) <= terms.momentum_lag()\n",
+   "new": "    now.saturating_sub(chain_time) <= terms.momentum_lag() + 1\n"
+  },
+  {
+   "id": "RG78 the oldest momentum allowed refused",
+   "file": "src/runtime/nodes.rs",
+   "old": "    now.saturating_sub(chain_time) <= terms.momentum_lag()\n",
+   "new": "    now.saturating_sub(chain_time) < terms.momentum_lag()\n"
+  },
+  {
+   "id": "RG79 a momentum's age without the clocks' difference",
+   "file": "src/session/agreement.rs",
+   "old": "        seconds(confirm) + seconds(skew)\n",
+   "new": "        seconds(confirm)\n"
   }
  ]
 }

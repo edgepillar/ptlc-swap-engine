@@ -13,7 +13,7 @@ use crate::{
 const ENTRY: [u8; 32] = [0x77; 32];
 
 /// A v1b swap whose NoM sends need two confirmations.
-fn swap() -> Swap {
+pub(super) fn swap() -> Swap {
     let mut agreement = bitcoin_agreement();
     agreement.confirmations = 2;
     let swap = Swap::new(agreement);
@@ -23,7 +23,7 @@ fn swap() -> Swap {
 
 /// Alice funded, and Bob's entry is live for her: she asks for her Unlock.
 /// From now on, the node confirms a block it takes once.
-fn alice_may_unlock(swap: &Swap) {
+pub(super) fn alice_may_unlock(swap: &Swap) {
     let at = swap.alice_funds() + 60;
     let alice = Keystore::open(&swap.folders[Role::Alice as usize]).unwrap();
     let (vout, template, pre_signature) =
@@ -87,7 +87,7 @@ fn round(swap: &Swap, alice: &mut Runtime<Mailbox>, now: i64) {
 
 /// Alice's Unlock, prepared and journaled before her deadline by a process
 /// that then stopped. Whether the node took it is left to the caller.
-fn prepared_unlock(swap: &Swap) -> Vec<u8> {
+pub(super) fn prepared_unlock(swap: &Swap) -> Vec<u8> {
     let before = swap.agreement.alice_unlock_deadline() - 1;
     swap.node.lock().unwrap().now = before as u64;
     let mut alice = swap.start(Role::Alice).unwrap();
@@ -109,7 +109,7 @@ fn prepared_unlock(swap: &Swap) -> Vec<u8> {
 /// Forget every block of Alice's, as go-zenon does when it rolls back a
 /// momentum that holds them, or that they acknowledge. Returns how many of
 /// them called the contract.
-fn forget(swap: &Swap) -> usize {
+pub(super) fn forget(swap: &Swap) -> usize {
     let alice = encode::address(&swap.agreement.alice.account);
     let mut node = swap.node.lock().unwrap();
     let node = &mut *node;

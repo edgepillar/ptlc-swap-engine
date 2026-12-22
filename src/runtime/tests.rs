@@ -1953,6 +1953,7 @@ mod payouts {
 /// Runtimes against a fake NoM node that answers their JSON-RPC calls: a
 /// stream of payouts, blocks held in the pool, and the contract's chain.
 mod fake_node {
+    mod behind;
     mod dropped;
     mod outage;
 
@@ -2305,12 +2306,14 @@ mod fake_node {
             }),
         );
         let client = || NomClient::new(url, Limits::default()).unwrap();
+        let clock = node.lock().unwrap().now as i64;
         let alice_rt = Runtime::new(
             SessionJournal::create(&alice_dir, Role::Alice, terms.clone()).unwrap(),
             alice_keys,
             client(),
             None,
             Mailbox::open(&mail, Role::Alice).unwrap(),
+            clock,
         )
         .unwrap();
         let bob_rt = Runtime::new(
@@ -2319,6 +2322,7 @@ mod fake_node {
             client(),
             None,
             Mailbox::open(&mail, Role::Bob).unwrap(),
+            clock,
         )
         .unwrap();
         (alice_rt, bob_rt)

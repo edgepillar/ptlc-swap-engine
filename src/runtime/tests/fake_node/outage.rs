@@ -125,7 +125,14 @@ impl Swap {
             .unwrap();
     }
 
+    /// Start `role` with a local clock that agrees with the NoM node's.
     pub(super) fn start(&self, role: Role) -> Result<Runtime<Mailbox>, RuntimeError> {
+        let now = self.node.lock().unwrap().now as i64;
+        self.start_at(role, now)
+    }
+
+    /// Start `role` when its local clock reads `now`.
+    pub(super) fn start_at(&self, role: Role, now: i64) -> Result<Runtime<Mailbox>, RuntimeError> {
         let folder = &self.folders[role as usize];
         Runtime::new(
             SessionJournal::open(folder).unwrap(),
@@ -133,6 +140,7 @@ impl Swap {
             self.nom(),
             Some(self.bitcoin()),
             Mailbox::open(&self.mail, role).unwrap(),
+            now,
         )
     }
 
@@ -182,7 +190,7 @@ impl Swap {
     }
 
     /// The transaction last broadcast to the Bitcoin node.
-    fn broadcast(&self) -> Option<Transaction> {
+    pub(super) fn broadcast(&self) -> Option<Transaction> {
         let answers = self.answers.lock().unwrap();
         let sent = answers.get("sent")?;
         Some(deserialize_hex(sent.as_str().unwrap()).unwrap())
@@ -212,6 +220,7 @@ impl Swap {
     /// Returns when.
     pub(super) fn alice_funds(&self) -> i64 {
         let at = self.agreement.alice_fund_deadline() - 300;
+        self.node.lock().unwrap().now = at as u64;
         self.journal(
             Role::Alice,
             at,
@@ -342,7 +351,7 @@ impl Swap {
     }
 
     /// Whether a message to Alice names the entry `id`.
-    fn alice_told(&self, id: [u8; 32]) -> bool {
+    pub(super) fn alice_told(&self, id: [u8; 32]) -> bool {
         let id = encode::hex(&id);
         std::fs::read_dir(self.mail.join("to-alice"))
             .unwrap()
@@ -354,7 +363,8 @@ impl Swap {
     }
 
     /// Alice's Offer is accepted, and her wallet can fund it.
-    fn alice_may_fund(&self, at: i64) {
+    pub(super) fn alice_may_fund(&self, at: i64) {
+        self.node.lock().unwrap().now = at as u64;
         self.journal(
             Role::Alice,
             at,
@@ -651,6 +661,7 @@ fn bob_does_not_invite_an_unlock_while_the_bitcoin_node_is_down() {
         swap.bitcoin_fails(Some("all"));
         let mut bob = swap.start(Role::Bob).unwrap();
         for second in [2, 63, 124] {
+            swap.node.lock().unwrap().now = (at + second) as u64;
             let _ = bob.round(at + second);
             assert!(
                 noted(&mut bob, "holding the message about our entry")
@@ -661,18 +672,26 @@ fn bob_does_not_invite_an_unlock_while_the_bitcoin_node_is_down() {
 
         swap.bitcoin_fails(None);
         for second in [125, 186] {
+            swap.node.lock().unwrap().now = (at + second) as u64;
             let _ = bob.round(at + second);
         }
         assert!(swap.alice_told(id), "{:?}", bob.take_notes());
     }
 }
 
-/// The same in v1a, where Bob needs his NoM node both to read `t` and to
-/// unlock the long leg, and where Alice cannot unlock without the
-/// pre-signature in his message.
-#[test]
-fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
-    for journaled in [false, true] {
+/// A v1a swap once Bob's entry `id` is live, before he tells Alice of it.
+pub(super) struct V1a {
+    pub(super) node: Arc<Mutex<Node>>,
+    pub(super) url: String,
+    pub(super) alice: Runtime<Mailbox>,
+    pub(super) bob: Runtime<Mailbox>,
+    pub(super) agreement: Agreement,
+    pub(super) id: [u8; 32],
+    pub(super) at: i64,
+}
+
+impl V1a {
+    pub(super) fn entry_is_live() -> Self {
         let at = now();
         let node = Arc::new(Mutex::new(Node {
             now: at as u64,
@@ -690,7 +709,6 @@ fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
                 break;
             }
         }
-        let folder = bob.journal.directory().to_path_buf();
         let id = bob.journal.prepared_sends()[0].hash;
         let entry = EntryView {
             id,
@@ -716,6 +734,32 @@ fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
                    "pointLock": STANDARD.encode(agreement.short.lock_key),
                    "destination": encode::address(&agreement.alice.account)}),
         );
+        Self {
+            node,
+            url,
+            alice,
+            bob,
+            agreement,
+            id,
+            at,
+        }
+    }
+}
+
+/// The same in v1a, where Bob needs his NoM node both to read `t` and to
+/// unlock the long leg, and where Alice cannot unlock without the
+/// pre-signature in his message.
+#[test]
+fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
+    for journaled in [false, true] {
+        let V1a {
+            node,
+            url,
+            mut bob,
+            at,
+            ..
+        } = V1a::entry_is_live();
+        let folder = bob.journal.directory().to_path_buf();
         if journaled {
             let _ = bob.round(at);
             assert!(noted(&mut bob, "sent ShortFunded"));
@@ -740,6 +784,7 @@ fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
             NomClient::new(&url, Limits::default()).unwrap(),
             None,
             Mailbox::open(&mail, Role::Bob).unwrap(),
+            at,
         )
         .unwrap();
         for second in [1, 62, 123] {
@@ -753,6 +798,7 @@ fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
 
         node.lock().unwrap().down = false;
         for second in [124, 185] {
+            node.lock().unwrap().now = (at + second) as u64;
             let _ = bob.round(at + second);
         }
         assert!(told(), "{:?}", bob.take_notes());
@@ -820,7 +866,7 @@ fn a_journaled_funding_waits_for_the_nom_node() {
 fn a_funding_ready_after_its_deadline_is_dropped() {
     let swap = Swap::new(bitcoin_agreement());
     let deadline = swap.agreement.alice_fund_deadline();
-    swap.alice_may_fund(deadline - 100);
+    swap.alice_may_fund(deadline - 60);
     let mut alice = swap.start(Role::Alice).unwrap();
     swap.node.lock().unwrap().stall = Some(Duration::from_secs(2));
     let _ = alice.round(deadline - 1);

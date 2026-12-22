@@ -310,6 +310,7 @@ fn propose_paying(lead: i64, amount_sat: u64, fee_sat: u64) -> Swap {
         client,
         Some(bitcoin(Some("alice"))),
         Mailbox::open(&mailbox, Role::Alice).unwrap(),
+        unix_now(),
     )
     .unwrap();
     Swap {
@@ -340,6 +341,7 @@ fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Ru
         nom(),
         Some(bitcoin(Some("bob"))),
         transport(mailbox),
+        unix_now(),
     )
     .unwrap()
 }

@@ -363,6 +363,7 @@ fn propose_to(bob_seed: [u8; 32], windows: Windows) -> Swap {
         client,
         None,
         Mailbox::open(&mailbox, Role::Alice).unwrap(),
+        unix_now(),
     )
     .unwrap();
     Swap {
@@ -390,7 +391,17 @@ fn accept<T: Transport>(swap: &Swap, transport: impl FnOnce(Mailbox) -> T) -> Op
     assert_eq!(swap.agreement.short.lock_key, card.lock_key);
     let journal = SessionJournal::create(&swap.bob_directory, Role::Bob, offer).unwrap();
     let mailbox = Mailbox::open(&swap.mailbox, Role::Bob).unwrap();
-    Some(Runtime::new(journal, keys, client(), None, transport(mailbox)).unwrap())
+    Some(
+        Runtime::new(
+            journal,
+            keys,
+            client(),
+            None,
+            transport(mailbox),
+            unix_now(),
+        )
+        .unwrap(),
+    )
 }
 
 /// Every runtime note of the running test, for assertions.
@@ -551,6 +562,7 @@ fn alice_reclaims_when_bob_never_funds() {
         client(),
         None,
         Mailbox::open(&swap.mailbox, Role::Bob).unwrap(),
+        unix_now(),
     )
     .unwrap();
     let progress = round("bob", &mut bob);

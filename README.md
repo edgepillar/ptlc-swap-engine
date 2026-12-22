@@ -49,7 +49,8 @@ Later reviews, of the command, the payouts, the node reads, the checks of peer i
 - send before they receive, so payouts from others cannot hold back a send, and receive their own proceeds before `run` ends;
 - never replace a block the node still holds, in a momentum or in its pool;
 - keep running a round's other actions while a NoM block cannot be paid for yet, search for proof of work at most 30 s a round, and time each prepared block from the start of its round;
-- publish a Create the node dropped again once its entry's expiry has passed, so that the contract refunds it and the session ends.
+- publish a Create the node dropped again once its entry's expiry has passed, so that the contract refunds it and the session ends;
+- commit no funds and reveal no `t` while their NoM node's newest momentum is too old for a node that follows the chain.
 
 When a reorganization drops Alice's Unlock after Bob may have read `t` in it, she publishes it again until the entry's expiry, past her unlock deadline too. Bob holds back his Reclaim only for an Unlock with the agreed confirmations. The models of both profiles now also drop NoM sends in reorganizations.
 

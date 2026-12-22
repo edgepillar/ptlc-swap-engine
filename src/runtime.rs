@@ -160,6 +160,9 @@ pub enum RuntimeError {
     /// The Bitcoin node is still downloading the chain, and this party has
     /// not journaled a send yet.
     BitcoinSyncing,
+    /// The NoM node's newest momentum is older than the agreement's timing
+    /// allows ([`Terms::momentum_lag`]).
+    NomBehind,
     /// This node has not answered the checks against the agreement yet, so
     /// nothing is read from it or sent to it.
     Unchecked,
@@ -178,6 +181,7 @@ impl RuntimeError {
                 | Self::Bitcoin(_)
                 | Self::BitcoinIndex
                 | Self::BitcoinSyncing
+                | Self::NomBehind
                 | Self::Unchecked
         )
     }
@@ -478,14 +482,15 @@ impl<T: Transport> Runtime<T> {
     /// A journaled send may also never have left this process, so that
     /// nothing is locked yet. A send that commits funds, and the message by
     /// which Bob has Alice unlock his entry, therefore wait until every node
-    /// answers and no signet node is in its initial block download, journaled
-    /// ones too.
+    /// answers, the NoM node follows its chain, and no signet node is in its
+    /// initial block download, journaled ones too. `now` is the local clock.
     pub fn new(
         journal: SessionJournal,
         keys: Keystore,
         client: NomClient,
         bitcoin: Option<BitcoinClient>,
         transport: T,
+        now: i64,
     ) -> Result<Self, RuntimeError> {
         let session = journal.session();
         let role = session.role();
@@ -562,7 +567,7 @@ impl<T: Transport> Runtime<T> {
         }
         // A message that cannot be delivered now goes out again each minute.
         // It must not stop a restart before a Reclaim or a refund.
-        runtime.deliver_all("could not deliver a message");
+        runtime.deliver_all("could not deliver a message", now);
         Ok(runtime)
     }
 
@@ -698,7 +703,7 @@ impl<T: Transport> Runtime<T> {
         match action {
             Action::Send(draft) => {
                 if matches!(draft, Draft::ShortFunded { .. } | Draft::NomFunded { .. })
-                    && !self.may_invite_unlock()
+                    && !self.may_invite_unlock(now)
                 {
                     return Ok(false);
                 }
@@ -834,7 +839,7 @@ impl<T: Transport> Runtime<T> {
                 let place = node.transaction_place(&txid)?;
                 self.track_place("the funding transaction", &txid, place.as_ref())?;
                 let Some(confirmations) = place.map(|(depth, _)| depth) else {
-                    self.restore_funding(&txid);
+                    self.restore_funding(&txid, now);
                     return Ok(false);
                 };
                 let node = self.nodes.bitcoin()?;
@@ -1262,18 +1267,18 @@ impl<T: Transport> Runtime<T> {
         if !redelivery_due(&mut self.delivered_at, now, done) {
             return;
         }
-        self.deliver_all("could not deliver a message again");
+        self.deliver_all("could not deliver a message again", now);
         let problems = self.transport.take_problems();
         self.notes.extend(problems);
     }
 
     /// Deliver every journaled message, up to the first that fails.
-    fn deliver_all(&mut self, failure: &str) {
+    fn deliver_all(&mut self, failure: &str, now: i64) {
         let sent = self.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
             // It may have been journaled and never delivered.
             if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })
-                && !self.may_invite_unlock()
+                && !self.may_invite_unlock(now)
             {
                 continue;
             }
@@ -1287,10 +1292,11 @@ impl<T: Transport> Runtime<T> {
     /// Whether Bob may tell Alice of his entry, with `ShortFunded` in v1a or
     /// `NomFunded` in v1b. She then unlocks it, which reveals `t`, and he
     /// must be able to read `t` and take his side: like a send that commits
-    /// funds, this waits until every node of the session answers. If they
-    /// come back too late, he reclaims the entry.
-    fn may_invite_unlock(&mut self) -> bool {
-        match self.nodes.answer(&self.terms) {
+    /// funds, this waits until every node of the session answers and the NoM
+    /// node follows its chain. If they come back too late, he reclaims the
+    /// entry.
+    fn may_invite_unlock(&mut self, now: i64) -> bool {
+        match self.nodes.answer(&self.terms, now) {
             Ok(()) => true,
             Err(error) => {
                 self.notes.push(format!(
@@ -1482,6 +1488,18 @@ impl<T: Transport> Runtime<T> {
                 ));
                 return Ok(false);
             }
+            // Alice's Unlock reveals `t`, and has to be confirmed before the
+            // expiry. One that her node took before is out already.
+            if intent == Intent::UnlockShort
+                && !self.session().revealed()
+                && !nodes::follows(&self.terms, chain_time, now)
+            {
+                self.notes.push(format!(
+                    "holding {intent:?}: it reveals `t`, and the NoM node may not follow the chain: its newest momentum is {} s old",
+                    now.saturating_sub(chain_time)
+                ));
+                return Ok(false);
+            }
             // The contract refuses a Create after the expiry and pays it
             // back, which ends the leg.
             if let Publish::Create { leg } = publish
@@ -1493,7 +1511,7 @@ impl<T: Transport> Runtime<T> {
         // This also holds for a send journaled before: it may never have
         // left, and then nothing is locked yet. One that did leave needs no
         // help from here until both nodes are back.
-        if commits && let Err(error) = self.nodes.answer(&self.terms) {
+        if commits && let Err(error) = self.nodes.answer(&self.terms, now) {
             self.notes.push(format!(
                 "holding {intent:?}: it commits funds, and a node is not ready: {error:?}"
             ));
@@ -1852,14 +1870,14 @@ impl<T: Transport> Runtime<T> {
     /// blocks the mempool did not take back. Her refund needs the funding's
     /// output. A funding that was never deep may never have left this
     /// process: it waits for both nodes, as a new one does.
-    fn restore_funding(&mut self, txid: &Hash) {
+    fn restore_funding(&mut self, txid: &Hash, now: i64) {
         let Some(send) =
             funding_to_restore(self.role(), self.journal.prepared_sends(), txid).cloned()
         else {
             return;
         };
         let was_deep = self.watch.blocks.iter().any(|deep| deep.txid == *txid);
-        if !was_deep && self.nodes.answer(&self.terms).is_err() {
+        if !was_deep && self.nodes.answer(&self.terms, now).is_err() {
             return;
         }
         self.notes.push(format!(

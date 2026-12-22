@@ -1105,6 +1105,7 @@ fn v1b_deadlines_follow_the_plan() {
     assert_eq!(agreement.bob_fund_deadline(), E - 660);
     assert_eq!(agreement.alice_unlock_deadline(), E - 90);
     assert_eq!(agreement.reclaim_from(), E + 30);
+    assert_eq!(Terms::V1b(agreement.clone()).momentum_lag(), 90);
     // Alice's funding, deep within `btc_confirm`, reaches Bob before his
     // deadline.
     assert!(agreement.alice_fund_deadline() + btc_confirm <= agreement.bob_fund_deadline());
