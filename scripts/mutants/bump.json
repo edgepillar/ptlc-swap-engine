@@ -69,6 +69,78 @@
    "file": "src/runtime/bump.rs",
    "old": "(1.0..=1_000_000.0)",
    "new": "(1.0..=2_000_000.0)"
+  },
+  {
+   "id": "F12 a recent block read as caught up right after a start",
+   "file": "src/runtime/bump.rs",
+   "old": "            && now - self.began >= SETTLE\n",
+   "new": ""
+  },
+  {
+   "id": "F13 a slow block holds up a node watched all along",
+   "file": "src/runtime/bump.rs",
+   "old": "(now - self.time <= TIP_AGE || now - self.since >= SETTLE)",
+   "new": "(now - self.time <= TIP_AGE)"
+  },
+  {
+   "id": "F14 any old block read as caught up",
+   "file": "src/runtime/bump.rs",
+   "old": "            && (now - self.time <= TIP_AGE || now - self.since >= SETTLE)\n",
+   "new": ""
+  },
+  {
+   "id": "F15 a recent block not enough",
+   "file": "src/runtime/bump.rs",
+   "old": "(now - self.time <= TIP_AGE || now - self.since >= SETTLE)",
+   "new": "(now - self.since >= SETTLE)"
+  },
+  {
+   "id": "F16 a node that was away not watched anew",
+   "file": "src/runtime/bump.rs",
+   "old": "            away <= SETTLE && slept.abs() <= SETTLE\n",
+   "new": "            slept.abs() <= SETTLE\n"
+  },
+  {
+   "id": "F17 a short outage starts the watch anew",
+   "file": "src/runtime/bump.rs",
+   "old": "            away <= SETTLE && slept",
+   "new": "            away <= 0 && slept"
+  },
+  {
+   "id": "F18 an outage timed from its last failure",
+   "file": "src/runtime/bump.rs",
+   "old": "                failing: seen.failing.or(Some(now)),",
+   "new": "                failing: Some(now),"
+  },
+  {
+   "id": "F19 a machine that slept keeps the watch",
+   "file": "src/runtime/bump.rs",
+   "old": "            away <= SETTLE && slept.abs() <= SETTLE\n",
+   "new": "            away <= SETTLE\n"
+  },
+  {
+   "id": "F20 a clock set back keeps the watch",
+   "file": "src/runtime/bump.rs",
+   "old": "slept.abs() <= SETTLE",
+   "new": "slept <= SETTLE"
+  },
+  {
+   "id": "F21 a slow process read as asleep",
+   "file": "src/runtime/bump.rs",
+   "old": "            let slept = (now - seen.asked) - (up - seen.asked_up);",
+   "new": "            let slept = now - seen.asked;"
+  },
+  {
+   "id": "F22 a later block taken for the first one",
+   "file": "src/runtime/bump.rs",
+   "old": "                    .filter(|seen| seen.hash == hash)\n",
+   "new": ""
+  },
+  {
+   "id": "F23 a bump while the node fails",
+   "file": "src/runtime/bump.rs",
+   "old": "        self.failing.is_none()\n            && now",
+   "new": "        now"
   }
  ]
 }

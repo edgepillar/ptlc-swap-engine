@@ -340,6 +340,60 @@
    "file": "src/runtime.rs",
    "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n",
    "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock()\n"
+  },
+  {
+   "id": "RG57 a bump on a node that is catching up",
+   "file": "src/runtime.rs",
+   "old": "            && !self.tip.as_ref().is_some_and(|tip| tip.settled(at))\n",
+   "new": "            && false\n"
+  },
+  {
+   "id": "RG58 a bump on a node not seen yet",
+   "file": "src/runtime.rs",
+   "old": "            && !self.tip.as_ref().is_some_and(|tip| tip.settled(at))\n",
+   "new": "            && !self.tip.as_ref().is_none_or(|tip| tip.settled(at))\n"
+  },
+  {
+   "id": "RG59 a bump on regtest waits for the node to catch up",
+   "file": "src/runtime.rs",
+   "old": "        if !agreement.bitcoin.network.is_regtest()\n            && !self.tip",
+   "new": "        if true\n            && !self.tip"
+  },
+  {
+   "id": "RG60 a bump goes by what the round before saw",
+   "file": "src/runtime.rs",
+   "old": "        let at = self.watch_tip(now);\n",
+   "new": "        let at = now;\n"
+  },
+  {
+   "id": "RG61 the node watched only once a bump is due",
+   "file": "src/runtime.rs",
+   "old": "        self.watch_tip(now);\n        match trouble {",
+   "new": "        match trouble {"
+  },
+  {
+   "id": "RG62 the node not watched while another one is down",
+   "file": "src/runtime.rs",
+   "old": "        self.watch_tip(now);\n        match trouble {",
+   "new": "        if trouble.is_none() {\n            self.watch_tip(now);\n        }\n        match trouble {"
+  },
+  {
+   "id": "RG63 a node that lacks its index not watched",
+   "file": "src/runtime.rs",
+   "old": "self.nodes.bitcoin_on_chain().map(BitcoinClient::tip)",
+   "new": "self.nodes.bitcoin().map(BitcoinClient::tip)"
+  },
+  {
+   "id": "RG64 a failed answer kept from the watch",
+   "file": "src/runtime.rs",
+   "old": "            bump::TipWatch::note(&mut self.tip, tip, at, up);\n",
+   "new": "            if tip.is_some() {\n                bump::TipWatch::note(&mut self.tip, tip, at, up);\n            }\n"
+  },
+  {
+   "id": "RG65 a slow round counted as watched time",
+   "file": "src/runtime.rs",
+   "old": "        let at = later(now, self.round_started);\n        if self.bump.is_some() {\n",
+   "new": "        let at = now;\n        if self.bump.is_some() {\n"
   }
  ]
 }

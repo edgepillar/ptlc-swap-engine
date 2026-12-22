@@ -20,6 +20,85 @@ use bitcoin::{
 /// The P2TR dust limit: the child's output must keep at least this much.
 pub const DUST_SAT: u64 = 330;
 
+/// How long, in seconds, a node is watched before a bump relies on it.
+pub const SETTLE: i64 = 300;
+
+/// A newest block no older than this, in seconds, shows a node that has
+/// caught up. Signet has one every ten minutes on average.
+pub const TIP_AGE: i64 = 3_600;
+
+/// What this process has seen of its Bitcoin node's newest block, on a
+/// network whose blocks come on their own.
+///
+/// A node that was stopped may still hold in its mempool a spend that the
+/// network has confirmed since. A child of it would be valid, and its fee
+/// lost for nothing. So a bump waits until the node has had time to catch
+/// up. It does not wait for a recent block alone: a child that a slow block
+/// is to confirm must be in the mempool before that block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TipWatch {
+    hash: String,
+    /// The time in the block's header.
+    time: i64,
+    /// When this block was first seen as the newest.
+    since: i64,
+    /// When the watch began.
+    began: i64,
+    /// The first of the failed answers since the last good one.
+    failing: Option<i64>,
+    /// When the node was last asked, by the clock and by the process's own
+    /// time.
+    asked: i64,
+    asked_up: i64,
+}
+
+impl TipWatch {
+    /// Note the node's newest block and its time, or that it gave no answer.
+    /// `now` is the clock, and `up` the seconds this process has run, which
+    /// stand still while the machine sleeps.
+    ///
+    /// The watch begins anew once the node has failed for longer than
+    /// [`SETTLE`], or the two times differ by more than that since the last
+    /// call: the machine slept and the node with it, or the clock was set.
+    pub fn note(watch: &mut Option<Self>, tip: Option<(String, i64)>, now: i64, up: i64) {
+        let seen = watch.take().filter(|seen| {
+            let away = seen.failing.map_or(0, |since| now - since);
+            let slept = (now - seen.asked) - (up - seen.asked_up);
+            away <= SETTLE && slept.abs() <= SETTLE
+        });
+        *watch = match (tip, seen) {
+            (None, seen) => seen.map(|seen| Self {
+                failing: seen.failing.or(Some(now)),
+                asked: now,
+                asked_up: up,
+                ..seen
+            }),
+            (Some((hash, time)), seen) => Some(Self {
+                since: seen
+                    .as_ref()
+                    .filter(|seen| seen.hash == hash)
+                    .map_or(now, |seen| seen.since),
+                began: seen.map_or(now, |seen| seen.began),
+                hash,
+                time,
+                failing: None,
+                asked: now,
+                asked_up: up,
+            }),
+        };
+    }
+
+    /// Whether the node has caught up as far as this process can tell: it
+    /// answers, it has been watched for a while, and its newest block is
+    /// recent or has stayed the same. A node that is catching up gets one
+    /// old block after another.
+    pub fn settled(&self, now: i64) -> bool {
+        self.failing.is_none()
+            && now - self.began >= SETTLE
+            && (now - self.time <= TIP_AGE || now - self.since >= SETTLE)
+    }
+}
+
 /// When and how far a party bumps its own claim or refund while it waits
 /// unconfirmed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,6 +248,111 @@ mod tests {
 
     fn script() -> ScriptBuf {
         ScriptBuf::from_bytes([[0x51, 0x20].as_slice(), &[7; 32]].concat())
+    }
+
+    /// A block of the tests: a name and a time.
+    type Tip = Option<(&'static str, i64)>;
+
+    /// A watch that notes `(at, tip)` in turn, in a process that never slept.
+    fn watched(notes: &[(i64, Tip)]) -> Option<TipWatch> {
+        let mut watch = None;
+        for (at, tip) in notes {
+            let tip = tip.map(|(hash, time)| (hash.to_owned(), time));
+            TipWatch::note(&mut watch, tip, *at, *at);
+        }
+        watch
+    }
+
+    fn settled(notes: &[(i64, Tip)], now: i64) -> bool {
+        watched(notes).is_some_and(|watch| watch.settled(now))
+    }
+
+    #[test]
+    fn a_node_settles_once_it_can_have_caught_up() {
+        let at = 1_000_000;
+        // A recent block says little right after a start.
+        let recent = [(at, Some(("a", at - 60)))];
+        assert!(!settled(&recent, at + SETTLE - 1));
+        assert!(settled(&recent, at + SETTLE));
+
+        // One old block after another: the node is catching up. The last of
+        // them must be recent, or stay for a while.
+        let old = at - 9_000;
+        let behind = [
+            (at, Some(("a", old))),
+            (at + 200, Some(("b", old + 600))),
+            (at + 400, Some(("c", old + 1_200))),
+        ];
+        assert!(!settled(&behind, at + 400));
+        assert!(!settled(&behind, at + 400 + SETTLE - 1));
+        assert!(settled(&behind, at + 400 + SETTLE));
+        let limit = at + 400 - TIP_AGE;
+        let caught_up = |time| [(at, Some(("a", old))), (at + 400, Some(("d", time)))];
+        assert!(settled(&caught_up(limit), at + 400));
+        assert!(!settled(&caught_up(limit - 1), at + 400));
+
+        // Neither a slow block nor slow rounds hold up a node watched all
+        // along.
+        let slow = [(at, Some(("a", at))), (at + 5_000, Some(("a", at)))];
+        assert!(settled(&slow, at + 5_000));
+    }
+
+    #[test]
+    fn a_node_that_was_away_is_watched_anew() {
+        let at = 1_000_000;
+        let tip = Some(("a", at));
+        // It fails from `at + 400` on, and is back after `away` seconds.
+        let back = |away: i64| [(at, tip), (at + 400, None), (at + 400 + away, tip)];
+        assert!(settled(&back(SETTLE), at + 400 + SETTLE));
+        let returned = at + 401 + SETTLE;
+        assert!(!settled(&back(SETTLE + 1), returned));
+        assert!(!settled(&back(SETTLE + 1), returned + SETTLE - 1));
+        assert!(settled(&back(SETTLE + 1), returned + SETTLE));
+
+        // The first failure counts, not the last, and one before a good
+        // answer no longer does.
+        let failures = [
+            (at, tip),
+            (at + 400, None),
+            (at + 600, None),
+            (at + 800, tip),
+        ];
+        assert!(!settled(&failures, at + 800));
+        let flapping = [
+            (at, tip),
+            (at + 200, None),
+            (at + 400, tip),
+            (at + 600, None),
+            (at + 800, tip),
+        ];
+        assert!(settled(&flapping, at + 800));
+        // While it fails, nothing goes out.
+        assert!(!settled(&flapping[..4], at + 600));
+        // Nothing is known of a node that never answered.
+        assert_eq!(watched(&[(at, None)]), None);
+    }
+
+    /// The machine slept, and the node with it, or someone set the clock.
+    #[test]
+    fn a_gap_that_the_process_did_not_live_through_starts_the_watch_anew() {
+        let at = 1_000_000;
+        // The clock moves by `clock` seconds while the process runs for 10.
+        let after = |clock: i64| {
+            let mut watch = None;
+            let mut note = |now, up| {
+                TipWatch::note(&mut watch, Some(("a".to_owned(), at)), now, up);
+            };
+            note(at, 0);
+            note(at + 400, 400);
+            note(at + 400 + clock, 410);
+            watch.unwrap()
+        };
+        let at = at + 410;
+        assert!(after(SETTLE + 10).settled(at + SETTLE));
+        assert!(!after(SETTLE + 11).settled(at + SETTLE + 1));
+        assert!(after(SETTLE + 11).settled(at + 2 * SETTLE + 1));
+        // Set back by an hour, it does not wait for that hour to pass again.
+        assert!(after(-3_600).settled(at - 3_610 + SETTLE));
     }
 
     #[test]
