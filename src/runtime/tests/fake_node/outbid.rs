@@ -353,6 +353,7 @@ fn a_block_pays_with_the_plasma_of_the_momentum_it_acknowledges() {
 
     let bid = paid_across_a_momentum(Role::Alice, 400_000, |swap| {
         let (mut alice, at) = unlock_waits_on_top(swap);
+        alice.work_budget = Duration::ZERO;
         for second in 1..3 {
             round(swap, &mut alice, at + second);
         }
@@ -472,8 +473,10 @@ fn a_node_that_is_behind_starts_no_bid() {
     swap.node.lock().unwrap().fused = Some(100_000_000);
     let first = last_send(&alice).hash;
     let lag = Terms::V1b(swap.agreement.clone()).momentum_lag();
+    // Enough momentums for a bid come before each round, also before the first
+    // one in which the node is behind.
     for second in 1..=10 {
-        swap.node.lock().unwrap().momentum += 1;
+        swap.node.lock().unwrap().momentum += 3;
         alice.round(at + lag + second).unwrap();
         assert_eq!(last_send(&alice).hash, first, "{second}");
     }
@@ -900,27 +903,67 @@ fn a_search_goes_on_while_an_unlock_pays_less_than_twice_the_price() {
     assert!(most > more && blocks == 4, "{most} {blocks}");
 }
 
+/// An Unlock that pays one and a half times the price asks for the other half,
+/// and not for twice what it pays: no momentum has passed over it, and that is
+/// found sooner.
+#[test]
+fn an_unlock_that_pays_too_little_asks_for_twice_the_price() {
+    let mut answer = Answer::unlocks(1_000_000, 1_500_000);
+    answer.bob.work_budget = Duration::from_millis(100);
+    let (pool, notes) = answer.momentum(answer.reclaims - 50);
+    assert_eq!((fused(&pool[0]), difficulty(&pool[0])), (1_500_000, 0));
+    let asks = "no proof of work for difficulty 750000000 ";
+    assert!(notes.contains(asks), "{notes}");
+}
+
+/// More QSR is fused for the account by now, so an Unlock could do without
+/// proof of work. It names that of the block before it all the same, which
+/// makes it pay more at no cost.
+#[test]
+fn an_unlock_with_enough_fused_plasma_still_names_the_work_it_has() {
+    let mut answer = Answer::unlocks(50, 50);
+    let start = answer.reclaims - 50;
+    let (first, notes) = answer.momentum(start);
+    assert!(difficulty(&first[0]) >= 50 * 1_500, "{notes}");
+    {
+        let mut node = answer.node.lock().unwrap();
+        (node.fused, node.prices) = (Some(100_000), Some((1_001, 1_000)));
+    }
+    answer.bob.work_budget = Duration::ZERO;
+    let (pool, notes) = answer.momentum(start + 1);
+    assert_in_place_of(&pool[0], &first[0], &notes);
+    assert_eq!(fused(&pool[0]), 99_900, "{notes}");
+    assert_eq!(pool[0]["nonce"], first[0]["nonce"], "{notes}");
+    assert!(difficulty(&pool[0]) >= 34 * 1_500, "{notes}");
+}
+
 /// The node refuses each bid for an Unlock that pays less than twice the
-/// price. The next one waits for one momentum, then two, four and so on,
-/// although the search goes on: a node like that would fill the journal.
+/// price, or none arrives. The next one waits for one momentum, then two, four
+/// and so on, although the search goes on: a node like that would fill the
+/// journal.
 #[test]
 fn a_refused_bid_makes_an_unlock_wait_that_pays_too_little() {
-    let mut answer = Answer::unlocks(10, 10);
-    let start = answer.reclaims - 50;
-    answer.bob.work_budget = Duration::ZERO;
-    let (first, _) = answer.momentum(start);
-    answer.bob.work_budget = WORK_BUDGET;
-    answer.node.lock().unwrap().refuses = true;
-    let mut bids = Vec::new();
-    for second in 1..=16 {
-        let before = last_send(&answer.bob).earlier.len();
-        let (pool, notes) = answer.momentum(start + second);
-        assert_eq!(pool, first, "{notes}");
-        if last_send(&answer.bob).earlier.len() > before {
-            bids.push(second);
+    for deaf in [false, true] {
+        let mut answer = Answer::unlocks(10, 10);
+        let start = answer.reclaims - 50;
+        answer.bob.work_budget = Duration::ZERO;
+        let (first, _) = answer.momentum(start);
+        answer.bob.work_budget = WORK_BUDGET;
+        {
+            let mut node = answer.node.lock().unwrap();
+            (node.refuses, node.deaf) = (!deaf, deaf);
         }
+        let mut bids = Vec::new();
+        for second in 1..=16 {
+            let before = last_send(&answer.bob).earlier.len();
+            let (pool, notes) = answer.momentum(start + second);
+            assert_eq!(pool, first, "{notes}");
+            if last_send(&answer.bob).earlier.len() > before {
+                bids.push(second);
+            }
+        }
+        assert_eq!(bids, [1, 2, 4, 8, 16], "{deaf}");
     }
-    assert_eq!(bids, [1, 2, 4, 8, 16]);
 }
 
 /// A bid is journaled, and then its publication gets no answer, or the
@@ -997,24 +1040,27 @@ fn offers(second: i64) -> u64 {
 #[test]
 fn an_unlock_that_waits_for_no_reason_is_offered_again() {
     let mut answer = Answer::unlocks(21_000, 10_000_000);
+    answer.bob.work_budget = Duration::from_millis(5);
     let start = answer.reclaims - 50;
     for second in 0..=46 {
         let (pool, notes) = answer.momentum(start + second);
         let paid = (fused(&pool[0]), difficulty(&pool[0]));
         assert_eq!(paid, (9_958_000 + offers(second), 0), "{notes}");
+        // It does not look for work to pay twice as much.
+        assert!(!notes.contains("proof of work for"), "{notes}");
     }
 
     // One nonce in five leaves too little for five offers.
-    let (mut answer, first) = loop {
+    let lucky = (0..20).find_map(|_| {
         let mut answer = Answer::unlocks(20, 20);
         let (pool, notes) = answer.momentum(start);
         assert!(difficulty(&pool[0]) >= 20 * 1_500, "{notes}");
         let (nonce, data) = work(&answer.bob, &pool[0]);
         let worth = pow::Work::on(nonce, &data).difficulty;
-        if worth >= difficulty(&pool[0]) + 5 * 1_500 {
-            break (answer, pool);
-        }
-    };
+        let enough = worth >= difficulty(&pool[0]) + 5 * 1_500;
+        enough.then_some((answer, pool))
+    });
+    let (mut answer, first) = lucky.expect("a block keeps back some of its work");
     answer.bob.work_budget = Duration::ZERO;
     for second in 1..=46 {
         let (pool, notes) = answer.momentum(start + second);
