@@ -107,7 +107,7 @@ The MVP implements the two profiles already exercised on the RC3 devnet and regt
 - `t_confirm` is the worst-case time for a send to reach the required confirmations. It includes a shallower reorganization that drops the send, and the new block after it.
   - go-zenon makes a momentum about every 10 seconds. A send then needs about `10 * (confirmations + 1)` seconds, and about twice that if it is dropped just before it is deep enough. Missed momentums and a proof-of-work search add to it.
   - Someone can fill the momentums with blocks that pay more. The party then pays more, twice as much if its account can, three momentums later, and again after three more. So each bid adds about 30 seconds, and the search for its proof of work if fused plasma falls short. For an Unlock whose `t` is out, one full momentum is enough, about 10 seconds. An Unlock pays with nearly all the fused plasma of its account from the start, so the more QSR is fused for the account, the fewer bids it needs (`docs/SAFETY.md`, Known limitations).
-  - A node whose newest momentum is older than `confirm + skew` counts as behind, so a sum near 10 seconds would hold sends back most of the time.
+  - A node whose newest momentum is older than `confirm + skew` counts as behind, so a sum near 10 seconds would hold sends back most of the time. A `confirm` longer than five minutes counts as five minutes there.
   - The agreement's checks do not relate `confirm` to `confirmations`, and `accept --expect` does not limit it. It comes with Alice's terms, and Bob has to look at it before he accepts.
 - `skew` bounds the clock difference between the local host and the chain timestamps.
 

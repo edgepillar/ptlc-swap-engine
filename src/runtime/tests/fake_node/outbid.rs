@@ -1581,6 +1581,105 @@ fn no_party_commits_to_an_unlock_that_pays_too_little() {
     });
 }
 
+/// Whether `party` holds back `step` at `prices`, since its Unlock could not pay
+/// enough.
+fn too_expensive(
+    node: &Arc<Mutex<Node>>,
+    party: &mut Runtime<Mailbox>,
+    (step, prices): (&str, (u64, u64)),
+) -> bool {
+    node.lock().unwrap().prices = Some(prices);
+    let _ = party.take_notes();
+    let _ = party.round(now());
+    let notes = party.take_notes();
+    let held = |note: &String| note.contains("plasma is expensive now");
+    let step = format!("holding {step}: ");
+    assert!(
+        notes
+            .iter()
+            .filter(|note| held(note))
+            .all(|note| note.starts_with(&step))
+    );
+    notes.iter().any(held)
+}
+
+/// While plasma is so expensive that its Unlock could not pay twice the price,
+/// a party sends neither its first message nor its funds, whatever least price
+/// it asks for. Bob's funds are the second: Alice waits for them already, so
+/// once the price is enough there. Proof of work counts too, as much of it as
+/// Alice's first Unlock waits for.
+#[test]
+fn no_party_commits_while_plasma_is_too_expensive_for_its_unlock() {
+    let unlock = 84_380;
+    for (fused, more, twice, once, less) in [
+        // Fused plasma alone pays the price once or twice.
+        (25 * unlock, 12_600, 12_500, 25_100, 25_300),
+        (0, 3_951, 3_950, 7_900, 7_901),
+    ] {
+        let node = fused_for(fused);
+        let url = serve(node.clone());
+        let (mut alice, mut bob) = parties(&node, &url, 1);
+        // The sends themselves are paid with fused plasma, or not at all.
+        (alice.work_budget, bob.work_budget) = (Duration::ZERO, Duration::ZERO);
+        let at = |price| match fused {
+            0 => (1_000, price),
+            _ => (price, 1_000_000),
+        };
+        assert!(too_expensive(&node, &mut alice, ("Offer", at(more))));
+        assert!(alice.journal.sent().is_empty());
+        assert!(!too_expensive(&node, &mut alice, ("Offer", at(twice))));
+        assert_eq!(alice.journal.sent().len(), 1);
+        assert!(too_expensive(&node, &mut bob, ("Accept", at(more))));
+        assert!(bob.journal.sent().is_empty());
+        assert!(!too_expensive(&node, &mut bob, ("Accept", at(twice))));
+        assert_eq!(bob.journal.sent().len(), 1);
+        assert!(too_expensive(&node, &mut alice, ("CreateLong", at(more))));
+        assert!(alice.journal.prepared_sends().is_empty());
+        assert!(!too_expensive(&node, &mut alice, ("CreateLong", at(twice))));
+
+        let pays = |fused, prices| {
+            let mut node = node.lock().unwrap();
+            (node.fused, node.prices) = (Some(fused), prices);
+        };
+        pays(25 * unlock, None);
+        run_until((&mut alice, &mut bob), now(), |alice, _| {
+            alice.journal.sent().len() == 2
+        });
+        pays(fused, None);
+        assert!(too_expensive(&node, &mut bob, ("CreateShort", at(less))));
+        assert!(bob.journal.prepared_sends().is_empty());
+        assert!(!too_expensive(&node, &mut bob, ("CreateShort", at(once))));
+    }
+}
+
+/// Bob's Create is journaled, and the node has dropped it. A new one is a new
+/// commitment, so it waits while his Unlock could not go out.
+#[test]
+fn a_dropped_create_waits_while_plasma_is_too_expensive() {
+    let node = fused_for(25 * 84_380);
+    let url = serve(node.clone());
+    let (mut alice, mut bob) = parties(&node, &url, 1);
+    run_until((&mut alice, &mut bob), now(), |alice, _| {
+        alice.journal.sent().len() == 2
+    });
+    node.lock().unwrap().pool_only = true;
+    let _ = bob.round(now());
+    let create = last_send(&bob);
+    {
+        let mut node = node.lock().unwrap();
+        node.pool.clear();
+        let address = encode::address(&bob.keys.account().address());
+        node.frontiers.remove(&address);
+        node.momentum += 1;
+    }
+    let less = ("CreateShort", (25_300, 1_000_000));
+    assert!(too_expensive(&node, &mut bob, less));
+    assert_eq!(last_send(&bob).hash, create.hash);
+    let once = ("CreateShort", (25_000, 1_000_000));
+    assert!(!too_expensive(&node, &mut bob, once));
+    assert_ne!(last_send(&bob).hash, create.hash);
+}
+
 /// In v1b only Alice has an Unlock on NoM, and what she locks is bitcoin.
 #[test]
 fn alice_locks_no_bitcoin_for_an_unlock_that_pays_too_little() {

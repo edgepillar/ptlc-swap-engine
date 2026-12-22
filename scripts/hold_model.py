@@ -125,26 +125,29 @@ def hold_bob(fused, rate, minutes):
 
 def hold_alice(fused, rate, minutes):
     """Alice's first Unlock does not go out below the price. So Bob drives the
-    price of work up only as far as it still does, and the rest of the way with
-    full momentums, in which every block pays more than her Unlock."""
+    price of fused plasma up to where hers pays it only just, and that of work
+    much further, which she does not need then. The rest of the way he keeps the
+    momentums full, with blocks that pay more than her Unlock."""
     goal = plan(fused, rate, minutes)
     plasma = cost(TARGET, goal[0]) * 1.05
-    start = goal[0], max(int(1_000 * FIRST / (0.1 * UNLOCK) * 0.98), 1_000)
-    prices, momentums, before = drive_up(start, plasma)
-    while not is_valid(fused, FIRST, prices):
-        prices = prices[0], prices[1] - 1
-    start, held, total = prices, 0, 0
+    start = max(int(1_000 * fused / UNLOCK * 0.965), 1_000), min(goal[1], 1_000_000)
+    while not is_valid(fused, FIRST, start):
+        start = start[0], start[1] * 99 // 100
+    _, momentums, before = drive_up(start, plasma)
+    held, total = 0, 0
     for _ in range(RUNS):
         alice, prices, hashes, able = Party(rate, FIRST), start, before, True
         for _ in range(6 * minutes):
-            full = prices[1] < goal[1] or is_valid(fused, alice.work, prices)
-            more = max(level(fused, alice.work, prices), 1) * 1.001 if full else 1
-            work = MOST - TARGET if full else TARGET
-            if cost(TARGET, prices[0]) * more > plasma:
+            valid = is_valid(fused, alice.work, prices)
+            more = level(fused, alice.work, prices) * 1.001 if valid else 1
+            use = min(3 * TARGET, int(plasma * 1_000 / prices[0] / more))
+            use = use if prices[0] < goal[0] else min(use, TARGET)
+            if valid and use < TARGET:
                 able = False
                 break
+            work = MOST - use if valid or prices[1] < goal[1] else TARGET
             hashes += cost(work, prices[1]) * more * PER_PLASMA
-            prices = next_price(prices[0], TARGET), next_price(prices[1], work)
+            prices = next_price(prices[0], use), next_price(prices[1], work)
             alice.search()
         held += able
         total += hashes if able else 0

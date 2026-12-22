@@ -601,8 +601,8 @@
   {
    "id": "OB100 a party commits its funds whatever its Unlock can pay",
    "file": "src/runtime.rs",
-   "old": "        if commits && !self.unlock_can_pay(&format!(\"{intent:?}\"))? {",
-   "new": "        if false && !self.unlock_can_pay(&format!(\"{intent:?}\"))? {"
+   "old": "        if commits && !self.may_lock(intent)? {\n",
+   "new": "        if false {\n"
   },
   {
    "id": "OB101 a party answers an Offer whatever its Unlock can pay",
@@ -621,6 +621,42 @@
    "file": "src/runtime/outbid.rs",
    "old": "            (Terms::V1b(_), Role::Alice) => (PointType::Secp256k1Point, &[0; 32][..]),",
    "new": "            (Terms::V1b(_), Role::Alice) => (PointType::Bip340, &[0; 64][..]),"
+  },
+  {
+   "id": "OB104 a party commits its funds however expensive plasma is",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if price.now < least {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "OB105 more work counted for an Unlock than its first block waits for",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let works = |work: Option<u64>| work.is_some_and(|work| work <= pow::MAX_DIFFICULTY);\n",
+   "new": "        let works = |work: Option<u64>| work.is_some();\n"
+  },
+  {
+   "id": "OB106 the price of now taken for the least one",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let prices = node.frontier_momentum()?.prices;\n        let (base, fused)",
+   "new": "        let prices = Prices::LEAST;\n        let (base, fused)"
+  },
+  {
+   "id": "OB107 Bob's funds held as long as Alice's",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let least = if intent == Intent::CreateShort { 1 } else { 2 };\n",
+   "new": "        let least = 2;\n"
+  },
+  {
+   "id": "OB108 Alice's funds locked at a price that her Unlock pays only once",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let least = if intent == Intent::CreateShort { 1 } else { 2 };\n",
+   "new": "        let least = 1;\n"
+  },
+  {
+   "id": "OB109 a dropped Create that goes out again however expensive plasma is",
+   "file": "src/runtime.rs",
+   "old": "        if held.is_none() && commits && !self.may_lock(intent)? {\n",
+   "new": "        if false {\n"
   }
  ]
 }
