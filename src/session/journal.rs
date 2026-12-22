@@ -284,6 +284,9 @@ pub struct PreparedSend {
     pub prepared_at: i64,
     /// How often it was replaced, as journaled.
     pub replaced: u32,
+    /// The blocks it replaced, with their bytes. Another node may still have
+    /// one, and get it confirmed in place of this one.
+    pub earlier: Vec<(Hash, Vec<u8>)>,
 }
 
 impl Effects {
@@ -301,6 +304,7 @@ impl Effects {
                 confirmed: false,
                 prepared_at: now,
                 replaced: 0,
+                earlier: Vec::new(),
             }),
             Event::Replaced {
                 intent,
@@ -310,9 +314,21 @@ impl Effects {
             } => {
                 for send in &mut self.prepared {
                     if send.intent == *intent && send.hash == *old {
+                        let bytes = std::mem::replace(&mut send.signed, signed.clone());
                         send.hash = *hash;
-                        send.signed = signed.clone();
                         send.replaced += 1;
+                        send.earlier.push((*old, bytes));
+                    }
+                }
+            }
+            Event::Restored { intent, hash } => {
+                for send in &mut self.prepared {
+                    if send.intent == *intent
+                        && let Some((earlier, bytes)) =
+                            send.earlier.iter_mut().find(|(earlier, _)| earlier == hash)
+                    {
+                        std::mem::swap(&mut send.hash, earlier);
+                        std::mem::swap(&mut send.signed, bytes);
                     }
                 }
             }

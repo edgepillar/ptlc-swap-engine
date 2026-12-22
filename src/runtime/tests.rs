@@ -1746,6 +1746,7 @@ mod reorganizations {
             confirmed: false,
             prepared_at: 0,
             replaced: 0,
+            earlier: Vec::new(),
         };
         let prepared = [
             send(Intent::RefundBitcoin, [1; 32]),
@@ -2008,15 +2009,20 @@ mod fake_node {
         refused: u32,
         /// Blocks the pool dropped and refuses to take again.
         evicted: Vec<String>,
-        /// Whether a dropped block comes back from a peer once refused. It
-        /// reaches the pool after the runtime has checked that the node does
-        /// not hold it, as the replacement reads its position: at the first
-        /// frontier read that follows a frontier momentum read.
-        comes_back: bool,
-        returning: Option<Value>,
+        /// Whether the node refuses every block.
+        refuses: bool,
+        /// Dropped blocks that come back from a peer, the lowest first. They
+        /// reach the pool after the runtime has checked that the node does
+        /// not hold them, as the replacement reads its position: at the
+        /// first frontier read that follows a frontier momentum read.
+        returning: Vec<Value>,
+        /// Whether the returning blocks are gone again after that read.
+        flickers: bool,
         last_method: String,
         /// How many momentums the frontier is past height 100.
         momentum: u64,
+        /// A reorganization has replaced every momentum but the first.
+        forked: bool,
         /// A pause before the next answer, once.
         stall: Option<Duration>,
         /// A pause before the next answer to a call of this method, once.
@@ -2037,6 +2043,8 @@ mod fake_node {
         /// Whether the node takes each published block and loses it at once,
         /// as in a reorganization before anyone reads it back.
         loses: bool,
+        /// Whether the answer to each publication is lost on its way.
+        mute: bool,
     }
 
     impl Node {
@@ -2054,7 +2062,11 @@ mod fake_node {
 
         fn detail(&self) -> Value {
             json!({"numConfirmations": self.depth.unwrap_or(1), "momentumHeight": 100,
-                   "momentumHash": encode::hex(&[0xaa; 32]), "momentumTimestamp": self.now})
+                   "momentumHash": self.momentum_hash(), "momentumTimestamp": self.now})
+        }
+
+        fn momentum_hash(&self) -> String {
+            encode::hex(&[if self.forked { 0xbb } else { 0xaa }; 32])
         }
 
         fn handle(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
@@ -2063,22 +2075,32 @@ mod fake_node {
             }
             Ok(match method {
                 "ledger.getFrontierMomentum" => json!({"chainIdentifier": self.chain.unwrap_or(69),
-                    "hash": encode::hex(&[0xaa; 32]), "height": 100 + self.momentum,
+                    "hash": self.momentum_hash(), "height": 100 + self.momentum,
                     "timestamp": self.now}),
                 "ledger.getMomentumsByHeight" => {
                     let height = params[0].as_u64().unwrap();
-                    let hash = if height == 1 { GENESIS } else { [0xaa; 32] };
-                    json!({"list": [{"chainIdentifier": self.chain.unwrap_or(69), "hash": encode::hex(&hash),
+                    let hash = if height == 1 {
+                        encode::hex(&GENESIS)
+                    } else {
+                        self.momentum_hash()
+                    };
+                    json!({"list": [{"chainIdentifier": self.chain.unwrap_or(69), "hash": hash,
                                      "height": height, "timestamp": 0}]})
                 }
                 "ledger.getFrontierAccountBlock" => {
-                    if self.last_method == "ledger.getFrontierMomentum"
-                        && let Some(block) = self.returning.take()
-                    {
-                        let address = block["address"].as_str().unwrap().to_owned();
-                        self.evicted.retain(|hash| block["hash"] != *hash);
-                        self.frontiers.insert(address, block.clone());
-                        self.pool.push(block);
+                    if self.last_method == "ledger.getFrontierMomentum" {
+                        let returning = std::mem::take(&mut self.returning);
+                        if self.flickers
+                            && let Some(top) = returning.last()
+                        {
+                            return Ok(top.clone());
+                        }
+                        for block in returning {
+                            let address = block["address"].as_str().unwrap().to_owned();
+                            self.evicted.retain(|hash| block["hash"] != *hash);
+                            self.frontiers.insert(address, block.clone());
+                            self.pool.push(block);
+                        }
                     }
                     self.frontiers
                         .get(params[0].as_str().unwrap())
@@ -2122,6 +2144,7 @@ mod fake_node {
                         .collect();
                     json!({"list": list, "count": list.len()})
                 }
+                "ledger.publishRawTransaction" if self.refuses => return Err("refused"),
                 "ledger.publishRawTransaction" if self.loses => Value::Null,
                 "ledger.publishRawTransaction" if self.pool_only => {
                     let block = params[0].clone();
@@ -2131,11 +2154,6 @@ mod fake_node {
                             .iter()
                             .any(|pooled| pooled["hash"] == block["hash"])
                     {
-                        if std::mem::take(&mut self.comes_back)
-                            && self.evicted.iter().any(|hash| block["hash"] == *hash)
-                        {
-                            self.returning = Some(block.clone());
-                        }
                         self.refused += 1;
                         return Err(
                             "momentum-acknowledged recency rule unreadable at the frontier",
@@ -2183,7 +2201,10 @@ mod fake_node {
                             }
                         }
                     }
-                    self.frontiers.insert(address, block.clone());
+                    // One it already holds stays where it is.
+                    if !self.blocks.contains_key(&hash) {
+                        self.frontiers.insert(address, block.clone());
+                    }
                     self.blocks.insert(hash, block);
                     Value::Null
                 }
@@ -2226,6 +2247,9 @@ mod fake_node {
                     let mut node = node.lock().unwrap();
                     let outcome = node.handle(method, &request["params"]);
                     node.last_method = method.to_owned();
+                    if node.mute && method == "ledger.publishRawTransaction" {
+                        continue;
+                    }
                     outcome
                 };
                 let response = match outcome {
@@ -2434,8 +2458,8 @@ mod fake_node {
     }
 
     /// The Creates published once Alice's first Create is dropped from the
-    /// pool and refused from then on, with the frontier momentum moving on
-    /// each round or not at all, and whether any round failed.
+    /// pool, which refuses it from then on, with the frontier momentum moving
+    /// on each round or not at all, and whether any round failed.
     fn after_a_dropped_create(momentums: bool) -> (Vec<Value>, bool) {
         after_a_dropped_create_that(momentums, false)
     }
@@ -2469,7 +2493,7 @@ mod fake_node {
                 node.frontiers.remove(&alice);
                 node.evicted
                     .push(create["hash"].as_str().unwrap().to_owned());
-                node.comes_back = comes_back;
+                node.returning.extend(comes_back.then_some(create));
                 evicted = true;
             }
             if creates(&node).len() >= 2 {
@@ -2480,9 +2504,9 @@ mod fake_node {
         (creates, failed)
     }
 
-    /// A block the node no longer holds, here one its pool dropped and now
-    /// refuses, is still replaced, at the height it had: a held block is not
-    /// replaced, but a refused one the node does not hold must be.
+    /// A block the node no longer holds, here one its pool dropped, is
+    /// replaced, at the height it had: a held block is not replaced, but one
+    /// the node does not hold must be.
     #[test]
     fn a_block_the_pool_dropped_is_replaced_at_its_height() {
         let (creates, failed) = after_a_dropped_create(true);
@@ -2530,11 +2554,11 @@ mod fake_node {
         panic!("Alice never prepared her Create");
     }
 
-    /// A refused block can reach the node again, from a peer, after the
+    /// A dropped block can reach the node again, from a peer, after the
     /// runtime read that the node does not hold it. A replacement built on
     /// top of it would execute too, so the runtime takes it as accepted.
     #[test]
-    fn a_refused_block_that_comes_back_is_not_replaced() {
+    fn a_dropped_block_that_comes_back_is_not_replaced() {
         let (creates, failed) = after_a_dropped_create_that(true, true);
         assert!(!failed);
         let stacked = creates.iter().any(|create| {
@@ -2549,9 +2573,9 @@ mod fake_node {
         assert_eq!(creates.len(), 1);
     }
 
-    /// On the same frontier and momentum, a replacement would be the refused
-    /// block itself, which the session refuses as a conflict, and `run`
-    /// used to stop on it. Now the runtime waits for a new momentum.
+    /// On the same frontier and momentum, a replacement would be the same
+    /// block again, which the session refuses as a conflict, and `run` used
+    /// to stop on it. Now the runtime waits for a new momentum.
     #[test]
     fn a_replacement_waits_for_a_new_momentum() {
         let (creates, failed) = after_a_dropped_create(false);

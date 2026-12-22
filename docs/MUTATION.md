@@ -26,9 +26,9 @@ The script refuses to run in a working tree with changes, so a restore never ove
 
 | List | Area | Mutants | Caught at first | Caught now | Left | Tests added in |
 | --- | --- | --- | --- | --- | --- | --- |
-| `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 42 | 33 | 42 | 0 | #127 |
+| `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 49 | 40 | 49 | 0 | #127 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped, the funding lookup | 90 | 72 | 89 | 1 | #130 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped, the funding lookup | 112 | 89 | 111 | 1 | #130 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -44,7 +44,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
-| | | 433 | 269 | 419 | 14 | |
+| | | 462 | 293 | 448 | 14 | |
 
 ## What the sweeps found
 
@@ -58,6 +58,8 @@ The most important:
 - **The message bodies' forms:** the pinned signed form covered only an Accept, and the test of distinct forms changed whole bodies. So a funded leg's entry or pre-signature, any field of `BtcFunded` or its two lengths, and `NomFunded`'s entry could each have dropped out of the canonical form unseen, and the envelope's signature would no longer have covered it. Nor did a test pin the JSON spelling of an Abort's reason.
 - **The Bitcoin node client:** its tests caught 4 of 24 mutants. None tested the verdict on whether a noted block is still in the active chain, which is how a reorganization deeper than the agreement's depth shows. Nor did a test cover how the client reads a package's result, an "already known" refusal or an incomplete wallet signature.
 - **The journal's limits:** no test wrote a record or a journal past its size limit, opened a journal over its limit, or wrote after a write whose outcome was unknown. Without its first privacy check, opening a journal that others can read would still have refused it, but only after truncating an interrupted write at its end.
+- **The hold after a deeper reorganization:** the rule and the check of the notes each had a test, but no test sent a Create through both. Without the hold, a party would have locked its funds on a chain that had just proved less final than agreed.
+- **A dropped send's replacement:** no test let the dropped block come back with another block of the account on top of it. A replacement built on that one would have executed too.
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
 - **A node's answers:** no test gave the parsers of hex, Bech32 or amount fields a malformed value. Without the bound on its digits, the amount 2^256 + 1 would have read as 1. Nor did a test refuse an answer with another HTTP status or JSON-RPC version, or a genesis momentum at another height.
 

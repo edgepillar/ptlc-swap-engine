@@ -255,6 +255,48 @@
    "file": "src/session/agreement.rs",
    "old": "        self.reclaim_from() + seconds(self.timing.confirm)\n",
    "new": "        self.reclaim_from() + seconds(self.timing.confirm) - 1\n"
+  },
+  {
+   "id": "A14 a send replaced by a block it had before",
+   "file": "src/session/v1a.rs",
+   "old": "if self.confirmed.is_some() || hash == old || self.earlier.contains(&hash) {",
+   "new": "if self.confirmed.is_some() || hash == old {"
+  },
+  {
+   "id": "A15 a replaced block forgotten by the session",
+   "file": "src/session/v1a.rs",
+   "old": "        self.earlier.push(old);\n",
+   "new": ""
+  },
+  {
+   "id": "A16 a replaced block taken back after a confirmation",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.confirmed.is_some() {\n            return Err(Fault::Conflict);\n        }\n        std::mem::swap(current, earlier);\n",
+   "new": "        std::mem::swap(current, earlier);\n"
+  },
+  {
+   "id": "A17 the replacement lost when the block before it comes back",
+   "file": "src/session/v1a.rs",
+   "old": "        std::mem::swap(current, earlier);\n",
+   "new": "        *current = *earlier;\n"
+  },
+  {
+   "id": "A18 a replaced Create taken back once an entry was seen",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.presence != Presence::Unseen {\n            return Err(Fault::Conflict);\n        }\n        self.create.restore(hash)\n",
+   "new": "        self.create.restore(hash)\n"
+  },
+  {
+   "id": "G13 a replaced block's bytes not kept",
+   "file": "src/session/journal.rs",
+   "old": "                        send.earlier.push((*old, bytes));\n",
+   "new": "                        let _ = (old, bytes);\n"
+  },
+  {
+   "id": "G14 a block that came back published with the bytes of its replacement",
+   "file": "src/session/journal.rs",
+   "old": "                        std::mem::swap(&mut send.signed, bytes);\n",
+   "new": "                        let _ = bytes;\n"
   }
  ]
 }

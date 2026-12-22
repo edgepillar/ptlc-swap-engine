@@ -406,30 +406,47 @@ fn refused_and_unchanged_events_write_nothing() {
     );
 }
 
+/// A replaced send has its new bytes, and keeps the earlier ones: another
+/// node can still have that block, which then becomes the send again.
 #[test]
-fn a_replaced_send_keeps_only_its_new_bytes() {
+fn a_replaced_send_keeps_the_blocks_before_it() {
     let journaled = journaled();
-    let mut journal = SessionJournal::open(&journaled.directory).unwrap();
-    let event = Event::Replaced {
+    let first = ([0x61; 32], b"signed unlock".to_vec());
+    let second = ([0x62; 32], b"replacement".to_vec());
+    let third = ([0x63; 32], b"another".to_vec());
+    let replaced = |old: &(Hash, Vec<u8>), new: &(Hash, Vec<u8>)| Event::Replaced {
         intent: Intent::UnlockShort,
-        old: [0x61; 32],
-        hash: [0x62; 32],
-        signed: b"replacement".to_vec(),
+        old: old.0,
+        hash: new.0,
+        signed: new.1.clone(),
     };
-    assert!(journal.record(&event, T0).unwrap());
-    drop(journal);
-    let reopened = SessionJournal::open(&journaled.directory).unwrap();
-    assert_eq!(
-        reopened.prepared(Intent::UnlockShort),
-        Some(&b"replacement"[..])
-    );
-    let unlocks: Vec<_> = reopened
-        .prepared_sends()
-        .iter()
-        .filter(|send| send.intent == Intent::UnlockShort)
-        .collect();
-    assert_eq!(unlocks.len(), 1);
-    assert_eq!(unlocks[0].hash, [0x62; 32]);
+    let restored = Event::Restored {
+        intent: Intent::UnlockShort,
+        hash: first.0,
+    };
+    for (event, current, earlier) in [
+        (replaced(&first, &second), &second, vec![&first]),
+        (replaced(&second, &third), &third, vec![&first, &second]),
+        (restored, &first, vec![&third, &second]),
+    ] {
+        let mut journal = SessionJournal::open(&journaled.directory).unwrap();
+        assert!(journal.record(&event, T0).unwrap());
+        drop(journal);
+        let reopened = SessionJournal::open(&journaled.directory).unwrap();
+        assert_eq!(reopened.prepared(Intent::UnlockShort), Some(&current.1[..]));
+        let sends = reopened.prepared_sends();
+        let unlocks: Vec<_> = sends
+            .iter()
+            .filter(|send| send.intent == Intent::UnlockShort)
+            .collect();
+        assert_eq!(unlocks.len(), 1);
+        assert_eq!(unlocks[0].hash, current.0);
+        assert_eq!(unlocks[0].earlier.iter().collect::<Vec<_>>(), earlier);
+        assert_eq!(unlocks[0].replaced, 2.min(earlier.len() as u32));
+        // The other sends keep theirs.
+        assert!(sends.iter().all(|send| send.intent == Intent::UnlockShort
+            || (send.replaced == 0 && send.earlier.is_empty())));
+    }
 }
 
 /// Replay, without the file system, every truncation of the journal and

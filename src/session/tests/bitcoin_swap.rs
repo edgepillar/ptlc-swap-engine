@@ -866,6 +866,60 @@ fn advanced(role: Role, steps: usize) -> Session {
     session
 }
 
+/// A NoM block that was replaced can become the send again, as in v1a.
+#[test]
+fn a_replaced_nom_block_can_become_the_send_again() {
+    use super::machine::takes_replaced_blocks_back;
+
+    takes_replaced_blocks_back(&advanced(Role::Alice, 8), Intent::UnlockShort, UNLOCK, T0);
+    takes_replaced_blocks_back(&advanced(Role::Bob, 5), Intent::CreateShort, NOM_ID, T0);
+    let from = bitcoin_agreement().reclaim_from();
+    let mut reclaiming = tick(&advanced(Role::Bob, 8), from);
+    let reclaim = [0x57; 32];
+    let prepared = Event::Prepared {
+        intent: Intent::ReclaimShort,
+        hash: reclaim,
+        signed: Vec::new(),
+    };
+    assert_eq!(reclaiming.apply(&prepared, from), Ok(true));
+    takes_replaced_blocks_back(&reclaiming, Intent::ReclaimShort, reclaim, from);
+
+    // Once his entry was seen, no other Create is the send. Bitcoin sends
+    // are never replaced.
+    let restored = |intent, hash| Event::Restored { intent, hash };
+    let old = [0x70; 32];
+    let mut seen = advanced(Role::Bob, 4);
+    for event in [
+        Event::Prepared {
+            intent: Intent::CreateShort,
+            hash: old,
+            signed: Vec::new(),
+        },
+        Event::Replaced {
+            intent: Intent::CreateShort,
+            old,
+            hash: NOM_ID,
+            signed: Vec::new(),
+        },
+        before_nom_entry(Role::Bob).1,
+    ] {
+        assert_eq!(seen.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    assert_eq!(
+        seen.apply(&restored(Intent::CreateShort, old), T0),
+        Err(Fault::Conflict)
+    );
+    for (role, intent) in [
+        (Role::Alice, Intent::FundBitcoin),
+        (Role::Bob, Intent::ClaimBitcoin),
+    ] {
+        assert_eq!(
+            advanced(role, 9).apply(&restored(intent, old), T0),
+            Err(Fault::Unexpected)
+        );
+    }
+}
+
 /// The session of `role` just before it first sees the NoM entry live, and
 /// that event.
 fn before_nom_entry(role: Role) -> (Session, Event) {

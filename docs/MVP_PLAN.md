@@ -104,14 +104,17 @@ The MVP implements the two profiles already exercised on the RC3 devnet and regt
 - A delayed contract receive keeps the momentum that confirmed the send (`zenon/mock/ptlc_delayed_receive_test.go`). Deadlines therefore apply to when the send is confirmed.
 
 **Margins.** The state machine enforces these rules with configured margins:
-- `t_confirm` is the worst-case time for a send to reach the required confirmations, publishing it again after a shallower reorganization included.
+- `t_confirm` is the worst-case time for a send to reach the required confirmations. It includes a shallower reorganization that drops the send, and the new block after it.
+  - go-zenon makes a momentum about every 10 seconds. A send then needs about `10 * (confirmations + 1)` seconds, and about twice that if it is dropped just before it is deep enough. Missed momentums and a proof-of-work search add to it.
+  - A node whose newest momentum is older than `confirm + skew` counts as behind, so a sum near 10 seconds would hold sends back most of the time.
+  - The agreement's checks do not relate `confirm` to `confirmations`, and `accept --expect` does not limit it. It comes with Alice's terms, and Bob has to look at it before he accepts.
 - `skew` bounds the clock difference between the local host and the chain timestamps.
 
 **Bob funds only if** both conditions hold:
 - `now + t_confirm + alice_window < E_short`, and
 - `E_short + t_confirm + bob_window <= E_long` for v1a, or `E_short + btc_claim_window <= L` for v1b.
 
-**Alice's deadline.** Alice sends the Unlock only before `E_short - t_confirm - skew`. After that she never sends it for the first time. A late Unlock is refused, but its data still reveals `t`, so Bob could take her leg and reclaim his own. Past the deadline she waits for `E_long` or `L` and reclaims or refunds. An Unlock that her node took before the deadline has revealed `t` already: if a reorganization drops it, she sends it again until `E_short`.
+**Alice's deadline.** Alice sends the Unlock only before `E_short - t_confirm - skew`. After that she never sends it for the first time. A late Unlock is refused, but its data still reveals `t`, so Bob could take her leg and reclaim his own. Past the deadline she waits for `E_long` or `L` and reclaims or refunds. An Unlock that her node took before the deadline has revealed `t` already: if a reorganization drops it, she signs another one until `E_short`.
 
 **Bob reacts immediately.** Bob acts on an Unlock send as soon as it appears, whatever its confirmation state, because knowing `t` never hurts him. He reclaims the short leg only after `E_short`. An Unlock that he saw with the required confirmations, from before then, holds his Reclaim back, but only until `E_short + skew + t_confirm`: an entry still there by then was not unlocked. One that he saw with fewer does not hold it back. If that Unlock stands after all, the contract executes it first and refuses his Reclaim.
 
@@ -138,7 +141,7 @@ Design principles:
    - Events are peer messages, chain observations and timer ticks.
    - Actions publish a block or transaction, send a message, or wait.
    - Table-driven tests cover every transition without a network.
-2. **Write-ahead actions.** The runtime journals each action with its exact signed bytes as pending before the bytes leave the process. After a restart it republishes the same bytes or settles the outcome by observation. It never signs a different block for the same intent. This keeps the engine's existing unknown-outcome discipline.
+2. **Write-ahead actions.** The runtime journals each action with its exact signed bytes as pending before the bytes leave the process. After a restart it republishes the same bytes or settles the outcome by observation. It signs a different block for the same intent only in place of one that its node does not hold, and at most one of them can execute (`docs/SAFETY.md`, Replaced blocks). This keeps the engine's existing unknown-outcome discipline.
 3. **MVP custody.** Secrets live in a per-session keystore file with mode 0600 inside the session directory: lock keys, `t`, the account key and the Bitcoin keys. Values are held in `Zeroizing` buffers, and extracted witnesses are held as `CompletionSecret`. Production custody is out of scope.
 4. **Synchronous code.** The engine uses only the standard library and no async runtime. The HTTP client speaks HTTP/1.1 over a standard `TcpStream` for loopback endpoints. TLS can follow behind the same trait when remote nodes come into scope.
 5. **Reuse.** Existing modules are used through their public functions. `RecoveryJournal` keeps its format and becomes Bob's recovery step inside a session.

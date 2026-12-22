@@ -516,6 +516,102 @@
    "new": "                && !self.may_invite_unlock(now)\n                && !failure.ends_with(\"again\")\n            {\n                continue;\n"
   },
   {
+   "id": "RG86 a dropped block published again as it was",
+   "file": "src/runtime.rs",
+   "old": "        if held.is_some() || refused {\n",
+   "new": "        if true {\n"
+  },
+  {
+   "id": "RG87 a refused block replaced at once",
+   "file": "src/runtime.rs",
+   "old": "        let refused = self.attempt(intent, old).refused;\n",
+   "new": "        let refused = false;\n"
+  },
+  {
+   "id": "RG88 a dropped block replaced only after three rounds",
+   "file": "src/runtime.rs",
+   "old": "            (false, None) => 1,\n",
+   "new": "            (false, None) => REPLACE_AFTER,\n"
+  },
+  {
+   "id": "RG89 a node that loses every block given one each round",
+   "file": "src/runtime.rs",
+   "old": "            (false, Some(before)) => replace_after(before),\n",
+   "new": "            (false, Some(_)) => 1,\n"
+  },
+  {
+   "id": "RG90 a node that held a block still taken to lose every one",
+   "file": "src/runtime.rs",
+   "old": "                    if held.is_some() {\n                        attempt.lost = 0;\n                    }\n",
+   "new": ""
+  },
+  {
+   "id": "RG91 a block whose answer was lost taken as refused",
+   "file": "src/runtime.rs",
+   "old": "                Delivery::Failed => {\n                    attempt.refused = false;\n",
+   "new": "                Delivery::Failed => {\n"
+  },
+  {
+   "id": "RG92 a replacement built on a block it replaces",
+   "file": "src/runtime.rs",
+   "old": "        if known(below) || self.held(send)?.is_some() {\n",
+   "new": "        if self.held(send)?.is_some() {\n"
+  },
+  {
+   "id": "RG93 a replacement signed although the block is back",
+   "file": "src/runtime.rs",
+   "old": "        if known(below) || self.held(send)?.is_some() {\n",
+   "new": "        if known(below) {\n"
+  },
+  {
+   "id": "RG94 a replacement that is the same block",
+   "file": "src/runtime.rs",
+   "old": "        if known(hash) {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "RG95 a replacement that is a block before the last",
+   "file": "src/runtime.rs",
+   "old": "            |hash: Hash| hash == old || send.earlier.iter().any(|(earlier, _)| *earlier == hash);\n",
+   "new": "            |hash: Hash| hash == old;\n"
+  },
+  {
+   "id": "RG96 a replaced block on the node not taken back before a publication",
+   "file": "src/runtime.rs",
+   "old": "        if let Some(hash) = held\n            && hash != old\n        {\n",
+   "new": "        if let Some(hash) = held\n            && hash != old\n            && false\n        {\n"
+  },
+  {
+   "id": "RG97 a replaced block on the node not found by the confirmation watch",
+   "file": "src/runtime.rs",
+   "old": "                        Some(earlier) => self.restore(intent, earlier, now),\n",
+   "new": "                        Some(_) => Ok(false),\n"
+  },
+  {
+   "id": "RG98 the dropped block's work searched for again",
+   "file": "src/runtime.rs",
+   "old": "match self.known_work(&data, work.difficulty) {",
+   "new": "match self.known_work(&data, u64::MAX) {"
+  },
+  {
+   "id": "RG99 work of another position reused",
+   "file": "src/runtime.rs",
+   "old": "            .find(|nonce| pow::meets(nonce, data, difficulty))\n",
+   "new": "            .find(|nonce| pow::meets(nonce, data, difficulty.min(1)))\n"
+  },
+  {
+   "id": "RG100 a shallow Unlock in Alice's account counted as final",
+   "file": "src/runtime.rs",
+   "old": "        let required = self.terms.confirmations();\n        let unlocker = match leg {",
+   "new": "        let required = 1;\n        let unlocker = match leg {"
+  },
+  {
+   "id": "RG101 a shallow Unlock among the contract's receives counted as final",
+   "file": "src/runtime.rs",
+   "old": "        let required = self.terms.confirmations();\n        let mut first_shallow = None;",
+   "new": "        let required = 1;\n        let mut first_shallow = None;"
+  },
+  {
    "id": "RG102 an entry gone on a node that has not reached its Create",
    "file": "src/runtime/removal.rs",
    "old": "        if !chain.received_create(id)? {\n",
@@ -526,6 +622,42 @@
    "file": "src/runtime/removal.rs",
    "old": "            .is_some_and(|create| !create[\"pairedAccountBlock\"].is_null()))\n",
    "new": "            .is_some())\n"
+  },
+  {
+   "id": "RG104 a new send not held after a deeper reorganization",
+   "file": "src/runtime.rs",
+   "old": "        if self.reorganization_holds(publish)? {\n            return Ok(false);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RG105 a dropped send signed again after a deeper reorganization",
+   "file": "src/runtime.rs",
+   "old": "        if held.is_none() && !pays_back && self.reorganization_holds(publish)? {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "RG106 a Create the contract pays back held",
+   "file": "src/runtime.rs",
+   "old": "        if held.is_none() && !pays_back && self",
+   "new": "        if held.is_none() && self"
+  },
+  {
+   "id": "RG107 an Unlock that is out held after a deeper reorganization",
+   "file": "src/runtime.rs",
+   "old": "        if revealed || !holds_after_reorganization(publish, self.role()) {\n",
+   "new": "        if !holds_after_reorganization(publish, self.role()) {\n"
+  },
+  {
+   "id": "RG108 the notes not checked before a held send",
+   "file": "src/runtime.rs",
+   "old": "            match before_held_send(self.watch.recheck(&self.nodes)) {\n",
+   "new": "            match BeforeHeldSend::Proceed {\n"
+  },
+  {
+   "id": "RG109 a replacement built on a block that is gone again",
+   "file": "src/runtime.rs",
+   "old": "        if top.map_or([0; 32], |top| top.hash) != below {\n",
+   "new": "        if false && top.map_or([0; 32], |top| top.hash) != below {\n"
   },
   {
    "id": "RG110 a verdict read on a node that is still syncing",

@@ -176,10 +176,13 @@ pub(super) enum Presence {
 
 /// A chain send of this role: its hash once prepared and the timestamp of its
 /// confirming momentum once confirmed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ChainSend {
     pub(super) hash: Option<Hash>,
     pub(super) confirmed: Option<i64>,
+    /// The blocks that `hash` replaced. One of them can still be confirmed
+    /// in its place.
+    earlier: Vec<Hash>,
 }
 
 impl ChainSend {
@@ -192,15 +195,31 @@ impl ChainSend {
         Ok(())
     }
 
-    /// Swap a refused, unconfirmed block for its replacement.
+    /// Swap a refused or dropped, unconfirmed block for its replacement.
     pub(super) fn replace(&mut self, old: Hash, hash: Hash) -> Result<(), Fault> {
         if self.hash != Some(old) {
             return Err(Fault::Unrequested);
         }
-        if self.confirmed.is_some() || hash == old {
+        if self.confirmed.is_some() || hash == old || self.earlier.contains(&hash) {
             return Err(Fault::Conflict);
         }
         self.hash = Some(hash);
+        self.earlier.push(old);
+        Ok(())
+    }
+
+    /// Take a replaced block back as the send, in place of its replacement.
+    pub(super) fn restore(&mut self, hash: Hash) -> Result<(), Fault> {
+        let (Some(current), Some(earlier)) = (
+            &mut self.hash,
+            self.earlier.iter_mut().find(|earlier| **earlier == hash),
+        ) else {
+            return Err(Fault::Unrequested);
+        };
+        if self.confirmed.is_some() {
+            return Err(Fault::Conflict);
+        }
+        std::mem::swap(current, earlier);
         Ok(())
     }
 
@@ -249,6 +268,15 @@ impl Funded {
             (Presence::Live, None) => self.presence = Presence::Gone,
             _ => {}
         }
+    }
+
+    /// Take a replaced Create back. The entry's id is the Create's hash, so
+    /// this ends once an entry was seen.
+    pub(super) fn restore_create(&mut self, hash: Hash) -> Result<(), Fault> {
+        if self.presence != Presence::Unseen {
+            return Err(Fault::Conflict);
+        }
+        self.create.restore(hash)
     }
 
     /// The contract refuses a Create confirmed at or after its expiry.
@@ -559,6 +587,12 @@ impl Alice {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Restored { intent, hash } => match intent {
+                Intent::CreateLong => self.long.restore_create(*hash),
+                Intent::UnlockShort => self.short.unlock.restore(*hash),
+                Intent::ReclaimLong => self.long.reclaim.restore(*hash),
+                _ => Err(Fault::Unexpected),
+            },
             Event::Confirmed {
                 intent,
                 momentum_timestamp,
@@ -840,6 +874,12 @@ impl Bob {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Restored { intent, hash } => match intent {
+                Intent::CreateShort => self.short.restore_create(*hash),
+                Intent::UnlockLong => self.long.unlock.restore(*hash),
+                Intent::ReclaimShort => self.short.reclaim.restore(*hash),
+                _ => Err(Fault::Unexpected),
+            },
             Event::Confirmed {
                 intent,
                 momentum_timestamp,

@@ -47,12 +47,12 @@ Beyond that:
 
 Later reviews, of the command, the payouts, the node reads, the checks of peer input, block building and the CI, led to these changes. Both parties:
 - send before they receive, so payouts from others cannot hold back a send, and receive their own proceeds before `run` ends;
-- never replace a block the node still holds, in a momentum or in its pool;
+- never replace a block the node still holds, in a momentum or in its pool, and sign a new one at once when a reorganization has dropped it;
 - keep running a round's other actions while a NoM block cannot be paid for yet, search for proof of work at most 30 s a round, and time each prepared block from the start of its round;
-- publish a Create the node dropped again once its entry's expiry has passed, so that the contract refunds it and the session ends;
+- bring back a Create the node dropped once its entry's expiry has passed, so that the contract refunds it and the session ends;
 - commit no funds and reveal no `t` while their NoM node's newest momentum is too old for a node that follows the chain.
 
-When a reorganization drops Alice's Unlock after Bob may have read `t` in it, she publishes it again until the entry's expiry, past her unlock deadline too. Bob holds back his Reclaim only for an Unlock with the agreed confirmations. The models of both profiles now also drop NoM sends in reorganizations.
+When a reorganization drops a NoM send, publishing the same block again does not help: a go-zenon node offers a block to a connected peer once. The party signs a new block for the same call instead, and at most one of the two can execute. Alice does so for her Unlock until the entry's expiry, past her unlock deadline too, once Bob may have read `t` in it. Bob holds back his Reclaim only for an Unlock with the agreed confirmations, and not for good. The models of both profiles now also drop NoM sends in reorganizations.
 
 Bob refuses a coinbase as Alice's funding, since its output matures only after 100 blocks. His claim and Alice's refund go out at the fee the agreement fixed, even above Bitcoin Core's default fee-rate ceiling, alone or in a package. A runtime needs Bitcoin Core 28.0 or later, whose `submitpackage` can lift that ceiling. A devnet run passes only if every test binary passed at least one test, and the workflow pulls its base images by pinned digest.
 

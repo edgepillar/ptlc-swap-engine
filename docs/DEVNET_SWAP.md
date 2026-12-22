@@ -123,9 +123,11 @@ A NoM or Bitcoin node error fails only the action that needed that node. The rou
 
 The session decides with the local clock. Two NoM sends also wait for the chain's own clock, the frontier momentum's timestamp, because the contract judges each send by the momentum that confirms it:
 - **Reclaim.** A Reclaim goes out only once the chain has reached the entry's expiry. A local clock that runs ahead therefore cannot send a Reclaim that the contract refuses. Bob holds back his Reclaim only for an Unlock that has the agreement's `confirmations`, from a momentum before the expiry. One he saw with fewer does not hold it back: the node may have dropped it. If it stands after all, the contract refuses the Reclaim. If the entry is still there `skew + confirm` after the expiry, he reclaims it in any case.
-- **Alice's Unlock.** Alice's Unlock reveals `t`. It goes out only while the chain is still before her unlock deadline, including after a restart. A local clock that runs behind therefore cannot publish it too late. Once her node has taken it, `t` is out: if a reorganization then drops the Unlock, it goes out again until the chain reaches the expiry.
+- **Alice's Unlock.** Alice's Unlock reveals `t`. It goes out only while the chain is still before her unlock deadline, including after a restart. A local clock that runs behind therefore cannot publish it too late. Once her node has taken it, `t` is out: if a reorganization then drops the Unlock, she signs another one, until the chain reaches the expiry.
 
 The same clock shows whether the NoM node follows its chain. While its newest momentum is more than `confirm + skew` older than the local clock, a party sends no Create, no Bitcoin funding and no first Unlock, and Bob does not tell Alice of his entry. The note says `NomBehind`, or how old the momentum is. Check that the node has peers and is synced, and that the local clock is right. Claims and refunds still go out, and so does a Reclaim once the node has reached the expiry.
+
+A reorganization can drop a send before it has the agreement's `confirmations`. The node then no longer holds the block, and publishing it again would not get it to the other nodes: go-zenon offers a block to a connected peer once. So `run` signs a new block for the same call and notes `replaced dropped`, with both hashes. At most one of the two can execute. If the old one turns up again, `run` says that the node holds it after all and goes on with it.
 
 A funder reports a leg as reclaimed only if the contract executed its Reclaim. The runtime reads this from the contract's receive block for the Reclaim: an executed Reclaim pays the funder, a refused one pays nothing. A Reclaim confirmed after the expiry can still lose to the peer's Unlock, if that Unlock was confirmed earlier and the contract received it first. The leg then counts as redeemed.
 
@@ -136,7 +138,7 @@ The timing rules come from the agreement:
 | Alice funds the long leg only before | `E_short - 2 * confirm - alice_window` |
 | Bob funds the short leg only before | `E_short - confirm - alice_window` |
 | Alice unlocks the short leg only before | `E_short - confirm - skew` |
-| Alice publishes an Unlock that her node took and then lost again until | `E_short` |
+| Alice signs another Unlock, if a reorganization drops one that was out, until | `E_short` |
 | Each funder reclaims from | `expiry + skew` |
 | Bob reclaims even if he saw an Unlock confirmed in time, once the entry is still there at | `E_short + skew + confirm` |
 | Bob unlocks the long leg until | `E_long + skew` |
@@ -146,14 +148,14 @@ The timing rules come from the agreement:
 The journal `session-v1.journal` records every decision before the runtime acts on it. If `run` is stopped, even with `kill -9`, run it again with the same arguments. On restart, it:
 - replays the journal;
 - delivers every journaled message again;
-- republishes the exact bytes of every send it prepared and still needs.
+- publishes every send again that it prepared and still needs: the exact bytes or, for a NoM send that the node does not hold, a new block for the same call.
 
 A first start needs both nodes. Once this party has journaled a send, `run` also starts while one of them does not answer or is not ready, and says so. The missing node is checked each round and used once it passes.
 - **Still goes out:** a claim, a refund or a Reclaim whose own chain can be reached, such as Bob's Bitcoin claim while his NoM node is down. A Bitcoin node that still builds its transaction index takes a claim, a refund or its bump too.
 - **Waits for both nodes:** a Create and Alice's funding, which commit funds, and Bob's message that his entry is there, since Alice then unlocks it and he must be able to claim. This also holds for one journaled before the stop, and while a signet node is still downloading the chain. If the node comes back too late, Bob reclaims his entry. In v1a, whose only node is the NoM node, the same message waits for that one. A held message that was journaled goes out about a minute after the node is back and has caught up, at the latest. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
 - **Stops `run`:** a node on a wrong chain, or a Bitcoin Core that is too old. Correct it before the deadline.
 
-It never signs a second block for the same step.
+It never signs a second block for a step while the node holds the first, and at most one block of a step can execute.
 
 `ptlc-swap status --dir <dir>` prints a party's view of both legs. Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the Bitcoin node options for v1b, checks that the blocks and momentums its runtime noted at the agreement's depth are still there. Run it once the session's `run` has stopped, since it opens the journal. It checks the nodes as `run` does, reads the chains, changes nothing, and fails if a deeper reorganization moved any of them or a node cannot tell.
 

@@ -618,8 +618,8 @@ fn a_journaled_create_waits_for_the_bitcoin_node() {
 }
 
 /// Once the entry has expired, the contract refuses a Create and pays it
-/// back. So the Create that never left goes out then, whatever the Bitcoin
-/// node does, and ends the leg.
+/// back. So the Create that never left goes out then, as a new block, whatever
+/// the Bitcoin node does, and ends the leg.
 #[test]
 fn an_expired_create_commits_nothing_and_goes_out() {
     let swap = Swap::new(bitcoin_agreement());
@@ -630,7 +630,11 @@ fn an_expired_create_commits_nothing_and_goes_out() {
     swap.node.lock().unwrap().now = late as u64 - 1;
     let _ = bob.round(late - 1);
     assert_eq!(swap.contract_sends(), 0);
-    swap.node.lock().unwrap().now = late as u64;
+    {
+        let mut node = swap.node.lock().unwrap();
+        node.now = late as u64;
+        node.momentum += 1;
+    }
     let _ = bob.round(late);
     assert_eq!(swap.contract_sends(), 1, "{:?}", bob.take_notes());
 }

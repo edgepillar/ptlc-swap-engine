@@ -538,6 +538,10 @@ impl Alice {
                 requests_publish(&self.actions(), Intent::UnlockShort)?;
                 self.unlock.replace(*old, *hash)
             }
+            Event::Restored {
+                intent: Intent::UnlockShort,
+                hash,
+            } => self.unlock.restore(*hash),
             Event::Confirmed {
                 intent: Intent::UnlockShort,
                 momentum_timestamp,
@@ -910,6 +914,11 @@ impl Bob {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Restored { intent, hash } => match intent {
+                Intent::CreateShort => self.nom.restore_create(*hash),
+                Intent::ReclaimShort => self.nom.reclaim.restore(*hash),
+                _ => Err(Fault::Unexpected),
+            },
             Event::Confirmed {
                 intent,
                 momentum_timestamp,
