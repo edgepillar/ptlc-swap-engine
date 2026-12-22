@@ -399,6 +399,9 @@ pub enum AbortAfter {
     Records(usize),
     /// After journaling the prepared bytes of this send.
     Prepared(Intent),
+    /// After journaling a message of this kind (`Body::kind`), before it is
+    /// delivered.
+    Message(u8),
 }
 
 fn short(hash: &Hash) -> String {
@@ -609,6 +612,9 @@ impl<T: Transport> Runtime<T> {
                 Some(AbortAfter::Records(count)) => self.written == count,
                 Some(AbortAfter::Prepared(intent)) => {
                     matches!(event, Event::Prepared { intent: prepared, .. } if prepared == intent)
+                }
+                Some(AbortAfter::Message(kind)) => {
+                    matches!(&event, Event::Sent { body } if body.kind() == kind)
                 }
                 None => false,
             };

@@ -12,7 +12,8 @@
 //!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE
 //!                   --bitcoin-wallet NAME]
 //!                  [--bump-feerate SAT_PER_VB [--bump-after S] [--bump-max-sat N]]
-//!                  [--abort-after-records N | --abort-after-prepared SEND]
+//!                  [--abort-after-records N | --abort-after-prepared SEND |
+//!                   --abort-after-message KIND]
 //! ptlc-swap status --dir D
 //! ptlc-swap recheck --dir D --rpc URL [--rpc-pin SHA256]
 //!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE]
@@ -100,6 +101,7 @@ use ptlc_swap_engine::{
         },
         expectation::Expectation,
         journal::SessionJournal,
+        message::Body,
     },
 };
 use serde::Deserialize;
@@ -786,6 +788,18 @@ fn run(options: &Options) -> Result<(), Failure> {
             .map_err(|_| "--abort-after-prepared needs a send such as create_short")?;
         runtime.abort_after(AbortAfter::Prepared(intent));
     }
+    if let Some(kind) = options.0.get("abort-after-message") {
+        let entry_id = [0; 32];
+        let body = match kind.as_str() {
+            "short_funded" => Body::ShortFunded {
+                entry_id,
+                pre_signature: [0; 65],
+            },
+            "nom_funded" => Body::NomFunded { entry_id },
+            _ => return Err("--abort-after-message takes short_funded or nom_funded".into()),
+        };
+        runtime.abort_after(AbortAfter::Message(body.kind()));
+    }
     let name = format!("{role:?}").to_lowercase();
     let mut last = String::new();
     loop {
@@ -1001,6 +1015,7 @@ fn main() -> ExitCode {
                     "bump-max-sat",
                     "abort-after-records",
                     "abort-after-prepared",
+                    "abort-after-message",
                 ],
                 NOM_NODE,
                 BITCOIN_NODE,
@@ -1018,12 +1033,12 @@ fn main() -> ExitCode {
         options.requires("bitcoin-rpc-pin", "bitcoin-rpc")?;
         options.requires("bitcoin-cookie", "bitcoin-rpc")?;
         options.requires("bitcoin-wallet", "bitcoin-rpc")?;
-        if options.0.contains_key("abort-after-records")
-            && options.0.contains_key("abort-after-prepared")
-        {
-            return Err(
-                "--abort-after-records and --abort-after-prepared exclude each other".into(),
-            );
+        let aborts = options
+            .0
+            .keys()
+            .filter(|name| name.starts_with("abort-after-"));
+        if aborts.count() > 1 {
+            return Err("only one --abort-after- option goes at a time".into());
         }
         options.requires("rpc-pin", "rpc")?;
         if options.0.contains_key("mailbox")
