@@ -9,8 +9,9 @@
 # one the same way, so each suite also runs on its own. They derive devnet
 # test accounts 1, 3, 8 and 9 from the devnet mnemonic of the GO_ZENON
 # checkout, fuse plasma for 3, 8 and 9 from account 1, and start a private
-# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Logs go
-# to $ACCEPTANCE_WORK/logs. Synthetic devnet keys only. Account 0 is left
+# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Two
+# live tests split the devnet with docker and join it again. Logs go to
+# $ACCEPTANCE_WORK/logs. Synthetic devnet keys only. Account 0 is left
 # out: it is the producing address of the devnet pillar dev1, whose node
 # sends contract updates from it on its own, so a test's block there can
 # lose its height to one of them.

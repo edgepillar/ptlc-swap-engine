@@ -18,6 +18,9 @@
 //! Every scenario also checks the two contract rules the deadlines rely on,
 //! for each PTLC contract receive the scenario caused; see
 //! [`contract_rules_hold`].
+//!
+//! Two scenarios split the devnet and join it again; see [`Split`]. They use
+//! `docker`, and expect the containers of the upstream devnet.
 
 use std::{
     env,
@@ -25,9 +28,9 @@ use std::{
     io,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
-    process,
+    process::{self, Command},
     sync::{
-        Mutex,
+        LazyLock, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     thread::{self, sleep},
@@ -59,7 +62,7 @@ use ptlc_swap_engine::{
     },
 };
 
-use bitcoin::hex::FromHex;
+use bitcoin::hex::{DisplayHex, FromHex};
 use serde_json::Value;
 
 const ONE: u128 = 100_000_000;
@@ -285,17 +288,23 @@ fn timing() -> Timing {
 
 /// Alice's keys, journal and runtime, with an agreement starting now.
 fn propose() -> Swap {
+    propose_with(Windows::default())
+}
+
+fn propose_with(windows: Windows) -> Swap {
     let alice_seed = seed("PTLC_DEVNET_ALICE_SEED");
     let bob_seed = seed("PTLC_DEVNET_BOB_SEED");
     ensure_plasma(
         &Account::from_seed(&mut alice_seed.clone()),
         &Account::from_seed(&mut bob_seed.clone()),
     );
-    propose_to(bob_seed, Windows::default())
+    propose_to(bob_seed, windows)
 }
 
-/// When the legs expire, relative to the start, and the agreement's timing.
+/// The agreed depth, when the legs expire, relative to the start, and the
+/// agreement's timing.
 struct Windows {
+    confirmations: u64,
     short_after: i64,
     long_after_short: i64,
     timing: Timing,
@@ -304,6 +313,7 @@ struct Windows {
 impl Default for Windows {
     fn default() -> Self {
         Self {
+            confirmations: 1,
             short_after: 240,
             long_after_short: 120,
             timing: timing(),
@@ -330,7 +340,7 @@ fn propose_to(bob_seed: [u8; 32], windows: Windows) -> Swap {
         session: random().unwrap(),
         chain_id: head.chain_id,
         genesis: client.genesis_hash().unwrap(),
-        confirmations: 1,
+        confirmations: windows.confirmations,
         alice: Party {
             identity: alice_card.identity,
             account: alice_card.account,
@@ -527,6 +537,249 @@ fn run<T: Transport>(
     }
 }
 
+/// The nodes of the upstream devnet, by container. The first three are its
+/// pillars, and `PTLC_DEVNET_RPC` is the fourth.
+const NODES: [&str; 5] = [
+    "znnd-devnet-pillar",
+    "znnd-devnet-pillar2",
+    "znnd-devnet-pillar3",
+    "znnd-devnet-rpc",
+    "znnd-devnet-observer",
+];
+
+fn docker(arguments: &[&str]) -> Result<String, String> {
+    let output = Command::new("docker")
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("docker does not run: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        Err(format!("docker {}: {}", arguments[0], reason.trim()))
+    }
+}
+
+/// Ask one of [`NODES`] from inside its container, since not all of them
+/// publish their RPC port.
+fn ask(node: &str, method: &str) -> Value {
+    let request = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":[]}}"#);
+    let answer = docker(&[
+        "exec",
+        node,
+        "wget",
+        "-qO-",
+        "-T",
+        "5",
+        "--header",
+        "Content-Type: application/json",
+        "--post-data",
+        &request,
+        "http://localhost:35997",
+    ])
+    .unwrap();
+    serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+}
+
+/// The height of a node's newest momentum.
+fn height(node: &str) -> u64 {
+    ask(node, "ledger.getFrontierMomentum")["height"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Undo a change to the devnet when its guard is dropped, also by a failing
+/// test. A second panic there would hide the first and end the test binary.
+fn undone(result: Result<String, String>) {
+    match result {
+        Ok(_) => {}
+        Err(error) if thread::panicking() => eprintln!("the devnet needs a new start: {error}"),
+        Err(error) => panic!("the devnet needs a new start: {error}"),
+    }
+}
+
+/// The devnet split in two: the first `cut` nodes, and the others. A node
+/// drops every packet to the other side. Dropping this joins the sides, and
+/// the one with fewer momentums then rolls its own back.
+struct Split {
+    cut: usize,
+}
+
+impl Split {
+    /// Split the devnet, and wait until no connection between the sides is
+    /// left. One that lives on would still deliver what waits in its buffers
+    /// once the sides are joined.
+    fn new(cut: usize) -> Self {
+        let split = Self { cut };
+        split.routes("add").unwrap();
+        log("the devnet is split");
+        let limit = Instant::now() + Duration::from_secs(120);
+        for (index, node) in NODES.iter().enumerate() {
+            let side = if index < cut { cut } else { NODES.len() - cut };
+            while ask(node, "stats.networkInfo")["numPeers"] != side - 1 {
+                assert!(Instant::now() < limit, "{node} keeps its old peers");
+                sleep(POLL);
+            }
+        }
+        log("no connection between the sides is left");
+        split
+    }
+
+    /// `add` or `del` each node's routes that drop its packets to the other
+    /// side, from a helper container in that node's network namespace.
+    fn routes(&self, verb: &str) -> Result<String, String> {
+        let image = docker(&["inspect", "--format", "{{.Config.Image}}", NODES[0]])?;
+        let format = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+        let mut addresses = Vec::new();
+        for node in NODES {
+            addresses.push(docker(&["inspect", "--format", format, node])?);
+        }
+        let changes: Vec<_> = NODES
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let others = if index < self.cut {
+                    &addresses[self.cut..]
+                } else {
+                    &addresses[..self.cut]
+                };
+                let script: String = others
+                    .iter()
+                    .map(|address| format!("ip route {verb} blackhole {address}/32; "))
+                    .collect();
+                // What counts is what is there in the end.
+                let blackholes = if verb == "add" { others.len() } else { 0 };
+                let script =
+                    format!("{script}test $(ip route | grep -c blackhole) -eq {blackholes}");
+                (format!("container:{node}"), script)
+            })
+            .collect();
+        thread::scope(|scope| {
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|(network, script)| {
+                    let image = &image;
+                    scope.spawn(move || {
+                        docker(&[
+                            "run",
+                            "--rm",
+                            "--network",
+                            network,
+                            "--cap-add",
+                            "NET_ADMIN",
+                            "--entrypoint",
+                            "sh",
+                            image,
+                            "-c",
+                            script,
+                        ])
+                    })
+                })
+                .collect();
+            changes
+                .into_iter()
+                .map(|change| change.join().unwrap())
+                .collect()
+        })
+    }
+}
+
+impl Drop for Split {
+    fn drop(&mut self) {
+        undone(self.routes("del"));
+        log("the devnet is joined");
+    }
+}
+
+/// A node held still until this is dropped.
+struct Paused(&'static str);
+
+impl Paused {
+    fn new(node: &'static str) -> Self {
+        docker(&["pause", node]).unwrap();
+        log(&format!("{node} is paused"));
+        Self(node)
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        undone(docker(&["unpause", self.0]));
+    }
+}
+
+/// What follows `start` in the first note of the running test that starts
+/// with it.
+fn noted(start: &str) -> Option<String> {
+    let notes = NOTES.lock().unwrap();
+    notes
+        .iter()
+        .find_map(|note| note.strip_prefix(start))
+        .map(str::to_owned)
+}
+
+/// Print `line` after the seconds since the first line: what a split takes
+/// depends on when the nodes find each other again.
+fn log(line: &str) {
+    static FIRST: LazyLock<Instant> = LazyLock::new(Instant::now);
+    println!("{:>5} s  {line}", FIRST.elapsed().as_secs());
+}
+
+/// As [`round`], but a node may fail for a while, as one does that rolls
+/// momentums back.
+fn attempt(name: &str, runtime: &mut Runtime<Mailbox>) -> Option<Progress> {
+    let result = runtime.round(unix_now());
+    for note in runtime.take_notes() {
+        let note = format!("{name}: {note}");
+        log(&note);
+        NOTES.lock().unwrap().push(note);
+    }
+    match result {
+        Ok(progress) => Some(progress),
+        Err(error) if error.is_transient() => {
+            log(&format!("{name}: node error {error:?}"));
+            None
+        }
+        Err(error) => panic!("{name}: {error:?}"),
+    }
+}
+
+/// Run both parties until Bob's Create has its confirmations. Alice has not
+/// heard of that yet: her Unlock comes next.
+fn fund_both(swap: &mut Swap) -> Runtime<Mailbox> {
+    let mut bob = None;
+    while noted("bob: CreateShort confirmed").is_none() {
+        assert!(
+            unix_now() < swap.agreement.alice_unlock_deadline(),
+            "the legs were not funded in time"
+        );
+        attempt("alice", &mut swap.alice);
+        if bob.is_none() {
+            bob = accept(swap, |mailbox| mailbox);
+        }
+        attempt("bob", bob.as_mut().expect("the offer is sent"));
+        sleep(POLL);
+    }
+    bob.unwrap()
+}
+
+/// Run both parties until both finish.
+fn finish(swap: &mut Swap, bob: &mut Runtime<Mailbox>) -> (Progress, Progress) {
+    let limit = swap.agreement.long.expiry + 300;
+    loop {
+        let alice = attempt("alice", &mut swap.alice);
+        let bob = attempt("bob", bob);
+        if let (Some(alice), Some(bob)) = (alice, bob)
+            && alice.finished()
+            && bob.finished()
+        {
+            return (alice, bob);
+        }
+        assert!(unix_now() < limit, "the swap did not finish in time");
+        sleep(POLL);
+    }
+}
+
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn both_parties_settle() {
@@ -629,6 +882,7 @@ fn a_party_without_fused_plasma_pays_with_work() {
     // A search on a slow CI machine took a minute and can take several, so
     // Bob gets about 500 s to fund and 400 s to answer Alice's Unlock.
     let windows = Windows {
+        confirmations: 1,
         short_after: 1_140,
         long_after_short: 500,
         timing: Timing {
@@ -662,13 +916,9 @@ fn a_party_without_fused_plasma_pays_with_work() {
 fn bob_learns_t_from_a_proxy_unlock_by_another_account() {
     let _devnet = DEVNET.lock().unwrap();
     NOTES.lock().unwrap().clear();
-    let bob_seed = seed("PTLC_DEVNET_BOB_SEED");
-    ensure_plasma(
-        &Account::from_seed(&mut seed("PTLC_DEVNET_ALICE_SEED")),
-        &Account::from_seed(&mut bob_seed.clone()),
-    );
     // The relayer's search can take a minute on a slow machine.
     let windows = Windows {
+        confirmations: 1,
         short_after: 900,
         long_after_short: 500,
         timing: Timing {
@@ -678,7 +928,7 @@ fn bob_learns_t_from_a_proxy_unlock_by_another_account() {
             bob_window: 400,
         },
     };
-    let mut swap = propose_to(bob_seed, windows);
+    let mut swap = propose_with(windows);
     swap.alice.withhold(Intent::UnlockShort);
     let secret = Keystore::open(&swap.alice_directory)
         .unwrap()
@@ -739,4 +989,122 @@ fn bob_learns_t_from_a_proxy_unlock_by_another_account() {
     assert!(relayed, "Alice never asked to unlock the short leg");
     assert_eq!(ends(&bob_progress), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert!(contract_rules_hold(contract_from) >= 3);
+}
+
+/// A reorganization drops Alice's Unlock after Bob has read `t` in it, and
+/// her deadline has passed by then. go-zenon does not put the Unlock back,
+/// so if she stayed silent, Bob would take the long leg and reclaim his own.
+///
+/// Alice's node is on the side of the split with one of the three pillars.
+/// That pillar stops once it has confirmed the Unlock, so the other side
+/// gets ahead, and the Unlock stays shallower than the agreed depth.
+#[test]
+#[ignore = "splits a local go-zenon devnet; see the module documentation"]
+fn an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again() {
+    let _devnet = DEVNET.lock().unwrap();
+    NOTES.lock().unwrap().clear();
+    let contract_from = contract_height();
+    let mut swap = propose_with(Windows {
+        confirmations: 3,
+        short_after: 600,
+        long_after_short: 250,
+        timing: Timing {
+            confirm: 180,
+            skew: 10,
+            alice_window: 200,
+            bob_window: 60,
+        },
+    });
+    let mut bob = fund_both(&mut swap);
+    let deadline = swap.agreement.alice_unlock_deadline();
+    // The nodes then have 150 seconds to find each other and roll back.
+    let latest = deadline + 40;
+    let client = client();
+
+    let split = Split::new(2);
+    assert!(unix_now() < deadline - 20, "the split took too long");
+    let mut unlock = None;
+    let held = loop {
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        if unlock.is_none()
+            && let Some(prepared) = noted("alice: prepared UnlockShort ")
+        {
+            let newest = client.frontier_account_block(&swap.agreement.alice.account);
+            let hash = newest.unwrap().unwrap().hash;
+            assert!(hash.to_lower_hex_string().starts_with(&prepared));
+            unlock = Some(hash);
+        }
+        let block = unlock.and_then(|hash| client.account_block(&hash).unwrap());
+        if let Some(confirmation) = block.and_then(|block| block.confirmation) {
+            break confirmation;
+        }
+        assert!(unix_now() < latest, "no momentum took the Unlock in time");
+        sleep(POLL);
+    };
+    let still = Paused::new(NODES[2]);
+    // The pillar may have added momentums before it stopped.
+    let unlock = client.account_block(&unlock.unwrap()).unwrap().unwrap();
+    let depth = unlock.confirmation.unwrap().confirmations;
+    assert!(depth < swap.agreement.confirmations, "{depth} deep already");
+    while noted("bob: prepared UnlockLong").is_none()
+        || unix_now() <= deadline
+        || height(NODES[0]) < client.frontier_momentum().unwrap().height + 2
+    {
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        assert!(unix_now() < latest, "the other side did not get ahead");
+        sleep(POLL);
+    }
+    drop(still);
+    drop(split);
+
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_ne!(
+        client.momentum_hash_at(held.momentum_height).unwrap(),
+        Some(held.momentum_hash),
+        "the momentum with the Unlock was not rolled back"
+    );
+    assert!(contract_rules_hold(contract_from) >= 2);
+}
+
+/// A node cut off from the chain still takes blocks. An Unlock given to it
+/// may reach the chain only after the expiry, with `t` in it, so Alice keeps
+/// hers until the node has caught up.
+#[test]
+#[ignore = "splits a local go-zenon devnet; see the module documentation"]
+fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
+    let _devnet = DEVNET.lock().unwrap();
+    NOTES.lock().unwrap().clear();
+    let contract_from = contract_height();
+    let mut swap = propose_with(Windows {
+        short_after: 420,
+        ..Windows::default()
+    });
+    let mut bob = fund_both(&mut swap);
+    let client = client();
+
+    let split = Split::new(3);
+    let lag = Terms::V1a(swap.agreement.clone()).momentum_lag();
+    while unix_now() - client.frontier_momentum().unwrap().timestamp as i64 <= lag {
+        sleep(POLL);
+    }
+    // The node needs most of the time left to find its peers again.
+    let latest = swap.agreement.alice_unlock_deadline() - 90;
+    assert!(unix_now() < latest, "the split took too long");
+    for _ in 0..5 {
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    assert_eq!(noted("alice: prepared UnlockShort"), None);
+    assert!(noted("alice: holding UnlockShort: it reveals `t`").is_some());
+    drop(split);
+
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert!(contract_rules_hold(contract_from) >= 2);
 }

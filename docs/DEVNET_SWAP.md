@@ -226,7 +226,7 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 
 `scripts/acceptance.sh demos|live|crash|all` runs the acceptance suites:
 - `demos` runs three demos on a fresh devnet: v1a over TCP, v1b over the mailbox, so both transports run end to end, and v1b again on a private signet.
-- `live` runs the ignored live tests.
+- `live` runs the ignored live tests. Two of them split the devnet, so it needs the `docker` command.
 - `crash` runs the kill harness for both profiles.
 - `all` runs the three in that order.
 
@@ -244,6 +244,12 @@ The script records each test binary's exit status beside its log. A suite passes
 ## Live tests
 
 `tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read. Each `devnet_swap.rs` scenario also checks the contract's receive order and confirming-momentum rule; see [the devnet assumptions](MVP_PLAN.md#devnet-assumptions).
+
+Two `devnet_swap.rs` scenarios split the devnet's five nodes in two and join them again. Each node gets routes that drop its packets to the other side, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between the sides has ended:
+- **A reorganization drops Alice's Unlock.** Her node keeps one of the three pillars. That pillar confirms the Unlock and is then paused, so the other side gets ahead. Once her deadline has passed, the sides are joined, and her side rolls its momentums back.
+- **Alice's node is cut off.** It keeps no pillar, so its newest momentum grows old, and she holds her Unlock until the sides are joined.
+
+The routes and the pause end with the test, also when it fails. If a run is killed before that, start the devnet again.
 
 `tests/devnet_crash.rs` is the kill harness. It starts `run` with one of three test aids:
 - `--abort-after-records N` aborts the process right after its N-th journal write;

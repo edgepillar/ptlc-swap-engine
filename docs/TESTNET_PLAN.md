@@ -58,6 +58,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 **Tests.**
 - Done (#96): a NoM model (`runtime::removal`) of contract blocks, momentums that confirm them in height order, reorganizations shallower than `confirmations`, and watch rounds, in which a removed entry can come back. The watch reports an entry gone only once the receive that removed it is deep, and always does once it is. Waiting on the frontier height alone fails the model: a receive dropped and replaced a block higher was taken as deep one momentum early. The model now also drops the contract's receive of the Create. That takes the entry away without a removal, and so does a node that is still syncing: the entry is not gone then.
 - Done: a regtest scenario that invalidates a block two or more deep (`alice_holds_her_unlock_after_a_deep_reorganization`).
+- Done: a NoM reorganization on the devnet. A live test splits its nodes in two and joins them again, so that the side of Alice's node rolls back the momentum with her Unlock (`an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again`). A deep one, past the agreed `confirmations`, is still tested on NoM only against a fake node.
 
 ## 3. Fees
 
