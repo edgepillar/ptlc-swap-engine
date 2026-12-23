@@ -50,7 +50,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
 | `climb` | When a bump takes its next step and how large that is, also after a restart, with few blocks left and for an offer that the node refuses; how many blocks are left before a refund; what the wallet has to be able to do | 51 | 50 | 51 | 0 | #175, #177 |
 | `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 25 | 23 | 25 | 0 | #176, #177 |
-| | | 718 | 535 | 705 | 13 | |
+| `receive` | The receive of a payout: when it is signed again and what it pays then, and until when the process stays for it | 11 | 10 | 11 | 0 | #179 |
+| | | 729 | 545 | 716 | 13 | |
 
 ## What the sweeps found
 

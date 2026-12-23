@@ -1,0 +1,575 @@
+//! Swaps of tokens for tokens (v1a) in the world.
+
+use super::{nom::End, *};
+use crate::{
+    nom::{
+        QSR, ZNN,
+        abi::{self, PointType},
+    },
+    session::{
+        Action, LegEnd,
+        agreement::{Agreement, Leg, Timing, VERSION},
+    },
+};
+
+/// Within so many seconds a send has its confirmations, whatever one trouble
+/// does to it. Troubles last for so long at most, and so much calm follows.
+const CONFIRM: i64 = 300;
+const TROUBLE: i64 = 60;
+const CALM: i64 = 200;
+const SKEW: i64 = 20;
+
+fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> Agreement {
+    let [alice, bob] = keys.map(Keystore::card);
+    let party = |card: &crate::runtime::keystore::Card| crate::session::agreement::Party {
+        identity: card.identity,
+        account: card.account,
+    };
+    let alice_window = CONFIRM + SKEW + rng.range(60, 900);
+    let bob_window = SKEW + rng.range(60, 900);
+    let short = START + rng.range(300, 1_200) + 2 * CONFIRM + alice_window;
+    Agreement {
+        version: VERSION,
+        session: [0x5e; 32],
+        chain_id: nom::CHAIN,
+        genesis: GENESIS,
+        confirmations: rng.range(2, 8) as u64,
+        alice: party(&alice),
+        bob: party(&bob),
+        adaptor: alice.adaptor.unwrap(),
+        long: Leg {
+            token: ZNN,
+            amount: 100,
+            lock_key: alice.lock_key,
+            expiry: short + CONFIRM + bob_window,
+        },
+        short: Leg {
+            token: QSR,
+            amount: 70,
+            lock_key: bob.lock_key,
+            expiry: short,
+        },
+        timing: Timing {
+            confirm: CONFIRM as u64,
+            skew: SKEW as u64,
+            alice_window: alice_window as u64,
+            bob_window: bob_window as u64,
+        },
+    }
+}
+
+fn some_role(rng: &mut Rng) -> Role {
+    PARTIES[rng.range(0, 1) as usize]
+}
+
+/// Something that goes wrong, and for how many milliseconds at most.
+fn fault(rng: &mut Rng, confirmations: i64) -> (i64, Fault) {
+    let role = some_role(rng);
+    let fault = match rng.range(0, 11) {
+        0..=2 => Fault::Kill {
+            role,
+            calls: rng.range(0, 60) as u64,
+            after: rng.one_in(2),
+        },
+        3 => Fault::NodeStops(role),
+        4 => Fault::NodeCutOff(role),
+        5..=7 => Fault::Split {
+            alice: rng.one_in(2),
+            bob: rng.one_in(2),
+        },
+        8 => Fault::Slow(role, rng.range(1, 8)),
+        9 => Fault::Lossy(role, rng.range(2, 12) as u64),
+        10 => match rng.one_in(2) {
+            true => Fault::Quiet,
+            false => Fault::NoMail,
+        },
+        _ => Fault::Full(rng.range(1_000, 4_000) as u64),
+    };
+    let most = match fault {
+        // No branch that loses is as long as the agreed confirmations.
+        Fault::Split { .. } => (10_000 * (confirmations - 1) - 3_000).min(1_000 * TROUBLE),
+        _ => 1_000 * TROUBLE,
+    };
+    (most, fault)
+}
+
+fn trouble(rng: &mut Rng, confirmations: i64) -> Trouble {
+    let mut faults: Vec<(i64, i64, Fault)> = Vec::new();
+    for _ in 0..rng.range(1, 4) {
+        let (most, fault) = fault(rng, confirmations);
+        // Two splits, one after the other, would make one long branch.
+        let split = |fault: &Fault| matches!(fault, Fault::Split { .. });
+        if split(&fault) && faults.iter().any(|(_, _, other)| split(other)) {
+            continue;
+        }
+        let lasts = rng.range(1_000.min(most), most);
+        let begins = rng.range(0, 1_000 * TROUBLE - lasts);
+        faults.push((begins, begins + lasts, fault));
+    }
+    let when = match rng.one_in(3) {
+        true => When::Later(rng.range(0, 60_000)),
+        false => When::Publishes {
+            role: some_role(rng),
+            skip: rng.range(0, 1) as u32,
+            after: match rng.one_in(2) {
+                true => rng.range(0, 3_000),
+                false => rng.range(0, 40_000),
+            },
+        },
+    };
+    Trouble { when, faults }
+}
+
+/// Which parties look after themselves: they are away when they should not be.
+type Careless = [bool; 2];
+
+fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, Careless) {
+    let agreement = agreement(rng, keys);
+    let (short, long) = (agreement.short.expiry, agreement.long.expiry);
+    let end = long + 3_600;
+    let confirmations = agreement.confirmations as i64;
+    let deadline = agreement.alice_unlock_deadline();
+    let mut careless = [false; 2];
+    let away = PARTIES.map(|role| {
+        let leaves = match rng.range(0, 3) {
+            0 => return None,
+            1 => When::Later(1_000 * rng.range(0, short - START)),
+            _ => When::Publishes {
+                role,
+                skip: 0,
+                after: 1_000 * rng.range(0, 150),
+            },
+        };
+        let last = match role {
+            // While her Unlock is out, she stays. She can come back for her
+            // Reclaim whenever she likes.
+            Role::Alice => deadline,
+            // Her Unlock may come until it expires, and he has to answer.
+            Role::Bob => long - CONFIRM - SKEW,
+        };
+        let back = match rng.range(0, 9) {
+            0 => {
+                careless[role as usize] = true;
+                rng.range(START, 2 * end - START)
+            }
+            1..=5 => last - rng.range(0, 60),
+            6 if role == Role::Alice => rng.range(last, long + 1_200),
+            _ => rng.range(START, last),
+        };
+        Some((leaves, 1_000 * back))
+    });
+    // An Unlock may go out as late as so long before the expiry.
+    let quick = |expiry: i64| {
+        let from = expiry - CONFIRM - SKEW - TROUBLE;
+        (1_000 * from, 1_000 * (expiry + SKEW))
+    };
+    let pillars = rng.range(2, 4) as usize;
+    let plan = Plan {
+        terms: Terms::V1a(agreement),
+        pillars,
+        near: [0, 1].map(|_| rng.range(1, pillars as i64) as usize),
+        fused: [0, 1].map(|_| [0, 100, 2_000, 2_000][rng.range(0, 3) as usize]),
+        hashes: [0, 1].map(|_| rng.range(20_000, 60_000) as u64),
+        ahead: [0, 1].map(|_| rng.range(-SKEW, SKEW)),
+        poll: [0, 1].map(|_| rng.range(2, 10)),
+        troubles: (0..200).map(|_| trouble(rng, confirmations)).collect(),
+        careful: vec![quick(short), quick(long)],
+        calm: 1_000 * CALM,
+        away,
+        end,
+    };
+    (plan, careless)
+}
+
+/// What the longest chain says of the entries of one party.
+#[derive(Debug, Default)]
+struct Legs {
+    unlocked: usize,
+    reclaimed: usize,
+    open: usize,
+}
+
+impl Run {
+    fn legs(&self, role: Role) -> Legs {
+        let mut world = self.world.borrow_mut();
+        let account = world.party(role).account;
+        let contract = &world.nom.longest().ledger.contract;
+        let ended = contract.ended.values();
+        let count = |wanted: End| {
+            let own = ended.clone().filter(|(entry, _)| entry.creator == account);
+            own.filter(|(_, end)| *end == wanted).count()
+        };
+        Legs {
+            unlocked: count(End::Unlocked),
+            reclaimed: count(End::Reclaimed),
+            open: contract
+                .entries
+                .values()
+                .filter(|entry| entry.creator == account)
+                .count(),
+        }
+    }
+}
+
+/// What is wrong with how the run ended for a party that was there, if
+/// anything is.
+fn wrong(run: &Run, role: Role) -> Option<String> {
+    let (own, peer) = (run.legs(role), run.legs(role.peer()));
+    let account = run.world.borrow_mut().party(role).account;
+    let waiting = run
+        .world
+        .borrow()
+        .nom
+        .longest()
+        .ledger
+        .waiting_for(&account);
+    let Some(summary) = run.processes[role as usize].finished else {
+        return Some(format!("not done: own {own:?}, the peer's {peer:?}"));
+    };
+    let (ours, theirs) = match role {
+        Role::Alice => (summary.long, summary.short),
+        Role::Bob => (summary.short, summary.long),
+    };
+    let expected = match own {
+        Legs { unlocked: 1, .. } => LegEnd::Redeemed,
+        Legs { reclaimed: 1, .. } => LegEnd::Reclaimed,
+        _ => LegEnd::NotFunded,
+    };
+    let what = if own.unlocked + own.reclaimed + own.open > 1 {
+        "locked funds twice"
+    } else if own.unlocked > peer.unlocked {
+        "paid and got nothing"
+    } else if own.open > 0 {
+        "left funds in the contract"
+    } else if waiting > 0 {
+        "left a payout"
+    } else if ours != expected || (theirs == LegEnd::Redeemed) != (peer.unlocked == 1) {
+        "tells it wrong"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{what}: own {own:?}, the peer's {peer:?}, {summary:?}, {waiting} waiting"
+    ))
+}
+
+/// What a run was.
+struct Outcome {
+    settled: bool,
+    /// What went wrong, if anything did.
+    wrong: Option<String>,
+    story: Vec<String>,
+    notes: Vec<String>,
+}
+
+/// Run the swap of `seed`.
+fn swap(seed: u64, story: bool) -> Outcome {
+    let mut careless = [false; 2];
+    let mut run = Run::new(seed, story, |rng, keys| {
+        let (plan, alone) = plan(rng, keys);
+        careless = alone;
+        plan
+    });
+    let confirmations = run.world.borrow().plan.terms.confirmations();
+    run.go();
+    let mut parties = PARTIES.into_iter().filter(|role| !careless[*role as usize]);
+    let wrong = parties
+        .find_map(|role| wrong(&run, role).map(|wrong| format!("seed {seed}: {role:?} {wrong}")));
+    let settled = PARTIES.into_iter().all(|role| run.legs(role).unlocked == 1);
+    let deepest = run.world.borrow().nom.deepest as u64;
+    assert!(
+        deepest < confirmations,
+        "seed {seed}: {deepest} momentums were given up"
+    );
+    let story = run.world.borrow_mut().story.take().unwrap_or_default();
+    let notes = run.processes.iter_mut();
+    let notes = notes.flat_map(|process| std::mem::take(&mut process.notes));
+    Outcome {
+        settled,
+        wrong,
+        story,
+        notes: notes.collect(),
+    }
+}
+
+/// A note without its numbers and hashes.
+fn kind(note: &str) -> String {
+    let words = note.split(' ').map(|word| match word {
+        word if word.chars().any(|c| c.is_ascii_digit()) => "#",
+        word => word,
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// So many runs from the environment, on every core.
+#[test]
+fn whole_swaps_keep_to_the_rules() {
+    let number = |name: &str, default: u64| {
+        std::env::var(name).map_or(default, |value| value.parse().unwrap())
+    };
+    let (from, runs) = (number("PTLC_WORLD_FROM", 0), number("PTLC_WORLD_RUNS", 24));
+    let next = std::sync::atomic::AtomicU64::new(from);
+    let done = std::sync::Mutex::new((0, Vec::new(), BTreeMap::<String, u64>::new()));
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if seed >= from + runs {
+                        break;
+                    }
+                    let outcome = swap(seed, false);
+                    let mut done = done.lock().unwrap();
+                    done.0 += u64::from(outcome.settled);
+                    done.1.extend(outcome.wrong);
+                    let mut kinds: Vec<_> = outcome.notes.iter().map(|note| kind(note)).collect();
+                    kinds.sort();
+                    kinds.dedup();
+                    for kind in kinds {
+                        *done.2.entry(kind).or_default() += 1;
+                    }
+                }
+            });
+        }
+    });
+    let (settled, mut failed, notes) = done.into_inner().unwrap();
+    failed.sort();
+    for (note, runs) in notes {
+        println!("{runs:6} {note}");
+    }
+    println!("{settled} of {runs} settled, {} failed", failed.len());
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The story of one run: `PTLC_WORLD_SEED=n`.
+#[test]
+#[ignore = "prints one run"]
+fn tell_one_swap() {
+    let seed = std::env::var("PTLC_WORLD_SEED").map_or(0, |seed| seed.parse().unwrap());
+    let outcome = swap(seed, true);
+    println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
+}
+
+/// A swap in which nothing goes wrong by itself, with nodes that are
+/// connected to every pillar. Alice has this much fused plasma.
+fn quiet(confirmations: u64, alice_s: u64) -> Run {
+    Run::new(1, false, |rng, keys| {
+        let mut agreement = agreement(rng, keys);
+        agreement.confirmations = confirmations;
+        Plan {
+            end: agreement.long.expiry + 3_600,
+            terms: Terms::V1a(agreement),
+            pillars: 3,
+            near: [3, 3],
+            fused: [alice_s, 2_000],
+            hashes: [20_000, 20_000],
+            ahead: [0, 0],
+            poll: [2, 2],
+            troubles: Vec::new(),
+            careful: Vec::new(),
+            calm: 0,
+            away: [None, None],
+        }
+    })
+}
+
+/// A reorganization can drop the receive of a payout as it can drop any block,
+/// and nobody receives it again once the process has ended. So that stays
+/// until the receive has the agreed confirmations, also one that has started
+/// since and finds the receive in a momentum.
+#[test]
+fn a_process_stays_until_its_payout_is_deep() {
+    for (confirmations, restarts) in [(2, false), (7, false), (7, true)] {
+        let mut run = quiet(confirmations, 2_000);
+        let accounts = PARTIES.map(|role| run.world.borrow_mut().party(role).account);
+        if restarts {
+            let world = Rc::clone(&run.world);
+            let received = |_: &Run| {
+                let world = world.borrow();
+                let ledger = &world.nom.longest().ledger;
+                let in_a_momentum = |account| {
+                    let chain = ledger.chain(account);
+                    chain.last().is_some_and(|block| block.receives())
+                };
+                accounts.iter().all(in_a_momentum)
+            };
+            assert!(run.until(received));
+            run.processes
+                .iter_mut()
+                .for_each(|process| process.runtime = None);
+        }
+        run.go();
+        for role in PARTIES {
+            assert_eq!(wrong(&run, role), None);
+            let received = run
+                .world
+                .borrow()
+                .nom
+                .confirmed_at(&accounts[role as usize]);
+            let deep = received + 10 * (confirmations as i64 - 1);
+            let done = run.processes[role as usize].finished_at / 1_000;
+            assert!((deep..deep + 12).contains(&done), "{role:?}: {deep} {done}");
+        }
+    }
+}
+
+/// A quiet swap until Alice's receive of her payout is out, and her node and
+/// account.
+fn alice_receives(fused: u64) -> (Run, usize, Address) {
+    let mut run = quiet(2, fused);
+    assert!(run.until(|run| run.noted(Role::Alice, "receiving payout")));
+    // On its way to the pillars, and there.
+    run.world.borrow_mut().pass(500);
+    let (node, account) = {
+        let mut world = run.world.borrow_mut();
+        let alice = world.party(Role::Alice);
+        (alice.node, alice.account)
+    };
+    (run, node, account)
+}
+
+/// After a branch has lost, a receive can wait in the party's own node alone.
+/// No other node has it, and this one does not offer it to them again. The
+/// party signs another one, which goes to all of them, and pays only a little
+/// more. If that gets lost too, the next ones wait longer.
+#[test]
+fn a_receive_that_no_other_node_has_is_signed_again() {
+    let (mut run, node, account) = alice_receives(2_000);
+    let mut paid = run.world.borrow().nom.paid(node, &account);
+    assert_eq!(paid, [42]);
+    let (mut waits, mut height) = (Vec::new(), run.world.borrow().nom.longest().height);
+    while waits.len() < 5 {
+        run.world.borrow_mut().nom.forget_elsewhere(node, &account);
+        let last = *paid.last().unwrap();
+        let world = Rc::clone(&run.world);
+        let again = |_: &Run| world.borrow().nom.paid(node, &account) != [last];
+        assert!(run.until(again));
+        paid.extend(run.world.borrow().nom.paid(node, &account));
+        let now = run.world.borrow().nom.longest().height;
+        waits.push(now - std::mem::replace(&mut height, now));
+        // The other nodes have it now.
+        run.world.borrow_mut().pass(500);
+    }
+    assert_eq!(
+        (waits, paid),
+        (vec![3, 3, 3, 6, 12], vec![42, 43, 44, 45, 46, 47])
+    );
+    run.go();
+    assert_eq!(wrong(&run, Role::Alice), None);
+}
+
+/// Full momentums pass a receive over as any other block. The next one pays
+/// twice as much, for which it has the plasma of the first.
+#[test]
+fn a_receive_that_full_momentums_pass_over_pays_twice_as_much() {
+    let (mut run, node, account) = alice_receives(90);
+    run.world.borrow_mut().nom.traffic = nom::Traffic {
+        fused: 4_200,
+        work: 0,
+        pays: 3_000,
+    };
+    let world = Rc::clone(&run.world);
+    assert!(run.until(|_| world.borrow().nom.paid(node, &account) == [84]));
+    run.go();
+    assert_eq!(wrong(&run, Role::Alice), None);
+}
+
+/// A node that refuses the next receive is asked no more often than if it had
+/// taken it. Each could take a search for proof of work.
+#[test]
+fn a_receive_that_the_node_refuses_waits_too() {
+    let (mut run, node, account) = alice_receives(2_000);
+    let height = {
+        let mut world = run.world.borrow_mut();
+        world.nom.forget_elsewhere(node, &account);
+        world.nom.no_receives = Some(node);
+        world.nom.longest().height
+    };
+    let world = Rc::clone(&run.world);
+    assert!(run.until(|_| world.borrow().nom.longest().height == height + 16));
+    assert_eq!(world.borrow().nom.refused, 4);
+    world.borrow_mut().nom.no_receives = None;
+    run.go();
+    assert_eq!(wrong(&run, Role::Alice), None);
+}
+
+/// A branch that loses can take Alice's Unlock with it, and the receive that is
+/// built on it. The Unlock goes out again in her next round. It does not wait
+/// until the process gives the receive up, which takes three.
+#[test]
+fn an_unlock_does_not_wait_for_a_receive_that_was_dropped_with_it() {
+    let mut run = quiet(7, 2_000);
+    let (node, account) = {
+        let mut world = run.world.borrow_mut();
+        let alice = world.party(Role::Alice);
+        (alice.node, alice.account)
+    };
+    let world = Rc::clone(&run.world);
+    let received = |_: &Run| world.borrow().nom.longest().ledger.chain(&account).len() == 3;
+    assert!(run.until(received));
+    // She sees that a momentum has her receive.
+    run.turn(Role::Alice);
+    let lost = {
+        let mut world = run.world.borrow_mut();
+        world.nom.lose(&account, 2);
+        world.pass(1_000);
+        assert_eq!(world.nom.blocks(node, &account), 1);
+        world.now()
+    };
+    assert!(run.until(|_| world.borrow().nom.blocks(node, &account) == 2));
+    let took = world.borrow().now() - lost;
+    assert!(took < 5_000, "{took}");
+    run.go();
+    assert_eq!(wrong(&run, Role::Alice), None);
+}
+
+/// Someone else unlocks Bob's entry with Alice's witness, before she has sent
+/// it. The contract pays her all the same. That is no payout of a send of
+/// hers, and she stays until its receive is deep, too.
+#[test]
+fn a_payout_that_someone_else_got_for_her_is_received() {
+    let mut run = quiet(5, 2_000);
+    assert!(run.until(|run| run.processes[0].runtime.is_some()));
+    let withheld = Intent::UnlockShort;
+    run.processes[0]
+        .runtime
+        .as_mut()
+        .unwrap()
+        .withhold(withheld);
+    let unlock = |run: &Run| {
+        let actions = run.processes[0].runtime.as_ref()?.session().actions();
+        actions.into_iter().find_map(|action| match action {
+            Action::Publish(publish) => (publish.intent() == withheld).then_some(publish),
+            _ => None,
+        })
+    };
+    assert!(run.until(|run| unlock(run).is_some()));
+    let publish = unlock(&run).unwrap();
+    let alice = run.processes[0].runtime.as_ref().unwrap();
+    let (_, _, data) = alice.nom_call(publish).unwrap();
+    let call = abi::decode_unlock(&data).unwrap();
+    {
+        let mut world = run.world.borrow_mut();
+        let to = world.party(Role::Alice).account;
+        let data = abi::proxy_unlock(&call.id, &to, PointType::Bip340, &call.witness).unwrap();
+        world.nom.stranger_calls(data);
+    }
+    run.go();
+    for role in PARTIES {
+        assert_eq!(run.legs(role).unlocked, 1);
+        let account = run.world.borrow_mut().party(role).account;
+        assert_eq!(
+            run.world
+                .borrow()
+                .nom
+                .longest()
+                .ledger
+                .waiting_for(&account),
+            0
+        );
+        let received = run.world.borrow().nom.confirmed_at(&account);
+        let done = run.processes[role as usize].finished_at / 1_000;
+        assert!((received + 40..received + 52).contains(&done), "{role:?}");
+    }
+}

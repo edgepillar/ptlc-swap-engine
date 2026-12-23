@@ -444,6 +444,10 @@ pub struct Keystore {
 
 /// Fill a buffer from the operating system's random source.
 pub fn random() -> io::Result<[u8; 32]> {
+    #[cfg(test)]
+    if let Some(bytes) = crate::simulated::random() {
+        return Ok(bytes);
+    }
     let mut bytes = [0; 32];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes)

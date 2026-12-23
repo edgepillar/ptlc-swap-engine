@@ -97,26 +97,26 @@
   {
    "id": "OB16 a bid from a node that is behind",
    "file": "src/runtime/outbid.rs",
-   "old": "        let passed = if follows { head.height - since } else { 0 };",
-   "new": "        let passed = head.height - since;"
+   "old": "        if !nodes::follows(&self.terms, chain_time, later(now, self.round_started)) {\n            return (None, 0);\n        }\n",
+   "new": ""
   },
   {
    "id": "OB17 momentums counted while the node is behind",
    "file": "src/runtime/outbid.rs",
-   "old": "        attempt.held_at = follows.then_some(since);",
-   "new": "        attempt.held_at = Some(since);"
+   "old": "            return (None, 0);\n",
+   "new": "            return (Some(held_at.unwrap_or(head.height)), 0);\n"
   },
   {
    "id": "OB18 a wait counted from a height that was rolled back",
    "file": "src/runtime/outbid.rs",
-   "old": "attempt.held_at.unwrap_or(head.height).min(head.height)",
-   "new": "attempt.held_at.unwrap_or(head.height)"
+   "old": "held_at.unwrap_or(head.height).min(head.height)",
+   "new": "held_at.unwrap_or(head.height)"
   },
   {
    "id": "OB19 a wait that starts again each round",
    "file": "src/runtime/outbid.rs",
-   "old": "        attempt.held_at = follows.then_some(since);",
-   "new": "        attempt.held_at = None;"
+   "old": "        self.attempt(intent, old).held_at = since;\n",
+   "new": "        self.attempt(intent, old).held_at = None;\n"
   },
   {
    "id": "OB20 a bid after two momentums",
@@ -283,8 +283,8 @@
   {
    "id": "OB47 Bob's Unlock on a receive that someone else timed",
    "file": "src/runtime.rs",
-   "old": "            None if !self.session().summary().done\n",
-   "new": "            None if self.role() == Role::Alice\n                && !self.session().summary().done\n"
+   "old": "            None if !done\n",
+   "new": "            None if self.role() == Role::Alice\n                && !done\n"
   },
   {
    "id": "OB48 someone else's payout before the Unlock is confirmed",
@@ -493,8 +493,8 @@
   {
    "id": "OB82 an Unlock that pays too little and stops with a node that is behind",
    "file": "src/runtime/outbid.rs",
-   "old": "        let since = attempt.held_at.unwrap_or(head.height).min(head.height);\n",
-   "new": "        if !follows {\n            attempt.held_at = None;\n            return Ok(false);\n        }\n        let since = attempt.held_at.unwrap_or(head.height).min(head.height);\n"
+   "old": "        self.attempt(intent, old).held_at = since;\n",
+   "new": "        self.attempt(intent, old).held_at = since;\n        if since.is_none() {\n            return Ok(false);\n        }\n"
   },
   {
    "id": "OB83 an urgent Unlock that asks for no more work than the engine waits for",

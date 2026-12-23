@@ -15,3 +15,5 @@ pub mod peer;
 mod rpc;
 pub mod runtime;
 pub mod session;
+#[cfg(test)]
+mod simulated;

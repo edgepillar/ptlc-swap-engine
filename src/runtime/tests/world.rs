@@ -1,0 +1,769 @@
+//! Whole swaps between two real runtimes in a simulated world.
+//!
+//! Alice and Bob each run a [`Runtime`] as the command does, with a journal,
+//! keys and a clock of their own. Their nodes are models (`nom`), and so are
+//! the messages between them, the time, the random source and the hash rate
+//! (`crate::simulated`). A run follows from its seed alone, so one that fails
+//! can be repeated.
+//!
+//! The world does not wait for a round. Each call of a node takes some time,
+//! and meanwhile momentums come, blocks arrive, branches lose and nodes fail.
+//! A process can be killed at any call, before the node carried it out or
+//! after.
+
+mod nom;
+mod v1a;
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    io,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+use super::super::{Runtime, RuntimeError, keystore::Keystore, mailbox::Transport};
+use crate::{
+    http::{HttpError, Limits, Response},
+    nom::{Address, Hash, client::NomClient},
+    peer::envelope::Envelope,
+    session::{
+        Intent, Role, Summary,
+        agreement::Terms,
+        journal::SessionJournal,
+        tests::{Rng, directory},
+    },
+    simulated::{self, DOMAIN},
+};
+use nom::Nom;
+
+const GENESIS: Hash = [0x47; 32];
+/// When every world begins, in seconds.
+const START: i64 = 1_800_000_000;
+/// How long a node takes to answer, and how long a message to it is on its
+/// way, in milliseconds. A slow one takes seconds.
+const QUICK: (i64, i64) = (1, 40);
+const NEVER: u64 = u64::MAX;
+
+const PARTIES: [Role; 2] = [Role::Alice, Role::Bob];
+
+/// Something that goes wrong for a while.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// The process of a party is killed after so many calls, and is away.
+    Kill { role: Role, calls: u64, after: bool },
+    /// The party's node stops, and loses its pool.
+    NodeStops(Role),
+    /// The party's node loses every peer.
+    NodeCutOff(Role),
+    /// The nodes split into two sides with a pillar each: one has the
+    /// parties' nodes that are named.
+    Split { alice: bool, bob: bool },
+    /// The calls of a party take so many seconds at most.
+    Slow(Role, i64),
+    /// One call of a party in so many is lost, or its answer is.
+    Lossy(Role, u64),
+    /// No pillar makes a momentum.
+    Quiet,
+    /// The momentums are full of blocks that pay so many thousandths of the
+    /// price.
+    Full(u64),
+    /// The parties' messages are lost.
+    NoMail,
+}
+
+/// When something begins to go wrong.
+#[derive(Clone, Copy, Debug)]
+enum When {
+    /// So many milliseconds after the calm.
+    Later(i64),
+    /// So many milliseconds after the party's node takes its next new block
+    /// but `skip`. That is when it matters most.
+    Publishes { role: Role, skip: u32, after: i64 },
+}
+
+/// A time in which things go wrong, often several at once. Some calm follows.
+#[derive(Clone, Debug)]
+struct Trouble {
+    when: When,
+    /// From when until when each lasts, in milliseconds from the beginning.
+    faults: Vec<(i64, i64, Fault)>,
+}
+
+/// How a run goes: everything that its seed decides beforehand.
+struct Plan {
+    terms: Terms,
+    pillars: usize,
+    /// To how many pillars each party's node is connected.
+    near: [usize; 2],
+    /// The plasma of the QSR fused for each party.
+    fused: [u64; 2],
+    /// How many hashes a second each party finds.
+    hashes: [u64; 2],
+    /// How many seconds the parties' clocks are ahead.
+    ahead: [i64; 2],
+    /// How many seconds pass between two rounds of a party.
+    poll: [i64; 2],
+    troubles: Vec<Trouble>,
+    /// The times in which a party may have to be quick, in milliseconds, and
+    /// how much calm follows a trouble that ends in one, or shortly before.
+    careful: Vec<(i64, i64)>,
+    calm: i64,
+    /// When each party stops for long, and when it comes back, in
+    /// milliseconds.
+    away: [Option<(When, i64)>; 2],
+    /// Until when the world goes on at most, in seconds.
+    end: i64,
+}
+
+/// What unwinds a process that is killed.
+struct Killed;
+
+/// When the process of a party is killed next.
+#[derive(Clone, Copy)]
+struct Kill {
+    /// So many calls from now.
+    calls: u64,
+    /// Whether the node still carries out the call.
+    after: bool,
+}
+
+/// One party, but for its process.
+struct Party {
+    folder: PathBuf,
+    account: Address,
+    /// Its NoM node.
+    node: usize,
+    kill: Option<Kill>,
+    /// When it goes away for long, once nothing of it is at risk, and when it
+    /// comes back.
+    leaves: Option<(When, i64)>,
+    /// Its process does not start before then, in milliseconds.
+    back: i64,
+    /// Its Unlock is out and not confirmed.
+    exposed: bool,
+    /// How many new blocks its node took, and when it took the last one.
+    published: u32,
+    published_at: i64,
+    /// How many milliseconds a call takes on its way there, and back.
+    calls_take: (i64, i64),
+    /// One call in so many is lost, or its answer is.
+    loses: u64,
+}
+
+struct World {
+    /// When the world began by the thread's own clock.
+    began: Instant,
+    plan: Plan,
+    nom: Nom,
+    parties: [Party; 2],
+    /// Messages on their way, by when they arrive.
+    mail: BTreeMap<(i64, u64), (Role, Envelope)>,
+    posted: u64,
+    /// How many milliseconds a message between the parties takes, and whether
+    /// it is lost.
+    mail_takes: (i64, i64),
+    no_mail: bool,
+    /// Blocks that a party's node has taken.
+    seen: HashSet<Hash>,
+    /// The next trouble, and how many blocks its party had published before
+    /// that was the next.
+    trouble: usize,
+    calm_until: i64,
+    before: u32,
+    /// The faults that have begun or will begin, with their times.
+    faults: Vec<(i64, i64, Fault, bool)>,
+    rng: Rng,
+    /// What happened, for a run that is looked at.
+    story: Option<Vec<String>>,
+}
+
+type Shared = Rc<RefCell<World>>;
+
+fn milliseconds(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap()
+}
+
+impl World {
+    /// The time in milliseconds.
+    fn now(&self) -> i64 {
+        START * 1_000 + milliseconds(simulated::now().duration_since(self.began))
+    }
+
+    fn tell(&mut self, what: impl FnOnce() -> String) {
+        let at = self.now() as f64 / 1_000.0 - START as f64;
+        if let Some(story) = &mut self.story {
+            story.push(format!("{at:9.2} {}", what()));
+        }
+    }
+
+    fn party(&mut self, role: Role) -> &mut Party {
+        &mut self.parties[role as usize]
+    }
+
+    /// Let so many milliseconds pass.
+    fn pass(&mut self, takes: i64) {
+        simulated::advance(Duration::from_millis(takes.max(0) as u64));
+        self.catch_up();
+    }
+
+    /// Let everything happen that does until now.
+    fn catch_up(&mut self) {
+        let now = self.now();
+        while let Some(at) = self.next_change().filter(|at| *at <= now) {
+            self.nom.advance(at.max(self.nom.now));
+            self.change(at);
+        }
+        self.nom.advance(now);
+    }
+
+    /// When the next trouble begins, if that is known yet.
+    fn trouble_at(&self) -> Option<i64> {
+        let trouble = self.plan.troubles.get(self.trouble)?;
+        match trouble.when {
+            When::Later(after) => Some(self.calm_until + after),
+            When::Publishes { role, skip, .. } => {
+                let party = &self.parties[role as usize];
+                let due = party.published > self.before + skip;
+                due.then_some(self.calm_until)
+            }
+        }
+    }
+
+    /// When a fault begins or ends next, or a trouble.
+    fn next_change(&self) -> Option<i64> {
+        let begins = self
+            .faults
+            .iter()
+            .filter(|fault| !fault.3)
+            .map(|fault| fault.0);
+        let ends = self
+            .faults
+            .iter()
+            .filter(|fault| fault.3)
+            .map(|fault| fault.1);
+        let trouble = self.faults.is_empty().then(|| self.trouble_at()).flatten();
+        begins.chain(ends).chain(trouble).min()
+    }
+
+    fn change(&mut self, at: i64) {
+        if self.faults.is_empty() {
+            let trouble = self.plan.troubles[self.trouble].clone();
+            self.trouble += 1;
+            let from = match trouble.when {
+                When::Later(_) => at,
+                When::Publishes { after, .. } => self.now() + after,
+            };
+            let faults = trouble.faults.iter();
+            self.faults.extend(
+                faults.map(|(begin, end, fault)| (from + begin, from + end, *fault, false)),
+            );
+            return;
+        }
+        for index in 0..self.faults.len() {
+            let (begins, ends, fault, begun) = self.faults[index];
+            if !begun && begins <= at {
+                self.faults[index].3 = true;
+                if matches!(fault, Fault::Split { .. }) && !self.nom.agrees() {
+                    // The branches of the last one would only get longer.
+                    self.faults[index].1 = at;
+                    continue;
+                }
+                self.tell(|| format!("{fault:?} for {:.1} s", (ends - begins) as f64 / 1e3));
+                self.begin(fault, ends);
+            }
+        }
+        let over = |fault: &(i64, i64, Fault, bool)| fault.3 && fault.1 <= at;
+        let ended: Vec<_> = self.faults.extract_if(.., |fault| over(fault)).collect();
+        for (_, _, fault, _) in ended {
+            self.tell(|| format!("the end of {fault:?}"));
+            self.end(fault);
+        }
+        self.link();
+        if self.faults.is_empty() {
+            let calm = self.plan.calm;
+            let careful = |(from, until): &(i64, i64)| (from - calm..*until).contains(&at);
+            let careful = self.plan.careful.iter().any(careful);
+            self.calm_until = if careful { at + calm } else { at };
+            if let Some(next) = self.plan.troubles.get(self.trouble)
+                && let When::Publishes { role, .. } = next.when
+            {
+                self.before = self.parties[role as usize].published;
+            }
+        }
+    }
+
+    fn begin(&mut self, fault: Fault, until: i64) {
+        match fault {
+            Fault::Kill { role, calls, after } => {
+                let party = self.party(role);
+                party.kill = Some(Kill { calls, after });
+                party.back = party.back.max(until);
+            }
+            Fault::NodeStops(role) => {
+                let node = self.party(role).node;
+                self.nom.stop(node);
+            }
+            Fault::NodeCutOff(_) | Fault::Split { .. } => {}
+            Fault::Slow(role, most) => self.party(role).calls_take = (1, most * 1_000),
+            Fault::Lossy(role, one_in) => self.party(role).loses = one_in,
+            Fault::Quiet => self.nom.missed = 1,
+            Fault::Full(pays) => {
+                self.nom.traffic = nom::Traffic {
+                    fused: 3_000,
+                    work: 3_000,
+                    pays,
+                };
+            }
+            Fault::NoMail => self.no_mail = true,
+        }
+    }
+
+    fn end(&mut self, fault: Fault) {
+        match fault {
+            Fault::Kill { role, .. } => self.party(role).kill = None,
+            Fault::NodeStops(role) => {
+                let node = self.party(role).node;
+                self.nom.start(node);
+            }
+            Fault::NodeCutOff(_) | Fault::Split { .. } => {}
+            Fault::Slow(role, _) => self.party(role).calls_take = QUICK,
+            Fault::Lossy(role, _) => self.party(role).loses = NEVER,
+            Fault::Quiet => self.nom.missed = NEVER,
+            Fault::Full(_) => self.nom.traffic = nom::Traffic::default(),
+            Fault::NoMail => self.no_mail = false,
+        }
+    }
+
+    /// Whether a fault keeps two nodes apart.
+    fn apart(&self, a: usize, b: usize) -> bool {
+        let owner = |node: usize| {
+            let mut parties = PARTIES.into_iter();
+            parties.find(|role| self.parties[*role as usize].node == node)
+        };
+        let begun = self.faults.iter().filter(|fault| fault.3);
+        begun.map(|fault| fault.2).any(|fault| match fault {
+            Fault::NodeCutOff(role) => owner(a) == Some(role) || owner(b) == Some(role),
+            Fault::Split { alice, bob } => {
+                // The first pillar is alone on its side, but for them.
+                let side = |node| match owner(node) {
+                    Some(Role::Alice) => alice,
+                    Some(Role::Bob) => bob,
+                    None => node == 0,
+                };
+                side(a) != side(b)
+            }
+            _ => false,
+        })
+    }
+
+    /// Connect the nodes that should be, and no others. The pillars all know
+    /// each other. A party's node has some of them for peers.
+    fn link(&mut self) {
+        let pillars = self.plan.pillars;
+        let mut links = Vec::new();
+        for a in 0..pillars {
+            links.extend((0..a).map(|b| (a, b)));
+        }
+        for role in PARTIES {
+            let index = role as usize;
+            let node = self.parties[index].node;
+            // Not the same ones for both.
+            let near = (0..self.plan.near[index]).map(|near| (near + index) % pillars);
+            links.extend(near.map(|pillar| (node, pillar)));
+        }
+        for (a, b) in links {
+            match self.apart(a, b) {
+                true => self.nom.disconnect(a, b),
+                false => self.nom.connect(a, b),
+            }
+        }
+    }
+
+    /// Count a call of `role`'s process. Returns whether it is killed there.
+    fn killed(&mut self, role: Role, after: bool) -> bool {
+        let now = self.now();
+        let party = self.party(role);
+        let (published, published_at) = (party.published, party.published_at);
+        let due = |when: When| match when {
+            When::Later(after) => now >= START * 1_000 + after,
+            When::Publishes { skip, after, .. } => published > skip && now >= published_at + after,
+        };
+        if !party.exposed
+            && let Some((_, back)) = party.leaves.take_if(|(leaves, _)| due(*leaves))
+        {
+            party.back = party.back.max(back);
+            self.tell(|| {
+                format!(
+                    "{role:?} leaves until {:.0}",
+                    back as f64 / 1e3 - START as f64
+                )
+            });
+            return true;
+        }
+        let Some(kill) = party.kill.as_mut().filter(|kill| kill.after == after) else {
+            return false;
+        };
+        if kill.calls > 0 {
+            kill.calls -= 1;
+            return false;
+        }
+        party.kill = None;
+        self.tell(|| format!("{role:?} is killed"));
+        true
+    }
+
+    /// A party's node took this block from it.
+    fn published(&mut self, role: Role, block: &Value) {
+        let hash = block["hash"].as_str().unwrap();
+        self.tell(|| format!("{role:?}'s node has {}", &hash[..12]));
+        if !self.seen.insert(crate::rpc::as_hex(hash).unwrap()) {
+            return;
+        }
+        let now = self.now();
+        let party = self.party(role);
+        party.published += 1;
+        party.published_at = now;
+        let data = block["data"]
+            .as_str()
+            .and_then(|data| crate::rpc::decode64(data).ok());
+        party.exposed |= data.is_some_and(|data| data.starts_with(&crate::nom::abi::UNLOCK));
+    }
+}
+
+/// Answer a request of a party to one of its nodes.
+fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpError> {
+    let (party, _) = host.trim_end_matches(DOMAIN).split_once('-').unwrap();
+    let role = match party {
+        "alice" => Role::Alice,
+        _ => Role::Bob,
+    };
+    let request: Value = serde_json::from_slice(body).unwrap();
+    let method = request["method"].as_str().unwrap();
+    let kill = || resume_unwind(Box::new(Killed));
+
+    let mut at = world.borrow_mut();
+    let (least, most) = at.party(role).calls_take;
+    let takes = at.rng.range(least, most);
+    at.pass(takes);
+    if at.killed(role, false) {
+        drop(at);
+        kill();
+    }
+    let lost = |at: &mut World| {
+        // The client gives up.
+        let waits = at.rng.range(1_000, 30_000);
+        at.pass(waits);
+        Err(HttpError::Io(io::ErrorKind::TimedOut.into()))
+    };
+    let (node, loses) = (at.party(role).node, at.party(role).loses);
+    if !at.nom.is_up(node) {
+        return Err(HttpError::Connect(io::ErrorKind::ConnectionRefused.into()));
+    }
+    if at.rng.one_in(loses) {
+        return lost(&mut at);
+    }
+    let outcome = at.nom.call(node, method, &request["params"]);
+    if method == "ledger.publishRawTransaction" {
+        match &outcome {
+            Ok(_) => at.published(role, &request["params"][0]),
+            Err(why) => at.tell(|| format!("{role:?}'s node refuses a block: {why}")),
+        }
+    }
+    if at.killed(role, true) {
+        drop(at);
+        kill();
+    }
+    if at.rng.one_in(loses) {
+        return lost(&mut at);
+    }
+    let takes = at.rng.range(least, most);
+    at.pass(takes);
+    let id = &request["id"];
+    let answer = match outcome {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(message) => json!({"jsonrpc": "2.0", "id": id,
+            "error": {"code": -32000, "message": message}}),
+    };
+    Ok(Response {
+        status: 200,
+        body: answer.to_string().into_bytes(),
+    })
+}
+
+/// The messages between the parties.
+struct Post {
+    world: Shared,
+    role: Role,
+}
+
+impl Transport for Post {
+    fn send(&mut self, envelope: &Envelope) -> io::Result<()> {
+        let mut at = self.world.borrow_mut();
+        if at.killed(self.role, false) {
+            drop(at);
+            resume_unwind(Box::new(Killed));
+        }
+        if at.no_mail {
+            return Ok(());
+        }
+        let (least, most) = at.mail_takes;
+        let arrives = at.now() + at.rng.range(least, most);
+        at.posted += 1;
+        let number = at.posted;
+        let to = self.role.peer();
+        at.mail.insert((arrives, number), (to, envelope.clone()));
+        Ok(())
+    }
+
+    fn receive(&mut self) -> io::Result<Vec<Envelope>> {
+        let mut at = self.world.borrow_mut();
+        let (now, role) = (at.now(), self.role);
+        let mut here = Vec::new();
+        at.mail.retain(|(arrives, _), (to, envelope)| {
+            let arrived = *arrives <= now && *to == role;
+            if arrived {
+                here.push(envelope.clone());
+            }
+            !arrived
+        });
+        Ok(here)
+    }
+}
+
+/// A party's process.
+struct Process {
+    runtime: Option<Runtime<Post>>,
+    /// When it does something next, in milliseconds.
+    next: i64,
+    /// What the runtime said when it was done, and when that was.
+    finished: Option<Summary>,
+    finished_at: i64,
+    /// What the last round came to.
+    last: String,
+    /// Every note once.
+    notes: Vec<String>,
+}
+
+struct Run {
+    world: Shared,
+    processes: [Process; 2],
+    /// The thread stays in the world until the run is dropped.
+    _stay: simulated::Stay,
+}
+
+impl Run {
+    /// `plan` makes the plan once the keys are there.
+    fn new(seed: u64, story: bool, plan: impl FnOnce(&mut Rng, [&Keystore; 2]) -> Plan) -> Self {
+        let mut rng = Rng::new(seed);
+        let shared: Rc<RefCell<Option<Shared>>> = Rc::default();
+        let network = Rc::clone(&shared);
+        let stay = simulated::enter(
+            seed,
+            Rc::new(move |host, body| {
+                let world = network.borrow().clone().unwrap();
+                request(&world, host, body)
+            }),
+        );
+        let folders = [directory(), directory()];
+        let keys = PARTIES.map(|role| {
+            let account = crate::runtime::keystore::random().unwrap();
+            Keystore::generate(&folders[role as usize], role, &account, None).unwrap()
+        });
+        let plan = plan(&mut rng, [&keys[0], &keys[1]]);
+        let start = START * 1_000;
+        let nodes = plan.pillars + 2;
+        let mut nom = Nom::new(plan.pillars, nodes, start, Rng::new(rng.next()));
+        let parties = PARTIES.map(|role| {
+            let index = role as usize;
+            let account = keys[index].account().address();
+            nom.fused.insert(account, plan.fused[index]);
+            SessionJournal::create(&folders[index], role, plan.terms.clone()).unwrap();
+            Party {
+                folder: folders[index].clone(),
+                account,
+                node: plan.pillars + index,
+                kill: None,
+                leaves: plan.away[index],
+                back: start,
+                exposed: false,
+                published: 0,
+                published_at: start,
+                calls_take: QUICK,
+                loses: NEVER,
+            }
+        });
+        let mut world = World {
+            began: simulated::now(),
+            plan,
+            nom,
+            parties,
+            mail: BTreeMap::new(),
+            posted: 0,
+            mail_takes: (50, 3_000),
+            no_mail: false,
+            seen: HashSet::new(),
+            trouble: 0,
+            calm_until: start,
+            before: 0,
+            faults: Vec::new(),
+            rng: Rng::new(rng.next()),
+            story: story.then(Vec::new),
+        };
+        world.link();
+        let world = Rc::new(RefCell::new(world));
+        *shared.borrow_mut() = Some(Rc::clone(&world));
+        Self {
+            processes: [0, 1].map(|index| Process {
+                runtime: None,
+                next: start + 1_000 * index,
+                finished: None,
+                finished_at: 0,
+                last: String::new(),
+                notes: Vec::new(),
+            }),
+            world,
+            _stay: stay,
+        }
+    }
+
+    /// Let the party's process do what it does next: start, or a round.
+    fn turn(&mut self, role: Role) {
+        let index = role as usize;
+        let world = &self.world;
+        let (folder, now, poll) = {
+            let mut world = world.borrow_mut();
+            simulated::hash_rate(world.plan.hashes[index]);
+            let now = world.now().div_euclid(1_000) + world.plan.ahead[index];
+            let poll = world.plan.poll[index] * 1_000;
+            (world.party(role).folder.clone(), now, poll)
+        };
+        let process = &mut self.processes[index];
+        let mut runtime = process.runtime.take();
+        // A process that is killed is gone with everything it had.
+        let done = catch_unwind(AssertUnwindSafe(|| match &mut runtime {
+            Some(runtime) => runtime.round(now).map(Some),
+            None => {
+                let journal = SessionJournal::open(&folder)?;
+                let keys = Keystore::open(&folder).unwrap();
+                let url = format!("http://{role:?}-nom{DOMAIN}").to_lowercase();
+                let client = NomClient::new(&url, Limits::default()).unwrap();
+                let post = Post {
+                    world: Rc::clone(world),
+                    role,
+                };
+                runtime = Some(Runtime::new(journal, keys, client, None, post, now)?);
+                Ok(None)
+            }
+        }));
+        let mut world = world.borrow_mut();
+        if let Some(runtime) = &mut runtime {
+            for note in runtime.take_notes() {
+                if process.notes.last() != Some(&note) {
+                    world.tell(|| format!("{role:?}: {note}"));
+                    process.notes.push(note);
+                }
+            }
+            let sends = runtime.journal.prepared_sends();
+            let unlock = [Intent::UnlockShort, Intent::UnlockLong];
+            let confirmed = sends
+                .iter()
+                .any(|s| unlock.contains(&s.intent) && s.confirmed);
+            if confirmed || runtime.session().summary().done {
+                world.party(role).exposed = false;
+            }
+        }
+        let came_to = match &done {
+            Ok(Ok(progress)) => format!("{progress:?}"),
+            Ok(Err(error)) => format!("{error}"),
+            Err(_) => String::new(),
+        };
+        if came_to != process.last {
+            world.tell(|| format!("{role:?}: {came_to}"));
+            process.last = came_to;
+        }
+        let mut wait = poll;
+        match done {
+            Ok(Ok(progress)) => {
+                if let Some(progress) = progress.filter(|progress| progress.finished()) {
+                    world.tell(|| format!("{role:?} is done: {}", progress.summary));
+                    process.finished = Some(progress.summary);
+                    process.finished_at = world.now();
+                    return;
+                }
+            }
+            Ok(Err(error)) => {
+                assert!(
+                    !matches!(error, RuntimeError::Journal(_) | RuntimeError::Fault(_)),
+                    "{role:?}: {error}"
+                );
+                let goes_on = |runtime: &Runtime<Post>| runtime.goes_on_after(&error);
+                if !runtime.as_ref().is_some_and(goes_on) {
+                    // Whoever runs it starts it again.
+                    world.tell(|| format!("{role:?} stops: {error}"));
+                    runtime = None;
+                    wait = 20_000;
+                }
+            }
+            Err(reason) if reason.is::<Killed>() => runtime = None,
+            Err(reason) => resume_unwind(reason),
+        }
+        process.next = world.now() + wait;
+        if runtime.is_none() {
+            process.next = process.next.max(world.party(role).back);
+        }
+        process.runtime = runtime;
+    }
+
+    /// Run the world until both parties are done, or until its end.
+    fn go(&mut self) {
+        assert!(!self.until(|_| false));
+    }
+
+    /// Run the world until `there` holds after somebody's turn. Returns whether
+    /// it did before both parties were done, or before the end.
+    fn until(&mut self, there: impl Fn(&Self) -> bool) -> bool {
+        let end = self.world.borrow().plan.end * 1_000;
+        loop {
+            let waiting = PARTIES.into_iter().filter(|role| {
+                let process = &self.processes[*role as usize];
+                process.finished.is_none()
+            });
+            let Some(role) = waiting.min_by_key(|role| self.processes[*role as usize].next) else {
+                return false;
+            };
+            {
+                let mut world = self.world.borrow_mut();
+                let wait = self.processes[role as usize].next - world.now();
+                world.pass(wait);
+                if world.now() > end {
+                    return false;
+                }
+            }
+            self.turn(role);
+            if there(self) {
+                return true;
+            }
+        }
+    }
+
+    /// Whether the party has noted something that begins like this.
+    fn noted(&self, role: Role, note: &str) -> bool {
+        let mut notes = self.processes[role as usize].notes.iter();
+        notes.any(|other| other.starts_with(note))
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            for party in &self.world.borrow().parties {
+                let _ = std::fs::remove_dir_all(&party.folder);
+            }
+        }
+    }
+}
