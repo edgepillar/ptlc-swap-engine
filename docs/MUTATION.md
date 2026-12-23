@@ -28,7 +28,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | --- | --- | --- | --- | --- | --- | --- |
 | `session` | Funding, unlock and refund conditions of both session machines; the agreement's rules | 52 | 43 | 52 | 0 | #127 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped, the funding lookup | 118 | 93 | 117 | 1 | #130 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped, the funding lookup | 119 | 93 | 118 | 1 | #130, #180 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -51,7 +51,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `climb` | When a bump takes its next step and how large that is, also after a restart, with few blocks left and for an offer that the node refuses; how many blocks are left before a refund; what the wallet has to be able to do | 51 | 50 | 51 | 0 | #175, #177 |
 | `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 25 | 23 | 25 | 0 | #176, #177 |
 | `receive` | The receive of a payout: when it is signed again and what it pays then, and until when the process stays for it | 11 | 10 | 11 | 0 | #179 |
-| | | 729 | 545 | 716 | 13 | |
+| | | 730 | 545 | 717 | 13 | |
 
 ## What the sweeps found
 

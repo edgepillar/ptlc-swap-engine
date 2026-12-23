@@ -1965,7 +1965,15 @@ impl<T: Transport> Runtime<T> {
                         return Ok(false);
                     }
                 }
-                self.rebroadcast(&send.signed, intent);
+                let depth = |runtime: &Self| -> Result<Option<u32>, RuntimeError> {
+                    let node = runtime.nodes.bitcoin_on_chain()?;
+                    Ok(node.transaction_depth(&send.hash)?)
+                };
+                // The node refuses one that is in a block already, and the
+                // note would read as if it were lost.
+                if !matches!(depth(self), Ok(Some(1..))) {
+                    self.rebroadcast(&send.signed, intent);
+                }
                 // The session publishes its claim or refund again while no
                 // block spends the output. A bump only helps: the spend
                 // itself already waits in the mempool. A failed one is
@@ -1973,10 +1981,7 @@ impl<T: Transport> Runtime<T> {
                 if self.bump.is_some()
                     && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin)
                 {
-                    let depth = self
-                        .nodes
-                        .bitcoin_on_chain()?
-                        .transaction_depth(&send.hash)?;
+                    let depth = depth(self)?;
                     if let Err(error) = self.bump_spend(intent, &send.hash, depth, now) {
                         self.notes
                             .push(format!("could not bump {intent:?}: {error}"));

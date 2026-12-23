@@ -47,10 +47,10 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 ## How it is tested
 
 - **Models of both chains** run whole swaps with random delays, crashes and reorganizations. No run may leave a party paying without being paid. Each pull request runs 20,000 swaps of each of three models.
-- **A simulated world** runs whole v1a swaps between two real engines on a model of the NoM network, with its nodes, pillars and contract. Processes are killed, nodes fail, branches lose and calls get lost, often several at once and when it matters most. Each pull request runs 4,000 swaps there.
+- **A simulated world** runs whole swaps of both profiles between two real engines, on a model of the NoM network with its nodes, pillars and contract, and one of a Bitcoin network with a miner and a fee market. Processes are killed, nodes fail, branches lose and calls get lost, often several at once and when it matters most. Each pull request runs 6,000 swaps there.
 - **Live tests** run swaps on a go-zenon devnet and Bitcoin Core regtest every night, with nodes that fail, a devnet that splits, and momentums that are full.
 - **A kill harness** kills each party at every journal write of a swap and restarts it.
-- **Mutation sweeps** put 729 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left.
+- **Mutation sweeps** put 730 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left.
 
 None of this replaces an independent review.
 

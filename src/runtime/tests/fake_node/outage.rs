@@ -300,6 +300,7 @@ impl Swap {
     /// locktime. Returns a time after it.
     pub(super) fn open_refund(&self) -> i64 {
         self.chain(self.agreement.bitcoin.locktime + 10, false);
+        self.answer("only transaction", json!(crate::btc::txid_text(&self.txid)));
         self.answer(
             "getrawtransaction",
             json!({"confirmations": 5, "blockhash": "ab".repeat(32)}),

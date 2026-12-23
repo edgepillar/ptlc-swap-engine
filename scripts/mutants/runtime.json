@@ -326,8 +326,8 @@
   {
    "id": "RG54 a bump waits for the transaction index",
    "file": "src/runtime.rs",
-   "old": "                        .bitcoin_on_chain()?\n                        .transaction_depth(&send.hash)?;",
-   "new": "                        .bitcoin()?\n                        .transaction_depth(&send.hash)?;"
+   "old": "                    let node = runtime.nodes.bitcoin_on_chain()?;\n                    Ok(node.transaction_depth(&send.hash)?)\n",
+   "new": "                    let node = runtime.nodes.bitcoin()?;\n                    Ok(node.transaction_depth(&send.hash)?)\n"
   },
   {
    "id": "RG55 Bob invites a v1a unlock while his node is down",
@@ -712,6 +712,12 @@
    "file": "src/runtime.rs",
    "old": "        for hash in earlier {\n            if let Some(hash) = confirmed(hash)? {\n",
    "new": "        for hash in &earlier[..0] {\n            if let Some(hash) = confirmed(hash)? {\n"
+  },
+  {
+   "id": "RG119 a Bitcoin spend sent again although a block has it",
+   "file": "src/runtime.rs",
+   "old": "                if !matches!(depth(self), Ok(Some(1..))) {\n",
+   "new": "                if true {\n"
   }
  ]
 }
