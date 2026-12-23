@@ -17,12 +17,6 @@
    "new": ".any(|input| !input.witness.is_empty())"
   },
   {
-   "id": "FU3 a funding that no message holds",
-   "file": "src/runtime/funding.rs",
-   "old": "if funding.len() > v1b::MAX_FUNDING_BYTES {",
-   "new": "if false {"
-  },
-  {
    "id": "FU4 the coins of a refused funding kept",
    "file": "src/runtime/funding.rs",
    "old": "                node.release_coins(&funding)?;\n",
@@ -43,14 +37,14 @@
   {
    "id": "FU7 a replaced funding sent again",
    "file": "src/runtime.rs",
-   "old": "        if self.funding_was_replaced(txid) {\n            return;\n        }\n",
-   "new": ""
+   "old": "(self.funding_was_replaced(&send.hash) || !self.may_lock(intent)?)",
+   "new": "!self.may_lock(intent)?"
   },
   {
    "id": "FU8 any replacement taken for one that pays the swap",
    "file": "src/runtime/funding.rs",
-   "old": "replacements.iter().find(pays)",
-   "new": "replacements.first()"
+   "old": "alive.iter().find(locks)",
+   "new": "alive.first()"
   },
   {
    "id": "FU9 a refund by hand before the locktime",
@@ -79,8 +73,8 @@
   {
    "id": "FU13 a refund by hand of a spent output",
    "file": "src/runtime/funding.rs",
-   "old": "if node.output_spent(&txid, vout)? {",
-   "new": "if false {"
+   "old": "if unspent.is_none() && !node.output_spent(&txid, vout)? {",
+   "new": "if unspent.is_none() {"
   },
   {
    "id": "FU14 a refund by hand on another chain",
@@ -91,8 +85,8 @@
   {
    "id": "FU15 a refund by hand that ignores its fee",
    "file": "src/runtime/funding.rs",
-   "old": "leg.fee_sat = fee_sat.unwrap_or(leg.fee_sat);",
-   "new": "leg.fee_sat = fee_sat.map_or(leg.fee_sat, |_| leg.fee_sat);"
+   "old": "(leg.amount_sat, leg.fee_sat) = (value, fee_sat.unwrap_or(leg.fee_sat));",
+   "new": "leg.amount_sat = value;"
   },
   {
    "id": "FU16 a funding that only the wallet knows",
@@ -123,6 +117,36 @@
    "file": "src/runtime.rs",
    "old": "        let Some(confirmations) = node.unspent_depth(&txid, vout)? else {\n            return Err(RuntimeError::Unchecked);\n        };\n",
    "new": "        let confirmations = node.unspent_depth(&txid, vout)?.unwrap_or(1);\n"
+  },
+  {
+   "id": "FU21 a replacement that the node does not have",
+   "file": "src/runtime/funding.rs",
+   "old": "let depth = node.transaction_depth(other).ok().flatten()?;",
+   "new": "let depth = node.transaction_depth(other).ok().flatten().unwrap_or(0);"
+  },
+  {
+   "id": "FU22 nothing locked, said too early",
+   "file": "src/runtime/funding.rs",
+   "old": "if *depth >= final_at {",
+   "new": "if *depth >= 1 {"
+  },
+  {
+   "id": "FU23 a refund by hand of the agreed amount only",
+   "file": "src/runtime/funding.rs",
+   "old": "(leg.amount_sat, leg.fee_sat) = (value, fee_sat.unwrap_or(leg.fee_sat));",
+   "new": "leg.fee_sat = fee_sat.unwrap_or(leg.fee_sat);"
+  },
+  {
+   "id": "FU24 only the first output that is locked",
+   "file": "src/session/v1b.rs",
+   "old": "        .filter(|(_, output)| output.script_pubkey.as_bytes() == script)\n",
+   "new": "        .filter(|(_, output)| output.script_pubkey.as_bytes() == script)\n        .take(1)\n"
+  },
+  {
+   "id": "FU25 a replacement that a locked wallet hides",
+   "file": "src/runtime.rs",
+   "old": "        // First of all: this does not depend on whether she may lock now.\n        if self.funding_was_replaced(txid) {\n            return;\n        }\n",
+   "new": ""
   }
  ]
 }

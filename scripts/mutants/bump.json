@@ -11,16 +11,16 @@
    "new": "let Some(policy) = self.bump else {"
   },
   {
-   "id": "F2 the first step one wait late",
-   "file": "src/runtime.rs",
-   "old": "let first_due = packaged || now - prepared_at >= policy.after;",
-   "new": "let first_due = packaged || now - prepared_at > policy.after;"
+   "id": "F2 a step one second late",
+   "file": "src/runtime/bump.rs",
+   "old": "let ripe = view.now - last.since >= self.after;",
+   "new": "let ripe = view.now - last.since > self.after;"
   },
   {
-   "id": "F3 a doubled feerate that overflows",
+   "id": "F3 an offer that overflows",
    "file": "src/runtime/bump.rs",
-   "old": "feerate: self.base.max(feerate.saturating_mul(times)),",
-   "new": "feerate: self.base.max(feerate.wrapping_mul(times)),"
+   "old": "let offer = least.saturating_mul(1 << (share - 1).min(63));",
+   "new": "let offer = least.wrapping_mul(1 << (share - 1).min(63));"
   },
   {
    "id": "F4 a child below one sat per vbyte",
@@ -37,8 +37,8 @@
   {
    "id": "F6 a child with more inputs read",
    "file": "src/runtime/bump.rs",
-   "old": "let [input] = child.input.as_slice() else {",
-   "new": "let [input, ..] = child.input.as_slice() else {"
+   "old": "    let [input] = child.input.as_slice() else {\n        return None;\n    };\n    if input.previous_output",
+   "new": "    let [input, ..] = child.input.as_slice() else {\n        return None;\n    };\n    if input.previous_output"
   },
   {
    "id": "F7 a child of another output read",

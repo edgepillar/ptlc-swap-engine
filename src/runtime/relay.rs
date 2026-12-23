@@ -28,6 +28,11 @@ use crate::{
     },
 };
 
+/// How long after the locktime a refund may still have to wait, in seconds.
+/// The median time past is six blocks behind, or about an hour. In three hours,
+/// fewer than six blocks come about once in 3,000 times.
+const REFUND_OPENS: i64 = 3 * 60 * 60;
+
 /// The virtual size of a bump's child: one key-path input, one P2TR output.
 const CHILD_VSIZE: u64 = 111;
 
@@ -81,12 +86,15 @@ impl<T: Transport> Runtime<T> {
         let change = self.bump_output()?;
         let script = ScriptBuf::from_bytes([&[0x51, 32][..], key].concat());
         let parent = [0x01; 32];
-        let child = bump::child(Txid::from_byte_array(parent), 0, value, change, 0)
-            .ok_or(RuntimeError::BitcoinTransaction(BitcoinError::Review))?;
+        let review = || RuntimeError::BitcoinTransaction(BitcoinError::Review);
+        let child =
+            bump::child(Txid::from_byte_array(parent), 0, value, change, 0).ok_or_else(review)?;
         let spent = [(parent, 0, script.as_bytes(), value)];
         let node = self.nodes.bitcoin_on_chain()?;
-        node.sign_with_wallet(&serialize(&child), &spent)?;
-        Ok(())
+        let signed = node.sign_with_wallet(&serialize(&child), &spent)?;
+        bump::signed_child(&child, &signed)
+            .map(|_| ())
+            .ok_or_else(review)
     }
 
     /// Why this party's own Bitcoin spend could not go out now, alone or
@@ -122,15 +130,16 @@ impl<T: Transport> Runtime<T> {
             }
             // A refund has no deadline: Alice can unlock her wallet again. A
             // claim may need a bump at any time until she can refund.
+            let needed = locktime + REFUND_OPENS;
             if self.role() == Role::Bob
                 && let Some(until) = self.nodes.bitcoin()?.unlocked_until()?
-                && until < locktime
+                && until < needed
             {
                 return Ok(Some(format!(
                     "{wallet} locks itself at {}, and has to be unlocked until {} \
                      (`walletpassphrase`)",
                     utc(until),
-                    utc(locktime)
+                    utc(needed)
                 )));
             }
         }

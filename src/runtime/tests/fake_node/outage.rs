@@ -104,6 +104,13 @@ impl Swap {
             ),
             // No block has the output unspent.
             ("gettxout", Value::Null),
+            // Whatever is in the mempool came with the newest block, which is
+            // far before any locktime.
+            ("getmempoolentry", json!({"time": 1_000, "height": 200})),
+            (
+                "getblockheader",
+                json!({"confirmations": 1, "height": 200, "time": 1_000}),
+            ),
             ("sendrawtransaction", json!("00".repeat(32))),
             ("getbestblockhash", json!("cd".repeat(32))),
             // Found in no block of the active chain, and not in the mempool.
@@ -219,7 +226,8 @@ impl Swap {
         self.answer(
             "getblockchaininfo",
             json!({"chain": self.agreement.bitcoin.network.chain(), "blocks": 200,
-                   "mediantime": median_time, "initialblockdownload": syncing}),
+                   "bestblockhash": "cd".repeat(32), "mediantime": median_time,
+                   "initialblockdownload": syncing}),
         );
     }
 
@@ -944,7 +952,8 @@ fn a_bump_does_not_wait_for_the_index() {
     swap.entry_is_live(id, at + 1, at + 1);
     swap.bob_learns_t(id, at + 2);
     swap.index(false);
-    swap.answer("gettxout", Value::Null);
+    // No block spends the funding.
+    swap.answer("gettxout", json!({"value": 0.001, "confirmations": 5}));
     swap.answer("estimatesmartfee", json!({"errors": ["no data"]}));
     swap.bitcoin_fails(Some("sendrawtransaction getrawchangeaddress"));
     let mut bob = swap.start(Role::Bob).unwrap();
@@ -982,7 +991,8 @@ impl Bumping {
         swap.entry_is_live(id, at + 1, at + 1);
         swap.bob_learns_t(id, at + 2);
         swap.answer("getrawtransaction", place);
-        swap.answer("gettxout", Value::Null);
+        // No block spends the funding.
+        swap.answer("gettxout", json!({"value": 0.001, "confirmations": 5}));
         swap.answer("gettxspendingprevout", json!([{}]));
         swap.answer("estimatesmartfee", json!({"errors": ["no data"]}));
         swap.index(false);

@@ -5,199 +5,271 @@
  ],
  "mutants": [
   {
-   "id": "CL1 a first step before its time",
+   "id": "CL1 the policy's price before its time",
    "file": "src/runtime/bump.rs",
-   "old": "(view.first_due || more > 0).then(",
-   "new": "true.then("
+   "old": "if last.child || ripe || tight {",
+   "new": "if true {"
   },
   {
-   "id": "CL2 a first step below what the spend waited at",
+   "id": "CL2 the policy's price for a child alone",
    "file": "src/runtime/bump.rs",
-   "old": "false => view.alone.saturating_mul(2),",
-   "new": "false => view.base,"
+   "old": "if last.child || ripe || tight {",
+   "new": "if last.child {"
   },
   {
-   "id": "CL3 a step that has not had its time",
+   "id": "CL3 an offer that has not had its time",
    "file": "src/runtime/bump.rs",
-   "old": "if view.now - last.since >= self.after && (passed_over",
-   "new": "if (passed_over"
+   "old": "last.height != Some(view.height) && (ripe || tight)",
+   "new": "last.height != Some(view.height)"
   },
   {
-   "id": "CL4 a step without a block that passed the spend over",
+   "id": "CL4 an offer that no block passed over",
    "file": "src/runtime/bump.rs",
-   "old": "let passed_over = last.height != Some(view.height);",
-   "new": "let passed_over = true;"
+   "old": "last.height != Some(view.height) && (ripe || tight)",
+   "new": "(ripe || tight)"
   },
   {
-   "id": "CL5 a late climb that waits for a block",
+   "id": "CL5 a late offer that waits for its time",
    "file": "src/runtime/bump.rs",
-   "old": "(passed_over || doublings > 1)",
-   "new": "passed_over"
+   "old": "last.height != Some(view.height) && (ripe || tight)",
+   "new": "last.height != Some(view.height) && ripe"
   },
   {
    "id": "CL6 single steps only",
    "file": "src/runtime/bump.rs",
-   "old": "let each = u64::from(needed).div_ceil(chances.max(1));",
-   "new": "let each = 1;"
+   "old": "            Some(blocks) => (doublings(least, view.most) + 1).div_ceil(blocks.max(1)),\n",
+   "new": "            Some(_) => 1,\n"
   },
   {
-   "id": "CL7 a first step that is not counted as a chance",
+   "id": "CL7 the way to the most without its first offer",
    "file": "src/runtime/bump.rs",
-   "old": "view.doublings(first, view.most.saturating_mul(2)) - 1",
-   "new": "view.doublings(first, view.most) - 1"
+   "old": "(doublings(least, view.most) + 1).div_ceil(blocks.max(1))",
+   "new": "doublings(least, view.most).div_ceil(blocks.max(1)).max(1)"
   },
   {
    "id": "CL8 a jump of the minimum judged by an earlier block",
    "file": "src/runtime/bump.rs",
-   "old": "if view.base >= last.feerate.saturating_mul(2) {",
-   "new": "if false {"
+   "old": "let same = last.child && !failed && offer < last.offer.saturating_mul(2);",
+   "new": "let same = last.child && !failed;"
   },
   {
-   "id": "CL9 a step stretched by a clock that was set back",
+   "id": "CL9 an estimate that keeps an offer from failing",
    "file": "src/runtime/bump.rs",
-   "old": "since: last.since.min(view.now),",
-   "new": "since: last.since,"
+   "old": "let same = last.child && !failed && offer < last.offer.saturating_mul(2);",
+   "new": "let same = false;"
   },
   {
-   "id": "CL10 a step below what the node asks for now",
+   "id": "CL10 a first child judged by the blocks before it",
    "file": "src/runtime/bump.rs",
-   "old": "            feerate: view.base.max(last.feerate),",
-   "new": "            feerate: last.feerate,"
+   "old": "let same = last.child && !failed && offer",
+   "new": "let same = !failed && offer"
   },
   {
-   "id": "CL11 blocks counted by the wait alone",
+   "id": "CL11 the same offer again after it failed",
    "file": "src/runtime/bump.rs",
-   "old": "let each = self.after.max(block).max(1);",
-   "new": "let each = self.after.max(1);"
+   "old": "            last.offer.saturating_mul(2)\n        } else {",
+   "new": "            last.offer\n        } else {"
   },
   {
-   "id": "CL12 the next block not counted",
+   "id": "CL12 a locktime counted as passed",
    "file": "src/runtime/bump.rs",
-   "old": "u64::try_from(left / each).unwrap_or(0) + 1",
-   "new": "u64::try_from(left / each).unwrap_or(0).max(1)"
+   "old": "filter(|time| **time > locktime)",
+   "new": "filter(|time| **time >= locktime)"
   },
   {
-   "id": "CL13 the child of an earlier run forgotten",
+   "id": "CL13 the blocks until the locktime not counted",
+   "file": "src/runtime/bump.rs",
+   "old": "missing as u64 + u64::try_from(before).unwrap_or(0)",
+   "new": "missing as u64"
+  },
+  {
+   "id": "CL14 more headers than give the median",
+   "file": "src/runtime/bump.rs",
+   "old": "    let times = &times[..times.len().min(MEDIAN_OF)];\n",
+   "new": ""
+  },
+  {
+   "id": "CL15 a median one block early",
+   "file": "src/runtime/bump.rs",
+   "old": "(times.len() / 2 + 1)",
+   "new": "(times.len() / 2 + 2)"
+  },
+  {
+   "id": "CL16 the child of an earlier run forgotten",
    "file": "src/runtime.rs",
-   "old": "if self.climb.is_none_or(|step| step.feerate < feerate) {",
-   "new": "if false {"
+   "old": "if last.is_none_or(|last| last.offer < lifted) =>",
+   "new": "if false =>"
   },
   {
-   "id": "CL14 a child that the user sent forgotten",
+   "id": "CL17 a child that the user sent forgotten",
    "file": "src/runtime.rs",
-   "old": "if self.climb.is_none_or(|step| step.feerate < feerate) {",
-   "new": "if self.climb.is_none() {"
+   "old": "if last.is_none_or(|last| last.offer < lifted) =>",
+   "new": "if last.is_none() =>"
   },
   {
-   "id": "CL15 a step that begins again with a restart",
+   "id": "CL18 a child's age forgotten with a restart",
    "file": "src/runtime.rs",
-   "old": "let since = node.in_mempool_since(&existing).unwrap_or(now);",
-   "new": "let since = now;"
+   "old": "since: entry.map_or(now, |(time, _)| time),",
+   "new": "since: now,"
   },
   {
-   "id": "CL16 a restart that takes a step by itself",
+   "id": "CL19 a block before the restart forgotten",
    "file": "src/runtime.rs",
-   "old": "let later = chain.time.is_none_or(|time| time > since);",
-   "new": "let later = true;"
+   "old": "height: Some(entry.map_or(chain.blocks, |(_, height)| height)),",
+   "new": "height: Some(chain.blocks),"
   },
   {
-   "id": "CL17 a block before the restart forgotten",
+   "id": "CL20 a restart that takes a step by itself",
    "file": "src/runtime.rs",
-   "old": "let later = chain.time.is_none_or(|time| time > since);",
-   "new": "let later = false;"
+   "old": "height: Some(entry.map_or(chain.blocks, |(_, height)| height)),",
+   "new": "height: None,"
   },
   {
-   "id": "CL18 a refused step that waits for a block",
+   "id": "CL21 a block that passed the spend over before the bump",
+   "file": "src/runtime.rs",
+   "old": "height: Some(entered(txid).map_or(chain.blocks, |(_, height)| height)),",
+   "new": "height: Some(chain.blocks),"
+  },
+  {
+   "id": "CL22 a clock that stretches a step",
+   "file": "src/runtime.rs",
+   "old": "        last.since = last.since.min(now);\n",
+   "new": ""
+  },
+  {
+   "id": "CL23 a clock that stretches a step for good",
+   "file": "src/runtime.rs",
+   "old": "        self.climb = Some(last);\n        // Size",
+   "new": "        // Size"
+  },
+  {
+   "id": "CL24 a refused spend that waits",
+   "file": "src/runtime.rs",
+   "old": "            last.since = now - policy.after;\n",
+   "new": ""
+  },
+  {
+   "id": "CL25 a refused spend that offers no more",
+   "file": "src/runtime.rs",
+   "old": "last.height = (base > alone).then_some(chain.blocks);",
+   "new": "last.height = Some(chain.blocks);"
+  },
+  {
+   "id": "CL26 a refused offer that waits for a block",
    "file": "src/runtime.rs",
    "old": "            Err(_) => None,\n        };\n        self.climb",
    "new": "            Err(_) => step.height,\n        };\n        self.climb"
   },
   {
-   "id": "CL19 a step that was taken late and waits for no block",
+   "id": "CL27 an offer that was taken late and waits for no block",
    "file": "src/runtime.rs",
    "old": "Ok(()) => step.height.or(Some(chain.blocks)),",
    "new": "Ok(()) => step.height,"
   },
   {
-   "id": "CL20 a child under the node's fee ceiling",
+   "id": "CL28 a child under the node's fee ceiling",
    "file": "src/runtime.rs",
    "old": "node.send_raw(&signed, FeeLimit::Engine)",
    "new": "node.send_raw(&signed, FeeLimit::Node)"
   },
   {
-   "id": "CL21 a refund that hurries",
+   "id": "CL29 a refund that hurries",
    "file": "src/runtime.rs",
-   "old": "chances: (intent == Intent::ClaimBitcoin).then_some(chances),",
-   "new": "chances: Some(chances),"
+   "old": "            Intent::ClaimBitcoin => Some(self.blocks_left(&chain, locktime, regtest)?),\n            _ => None,",
+   "new": "            _ => Some(self.blocks_left(&chain, locktime, regtest)?),"
   },
   {
-   "id": "CL22 a claim that never hurries",
+   "id": "CL30 a claim that never hurries",
    "file": "src/runtime.rs",
-   "old": "chances: (intent == Intent::ClaimBitcoin).then_some(chances),",
-   "new": "chances: None,"
+   "old": "            Intent::ClaimBitcoin => Some(self.blocks_left(&chain, locktime, regtest)?),\n            _ => None,",
+   "new": "            _ => None,"
   },
   {
-   "id": "CL23 the time of a block on regtest",
+   "id": "CL31 the time of a block on regtest",
    "file": "src/runtime.rs",
-   "old": "policy.chances(left, if regtest { 0 } else { bump::BLOCK })",
-   "new": "policy.chances(left, bump::BLOCK)"
+   "old": "[newest, .., oldest] if regtest => {",
+   "new": "[newest, .., oldest] if false => {"
   },
   {
-   "id": "CL24 a deadline by the local clock",
+   "id": "CL32 a child that lifts nothing",
    "file": "src/runtime.rs",
-   "old": "let left = locktime - i64::from(chain.median_time);",
-   "new": "let left = locktime - now;"
+   "old": "if offer <= alone || paid > 0",
+   "new": "if paid > 0"
   },
   {
-   "id": "CL25 a change output of another kind",
+   "id": "CL33 a claim in a block refused again and again",
+   "file": "src/runtime.rs",
+   "old": "        if packaged && node.output_spent(&funding.txid.to_byte_array(), funding.vout)? {\n            return Ok(());\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "CL34 a signature that no child takes",
+   "file": "src/runtime/bump.rs",
+   "old": "let key_path = input.witness.len() == 1 && input.witness.nth(0).map(<[u8]>::len) == Some(64);",
+   "new": "let key_path = true;"
+  },
+  {
+   "id": "CL35 another child than was asked for",
+   "file": "src/runtime/bump.rs",
+   "old": "(key_path && child.compute_txid() == unsigned.compute_txid()).then_some(child)",
+   "new": "key_path.then_some(child)"
+  },
+  {
+   "id": "CL36 a wallet that is not asked for its signature",
+   "file": "src/runtime/relay.rs",
+   "old": "        bump::signed_child(&child, &signed)\n            .map(|_| ())\n            .ok_or_else(review)\n",
+   "new": "        let _ = signed;\n        Ok(())\n"
+  },
+  {
+   "id": "CL37 a change output of another kind",
    "file": "src/runtime/relay.rs",
    "old": "            .filter(|script| script.is_p2tr())\n",
    "new": ""
   },
   {
-   "id": "CL26 a change output on another network",
+   "id": "CL38 a change output on another network",
    "file": "src/runtime/relay.rs",
    "old": ".and_then(|address| address.require_network(network).ok())",
    "new": ".map(|address| address.assume_checked())"
   },
   {
-   "id": "CL27 a new change output for each child",
+   "id": "CL39 a new change output for each child",
    "file": "src/runtime/relay.rs",
    "old": "        Ok(self.bump_output.insert(script).clone())",
    "new": "        Ok(script)"
   },
   {
-   "id": "CL28 a wallet that locks itself too early",
+   "id": "CL40 a wallet that locks itself at the locktime",
    "file": "src/runtime/relay.rs",
-   "old": "                && until < locktime\n",
-   "new": "                && until == 0\n"
+   "old": "let needed = locktime + REFUND_OPENS;",
+   "new": "let needed = locktime;"
   },
   {
-   "id": "CL29 a wallet that locks itself at the locktime",
+   "id": "CL41 a wallet that locks itself a second too late",
    "file": "src/runtime/relay.rs",
-   "old": "                && until < locktime\n",
-   "new": "                && until <= locktime\n"
+   "old": "                && until < needed\n",
+   "new": "                && until <= needed\n"
   },
   {
-   "id": "CL30 Alice's wallet held to Bob's deadline",
+   "id": "CL42 Alice's wallet held to Bob's deadline",
    "file": "src/runtime/relay.rs",
    "old": "            if self.role() == Role::Bob\n                && let Some(until)",
    "new": "            if let Some(until)"
   },
   {
-   "id": "CL31 a wallet that is not loaded again",
+   "id": "CL43 a wallet that is not loaded again",
    "file": "src/btc.rs",
    "old": "if code == WALLET_NOT_LOADED => {",
    "new": "if code == WALLET_NOT_LOADED && false => {"
   },
   {
-   "id": "CL32 a child not found while an index is built",
+   "id": "CL44 a child not found while an index is built",
    "file": "src/btc.rs",
    "old": "json!([output, {\"mempool_only\": true}]),",
    "new": "json!([output]),"
   },
   {
-   "id": "CL33 a spend in a block read as a child",
+   "id": "CL45 a spend in a block read as a child",
    "file": "src/btc.rs",
    "old": "            .filter(|_| spend[\"blockhash\"].is_null())\n",
    "new": ""

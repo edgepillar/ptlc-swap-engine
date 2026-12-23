@@ -298,7 +298,7 @@ fn the_first_package_pays_what_the_node_asks_for() {
         let id = swap.bob_creates(at);
         swap.entry_is_live(id, at + 1, at + 1);
         swap.bob_learns_t(id, at + 2);
-        swap.answer("gettxout", Value::Null);
+        swap.answer("gettxout", json!({"value": 0.001, "confirmations": 5}));
         swap.answer("estimatesmartfee", json!({"errors": ["no data"]}));
         swap.answer("submitpackage", json!({"package_msg": "success"}));
         match minimum {
