@@ -198,7 +198,7 @@ Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the 
 
 ## v1b: NoM to Bitcoin
 
-v1b also needs Bitcoin Core 28.0 or later on regtest or signet with `-txindex=1`. The runtime refuses an older node, because its `submitpackage` does not take `maxfeerate`; the workflow uses 32.1. Alice needs a wallet with mature coins; it funds the Bitcoin output.
+v1b also needs Bitcoin Core 28.0 or later on regtest or signet with `-txindex=1`. The runtime refuses an older node, because its `submitpackage` does not take `maxfeerate`. The workflow uses 32.1, and each night runs the live tests on 28.0 too. Alice needs a wallet with mature coins; it funds the Bitcoin output.
 
 1. **Keys.** Each `keygen` takes `--bitcoin-address`, a P2TR address of that party's wallet: `bcrt1p...` on regtest, `tb1p...` on signet. The card names a signet address's network, and `offer` and `accept` refuse a card whose address is for another network than the terms. Bob's address receives the claim, and Alice's receives the refund. The keystore also holds a fresh Bitcoin key for the output's leaves.
 2. **Terms.** The terms name the v1b profile:
@@ -272,7 +272,7 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 All but `demos` derive the funded devnet accounts and fuse plasma. `bitcoin` and `crash` then start their own regtest node.
 
 The `Devnet acceptance` workflow runs this script on GitHub:
-- **Nightly:** every suite.
+- **Nightly:** every suite, and `bitcoin` a second time on Bitcoin Core 28.0, the oldest release that v1b takes (`bitcoin-oldest`).
 - **On demand:** the suite you choose.
 - **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos.
 
