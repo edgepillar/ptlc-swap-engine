@@ -46,7 +46,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
 | `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 109 | 104 | 109 | 0 | #156, #161 |
 | `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, and whether a process holds the session | 24 | 21 | 24 | 0 | #168 |
-| | | 606 | 427 | 592 | 14 | |
+| `relay` | Whether a party's Bitcoin claim or refund could enter its node's mempool, asked before the party commits: the node's floor and minimum, what a bump can lift and pay, and each way to a commitment | 20 | 19 | 20 | 0 | #171 |
+| | | 626 | 446 | 612 | 14 | |
 
 ## What the sweeps found
 
