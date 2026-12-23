@@ -175,7 +175,7 @@ fn check_nom(terms: &Terms, client: &NomClient) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-fn check_bitcoin(
+pub(super) fn check_bitcoin(
     terms: &Terms,
     bitcoin: Option<&BitcoinClient>,
     index: bool,

@@ -67,6 +67,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use bitcoin::{Txid, hashes::Hash as _};
 use ptlc_swap_engine::{
     btc::BitcoinClient,
     http::Limits,
@@ -79,6 +80,7 @@ use ptlc_swap_engine::{
         self as runtime, AbortAfter, Runtime, RuntimeError,
         bump::Bump,
         devnet,
+        funding::refund_by_hand,
         keystore::{
             BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
             read_seed,
@@ -167,6 +169,10 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
         ],
         "status" => &[&["dir"]],
         "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
+        "refund" => &[
+            &["dir", "funding", "fee-sat", "passphrase-file"],
+            BITCOIN_NODE,
+        ],
         "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
         "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
         _ => return None,
@@ -1017,6 +1023,32 @@ fn status(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Pay Alice's bitcoin back to her by hand, out of a funding transaction that
+/// her session does not know.
+fn refund(options: &Options) -> Result<(), Failure> {
+    let directory = options.path("dir")?;
+    let keys = open_keys(options, &directory)?;
+    let node = bitcoin_client(options)?.ok_or("--bitcoin-rpc is required")?;
+    let funding = options.0.get("funding").map(|text| {
+        text.parse::<Txid>()
+            .map(Txid::to_byte_array)
+            .map_err(|_| "--funding needs a transaction id of 64 hexadecimal digits".to_owned())
+    });
+    let fee_sat = options.0.get("fee-sat").map(|fee| {
+        fee.parse::<u64>()
+            .map_err(|_| "--fee-sat needs a number of satoshis".to_owned())
+    });
+    let (funding, fee_sat) = (funding.transpose()?, fee_sat.transpose()?);
+    let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
+    let refund = refund_by_hand(&journal, &keys, &node, funding, fee_sat)
+        .map_err(|error| error.to_string())?;
+    println!(
+        "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
+        Txid::from_byte_array(refund)
+    );
+    Ok(())
+}
+
 /// Derive a devnet test account's seed from the devnet mnemonic and write
 /// it, in hexadecimal, to a new private file.
 fn devnet_seed(options: &Options) -> Result<(), Failure> {
@@ -1184,6 +1216,7 @@ fn main() -> ExitCode {
             "run" => run(&options),
             "status" => status(&options),
             "recheck" => recheck(&options),
+            "refund" => refund(&options),
             "devnet-seed" => devnet_seed(&options),
             "devnet-fuse" => devnet_fuse(&options),
             _ => Err(USAGE.into()),
@@ -1286,10 +1319,39 @@ mod tests {
         assert_eq!(log.printed.len(), 1);
     }
 
+    /// `refund` reads its options before it opens the session or asks a node.
+    #[test]
+    fn a_refund_by_hand_reads_its_options_first() {
+        let directory = fresh_directory("refund");
+        let keys = Keystore::generate(&directory, Role::Alice, &[1; 32], None).unwrap();
+        drop(keys);
+        let cookie = directory.join("no-cookie");
+        let refused = |more: &[&str]| {
+            let (dir, cookie) = (directory.to_str().unwrap(), cookie.to_str().unwrap());
+            let mut arguments = vec!["--dir", dir];
+            arguments.extend(more);
+            if more.contains(&"--bitcoin-rpc") {
+                arguments.extend(["--bitcoin-cookie", cookie]);
+            }
+            refund(&options(&arguments)).unwrap_err()
+        };
+        assert_eq!(refused(&[]), "--bitcoin-rpc is required");
+        let node = ["--bitcoin-rpc", "http://127.0.0.1:1"];
+        let with = |more: [&'static str; 2]| refused(&[node, more].concat());
+        let txid = "--funding needs a transaction id of 64 hexadecimal digits";
+        assert_eq!(with(["--funding", "ab"]), txid);
+        let fee = "--fee-sat needs a number of satoshis";
+        assert_eq!(with(["--fee-sat", "0.1"]), fee);
+        // The options are fine, and there is no session.
+        let session = with(["--fee-sat", "2000"]);
+        assert!(session.starts_with("journal: "), "{session}");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 11] = [
+        const COMMANDS: [&str; 12] = [
             "keygen",
             "card",
             "terms",
@@ -1299,6 +1361,7 @@ mod tests {
             "run",
             "status",
             "recheck",
+            "refund",
             "devnet-seed",
             "devnet-fuse",
         ];

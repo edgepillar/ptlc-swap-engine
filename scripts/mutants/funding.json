@@ -1,0 +1,128 @@
+{
+ "stages": [
+  "--lib -- funding btc:: fake_node::core",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "FU1 a funding from a legacy coin",
+   "file": "src/runtime/funding.rs",
+   "old": "if !keeps_its_txid(funding) {",
+   "new": "if false {"
+  },
+  {
+   "id": "FU2 one segwit input that vouches for all",
+   "file": "src/runtime/funding.rs",
+   "old": ".all(|input| !input.witness.is_empty())",
+   "new": ".any(|input| !input.witness.is_empty())"
+  },
+  {
+   "id": "FU3 a funding that no message holds",
+   "file": "src/runtime/funding.rs",
+   "old": "if funding.len() > v1b::MAX_FUNDING_BYTES {",
+   "new": "if false {"
+  },
+  {
+   "id": "FU4 the coins of a refused funding kept",
+   "file": "src/runtime/funding.rs",
+   "old": "                node.release_coins(&funding)?;\n",
+   "new": ""
+  },
+  {
+   "id": "FU5 the coins of an unsigned funding kept",
+   "file": "src/btc.rs",
+   "old": "        if signed.is_err() {\n            self.release_coins(&unsigned)?;\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "FU6 the coins of a late funding kept",
+   "file": "src/runtime.rs",
+   "old": "if let Err(error) = self.nodes.bitcoin()?.release_coins(&transaction) {",
+   "new": "if let Err(error) = Ok::<(), RuntimeError>(()) {"
+  },
+  {
+   "id": "FU7 a replaced funding sent again",
+   "file": "src/runtime.rs",
+   "old": "        if self.funding_was_replaced(txid) {\n            return;\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "FU8 any replacement taken for one that pays the swap",
+   "file": "src/runtime/funding.rs",
+   "old": "replacements.iter().find(pays)",
+   "new": "replacements.first()"
+  },
+  {
+   "id": "FU9 a refund by hand before the locktime",
+   "file": "src/runtime/funding.rs",
+   "old": "if median <= locktime {",
+   "new": "if false {"
+  },
+  {
+   "id": "FU10 a refund by hand at the locktime",
+   "file": "src/runtime/funding.rs",
+   "old": "if median <= locktime {",
+   "new": "if median < locktime {"
+  },
+  {
+   "id": "FU11 a refund by hand that pays any fee",
+   "file": "src/runtime/funding.rs",
+   "old": "if !(least..=most).contains(&leg.fee_sat) {",
+   "new": "if false {"
+  },
+  {
+   "id": "FU12 a refund by hand for Bob",
+   "file": "src/runtime/funding.rs",
+   "old": "if journal.session().role() != crate::session::Role::Alice {",
+   "new": "if false {"
+  },
+  {
+   "id": "FU13 a refund by hand of a spent output",
+   "file": "src/runtime/funding.rs",
+   "old": "if node.output_spent(&txid, vout)? {",
+   "new": "if false {"
+  },
+  {
+   "id": "FU14 a refund by hand on another chain",
+   "file": "src/runtime/funding.rs",
+   "old": "    nodes::check_bitcoin(&terms, Some(node), false)?;\n",
+   "new": ""
+  },
+  {
+   "id": "FU15 a refund by hand that ignores its fee",
+   "file": "src/runtime/funding.rs",
+   "old": "leg.fee_sat = fee_sat.unwrap_or(leg.fee_sat);",
+   "new": "leg.fee_sat = fee_sat.map_or(leg.fee_sat, |_| leg.fee_sat);"
+  },
+  {
+   "id": "FU16 a funding that only the wallet knows",
+   "file": "src/runtime/funding.rs",
+   "old": "            None => node\n                .wallet_transaction(&txid)\n                .ok()\n                .flatten()\n                .ok_or(RefundError::Unknown(txid))?,",
+   "new": "            None => return Err(RefundError::Unknown(txid)),"
+  },
+  {
+   "id": "FU17 what `bumpfee` put there forgotten",
+   "file": "src/btc.rs",
+   "old": "            .chain([&known[\"replaced_by_txid\"]]);",
+   "new": "            .chain([]);"
+  },
+  {
+   "id": "FU18 conflicts in the mempool forgotten",
+   "file": "src/btc.rs",
+   "old": "let named = [\"walletconflicts\", \"mempoolconflicts\"]",
+   "new": "let named = [\"walletconflicts\"]"
+  },
+  {
+   "id": "FU19 a dropped spend that waits for the index",
+   "file": "src/runtime.rs",
+   "old": "return self.unspent_without_index(txid, vout, now);",
+   "new": "return Err(RuntimeError::Unchecked);"
+  },
+  {
+   "id": "FU20 a spent output read as unspent without the index",
+   "file": "src/runtime.rs",
+   "old": "        let Some(confirmations) = node.unspent_depth(&txid, vout)? else {\n            return Err(RuntimeError::Unchecked);\n        };\n",
+   "new": "        let confirmations = node.unspent_depth(&txid, vout)?.unwrap_or(1);\n"
+  }
+ ]
+}

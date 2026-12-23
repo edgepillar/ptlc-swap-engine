@@ -133,8 +133,8 @@
   {
    "id": "Q22 an incomplete funding signature",
    "file": "src/btc.rs",
-   "old": "        let signed = self.wallet_call(\"signrawtransactionwithwallet\", json!([funded[\"hex\"]]))?;\n        if signed[\"complete\"] != json!(true) {",
-   "new": "        let signed = self.wallet_call(\"signrawtransactionwithwallet\", json!([funded[\"hex\"]]))?;\n        if false {"
+   "old": "json!([funded[\"hex\"]]))\n            .and_then(|signed| match signed[\"complete\"] == json!(true) {",
+   "new": "json!([funded[\"hex\"]]))\n            .and_then(|signed| match true {"
   },
   {
    "id": "Q23 an incomplete wallet signature",

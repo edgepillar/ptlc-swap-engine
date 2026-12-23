@@ -46,6 +46,7 @@ use ptlc_swap_engine::{
     runtime::{
         Progress, Runtime,
         bump::Bump,
+        funding::{RefundError, refund_by_hand},
         keystore::{BitcoinOutput, Keystore, random},
         mailbox::{Mailbox, Transport},
         recheck,
@@ -855,6 +856,106 @@ fn alice_bumps_a_stuck_refund_with_a_child() {
         ends(&alice_progress),
         (LegEnd::Reclaimed, LegEnd::NotFunded)
     );
+}
+
+/// Alice's wallet puts another transaction in the place of her funding while
+/// that waits, as its `bumpfee` does: the same output for the swap, and less
+/// change. Her runtime learns of it from the wallet and says so. Once the
+/// refund is valid, she takes the bitcoin back by hand.
+#[test]
+#[ignore = "needs a local devnet and regtest node; see the module documentation"]
+fn alice_takes_back_a_funding_that_her_wallet_replaced() {
+    use bitcoin::{
+        Transaction, Txid,
+        consensus::encode::{deserialize_hex, serialize_hex},
+        hashes::Hash as _,
+    };
+    let _serial = serial();
+    let address = mining_address();
+    let wallet = bitcoin(Some("alice"));
+    // Her last moment to fund is before the entry's expiry by the margins.
+    let mut swap = propose();
+    let limit = i64::from(swap.agreement.bitcoin.locktime) + 600;
+    let mut bob: Option<Runtime<Mailbox>> = None;
+    // No block comes until the funding has been replaced.
+    let funding = loop {
+        round("alice", &mut swap.alice);
+        if let Some(funding) = swap.alice.session().bitcoin_funding() {
+            break funding.to_vec();
+        }
+        let bob = bob.get_or_insert_with(|| accept(&swap, |mailbox| mailbox));
+        round("bob", bob);
+        assert!(unix_now() < limit, "Alice never funded");
+        sleep(POLL);
+    };
+    let mut other: Transaction = bitcoin::consensus::deserialize(&funding).unwrap();
+    let old = other.compute_txid();
+    other.output[1].value -= bitcoin::Amount::from_sat(5_000);
+    other
+        .input
+        .iter_mut()
+        .for_each(|input| input.witness.clear());
+    let signed = wallet
+        .wallet_call(
+            "signrawtransactionwithwallet",
+            json!([serialize_hex(&other)]),
+        )
+        .unwrap();
+    wallet
+        .call("sendrawtransaction", json!([signed["hex"]]))
+        .unwrap();
+    let new = other.compute_txid();
+    println!("test: the wallet replaced funding {old} by {new}");
+
+    let expected = format!("the wallet has put {new} in the place of the funding transaction");
+    let said = |swap: &mut Swap| {
+        let _ = swap.alice.round(unix_now());
+        let notes = swap.alice.take_notes();
+        notes.iter().for_each(|note| println!("alice: {note}"));
+        notes.iter().any(|note| note.starts_with(&expected))
+    };
+    assert!(said(&mut swap), "Alice does not know her new funding");
+    mine_one(&address);
+    assert!(said(&mut swap), "Alice does not know her new funding");
+
+    let Swap {
+        alice,
+        alice_directory,
+        agreement,
+        ..
+    } = swap;
+    drop((alice, bob));
+    let by_hand = || {
+        refund_by_hand(
+            &SessionJournal::open(&alice_directory).unwrap(),
+            &Keystore::open(&alice_directory).unwrap(),
+            &wallet,
+            Some(new.to_byte_array()),
+            None,
+        )
+    };
+    let refund = loop {
+        match by_hand() {
+            Ok(refund) => break Txid::from_byte_array(refund),
+            Err(error) => assert!(matches!(error, RefundError::TooEarly(..)), "{error}"),
+        }
+        assert!(unix_now() < limit, "the refund did not become valid");
+        mine_one(&address);
+        sleep(POLL);
+    };
+    mine_one(&address);
+    let mined = wallet
+        .call("getrawtransaction", json!([refund.to_string(), true]))
+        .unwrap();
+    assert_eq!(mined["confirmations"], 1);
+    let refund: Transaction = deserialize_hex(mined["hex"].as_str().unwrap()).unwrap();
+    assert_eq!(refund.input[0].previous_output.txid, new);
+    let leg = &agreement.bitcoin;
+    let paid = &refund.output[0];
+    assert_eq!(paid.value.to_sat(), leg.amount_sat - leg.fee_sat);
+    assert_eq!(paid.script_pubkey.as_bytes()[2..], leg.alice_output_key);
+    let again = by_hand().unwrap_err();
+    assert!(matches!(again, RefundError::NotUnspent(_)), "{again}");
 }
 
 /// Once Bob has funded his entry and told Alice, the test takes away the

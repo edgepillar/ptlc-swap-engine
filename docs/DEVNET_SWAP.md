@@ -264,6 +264,10 @@ What the two parties do:
   - The wallet named by `--bitcoin-wallet` must hold the key of the party's output, and give P2TR change addresses. An encrypted one has to be unlocked: Bob's until `L`, so that a bump can be signed whenever his claim needs one (`walletpassphrase`), and Alice's when her refund needs a bump. The engine loads the wallet when the node has not, for example after the node was started again. An encrypted wallet is then locked, and the note says so.
   - The claim must be confirmed before the median time past exceeds `L`, which on signet can happen 7,200 seconds before `L` by the clocks. From then on, a refund that pays more than the claim and its child can replace them. A slow refund costs Alice only time.
 - **Refunds.** Bob reclaims his entry from `E + skew`. Alice refunds once the median time past exceeds `L`, if the output is still unspent.
+- **Alice's wallet leaves the funding alone.** Bob's claim and her refund spend the funding by its txid. A funding that her wallet replaces, for example with `bumpfee`, ends the swap: nobody can take the new output but her, and `run` does not know it.
+  - `run` notes which transaction took the funding's place. After `L`, stop `run` and take the bitcoin back: `ptlc-swap refund --dir ALICE --funding TXID` with the Bitcoin node's options. `--fee-sat` sets another fee than the agreement's, also to replace a refund that waits.
+  - The engine funds from segwit coins only, since anybody could change the txid of a transaction that spends a legacy one. If the wallet would choose such a coin, `run` says so and waits: move the coin to a segwit address, or lock it with `lockunspent`.
+  - The wallet keeps the coins of the funding locked while it is out. One that fails before it is out gives them back.
 
 Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast. A bump's child is the exception: the wallet signs it, and the runtime checks that the signature changed neither its inputs nor its outputs and is a single key-path signature. It is not journaled, since a restart builds a new one from the journaled claim or refund.
 

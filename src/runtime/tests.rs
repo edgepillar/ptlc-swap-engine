@@ -1989,6 +1989,7 @@ mod fake_node {
     mod core;
     mod damaged;
     mod dropped;
+    mod funding;
     mod outage;
     mod outbid;
     mod relay;

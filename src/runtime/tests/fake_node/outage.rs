@@ -96,6 +96,14 @@ impl Swap {
             ("getrawchangeaddress", json!(core::p2tr_address(&agreement))),
             // A wallet that is not encrypted.
             ("getwalletinfo", json!({"walletname": "test"})),
+            ("lockunspent", json!(true)),
+            // Nothing took the place of the wallet's funding.
+            (
+                "gettransaction",
+                json!({"hex": "00", "walletconflicts": []}),
+            ),
+            // No block has the output unspent.
+            ("gettxout", Value::Null),
             ("sendrawtransaction", json!("00".repeat(32))),
             ("getbestblockhash", json!("cd".repeat(32))),
             // Found in no block of the active chain, and not in the mempool.
@@ -181,7 +189,7 @@ impl Swap {
         NomClient::new(&self.url, Limits::default()).unwrap()
     }
 
-    fn bitcoin(&self) -> BitcoinClient {
+    pub(super) fn bitcoin(&self) -> BitcoinClient {
         BitcoinClient::new(&self.bitcoin_url, &self.cookie, Some("alice")).unwrap()
     }
 
@@ -289,7 +297,7 @@ impl Swap {
             json!({"confirmations": 5, "blockhash": "ab".repeat(32)}),
         );
         self.answer("getblockheader", json!({"confirmations": 5, "height": 196}));
-        self.answer("gettxout", json!({"value": 0.001}));
+        self.answer("gettxout", json!({"value": 0.001, "confirmations": 5}));
         i64::from(self.agreement.bitcoin.locktime) + 100
     }
 
