@@ -17,10 +17,12 @@
 //! Peers and nodes treat repeats as no-ops.
 
 use std::{
-    fs::{self, File, TryLockError},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
+    thread::sleep,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,12 @@ const HEADER: usize = MAGIC.len() + 1 + 32;
 const FRAME_OVERHEAD: usize = 4 + 32;
 const MAX_RECORD: usize = 64 * 1024;
 const MAX_JOURNAL: usize = 4 * 1024 * 1024;
+
+/// How often a writer asks for the lock before the journal counts as busy,
+/// and how long it waits in between: [`SessionJournal::view`] takes the lock
+/// for an instant too.
+const LOCK_TRIES: usize = 5;
+const LOCK_PAUSE: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
 pub enum JournalError {
@@ -352,11 +360,59 @@ fn private_directory(path: &Path) -> Result<(PathBuf, File), JournalError> {
 }
 
 fn lock(file: File) -> Result<LockedFile, JournalError> {
-    match LockedFile::try_acquire(file, false) {
-        Ok(file) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(JournalError::Busy),
-        Err(TryLockError::Error(error)) => Err(error.into()),
+    lock_with(file, || sleep(LOCK_PAUSE))
+}
+
+/// Lock the journal for its one writer, with a `pause` after each refusal.
+pub(in crate::session) fn lock_with(
+    file: File,
+    mut pause: impl FnMut(),
+) -> Result<LockedFile, JournalError> {
+    for _ in 0..LOCK_TRIES {
+        match LockedFile::try_acquire(file.try_clone()?, false) {
+            Ok(file) => return Ok(file),
+            Err(TryLockError::WouldBlock) => pause(),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
     }
+    Err(JournalError::Busy)
+}
+
+/// Open the journal in `directory`, if both are private to their owner.
+/// Returns its path, the directory and the file.
+fn existing(
+    directory: &Path,
+    options: &OpenOptions,
+) -> Result<(PathBuf, File, File), JournalError> {
+    let (directory_path, directory) = private_directory(directory)?;
+    let path = directory_path.join(NAME);
+    if !private_regular(&fs::symlink_metadata(&path)?) {
+        return Err(JournalError::Invalid);
+    }
+    let file = options.open(&path)?;
+    if !same_inode(&fs::symlink_metadata(&path)?, &file.metadata()?) {
+        return Err(JournalError::Invalid);
+    }
+    Ok((path, directory, file))
+}
+
+/// A journal's bytes, if they are no more than it may hold.
+fn read(file: &File) -> Result<Vec<u8>, JournalError> {
+    let mut bytes = Vec::new();
+    file.take(MAX_JOURNAL as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_JOURNAL {
+        return Err(JournalError::Invalid);
+    }
+    Ok(bytes)
+}
+
+/// What a session's journal says, read by a process that does not hold it.
+pub struct SessionView {
+    pub session: Session,
+    /// Every chain send this role journaled, in order.
+    pub prepared_sends: Vec<PreparedSend>,
+    /// Whether another process holds the session, as its runtime does.
+    pub held: bool,
 }
 
 impl SessionJournal {
@@ -394,22 +450,9 @@ impl SessionJournal {
 
     /// Open an existing journal and replay it.
     pub fn open(directory: &Path) -> Result<Self, JournalError> {
-        let (directory_path, directory) = private_directory(directory)?;
-        let path = directory_path.join(NAME);
-        if !private_regular(&fs::symlink_metadata(&path)?) {
-            return Err(JournalError::Invalid);
-        }
-        let file = lock(private_file_options().append(true).open(&path)?)?;
-        if !same_inode(&fs::symlink_metadata(&path)?, &file.metadata()?) {
-            return Err(JournalError::Invalid);
-        }
-        let mut bytes = Vec::new();
-        (&*file)
-            .take(MAX_JOURNAL as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_JOURNAL {
-            return Err(JournalError::Invalid);
-        }
+        let (path, directory, file) = existing(directory, private_file_options().append(true))?;
+        let file = lock(file)?;
+        let bytes = read(&file)?;
         let Replayed {
             session,
             effects,
@@ -438,6 +481,29 @@ impl SessionJournal {
         };
         journal.check_length()?;
         Ok(journal)
+    }
+
+    /// Read an existing journal without holding the session, so also while
+    /// its runtime does. Nothing is changed: an interrupted write is left
+    /// out, and stays for [`SessionJournal::open`] to remove. An event that
+    /// the runtime is writing may be missing, or be there before it is
+    /// synced, so nothing may act on a view.
+    pub fn view(directory: &Path) -> Result<SessionView, JournalError> {
+        let (_, _, file) = existing(directory, &private_file_options())?;
+        let Replayed {
+            session, effects, ..
+        } = replay(&read(&file)?)?;
+        // The lock is only tried, and given back at once.
+        let held = match LockedFile::try_acquire(file, true) {
+            Ok(_) => false,
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        };
+        Ok(SessionView {
+            session,
+            prepared_sends: effects.prepared,
+            held,
+        })
     }
 
     /// The session directory that holds this journal.

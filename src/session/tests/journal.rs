@@ -2,7 +2,7 @@
 //! privacy and exclusivity.
 
 use std::{
-    fs::{self, OpenOptions, Permissions},
+    fs::{self, File, OpenOptions, Permissions},
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -11,10 +11,13 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::session::{
-    Event, Fault, Intent, Session,
-    journal::{JournalError, SessionJournal, replay},
-    message::Body,
+use crate::{
+    files::LockedFile,
+    session::{
+        Event, Fault, Intent, Session,
+        journal::{JournalError, PreparedSend, SessionJournal, lock_with, replay},
+        message::Body,
+    },
 };
 
 const NAME: &str = "session-v1.journal";
@@ -123,6 +126,13 @@ fn invalid(result: Result<SessionJournal, JournalError>) -> bool {
     matches!(result, Err(JournalError::Invalid))
 }
 
+/// Whether a journal of these bytes is refused, and so is a view of it.
+fn refused(bytes: &[u8]) -> bool {
+    let directory = copy(bytes);
+    let view = SessionJournal::view(&directory);
+    matches!(view, Err(JournalError::Invalid)) && invalid(SessionJournal::open(&directory))
+}
+
 fn link(previous: &Hash, payload: &[u8]) -> Hash {
     let mut hash = Sha256::new();
     hash.update(b"Zenon/PTLC/swap/session-journal/v1\0");
@@ -217,7 +227,7 @@ fn opening_removes_an_interrupted_write() {
     let mut damaged = paged.clone();
     let end = damaged.len();
     damaged[end - 1] = 1;
-    assert!(invalid(SessionJournal::open(&copy(&damaged))));
+    assert!(refused(&damaged));
     // A frame whose first two pages reached the disk loses only the rest.
     let mut two = bytes.clone();
     two.extend((size as u32).to_be_bytes());
@@ -235,15 +245,12 @@ fn opening_removes_an_interrupted_write() {
     short[last] ^= 0x01;
     let past = (short.len() + 1).next_multiple_of(4096) + 64;
     short.resize(past, 0);
-    assert!(invalid(SessionJournal::open(&copy(&short))));
+    assert!(refused(&short));
 
     // Without the agreement frame there is no session to restore.
     let first = journaled.lengths[0];
     for cut in [0, HEADER - 1, HEADER, HEADER + 10, first - 1] {
-        assert!(
-            invalid(SessionJournal::open(&copy(&bytes[..cut]))),
-            "cut {cut}"
-        );
+        assert!(refused(&bytes[..cut]), "cut {cut}");
     }
 }
 
@@ -263,16 +270,13 @@ fn damaged_journals_are_refused() {
     for position in positions {
         let mut damaged = bytes.clone();
         damaged[position] ^= 0x01;
-        assert!(
-            invalid(SessionJournal::open(&copy(&damaged))),
-            "byte {position}"
-        );
+        assert!(refused(&damaged), "byte {position}");
     }
 
     // The header names the role: Bob cannot replay Alice's events.
     let mut bob = bytes.clone();
     bob[HEADER - 33] = 2;
-    assert!(invalid(SessionJournal::open(&copy(&bob))));
+    assert!(refused(&bob));
 
     // A correctly linked frame whose event changes nothing was never
     // journaled by the engine.
@@ -289,7 +293,7 @@ fn damaged_journals_are_refused() {
     extended.extend((payload.len() as u32).to_be_bytes());
     extended.extend(&payload);
     extended.extend(link(&tail, &payload));
-    assert!(invalid(SessionJournal::open(&copy(&extended))));
+    assert!(refused(&extended));
 
     // A header that names another agreement is refused, even with every
     // frame linked from it.
@@ -305,19 +309,74 @@ fn damaged_journals_are_refused() {
         relinked.extend(tail);
         position += 4 + size + 32;
     }
-    assert!(invalid(SessionJournal::open(&copy(&relinked))));
+    assert!(refused(&relinked));
 
     // No write is larger than the largest record, so a last frame whose
     // size field says more is damage, not an interrupted write.
     let mut oversized = bytes.clone();
     oversized.extend((MAX_RECORD as u32 + 1).to_be_bytes());
     oversized.extend(b"{\"now\"");
-    assert!(invalid(SessionJournal::open(&copy(&oversized))));
+    assert!(refused(&oversized));
 
     // Nor is a journal larger than its limit, whatever follows its frames.
     let mut overlong = bytes.clone();
     overlong.resize(MAX_JOURNAL + 1, 0);
-    assert!(invalid(SessionJournal::open(&copy(&overlong))));
+    assert!(refused(&overlong));
+}
+
+/// A view reads what opening would, also while a process holds the session.
+/// It leaves an interrupted write out, and in its place.
+#[test]
+fn a_view_reads_a_held_journal_and_changes_nothing() {
+    let journaled = journaled();
+    let bytes = fs::read(file(&journaled.directory)).unwrap();
+    let sends = |sends: &[PreparedSend]| -> Vec<_> {
+        sends
+            .iter()
+            .map(|send| (send.intent, send.hash, send.confirmed))
+            .collect()
+    };
+    for (count, length) in journaled.lengths.iter().enumerate() {
+        let next = journaled.lengths.get(count + 1).unwrap_or(length);
+        for cut in [*length, (length + next) / 2] {
+            let directory = copy(&bytes[..cut]);
+            let view = SessionJournal::view(&directory).unwrap();
+            assert!(!view.held);
+            assert_eq!(view.session, journaled.states[count], "cut {cut}");
+            assert_eq!(fs::read(file(&directory)).unwrap(), bytes[..cut]);
+
+            let journal = SessionJournal::open(&directory).unwrap();
+            let held = SessionJournal::view(&directory).unwrap();
+            assert!(held.held);
+            assert_eq!(held.session, view.session);
+            for view in [&view, &held] {
+                assert_eq!(sends(&view.prepared_sends), sends(journal.prepared_sends()));
+            }
+        }
+    }
+}
+
+/// A view takes the lock for an instant. A writer that finds it taken asks
+/// again, and only a lock that stays makes the journal busy.
+#[test]
+fn a_writer_waits_for_a_lock_that_is_soon_given_back() {
+    let directory = journaled().directory;
+    let open = || File::open(file(&directory)).unwrap();
+    let mut view = Some(LockedFile::try_acquire(open(), true).unwrap());
+    // Nor does one view take another for a writer.
+    assert!(!SessionJournal::view(&directory).unwrap().held);
+    let mut pauses = 0;
+    let writer = lock_with(open(), || {
+        pauses += 1;
+        view = None;
+    });
+    assert!(writer.is_ok());
+    assert_eq!(pauses, 1);
+    assert!(matches!(
+        lock_with(open(), || pauses += 1),
+        Err(JournalError::Busy)
+    ));
+    assert!(pauses > 2);
 }
 
 #[test]
@@ -340,9 +399,16 @@ fn the_journal_is_private_and_exclusive() {
         SessionJournal::create(&shared, Role::Alice, terms()),
         Err(JournalError::Invalid)
     ));
+    fs::copy(file(&journaled.directory), file(&shared)).unwrap();
+    let hidden = |directory: &Path| {
+        let view = SessionJournal::view(directory);
+        matches!(view, Err(JournalError::Invalid))
+    };
+    assert!(hidden(&shared));
 
     let readable = journaled.directory.clone();
     fs::set_permissions(file(&readable), Permissions::from_mode(0o640)).unwrap();
+    assert!(hidden(&readable));
     assert!(invalid(SessionJournal::open(&readable)));
     // It is refused before anything is read or changed: an interrupted
     // write at its end stays.
@@ -363,6 +429,7 @@ fn the_journal_is_private_and_exclusive() {
     let linked = directory();
     symlink(file(&readable), file(&linked)).unwrap();
     assert!(SessionJournal::open(&linked).is_err());
+    assert!(SessionJournal::view(&linked).is_err());
 
     let mut bad = agreement();
     bad.timing.confirm = 0;
