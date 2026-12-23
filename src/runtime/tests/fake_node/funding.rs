@@ -330,31 +330,33 @@ fn a_payment_that_was_given_up_takes_no_place() {
     assert!(alice.core().mempool.contains_key(&funding));
 }
 
-/// What her wallet put in the funding's place may lock another amount, or be
-/// larger than a message to Bob. It is Alice's all the same.
+/// What her wallet put in the funding's place may lock another amount, more
+/// than one, or be larger than a message to Bob. It is Alice's all the same:
+/// the largest output first.
 #[test]
 fn whatever_is_locked_in_the_swap_can_be_refunded() {
+    fn twice(other: &mut Transaction, first: u64, second: u64) {
+        other.output[1] = other.output[0].clone();
+        other.output[0].value = Amount::from_sat(first);
+        other.output[1].value = Amount::from_sat(second);
+    }
     type Change = fn(&mut Transaction);
-    let cases: [(Change, u64); 3] = [
+    let cases: [(Change, &[u64]); 5] = [
         (
             |other| other.output[0].value -= Amount::from_sat(4_000),
-            96_000,
+            &[96_000],
         ),
         (
             |other| {
                 other.output[1].value -= Amount::from_sat(20_000);
                 other.input[0].witness = Witness::from_slice(&[vec![1; v1b::MAX_FUNDING_BYTES]]);
             },
-            100_000,
+            &[100_000],
         ),
-        // Paid twice.
-        (
-            |other| {
-                other.output[1] = other.output[0].clone();
-                other.output[1].value = Amount::from_sat(20_000);
-            },
-            100_000,
-        ),
+        (|other| twice(other, 100_000, 20_000), &[100_000, 20_000]),
+        (|other| twice(other, 20_000, 100_000), &[100_000, 20_000]),
+        // The first is too small to pay for a refund.
+        (|other| twice(other, 400, 99_000), &[99_000]),
     ];
     for (change, locked) in cases {
         let mut alice = Funder::new(|_| ());
@@ -365,17 +367,18 @@ fn whatever_is_locked_in_the_swap_can_be_refunded() {
         let said = alice.says(300);
         assert!(said.contains(&format!("has put {new} in")), "{said}");
         alice.pass_the_locktime();
-        let refund = alice.refund(Some(new), None).unwrap();
-        let paid = |alice: &Funder, refund| alice.core().mempool[&refund].output[0].value.to_sat();
-        assert_eq!(paid(&alice, refund), locked - 1_000);
-        // The next one takes the other output, if there is one.
         let at = i64::from(alice.swap.agreement.bitcoin.locktime) + 100;
-        alice.core().mine(at);
-        let again = alice.refund(Some(new), None);
-        match locked == 100_000 && again.is_ok() {
-            true => assert_eq!(paid(&alice, again.unwrap()), 19_000),
-            false => assert!(matches!(again, Err(RefundError::NotUnspent(_)))),
+        for amount in locked {
+            let refund = alice.refund(Some(new), None).unwrap();
+            let paid = alice.core().mempool[&refund].output[0].value.to_sat();
+            assert_eq!(paid, amount - 1_000);
+            alice.core().mine(at);
         }
+        let error = alice.refund(Some(new), None).unwrap_err();
+        assert!(
+            matches!(error, RefundError::NotUnspent(_) | RefundError::Fee(_)),
+            "{error}"
+        );
     }
 }
 

@@ -106,7 +106,8 @@ impl<E: Into<RuntimeError>> From<E> for RefundError {
 }
 
 /// Pay the swap's bitcoin back to Alice, out of `funding` or, without one,
-/// out of her session's own funding. The refund pays `fee_sat`, or what the
+/// out of her session's own funding. If more than one output is locked there,
+/// it is the largest that is left. The refund pays `fee_sat`, or what the
 /// agreement says. Returns its txid. A later call with a higher fee replaces
 /// it while it waits.
 ///
@@ -155,7 +156,8 @@ pub fn refund_by_hand(
     }
     let mut unspent = None;
     for (_, vout, value) in outputs {
-        if unspent.is_none() && !node.output_spent(&txid, vout)? {
+        let larger = unspent.is_none_or(|(_, most)| most < value);
+        if larger && !node.output_spent(&txid, vout)? {
             unspent = Some((vout, value));
         }
     }

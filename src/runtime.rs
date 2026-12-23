@@ -1389,7 +1389,6 @@ impl<T: Transport> Runtime<T> {
             (last, Some((existing, _, lifted))) if last.is_none_or(|last| last.offer < lifted) => {
                 let entry = entered(&existing);
                 bump::Step {
-                    least: lifted,
                     offer: lifted,
                     child: true,
                     since: entry.map_or(now, |(time, _)| time),
@@ -1398,7 +1397,6 @@ impl<T: Transport> Runtime<T> {
             }
             (Some(last), _) => last,
             (None, _) => bump::Step {
-                least: alone,
                 offer: alone,
                 child: false,
                 since: prepared_at,
@@ -1458,13 +1456,16 @@ impl<T: Transport> Runtime<T> {
         if !step.child || !packaged && child.is_some() && lifted >= step.offer {
             return Ok(());
         }
-        let fee = fee_for(step.offer)?;
+        // A replacement must pay more than the child it replaces, by at least
+        // the node's incremental relay fee for its own size: one sat per vbyte
+        // at most. A child that the user sent may be larger, and pay more at a
+        // lower feerate.
+        let replaces = if paid > 0 { paid + child_vsize } else { 0 };
+        let fee = fee_for(step.offer)?.max(replaces);
         let offer = feerate_with(fee);
-        // Within its limit, a child may not lift the spend at all. A
-        // replacement must also pay more than the child it replaces, by at
-        // least the node's incremental relay fee for its own size: one sat
-        // per vbyte at most.
-        if offer <= alone || paid > 0 && fee < paid + child_vsize {
+        // Within its limit, a child may not lift the spend at all, or no more
+        // than the last one did.
+        if offer <= alone || fee > fee_for(u64::MAX)? {
             return Ok(());
         }
         let script = self.bump_output()?;
@@ -1480,9 +1481,11 @@ impl<T: Transport> Runtime<T> {
         } else {
             node.send_raw(&signed, FeeLimit::Engine)
         };
+        // Only a refusal says that the offer has failed. If the answer was
+        // lost, the node may have taken it.
         let height = match &sent {
-            Ok(()) => step.height.or(Some(chain.blocks)),
-            Err(_) => None,
+            Err(BitcoinRpcError::Rpc { .. }) => None,
+            _ => step.height.or(Some(chain.blocks)),
         };
         self.climb = Some(bump::Step {
             offer,
@@ -1495,8 +1498,7 @@ impl<T: Transport> Runtime<T> {
             _ => "claim",
         };
         self.notes.push(format!(
-            "bumped the {spend_name} to {} sat/vB with child {} paying {fee} sat{}",
-            offer,
+            "bumped the {spend_name} to {offer} sat/vB with child {} paying {fee} sat{}",
             &child.compute_txid().to_string()[..12],
             if packaged { ", as a package" } else { "" },
         ));

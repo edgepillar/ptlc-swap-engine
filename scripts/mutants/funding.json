@@ -73,8 +73,8 @@
   {
    "id": "FU13 a refund by hand of a spent output",
    "file": "src/runtime/funding.rs",
-   "old": "if unspent.is_none() && !node.output_spent(&txid, vout)? {",
-   "new": "if unspent.is_none() {"
+   "old": "if larger && !node.output_spent(&txid, vout)? {",
+   "new": "if larger {"
   },
   {
    "id": "FU14 a refund by hand on another chain",
@@ -147,6 +147,12 @@
    "file": "src/runtime.rs",
    "old": "        // First of all: this does not depend on whether she may lock now.\n        if self.funding_was_replaced(txid) {\n            return;\n        }\n",
    "new": ""
+  },
+  {
+   "id": "FU26 the first output that is locked instead of the largest",
+   "file": "src/runtime/funding.rs",
+   "old": "let larger = unspent.is_none_or(|(_, most)| most < value);",
+   "new": "let larger = unspent.is_none();"
   }
  ]
 }

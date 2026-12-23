@@ -127,9 +127,6 @@ pub struct Bump {
 /// Feerates are in sat/vB.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Step {
-    /// The least offer that is worth making: twice the last one that failed,
-    /// or, before any has, what the climb began with.
-    pub least: u64,
     pub offer: u64,
     /// Whether a child lifts the spend to the offer.
     pub child: bool,
@@ -174,6 +171,11 @@ pub fn blocks_left(times: &[i64], locktime: i64, spacing: i64) -> u64 {
     let times = &times[..times.len().min(MEDIAN_OF)];
     let over = times.iter().filter(|time| **time > locktime).count();
     let missing = (times.len() / 2 + 1).saturating_sub(over).max(1);
+    // With others over the locktime, the next block takes the median there,
+    // whatever the newest says: its miner's clock may be late.
+    if over > 0 && missing == 1 {
+        return 1;
+    }
     let newest = times.first().copied().unwrap_or(i64::MAX);
     let before = locktime.saturating_sub(newest).max(0) / spacing.max(1);
     missing as u64 + u64::try_from(before).unwrap_or(0)
@@ -184,10 +186,10 @@ impl Bump {
     /// more.
     ///
     /// An offer has failed once a block came that did not take it, or the node
-    /// refused it. The next one is twice as high. Without such a sign, only
-    /// [`View::base`] raises an offer, and the blocks that are left: they
-    /// share the way to [`View::most`], so that the last of them is offered
-    /// that much.
+    /// refused it. The next one is twice as high. If the blocks that are left
+    /// are too few for that, they share the way to [`View::most`], so that the
+    /// last of them is offered that much. Without such a sign, only a higher
+    /// [`View::base`] raises an offer.
     pub fn step(&self, last: Step, view: &View) -> Step {
         let ripe = view.now - last.since >= self.after;
         // Every block counts. An offer has no time then to prove itself.
@@ -198,11 +200,17 @@ impl Bump {
         let mut least = if failed {
             last.offer.saturating_mul(2)
         } else {
-            last.least
+            last.offer
         };
         // The spend alone has its time before the policy's price applies.
         if last.child || ripe || tight {
             least = least.max(view.base);
+        }
+        // An offer that stands has had its share of the way. After a restart,
+        // it would get another one.
+        let last_block = view.blocks.is_some_and(|blocks| blocks <= 1);
+        if last.child && least == last.offer && !last_block {
+            return last;
         }
         // This offer is the first of those that are left.
         let share = match view.blocks {
@@ -217,7 +225,6 @@ impl Bump {
         // from ever failing.
         let same = last.child && !failed && offer < last.offer.saturating_mul(2);
         Step {
-            least,
             offer,
             child: true,
             since: if same { last.since } else { view.now },
@@ -461,7 +468,6 @@ mod tests {
 
     /// A child that has offered 20 sat/vB since second 1,000 and height 100.
     const LAST: Step = Step {
-        least: 20,
         offer: 20,
         child: true,
         since: 1_000,
@@ -479,7 +485,6 @@ mod tests {
     /// The spend alone, which pays `offer` and has waited since second 1,000.
     const fn alone(offer: u64) -> Step {
         Step {
-            least: offer,
             offer,
             child: false,
             since: 1_000,
@@ -502,7 +507,6 @@ mod tests {
             )
         };
         let doubled = |now, height| Step {
-            least: 40,
             offer: 40,
             since: now,
             height: Some(height),
@@ -571,8 +575,8 @@ mod tests {
         };
         assert_eq!(at(LAST, 1_001, 101, 20), LAST);
         let moved = at(LAST, 1_001, 101, 39);
-        assert_eq!((moved.least, moved.offer), (39, 39));
-        assert_eq!((moved.since, moved.height), (1_000, Some(100)));
+        let since = (moved.since, moved.height);
+        assert_eq!((moved.offer, since), (39, (1_000, Some(100))));
         // One that is twice as high was never tried.
         let new = at(LAST, 1_001, 101, 40);
         assert_eq!((new.offer, new.since, new.height), (40, 1_001, Some(101)));
@@ -587,7 +591,9 @@ mod tests {
     }
 
     /// From 20 to 400 sat/vB is a way of five doublings. With few blocks left,
-    /// they share it, and an offer does not wait for a block to raise it.
+    /// they share it once an offer has failed. One that stands has its share
+    /// already, however often it is looked at. Only the last block is offered
+    /// everything at once.
     #[test]
     fn the_blocks_that_are_left_share_the_way_to_the_most() {
         let next = |last, now, height, blocks| {
@@ -599,16 +605,17 @@ mod tests {
             };
             POLICY.step(last, &view).offer
         };
-        for (blocks, waits, passed_over) in [
+        for (blocks, stands, passed_over) in [
             (100, 20, 40),
             (6, 20, 40),
-            (5, 40, 40),
-            (3, 40, 80),
-            (2, 80, 160),
+            (5, 20, 40),
+            (3, 20, 80),
+            (2, 20, 160),
             (1, 640, 640),
             (0, 640, 640),
         ] {
-            assert_eq!(next(LAST, 1_001, 100, blocks), waits, "{blocks}");
+            assert_eq!(next(LAST, 1_001, 100, blocks), stands, "{blocks}");
+            assert_eq!(next(LAST, 9_000, 100, blocks), stands, "{blocks}");
             assert_eq!(next(LAST, 1_060, 101, blocks), passed_over, "{blocks}");
             // Every block counts from here on, however short its offer stood.
             let at_once = if blocks <= 5 { passed_over } else { 20 };
@@ -618,12 +625,16 @@ mod tests {
         for (blocks, offer) in [(9, 4), (8, 4), (7, 10), (4, 10), (2, 40), (1, 640)] {
             assert_eq!(next(alone(4), 1_001, 100, blocks), offer, "{blocks}");
         }
-        // At the most already.
-        let most = Step {
-            least: 400,
-            offer: 400,
-            ..LAST
+        // A higher price is where the way begins anew.
+        let base = View {
+            now: 1_001,
+            base: 30,
+            blocks: Some(3),
+            ..VIEW
         };
+        assert_eq!(POLICY.step(LAST, &base).offer, 60);
+        // At the most already.
+        let most = Step { offer: 400, ..LAST };
         assert_eq!(next(most, 9_000, 100, 1), 400);
     }
 
@@ -661,10 +672,17 @@ mod tests {
             }
             assert_eq!(counted.max(1), blocks, "{locktime}");
         }
+        // Five are over the locktime, and the newest is not: its miner's clock
+        // is late. The next block takes the median over all the same.
+        let late = [
+            350, 1_400, 1_260, 1_200, 1_090, 1_030, 300, -300, -900, -1_500, -2_100,
+        ];
+        assert_eq!(blocks_left(&late, 1_000, BLOCK), 1);
         // Two seconds apart, as on regtest, and with a chain that is young.
         assert_eq!(blocks_left(&times, 6_100, 2), 56);
         assert_eq!(blocks_left(&[6_000, 5_400, 4_800], 5_000, BLOCK), 1);
         assert_eq!(blocks_left(&[6_000, 5_400, 4_800], 6_000, BLOCK), 2);
+        assert_eq!(blocks_left(&[6_000], 7_200, BLOCK), 3);
         // No header at all, and a spacing of nothing.
         assert_eq!(blocks_left(&[], 6_000, 0), 1);
     }

@@ -157,14 +157,14 @@
   {
    "id": "CL26 a refused offer that waits for a block",
    "file": "src/runtime.rs",
-   "old": "            Err(_) => None,\n        };\n        self.climb",
-   "new": "            Err(_) => step.height,\n        };\n        self.climb"
+   "old": "            Err(BitcoinRpcError::Rpc { .. }) => None,\n            _ => step",
+   "new": "            Err(BitcoinRpcError::Rpc { .. }) => step.height,\n            _ => step"
   },
   {
    "id": "CL27 an offer that was taken late and waits for no block",
    "file": "src/runtime.rs",
-   "old": "Ok(()) => step.height.or(Some(chain.blocks)),",
-   "new": "Ok(()) => step.height,"
+   "old": "            _ => step.height.or(Some(chain.blocks)),",
+   "new": "            _ => step.height,"
   },
   {
    "id": "CL28 a child under the node's fee ceiling",
@@ -193,8 +193,8 @@
   {
    "id": "CL32 a child that lifts nothing",
    "file": "src/runtime.rs",
-   "old": "if offer <= alone || paid > 0",
-   "new": "if paid > 0"
+   "old": "if offer <= alone || fee > fee_for(u64::MAX)? {",
+   "new": "if fee > fee_for(u64::MAX)? {"
   },
   {
    "id": "CL33 a claim in a block refused again and again",
@@ -273,6 +273,42 @@
    "file": "src/btc.rs",
    "old": "            .filter(|_| spend[\"blockhash\"].is_null())\n",
    "new": ""
+  },
+  {
+   "id": "CL46 an offer that stands gets another share",
+   "file": "src/runtime/bump.rs",
+   "old": "        if last.child && least == last.offer && !last_block {\n            return last;\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "CL47 the last block offered no more than the one before",
+   "file": "src/runtime/bump.rs",
+   "old": "let last_block = view.blocks.is_some_and(|blocks| blocks <= 1);",
+   "new": "let last_block = false;"
+  },
+  {
+   "id": "CL48 a lost answer read as a refusal",
+   "file": "src/runtime.rs",
+   "old": "            Err(BitcoinRpcError::Rpc { .. }) => None,\n            _ => step",
+   "new": "            Err(_) => None,\n            _ => step"
+  },
+  {
+   "id": "CL49 a larger child that stops the climb",
+   "file": "src/runtime.rs",
+   "old": "let fee = fee_for(step.offer)?.max(replaces);",
+   "new": "let fee = fee_for(step.offer)?;"
+  },
+  {
+   "id": "CL50 a newest header whose clock is late",
+   "file": "src/runtime/bump.rs",
+   "old": "    if over > 0 && missing == 1 {\n        return 1;\n    }\n",
+   "new": ""
+  },
+  {
+   "id": "CL51 a young chain taken for one at its last block",
+   "file": "src/runtime/bump.rs",
+   "old": "if over > 0 && missing == 1 {",
+   "new": "if missing == 1 {"
   }
  ]
 }

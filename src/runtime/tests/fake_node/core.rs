@@ -47,8 +47,10 @@ pub(super) struct Core {
     /// From which feerate on the next block takes a transaction, in sat/vB.
     pub(super) market: u64,
     pub(super) down: bool,
-    /// A method that the node does not answer.
+    /// A method that the node does not answer, and one that it carries out
+    /// before its answer is lost.
     pub(super) silent: Option<&'static str>,
+    pub(super) mute: Option<&'static str>,
     /// Whether the wallet is encrypted and locked.
     pub(super) locked: bool,
     /// Whether the wallet holds the key of the party's output in a script
@@ -111,6 +113,7 @@ impl Core {
             market: 1,
             down: false,
             silent: None,
+            mute: None,
             locked: false,
             in_a_leaf: false,
             unlocked_until: None,
@@ -683,7 +686,11 @@ fn core_node(core: Arc<Mutex<Core>>) -> String {
             reader.read_exact(&mut body).unwrap();
             let request: Value = serde_json::from_slice(&body).unwrap();
             let method = request["method"].as_str().unwrap();
-            let (result, error) = match core.lock().unwrap().handle(method, &request["params"]) {
+            let outcome = core.lock().unwrap().handle(method, &request["params"]);
+            if core.lock().unwrap().mute == Some(method) {
+                continue;
+            }
+            let (result, error) = match outcome {
                 Ok(result) => (result, Value::Null),
                 Err((code, message)) => (Value::Null, json!({"code": code, "message": message})),
             };
