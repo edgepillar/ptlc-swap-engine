@@ -152,7 +152,7 @@ fn nom_entry() -> EntryView {
 
 pub(super) const SECRET_T: [u8; 32] = [0x41; 32];
 
-fn nom_unlock(confirmed_at: Option<i64>) -> Event {
+pub(super) fn nom_unlock(confirmed_at: Option<i64>) -> Event {
     Event::UnlockSend {
         leg: LegId::Short,
         hash: UNLOCK,
@@ -854,13 +854,16 @@ fn both_roles_settle_a_bitcoin_swap() {
     }
 }
 
-fn advanced(role: Role, steps: usize) -> Session {
-    let path = match role {
+pub(super) fn path(role: Role) -> Vec<(Event, Vec<Action>)> {
+    match role {
         Role::Alice => alice_path(),
         Role::Bob => bob_path(),
-    };
+    }
+}
+
+fn advanced(role: Role, steps: usize) -> Session {
     let mut session = session(role);
-    for (event, _) in path.into_iter().take(steps) {
+    for (event, _) in path(role).into_iter().take(steps) {
         assert_eq!(session.apply(&event, T0), Ok(true));
     }
     session
@@ -923,10 +926,7 @@ fn a_replaced_nom_block_can_become_the_send_again() {
 /// The session of `role` just before it first sees the NoM entry live, and
 /// that event.
 fn before_nom_entry(role: Role) -> (Session, Event) {
-    let path = match role {
-        Role::Alice => alice_path(),
-        Role::Bob => bob_path(),
-    };
+    let path = path(role);
     let mut session = session(role);
     for (event, _) in path {
         if matches!(

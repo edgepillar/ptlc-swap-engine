@@ -449,8 +449,16 @@ impl V1bSim {
 
     fn feed(&mut self, role: Role, event: Event) -> (bool, bool) {
         let now = self.now;
+        if let Event::Prepared {
+            intent: Intent::RefundBitcoin,
+            ..
+        } = event
+        {
+            self.bob.told.refunded(now);
+        }
         let runtime = self.runtime(role);
         let journal = runtime.journal.as_mut().unwrap();
+        runtime.told.check(journal, &event, now);
         if event == Event::Revealed && std::mem::take(&mut runtime.crash_unrecorded) {
             runtime.crashed_state = Some(journal.session().clone());
             runtime.journal = None;
@@ -850,6 +858,8 @@ impl V1bSim {
             self.drive(Role::Bob);
             self.now += STEP;
         }
+        self.alice.read(self.now);
+        self.bob.read(self.now);
         self.nom.advance(self.now + 1_200);
         self.btc.advance(self.now + 1_200);
     }
@@ -903,6 +913,7 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
     };
     let mut seen: BTreeMap<String, u64> = BTreeMap::new();
     let mut dropped = 0;
+    let mut announced = 0;
     for seed in 1..=runs {
         let mut rng = Rng::new(seed);
         let start = rng.range(T0 - 2_000, agreement.alice_fund_deadline() + 200);
@@ -1019,6 +1030,7 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
         }
         *seen.entry(format!("{nom:?}/{bitcoin:?}")).or_default() += 1;
         dropped += usize::from(sim.nom.dropped_past(unlock_deadline));
+        announced += sim.alice.told.announced + sim.bob.told.announced;
     }
     eprintln!("random v1b outcomes (nom/bitcoin): {seen:?}, {dropped} Unlocks dropped late");
     let settled = seen.get("Some(Unlocked)/Some(Claim)").copied().unwrap_or(0);
@@ -1029,6 +1041,10 @@ fn random_v1b_schedules(agreement: BitcoinAgreement) {
         .sum();
     assert!(settled > 0 && refunded > 0, "outcomes {seen:?}");
     assert!(dropped > 0, "no Unlock was dropped past the deadline");
+    assert!(
+        announced > 0,
+        "no status told when a refund or a Reclaim would come"
+    );
 }
 
 /// A short smoke run: a prompt schedule settles both legs.

@@ -1,0 +1,153 @@
+{
+ "stages": [
+  "--lib -- session::tests::status session::tests::journal",
+  "--lib -- session::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "ST1 a time told after the party gave up",
+   "file": "src/session/status.rs",
+   "old": "return if gave_up { Vec::new() } else { vec![fund] };",
+   "new": "return vec![fund];"
+  },
+  {
+   "id": "ST2 Alice's funding deadline in v1a",
+   "file": "src/session/status.rs",
+   "old": "time(CreateLong, StartsBefore, swap.alice_fund_deadline()),",
+   "new": "time(CreateLong, StartsBefore, swap.bob_fund_deadline()),"
+  },
+  {
+   "id": "ST3 her deadline for a first Unlock",
+   "file": "src/session/status.rs",
+   "old": "Some(at) if sent(&take).is_none() =>",
+   "new": "Some(at) if false && sent(&take).is_none() =>"
+  },
+  {
+   "id": "ST4 that deadline once the Unlock is signed",
+   "file": "src/session/status.rs",
+   "old": "Some(at) if sent(&take).is_none() =>",
+   "new": "Some(at) =>"
+  },
+  {
+   "id": "ST5 a step told once it is confirmed",
+   "file": "src/session/status.rs",
+   "old": " || sent(&take).is_some_and(|send| send.confirmed);",
+   "new": ";"
+  },
+  {
+   "id": "ST6 a step back told for a leg that has ended",
+   "file": "src/session/status.rs",
+   "old": "own == LegEnd::Open && sent(&back)",
+   "new": "sent(&back)"
+  },
+  {
+   "id": "ST7 a step back told once it is signed",
+   "file": "src/session/status.rs",
+   "old": " && sent(&back).is_none()",
+   "new": ""
+  },
+  {
+   "id": "ST8 a step back told once it goes out",
+   "file": "src/session/status.rs",
+   "old": " && !publishes(&actions, back.intent)",
+   "new": ""
+  },
+  {
+   "id": "ST9 Bob's claim until the locktime itself",
+   "file": "src/session/status.rs",
+   "old": "swap.earliest_refund()",
+   "new": "i64::from(swap.bitcoin.locktime)"
+  },
+  {
+   "id": "ST10 a v1a Reclaim told too early after an Unlock in time",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.unlock_in_time() {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "ST11 a v1b Reclaim told too early after an Unlock in time",
+   "file": "src/session/v1b.rs",
+   "old": "        if self.unlock_in_time() {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "ST12 no Unlock told while Alice waits for Bob",
+   "file": "src/session/status.rs",
+   "old": "Action::Watch(Watch::Peer | Watch::Unlocks { .. }) => true,",
+   "new": "Action::Watch(Watch::Unlocks { .. }) => true,"
+  },
+  {
+   "id": "ST13 no answer told while Bob waits for t",
+   "file": "src/session/status.rs",
+   "old": "Action::Watch(Watch::Peer | Watch::Unlocks { .. }) => true,",
+   "new": "Action::Watch(Watch::Peer) => true,"
+  },
+  {
+   "id": "ST14 a party's own entry taken for the peer's",
+   "file": "src/session/status.rs",
+   "old": "Action::Watch(Watch::Entry { leg, .. }) => *leg == peers,",
+   "new": "Action::Watch(Watch::Entry { .. }) => true,"
+  },
+  {
+   "id": "ST15 a txid in the order of its bytes",
+   "file": "src/session/status.rs",
+   "old": "Txid::from_byte_array(*hash).to_string()",
+   "new": "hex::encode(hash)"
+  },
+  {
+   "id": "ST16 a confirmation told twice",
+   "file": "src/session/status.rs",
+   "old": "if publishes(actions, *intent) {",
+   "new": "if false {"
+  },
+  {
+   "id": "ST17 the state of the last event, not of now",
+   "file": "src/session/status.rs",
+   "old": "    let _ = session.apply(&Event::Tick, now);\n",
+   "new": "    let _ = now;\n"
+  },
+  {
+   "id": "ST18 a leap year every fourth",
+   "file": "src/session/status.rs",
+   "old": "(year % 100 != 0 || year % 400 == 0)",
+   "new": "true"
+  },
+  {
+   "id": "ST19 a funding never confirmed",
+   "file": "src/session/status.rs",
+   "old": "(txid(&send.hash), !awaited)",
+   "new": "(txid(&send.hash), send.confirmed)"
+  },
+  {
+   "id": "ST20 a claim confirmed by the peer's refund",
+   "file": "src/session/status.rs",
+   "old": "(txid(&send.hash), summary.long == LegEnd::Redeemed)",
+   "new": "(txid(&send.hash), !awaited)"
+  },
+  {
+   "id": "ST21 a refund confirmed by the peer's claim",
+   "file": "src/session/status.rs",
+   "old": "(txid(&send.hash), summary.long == LegEnd::Reclaimed)",
+   "new": "(txid(&send.hash), !awaited)"
+  },
+  {
+   "id": "ST22 a held session told as free",
+   "file": "src/session/journal.rs",
+   "old": "Err(TryLockError::WouldBlock) => true,",
+   "new": "Err(TryLockError::WouldBlock) => false,"
+  },
+  {
+   "id": "ST23 a view that takes the writer's lock",
+   "file": "src/session/journal.rs",
+   "old": "LockedFile::try_acquire(file, true)",
+   "new": "LockedFile::try_acquire(file, false)"
+  },
+  {
+   "id": "ST24 a writer that asks only once",
+   "file": "src/session/journal.rs",
+   "old": "for _ in 0..LOCK_TRIES {",
+   "new": "for _ in 0..1 {"
+  }
+ ]
+}
