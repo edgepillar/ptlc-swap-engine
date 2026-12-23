@@ -44,6 +44,7 @@ pub mod tcp;
 
 use std::{
     collections::HashMap,
+    fmt,
     num::NonZeroUsize,
     path::Path,
     thread,
@@ -237,6 +238,54 @@ pub enum RuntimeError {
     /// This node has not answered the checks against the agreement yet, so
     /// nothing is read from it or sent to it.
     Unchecked,
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Journal(error) => write!(out, "journal: {error}"),
+            Self::Chain(error) => write!(out, "{error}"),
+            Self::Transport(error) => write!(out, "peer transport: {error}"),
+            Self::Envelope(error) => write!(out, "peer message: {error}"),
+            Self::Block(error) => write!(out, "a NoM block could not be built: {error}"),
+            Self::Abi(error) => write!(out, "a contract call could not be built ({error:?})"),
+            Self::Sign(error) => write!(out, "a NoM signature could not be made ({error:?})"),
+            Self::Keys => out.write_str("the keystore does not hold this session's keys"),
+            Self::Network => out.write_str(
+                "a node is on mainnet, or on another chain than the agreement names, or the \
+                 session needs one that it was not given",
+            ),
+            Self::Plasma => {
+                out.write_str("waiting for plasma: the block needs more work than the engine does")
+            }
+            Self::Work => out.write_str("the proof of work goes on in the next round"),
+            Self::Fault(fault) => write!(out, "the session refused an event ({fault:?})"),
+            Self::Bitcoin(error) => write!(out, "{error}"),
+            Self::BitcoinTransaction(error) => {
+                write!(out, "a Bitcoin transaction could not be built ({error:?})")
+            }
+            Self::ChainWatch => out.write_str(
+                "the notes on the chains beside the journal are damaged, or not private to the \
+                 user who runs this",
+            ),
+            Self::BitcoinVersion(version) => write!(
+                out,
+                "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 or \
+                 later"
+            ),
+            Self::BitcoinIndex => {
+                out.write_str("the Bitcoin node has no synced transaction index (-txindex=1)")
+            }
+            Self::BitcoinSyncing => {
+                out.write_str("the Bitcoin node is still downloading the chain")
+            }
+            Self::NomBehind => out.write_str(
+                "the NoM node's newest momentum is too old: the node is behind or has no peers, \
+                 the chain stands still, or the local clock is wrong",
+            ),
+            Self::Unchecked => out.write_str("the node has not passed its checks yet"),
+        }
+    }
 }
 
 impl RuntimeError {
@@ -600,7 +649,7 @@ impl<T: Transport> Runtime<T> {
                                                          downloading the chain: it may not know \
                                                          the newest blocks"
                             .to_owned(),
-                        error => format!("starting although a node is not ready: {error:?}"),
+                        error => format!("starting although a node is not ready: {error}"),
                     });
                 }
                 checked => checked?,
@@ -769,7 +818,7 @@ impl<T: Transport> Runtime<T> {
         match self.nodes.check(&self.terms) {
             Err(error) if error.is_transient() => match &trouble {
                 None | Some(RuntimeError::Unchecked) => trouble = Some(error),
-                Some(_) => self.notes.push(format!("a node is not ready: {error:?}")),
+                Some(_) => self.notes.push(format!("a node is not ready: {error}")),
             },
             checked => checked?,
         }
@@ -812,7 +861,7 @@ impl<T: Transport> Runtime<T> {
                 // The message is journaled and goes out again each minute.
                 if let Err(error) = self.deliver(sequence, body) {
                     self.notes
-                        .push(format!("could not deliver a message: {error:?}"));
+                        .push(format!("could not deliver a message: {error}"));
                 }
                 self.notes.push(match draft {
                     Draft::LongFunded { entry_id } => {
@@ -1392,7 +1441,7 @@ impl<T: Transport> Runtime<T> {
                 continue;
             }
             if let Err(error) = self.deliver(sequence as u64, body) {
-                self.notes.push(format!("{failure}: {error:?}"));
+                self.notes.push(format!("{failure}: {error}"));
                 break;
             }
         }
@@ -1409,7 +1458,7 @@ impl<T: Transport> Runtime<T> {
             Ok(()) => true,
             Err(error) => {
                 self.notes.push(format!(
-                    "holding the message about our entry: Alice would unlock it, and a node is not ready: {error:?}"
+                    "holding the message about our entry: Alice would unlock it, and a node is not ready: {error}"
                 ));
                 false
             }
@@ -1454,7 +1503,7 @@ impl<T: Transport> Runtime<T> {
                 Ok(body) => body.clone(),
                 Err(error) => {
                     ignored += 1;
-                    first.get_or_insert_with(|| format!("{error:?}"));
+                    first.get_or_insert_with(|| error.to_string());
                     continue;
                 }
             };
@@ -1732,7 +1781,7 @@ impl<T: Transport> Runtime<T> {
         // help from here until both nodes are back.
         if commits && let Err(error) = self.nodes_answer(now) {
             self.notes.push(format!(
-                "holding {intent:?}: it commits funds, and a node is not ready: {error:?}"
+                "holding {intent:?}: it commits funds, and a node is not ready: {error}"
             ));
             return Ok(false);
         }
@@ -1758,7 +1807,7 @@ impl<T: Transport> Runtime<T> {
                         .transaction_depth(&send.hash)?;
                     if let Err(error) = self.bump_spend(intent, &send.hash, depth, now) {
                         self.notes
-                            .push(format!("could not bump {intent:?}: {error:?}"));
+                            .push(format!("could not bump {intent:?}: {error}"));
                     }
                 }
                 return Ok(false);
@@ -2344,7 +2393,7 @@ impl<T: Transport> Runtime<T> {
         if let Ok(node) = self.nodes.bitcoin_on_chain()
             && let Err(error) = node.send_raw(transaction, fee_limit(intent))
         {
-            self.notes.push(format!("broadcast refused: {error:?}"));
+            self.notes.push(format!("broadcast refused: {error}"));
         }
     }
 
@@ -2404,11 +2453,11 @@ impl<T: Transport> Runtime<T> {
         match known {
             Some(Ok(true)) => Delivery::Accepted,
             Some(Ok(false)) if matches!(error, NomError::Rpc { .. }) => {
-                self.notes.push(format!("publish refused: {error:?}"));
+                self.notes.push(format!("publish refused: {error}"));
                 Delivery::Refused
             }
             _ => {
-                self.notes.push(format!("publish failed: {error:?}"));
+                self.notes.push(format!("publish failed: {error}"));
                 Delivery::Failed
             }
         }
@@ -3152,9 +3201,7 @@ pub(crate) fn before_held_send(report: Result<Recheck, RuntimeError>) -> BeforeH
             (None, Some(line)) => BeforeHeldSend::Wait(line.clone()),
             (None, None) => BeforeHeldSend::Proceed,
         },
-        Err(error) => {
-            BeforeHeldSend::Wait(format!("the noted blocks cannot be checked: {error:?}"))
-        }
+        Err(error) => BeforeHeldSend::Wait(format!("the noted blocks cannot be checked: {error}")),
     }
 }
 

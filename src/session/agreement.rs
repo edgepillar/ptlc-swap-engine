@@ -6,6 +6,8 @@
 //! [`Agreement`] for v1a (NoM to NoM) and [`BitcoinAgreement`] for v1b (NoM
 //! to Bitcoin).
 
+use std::fmt;
+
 use ed25519_dalek::VerifyingKey;
 use ptlc_crypto_core::{AdaptorPoint, VerificationKey};
 use serde::{Deserialize, Serialize};
@@ -118,6 +120,40 @@ pub enum AgreementError {
     Timing,
     /// The Bitcoin leg: keys, amount, fee, locktime or network.
     Bitcoin,
+}
+
+/// The rule in words, with the names that the terms give the values.
+impl fmt::Display for AgreementError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Version => out.write_str("the version is not one this engine knows"),
+            Self::Session => out.write_str("the session identifier is zero"),
+            Self::Network => out.write_str("the NoM chain identifier or genesis is zero"),
+            Self::Confirmations => out.write_str("`confirmations` has to be from 1 to 1000"),
+            Self::Account => out.write_str("the parties need two different user accounts"),
+            Self::Identity => out.write_str("the parties need two different, valid identities"),
+            Self::Adaptor => out.write_str("the adaptor point is not valid"),
+            Self::LockKey => out.write_str("the legs need two different, valid lock keys"),
+            Self::Token => out.write_str("a token is zero"),
+            Self::Amount => out.write_str("an amount is zero"),
+            Self::Expiry => out.write_str(
+                "the expiries leave Bob too little time to answer: in v1a, the long one has to be \
+                 at least `confirm + bob_window` after the short one, and in v1b, the locktime at \
+                 least `confirm + btc_window` after the expiry, and on signet 7200 s more",
+            ),
+            Self::Timing => out.write_str(
+                "the margins do not fit: `alice_window` has to be longer than `confirm + skew`, \
+                 and `bob_window` or `btc_window` longer than `skew`; `confirm` and `btc_confirm` \
+                 cannot be zero, and none can be more than a year",
+            ),
+            Self::Bitcoin => write!(
+                out,
+                "the Bitcoin leg does not fit: `locktime` has to be a Unix time, `fee_sat` more \
+                 than zero, what is left of `amount_sat` at least {MIN_OUTPUT_SAT} sat, \
+                 `confirmations` from 1 to 100, and the genesis and the keys valid"
+            ),
+        }
+    }
 }
 
 fn valid_account(account: &Address) -> bool {

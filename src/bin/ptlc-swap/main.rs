@@ -158,8 +158,8 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
     })
 }
 
-fn fail(context: &str, error: impl std::fmt::Debug) -> Failure {
-    format!("{context}: {error:?}")
+fn fail(context: &str, error: impl std::fmt::Display) -> Failure {
+    format!("{context}: {error}")
 }
 
 struct Options(BTreeMap<String, String>);
@@ -703,11 +703,11 @@ fn recheck(options: &Options) -> Result<(), Failure> {
     let bitcoin = bitcoin_client(options)?;
     let report = runtime::recheck(&directory, &nom, bitcoin.as_ref()).map_err(|error| {
         if matches!(error, RuntimeError::Network) && bitcoin.is_none() {
-            "recheck: the nodes do not match the agreement; a v1b session also needs \
-             --bitcoin-rpc and --bitcoin-cookie"
+            "the NoM node is on another chain than the agreement names, or this is a v1b \
+             session, which also needs --bitcoin-rpc and --bitcoin-cookie"
                 .to_owned()
         } else {
-            fail("recheck", error)
+            error.to_string()
         }
     })?;
     for line in &report.lost {
@@ -764,20 +764,13 @@ fn run(options: &Options) -> Result<(), Failure> {
     };
     let bitcoin = bitcoin_client(options)?;
     let terms = journal.session().terms();
+    if matches!(terms, Terms::V1b(_)) && bitcoin.is_none() {
+        return Err("a v1b session also needs --bitcoin-rpc and --bitcoin-cookie".into());
+    }
     let started = Runtime::new(journal, keys, client, bitcoin, mailbox, unix_now());
     let mut runtime = started.map_err(|error| match error {
-        RuntimeError::BitcoinVersion(version) => format!(
-            "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
-             or later"
-        ),
-        RuntimeError::BitcoinIndex => {
-            "the Bitcoin node has no synced transaction index (-txindex=1)".to_owned()
-        }
-        RuntimeError::BitcoinSyncing => {
-            "the Bitcoin node is still downloading the chain: run again once it has caught up"
-                .to_owned()
-        }
-        error => fail("runtime", error),
+        RuntimeError::BitcoinSyncing => format!("{error}: run again once it has caught up"),
+        error => error.to_string(),
     })?;
     if let Some(feerate) = options.0.get("bump-feerate") {
         let Terms::V1b(agreement) = &terms else {
@@ -857,17 +850,10 @@ fn run(options: &Options) -> Result<(), Failure> {
                 for note in runtime.take_notes() {
                     say(&note);
                 }
-                match error {
-                    RuntimeError::BitcoinIndex => {
-                        say("the Bitcoin node has no synced transaction index (-txindex=1)")
-                    }
-                    error if error.is_transient() => say(&format!("node error {error:?}")),
-                    RuntimeError::Plasma => {
-                        say("waiting for plasma: the block needs more work than the engine does")
-                    }
-                    RuntimeError::Work => say("the proof of work goes on in the next round"),
-                    error => return Err(fail("runtime", error)),
+                if !error.fails_one_action() {
+                    return Err(error.to_string());
                 }
+                say(&error.to_string());
             }
         }
         if limit.is_some_and(|limit| Instant::now() > limit) {
@@ -1566,7 +1552,10 @@ mod tests {
             assert_eq!(offer(dir, peer, terms).unwrap_err(), refusal);
         }
         let refused = offer(&alice_signet, &bob_signet, &early).unwrap_err();
-        assert!(refused.contains("Expiry"), "{refused}");
+        assert!(
+            refused.starts_with("agreement: the expiries leave Bob too little time"),
+            "{refused}"
+        );
 
         offer(&alice_signet, &bob_signet, &signet).unwrap();
         let journal = SessionJournal::open(Path::new(&alice_signet)).unwrap();
@@ -1575,6 +1564,117 @@ mod tests {
         };
         assert_eq!(agreement.bitcoin.network, BitcoinNetwork::Signet);
         offer(&alice_regtest, &bob_regtest, &regtest).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A refusal says in words what is wrong, with the names that the
+    /// person who wrote the terms knows.
+    #[test]
+    fn a_refusal_says_what_is_wrong() {
+        let base = fresh_directory("words");
+        let path = |name: &str| base.join(name).to_string_lossy().into_owned();
+        let (alice, bob) = (path("alice"), path("bob"));
+        for (dir, role, seed, key) in [(&alice, "alice", "44", KEY), (&bob, "bob", "55", OTHER_KEY)]
+        {
+            let seed = private_file(&base.join(format!("{role}.seed")), &seed.repeat(32));
+            keygen(&options(&[
+                "--dir",
+                dir,
+                "--role",
+                role,
+                "--account-seed-file",
+                &seed,
+                "--bitcoin-address",
+                &regtest_p2tr(&key),
+            ]))
+            .unwrap();
+        }
+        let card = Keystore::open(Path::new(&bob)).unwrap().card();
+        fs::write(path("bob.card"), serde_json::to_vec(&card).unwrap()).unwrap();
+        let offered = |profile: &str, change: &dyn Fn(&mut serde_json::Value)| {
+            let mut terms = serde_json::from_str(&terms_file(profile)).unwrap();
+            change(&mut terms);
+            fs::write(path("terms.json"), terms.to_string()).unwrap();
+            offer(&options(&[
+                "--dir",
+                &alice,
+                "--peer",
+                &path("bob.card"),
+                "--terms",
+                &path("terms.json"),
+            ]))
+        };
+        type Change = fn(&mut serde_json::Value);
+        let cases: [(&str, Change, &str); 7] = [
+            (
+                "v1a",
+                |t| t["short"]["amount"] = "0".into(),
+                "an amount is zero",
+            ),
+            (
+                "v1a",
+                |t| t["confirmations"] = 0.into(),
+                "`confirmations` has to be from 1 to 1000",
+            ),
+            (
+                "v1a",
+                |t| t["long"]["expiry"] = t["short"]["expiry"].clone(),
+                "the expiries leave Bob too little time to answer",
+            ),
+            (
+                "v1a",
+                |t| t["timing"]["alice_window"] = 50.into(),
+                "`alice_window` has to be longer than `confirm + skew`",
+            ),
+            (
+                "v1b",
+                |t| t["bitcoin"]["fee_sat"] = 0.into(),
+                "`fee_sat` more than zero",
+            ),
+            (
+                "v1b",
+                |t| t["bitcoin"]["amount_sat"] = 1_329.into(),
+                "at least 330 sat",
+            ),
+            (
+                "v1b",
+                |t| t["timing"]["btc_confirm"] = 0.into(),
+                "`confirm` and `btc_confirm` cannot be zero",
+            ),
+        ];
+        for (profile, change, words) in cases {
+            let refused = offered(profile, &change).unwrap_err();
+            assert!(refused.starts_with("agreement: "), "{refused}");
+            assert!(refused.contains(words), "{refused}");
+        }
+
+        let session = options(&["--dir", &alice, "--rpc", "http://127.0.0.1:9"]);
+        let missing = status(&session).unwrap_err();
+        assert!(
+            missing.starts_with("journal: No such file or directory"),
+            "{missing}"
+        );
+        offered("v1b", &|_| ()).unwrap();
+        // The session needs a Bitcoin node, and one process at a time.
+        let mail = path("mail");
+        fs::DirBuilder::new().mode(0o700).create(&mail).unwrap();
+        let running = options(&[
+            "--dir",
+            &alice,
+            "--rpc",
+            "http://127.0.0.1:9",
+            "--mailbox",
+            &mail,
+        ]);
+        assert_eq!(
+            run(&running).unwrap_err(),
+            "a v1b session also needs --bitcoin-rpc and --bitcoin-cookie"
+        );
+        let _held = SessionJournal::open(Path::new(&alice)).unwrap();
+        assert_eq!(
+            run(&running).unwrap_err(),
+            "journal: another process holds this session"
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 

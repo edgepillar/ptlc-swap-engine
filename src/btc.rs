@@ -5,6 +5,7 @@
 //! identifiers cross this API in internal byte order, as `Txid` stores them.
 
 use std::{
+    fmt,
     fs::{self, File},
     io::{ErrorKind, Read},
     os::unix::fs::MetadataExt,
@@ -66,6 +67,19 @@ pub enum BitcoinRpcError {
         code: i64,
         message: String,
     },
+}
+
+impl fmt::Display for BitcoinRpcError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http(error) => write!(out, "Bitcoin RPC transport: {error}"),
+            Self::Cookie => out.write_str(
+                "the Bitcoin node's cookie file is missing or not private, or the node refuses it",
+            ),
+            Self::Response => out.write_str("malformed Bitcoin RPC response"),
+            Self::Rpc { code, message } => write!(out, "Bitcoin RPC error {code}: {message}"),
+        }
+    }
 }
 
 impl From<HttpError> for BitcoinRpcError {

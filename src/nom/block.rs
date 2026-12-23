@@ -4,6 +4,8 @@
 //! engine uses to verify observed blocks. Each signed block is checked with
 //! that verifier before it is returned.
 
+use std::fmt;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer as _, SigningKey};
 use ptlc_crypto_core::nom_send::{AccountBlock, SendError};
@@ -81,6 +83,15 @@ pub enum BlockError {
     Profile,
     /// The core verifier refused the signed block.
     Verification(SendError),
+}
+
+impl fmt::Display for BlockError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Profile => out.write_str("the fields form no block of a user"),
+            Self::Verification(error) => write!(out, "the signed block is refused ({error:?})"),
+        }
+    }
 }
 
 /// The account position and momentum a new block builds on.
