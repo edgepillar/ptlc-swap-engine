@@ -88,6 +88,11 @@ impl Swap {
                 json!(encode::hex(&agreement.bitcoin.genesis)),
             ),
             ("getnetworkinfo", json!({"version": MIN_VERSION})),
+            // The default of such a release: 1 sat/vB.
+            (
+                "getmempoolinfo",
+                json!({"minrelaytxfee": 0.00001, "mempoolminfee": 0.00001}),
+            ),
             ("sendrawtransaction", json!("00".repeat(32))),
             ("getbestblockhash", json!("cd".repeat(32))),
             // Found in no block of the active chain, and not in the mempool.
@@ -182,7 +187,7 @@ impl Swap {
     }
 
     /// Which calls the Bitcoin node refuses: `all`, some methods, or none.
-    fn bitcoin_fails(&self, calls: Option<&str>) {
+    pub(super) fn bitcoin_fails(&self, calls: Option<&str>) {
         self.answer("failing", json!(calls));
     }
 
@@ -219,6 +224,12 @@ impl Swap {
         let answers = self.answers.lock().unwrap();
         let sent = answers.get("sent")?;
         Some(deserialize_hex(sent.as_str().unwrap()).unwrap())
+    }
+
+    /// The transactions of the last package, in hex.
+    pub(super) fn last_package(&self) -> Vec<String> {
+        let answers = self.answers.lock().unwrap();
+        serde_json::from_value(answers["package"].clone()).unwrap()
     }
 
     /// Whether the last broadcast spends the funding, and its locktime: the
@@ -279,9 +290,9 @@ impl Swap {
         i64::from(self.agreement.bitcoin.locktime) + 100
     }
 
-    /// Bob journaled his Create, and stopped before he published it.
-    /// Returns its hash, the entry's id.
-    pub(super) fn bob_creates(&self, at: i64) -> [u8; 32] {
+    /// Bob, once he may lock his funds: he knows Alice's funding, and it is
+    /// deep enough.
+    pub(super) fn bob_may_create(&self, at: i64) -> Runtime<Mailbox> {
         self.node.lock().unwrap().now = at as u64;
         let alice = Keystore::open(&self.folders[Role::Alice as usize]).unwrap();
         let (vout, template, pre_signature) =
@@ -308,6 +319,13 @@ impl Swap {
         ] {
             assert!(bob.record(event, at).unwrap());
         }
+        bob
+    }
+
+    /// Bob journaled his Create, and stopped before he published it.
+    /// Returns its hash, the entry's id.
+    pub(super) fn bob_creates(&self, at: i64) -> [u8; 32] {
+        let mut bob = self.bob_may_create(at);
         let create = Publish::Create { leg: LegId::Short };
         let (block, signed) = bob.build_block(create).unwrap();
         let hash = block.hash();

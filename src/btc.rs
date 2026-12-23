@@ -31,6 +31,11 @@ use crate::{
 /// numbers it: 28.0, the first whose `submitpackage` takes `maxfeerate`.
 pub const MIN_VERSION: u64 = 280_000;
 
+/// The first release whose packages lift a transaction over the relay floor:
+/// 31.0 (bitcoin/bitcoin#33892). Before that, each transaction of a package
+/// has to pay the floor itself.
+pub const LIFTS_OVER_FLOOR: u64 = 310_000;
+
 /// What bounds the fee of a transaction the engine broadcasts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FeeLimit {
@@ -46,6 +51,24 @@ pub enum FeeLimit {
     /// and Alice would refund after `L`. A fee below the relay floor is
     /// still refused, as before.
     Engine,
+}
+
+/// The feerates from which on a node takes a transaction, in satoshis per
+/// 1,000 vbytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RelayFees {
+    /// The relay floor, which is the node's setting.
+    pub floor: u64,
+    /// The mempool's minimum: the floor, or more while the mempool is full.
+    pub minimum: u64,
+}
+
+impl RelayFees {
+    /// The least feerate of a transaction, or of a package, that the node
+    /// takes now.
+    pub fn least(self) -> u64 {
+        self.floor.max(self.minimum)
+    }
 }
 
 /// Bitcoin Core's error code for an unknown transaction.
@@ -137,6 +160,13 @@ fn read_cookie(path: &Path) -> Result<String, BitcoinRpcError> {
 
 pub(crate) fn txid_text(txid: &Hash) -> String {
     Txid::from_byte_array(*txid).to_string()
+}
+
+/// A feerate in satoshis per kvB from the BTC per kvB that Bitcoin Core
+/// writes with eight decimals, so that the nearest whole number is exact.
+fn sat_per_kvb(value: &Value) -> Option<u64> {
+    let feerate = (value.as_f64()? * 100_000_000.0).round();
+    (0.0..=1e15).contains(&feerate).then_some(feerate as u64)
 }
 
 /// An amount as the decimal string of bitcoins that Bitcoin Core reads
@@ -425,8 +455,9 @@ impl BitcoinClient {
     }
 
     /// Submit a parent and its child together, so that the child's fee can
-    /// carry a parent the node refuses on its own, for instance one below
-    /// the relay floor. The call succeeds even when the package does not,
+    /// carry a parent the node refuses on its own: one below the minimum of
+    /// a full mempool, and from [`LIFTS_OVER_FLOOR`] on also one below the
+    /// relay floor. The call succeeds even when the package does not,
     /// so its `package_msg` is checked. The ceiling applies to each
     /// transaction, and the parent is a claim or refund, so it is lifted as
     /// [`FeeLimit::Engine`] explains; the child pays at most
@@ -509,6 +540,16 @@ impl BitcoinClient {
         Ok(answer["feerate"]
             .as_f64()
             .and_then(crate::runtime::bump::sat_per_vbyte))
+    }
+
+    /// The least feerates at which the node takes a transaction.
+    pub fn relay_fees(&self) -> Result<RelayFees, BitcoinRpcError> {
+        let info = self.call("getmempoolinfo", json!([]))?;
+        let feerate = |name: &str| sat_per_kvb(&info[name]).ok_or(BitcoinRpcError::Response);
+        Ok(RelayFees {
+            floor: feerate("minrelaytxfee")?,
+            minimum: feerate("mempoolminfee")?,
+        })
     }
 
     /// The mempool transaction that spends the output, if any.
@@ -981,6 +1022,38 @@ mod tests {
             version(json!({"subversion": "/Satoshi:32.1.0/"})),
             Err(BitcoinRpcError::Response)
         ));
+    }
+
+    /// The feerates are read as whole satoshis per kvB, however a float
+    /// holds them.
+    #[test]
+    fn a_node_says_from_which_feerate_on_it_takes_a_transaction() {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let answer = |floor: Value, minimum: Value| {
+            let info = json!({"minrelaytxfee": floor, "mempoolminfee": minimum, "size": 7});
+            let (url, node) = answering("__cookie__:node", info);
+            let client = BitcoinClient::new(&url, &cookie, None).unwrap();
+            let fees = client.relay_fees();
+            assert_eq!(node.join().unwrap()["method"], "getmempoolinfo");
+            fees
+        };
+        for (text, sat) in [
+            ("0.00001000", 1_000),
+            ("0.00000100", 100),
+            ("0.00000001", 1),
+            ("0.00012345", 12_345),
+            ("0.29000001", 29_000_001),
+            ("0", 0),
+        ] {
+            let feerate: Value = serde_json::from_str(text).unwrap();
+            let fees = answer(feerate, json!(0.00005)).unwrap();
+            assert_eq!((fees.floor, fees.minimum), (sat, 5_000), "{text}");
+        }
+        for bad in [json!(null), json!("0.00001"), json!(-0.00001), json!(1e300)] {
+            assert!(answer(bad.clone(), json!(0.00001)).is_err(), "{bad}");
+            assert!(answer(json!(0.00001), bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

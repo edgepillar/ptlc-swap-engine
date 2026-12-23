@@ -33,7 +33,7 @@ use std::{
 };
 
 use ptlc_swap_engine::{
-    btc::BitcoinClient,
+    btc::{BitcoinClient, LIFTS_OVER_FLOOR},
     http::Limits,
     nom::{
         PTLC_CONTRACT, QSR, ZNN,
@@ -599,13 +599,32 @@ fn claim_txid(runtime: &Runtime<Mailbox>) -> Option<[u8; 32]> {
 /// The agreement's claim fee is below the node's relay floor, so the node
 /// refuses Bob's claim on its own, and a child alone has no parent to
 /// spend. Bob sends the claim and its child as one package, and settles.
+/// Before Bitcoin Core 31.0, a package would not help. A party that asks
+/// such a node commits to nothing.
 #[test]
 #[ignore = "needs a local devnet and regtest node; see the module documentation"]
 fn bob_packages_a_claim_below_the_relay_floor() {
     let _serial = serial();
     let address = mining_address();
-    // A 161-vbyte claim paying 10 sat is below the 0.1 sat/vB floor.
+    // A 161-vbyte claim paying 10 sat is below the 0.1 sat/vB floor, and so
+    // is Alice's refund.
     let mut swap = propose_with(300, 10);
+    let policy = Bump {
+        after: 6,
+        feerate: 20,
+        max_fee_sat: 50_000,
+    };
+    swap.alice.bump_spends(policy);
+    if bitcoin(None).version().unwrap() < LIFTS_OVER_FLOOR {
+        swap.alice.round(unix_now()).unwrap();
+        let notes = swap.alice.take_notes();
+        // The default floor there is 1 sat/vB, and the refund has 138 vB.
+        let held = "holding Offer: this Bitcoin node takes this party's refund only from 138 sat on, \
+                    and the agreed fee is 10 sat";
+        assert!(notes.iter().any(|note| note == held), "{notes:?}");
+        assert!(!notes.iter().any(|note| note == "sent Offer"), "{notes:?}");
+        return;
+    }
     let limit = i64::from(swap.agreement.bitcoin.locktime);
     let mut bob: Option<Runtime<Mailbox>> = None;
     let (mut refused, mut packaged) = (false, false);
@@ -613,11 +632,7 @@ fn bob_packages_a_claim_below_the_relay_floor() {
         round("alice", &mut swap.alice);
         if bob.is_none() {
             let mut runtime = accept(&swap, |mailbox| mailbox);
-            runtime.bump_spends(Bump {
-                after: 6,
-                feerate: 20,
-                max_fee_sat: 50_000,
-            });
+            runtime.bump_spends(policy);
             bob = Some(runtime);
         }
         let runtime = bob.as_mut().unwrap();

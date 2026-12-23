@@ -90,7 +90,7 @@ Bob writes his own limits before any Offer arrives. They are measured against wh
 
 v1b limits differ in four ways:
 - `receive_sat` gives the satoshis Bob's claim pays him: the output less the fee.
-- `fee_sat_at_least` and `fee_sat_at_most` bound the claim fee. The least keeps the claim relayable; the most limits what goes to miners.
+- `fee_sat_at_least` and `fee_sat_at_most` bound the claim fee. The least keeps the claim relayable; the most limits what goes to miners. A claim has 161 vB and a refund 138, and some releases of Bitcoin Core relay nothing below 1 sat/vB by default (28.0 to 28.2, and 29.0). So ask for at least 161 where other people's nodes have to pass the claim on.
 - `answer_at_least` runs from the NoM expiry `E` to the earliest time Alice's refund can become valid. That is the refund locktime `L` on regtest. On signet it is 7,200 seconds before `L`, since the median time past may run that far ahead of the clocks.
 - `bitcoin_confirmations_at_least` gives the least depth of Alice's funding.
 
@@ -142,6 +142,8 @@ A reorganization can drop a send before it has the agreement's `confirmations`. 
 Momentums can also pass over a block, because others pay more. After three of them, or one for an Unlock whose `t` is out, `run` signs a block for the same call that pays more, twice as much if the account can, and notes `replaced waiting`, with both hashes. If it notes that the account cannot pay more for a send, fuse QSR for the account.
 
 Before a party's first message, and again before it locks funds, `run` notes how many times the least price the party's NoM Unlock pays with the QSR fused for its account. With `--min-unlock-price N`, it goes no further until that is at least `N`, and notes how much fused QSR is enough. It also goes no further while plasma is so expensive that the Unlock could not pay twice its price, or for Bob's funds once, and says so: wait until the price has fallen, or fuse more QSR. `docs/SAFETY.md` says what `N` costs a peer who wants to hold the Unlock back (Known limitations). Bob has no NoM Unlock in v1b.
+
+In v1b, a party also goes no further while its own Bitcoin node would refuse its claim or refund at the agreed fee, and no bump could make up for it. The fee can be below the node's relay floor or, for Bob's claim, which has a deadline, below the minimum of a mempool that is full. The note says from which fee on the node takes the spend, and what would help. With `--bump-feerate`, the party's wallet also has to be able to sign a bump. Bob asks again before he tells Alice of his entry, since she would then unlock it. If his claim cannot go out by his deadline, he reclaims the entry.
 
 A funder reports a leg as reclaimed only if the contract executed its Reclaim. The runtime reads this from the contract's receive block for the Reclaim: an executed Reclaim pays the funder, a refused one pays nothing. A Reclaim confirmed after the expiry can still lose to the peer's Unlock, if that Unlock was confirmed earlier and the contract received it first. The leg then counts as redeemed.
 
@@ -224,7 +226,7 @@ What the two parties do:
 - **Bob claims.** He completes Alice's pre-signature with `t`, adds his own signature and broadcasts the claim.
 - **A party bumps a slow claim or refund.** Alice's pre-signature fixes the claim's fee, so Bob cannot replace the claim with a better-paying one. But the claim pays Bob's own output, and the refund pays Alice's. With `--bump-feerate SAT_PER_VB`:
   - If a party's claim or refund is still unconfirmed `--bump-after` seconds (600 by default) after it was prepared, its wallet spends the output with a child. The child pays enough to lift the transaction and the child together to that feerate. The wait counts from the journaled preparation, so a restart does not start the climb again.
-  - A claim or refund the node refuses on its own, for instance because its fee is below the relay floor, goes out with its child as one package (`submitpackage`), at the first step and without waiting `--bump-after`.
+  - A claim or refund the node refuses on its own, because its mempool is full, goes out with its child as one package (`submitpackage`), at the first step and without waiting `--bump-after`. The package pays at least what the node asks for at that moment. From Bitcoin Core 31.0 on, that also works for one below the node's relay floor.
   - At each later step the feerate doubles, and a new child replaces the last one.
   - On signet, a bump waits until the Bitcoin node can have caught up. A node that was stopped may still hold a claim in its mempool that the network has confirmed since, and a child would then pay its fee for nothing.
     - `run` watches the node from its start. A bump goes out once the watch has lasted five minutes and the newest block is less than an hour old, or has stayed the same for five minutes.

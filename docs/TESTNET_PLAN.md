@@ -65,12 +65,14 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 **State.**
 - Bob bounds the agreement's fee (`fee_sat_at_least`, `fee_sat_at_most`).
 - Each party bumps its own claim or refund while it is unconfirmed, with a child that spends the party's own output (#75, #82). The package feerate doubles at each step, up to a cap (`runtime::bump`).
-- A claim or refund the node refuses on its own, such as one below the relay floor, goes out with its child as a package. The climb counts from the journaled preparation, so a restart does not restart it (#107). A live test runs a claim that pays 10 sat.
+- A claim or refund the node refuses on its own, because its mempool is full, goes out with its child as a package. The climb counts from the journaled preparation, so a restart does not restart it (#107).
+- One below the node's relay floor goes out in a package only from Bitcoin Core 31.0 on ([bitcoin/bitcoin#33892](https://github.com/bitcoin/bitcoin/pull/33892)). A party asks its node before it commits, and locks no funds if its claim or refund could not go out (`runtime::relay`). A live test runs a claim that pays 10 sat, on 32.1 and on 28.0.
 - The first step starts from the node's `estimatesmartfee` when that is higher than the configured feerate (#84).
 - Live tests deprioritize a claim and a refund with `prioritisetransaction`, and the parties' children get each mined.
 - On NoM, a block pays with plasma, and full momentums raise its price. An Unlock pays with nearly all the fused plasma of its account, and any send that three momentums pass over is replaced by one that pays more (`runtime::outbid`). Two live tests fill the devnet's momentums. A party can ask for a least price of its Unlock with `--min-unlock-price`; none is asked for by default. A peer with enough fused QSR can still hold an Unlock back, and no amount of the party's own rules that out. `docs/SAFETY.md` says what it takes (Known limitations).
 
 **Remaining.**
+- Bitcoin Core 28.0 to 30.x lets a package lift a version 3 (TRUC) transaction over the relay floor. Making the claim and the refund version 3 would change what both parties agree on. With an agreed fee above every node's floor, nothing needs it.
 - On a public network, check how quickly the estimate reacts to a fee spike within the time Bob has before Alice's refund can become valid.
 - An Unlock that a peer cannot hold back by driving up the price of plasma. That needs a rule of go-zenon's: the engine can only pay.
 

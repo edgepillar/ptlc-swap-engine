@@ -1958,6 +1958,7 @@ mod fake_node {
     mod dropped;
     mod outage;
     mod outbid;
+    mod relay;
 
     use std::{
         collections::HashMap,
@@ -3088,8 +3089,14 @@ mod fake_node {
                         if method == "sendrawtransaction" {
                             answers.insert("sent", request["params"][0].clone());
                         }
+                        if method == "submitpackage" {
+                            answers.insert("package", request["params"][0].clone());
+                        }
                         match answers.get(method) {
                             Some(answer) => (answer.clone(), Value::Null),
+                            None if method == "signrawtransactionwithwallet" => {
+                                (wallet_signed(&request["params"][0]), Value::Null)
+                            }
                             None if damage.lock().unwrap().is_some() => {
                                 (Value::Null, json!({"code": -5, "message": "nothing"}))
                             }
@@ -3102,6 +3109,19 @@ mod fake_node {
             }
         });
         url
+    }
+
+    /// The wallet's answer: the transaction with a signature of the right
+    /// size in each input.
+    fn wallet_signed(unsigned: &Value) -> Value {
+        use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
+
+        let mut transaction: bitcoin::Transaction =
+            deserialize_hex(unsigned.as_str().unwrap()).unwrap();
+        for input in &mut transaction.input {
+            input.witness = bitcoin::Witness::from_slice(&[[0x01; 64]]);
+        }
+        json!({"complete": true, "hex": serialize_hex(&transaction)})
     }
 
     /// Before it signs anything, a runtime refuses nodes off the agreed

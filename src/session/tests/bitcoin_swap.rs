@@ -343,6 +343,7 @@ fn claims_verify_complete_and_review() {
     let claim: Transaction = deserialize(&claim).unwrap();
     assert_eq!(claim.input[0].witness.len(), 4);
     assert_eq!(claim.output[0].value.to_sat(), 99_000);
+    assert_eq!(claim.vsize() as u64, v1b::CLAIM_VSIZE);
     // A signature that is not Alice's fails the review.
     assert_eq!(
         v1b::sign_claim(
@@ -365,6 +366,24 @@ fn claims_verify_complete_and_review() {
     );
 }
 
+/// The refund's script holds the locktime, in a byte more from 2038 on.
+#[test]
+fn a_refund_has_the_size_that_is_counted_for_it() {
+    for (locktime, vsize) in [(0x7fff_ffff, 138), (0x8000_0000, 139)] {
+        let mut agreement = bitcoin_agreement();
+        agreement.bitcoin.locktime = locktime;
+        let (funding, _, _) = funding();
+        let mut funding: Transaction = deserialize(&funding).unwrap();
+        let script = agreement.contract().commitment().script_pubkey().to_vec();
+        funding.output[1].script_pubkey = ScriptBuf::from_bytes(script);
+        let refund =
+            v1b::sign_refund(&agreement, &serialize(&funding), &ALICE_BTC, &[4; 32]).unwrap();
+        let refund: Transaction = deserialize(&refund).unwrap();
+        assert_eq!(refund.vsize() as u64, vsize);
+        assert_eq!(v1b::refund_vsize(locktime), vsize);
+    }
+}
+
 #[test]
 fn refunds_are_locked_until_the_locktime_and_review() {
     let agreement = bitcoin_agreement();
@@ -374,6 +393,7 @@ fn refunds_are_locked_until_the_locktime_and_review() {
     assert_eq!(refund.lock_time.to_consensus_u32(), L);
     assert_eq!(refund.input[0].sequence, Sequence(0xffff_fffe));
     assert_eq!(refund.input[0].witness.len(), 3);
+    assert_eq!(refund.vsize() as u64, v1b::refund_vsize(L));
     assert_eq!(
         v1b::sign_refund(&agreement, &funding, &BOB_BTC, &[4; 32]).err(),
         Some(v1b::BitcoinError::Key)

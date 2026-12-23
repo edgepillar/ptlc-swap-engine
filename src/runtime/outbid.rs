@@ -279,7 +279,7 @@ impl<T: Transport> Runtime<T> {
     /// momentums. Someone who keeps the prices up for good would hold back
     /// every Unlock that pays less, and can only do so to those who lock funds
     /// all the same.
-    pub(super) fn unlock_can_pay(&mut self, step: &str, least: u64) -> Result<bool, RuntimeError> {
+    fn unlock_can_pay(&mut self, step: &str, least: u64) -> Result<bool, RuntimeError> {
         let Some(price) = self.unlock_price()? else {
             return Ok(true);
         };
@@ -314,13 +314,21 @@ impl<T: Transport> Runtime<T> {
         Ok(true)
     }
 
-    /// As [`unlock_can_pay`](Self::unlock_can_pay), before `intent` locks this
+    /// Whether the party can later send what protects it: its NoM Unlock
+    /// ([`unlock_can_pay`](Self::unlock_can_pay)), and in v1b its Bitcoin
+    /// spend ([`spend_goes_out`](Self::spend_goes_out)). `step` commits it to
+    /// the swap.
+    pub(super) fn may_commit(&mut self, step: &str, least: u64) -> Result<bool, RuntimeError> {
+        Ok(self.unlock_can_pay(step, least)? && self.spend_goes_out(step)?)
+    }
+
+    /// As [`may_commit`](Self::may_commit), before `intent` locks this
     /// party's own funds. Bob's are the second. By then Alice waits for them, or
     /// for her entry to expire. So a price that has risen since his first
     /// message holds him back only if his Unlock could not go out at all.
     pub(super) fn may_lock(&mut self, intent: Intent) -> Result<bool, RuntimeError> {
         let least = if intent == Intent::CreateShort { 1 } else { 2 };
-        self.unlock_can_pay(&format!("{intent:?}"), least)
+        self.may_commit(&format!("{intent:?}"), least)
     }
 
     /// `None` if the party has no NoM Unlock, as Bob in v1b.

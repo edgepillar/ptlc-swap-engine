@@ -56,6 +56,16 @@ const MAX_UNLOCKS: usize = 8;
 pub const MAX_FUNDING_BYTES: usize = 30_000;
 const REFUND_SEQUENCE: Sequence = Sequence(0xffff_fffe);
 
+/// The virtual size of the signed claim. Every part of it has a fixed
+/// length.
+pub const CLAIM_VSIZE: u64 = 161;
+
+/// The virtual size of the signed refund. A script holds a locktime from
+/// 2038 on in one byte more.
+pub fn refund_vsize(locktime: u32) -> u64 {
+    138 + u64::from(locktime > i32::MAX as u32)
+}
+
 /// Why a Bitcoin transaction could not be built or signed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BitcoinError {
