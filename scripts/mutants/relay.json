@@ -97,8 +97,8 @@
   {
    "id": "RF16 a journaled funding goes out unasked",
    "file": "src/runtime.rs",
-   "old": "if known.is_none() && !self.may_lock(intent)? {",
-   "new": "if false && known.is_none() {"
+   "old": "                    if known.is_none()\n                        && (self.funding_was_replaced(&send.hash) || !self.may_lock(intent)?)\n                    {",
+   "new": "                    if known.is_none() && self.funding_was_replaced(&send.hash) {"
   },
   {
    "id": "RF17 a journaled funding is restored unasked",
@@ -109,14 +109,14 @@
   {
    "id": "RF18 a funding that is out waits",
    "file": "src/runtime.rs",
-   "old": "if known.is_none() && !self.may_lock(intent)? {",
-   "new": "if !self.may_lock(intent)? {"
+   "old": "                    if known.is_none()\n                        && (self",
+   "new": "                    if true\n                        && (self"
   },
   {
    "id": "RF19 a first package below what the node asks for",
    "file": "src/runtime.rs",
-   "old": "\n                .max(asked.unwrap_or(0)),",
-   "new": ","
+   "old": "\n            .max(asked.unwrap_or(0));",
+   "new": ";"
   },
   {
    "id": "RF20 a refund past 2038",

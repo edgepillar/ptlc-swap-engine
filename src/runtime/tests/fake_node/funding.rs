@@ -11,7 +11,10 @@ use super::{
     *,
 };
 use crate::{
-    runtime::funding::{RefundError, refund_by_hand},
+    runtime::{
+        bump::Bump,
+        funding::{RefundError, refund_by_hand},
+    },
     session::{tests::bitcoin_swap::bitcoin_agreement, v1b},
 };
 
@@ -26,13 +29,13 @@ struct Funder {
 }
 
 impl Funder {
-    /// Her wallet makes a funding that pays 2,000 sat, with 3,000 sat of
+    /// Her wallet makes a funding that pays 2,000 sat, with 30,000 sat of
     /// change, after `change`.
     fn new(change: impl FnOnce(&mut Transaction)) -> Self {
         let (mut swap, core) = swap_on_core(bitcoin_agreement(), false, 1_800_000_000 - 3_000);
         let mut funding: Transaction = bitcoin::consensus::deserialize(&swap.funding).unwrap();
         funding.output.push(TxOut {
-            value: Amount::from_sat(3_000),
+            value: Amount::from_sat(30_000),
             script_pubkey: ScriptBuf::from_bytes([&[0x51, 32][..], &[7; 32]].concat()),
         });
         change(&mut funding);
@@ -42,7 +45,7 @@ impl Funder {
         swap.alice_may_fund(at);
         {
             let mut core = core.lock().unwrap();
-            let coin = swap.agreement.bitcoin.amount_sat + 5_000;
+            let coin = swap.agreement.bitcoin.amount_sat + 32_000;
             core.coins.insert(funding.input[0].previous_output, coin);
             core.wallet_funding = Some(swap.funding.clone());
         }
@@ -70,6 +73,25 @@ impl Funder {
         let outcome = alice.round(now).map(|_| ());
         self.notes.extend(notes(alice));
         outcome.map_err(|error| error.to_string())
+    }
+
+    /// The wallet puts another transaction in the place of the one that it has
+    /// in the mempool, as `change` makes it.
+    fn replace(&self, change: impl FnOnce(&mut Transaction)) -> Txid {
+        let mut core = self.core();
+        let mut other = core.mempool.values().next().unwrap().clone();
+        let old = other.compute_txid();
+        change(&mut other);
+        core.accept(&other, None).unwrap();
+        assert!(!core.mempool.contains_key(&old));
+        other.compute_txid()
+    }
+
+    /// What her process says in a round at `second`.
+    fn says(&mut self, second: i64) -> String {
+        self.notes.clear();
+        let _ = self.round(second);
+        self.notes.join("\n")
     }
 
     /// Mine until the median time past is over the locktime.
@@ -178,18 +200,9 @@ fn a_funding_that_the_wallet_replaced_is_refunded_by_hand() {
     let mut alice = Funder::new(|_| ());
     alice.round(0).unwrap();
     let old = Txid::from_byte_array(alice.swap.txid);
-    let new = {
-        let mut core = alice.core();
-        let mut other = core.mempool[&old].clone();
-        other.output[1].value = Amount::from_sat(1_000);
-        core.accept(&other, None).unwrap();
-        assert!(!core.mempool.contains_key(&old));
-        other.compute_txid()
-    };
+    let new = alice.replace(|other| other.output[1].value = Amount::from_sat(1_000));
     for second in [100, 200, 300] {
-        alice.notes.clear();
-        let _ = alice.round(second);
-        let said = alice.notes.join("\n");
+        let said = alice.says(second);
         let short = &old.to_string()[..12];
         let expected = format!(
             "the wallet has put {new} in the place of the funding transaction {short}. This swap \
@@ -235,30 +248,155 @@ fn a_funding_that_the_wallet_replaced_is_refunded_by_hand() {
     assert!(matches!(spent, RefundError::NotUnspent(_)), "{spent}");
 }
 
-/// The wallet spent the coins of the funding for something else.
+/// The wallet spent the coins of the funding for something else. That nothing
+/// is locked is so once a reorganization cannot bring the funding back.
 #[test]
 fn a_funding_that_was_replaced_by_none_locks_nothing() {
     let mut alice = Funder::new(|_| ());
     alice.round(0).unwrap();
-    let other = {
-        let mut core = alice.core();
-        let mut other = core.mempool.values().next().unwrap().clone();
+    let other = alice.replace(|other| {
         other.output.remove(0);
-        core.accept(&other, None).unwrap();
-        other.compute_txid()
-    };
-    alice.notes.clear();
-    let _ = alice.round(100);
-    let said = alice.notes.join("\n");
-    assert!(
-        said.contains(&format!(
-            "in {other}, which does not pay this swap: none of"
-        )),
-        "{said}"
-    );
+    });
+    let what = format!("in {other}, which locks nothing in this swap. ");
+    let locked = "one of this party's bitcoin is locked";
+    // In the mempool, in a block, and two deep, as the agreement asks.
+    for (second, says) in [
+        (100, format!("Once that is 2 blocks deep, n{locked}")),
+        (200, format!("Once that is 2 blocks deep, n{locked}")),
+        (300, format!("N{locked}")),
+    ] {
+        let said = alice.says(second);
+        assert!(said.contains(&format!("{what}{says}")), "{second} {said}");
+        let at = alice.at + second;
+        alice.core().mine(at);
+    }
     alice.pass_the_locktime();
     let error = alice.refund(Some(other), None).unwrap_err();
     assert!(matches!(error, RefundError::NotThisSwap(_)), "{error}");
+}
+
+/// The wallet names every transaction that ever spent the funding's coins.
+/// Only one that the node has counts. Here Alice bumps her funding twice.
+#[test]
+fn a_funding_that_was_bumped_twice_is_named_right() {
+    let mut before = 0;
+    for run in 0..8 {
+        let mut alice = Funder::new(|_| ());
+        alice.round(0).unwrap();
+        let less =
+            |by| move |other: &mut Transaction| other.output[1].value -= Amount::from_sat(by);
+        let first = alice.replace(less(2_000 + run));
+        let second = alice.replace(less(5_000));
+        // The wallet lists the two by their txids.
+        before += i32::from(first < second);
+        let at = alice.at + 200;
+        for confirmed in [false, true] {
+            if confirmed {
+                alice.core().mine(at);
+            }
+            let said = alice.says(300);
+            assert!(said.contains(&format!("has put {second} in")), "{said}");
+            assert!(!said.contains(&first.to_string()), "{said}");
+        }
+        alice.pass_the_locktime();
+        alice.refund(Some(second), None).unwrap();
+    }
+    assert!(before > 0 && before < 8, "{before}");
+}
+
+/// Before the swap, the wallet gave up a payment (`abandontransaction`), and
+/// the funding spends the same coin. Then the node's mempool fills up, and the
+/// funding leaves it. Other nodes keep it, and a miner can still take it.
+#[test]
+fn a_payment_that_was_given_up_takes_no_place() {
+    let mut alice = Funder::new(|_| ());
+    alice.round(0).unwrap();
+    {
+        let mut core = alice.core();
+        let mut given_up = core.mempool.values().next().unwrap().clone();
+        given_up.output.remove(0);
+        core.wallet_transactions
+            .insert(given_up.compute_txid(), given_up);
+        core.minimum = 100_000;
+        core.evict();
+        assert!(core.mempool.is_empty());
+    }
+    let said = alice.says(100);
+    assert!(!said.contains("is locked"), "{said}");
+    // She goes on sending it.
+    alice.core().minimum = 1_000;
+    let _ = alice.round(200);
+    let funding = Txid::from_byte_array(alice.swap.txid);
+    assert!(alice.core().mempool.contains_key(&funding));
+}
+
+/// What her wallet put in the funding's place may lock another amount, more
+/// than one, or be larger than a message to Bob. It is Alice's all the same:
+/// the largest output first.
+#[test]
+fn whatever_is_locked_in_the_swap_can_be_refunded() {
+    fn twice(other: &mut Transaction, first: u64, second: u64) {
+        other.output[1] = other.output[0].clone();
+        other.output[0].value = Amount::from_sat(first);
+        other.output[1].value = Amount::from_sat(second);
+    }
+    type Change = fn(&mut Transaction);
+    let cases: [(Change, &[u64]); 5] = [
+        (
+            |other| other.output[0].value -= Amount::from_sat(4_000),
+            &[96_000],
+        ),
+        (
+            |other| {
+                other.output[1].value -= Amount::from_sat(20_000);
+                other.input[0].witness = Witness::from_slice(&[vec![1; v1b::MAX_FUNDING_BYTES]]);
+            },
+            &[100_000],
+        ),
+        (|other| twice(other, 100_000, 20_000), &[100_000, 20_000]),
+        (|other| twice(other, 20_000, 100_000), &[100_000, 20_000]),
+        // The first is too small to pay for a refund.
+        (|other| twice(other, 400, 99_000), &[99_000]),
+    ];
+    for (change, locked) in cases {
+        let mut alice = Funder::new(|_| ());
+        alice.round(0).unwrap();
+        let new = alice.replace(change);
+        let at = alice.at + 200;
+        alice.core().mine(at);
+        let said = alice.says(300);
+        assert!(said.contains(&format!("has put {new} in")), "{said}");
+        alice.pass_the_locktime();
+        let at = i64::from(alice.swap.agreement.bitcoin.locktime) + 100;
+        for amount in locked {
+            let refund = alice.refund(Some(new), None).unwrap();
+            let paid = alice.core().mempool[&refund].output[0].value.to_sat();
+            assert_eq!(paid, amount - 1_000);
+            alice.core().mine(at);
+        }
+        let error = alice.refund(Some(new), None).unwrap_err();
+        assert!(
+            matches!(error, RefundError::NotUnspent(_) | RefundError::Fee(_)),
+            "{error}"
+        );
+    }
+}
+
+/// Alice asked for a bump of her refund, and her wallet is locked again after
+/// it replaced the funding. She reads about that all the same.
+#[test]
+fn a_locked_wallet_hides_no_replacement() {
+    let mut alice = Funder::new(|_| ());
+    alice.round(0).unwrap();
+    alice.alice.as_mut().unwrap().bump_spends(Bump {
+        after: 600,
+        feerate: 10,
+        max_fee_sat: 49_500,
+    });
+    let new = alice.replace(|other| other.output[1].value -= Amount::from_sat(5_000));
+    alice.core().locked = true;
+    let said = alice.says(100);
+    assert!(said.contains(&format!("has put {new} in")), "{said}");
 }
 
 /// By hand, Alice can also refund the funding that her session knows.

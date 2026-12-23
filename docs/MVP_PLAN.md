@@ -187,7 +187,7 @@ Block hashes are computed with core `nom_send`. A parity test also compares comp
 The engine calls `bitcoind` over JSON-RPC with cookie authentication:
 - **Node:** `getnetworkinfo` for the release, and `getindexinfo` for the transaction index.
 - **Chain:** `getblockchaininfo`, `getblockcount`, `getbestblockhash`, `getblockhash`, `getblockheader` and `getblock`.
-- **Transactions:** `getrawtransaction`, `gettxout`, and `gettxspendingprevout` and `getmempoolentry` for a bump child already in the mempool.
+- **Transactions:** `getrawtransaction`, `gettxout`, `gettxspendingprevout` and `getmempoolentry` for a bump child already in the mempool, and `getblockheader` for the blocks that are left before a refund.
 - **Sending:** `sendrawtransaction`, and `submitpackage` for a spend with its child.
 - **Fees:** `estimatesmartfee`, and `getmempoolinfo` for the feerate from which on the node takes a transaction.
 - **Wallet:** Alice funds her output with `createrawtransaction`, `fundrawtransaction` and `signrawtransactionwithwallet`, and `lockunspent` gives the coins of a failed funding back. `gettransaction` says what took a funding's place. A party's bump child takes its change address from `getrawchangeaddress` and is signed by the wallet too; `getwalletinfo` says until when that is unlocked, and `loadwallet` loads it. PSBT funding from an external wallet comes later.

@@ -58,7 +58,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    btc::{BitcoinClient, BitcoinRpcError, FeeLimit},
+    btc::{BitcoinClient, BitcoinRpcError, BlockHeader, ChainInfo, FeeLimit},
     http::HttpError,
     nom::{
         Address, Hash, PTLC_CONTRACT, ZNN,
@@ -510,9 +510,11 @@ pub struct Runtime<T: Transport> {
     /// confirms; a child the node refuses does not take another address
     /// from the wallet next round.
     bump_output: Option<bitcoin::ScriptBuf>,
-    /// The step of the bump that this run took last, or found in the
-    /// mempool.
+    /// Where the climb of the bump stands.
     climb: Option<bump::Step>,
+    /// The Bitcoin node's newest headers, for the time that Bob's claim has
+    /// left.
+    headers: Vec<BlockHeader>,
     /// The Bitcoin node's newest block, watched for the sake of a bump.
     tip: Option<bump::TipWatch>,
     /// When this process made the runtime.
@@ -713,6 +715,7 @@ impl<T: Transport> Runtime<T> {
             receiving: None,
             bump_output: None,
             climb: None,
+            headers: Vec::new(),
             tip: None,
             started: Instant::now(),
             receive_misses: 0,
@@ -1255,6 +1258,39 @@ impl<T: Transport> Runtime<T> {
         ))
     }
 
+    /// How many more blocks can take Bob's claim before Alice's refund, which
+    /// is locked until `locktime`, can be in one. A header does not change, so
+    /// each is read once.
+    fn blocks_left(
+        &mut self,
+        chain: &ChainInfo,
+        locktime: i64,
+        regtest: bool,
+    ) -> Result<u64, RuntimeError> {
+        let node = self.nodes.bitcoin_on_chain()?;
+        let mut newest = Vec::new();
+        let mut next = Some(chain.best.clone().ok_or(BitcoinRpcError::Response)?);
+        while let Some(hash) = next.take_if(|_| newest.len() < bump::MEDIAN_OF) {
+            let known = self.headers.iter().find(|header| header.hash == hash);
+            let header = match known {
+                Some(header) => header.clone(),
+                None => node.header(&hash)?,
+            };
+            next = header.previous.clone();
+            newest.push(header);
+        }
+        self.headers = newest;
+        let times: Vec<i64> = self.headers.iter().map(|header| header.time).collect();
+        // Regtest's blocks come as fast as someone mines them.
+        let spacing = match times.as_slice() {
+            [newest, .., oldest] if regtest => {
+                ((newest - oldest) / (times.len() as i64 - 1)).clamp(1, bump::BLOCK)
+            }
+            _ => bump::BLOCK,
+        };
+        Ok(bump::blocks_left(&times, locktime, spacing))
+    }
+
     /// Bump our spend `txid` with a child once a step of the policy is due,
     /// unless a child already lifts it far enough.
     fn bump_spend(
@@ -1280,10 +1316,6 @@ impl<T: Transport> Runtime<T> {
             None => true,
             Some(_) => return Ok(()),
         };
-        // The wait for the first step counts from the journaled preparation,
-        // so a restart does not begin it again. A spend the node refuses on
-        // its own gains nothing from waiting: it goes out with its child at
-        // once.
         let Some(prepared_at) = self
             .journal
             .prepared_sends()
@@ -1293,7 +1325,6 @@ impl<T: Transport> Runtime<T> {
         else {
             return Ok(());
         };
-        let first_due = packaged || now - prepared_at >= policy.after;
         // The node may have come back only since the last round. On regtest a
         // new block comes only when someone mines one.
         let at = self.watch_tip(now);
@@ -1302,20 +1333,13 @@ impl<T: Transport> Runtime<T> {
         let (fee_sat, locktime) = (leg.fee_sat, i64::from(leg.locktime));
         let regtest = leg.network.is_regtest();
         if !regtest && !self.tip.as_ref().is_some_and(|tip| tip.settled(at)) {
-            if first_due || self.climb.is_some() {
+            let climbs = self.climb.is_some_and(|step| step.child);
+            if packaged || climbs || now - prepared_at >= policy.after {
                 self.notes.push(format!(
                     "not bumping {intent:?} yet: the Bitcoin node may still be catching up, and \
                      the network may have confirmed it"
                 ));
             }
-            return Ok(());
-        }
-        let node = self.nodes.bitcoin_on_chain()?;
-        let chain = node.chain_info()?;
-        // A node whose transaction index lags reports a confirmed spend as
-        // unknown. Its output in the chain tells: a confirmed spend needs no
-        // child.
-        if packaged && !node.output_spent(txid, 0)? {
             return Ok(());
         }
         let review = || RuntimeError::BitcoinTransaction(BitcoinError::Review);
@@ -1327,31 +1351,62 @@ impl<T: Transport> Runtime<T> {
         let spend: Transaction = deserialize(&bytes).map_err(|_| review())?;
         let spend_txid = spend.compute_txid();
         // The claim and the refund each have one output, to this party.
-        let ([output], true) = (spend.output.as_slice(), spend_txid.to_byte_array() == *txid)
-        else {
+        let ([input], [output], true) = (
+            spend.input.as_slice(),
+            spend.output.as_slice(),
+            spend_txid.to_byte_array() == *txid,
+        ) else {
             return Err(review());
         };
+        let node = self.nodes.bitcoin_on_chain()?;
+        // A node whose transaction index lags, or is being built, reports a
+        // confirmed spend as unknown. The funding's output tells: once a
+        // block spends it, no child helps.
+        let funding = input.previous_output;
+        if packaged && node.output_spent(&funding.txid.to_byte_array(), funding.vout)? {
+            return Ok(());
+        }
+        let chain = node.chain_info()?;
         let (value, parent_vsize) = (output.value.to_sat(), spend.vsize() as u64);
-        let (mut paid, mut lifted) = (0, None);
+        let alone = bump::package_feerate(parent_vsize, fee_sat, 0, 0);
+        let mut child = None;
         if !packaged
             && let Some(existing) = node.mempool_spender(txid, 0)?
-            && let Some(child) = node.raw_transaction(&existing)?
-            && let Ok(child) = deserialize::<Transaction>(&child)
-            && let Some(fee) = bump::fee_of_child(&child, spend_txid, 0, value)
+            && let Some(bytes) = node.raw_transaction(&existing)?
+            && let Ok(found) = deserialize::<Transaction>(&bytes)
+            && let Some(fee) = bump::fee_of_child(&found, spend_txid, 0, value)
         {
-            let feerate = bump::package_feerate(parent_vsize, fee_sat, child.vsize() as u64, fee);
-            (paid, lifted) = (fee, Some(feerate));
-            // A child of an earlier run: the climb goes on from there.
-            if self.climb.is_none_or(|step| step.feerate < feerate) {
-                let since = node.in_mempool_since(&existing).unwrap_or(now);
-                let later = chain.time.is_none_or(|time| time > since);
-                self.climb = Some(bump::Step {
-                    feerate,
-                    since,
-                    height: (!later).then_some(chain.blocks),
-                });
-            }
+            let vsize = found.vsize() as u64;
+            let lifted = bump::package_feerate(parent_vsize, fee_sat, vsize, fee);
+            child = Some((existing, fee, lifted));
         }
+        // After a start, the mempool says where the climb stands: with a
+        // child of an earlier run, or one that the user sent, or with the
+        // spend alone. That one waits from its journaled preparation, so that
+        // a restart does not begin the wait again.
+        let entered = |txid: &Hash| node.mempool_entry(txid).ok();
+        let mut last = match (self.climb, child) {
+            (last, Some((existing, _, lifted))) if last.is_none_or(|last| last.offer < lifted) => {
+                let entry = entered(&existing);
+                bump::Step {
+                    offer: lifted,
+                    child: true,
+                    since: entry.map_or(now, |(time, _)| time),
+                    height: Some(entry.map_or(chain.blocks, |(_, height)| height)),
+                }
+            }
+            (Some(last), _) => last,
+            (None, _) => bump::Step {
+                offer: alone,
+                child: false,
+                since: prepared_at,
+                height: Some(entered(txid).map_or(chain.blocks, |(_, height)| height)),
+            },
+        };
+        // Neither a clock that was set back, nor one of the node's that is
+        // ahead, stretches a step.
+        last.since = last.since.min(now);
+        self.climb = Some(last);
         // Size the child with a stand-in output of the same kind as the
         // wallet's change, so that a change address is used only for a
         // child that is signed.
@@ -1372,33 +1427,45 @@ impl<T: Transport> Runtime<T> {
         // claim.
         let asked = node.relay_fees().ok();
         let asked = asked.map(|fees| fees.least().div_ceil(1000));
-        // Alice can refund in the block after the one that takes the median
-        // time past over `L`. Her own refund has no such deadline.
-        let left = locktime - i64::from(chain.median_time);
-        let chances = policy.chances(left, if regtest { 0 } else { bump::BLOCK });
+        let base = policy
+            .feerate
+            .max(estimate.unwrap_or(0))
+            .max(asked.unwrap_or(0));
+        // A spend the node refuses on its own gains nothing from waiting: it
+        // goes out with its child at once. If its price is not what the node
+        // refuses, only a higher one is left to try.
+        if packaged && !last.child {
+            last.since = now - policy.after;
+            last.height = (base > alone).then_some(chain.blocks);
+        }
+        let most = feerate_with(fee_for(u64::MAX)?);
+        // Her own refund has no such deadline.
+        let blocks = match intent {
+            Intent::ClaimBitcoin => Some(self.blocks_left(&chain, locktime, regtest)?),
+            _ => None,
+        };
         let view = bump::View {
             now,
             height: chain.blocks,
-            first_due,
-            alone: bump::package_feerate(parent_vsize, fee_sat, 0, 0),
-            base: policy
-                .feerate
-                .max(estimate.unwrap_or(0))
-                .max(asked.unwrap_or(0)),
-            most: feerate_with(fee_for(u64::MAX)?),
-            chances: (intent == Intent::ClaimBitcoin).then_some(chances),
+            base,
+            most,
+            blocks,
         };
-        let Some(step) = policy.step(self.climb, &view) else {
-            return Ok(());
-        };
-        if lifted.is_some_and(|lifted| lifted >= step.feerate) {
+        let step = policy.step(last, &view);
+        let (paid, lifted) = child.map_or((0, alone), |(_, paid, lifted)| (paid, lifted));
+        if !step.child || !packaged && child.is_some() && lifted >= step.offer {
             return Ok(());
         }
-        let fee = fee_for(step.feerate)?;
-        // A replacement must pay more than the child it replaces, by at
-        // least the node's incremental relay fee for its own size: one sat
-        // per vbyte at most.
-        if paid > 0 && fee < paid + child_vsize {
+        // A replacement must pay more than the child it replaces, by at least
+        // the node's incremental relay fee for its own size: one sat per vbyte
+        // at most. A child that the user sent may be larger, and pay more at a
+        // lower feerate.
+        let replaces = if paid > 0 { paid + child_vsize } else { 0 };
+        let fee = fee_for(step.offer)?.max(replaces);
+        let offer = feerate_with(fee);
+        // Within its limit, a child may not lift the spend at all, or no more
+        // than the last one did.
+        if offer <= alone || fee > fee_for(u64::MAX)? {
             return Ok(());
         }
         let script = self.bump_output()?;
@@ -1408,37 +1475,30 @@ impl<T: Transport> Runtime<T> {
             &serialize(&unsigned),
             &[(*txid, 0, output.script_pubkey.as_bytes(), value)],
         )?;
-        // The wallet only adds the witness: the same inputs and outputs keep
-        // the txid, and a single key-path signature keeps the size the fee
-        // was set for.
-        let child: Transaction = deserialize(&signed).map_err(|_| review())?;
-        let witness = child.input.first().map(|input| &input.witness);
-        if child.compute_txid() != unsigned.compute_txid()
-            || witness.is_none_or(|witness| {
-                witness.len() != 1 || witness.nth(0).map(<[u8]>::len) != Some(64)
-            })
-        {
-            return Err(review());
-        }
+        let child = bump::signed_child(&unsigned, &signed).ok_or_else(review)?;
         let sent = if packaged {
             node.submit_package(&[&bytes, &signed])
         } else {
             node.send_raw(&signed, FeeLimit::Engine)
         };
-        // A step that the node refuses has failed without a block.
+        // Only a refusal says that the offer has failed. If the answer was
+        // lost, the node may have taken it.
         let height = match &sent {
-            Ok(()) => step.height.or(Some(chain.blocks)),
-            Err(_) => None,
+            Err(BitcoinRpcError::Rpc { .. }) => None,
+            _ => step.height.or(Some(chain.blocks)),
         };
-        self.climb = Some(bump::Step { height, ..step });
+        self.climb = Some(bump::Step {
+            offer,
+            height,
+            ..step
+        });
         sent?;
         let spend_name = match intent {
             Intent::RefundBitcoin => "refund",
             _ => "claim",
         };
         self.notes.push(format!(
-            "bumped the {spend_name} to {} sat/vB with child {} paying {fee} sat{}",
-            bump::package_feerate(parent_vsize, fee_sat, child.vsize() as u64, fee),
+            "bumped the {spend_name} to {offer} sat/vB with child {} paying {fee} sat{}",
             &child.compute_txid().to_string()[..12],
             if packaged { ", as a package" } else { "" },
         ));
@@ -1877,7 +1937,10 @@ impl<T: Transport> Runtime<T> {
                 // A funding that never left has locked nothing yet.
                 if commits {
                     let known = self.nodes.bitcoin()?.transaction_depth(&send.hash)?;
-                    if known.is_none() && !self.may_lock(intent)? {
+                    // Another transaction in its place keeps it out for good.
+                    if known.is_none()
+                        && (self.funding_was_replaced(&send.hash) || !self.may_lock(intent)?)
+                    {
                         return Ok(false);
                     }
                 }
@@ -2351,14 +2414,15 @@ impl<T: Transport> Runtime<T> {
         else {
             return;
         };
+        // First of all: this does not depend on whether she may lock now.
+        if self.funding_was_replaced(txid) {
+            return;
+        }
         let was_deep = self.watch.blocks.iter().any(|deep| deep.txid == *txid);
         if !was_deep
             && (self.nodes_answer(now).is_err()
                 || !matches!(self.may_lock(Intent::FundBitcoin), Ok(true)))
         {
-            return;
-        }
-        if self.funding_was_replaced(txid) {
             return;
         }
         self.notes.push(format!(

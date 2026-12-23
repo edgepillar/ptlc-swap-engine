@@ -10,11 +10,10 @@
 //! it is unconfirmed. Once `--bump-after` seconds (600 by default) have
 //! passed since it was prepared, the party's wallet spends the transaction's
 //! output with a child that lifts the pair to that feerate. Each later step
-//! doubles it, once a block has come that did not take the transaction. A
-//! transaction the node refuses on its own goes out with its child as a
-//! package. A child pays at most `--bump-max-sat`, by default half the
-//! output. The wallet named by `--bitcoin-wallet` must hold the key of the
-//! party's output.
+//! offers twice what has failed: what a block has passed over. A transaction
+//! the node refuses on its own goes out with its child as a package. A child
+//! pays at most `--bump-max-sat`, by default half the output. The wallet
+//! named by `--bitcoin-wallet` must hold the key of the party's output.
 //!
 //! `status` says where both legs stand, what the party does next, which
 //! chain sends it signed and until when each step is possible. It only

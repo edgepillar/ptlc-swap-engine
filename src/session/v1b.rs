@@ -109,6 +109,23 @@ pub fn funding_outpoint(agreement: &BitcoinAgreement, funding: &[u8]) -> Option<
     ))
 }
 
+/// Every output of a transaction that is locked in the agreement's contract,
+/// for whatever amount: its index and value, with the transaction's
+/// identifier. Alice can refund each of them, whether or not it is the one
+/// that both parties agreed on.
+pub fn locked_outputs(agreement: &BitcoinAgreement, transaction: &[u8]) -> Vec<(Hash, u32, u64)> {
+    let Ok(transaction) = deserialize::<Transaction>(transaction) else {
+        return Vec::new();
+    };
+    let script = agreement.contract().commitment().script_pubkey();
+    let txid = transaction.compute_txid().to_byte_array();
+    (0..)
+        .zip(&transaction.output)
+        .filter(|(_, output)| output.script_pubkey.as_bytes() == script)
+        .map(|(vout, output)| (txid, vout, output.value.to_sat()))
+        .collect()
+}
+
 fn outpoint(txid: &Hash, vout: u32) -> OutPoint {
     OutPoint::new(Txid::from_byte_array(*txid), vout)
 }
@@ -259,13 +276,31 @@ pub fn sign_refund(
     alice_secret: &[u8; 32],
     auxiliary: &[u8; 32],
 ) -> Result<Vec<u8>, BitcoinError> {
+    let (txid, vout) = funding_outpoint(agreement, funding).ok_or(BitcoinError::Funding)?;
+    sign_refund_of(
+        agreement,
+        funding,
+        &outpoint(&txid, vout),
+        alice_secret,
+        auxiliary,
+    )
+}
+
+/// [`sign_refund`] for `output` of any transaction, with its bytes: one of
+/// [`locked_outputs`], whose value `agreement` has to name as its amount.
+pub fn sign_refund_of(
+    agreement: &BitcoinAgreement,
+    funding: &[u8],
+    output: &OutPoint,
+    alice_secret: &[u8; 32],
+    auxiliary: &[u8; 32],
+) -> Result<Vec<u8>, BitcoinError> {
     let leg = &agreement.bitcoin;
     if x_only(alice_secret)? != leg.alice_key {
         return Err(BitcoinError::Key);
     }
-    let (txid, vout) = funding_outpoint(agreement, funding).ok_or(BitcoinError::Funding)?;
     let contract = agreement.contract();
-    let matched = funding_proof::match_output(&contract, outpoint(&txid, vout), funding, None)
+    let matched = funding_proof::match_output(&contract, *output, funding, None)
         .map_err(|_| BitcoinError::Funding)?;
     let previous = TxOut {
         value: Amount::from_sat(leg.amount_sat),
@@ -275,7 +310,7 @@ pub fn sign_refund(
         version: Version::TWO,
         lock_time: LockTime::from_consensus(leg.locktime),
         input: vec![TxIn {
-            previous_output: outpoint(&txid, vout),
+            previous_output: *output,
             script_sig: ScriptBuf::new(),
             sequence: REFUND_SEQUENCE,
             witness: Witness::new(),

@@ -2,7 +2,7 @@
 //! outage, a restart or a slow block, and with few blocks left.
 
 use bitcoin::{
-    Address, OutPoint, Transaction, Txid, absolute::LockTime, address::NetworkUnchecked,
+    Address, Amount, OutPoint, Transaction, Txid, absolute::LockTime, address::NetworkUnchecked,
     hashes::Hash as _,
 };
 
@@ -42,6 +42,9 @@ struct Claim {
     policy: Bump,
     /// What the claim leaves him before a bump.
     output: u64,
+    /// How far the clocks of his Bitcoin node and of his own are ahead.
+    node_ahead: i64,
+    bob_ahead: i64,
     bob: Option<Runtime<Mailbox>>,
     notes: Vec<String>,
 }
@@ -66,6 +69,8 @@ impl Claim {
             at,
             policy: policy(output),
             output,
+            node_ahead: 0,
+            bob_ahead: 0,
             bob: None,
             notes: Vec::new(),
         }
@@ -78,13 +83,13 @@ impl Claim {
     /// Set every clock to `second`.
     fn clock(&self, second: i64) {
         self.swap.node.lock().unwrap().now = (self.at + second) as u64;
-        self.core().now = self.at + second;
+        self.core().now = self.at + second + self.node_ahead;
     }
 
     /// One round of Bob's, who starts if he does not run.
     fn round(&mut self, second: i64) {
         self.clock(second);
-        let now = self.at + second;
+        let now = self.at + second + self.bob_ahead;
         if self.bob.is_none() {
             let mut bob = self.swap.start_at(Role::Bob, now).unwrap();
             bob.bump_spends(self.policy);
@@ -182,8 +187,9 @@ const fn child_for(feerate: u64) -> u64 {
 }
 
 /// Bob's node is away for hours, from the moment his claim is out. Nothing
-/// was tried meanwhile, so nothing has failed. He pays what he would have
-/// paid without the outage, 20 sat/vB, whatever is at stake.
+/// was tried meanwhile but the claim alone, at 6 sat/vB. He pays what he would
+/// have paid without the outage, whatever is at stake: 24 sat/vB, the second
+/// step, for a place that costs 20.
 #[test]
 fn an_outage_makes_no_bump_dearer() {
     for amount_sat in [200_000, 5_000_000] {
@@ -195,7 +201,7 @@ fn an_outage_makes_no_bump_dearer() {
             claim.run(100, outage);
             claim.core().down = false;
             claim.run(outage.max(100), outage + 6_000);
-            assert_eq!(claim.paid(), Some(child_for(20)), "{:#?}", claim.notes);
+            assert_eq!(claim.paid(), Some(child_for(24)), "{:#?}", claim.notes);
             // Every child of a run pays the same change output.
             assert_eq!(claim.asked("getrawchangeaddress"), 1);
         }
@@ -251,12 +257,14 @@ fn an_outage_does_not_make_a_refund_dearer() {
         let mut all = core.blocks.iter().flat_map(|block| &block.txdata);
         let child = all.find(|tx| tx.input[0].previous_output == output);
         let kept = child.unwrap().output[0].value.to_sat();
-        // 20 sat/vB for the refund of 138 vB and its child.
-        assert_eq!(199_000 - kept, 20 * (138 + 111) - 1_000, "{outage}");
+        // 28 sat/vB for the refund of 138 vB and its child: the refund alone
+        // pays 7, and the first child offered 14.
+        assert_eq!(199_000 - kept, 28 * (138 + 111) - 1_000, "{outage}");
     }
 }
 
-/// While no block comes, nothing says that the price is too low.
+/// While no block comes, nothing says that the price is too low. Only the
+/// least that the policy asks for goes by time alone.
 #[test]
 fn a_slow_block_makes_no_bump_dearer() {
     let mut claim = Claim::new(200_000);
@@ -279,55 +287,199 @@ fn a_slow_block_makes_no_bump_dearer() {
     assert_eq!(claim.paid(), Some(child_for(40)));
 }
 
+/// The claim alone pays more than the policy asks for, and more than the next
+/// block does. That block is slow, as more than every third one is.
+#[test]
+fn a_claim_that_pays_enough_needs_no_child() {
+    for (fee_sat, market) in [(5_000, 20), (10_000, 40), (20_000, 80)] {
+        for block in [500, 700, 9_000] {
+            let mut agreement = signet_agreement();
+            agreement.bitcoin.amount_sat = 200_000;
+            agreement.bitcoin.fee_sat = fee_sat;
+            let mut claim = Claim::with(agreement);
+            claim.core().market = market;
+            for second in (3..block).step_by(50) {
+                claim.round(second);
+            }
+            claim.mine(block);
+            assert_eq!(
+                claim.paid(),
+                Some(0),
+                "{fee_sat} {block} {:#?}",
+                claim.notes
+            );
+        }
+    }
+    // A block passes it over. Then it takes twice as much.
+    let mut agreement = signet_agreement();
+    agreement.bitcoin.amount_sat = 200_000;
+    agreement.bitcoin.fee_sat = 5_000;
+    let mut claim = Claim::with(agreement);
+    claim.core().market = 1_000;
+    claim.run(3, 1_000);
+    assert_eq!(claim.offers(), Some(62));
+}
+
+/// Bob allows less for a bump than what lifts his claim over what it pays
+/// alone. Such a child would be paid for nothing.
+#[test]
+fn a_child_that_lifts_nothing_is_not_sent() {
+    for (most, sent) in [(3_000, false), (3_432, false), (3_704, true)] {
+        let mut agreement = signet_agreement();
+        agreement.bitcoin.amount_sat = 1_000_000;
+        agreement.bitcoin.fee_sat = 5_000;
+        let mut claim = Claim::with(agreement);
+        claim.policy.max_fee_sat = most;
+        claim.core().market = 1_000;
+        claim.run(3, 2_000);
+        // 32 sat/vB for both is 8,704 sat.
+        let expected = if sent { 32 } else { 31 };
+        assert_eq!(claim.offers(), Some(expected), "{most} {:#?}", claim.notes);
+    }
+}
+
 /// A restart neither begins the climb again nor takes a step by itself: the
 /// child in the mempool says how far it is, and since when.
 #[test]
 fn a_restart_goes_on_where_the_climb_stood() {
     let mut claim = Claim::new(200_000);
     claim.core().market = 1_000;
-    claim.run(3, 1_300);
-    assert_eq!(claim.offers(), Some(20));
-    // The step began at the round after 1,200 seconds.
-    for (second, expected) in [(1_310, 20), (1_600, 20), (1_790, 20), (2_100, 20)] {
+    claim.run(3, 1_200);
+    assert_eq!(claim.offers(), Some(12));
+    // A block has passed that over. None has come since the next offer.
+    claim.round(1_203);
+    assert_eq!(claim.offers(), Some(24));
+    for second in [1_310, 1_600, 1_790, 2_100] {
         claim.bob = None;
-        claim.round(second);
         // Watched long enough to be sure that the node has caught up.
         for later in (second..second + 400).step_by(100) {
             claim.round(later);
         }
-        assert_eq!(claim.offers(), Some(expected), "{second}");
+        assert_eq!(claim.offers(), Some(24), "{second}");
     }
     claim.bob = None;
     claim.mine(2_500);
     claim.round(2_510);
-    assert_eq!(claim.offers(), Some(20));
+    assert_eq!(claim.offers(), Some(24));
     for second in [2_600, 2_700, 2_810] {
         claim.round(second);
     }
-    assert_eq!(claim.offers(), Some(40), "{:#?}", claim.notes);
+    assert_eq!(claim.offers(), Some(48), "{:#?}", claim.notes);
 }
 
-/// Bob pays more than his bump would, with a child of his own. The climb goes
-/// on from there.
+/// The clock of Bob's node is 40 minutes ahead of his own, and he starts again
+/// while a child waits. Or his own clock was an hour ahead, and is set right.
+/// Neither keeps the next offer back for longer than an offer stands.
+#[test]
+fn no_clock_holds_the_climb_up() {
+    let mut confirmed = Vec::new();
+    for (node_ahead, bob_ahead, restarts) in [(0, 0, true), (2_400, 0, true), (0, 3_600, false)] {
+        let mut claim = Claim::new(200_000);
+        (claim.node_ahead, claim.bob_ahead) = (node_ahead, bob_ahead);
+        claim.core().market = 40;
+        for second in (3..20_000).step_by(100) {
+            if second > 1_250 {
+                claim.bob_ahead = 0;
+            }
+            if restarts && second == 1_303 {
+                claim.bob = None;
+            }
+            claim.round(second);
+            if second % 600 < 100 {
+                claim.mine(second);
+            }
+            if claim.spent() {
+                confirmed.push(second);
+                break;
+            }
+        }
+    }
+    // In the second case, how long the child has waited is not known. In the
+    // third, the watch on the node begins again.
+    assert!(confirmed[1] <= confirmed[0] + 600, "{confirmed:?}");
+    assert!(confirmed[2] <= confirmed[0] + 600, "{confirmed:?}");
+    // The same right after he journaled the claim.
+    let mut claim = Claim::new(200_000);
+    claim.bob_ahead = 3_600;
+    claim.round(3);
+    claim.bob_ahead = 0;
+    claim.core().market = 1_000;
+    claim.run(103, 1_300);
+    assert_eq!(claim.offers(), Some(12), "{:#?}", claim.notes);
+}
+
+/// Bob's node builds its transaction index, and does not know the claim and
+/// the child that a block holds. It refuses both, which says nothing about
+/// their price. Then a reorganization brings them back to the mempool.
+#[test]
+fn a_claim_in_a_block_makes_no_bump_dearer() {
+    for index in [true, false] {
+        let mut claim = Claim::new(200_000);
+        claim.core().index = index;
+        claim.core().market = 10;
+        for second in (3..703).step_by(100) {
+            claim.round(second);
+        }
+        assert_eq!(claim.offers(), Some(10));
+        claim.mine(704);
+        assert!(claim.spent());
+        for second in (803..3_103).step_by(100) {
+            claim.round(second);
+        }
+        {
+            let mut core = claim.core();
+            core.market = 1_000;
+            let tip = core.blocks.pop().unwrap();
+            for tx in &tip.txdata[1..] {
+                core.accept(tx, None).unwrap();
+            }
+            let time = core.now;
+            core.block(time, Vec::new());
+            core.block(time, Vec::new());
+        }
+        claim.round(3_103);
+        claim.round(3_104);
+        // One step, for the blocks that came meanwhile.
+        assert_eq!(claim.offers(), Some(20), "{index} {:#?}", claim.notes);
+    }
+}
+
+/// Bob pays more than his bump would, with a child of his own: one as large as
+/// his bump's, or one with ten outputs. The climb goes on from there. To take
+/// the place of the larger one, a child has to pay more than that in all.
 #[test]
 fn a_child_that_bob_sent_himself_counts() {
-    let mut claim = Claim::new(200_000);
-    claim.core().market = 90;
-    claim.run(3, 700);
-    assert_eq!(claim.offers(), Some(10));
-    let fee = child_for(80);
-    {
-        let mut core = claim.core();
-        let parent = core.spender(claim.funding()).unwrap();
-        let child = core.spender(OutPoint::new(parent, 0)).unwrap();
-        let mut child = core.mempool[&child].clone();
-        child.output[0].value = bitcoin::Amount::from_sat(claim.output - fee);
-        core.accept(&child, None).unwrap();
+    for (outputs, next) in [(1_u64, 160), (10, 194)] {
+        let mut claim = Claim::new(200_000);
+        claim.core().market = 90;
+        claim.run(3, 800);
+        assert_eq!(claim.offers(), Some(12));
+        let own = {
+            let mut core = claim.core();
+            let parent = core.spender(claim.funding()).unwrap();
+            let child = core.spender(OutPoint::new(parent, 0)).unwrap();
+            let mut child = core.mempool[&child].clone();
+            child.output = vec![child.output[0].clone(); outputs as usize];
+            let vsize = child.vsize() as u64;
+            let kept = claim.output - (80 * (CLAIM + vsize) - 1_000);
+            for output in &mut child.output {
+                output.value = Amount::from_sat(kept / outputs);
+            }
+            child.output[0].value += Amount::from_sat(kept % outputs);
+            assert_eq!(vsize, 111 + 43 * (outputs - 1));
+            core.accept(&child, None).unwrap();
+            child
+        };
+        // His stands until a block has passed it over.
+        for second in [900, 1_100, 1_200, 1_500] {
+            claim.round(second);
+            assert!(claim.core().mempool.contains_key(&own.compute_txid()));
+        }
+        claim.mine(1_500);
+        claim.run(1_600, 2_500);
+        let paid = claim.paid().unwrap();
+        assert_eq!((paid + 1_000) / BOTH, next, "{outputs} {:#?}", claim.notes);
     }
-    claim.run(800, 1_300);
-    assert_eq!(claim.offers(), Some(80));
-    claim.run(1_300, 6_000);
-    assert_eq!(claim.paid(), Some(child_for(160)), "{:#?}", claim.notes);
 }
 
 /// The mempool is full, and the node does not say from which price on it
@@ -352,22 +504,104 @@ fn a_step_that_the_node_refuses_waits_for_no_block() {
     assert_eq!(offers[13..], [Some(20); 27], "{:#?}", claim.notes);
 }
 
-/// On regtest a block comes when someone mines one, so its average time says
-/// nothing of how many are left.
+/// The claim pays more than the policy asks for, and the node refuses it all
+/// the same, without a word on what it takes. Only more is left to try.
 #[test]
-fn few_minutes_left_are_many_blocks_on_regtest() {
-    let mut agreement = bitcoin_agreement();
-    // From 10 sat/vB, all that a claim of one bitcoin may pay is sixteen
-    // steps away, and Alice can refund in little more than two hours. At a
-    // block every ten minutes, the first step would be 20.
-    agreement.bitcoin.amount_sat = 100_000_000;
+fn a_claim_that_is_refused_at_a_good_price_offers_more() {
+    let mut agreement = signet_agreement();
+    agreement.bitcoin.amount_sat = 200_000;
+    agreement.bitcoin.fee_sat = 2_000;
     let mut claim = Claim::with(agreement);
-    claim.policy.after = 60;
-    claim.core().market = 1_000;
-    for second in [3, 40, 63] {
+    claim.core().silent = Some("getmempoolinfo");
+    claim.core().minimum = 20_000;
+    for second in (3..503).step_by(100) {
         claim.round(second);
     }
-    assert_eq!(claim.offers(), Some(10));
+    // 12 sat/vB alone.
+    assert_eq!(claim.offers(), Some(24), "{:#?}", claim.notes);
+}
+
+/// Bob's node is away until about `blocks` before Alice can refund, and
+/// nothing takes his claim. Returns when it is back.
+fn late(amount_sat: u64, blocks: i64) -> (Claim, i64) {
+    let mut claim = Claim::new(amount_sat);
+    claim.core().market = 10_000_000;
+    claim.round(3);
+    claim.core().down = true;
+    let back = claim.deadline() - 600 * blocks;
+    let back = back - back % 600 + 100;
+    claim.run(100, back);
+    claim.core().down = false;
+    (claim, back)
+}
+
+/// With few blocks left, an offer gets its share of the way once. Neither a
+/// restart nor a minimum that stays below it gives it another one, and an
+/// answer of the node's that is lost is no refusal.
+#[test]
+fn an_offer_that_stands_is_not_raised() {
+    for (amount_sat, blocks) in [(200_000, 2), (100_000_000, 2), (100_000_000, 4)] {
+        let (mut claim, back) = late(amount_sat, blocks);
+        let mut second = back;
+        // Watched for five minutes, then offered, and the answer is lost.
+        claim.core().mute = Some("sendrawtransaction");
+        for _ in 0..4 {
+            claim.round(second);
+            second += 100;
+        }
+        claim.core().mute = None;
+        let offer = claim.offers().unwrap();
+        assert!(offer > 10, "{:#?}", claim.notes);
+        for later in [2, 4, 6] {
+            claim.round(second + later);
+            assert_eq!(claim.offers(), Some(offer), "lost {amount_sat} {blocks}");
+        }
+        for minimum in [11, 15, offer - 1] {
+            second += 10;
+            claim.core().minimum = 1_000 * minimum;
+            claim.round(second);
+            assert_eq!(
+                claim.offers(),
+                Some(offer),
+                "{minimum} {amount_sat} {blocks}"
+            );
+        }
+        for start in 0..3 {
+            claim.bob = None;
+            for _ in 0..5 {
+                second += 100;
+                claim.round(second);
+            }
+            assert_eq!(claim.offers(), Some(offer), "{start} {amount_sat} {blocks}");
+        }
+    }
+}
+
+/// On regtest a block comes when someone mines one, here every two seconds.
+/// The few minutes until Alice can refund are many blocks then, and Bob's bump
+/// does not hurry. With a block every ten minutes, there would be few.
+#[test]
+fn few_minutes_left_are_many_blocks_on_regtest() {
+    for (apart, first) in [(2, 6), (600, 369)] {
+        let mut agreement = bitcoin_agreement();
+        // As `ptlc-swap terms` writes them for regtest.
+        agreement.bitcoin.amount_sat = 200_000;
+        agreement.timing.confirm = 40;
+        agreement.timing.skew = 10;
+        agreement.timing.alice_window = 90;
+        agreement.timing.btc_confirm = 30;
+        agreement.timing.btc_window = 60;
+        agreement.bitcoin.locktime = (agreement.nom.expiry + 140) as u32;
+        let mut claim = Claim::with(agreement);
+        let locktime = i64::from(claim.swap.agreement.bitcoin.locktime) - claim.at;
+        for block in 0..11 {
+            // The newest is over the locktime where they are far apart.
+            let newest = if apart == 2 { 2 } else { locktime + 5 * apart };
+            claim.mine(newest - apart * (10 - block));
+        }
+        claim.round(3);
+        assert_eq!(claim.offers(), Some(first), "{apart} {:#?}", claim.notes);
+    }
 }
 
 /// A policy without a wait means no bump at all.
@@ -403,7 +637,7 @@ fn an_index_that_is_being_built_stops_no_bump() {
         claim.core().market = 20;
         claim.core().spender_index = index;
         claim.run(3, 6_000);
-        assert_eq!(claim.paid(), Some(child_for(20)), "{index:?}");
+        assert_eq!(claim.paid(), Some(child_for(24)), "{index:?}");
     }
 }
 
@@ -437,6 +671,141 @@ fn a_climb_that_begins_late_takes_larger_steps() {
     }
 }
 
+/// The same with blocks that come at random, one every ten minutes on average,
+/// from when Bob's node is back half an hour, an hour or an hour and a half
+/// before the refund would open with regular ones. Alice refunds for all but a
+/// twentieth of the bitcoin as soon as she can. `PTLC_LATE_RUNS` sets how many
+/// runs there are of each.
+///
+/// Bob's engine watches the node for five minutes first. If the last block
+/// before the refund comes by then, no bump could have helped. Nor could one
+/// between two blocks that come at once, so it gets a round after each.
+#[test]
+fn no_late_climb_loses_the_bitcoin() {
+    let runs = std::env::var("PTLC_LATE_RUNS").map_or(4, |runs| runs.parse::<u64>().unwrap());
+    let mut unlucky = 0;
+    for left in [1_800, 3_600, 5_400] {
+        for seed in 1..=runs {
+            let mut dice = Dice::new(seed);
+            let mut gap = || {
+                let uniform = dice.roll(1, 1 << 40) as f64 / (1_u64 << 40) as f64;
+                (-600.0 * uniform.ln()).max(2.0) as i64
+            };
+            let mut claim = Claim::new(200_000);
+            claim.core().market = 300;
+            claim.round(3);
+            let refund = claim.refund(190_000);
+            let back = claim.deadline() - left;
+            let mut next = gap();
+            while next < back {
+                claim.mine(next);
+                next += gap();
+            }
+            let mut second = back;
+            let mut offers = Vec::new();
+            let mut last = 0;
+            while !claim.spent() {
+                while next <= second && !claim.spent() {
+                    // Refused while the refund is not valid yet.
+                    if claim.core().accept(&refund, None).is_err() {
+                        offers.push(claim.offers().unwrap_or(0));
+                        last = next;
+                    }
+                    claim.mine(next);
+                    if !claim.spent() {
+                        claim.round(next + 1);
+                    }
+                    next += gap();
+                }
+                if !claim.spent() {
+                    claim.round(second);
+                    second += 60;
+                }
+            }
+            if claim.paid().is_none() {
+                assert!(
+                    last <= back + 360,
+                    "{left} {seed}: back at +{back} s, the last block at +{last} s, {offers:?} {:#?}",
+                    claim.notes
+                );
+                unlucky += 1;
+            }
+        }
+    }
+    assert!(unlucky <= runs, "{unlucky} of {}", 3 * runs);
+}
+
+/// As late as that, Bob starts again, and the clock of his node is 40 minutes
+/// ahead of his own. The age of the child that he finds is no reason to wait.
+#[test]
+fn no_clock_costs_bob_the_bitcoin() {
+    for node_ahead in [0, 2_400] {
+        let mut claim = Claim::new(200_000);
+        claim.node_ahead = node_ahead;
+        claim.core().market = 60;
+        let refund = claim.refund(190_000);
+        let deadline = claim.deadline();
+        let start = deadline - deadline % 600 - 2_400;
+        claim.round(3);
+        for second in (603..start).step_by(600) {
+            claim.mine(second);
+        }
+        let mut restarted = false;
+        for second in (start..deadline + 3_000).step_by(100) {
+            claim.round(second);
+            if !restarted && claim.offers().is_some_and(|offer| offer > 6) {
+                restarted = true;
+                claim.bob = None;
+            }
+            if second % 600 < 100 {
+                let _ = claim.core().accept(&refund, None);
+                claim.mine(second);
+            }
+            if claim.spent() {
+                break;
+            }
+        }
+        assert!(
+            restarted && claim.paid().is_some(),
+            "{node_ahead} {:#?}",
+            claim.notes
+        );
+    }
+}
+
+/// Bob's wallet locks itself exactly when his engine allows it to. His node is
+/// away until half an hour before the locktime, and a place in a block costs
+/// most of what he allows. Alice can refund an hour after the locktime.
+#[test]
+fn a_wallet_that_is_unlocked_as_asked_stays_so_until_the_refund() {
+    let mut claim = Claim::new(200_000);
+    let locktime = i64::from(claim.swap.agreement.bitcoin.locktime);
+    let until = locktime + 3 * 3_600;
+    claim.core().unlocked_until = Some(until);
+    claim.round(3);
+    let bob = claim.bob.as_mut().unwrap();
+    assert_eq!(bob.spend_obstacle().unwrap(), None);
+    claim.core().market = 300;
+    let refund = claim.refund(190_000);
+    let over = locktime - claim.at;
+    let back = over - over % 600 - 1_800;
+    for second in (603..back).step_by(600) {
+        claim.mine(second);
+    }
+    for second in (back..over + 8_000).step_by(100) {
+        claim.core().locked = claim.at + second >= until;
+        claim.round(second);
+        if second % 600 < 100 {
+            let _ = claim.core().accept(&refund, None);
+            claim.mine(second);
+        }
+        if claim.spent() {
+            break;
+        }
+    }
+    assert!(claim.paid().is_some(), "{:#?}", claim.notes);
+}
+
 /// Alice's refund is in the mempool already, for more than the claim pays.
 /// Together with a child that pays more than both, the claim takes its
 /// place. Bob does not wait for a block to tell him that the first step was
@@ -468,10 +837,12 @@ fn bob_outbids_a_refund_that_is_in_the_mempool() {
 /// for a bump commits to nothing without such a wallet.
 #[test]
 fn a_bump_needs_a_wallet_that_can_do_all_of_it() {
-    const L: i64 = 1_800_010_800;
-    assert_eq!(i64::from(signet_agreement().bitcoin.locktime), L);
+    // Three hours after the locktime.
+    const OPENS: i64 = 1_800_021_600;
+    let locktime = i64::from(signet_agreement().bitcoin.locktime);
+    assert_eq!(locktime + 3 * 3_600, OPENS);
     type Change = fn(&mut Core);
-    let cases: [(&str, Change, Option<&str>); 9] = [
+    let cases: [(&str, Change, Option<&str>); 10] = [
         ("whole", |_| (), None),
         (
             "no change output",
@@ -499,12 +870,22 @@ fn a_bump_needs_a_wallet_that_can_do_all_of_it() {
             |core| core.locked = true,
             Some("does not: Bitcoin RPC error -13"),
         ),
+        // No bump takes such a signature: the child would be larger.
+        (
+            "signs with a leaf",
+            |core| core.in_a_leaf = true,
+            Some("does not: "),
+        ),
         (
             "locks itself too early",
-            |core| core.unlocked_until = Some(L - 1),
-            Some("locks itself at 2027-01-15 10:59:59 UTC, and has to be unlocked until"),
+            |core| core.unlocked_until = Some(OPENS - 1),
+            Some("locks itself at 2027-01-15 13:59:59 UTC, and has to be unlocked until"),
         ),
-        ("late enough", |core| core.unlocked_until = Some(L), None),
+        (
+            "late enough",
+            |core| core.unlocked_until = Some(OPENS),
+            None,
+        ),
         ("not loaded yet", |core| core.loaded = false, None),
         (
             "not there",
@@ -567,7 +948,7 @@ fn a_bump_loads_the_wallet_that_it_needs() {
     claim.run(3, 1_000);
     claim.core().loaded = false;
     claim.run(1_000, 6_000);
-    assert_eq!(claim.paid(), Some(child_for(20)), "{:#?}", claim.notes);
+    assert_eq!(claim.paid(), Some(child_for(24)), "{:#?}", claim.notes);
 }
 
 /// A random source for the storm.
@@ -624,6 +1005,7 @@ fn storm(seed: u64, weather: &Weather) {
     let alone = package_feerate(CLAIM, claim.swap.agreement.bitcoin.fee_sat, 0, 0);
     let mut highest = claim.policy.feerate.max(2 * alone);
     let (mut dropped, mut deep, mut second) = (0, 0, 3);
+    let mut lost_at = 0;
     while deep < 2 {
         if away <= second && dice.one_in(weather.outage.0) {
             away = second + dice.roll(60, weather.outage.1) as i64;
@@ -679,14 +1061,26 @@ fn storm(seed: u64, weather: &Weather) {
             ));
             if !spent {
                 highest = highest.max(market);
+                lost_at = 0;
+            } else if lost_at == 0 {
+                lost_at = second;
             }
         }
         deep = claim.core().depth_of_the_spend(claim.funding());
         second += 60;
         assert!(second < 200_000, "seed {seed}: {:#?}", claim.notes);
     }
-    let paid = claim.paid();
-    let paid = paid.unwrap_or_else(|| panic!("seed {seed}: lost, {:#?}", claim.notes));
+    let Some(paid) = claim.paid() else {
+        // His node was away, or had just come back, or he allowed too little.
+        let fee_sat = claim.swap.agreement.bitcoin.fee_sat;
+        let most = package_feerate(CLAIM, fee_sat, BOTH - CLAIM, claim.policy.max_fee_sat);
+        assert!(
+            lost_at <= away + 420 || lost_at <= stopped + 420 || highest > most,
+            "seed {seed}: lost at +{lost_at} s, {:#?}",
+            claim.notes
+        );
+        return;
+    };
     // One step above what was asked for, and one more for each time that the
     // claim got lost without a fault of its price. Near the deadline, any
     // price is due.

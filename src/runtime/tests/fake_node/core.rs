@@ -38,8 +38,8 @@ pub(super) struct Core {
     /// The block at height `n` is at index `n - 1`.
     pub(super) blocks: Vec<Block>,
     pub(super) mempool: BTreeMap<Txid, Transaction>,
-    /// When a transaction entered the mempool last.
-    pub(super) entered: BTreeMap<Txid, i64>,
+    /// When a transaction entered the mempool last, and at which height.
+    pub(super) entered: BTreeMap<Txid, (i64, usize)>,
     pub(super) now: i64,
     /// In sat/kvB.
     pub(super) floor: u64,
@@ -47,10 +47,15 @@ pub(super) struct Core {
     /// From which feerate on the next block takes a transaction, in sat/vB.
     pub(super) market: u64,
     pub(super) down: bool,
-    /// A method that the node does not answer.
+    /// A method that the node does not answer, and one that it carries out
+    /// before its answer is lost.
     pub(super) silent: Option<&'static str>,
+    pub(super) mute: Option<&'static str>,
     /// Whether the wallet is encrypted and locked.
     pub(super) locked: bool,
+    /// Whether the wallet holds the key of the party's output in a script
+    /// leaf only. Bitcoin Core signs all the same, and says `complete`.
+    pub(super) in_a_leaf: bool,
     /// Until when an encrypted wallet stays unlocked.
     pub(super) unlocked_until: Option<i64>,
     /// Whether the node has loaded the wallet, and whether it can.
@@ -108,7 +113,9 @@ impl Core {
             market: 1,
             down: false,
             silent: None,
+            mute: None,
             locked: false,
+            in_a_leaf: false,
             unlocked_until: None,
             loaded: true,
             wallet_file: true,
@@ -294,7 +301,7 @@ impl Core {
             self.wallet_transactions.insert(txid, tx.clone());
         }
         self.mempool.insert(txid, tx.clone());
-        self.entered.insert(txid, self.now);
+        self.entered.insert(txid, (self.now, self.blocks.len()));
     }
 
     fn package(&mut self, parent: &Transaction, child: &Transaction) -> Value {
@@ -478,7 +485,10 @@ impl Core {
             "getwalletinfo" if self.locked => json!({"unlocked_until": 0}),
             "getwalletinfo" => json!({"unlocked_until": self.unlocked_until}),
             "getmempoolentry" => match self.mempool.contains_key(&txid(0)) {
-                true => json!({"time": self.entered[&txid(0)]}),
+                true => {
+                    let (time, height) = self.entered[&txid(0)];
+                    json!({"time": time, "height": height})
+                }
                 false => return Err((-5, "Transaction not in mempool".to_owned())),
             },
             "getblockchaininfo" => {
@@ -495,7 +505,10 @@ impl Core {
             "getblockheader" => {
                 let at = (1..=height).find(|at| hash_at(*at) == text(0));
                 let at = at.ok_or((-5, "Block not found".to_owned()))?;
-                json!({"confirmations": height - at + 1, "height": at})
+                let header = self.blocks[at - 1].header;
+                let previous = (at > 1).then(|| header.prev_blockhash.to_string());
+                json!({"confirmations": height - at + 1, "height": at,
+                    "time": header.time, "previousblockhash": previous})
             }
             "getblock" => {
                 let at = (1..=height).find(|at| hash_at(*at) == text(0));
@@ -592,6 +605,11 @@ impl Core {
             "signrawtransactionwithwallet" if params[1].is_null() => {
                 json!({"complete": true, "hex": params[0]})
             }
+            "signrawtransactionwithwallet" if self.in_a_leaf => {
+                let mut tx: Transaction = deserialize_hex(&text(0)).unwrap();
+                tx.input[0].witness = Witness::from_slice(&[&[7; 64][..], &[1; 34], &[2; 33]]);
+                json!({"complete": true, "hex": serialize_hex(&tx)})
+            }
             "signrawtransactionwithwallet" => wallet_signed(&params[0]),
             "createrawtransaction" => json!("00"),
             "fundrawtransaction" => {
@@ -668,7 +686,11 @@ fn core_node(core: Arc<Mutex<Core>>) -> String {
             reader.read_exact(&mut body).unwrap();
             let request: Value = serde_json::from_slice(&body).unwrap();
             let method = request["method"].as_str().unwrap();
-            let (result, error) = match core.lock().unwrap().handle(method, &request["params"]) {
+            let outcome = core.lock().unwrap().handle(method, &request["params"]);
+            if core.lock().unwrap().mute == Some(method) {
+                continue;
+            }
+            let (result, error) = match outcome {
                 Ok(result) => (result, Value::Null),
                 Err((code, message)) => (Value::Null, json!({"code": code, "message": message})),
             };

@@ -128,11 +128,21 @@ impl From<HttpError> for BitcoinRpcError {
 pub struct ChainInfo {
     pub chain: String,
     pub blocks: u64,
+    /// The hash of the newest block.
+    pub best: Option<String>,
     pub median_time: u32,
-    /// The time in the newest block's header.
-    pub time: Option<i64>,
     /// The node is still in its initial block download.
     pub syncing: bool,
+}
+
+/// What the engine reads of a block's header.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockHeader {
+    pub hash: String,
+    /// The time that the miner wrote.
+    pub time: i64,
+    /// The block before it. The genesis block has none.
+    pub previous: Option<String>,
 }
 
 /// The hash of a block, as Bitcoin Core prints it. The runtime keeps it as
@@ -379,7 +389,10 @@ impl BitcoinClient {
                 .as_u64()
                 .and_then(|time| u32::try_from(time).ok())
                 .ok_or(BitcoinRpcError::Response)?,
-            time: info["time"].as_i64(),
+            best: match &info["bestblockhash"] {
+                Value::Null => None,
+                hash => Some(block_hash(hash)?),
+            },
             syncing: info["initialblockdownload"] == json!(true),
         })
     }
@@ -698,11 +711,27 @@ impl BitcoinClient {
         Ok(Some(txid.to_byte_array()))
     }
 
-    /// When a transaction entered the node's mempool, by the node's clock.
-    pub fn in_mempool_since(&self, txid: &Hash) -> Result<i64, BitcoinRpcError> {
-        self.call("getmempoolentry", json!([txid_text(txid)]))?["time"]
+    /// When a transaction entered the node's mempool, by the node's clock,
+    /// and the height of the chain then.
+    pub fn mempool_entry(&self, txid: &Hash) -> Result<(i64, u64), BitcoinRpcError> {
+        let entry = self.call("getmempoolentry", json!([txid_text(txid)]))?;
+        entry["time"]
             .as_i64()
+            .zip(entry["height"].as_u64())
             .ok_or(BitcoinRpcError::Response)
+    }
+
+    /// The header of block `hash`.
+    pub fn header(&self, hash: &str) -> Result<BlockHeader, BitcoinRpcError> {
+        let header = self.call("getblockheader", json!([hash, true]))?;
+        Ok(BlockHeader {
+            hash: hash.to_owned(),
+            time: header["time"].as_i64().ok_or(BitcoinRpcError::Response)?,
+            previous: match &header["previousblockhash"] {
+                Value::Null => None,
+                previous => Some(block_hash(previous)?),
+            },
+        })
     }
 
     /// A transaction's bytes, from the mempool or the transaction index.
@@ -1394,7 +1423,7 @@ mod tests {
     fn a_median_time_past_2_to_the_32_is_refused() {
         let info = |median: u64| {
             json!({"chain": "regtest", "blocks": 7, "mediantime": median,
-                "time": 1_765_300_900})
+                "bestblockhash": "ab".repeat(32)})
         };
         let syncing = json!({"chain": "signet", "blocks": 7, "mediantime": 1_765_300_000,
             "initialblockdownload": true});
@@ -1419,7 +1448,7 @@ mod tests {
                 chain: "regtest".to_owned(),
                 blocks: 7,
                 median_time: 1_765_300_000,
-                time: Some(1_765_300_900),
+                best: Some("ab".repeat(32)),
                 syncing: false,
             }
         );
@@ -1821,22 +1850,47 @@ mod tests {
     }
 
     #[test]
-    fn a_transaction_s_time_in_the_mempool_is_read() {
+    fn a_transaction_s_entry_in_the_mempool_is_read() {
+        let entry = |entry: Value| ("200 OK", result(entry));
         let (url, node) = scripted(vec![
-            ("200 OK", result(json!({"time": 1_765_300_000}))),
-            ("200 OK", result(json!({}))),
+            entry(json!({"time": 1_765_300_000, "height": 7})),
+            entry(json!({"height": 7})),
+            entry(json!({"time": 1_765_300_000})),
             rpc_error(NO_SUCH_TRANSACTION),
         ]);
         let client = client(&url);
-        assert_eq!(client.in_mempool_since(&[7; 32]).unwrap(), 1_765_300_000);
-        assert!(matches!(
-            client.in_mempool_since(&[7; 32]),
-            Err(BitcoinRpcError::Response)
-        ));
-        assert_eq!(
-            code(client.in_mempool_since(&[7; 32])),
-            Some(NO_SUCH_TRANSACTION)
-        );
+        let read = || client.mempool_entry(&[7; 32]);
+        assert_eq!(read().unwrap(), (1_765_300_000, 7));
+        for _ in 0..2 {
+            assert!(matches!(read(), Err(BitcoinRpcError::Response)));
+        }
+        assert_eq!(code(read()), Some(NO_SUCH_TRANSACTION));
+        node.join().unwrap();
+    }
+
+    #[test]
+    fn a_header_names_its_time_and_the_block_before() {
+        let before = "ab".repeat(32);
+        let header = |header: Value| ("200 OK", result(header));
+        let (url, node) = scripted(vec![
+            header(json!({"time": 1_765_300_000, "previousblockhash": before})),
+            header(json!({"time": 1_296_688_602})),
+            header(json!({"previousblockhash": before})),
+            header(json!({"time": 1_765_300_000, "previousblockhash": "ab"})),
+        ]);
+        let client = client(&url);
+        let read = || client.header("cd");
+        let expected = BlockHeader {
+            hash: "cd".to_owned(),
+            time: 1_765_300_000,
+            previous: Some(before.clone()),
+        };
+        assert_eq!(read().unwrap(), expected);
+        // The first block has none before it.
+        assert_eq!(read().unwrap().previous, None);
+        for _ in 0..2 {
+            assert!(matches!(read(), Err(BitcoinRpcError::Response)));
+        }
         node.join().unwrap();
     }
 

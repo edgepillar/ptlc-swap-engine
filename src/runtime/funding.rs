@@ -16,7 +16,7 @@
 
 use std::fmt;
 
-use bitcoin::{Transaction, consensus::deserialize};
+use bitcoin::{OutPoint, Transaction, Txid, consensus::deserialize};
 
 use super::{Runtime, RuntimeError, Transport, keystore, keystore::Keystore, nodes};
 use crate::{
@@ -50,7 +50,7 @@ pub enum RefundError {
     NoFunding,
     /// Neither the node nor the wallet has this transaction.
     Unknown(Hash),
-    /// This transaction has no output of the swap's amount to its contract.
+    /// This transaction locks nothing in the swap's contract.
     NotThisSwap(Hash),
     /// No block has the output unspent.
     NotUnspent(Hash),
@@ -106,7 +106,8 @@ impl<E: Into<RuntimeError>> From<E> for RefundError {
 }
 
 /// Pay the swap's bitcoin back to Alice, out of `funding` or, without one,
-/// out of her session's own funding. The refund pays `fee_sat`, or what the
+/// out of her session's own funding. If more than one output is locked there,
+/// it is the largest that is left. The refund pays `fee_sat`, or what the
 /// agreement says. Returns its txid. A later call with a higher fee replaces
 /// it while it waits.
 ///
@@ -146,12 +147,25 @@ pub fn refund_by_hand(
         .map_err(|_| RuntimeError::BitcoinTransaction(BitcoinError::Funding))?
         .compute_txid()
         .to_byte_array();
-    let (_, vout) =
-        v1b::funding_outpoint(&agreement, &bytes).ok_or(RefundError::NotThisSwap(txid))?;
+    // Whatever is locked there is hers: her wallet may have put another
+    // amount in the funding's place, or more of its coins than a message to
+    // Bob could hold.
+    let outputs = v1b::locked_outputs(&agreement, &bytes);
+    if outputs.is_empty() {
+        return Err(RefundError::NotThisSwap(txid));
+    }
+    let mut unspent = None;
+    for (_, vout, value) in outputs {
+        let larger = unspent.is_none_or(|(_, most)| most < value);
+        if larger && !node.output_spent(&txid, vout)? {
+            unspent = Some((vout, value));
+        }
+    }
+    let (vout, value) = unspent.ok_or(RefundError::NotUnspent(txid))?;
     let leg = &mut agreement.bitcoin;
-    leg.fee_sat = fee_sat.unwrap_or(leg.fee_sat);
+    (leg.amount_sat, leg.fee_sat) = (value, fee_sat.unwrap_or(leg.fee_sat));
     let least = v1b::refund_vsize(leg.locktime);
-    let most = leg.amount_sat - super::bump::DUST_SAT;
+    let most = value.saturating_sub(super::bump::DUST_SAT);
     if !(least..=most).contains(&leg.fee_sat) {
         return Err(RefundError::Fee(leg.fee_sat));
     }
@@ -160,12 +174,10 @@ pub fn refund_by_hand(
     if median <= locktime {
         return Err(RefundError::TooEarly(locktime, median));
     }
-    if node.output_spent(&txid, vout)? {
-        return Err(RefundError::NotUnspent(txid));
-    }
-    let refund = v1b::sign_refund(
+    let refund = v1b::sign_refund_of(
         &agreement,
         &bytes,
+        &OutPoint::new(Txid::from_byte_array(txid), vout),
         keys.bitcoin_secret(),
         &keystore::random()?,
     )
@@ -207,15 +219,12 @@ impl<T: Transport> Runtime<T> {
         agreement: &BitcoinAgreement,
         funding: &[u8],
     ) -> Result<(), RuntimeError> {
-        // Bob could not receive a larger one.
-        if funding.len() > v1b::MAX_FUNDING_BYTES {
-            return Err(RuntimeError::BitcoinTransaction(BitcoinError::Funding));
-        }
         if !keeps_its_txid(funding) {
             return Err(RuntimeError::Bitcoin(BitcoinRpcError::LegacyCoin));
         }
         // Once it is out, Alice has to pre-sign Bob's claim of it, or to
-        // refund it.
+        // refund it. Neither works for a funding too large for a message to
+        // Bob.
         let random = keystore::random()?;
         v1b::pre_sign_claim(agreement, funding, self.keys.bitcoin(), &random)
             .map_err(RuntimeError::BitcoinTransaction)?;
@@ -224,9 +233,12 @@ impl<T: Transport> Runtime<T> {
         Ok(())
     }
 
-    /// Whether Alice's wallet has another transaction in the place of her
-    /// funding `txid`, which the node does not know. Says so, and what she
-    /// can do.
+    /// Whether something of Alice's wallet took the place of her funding
+    /// `txid`, which her node does not know. Says so, and what she can do.
+    ///
+    /// The wallet also names what is in no block and no mempool: a
+    /// replacement that was replaced in turn, or a payment that she gave up
+    /// long ago. The funding can still be mined then.
     pub(super) fn funding_was_replaced(&mut self, txid: &Hash) -> bool {
         let Terms::V1b(agreement) = &self.terms else {
             return false;
@@ -234,29 +246,44 @@ impl<T: Transport> Runtime<T> {
         let Ok(node) = self.nodes.bitcoin() else {
             return false;
         };
-        let Ok(replacements) = node.wallet_replacements(txid) else {
+        let Ok(others) = node.wallet_replacements(txid) else {
             return false;
         };
-        let Some((other, _)) = replacements.first() else {
-            return false;
+        let alive: Vec<_> = others
+            .iter()
+            .filter_map(|(other, bytes)| {
+                let depth = node.transaction_depth(other).ok().flatten()?;
+                Some((txid_text(other), bytes, depth))
+            })
+            .collect();
+        let locks = |(_, bytes, _): &&(String, &Vec<u8>, u32)| {
+            !v1b::locked_outputs(agreement, bytes).is_empty()
         };
-        let pays =
-            |(_, bytes): &&(Hash, Vec<u8>)| v1b::funding_outpoint(agreement, bytes).is_some();
         let old = &txid_text(txid)[..12];
-        self.notes.push(match replacements.iter().find(pays) {
-            Some((other, _)) => format!(
-                "the wallet has put {} in the place of the funding transaction {old}. This swap \
-                 cannot go on, and nobody else can take the bitcoin. After {}, stop this process \
-                 and run `ptlc-swap refund --funding` with that txid",
-                txid_text(other),
+        let final_at = agreement.bitcoin.confirmations;
+        let note = if let Some((other, ..)) = alive.iter().find(locks) {
+            format!(
+                "the wallet has put {other} in the place of the funding transaction {old}. This \
+                 swap cannot go on, and nobody else can take the bitcoin. After {}, stop this \
+                 process and run `ptlc-swap refund --funding` with that txid",
                 utc(i64::from(agreement.bitcoin.locktime))
-            ),
-            None => format!(
-                "the wallet has spent the coins of the funding transaction {old} in {}, which \
-                 does not pay this swap: none of this party's bitcoin is locked",
-                txid_text(other)
-            ),
-        });
+            )
+        } else if let Some((other, _, depth)) = alive.iter().max_by_key(|(.., depth)| *depth) {
+            format!(
+                "the wallet spends the coins of the funding transaction {old} in {other}, which \
+                 locks nothing in this swap. {}",
+                if *depth >= final_at {
+                    "None of this party's bitcoin is locked".to_owned()
+                } else {
+                    format!(
+                        "Once that is {final_at} blocks deep, none of this party's bitcoin is locked"
+                    )
+                }
+            )
+        } else {
+            return false;
+        };
+        self.notes.push(note);
         true
     }
 }
