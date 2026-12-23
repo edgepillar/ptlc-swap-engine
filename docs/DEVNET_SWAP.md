@@ -1,6 +1,6 @@
 # Running a swap on local development networks
 
-`ptlc-swap` runs one side of a swap. Each side has its own process, keys, journal and node connections. Two profiles exist:
+`ptlc-swap` runs one side of a swap. Each side has its own process, keys, journal and node connections. `ptlc-swap help` lists its commands and options. Two profiles exist:
 - **v1a** swaps NoM for NoM.
 - **v1b** swaps NoM for Bitcoin, on Bitcoin Core regtest or signet.
 

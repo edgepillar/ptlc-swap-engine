@@ -1,26 +1,6 @@
 //! `ptlc-swap`: run one side of a v1a (NoM to NoM) or v1b (NoM to Bitcoin)
-//! swap on local development networks.
-//!
-//! ```text
-//! ptlc-swap keygen --dir D --role alice|bob --account-seed-file F [--bitcoin-address A]
-//!                  [--passphrase-file P]
-//! ptlc-swap card   --dir D
-//! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
-//! ptlc-swap accept --dir D --peer ALICE_CARD --expect LIMITS TRANSPORT
-//! ptlc-swap run    --dir D --rpc URL [--rpc-pin SHA256] TRANSPORT [--poll S] [--for S]
-//!                  (runs until the session is finished, or for S seconds at most)
-//!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE
-//!                   --bitcoin-wallet NAME]
-//!                  [--bump-feerate SAT_PER_VB [--bump-after S] [--bump-max-sat N]]
-//!                  [--min-unlock-price N]
-//!                  [--abort-after-records N | --abort-after-prepared SEND |
-//!                   --abort-after-message KIND]
-//! ptlc-swap status --dir D
-//! ptlc-swap recheck --dir D --rpc URL [--rpc-pin SHA256]
-//!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE]
-//! ptlc-swap devnet-seed --mnemonic-file F --index N --out FILE
-//! ptlc-swap devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N
-//! ```
+//! swap on local development networks. `help.txt`, which `ptlc-swap help`
+//! prints, lists the commands and their options.
 //!
 //! LIMITS is Bob's JSON file of what he will pay and receive, how long his
 //! funds may stay locked and how much time he needs to answer Alice's Unlock;
@@ -118,9 +98,9 @@ use ptlc_swap_engine::{
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
-const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status|recheck --dir DIR \
-                     [options], \
-                     or devnet-seed|devnet-fuse [options]";
+const USAGE: &str = "usage: ptlc-swap COMMAND [OPTIONS]. `ptlc-swap help` lists both.";
+/// What `ptlc-swap help` prints.
+const HELP: &str = include_str!("help.txt");
 
 type Failure = String;
 
@@ -135,6 +115,48 @@ const BITCOIN_NODE: &[&str] = &[
     "bitcoin-cookie",
     "bitcoin-wallet",
 ];
+
+/// The options that `command` takes, if there is such a command.
+fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
+    Some(match command {
+        "keygen" => &[&[
+            "dir",
+            "role",
+            "account-seed-file",
+            "bitcoin-address",
+            "passphrase-file",
+        ]],
+        "card" => &[&["dir", "passphrase-file"]],
+        "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
+        "accept" => &[
+            &["dir", "peer", "expect", "wait", "passphrase-file"],
+            TRANSPORT,
+        ],
+        "run" => &[
+            &[
+                "dir",
+                "poll",
+                "for",
+                "passphrase-file",
+                "bump-feerate",
+                "bump-after",
+                "bump-max-sat",
+                "min-unlock-price",
+                "abort-after-records",
+                "abort-after-prepared",
+                "abort-after-message",
+            ],
+            NOM_NODE,
+            BITCOIN_NODE,
+            TRANSPORT,
+        ],
+        "status" => &[&["dir"]],
+        "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
+        "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
+        "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
+        _ => return None,
+    })
+}
 
 fn fail(context: &str, error: impl std::fmt::Debug) -> Failure {
     format!("{context}: {error:?}")
@@ -991,45 +1013,14 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    let asks = |word: &String| matches!(word.as_str(), "--help" | "-h");
+    if command == "help" || arguments.iter().any(asks) {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     let result = Options::parse(rest).and_then(|options| {
-        let allowed: &[&[&str]] = match command.as_str() {
-            "keygen" => &[&[
-                "dir",
-                "role",
-                "account-seed-file",
-                "bitcoin-address",
-                "passphrase-file",
-            ]],
-            "card" => &[&["dir", "passphrase-file"]],
-            "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
-            "accept" => &[
-                &["dir", "peer", "expect", "wait", "passphrase-file"],
-                TRANSPORT,
-            ],
-            "run" => &[
-                &[
-                    "dir",
-                    "poll",
-                    "for",
-                    "passphrase-file",
-                    "bump-feerate",
-                    "bump-after",
-                    "bump-max-sat",
-                    "min-unlock-price",
-                    "abort-after-records",
-                    "abort-after-prepared",
-                    "abort-after-message",
-                ],
-                NOM_NODE,
-                BITCOIN_NODE,
-                TRANSPORT,
-            ],
-            "status" => &[&["dir"]],
-            "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
-            "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
-            "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
-            _ => return Err(USAGE.into()),
-        };
+        let allowed =
+            options_of(command).ok_or_else(|| format!("unknown command {command}. {USAGE}"))?;
         options.allow(allowed)?;
         options.requires("bump-after", "bump-feerate")?;
         options.requires("bump-max-sat", "bump-feerate")?;
@@ -1136,6 +1127,47 @@ mod tests {
                 .requires("bump-after", "bump-feerate")
                 .is_ok()
         );
+    }
+
+    /// The help names every command with its options, and no others.
+    #[test]
+    fn the_help_names_every_command_and_option() {
+        const COMMANDS: [&str; 9] = [
+            "keygen",
+            "card",
+            "offer",
+            "accept",
+            "run",
+            "status",
+            "recheck",
+            "devnet-seed",
+            "devnet-fuse",
+        ];
+        // A command starts its line, after two spaces.
+        let listed: Vec<&str> = HELP
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter(|line| line.starts_with(|letter: char| letter.is_ascii_lowercase()))
+            .filter_map(|line| line.split(' ').next())
+            .collect();
+        assert_eq!(listed, COMMANDS);
+        let mut taken: Vec<&str> = COMMANDS
+            .iter()
+            .flat_map(|command| options_of(command).unwrap().concat())
+            .collect();
+        let mut named: Vec<&str> = HELP
+            .split(|letter: char| !(letter.is_ascii_lowercase() || letter == '-'))
+            .filter_map(|word| word.strip_prefix("--"))
+            .collect();
+        for options in [&mut taken, &mut named] {
+            options.sort_unstable();
+            options.dedup();
+        }
+        assert_eq!(named, taken);
+        assert!(HELP.lines().all(|line| line.len() <= 80));
+        for word in ["help", "", "Run", "status "] {
+            assert!(options_of(word).is_none(), "{word}");
+        }
     }
 
     /// A keygen refused for its address or passphrase creates no session

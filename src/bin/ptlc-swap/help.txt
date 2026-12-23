@@ -1,0 +1,70 @@
+ptlc-swap runs one side of a swap: NoM tokens for NoM tokens (v1a), or NoM
+tokens for bitcoin (v1b). Local development networks and synthetic keys only.
+docs/DEVNET_SWAP.md takes both parties through a whole swap.
+
+COMMANDS
+
+All but the devnet commands need --dir D, the party's own session directory.
+
+  keygen --role alice|bob --account-seed-file F [--bitcoin-address A]
+      Make the directory with fresh keys, and print the card for the peer.
+      F holds the seed of the party's NoM account as 64 hex digits, and only
+      its owner may read it. v1b also needs A, a P2TR address of the party's
+      Bitcoin wallet.
+  card
+      Print the card again.
+  offer --peer BOB_CARD --terms TERMS
+      Alice: start a session with the terms in the JSON file TERMS.
+  accept --peer ALICE_CARD --expect LIMITS TRANSPORT [--wait S]
+      Bob: wait up to S seconds (120) for Alice's offer, and start a session
+      if it is within his own limits, the JSON file LIMITS.
+  run NODES TRANSPORT [OPTIONS]
+      Carry the swap out until it is finished. After a stop, go on with it.
+  status
+      Say where the session stands, what comes next and until when. This also
+      works while run goes on.
+  recheck NODES
+      After a swap: check that what it relied on is still on both chains.
+  devnet-seed --mnemonic-file M --index N --out F
+      Write the seed of devnet test account N to the new file F.
+  devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N
+      Fuse N QSR of the account with seed F for the account with seed G.
+
+NODES
+
+  --rpc URL                The NoM node.
+  --bitcoin-rpc URL        v1b: the Bitcoin node.
+  --bitcoin-cookie FILE    v1b: that node's cookie file.
+  --bitcoin-wallet NAME    v1b: the party's wallet there. Alice funds from it,
+                           and a bump needs it.
+  --rpc-pin SHA256         For an https URL, in a build with the tls feature:
+  --bitcoin-rpc-pin SHA256 the digest of the node's certificate (DER).
+
+TRANSPORT, one of
+
+  --mailbox M              A directory that both parties use.
+  --listen HOST:PORT --peer-address HOST:PORT [--accept-from IP,...]
+                           TCP, from the given addresses only if there are any.
+
+OPTIONS of run
+
+  --poll S                 Seconds between two rounds (2).
+  --for S                  Stop after S seconds even if it is not finished.
+  --min-unlock-price N     Lock no funds until the party's NoM Unlock can pay N
+                           times the least price of plasma.
+  --bump-feerate N         v1b: bump an own claim or refund that is slow, to N
+                           sat/vB at first and twice as much at each step.
+  --bump-after S           Let S seconds (600) pass before each step.
+  --bump-max-sat N         Pay at most N satoshis for a bump (half the output).
+
+SEALED KEYS
+
+  --passphrase-file P      keygen seals the keys with the first line of P, and
+                           card, offer, accept and run then need P too. Only
+                           its owner may read it.
+
+FOR TESTS
+
+  --abort-after-records N, --abort-after-prepared SEND,
+  --abort-after-message KIND
+                           Kill run at that point.
