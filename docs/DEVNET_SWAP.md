@@ -273,7 +273,8 @@ All but `demos` derive the funded devnet accounts and fuse plasma. `bitcoin` and
 
 The `Devnet acceptance` workflow runs this script on GitHub:
 - **Nightly:** every suite, and `bitcoin` a second time on Bitcoin Core 28.0, the oldest release that v1b takes (`bitcoin-oldest`).
-- **On demand:** the suite you choose.
+- **Weekly:** every suite on the tip of go-zenon's `dev` branch. The other runs use a pinned commit, so this shows early when a change there reaches the engine.
+- **On demand:** the suite you choose, on the pinned go-zenon or on a commit or branch you name.
 - **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos.
 
 There, the parts of `live` and `all` run side by side, each on a runner and a devnet of its own. One that fails can be run again without the others.

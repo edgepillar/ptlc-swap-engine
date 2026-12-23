@@ -3,13 +3,17 @@ name: Devnet acceptance
 # Runs both swap profiles end to end on the upstream go-zenon devnet and, for
 # v1b, Bitcoin Core regtest and a private signet: the demos on every pull
 # request that changes the engine, its live tests or this workflow,
-# everything nightly, and a chosen suite on demand. The parts of `live` and of
-# `all` run side by side, each on a devnet of its own. Synthetic devnet keys
-# only; see docs/DEVNET_SWAP.md.
+# everything nightly, everything weekly on go-zenon's newest commit, and a
+# chosen suite on demand. The parts of `live` and of `all` run side by side,
+# each on a devnet of its own. Synthetic devnet keys only; see
+# docs/DEVNET_SWAP.md.
 
 "on":
   schedule:
     - cron: '17 2 * * *'
+    # On the tip of go-zenon's dev branch instead of the pinned commit, to
+    # learn early when a change there reaches the engine.
+    - cron: '41 5 * * 1'
   workflow_dispatch:
     inputs:
       source_sha:
@@ -22,6 +26,11 @@ name: Devnet acceptance
         default: demos
         type: choice
         options: [demos, nom, bitcoin, bitcoin-oldest, live, crash, all]
+      go_zenon:
+        description: go-zenon commit or branch instead of the pinned commit
+        required: false
+        default: ''
+        type: string
   pull_request:
     paths:
       - .github/workflows/devnet.yml
@@ -73,6 +82,8 @@ jobs:
         suite: ${{ fromJSON('{"live":["nom","bitcoin"],"all":["demos","nom","bitcoin","bitcoin-oldest","crash"]}')[inputs.suite || (github.event_name == 'schedule' && 'all')] || fromJSON(format('["{0}"]', inputs.suite || 'demos')) }}
     env:
       SUITE: ${{ matrix.suite }}
+      # Empty for the pinned commit.
+      GO_ZENON_REF: ${{ inputs.go_zenon || (github.event.schedule == '41 5 * * 1' && 'dev') || '' }}
     steps:
       - name: Check the requested commit
         shell: bash
@@ -91,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: zenon-network/go-zenon
-          ref: ${{ env.GO_ZENON_SHA }}
+          ref: ${{ env.GO_ZENON_REF || env.GO_ZENON_SHA }}
           path: go-zenon
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -105,7 +116,9 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           EVENT: ${{ github.event_name }}
         run: |
-          test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
+          if [[ -z "$GO_ZENON_REF" ]]; then
+            test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
+          fi
           if [[ -n "$SOURCE_SHA" ]]; then
             test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
           fi
@@ -113,7 +126,7 @@ jobs:
             printf 'Source commit: `%s`\n' "$(git -C ptlc-swap-engine rev-parse HEAD)"
             printf 'Workflow commit: `%s`\n' "$WORKFLOW_SHA"
             printf 'Event: `%s`\n' "$EVENT"
-            printf 'go-zenon commit: `%s`\n' "$GO_ZENON_SHA"
+            printf 'go-zenon commit: `%s`\n' "$(git -C go-zenon rev-parse HEAD)"
             printf 'Suite: `%s`\n' "$SUITE"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust and Bitcoin Core
