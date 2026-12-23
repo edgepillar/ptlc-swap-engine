@@ -1,0 +1,382 @@
+//! Swaps of tokens for bitcoin (v1b) in the world.
+
+use ::bitcoin::{
+    Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
+    absolute::LockTime, consensus::serialize, hashes::Hash as _, transaction::Version,
+};
+
+use super::{
+    nom::End,
+    v1a::{CALM, CONFIRM, Outcome, SKEW, TROUBLE, number, some_role, sweep, trouble},
+    *,
+};
+use crate::{
+    nom::QSR,
+    session::{
+        LegEnd,
+        agreement::{BitcoinAgreement, BitcoinLeg, BitcoinTiming, NomLeg, Party as Side, VERSION},
+        tests::bitcoin_swap::signet_agreement,
+    },
+};
+
+const HOUR: i64 = 3_600;
+
+/// Alice's wallet pays the swap's output with a coin of this much more.
+const FUNDING_FEE: u64 = 30_000;
+
+fn funding(agreement: &BitcoinAgreement) -> Transaction {
+    let script = agreement.contract().commitment().script_pubkey();
+    Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint::new(Txid::from_byte_array([0x99; 32]), 3),
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::from_slice(&[[0x01; 64]]),
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat(agreement.bitcoin.amount_sat),
+            script_pubkey: ScriptBuf::from_bytes(script.to_vec()),
+        }],
+    }
+}
+
+/// The Bitcoin network of a v1b plan. Alice's wallet has a coin to fund with.
+pub(super) fn network(plan: &Plan, now: i64, rng: Rng) -> Option<Bitcoin> {
+    let (Terms::V1b(agreement), Some(bitcoin)) = (&plan.terms, &plan.bitcoin) else {
+        return None;
+    };
+    let mut network = Bitcoin::new(agreement, bitcoin.spacing, now, rng);
+    network.prices = bitcoin.prices;
+    network.branches = bitcoin.branches;
+    network.longest_branch = i64::from(agreement.bitcoin.confirmations) - 1;
+    if network.longest_branch == 0 {
+        (network.branches, network.longest_branch) = (NEVER, 1);
+    }
+    let funding = funding(agreement);
+    let coin = agreement.bitcoin.amount_sat + FUNDING_FEE;
+    for node in &mut network.nodes {
+        node.coins.insert(funding.input[0].previous_output, coin);
+    }
+    network.nodes[Role::Alice as usize].wallet_funding = Some(serialize(&funding));
+    Some(network)
+}
+
+fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> BitcoinAgreement {
+    let [alice, bob] = keys.map(Keystore::card);
+    let side = |card: &crate::runtime::keystore::Card| Side {
+        identity: card.identity,
+        account: card.account,
+    };
+    let confirmations = rng.range(1, 3);
+    let alice_window = CONFIRM + SKEW + rng.range(60, 1_800);
+    let btc_confirm = 1_200 * confirmations + rng.range(0, HOUR);
+    let btc_window = rng.range(3 * HOUR, 4 * HOUR);
+    let expiry = START + rng.range(300, 1_200) + btc_confirm + CONFIRM + alice_window;
+    let fixture = signet_agreement();
+    BitcoinAgreement {
+        version: VERSION,
+        session: [0x5e; 32],
+        chain_id: nom::CHAIN,
+        genesis: GENESIS,
+        confirmations: rng.range(2, 8) as u64,
+        alice: side(&alice),
+        bob: side(&bob),
+        adaptor: alice.adaptor.unwrap(),
+        nom: NomLeg {
+            token: QSR,
+            amount: 70,
+            expiry,
+        },
+        bitcoin: BitcoinLeg {
+            alice_key: alice.bitcoin_key,
+            bob_key: bob.bitcoin_key,
+            amount_sat: 200_000,
+            locktime: (expiry + CONFIRM + btc_window + 2 * HOUR) as u32,
+            alice_output_key: alice.bitcoin_output_key.unwrap(),
+            bob_output_key: bob.bitcoin_output_key.unwrap(),
+            confirmations: confirmations as u32,
+            ..fixture.bitcoin
+        },
+        timing: BitcoinTiming {
+            confirm: CONFIRM as u64,
+            skew: SKEW as u64,
+            alice_window: alice_window as u64,
+            btc_confirm: btc_confirm as u64,
+            btc_window: btc_window as u64,
+        },
+    }
+}
+
+/// As in v1a, and sometimes the Bitcoin node of a party fails, for longer.
+fn troubles(rng: &mut Rng, confirmations: i64) -> Vec<Trouble> {
+    let mut one = |_| {
+        let mut trouble = trouble(rng, confirmations);
+        if rng.one_in(3) {
+            let role = some_role(rng);
+            let fault = match rng.one_in(2) {
+                true => Fault::BitcoinStops(role),
+                false => Fault::BitcoinCutOff(role),
+            };
+            let lasts = 1_000 * [TROUBLE, HOUR / 2][usize::from(rng.one_in(4))];
+            trouble.faults.push((0, rng.range(1_000, lasts), fault));
+        }
+        trouble
+    };
+    (0..300).map(&mut one).collect()
+}
+
+fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, [bool; 2]) {
+    let agreement = agreement(rng, keys);
+    let (expiry, locktime) = (agreement.nom.expiry, i64::from(agreement.bitcoin.locktime));
+    let end = locktime + 24 * HOUR;
+    let deadline = agreement.alice_unlock_deadline();
+    let mut careless = [false; 2];
+    let away = PARTIES.map(|role| {
+        let leaves = match rng.range(0, 3) {
+            0 => return None,
+            1 => When::Later(1_000 * rng.range(0, expiry - START)),
+            _ => When::Publishes {
+                role,
+                skip: 0,
+                after: 1_000 * rng.range(0, 150),
+            },
+        };
+        let last = match role {
+            // While her Unlock is out, she stays. She can come back for her
+            // refund whenever she likes.
+            Role::Alice => deadline,
+            // Her Unlock may come until it expires. His claim then has to get
+            // into a block, which takes ten minutes on average.
+            Role::Bob => expiry + CONFIRM,
+        };
+        let back = match rng.range(0, 9) {
+            0 => {
+                careless[role as usize] = true;
+                rng.range(START, end)
+            }
+            1..=5 => last - rng.range(0, 60),
+            6 if role == Role::Alice => rng.range(last, locktime + HOUR),
+            _ => rng.range(START, last),
+        };
+        Some((leaves, 1_000 * back))
+    });
+    let quick = expiry - CONFIRM - SKEW - TROUBLE;
+    let pillars = rng.range(2, 4) as usize;
+    let dearest = [5, 60, 150][rng.range(0, 2) as usize];
+    // The agreed fee pays six sat/vB for a claim or a refund. Where a block can
+    // cost more, a party needs a bump.
+    let bumps = PARTIES.map(|_| {
+        let wanted = dearest > 5 || rng.one_in(2);
+        wanted.then(|| Bump {
+            after: rng.range(60, 600),
+            feerate: rng.range(2, 20) as u64,
+            max_fee_sat: 99_000,
+        })
+    });
+    let confirmations = agreement.confirmations as i64;
+    let plan = Plan {
+        terms: Terms::V1b(agreement),
+        bitcoin: Some(BitcoinPlan {
+            spacing: 600,
+            prices: (1, dearest),
+            branches: [NEVER, 6][rng.range(0, 1) as usize],
+            bumps,
+        }),
+        pillars,
+        near: [0, 1].map(|_| rng.range(1, pillars as i64) as usize),
+        fused: [0, 1].map(|_| [0, 100, 2_000, 2_000][rng.range(0, 3) as usize]),
+        hashes: [0, 1].map(|_| rng.range(20_000, 60_000) as u64),
+        ahead: [0, 1].map(|_| rng.range(-SKEW, SKEW)),
+        poll: [0, 1].map(|_| rng.range(5, 60)),
+        troubles: troubles(rng, confirmations),
+        careful: vec![(1_000 * quick, 1_000 * (expiry + SKEW))],
+        calm: 1_000 * CALM,
+        away,
+        end,
+    };
+    (plan, careless)
+}
+
+/// How the legs of a v1b swap ended on both chains.
+#[derive(Debug, Eq, PartialEq)]
+struct Legs {
+    bitcoin: LegEnd,
+    nom: LegEnd,
+}
+
+impl Run {
+    fn ends(&self) -> Legs {
+        let mut world = self.world.borrow_mut();
+        let Terms::V1b(agreement) = world.plan.terms.clone() else {
+            unreachable!("a v1b swap")
+        };
+        let bob = world.party(Role::Bob).account;
+        let contract = &world.nom.longest().ledger.contract;
+        let own = contract
+            .ended
+            .values()
+            .filter(|(entry, _)| entry.creator == bob);
+        let nom = match own.map(|(_, end)| *end).collect::<Vec<_>>()[..] {
+            [End::Unlocked] => LegEnd::Redeemed,
+            [End::Reclaimed] => LegEnd::Reclaimed,
+            [] if contract.entries.is_empty() => LegEnd::NotFunded,
+            [] => LegEnd::Open,
+            _ => panic!("Bob locked funds twice"),
+        };
+        let network = world.bitcoin.as_ref().unwrap();
+        let funding = funding(&agreement).compute_txid();
+        let to_bob = |tx: &Transaction| {
+            let script = tx.output[0].script_pubkey.as_bytes();
+            script.ends_with(&agreement.bitcoin.bob_output_key)
+        };
+        let bitcoin = match network.spender(OutPoint::new(funding, 0)) {
+            Some(tx) if to_bob(tx) => LegEnd::Redeemed,
+            Some(_) => LegEnd::Reclaimed,
+            None if network.mined(&funding) => LegEnd::Open,
+            None => LegEnd::NotFunded,
+        };
+        Legs { bitcoin, nom }
+    }
+}
+
+/// What is wrong with how the run ended for a party that was there, if
+/// anything is.
+fn wrong(run: &Run, role: Role) -> Option<String> {
+    let ends = run.ends();
+    let account = run.world.borrow_mut().party(role).account;
+    let waiting = run
+        .world
+        .borrow()
+        .nom
+        .longest()
+        .ledger
+        .waiting_for(&account);
+    let (own, peer) = match role {
+        Role::Alice => (ends.bitcoin, ends.nom),
+        Role::Bob => (ends.nom, ends.bitcoin),
+    };
+    let summary = run.processes[role as usize].finished;
+    let what = if own == LegEnd::Redeemed && peer != LegEnd::Redeemed {
+        "paid and got nothing"
+    } else if own == LegEnd::Open {
+        "left its funds"
+    } else if summary.is_none() {
+        "is not done"
+    } else if waiting > 0 {
+        "left a payout"
+    } else if summary.is_some_and(|summary| {
+        let (ours, theirs) = match role {
+            Role::Alice => (summary.long, summary.short),
+            Role::Bob => (summary.short, summary.long),
+        };
+        ours != own || (theirs == LegEnd::Redeemed) != (peer == LegEnd::Redeemed)
+    }) {
+        "tells it wrong"
+    } else {
+        return None;
+    };
+    Some(format!("{what}: {ends:?}, {summary:?}, {waiting} waiting"))
+}
+
+/// Run the swap of `seed`.
+fn swap(seed: u64, story: bool) -> Outcome {
+    let mut careless = [false; 2];
+    let mut run = Run::new(seed, story, |rng, keys| {
+        let (plan, alone) = plan(rng, keys);
+        careless = alone;
+        plan
+    });
+    let confirmations = run.world.borrow().plan.terms.confirmations();
+    run.go();
+    let mut parties = PARTIES.into_iter().filter(|role| !careless[*role as usize]);
+    let wrong = parties
+        .find_map(|role| wrong(&run, role).map(|wrong| format!("seed {seed}: {role:?} {wrong}")));
+    let settled = Legs {
+        bitcoin: LegEnd::Redeemed,
+        nom: LegEnd::Redeemed,
+    };
+    let settled = run.ends() == settled;
+    let deepest = run.world.borrow().nom.deepest as u64;
+    assert!(
+        deepest < confirmations,
+        "seed {seed}: {deepest} momentums were given up"
+    );
+    run.outcome(settled, wrong)
+}
+
+/// Two real engines swap tokens for bitcoin, through all that goes wrong.
+/// `PTLC_WORLD_BITCOIN_RUNS` says how many times.
+#[test]
+fn whole_bitcoin_swaps_keep_to_the_rules() {
+    sweep(swap, "PTLC_WORLD_BITCOIN_RUNS", 12);
+}
+
+/// The story of one run: `PTLC_WORLD_SEED=n`.
+#[test]
+#[ignore = "prints one run"]
+fn tell_one_bitcoin_swap() {
+    let outcome = swap(number("PTLC_WORLD_SEED", 0), true);
+    println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
+}
+
+/// A swap in which nothing goes wrong. A place in a block costs so many sat/vB,
+/// which is more than the agreed fee pays from seven on.
+fn quiet(price: i64) -> Run {
+    Run::new(1, false, |rng, keys| {
+        let agreement = agreement(rng, keys);
+        let bump = Bump {
+            after: 60,
+            feerate: 2,
+            max_fee_sat: 99_000,
+        };
+        Plan {
+            end: i64::from(agreement.bitcoin.locktime) + 24 * HOUR,
+            terms: Terms::V1b(agreement),
+            bitcoin: Some(BitcoinPlan {
+                spacing: 600,
+                prices: (price, price),
+                branches: NEVER,
+                bumps: [Some(bump); 2],
+            }),
+            pillars: 3,
+            near: [3, 3],
+            fused: [2_000, 2_000],
+            hashes: [20_000, 20_000],
+            ahead: [0, 0],
+            poll: [10, 10],
+            troubles: Vec::new(),
+            careful: Vec::new(),
+            calm: 0,
+            away: [None, None],
+        }
+    })
+}
+
+/// A claim or a refund that a block has goes out no more. Once its child has
+/// spent it there, the node would say that its input is missing, and the note
+/// of that would come right when the party has its bitcoin.
+#[test]
+fn a_spend_in_a_block_is_not_sent_again() {
+    for settles in [true, false] {
+        let mut run = quiet(12);
+        if !settles {
+            assert!(run.until(|run| run.noted(Role::Alice, "sent BtcFunded")));
+            // Bob does not come back.
+            let end = run.world.borrow().plan.end * 1_000;
+            run.processes[Role::Bob as usize].next = end + 1;
+        }
+        run.go();
+        assert_eq!(wrong(&run, Role::Alice), None);
+        let ends = run.ends();
+        assert_eq!(ends.bitcoin == LegEnd::Redeemed, settles, "{ends:?}");
+        let (who, bumped) = match settles {
+            true => (Role::Bob, "bumped the claim"),
+            false => (Role::Alice, "bumped the refund"),
+        };
+        assert!(run.noted(who, bumped));
+        let missing = "broadcast refused: Bitcoin RPC error -25";
+        assert!(!run.noted(who, missing), "{who:?}");
+    }
+}

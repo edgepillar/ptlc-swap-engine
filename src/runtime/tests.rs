@@ -1988,7 +1988,7 @@ mod world;
 mod fake_node {
     mod behind;
     mod climb;
-    mod core;
+    pub(super) mod core;
     mod damaged;
     mod dropped;
     mod funding;
@@ -3121,6 +3121,11 @@ mod fake_node {
                         calls == "all" || calls.split(' ').any(|call| call == method)
                     }) {
                         (Value::Null, json!({"code": -28, "message": "Loading"}))
+                    } else if method == "getrawtransaction"
+                        && let Some(only) = answers.get("only transaction")
+                        && request["params"][0] != *only
+                    {
+                        (Value::Null, json!({"code": -5, "message": "unknown"}))
                     } else {
                         if method == "sendrawtransaction" {
                             answers.insert("sent", request["params"][0].clone());

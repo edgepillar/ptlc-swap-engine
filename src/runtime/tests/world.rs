@@ -11,8 +11,10 @@
 //! A process can be killed at any call, before the node carried it out or
 //! after.
 
+mod bitcoin;
 mod nom;
 mod v1a;
+mod v1b;
 
 use std::{
     cell::RefCell,
@@ -26,19 +28,26 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::super::{Runtime, RuntimeError, keystore::Keystore, mailbox::Transport};
+use super::super::{
+    Runtime, RuntimeError,
+    bump::Bump,
+    keystore::{BitcoinOutput, Keystore},
+    mailbox::Transport,
+};
 use crate::{
+    btc::BitcoinClient,
     http::{HttpError, Limits, Response},
     nom::{Address, Hash, client::NomClient},
     peer::envelope::Envelope,
     session::{
         Intent, Role, Summary,
-        agreement::Terms,
+        agreement::{BitcoinNetwork, Terms},
         journal::SessionJournal,
-        tests::{Rng, directory},
+        tests::{Rng, bitcoin_swap::x_only, directory},
     },
     simulated::{self, DOMAIN},
 };
+use bitcoin::Bitcoin;
 use nom::Nom;
 
 const GENESIS: Hash = [0x47; 32];
@@ -55,14 +64,21 @@ const PARTIES: [Role; 2] = [Role::Alice, Role::Bob];
 #[derive(Clone, Copy, Debug)]
 enum Fault {
     /// The process of a party is killed after so many calls, and is away.
-    Kill { role: Role, calls: u64, after: bool },
+    Kill {
+        role: Role,
+        calls: u64,
+        after: bool,
+    },
     /// The party's node stops, and loses its pool.
     NodeStops(Role),
     /// The party's node loses every peer.
     NodeCutOff(Role),
     /// The nodes split into two sides with a pillar each: one has the
     /// parties' nodes that are named.
-    Split { alice: bool, bob: bool },
+    Split {
+        alice: bool,
+        bob: bool,
+    },
     /// The calls of a party take so many seconds at most.
     Slow(Role, i64),
     /// One call of a party in so many is lost, or its answer is.
@@ -74,6 +90,9 @@ enum Fault {
     Full(u64),
     /// The parties' messages are lost.
     NoMail,
+    /// The party's Bitcoin node stops, or loses its peers.
+    BitcoinStops(Role),
+    BitcoinCutOff(Role),
 }
 
 /// When something begins to go wrong.
@@ -94,9 +113,22 @@ struct Trouble {
     faults: Vec<(i64, i64, Fault)>,
 }
 
+/// The Bitcoin network of a v1b run.
+struct BitcoinPlan {
+    /// How many seconds a block takes on average.
+    spacing: i64,
+    /// The least and the most that a place in a block costs, in sat/vB.
+    prices: (i64, i64),
+    /// One block in so many ends a branch that loses.
+    branches: u64,
+    /// How each party bumps its claim or refund.
+    bumps: [Option<Bump>; 2],
+}
+
 /// How a run goes: everything that its seed decides beforehand.
 struct Plan {
     terms: Terms,
+    bitcoin: Option<BitcoinPlan>,
     pillars: usize,
     /// To how many pillars each party's node is connected.
     near: [usize; 2],
@@ -160,6 +192,7 @@ struct World {
     began: Instant,
     plan: Plan,
     nom: Nom,
+    bitcoin: Option<Bitcoin>,
     parties: [Party; 2],
     /// Messages on their way, by when they arrive.
     mail: BTreeMap<(i64, u64), (Role, Envelope)>,
@@ -219,6 +252,9 @@ impl World {
             self.change(at);
         }
         self.nom.advance(now);
+        if let Some(bitcoin) = &mut self.bitcoin {
+            bitcoin.advance(now);
+        }
     }
 
     /// When the next trouble begins, if that is known yet.
@@ -320,6 +356,14 @@ impl World {
                 };
             }
             Fault::NoMail => self.no_mail = true,
+            Fault::BitcoinStops(role) => self.set_bitcoin(role, false, true),
+            Fault::BitcoinCutOff(role) => self.set_bitcoin(role, true, false),
+        }
+    }
+
+    fn set_bitcoin(&mut self, role: Role, up: bool, linked: bool) {
+        if let Some(bitcoin) = &mut self.bitcoin {
+            bitcoin.set(role as usize, up, linked);
         }
     }
 
@@ -336,6 +380,9 @@ impl World {
             Fault::Quiet => self.nom.missed = NEVER,
             Fault::Full(_) => self.nom.traffic = nom::Traffic::default(),
             Fault::NoMail => self.no_mail = false,
+            Fault::BitcoinStops(role) | Fault::BitcoinCutOff(role) => {
+                self.set_bitcoin(role, true, true);
+            }
         }
     }
 
@@ -437,7 +484,7 @@ impl World {
 
 /// Answer a request of a party to one of its nodes.
 fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpError> {
-    let (party, _) = host.trim_end_matches(DOMAIN).split_once('-').unwrap();
+    let (party, chain) = host.trim_end_matches(DOMAIN).split_once('-').unwrap();
     let role = match party {
         "alice" => Role::Alice,
         _ => Role::Bob,
@@ -461,17 +508,28 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         Err(HttpError::Io(io::ErrorKind::TimedOut.into()))
     };
     let (node, loses) = (at.party(role).node, at.party(role).loses);
-    if !at.nom.is_up(node) {
+    let up = match &at.bitcoin {
+        Some(bitcoin) if chain == "btc" => bitcoin.is_up(role as usize),
+        _ => at.nom.is_up(node),
+    };
+    if !up {
         return Err(HttpError::Connect(io::ErrorKind::ConnectionRefused.into()));
     }
     if at.rng.one_in(loses) {
         return lost(&mut at);
     }
-    let outcome = at.nom.call(node, method, &request["params"]);
+    let params = &request["params"];
+    let outcome = match &mut at.bitcoin {
+        Some(bitcoin) if chain == "btc" => bitcoin.call(role as usize, method, params),
+        _ => {
+            let outcome = at.nom.call(node, method, params);
+            outcome.map_err(|why| (-32_000, why.to_owned()))
+        }
+    };
     if method == "ledger.publishRawTransaction" {
         match &outcome {
-            Ok(_) => at.published(role, &request["params"][0]),
-            Err(why) => at.tell(|| format!("{role:?}'s node refuses a block: {why}")),
+            Ok(_) => at.published(role, &params[0]),
+            Err((_, why)) => at.tell(|| format!("{role:?}'s node refuses a block: {why}")),
         }
     }
     if at.killed(role, true) {
@@ -484,10 +542,11 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
     let takes = at.rng.range(least, most);
     at.pass(takes);
     let id = &request["id"];
-    let answer = match outcome {
-        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(message) => json!({"jsonrpc": "2.0", "id": id,
-            "error": {"code": -32000, "message": message}}),
+    let answer = match (outcome, chain) {
+        (Ok(result), "btc") => json!({"id": id, "result": result, "error": null}),
+        (Ok(result), _) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        (Err((code, message)), _) => json!({"jsonrpc": "2.0", "id": id, "result": null,
+            "error": {"code": code, "message": message}}),
     };
     Ok(Response {
         status: 200,
@@ -535,6 +594,20 @@ impl Transport for Post {
     }
 }
 
+/// The cookie of a Bitcoin node, which only its owner may read.
+fn write_cookie(path: &std::path::Path) {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+    let mut options = std::fs::OpenOptions::new();
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    file.write_all(b"__cookie__:model").unwrap();
+}
+
 /// A party's process.
 struct Process {
     runtime: Option<Runtime<Post>>,
@@ -572,7 +645,11 @@ impl Run {
         let folders = [directory(), directory()];
         let keys = PARTIES.map(|role| {
             let account = crate::runtime::keystore::random().unwrap();
-            Keystore::generate(&folders[role as usize], role, &account, None).unwrap()
+            let output = Some(BitcoinOutput {
+                network: BitcoinNetwork::Signet,
+                key: x_only(&[0x73 + role as u8; 32]),
+            });
+            Keystore::generate(&folders[role as usize], role, &account, output).unwrap()
         });
         let plan = plan(&mut rng, [&keys[0], &keys[1]]);
         let start = START * 1_000;
@@ -580,6 +657,7 @@ impl Run {
         let mut nom = Nom::new(plan.pillars, nodes, start, Rng::new(rng.next()));
         let parties = PARTIES.map(|role| {
             let index = role as usize;
+            write_cookie(&folders[index].join(".cookie"));
             let account = keys[index].account().address();
             nom.fused.insert(account, plan.fused[index]);
             SessionJournal::create(&folders[index], role, plan.terms.clone()).unwrap();
@@ -597,10 +675,12 @@ impl Run {
                 loses: NEVER,
             }
         });
+        let bitcoin = v1b::network(&plan, start, Rng::new(rng.next()));
         let mut world = World {
             began: simulated::now(),
             plan,
             nom,
+            bitcoin,
             parties,
             mail: BTreeMap::new(),
             posted: 0,
@@ -650,13 +730,22 @@ impl Run {
             None => {
                 let journal = SessionJournal::open(&folder)?;
                 let keys = Keystore::open(&folder).unwrap();
-                let url = format!("http://{role:?}-nom{DOMAIN}").to_lowercase();
-                let client = NomClient::new(&url, Limits::default()).unwrap();
+                let url = |chain: &str| format!("http://{role:?}-{chain}{DOMAIN}").to_lowercase();
+                let nom = NomClient::new(&url("nom"), Limits::default()).unwrap();
+                let bumps = world.borrow().plan.bitcoin.as_ref().map(|plan| plan.bumps);
+                let bitcoin = bumps.map(|_| {
+                    let cookie = folder.join(".cookie");
+                    BitcoinClient::new(&url("btc"), &cookie, Some("wallet")).unwrap()
+                });
                 let post = Post {
                     world: Rc::clone(world),
                     role,
                 };
-                runtime = Some(Runtime::new(journal, keys, client, None, post, now)?);
+                let mut started = Runtime::new(journal, keys, nom, bitcoin, post, now)?;
+                if let Some(policy) = bumps.and_then(|bumps| bumps[index]) {
+                    started.bump_spends(policy);
+                }
+                runtime = Some(started);
                 Ok(None)
             }
         }));

@@ -7,7 +7,10 @@
 //! gives fixed answers. This one is for what follows from a party's own
 //! transactions.
 
-use std::collections::BTreeMap;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+};
 
 use bitcoin::{
     Amount, Block, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxMerkleNode,
@@ -26,58 +29,63 @@ use crate::session::{
     tests::bitcoin_swap::{bitcoin_agreement, signet_agreement},
 };
 
-pub(super) type Refusal = (i64, String);
+pub(crate) type Refusal = (i64, String);
 
 /// Bitcoin Core's `DEFAULT_MAX_RAW_TX_FEE_RATE`: 0.10 BTC/kvB.
 const CEILING: u64 = 10_000_000;
 
-pub(super) struct Core {
-    pub(super) chain: &'static str,
-    pub(super) genesis: String,
-    pub(super) version: u64,
+pub(crate) struct Core {
+    pub(crate) chain: &'static str,
+    pub(crate) genesis: String,
+    pub(crate) version: u64,
     /// The block at height `n` is at index `n - 1`.
-    pub(super) blocks: Vec<Block>,
-    pub(super) mempool: BTreeMap<Txid, Transaction>,
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) mempool: BTreeMap<Txid, Transaction>,
     /// When a transaction entered the mempool last, and at which height.
-    pub(super) entered: BTreeMap<Txid, (i64, usize)>,
-    pub(super) now: i64,
+    pub(crate) entered: BTreeMap<Txid, (i64, usize)>,
+    pub(crate) now: i64,
     /// In sat/kvB.
-    pub(super) floor: u64,
-    pub(super) minimum: u64,
+    pub(crate) floor: u64,
+    pub(crate) minimum: u64,
     /// From which feerate on the next block takes a transaction, in sat/vB.
-    pub(super) market: u64,
-    pub(super) down: bool,
+    pub(crate) market: u64,
+    pub(crate) down: bool,
     /// A method that the node does not answer, and one that it carries out
     /// before its answer is lost.
-    pub(super) silent: Option<&'static str>,
-    pub(super) mute: Option<&'static str>,
+    pub(crate) silent: Option<&'static str>,
+    pub(crate) mute: Option<&'static str>,
     /// Whether the wallet is encrypted and locked.
-    pub(super) locked: bool,
+    pub(crate) locked: bool,
     /// Whether the wallet holds the key of the party's output in a script
     /// leaf only. Bitcoin Core signs all the same, and says `complete`.
-    pub(super) in_a_leaf: bool,
+    pub(crate) in_a_leaf: bool,
     /// Until when an encrypted wallet stays unlocked.
-    pub(super) unlocked_until: Option<i64>,
+    pub(crate) unlocked_until: Option<i64>,
     /// Whether the node has loaded the wallet, and whether it can.
-    pub(super) loaded: bool,
-    pub(super) wallet_file: bool,
+    pub(crate) loaded: bool,
+    pub(crate) wallet_file: bool,
     /// Whether the wallet has an active P2TR descriptor for change.
-    pub(super) change: Option<String>,
+    pub(crate) change: Option<String>,
     /// `-txospenderindex`: whether it is there, and synced.
-    pub(super) spender_index: Option<bool>,
-    pub(super) calls: Vec<(String, Value)>,
-    pub(super) refused: Vec<String>,
+    pub(crate) spender_index: Option<bool>,
+    pub(crate) calls: Vec<(String, Value)>,
+    pub(crate) refused: Vec<String>,
     /// What the wallet funds with, and how long it takes for that.
-    pub(super) wallet_funding: Option<Vec<u8>>,
-    pub(super) wallet_takes: Duration,
+    pub(crate) wallet_funding: Option<Vec<u8>>,
+    pub(crate) wallet_takes: Duration,
     /// The wallet's coins, from before this chain begins.
-    pub(super) coins: BTreeMap<OutPoint, u64>,
+    pub(crate) coins: BTreeMap<OutPoint, u64>,
     /// Those that the wallet does not choose by itself.
-    pub(super) reserved: Vec<OutPoint>,
+    pub(crate) reserved: Vec<OutPoint>,
     /// Every transaction that spent one of the wallet's coins.
-    pub(super) wallet_transactions: BTreeMap<Txid, Transaction>,
+    pub(crate) wallet_transactions: BTreeMap<Txid, Transaction>,
     /// Whether the transaction index is synced.
-    pub(super) index: bool,
+    pub(crate) index: bool,
+    /// The hash of each header that was asked for, by its height and time. A
+    /// long run asks for the same ones again and again.
+    hashes: RefCell<HashMap<(usize, u32), (Header, BlockHash)>>,
+    /// Blocks that the node has given up for others, with their heights.
+    pub(crate) stale: HashMap<BlockHash, (usize, Block)>,
 }
 
 fn coinbase(tag: u32) -> Transaction {
@@ -99,7 +107,7 @@ fn coinbase(tag: u32) -> Transaction {
 
 impl Core {
     /// A chain of eleven blocks and one with `funding`, two deep at `at`.
-    pub(super) fn new(agreement: &BitcoinAgreement, funding: Option<&[u8]>, at: i64) -> Self {
+    pub(crate) fn new(agreement: &BitcoinAgreement, funding: Option<&[u8]>, at: i64) -> Self {
         let mut core = Self {
             chain: agreement.bitcoin.network.chain(),
             genesis: encode::hex(&agreement.bitcoin.genesis),
@@ -129,6 +137,8 @@ impl Core {
             reserved: Vec::new(),
             wallet_transactions: BTreeMap::new(),
             index: true,
+            hashes: RefCell::default(),
+            stale: HashMap::new(),
         };
         for index in 0..11 {
             core.block(at - 600 * (13 - index), Vec::new());
@@ -139,7 +149,7 @@ impl Core {
         core
     }
 
-    pub(super) fn block(&mut self, time: i64, transactions: Vec<Transaction>) {
+    pub(crate) fn block(&mut self, time: i64, transactions: Vec<Transaction>) {
         let mut txdata = vec![coinbase(self.blocks.len() as u32)];
         txdata.extend(transactions);
         let previous = self
@@ -161,7 +171,19 @@ impl Core {
         self.blocks.push(block);
     }
 
-    pub(super) fn median(&self) -> i64 {
+    /// The hash of the block at `height`.
+    fn hash_at(&self, height: usize) -> BlockHash {
+        let header = self.blocks[height - 1].header;
+        let mut hashes = self.hashes.borrow_mut();
+        let known = hashes.entry((height, header.time));
+        let known = known.or_insert_with(|| (header, header.block_hash()));
+        if known.0 != header {
+            *known = (header, header.block_hash());
+        }
+        known.1
+    }
+
+    pub(crate) fn median(&self) -> i64 {
         let mut times: Vec<_> = self
             .blocks
             .iter()
@@ -174,26 +196,26 @@ impl Core {
     }
 
     /// The height of the block that holds `txid`.
-    pub(super) fn height_of(&self, txid: &Txid) -> Option<usize> {
+    pub(crate) fn height_of(&self, txid: &Txid) -> Option<usize> {
         self.blocks
             .iter()
             .position(|block| block.txdata.iter().any(|tx| tx.compute_txid() == *txid))
             .map(|index| index + 1)
     }
 
-    pub(super) fn mined(&self, txid: &Txid) -> Option<&Transaction> {
+    pub(crate) fn mined(&self, txid: &Txid) -> Option<&Transaction> {
         let mut all = self.blocks.iter().flat_map(|block| &block.txdata);
         all.find(|tx| tx.compute_txid() == *txid)
     }
 
-    pub(super) fn spent_in_a_block(&self, output: OutPoint) -> bool {
+    pub(crate) fn spent_in_a_block(&self, output: OutPoint) -> bool {
         self.blocks
             .iter()
             .flat_map(|block| &block.txdata)
             .any(|tx| tx.input.iter().any(|input| input.previous_output == output))
     }
 
-    pub(super) fn output(&self, output: OutPoint) -> Option<TxOut> {
+    pub(crate) fn output(&self, output: OutPoint) -> Option<TxOut> {
         let tx = self
             .mempool
             .get(&output.txid)
@@ -206,7 +228,7 @@ impl Core {
             .or(coin)
     }
 
-    pub(super) fn fee(&self, tx: &Transaction) -> Option<u64> {
+    pub(crate) fn fee(&self, tx: &Transaction) -> Option<u64> {
         let mut value = 0;
         for input in &tx.input {
             if self.spent_in_a_block(input.previous_output) {
@@ -218,7 +240,7 @@ impl Core {
         value.checked_sub(out)
     }
 
-    pub(super) fn spender(&self, output: OutPoint) -> Option<Txid> {
+    pub(crate) fn spender(&self, output: OutPoint) -> Option<Txid> {
         self.mempool
             .iter()
             .find(|(_, tx)| tx.input.iter().any(|input| input.previous_output == output))
@@ -249,7 +271,7 @@ impl Core {
         out
     }
 
-    pub(super) fn accept(&mut self, tx: &Transaction, ceiling: Option<u64>) -> Result<(), Refusal> {
+    pub(crate) fn accept(&mut self, tx: &Transaction, ceiling: Option<u64>) -> Result<(), Refusal> {
         let refuse = |code, reason: &str| Err((code, reason.to_owned()));
         let txid = tx.compute_txid();
         if self.mined(&txid).is_some()
@@ -304,7 +326,7 @@ impl Core {
         self.entered.insert(txid, (self.now, self.blocks.len()));
     }
 
-    fn package(&mut self, parent: &Transaction, child: &Transaction) -> Value {
+    pub(crate) fn package(&mut self, parent: &Transaction, child: &Transaction) -> Value {
         let ids = [parent, child].map(|tx| tx.compute_wtxid().to_string());
         let alone = self.accept(parent, None);
         let outcome = match alone {
@@ -360,7 +382,7 @@ impl Core {
     }
 
     /// A block at `time` takes what pays the market, alone or with a child.
-    pub(super) fn mine(&mut self, time: i64) {
+    pub(crate) fn mine(&mut self, time: i64) {
         let mut taken = Vec::new();
         for (txid, tx) in &self.mempool {
             if tx
@@ -393,7 +415,7 @@ impl Core {
 
     /// A spend that pays less than the minimum with its child leaves the
     /// mempool, and the child with it.
-    pub(super) fn evict(&mut self) {
+    pub(crate) fn evict(&mut self) {
         let mut poor = Vec::new();
         for (txid, tx) in &self.mempool {
             let parents = tx.input.iter().map(|input| input.previous_output.txid);
@@ -415,7 +437,7 @@ impl Core {
     }
 
     /// How deep the transaction is that spends `output`, or 0.
-    pub(super) fn depth_of_the_spend(&self, output: OutPoint) -> usize {
+    pub(crate) fn depth_of_the_spend(&self, output: OutPoint) -> usize {
         let spends = |block: &Block| {
             let mut inputs = block.txdata.iter().flat_map(|tx| &tx.input);
             inputs.any(|input| input.previous_output == output)
@@ -426,7 +448,7 @@ impl Core {
 
     /// What a block spends, or what spends an output that is gone, leaves the
     /// mempool.
-    pub(super) fn prune(&mut self) {
+    pub(crate) fn prune(&mut self) {
         while let Some(txid) = self
             .mempool
             .iter()
@@ -437,7 +459,7 @@ impl Core {
         }
     }
 
-    fn handle(&mut self, method: &str, params: &Value) -> Result<Value, Refusal> {
+    pub(crate) fn handle(&mut self, method: &str, params: &Value) -> Result<Value, Refusal> {
         if self.down {
             return Err((-28, "Loading block index…".to_owned()));
         }
@@ -458,7 +480,14 @@ impl Core {
         let text = |index: usize| params[index].as_str().unwrap().to_owned();
         let txid = |index: usize| text(index).parse::<Txid>().unwrap();
         let height = self.blocks.len();
-        let hash_at = |height: usize| self.blocks[height - 1].block_hash().to_string();
+        let hash_at = |height: usize| self.hash_at(height).to_string();
+        // A node still knows the blocks that are not in its chain any more.
+        let block_of = |hash: String| {
+            let hash = hash.parse::<BlockHash>().unwrap();
+            let active = (1..=height).find(|at| self.hash_at(*at) == hash);
+            let active = active.map(|at| (at, &self.blocks[at - 1], (height - at + 1) as i64));
+            active.or_else(|| self.stale.get(&hash).map(|(at, block)| (*at, block, -1)))
+        };
         let wallet = [
             "getwalletinfo",
             "getrawchangeaddress",
@@ -503,17 +532,13 @@ impl Core {
                 at => json!(hash_at(at)),
             },
             "getblockheader" => {
-                let at = (1..=height).find(|at| hash_at(*at) == text(0));
-                let at = at.ok_or((-5, "Block not found".to_owned()))?;
-                let header = self.blocks[at - 1].header;
-                let previous = (at > 1).then(|| header.prev_blockhash.to_string());
-                json!({"confirmations": height - at + 1, "height": at,
-                    "time": header.time, "previousblockhash": previous})
+                let missing = (-5, "Block not found".to_owned());
+                let (at, block, confirmations) = block_of(text(0)).ok_or(missing)?;
+                let previous = (at > 1).then(|| block.header.prev_blockhash.to_string());
+                json!({"confirmations": confirmations, "height": at,
+                    "time": block.header.time, "previousblockhash": previous})
             }
-            "getblock" => {
-                let at = (1..=height).find(|at| hash_at(*at) == text(0));
-                json!(serialize_hex(&self.blocks[at.unwrap() - 1]))
-            }
+            "getblock" => json!(serialize_hex(block_of(text(0)).unwrap().1)),
             "getnetworkinfo" => json!({"version": self.version}),
             "getindexinfo" => {
                 json!({"txindex": {"synced": self.index, "best_block_height": height}})
@@ -527,19 +552,32 @@ impl Core {
             }
             "getrawtransaction" => {
                 let txid = txid(0);
+                let left = |(_, block): &(usize, Block)| {
+                    let mut all = block.txdata.iter();
+                    let tx = all.find(|tx| tx.compute_txid() == txid)?;
+                    Some((tx.clone(), Some((block.block_hash().to_string(), 0))))
+                };
                 let (tx, block) = match (self.mempool.get(&txid), self.height_of(&txid)) {
-                    (Some(tx), _) => (tx, None),
-                    (None, Some(at)) if self.index => (self.mined(&txid).unwrap(), Some(at)),
+                    (Some(tx), _) => (tx.clone(), None),
+                    (None, Some(at)) if self.index => {
+                        let depth = height - at + 1;
+                        (
+                            self.mined(&txid).unwrap().clone(),
+                            Some((hash_at(at), depth)),
+                        )
+                    }
+                    // The index also has the blocks that lost their place.
                     (None, _) => {
-                        return Err((-5, "No such mempool or blockchain transaction".to_owned()));
+                        let left = self.stale.values().filter(|_| self.index).find_map(left);
+                        let unknown = "No such mempool or blockchain transaction";
+                        left.ok_or((-5, unknown.to_owned()))?
                     }
                 };
                 match (params[1] == json!(true), block) {
-                    (false, _) => json!(serialize_hex(tx)),
+                    (false, _) => json!(serialize_hex(&tx)),
                     (true, None) => json!({"txid": txid.to_string()}),
-                    (true, Some(at)) => {
-                        json!({"txid": txid.to_string(), "blockhash": hash_at(at),
-                            "confirmations": height - at + 1})
+                    (true, Some((block, depth))) => {
+                        json!({"txid": txid.to_string(), "blockhash": block, "confirmations": depth})
                     }
                 }
             }
@@ -657,7 +695,7 @@ impl Core {
     }
 }
 
-pub(super) fn p2tr_address(agreement: &BitcoinAgreement) -> String {
+pub(crate) fn p2tr_address(agreement: &BitcoinAgreement) -> String {
     let key = bitcoin::secp256k1::XOnlyPublicKey::from_slice(&agreement.bitcoin.bob_output_key);
     let key = bitcoin::key::TweakedPublicKey::dangerous_assume_tweaked(key.unwrap());
     bitcoin::Address::p2tr_tweaked(key, agreement.bitcoin.network.network()).to_string()

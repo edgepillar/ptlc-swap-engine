@@ -33,7 +33,7 @@ pub(super) const BOB_BTC: [u8; 32] = [0x72; 32];
 const NOM_ID: Hash = [0x53; 32];
 const UNLOCK: Hash = [0x54; 32];
 
-fn x_only(secret: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn x_only(secret: &[u8; 32]) -> [u8; 32] {
     let key = SecretKey::from_slice(secret).unwrap();
     Keypair::from_secret_key(&Secp256k1::new(), &key)
         .x_only_public_key()

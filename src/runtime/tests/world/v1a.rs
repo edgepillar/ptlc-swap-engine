@@ -14,10 +14,10 @@ use crate::{
 
 /// Within so many seconds a send has its confirmations, whatever one trouble
 /// does to it. Troubles last for so long at most, and so much calm follows.
-const CONFIRM: i64 = 300;
-const TROUBLE: i64 = 60;
-const CALM: i64 = 200;
-const SKEW: i64 = 20;
+pub(super) const CONFIRM: i64 = 300;
+pub(super) const TROUBLE: i64 = 60;
+pub(super) const CALM: i64 = 200;
+pub(super) const SKEW: i64 = 20;
 
 fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> Agreement {
     let [alice, bob] = keys.map(Keystore::card);
@@ -58,7 +58,7 @@ fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> Agreement {
     }
 }
 
-fn some_role(rng: &mut Rng) -> Role {
+pub(super) fn some_role(rng: &mut Rng) -> Role {
     PARTIES[rng.range(0, 1) as usize]
 }
 
@@ -93,7 +93,7 @@ fn fault(rng: &mut Rng, confirmations: i64) -> (i64, Fault) {
     (most, fault)
 }
 
-fn trouble(rng: &mut Rng, confirmations: i64) -> Trouble {
+pub(super) fn trouble(rng: &mut Rng, confirmations: i64) -> Trouble {
     let mut faults: Vec<(i64, i64, Fault)> = Vec::new();
     for _ in 0..rng.range(1, 4) {
         let (most, fault) = fault(rng, confirmations);
@@ -166,6 +166,7 @@ fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, Careless) {
     let pillars = rng.range(2, 4) as usize;
     let plan = Plan {
         terms: Terms::V1a(agreement),
+        bitcoin: None,
         pillars,
         near: [0, 1].map(|_| rng.range(1, pillars as i64) as usize),
         fused: [0, 1].map(|_| [0, 100, 2_000, 2_000][rng.range(0, 3) as usize]),
@@ -254,12 +255,25 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
 }
 
 /// What a run was.
-struct Outcome {
+pub(super) struct Outcome {
     settled: bool,
     /// What went wrong, if anything did.
-    wrong: Option<String>,
-    story: Vec<String>,
+    pub(super) wrong: Option<String>,
+    pub(super) story: Vec<String>,
     notes: Vec<String>,
+}
+
+impl Run {
+    pub(super) fn outcome(&mut self, settled: bool, wrong: Option<String>) -> Outcome {
+        let notes = self.processes.iter_mut();
+        let notes = notes.flat_map(|process| std::mem::take(&mut process.notes));
+        Outcome {
+            settled,
+            wrong,
+            story: self.world.borrow_mut().story.take().unwrap_or_default(),
+            notes: notes.collect(),
+        }
+    }
 }
 
 /// Run the swap of `seed`.
@@ -281,15 +295,7 @@ fn swap(seed: u64, story: bool) -> Outcome {
         deepest < confirmations,
         "seed {seed}: {deepest} momentums were given up"
     );
-    let story = run.world.borrow_mut().story.take().unwrap_or_default();
-    let notes = run.processes.iter_mut();
-    let notes = notes.flat_map(|process| std::mem::take(&mut process.notes));
-    Outcome {
-        settled,
-        wrong,
-        story,
-        notes: notes.collect(),
-    }
+    run.outcome(settled, wrong)
 }
 
 /// A note without its numbers and hashes.
@@ -301,13 +307,17 @@ fn kind(note: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// So many runs from the environment, on every core.
-#[test]
-fn whole_swaps_keep_to_the_rules() {
-    let number = |name: &str, default: u64| {
-        std::env::var(name).map_or(default, |value| value.parse().unwrap())
-    };
-    let (from, runs) = (number("PTLC_WORLD_FROM", 0), number("PTLC_WORLD_RUNS", 24));
+/// A number from the environment.
+pub(super) fn number(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |value| value.parse().unwrap())
+}
+
+/// Run `runs` swaps, or as many as the variable `name` says, from the seed
+/// `PTLC_WORLD_FROM` on, on every core. None may end wrong for a party that
+/// was there.
+pub(super) fn sweep(swap: fn(u64, bool) -> Outcome, name: &str, runs: u64) {
+    let from = number("PTLC_WORLD_FROM", 0);
+    let runs = number(name, runs);
     let next = std::sync::atomic::AtomicU64::new(from);
     let done = std::sync::Mutex::new((0, Vec::new(), BTreeMap::<String, u64>::new()));
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
@@ -335,6 +345,7 @@ fn whole_swaps_keep_to_the_rules() {
     });
     let (settled, mut failed, notes) = done.into_inner().unwrap();
     failed.sort();
+    // How many runs came to each of these: what the runs reach at all.
     for (note, runs) in notes {
         println!("{runs:6} {note}");
     }
@@ -342,12 +353,18 @@ fn whole_swaps_keep_to_the_rules() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Two real engines swap tokens for tokens, through all that goes wrong.
+/// `PTLC_WORLD_RUNS` says how many times.
+#[test]
+fn whole_swaps_keep_to_the_rules() {
+    sweep(swap, "PTLC_WORLD_RUNS", 24);
+}
+
 /// The story of one run: `PTLC_WORLD_SEED=n`.
 #[test]
 #[ignore = "prints one run"]
 fn tell_one_swap() {
-    let seed = std::env::var("PTLC_WORLD_SEED").map_or(0, |seed| seed.parse().unwrap());
-    let outcome = swap(seed, true);
+    let outcome = swap(number("PTLC_WORLD_SEED", 0), true);
     println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
 }
 
@@ -360,6 +377,7 @@ fn quiet(confirmations: u64, alice_s: u64) -> Run {
         Plan {
             end: agreement.long.expiry + 3_600,
             terms: Terms::V1a(agreement),
+            bitcoin: None,
             pillars: 3,
             near: [3, 3],
             fused: [alice_s, 2_000],
