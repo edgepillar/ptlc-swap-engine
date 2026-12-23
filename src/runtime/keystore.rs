@@ -15,6 +15,7 @@
 //! keystore or the other. Neither is hardware or wallet custody.
 
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -66,6 +67,24 @@ pub enum KeystoreError {
     /// new passphrase shorter than [`MIN_PASSPHRASE`].
     Passphrase,
     Storage(io::Error),
+}
+
+impl fmt::Display for KeystoreError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid => out.write_str(
+                "it is malformed, or it or its directory is not private to the user who runs this",
+            ),
+            Self::Key => out.write_str("a secret in it is not a valid key"),
+            Self::Sealed => out.write_str("it is sealed with a passphrase"),
+            Self::NotSealed => out.write_str("it is not sealed, and takes no passphrase"),
+            Self::Passphrase => write!(
+                out,
+                "the passphrase does not open it, or has fewer than {MIN_PASSPHRASE} bytes"
+            ),
+            Self::Storage(error) => write!(out, "{error}"),
+        }
+    }
 }
 
 impl From<io::Error> for KeystoreError {

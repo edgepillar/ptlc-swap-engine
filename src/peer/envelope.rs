@@ -5,6 +5,8 @@
 //! signature covers all of them and the canonical message body, so a message
 //! cannot be moved to another session, agreement or sender.
 
+use std::fmt;
+
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +49,21 @@ pub enum EnvelopeError {
     Signature,
     /// An Offer that does not carry this agreement, or does not come from Alice.
     Offer,
+}
+
+impl fmt::Display for EnvelopeError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Encoding => "it is not well formed",
+            Self::Size => "it is too large",
+            Self::Version => "it has another version",
+            Self::Session => "it is for another session",
+            Self::Agreement => "it is for other terms",
+            Self::Sender => "it is not from the peer",
+            Self::Signature => "its signature does not verify",
+            Self::Offer => "it offers other terms, or is not from Alice",
+        })
+    }
 }
 
 fn signed_bytes(

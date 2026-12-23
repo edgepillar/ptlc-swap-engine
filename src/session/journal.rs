@@ -17,6 +17,7 @@
 //! Peers and nodes treat repeats as no-ops.
 
 use std::{
+    fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     os::unix::fs::{FileExt, MetadataExt},
@@ -66,6 +67,24 @@ pub enum JournalError {
     /// The session refused the event; nothing was written.
     Fault(Fault),
     Storage(io::Error),
+}
+
+impl fmt::Display for JournalError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => out.write_str("another process holds this session"),
+            Self::Invalid => out.write_str(
+                "it is damaged, or it or its directory is not private to the user who runs this",
+            ),
+            Self::Full => out.write_str("it is full"),
+            Self::WriteOutcomeUnknown => {
+                out.write_str("a write may not have reached it: start again to find out")
+            }
+            Self::Agreement(error) => write!(out, "agreement: {error}"),
+            Self::Fault(fault) => write!(out, "the session refused an event ({fault:?})"),
+            Self::Storage(error) => write!(out, "{error}"),
+        }
+    }
 }
 
 impl From<io::Error> for JournalError {

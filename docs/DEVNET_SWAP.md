@@ -1,6 +1,6 @@
 # Running a swap on local development networks
 
-`ptlc-swap` runs one side of a swap. Each side has its own process, keys, journal and node connections. Two profiles exist:
+`ptlc-swap` runs one side of a swap. Each side has its own process, keys, journal and node connections. `ptlc-swap help` lists its commands and options. Two profiles exist:
 - **v1a** swaps NoM for NoM.
 - **v1b** swaps NoM for Bitcoin, on Bitcoin Core regtest or signet.
 
@@ -127,7 +127,7 @@ When the peer's address is known, add `--accept-from IP` (several separated by c
 
 ## 4. What `run` does
 
-`run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step.
+`run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step, with the time in UTC.
 
 A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. A `bitcoind` that has stopped leaves no cookie file: that counts as a node error, not as a wrong option. Other errors stop `run`; a restart resumes from the journal.
 
@@ -135,7 +135,7 @@ The session decides with the local clock. Two NoM sends also wait for the chain'
 - **Reclaim.** A Reclaim goes out only once the chain has reached the entry's expiry. A local clock that runs ahead therefore cannot send a Reclaim that the contract refuses. Bob holds back his Reclaim only for an Unlock that has the agreement's `confirmations`, from a momentum before the expiry. One he saw with fewer does not hold it back: the node may have dropped it. If it stands after all, the contract refuses the Reclaim. If the entry is still there `skew + confirm` after the expiry, he reclaims it in any case.
 - **Alice's Unlock.** Alice's Unlock reveals `t`. It goes out only while the chain is still before her unlock deadline, including after a restart. A local clock that runs behind therefore cannot publish it too late. Once her node has taken it, `t` is out: if a reorganization then drops the Unlock, she signs another one, until the chain reaches the expiry.
 
-The same clock shows whether the NoM node follows its chain. While its newest momentum is more than `confirm + skew` older than the local clock, or more than five minutes plus `skew` if `confirm` is longer, a party sends no Create, no Bitcoin funding and no first Unlock, and Bob does not tell Alice of his entry. The note says `NomBehind`, or how old the momentum is. Check that the node has peers and is synced, and that the local clock is right. Claims and refunds still go out, and so does a Reclaim once the node has reached the expiry.
+The same clock shows whether the NoM node follows its chain. While its newest momentum is more than `confirm + skew` older than the local clock, or more than five minutes plus `skew` if `confirm` is longer, a party sends no Create, no Bitcoin funding and no first Unlock, and Bob does not tell Alice of his entry. The note says that the node's newest momentum is too old, or how old it is. Check that the node has peers and is synced, and that the local clock is right. Claims and refunds still go out, and so does a Reclaim once the node has reached the expiry.
 
 A reorganization can drop a send before it has the agreement's `confirmations`. The node then no longer holds the block, and publishing it again would not get it to the other nodes: go-zenon offers a block to a connected peer once. So `run` signs a new block for the same call and notes `replaced dropped`, with both hashes. At most one of the two can execute. If the old one turns up again, `run` says that the node holds it after all and goes on with it.
 

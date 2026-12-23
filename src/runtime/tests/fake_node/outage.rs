@@ -926,7 +926,10 @@ fn a_bump_does_not_wait_for_the_index() {
     });
     let _ = bob.round(at + 3);
     let _ = bob.round(at + 100);
-    assert!(noted(&mut bob, "could not bump ClaimBitcoin: Bitcoin(Rpc"));
+    assert!(noted(
+        &mut bob,
+        "could not bump ClaimBitcoin: Bitcoin RPC error"
+    ));
 }
 
 /// Bob's claim is out, his NoM node is down, and his Bitcoin node still
@@ -1002,7 +1005,7 @@ impl Bumping {
         self.second = second;
         let _ = self.bob.round(self.at + second);
         let notes = self.bob.take_notes().join("; ");
-        let tried = notes.contains("could not bump ClaimBitcoin: Bitcoin(Rpc");
+        let tried = notes.contains("could not bump ClaimBitcoin: Bitcoin RPC error");
         let held = notes.contains("not bumping ClaimBitcoin yet");
         assert!(!(tried && held), "{notes}");
         tried

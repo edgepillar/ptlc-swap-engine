@@ -1,26 +1,6 @@
 //! `ptlc-swap`: run one side of a v1a (NoM to NoM) or v1b (NoM to Bitcoin)
-//! swap on local development networks.
-//!
-//! ```text
-//! ptlc-swap keygen --dir D --role alice|bob --account-seed-file F [--bitcoin-address A]
-//!                  [--passphrase-file P]
-//! ptlc-swap card   --dir D
-//! ptlc-swap offer  --dir D --peer BOB_CARD --terms TERMS
-//! ptlc-swap accept --dir D --peer ALICE_CARD --expect LIMITS TRANSPORT
-//! ptlc-swap run    --dir D --rpc URL [--rpc-pin SHA256] TRANSPORT [--poll S] [--for S]
-//!                  (runs until the session is finished, or for S seconds at most)
-//!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE
-//!                   --bitcoin-wallet NAME]
-//!                  [--bump-feerate SAT_PER_VB [--bump-after S] [--bump-max-sat N]]
-//!                  [--min-unlock-price N]
-//!                  [--abort-after-records N | --abort-after-prepared SEND |
-//!                   --abort-after-message KIND]
-//! ptlc-swap status --dir D
-//! ptlc-swap recheck --dir D --rpc URL [--rpc-pin SHA256]
-//!                  [--bitcoin-rpc URL [--bitcoin-rpc-pin SHA256] --bitcoin-cookie FILE]
-//! ptlc-swap devnet-seed --mnemonic-file F --index N --out FILE
-//! ptlc-swap devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N
-//! ```
+//! swap on local development networks. `help.txt`, which `ptlc-swap help`
+//! prints, lists the commands and their options.
 //!
 //! LIMITS is Bob's JSON file of what he will pay and receive, how long his
 //! funds may stay locked and how much time he needs to answer Alice's Unlock;
@@ -112,15 +92,15 @@ use ptlc_swap_engine::{
         expectation::Expectation,
         journal::SessionJournal,
         message::Body,
-        status::report,
+        status::{report, utc},
     },
 };
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
-const USAGE: &str = "usage: ptlc-swap keygen|card|offer|accept|run|status|recheck --dir DIR \
-                     [options], \
-                     or devnet-seed|devnet-fuse [options]";
+const USAGE: &str = "usage: ptlc-swap COMMAND [OPTIONS]. `ptlc-swap help` lists both.";
+/// What `ptlc-swap help` prints.
+const HELP: &str = include_str!("help.txt");
 
 type Failure = String;
 
@@ -136,8 +116,50 @@ const BITCOIN_NODE: &[&str] = &[
     "bitcoin-wallet",
 ];
 
-fn fail(context: &str, error: impl std::fmt::Debug) -> Failure {
-    format!("{context}: {error:?}")
+/// The options that `command` takes, if there is such a command.
+fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
+    Some(match command {
+        "keygen" => &[&[
+            "dir",
+            "role",
+            "account-seed-file",
+            "bitcoin-address",
+            "passphrase-file",
+        ]],
+        "card" => &[&["dir", "passphrase-file"]],
+        "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
+        "accept" => &[
+            &["dir", "peer", "expect", "wait", "passphrase-file"],
+            TRANSPORT,
+        ],
+        "run" => &[
+            &[
+                "dir",
+                "poll",
+                "for",
+                "passphrase-file",
+                "bump-feerate",
+                "bump-after",
+                "bump-max-sat",
+                "min-unlock-price",
+                "abort-after-records",
+                "abort-after-prepared",
+                "abort-after-message",
+            ],
+            NOM_NODE,
+            BITCOIN_NODE,
+            TRANSPORT,
+        ],
+        "status" => &[&["dir"]],
+        "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
+        "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
+        "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
+        _ => return None,
+    })
+}
+
+fn fail(context: &str, error: impl std::fmt::Display) -> Failure {
+    format!("{context}: {error}")
 }
 
 struct Options(BTreeMap<String, String>);
@@ -681,11 +703,11 @@ fn recheck(options: &Options) -> Result<(), Failure> {
     let bitcoin = bitcoin_client(options)?;
     let report = runtime::recheck(&directory, &nom, bitcoin.as_ref()).map_err(|error| {
         if matches!(error, RuntimeError::Network) && bitcoin.is_none() {
-            "recheck: the nodes do not match the agreement; a v1b session also needs \
-             --bitcoin-rpc and --bitcoin-cookie"
+            "the NoM node is on another chain than the agreement names, or this is a v1b \
+             session, which also needs --bitcoin-rpc and --bitcoin-cookie"
                 .to_owned()
         } else {
-            fail("recheck", error)
+            error.to_string()
         }
     })?;
     for line in &report.lost {
@@ -742,20 +764,13 @@ fn run(options: &Options) -> Result<(), Failure> {
     };
     let bitcoin = bitcoin_client(options)?;
     let terms = journal.session().terms();
+    if matches!(terms, Terms::V1b(_)) && bitcoin.is_none() {
+        return Err("a v1b session also needs --bitcoin-rpc and --bitcoin-cookie".into());
+    }
     let started = Runtime::new(journal, keys, client, bitcoin, mailbox, unix_now());
     let mut runtime = started.map_err(|error| match error {
-        RuntimeError::BitcoinVersion(version) => format!(
-            "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 \
-             or later"
-        ),
-        RuntimeError::BitcoinIndex => {
-            "the Bitcoin node has no synced transaction index (-txindex=1)".to_owned()
-        }
-        RuntimeError::BitcoinSyncing => {
-            "the Bitcoin node is still downloading the chain: run again once it has caught up"
-                .to_owned()
-        }
-        error => fail("runtime", error),
+        RuntimeError::BitcoinSyncing => format!("{error}: run again once it has caught up"),
+        error => error.to_string(),
     })?;
     if let Some(feerate) = options.0.get("bump-feerate") {
         let Terms::V1b(agreement) = &terms else {
@@ -809,16 +824,18 @@ fn run(options: &Options) -> Result<(), Failure> {
         runtime.abort_after(AbortAfter::Message(body.kind()));
     }
     let name = format!("{role:?}").to_lowercase();
+    // Each line says when, as `status` tells the times.
+    let say = |what: &str| println!("{} {name}: {what}", utc(unix_now()));
     let mut last = String::new();
     loop {
         match runtime.round(unix_now()) {
             Ok(progress) => {
                 for note in runtime.take_notes() {
-                    println!("{name}: {note}");
+                    say(&note);
                 }
                 let state = progress.summary.to_string();
                 if state != last {
-                    println!("{name}: {state}");
+                    say(&state);
                     last = state;
                 }
                 if progress.finished() {
@@ -831,22 +848,12 @@ fn run(options: &Options) -> Result<(), Failure> {
             Err(error) => {
                 // The round's notes are shown whatever it ended with.
                 for note in runtime.take_notes() {
-                    println!("{name}: {note}");
+                    say(&note);
                 }
-                match error {
-                    RuntimeError::BitcoinIndex => println!(
-                        "{name}: the Bitcoin node has no synced transaction index (-txindex=1)"
-                    ),
-                    error if error.is_transient() => println!("{name}: node error {error:?}"),
-                    RuntimeError::Plasma => println!(
-                        "{name}: waiting for plasma: the block needs more work than the engine \
-                         does"
-                    ),
-                    RuntimeError::Work => {
-                        println!("{name}: the proof of work goes on in the next round")
-                    }
-                    error => return Err(fail("runtime", error)),
+                if !error.fails_one_action() {
+                    return Err(error.to_string());
                 }
+                say(&error.to_string());
             }
         }
         if limit.is_some_and(|limit| Instant::now() > limit) {
@@ -992,45 +999,14 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    let asks = |word: &String| matches!(word.as_str(), "--help" | "-h");
+    if command == "help" || arguments.iter().any(asks) {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     let result = Options::parse(rest).and_then(|options| {
-        let allowed: &[&[&str]] = match command.as_str() {
-            "keygen" => &[&[
-                "dir",
-                "role",
-                "account-seed-file",
-                "bitcoin-address",
-                "passphrase-file",
-            ]],
-            "card" => &[&["dir", "passphrase-file"]],
-            "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
-            "accept" => &[
-                &["dir", "peer", "expect", "wait", "passphrase-file"],
-                TRANSPORT,
-            ],
-            "run" => &[
-                &[
-                    "dir",
-                    "poll",
-                    "for",
-                    "passphrase-file",
-                    "bump-feerate",
-                    "bump-after",
-                    "bump-max-sat",
-                    "min-unlock-price",
-                    "abort-after-records",
-                    "abort-after-prepared",
-                    "abort-after-message",
-                ],
-                NOM_NODE,
-                BITCOIN_NODE,
-                TRANSPORT,
-            ],
-            "status" => &[&["dir"]],
-            "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
-            "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
-            "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
-            _ => return Err(USAGE.into()),
-        };
+        let allowed =
+            options_of(command).ok_or_else(|| format!("unknown command {command}. {USAGE}"))?;
         options.allow(allowed)?;
         options.requires("bump-after", "bump-feerate")?;
         options.requires("bump-max-sat", "bump-feerate")?;
@@ -1137,6 +1113,47 @@ mod tests {
                 .requires("bump-after", "bump-feerate")
                 .is_ok()
         );
+    }
+
+    /// The help names every command with its options, and no others.
+    #[test]
+    fn the_help_names_every_command_and_option() {
+        const COMMANDS: [&str; 9] = [
+            "keygen",
+            "card",
+            "offer",
+            "accept",
+            "run",
+            "status",
+            "recheck",
+            "devnet-seed",
+            "devnet-fuse",
+        ];
+        // A command starts its line, after two spaces.
+        let listed: Vec<&str> = HELP
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter(|line| line.starts_with(|letter: char| letter.is_ascii_lowercase()))
+            .filter_map(|line| line.split(' ').next())
+            .collect();
+        assert_eq!(listed, COMMANDS);
+        let mut taken: Vec<&str> = COMMANDS
+            .iter()
+            .flat_map(|command| options_of(command).unwrap().concat())
+            .collect();
+        let mut named: Vec<&str> = HELP
+            .split(|letter: char| !(letter.is_ascii_lowercase() || letter == '-'))
+            .filter_map(|word| word.strip_prefix("--"))
+            .collect();
+        for options in [&mut taken, &mut named] {
+            options.sort_unstable();
+            options.dedup();
+        }
+        assert_eq!(named, taken);
+        assert!(HELP.lines().all(|line| line.len() <= 80));
+        for word in ["help", "", "Run", "status "] {
+            assert!(options_of(word).is_none(), "{word}");
+        }
     }
 
     /// A keygen refused for its address or passphrase creates no session
@@ -1535,7 +1552,10 @@ mod tests {
             assert_eq!(offer(dir, peer, terms).unwrap_err(), refusal);
         }
         let refused = offer(&alice_signet, &bob_signet, &early).unwrap_err();
-        assert!(refused.contains("Expiry"), "{refused}");
+        assert!(
+            refused.starts_with("agreement: the expiries leave Bob too little time"),
+            "{refused}"
+        );
 
         offer(&alice_signet, &bob_signet, &signet).unwrap();
         let journal = SessionJournal::open(Path::new(&alice_signet)).unwrap();
@@ -1544,6 +1564,117 @@ mod tests {
         };
         assert_eq!(agreement.bitcoin.network, BitcoinNetwork::Signet);
         offer(&alice_regtest, &bob_regtest, &regtest).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A refusal says in words what is wrong, with the names that the
+    /// person who wrote the terms knows.
+    #[test]
+    fn a_refusal_says_what_is_wrong() {
+        let base = fresh_directory("words");
+        let path = |name: &str| base.join(name).to_string_lossy().into_owned();
+        let (alice, bob) = (path("alice"), path("bob"));
+        for (dir, role, seed, key) in [(&alice, "alice", "44", KEY), (&bob, "bob", "55", OTHER_KEY)]
+        {
+            let seed = private_file(&base.join(format!("{role}.seed")), &seed.repeat(32));
+            keygen(&options(&[
+                "--dir",
+                dir,
+                "--role",
+                role,
+                "--account-seed-file",
+                &seed,
+                "--bitcoin-address",
+                &regtest_p2tr(&key),
+            ]))
+            .unwrap();
+        }
+        let card = Keystore::open(Path::new(&bob)).unwrap().card();
+        fs::write(path("bob.card"), serde_json::to_vec(&card).unwrap()).unwrap();
+        let offered = |profile: &str, change: &dyn Fn(&mut serde_json::Value)| {
+            let mut terms = serde_json::from_str(&terms_file(profile)).unwrap();
+            change(&mut terms);
+            fs::write(path("terms.json"), terms.to_string()).unwrap();
+            offer(&options(&[
+                "--dir",
+                &alice,
+                "--peer",
+                &path("bob.card"),
+                "--terms",
+                &path("terms.json"),
+            ]))
+        };
+        type Change = fn(&mut serde_json::Value);
+        let cases: [(&str, Change, &str); 7] = [
+            (
+                "v1a",
+                |t| t["short"]["amount"] = "0".into(),
+                "an amount is zero",
+            ),
+            (
+                "v1a",
+                |t| t["confirmations"] = 0.into(),
+                "`confirmations` has to be from 1 to 1000",
+            ),
+            (
+                "v1a",
+                |t| t["long"]["expiry"] = t["short"]["expiry"].clone(),
+                "the expiries leave Bob too little time to answer",
+            ),
+            (
+                "v1a",
+                |t| t["timing"]["alice_window"] = 50.into(),
+                "`alice_window` has to be longer than `confirm + skew`",
+            ),
+            (
+                "v1b",
+                |t| t["bitcoin"]["fee_sat"] = 0.into(),
+                "`fee_sat` more than zero",
+            ),
+            (
+                "v1b",
+                |t| t["bitcoin"]["amount_sat"] = 1_329.into(),
+                "at least 330 sat",
+            ),
+            (
+                "v1b",
+                |t| t["timing"]["btc_confirm"] = 0.into(),
+                "`confirm` and `btc_confirm` cannot be zero",
+            ),
+        ];
+        for (profile, change, words) in cases {
+            let refused = offered(profile, &change).unwrap_err();
+            assert!(refused.starts_with("agreement: "), "{refused}");
+            assert!(refused.contains(words), "{refused}");
+        }
+
+        let session = options(&["--dir", &alice, "--rpc", "http://127.0.0.1:9"]);
+        let missing = status(&session).unwrap_err();
+        assert!(
+            missing.starts_with("journal: No such file or directory"),
+            "{missing}"
+        );
+        offered("v1b", &|_| ()).unwrap();
+        // The session needs a Bitcoin node, and one process at a time.
+        let mail = path("mail");
+        fs::DirBuilder::new().mode(0o700).create(&mail).unwrap();
+        let running = options(&[
+            "--dir",
+            &alice,
+            "--rpc",
+            "http://127.0.0.1:9",
+            "--mailbox",
+            &mail,
+        ]);
+        assert_eq!(
+            run(&running).unwrap_err(),
+            "a v1b session also needs --bitcoin-rpc and --bitcoin-cookie"
+        );
+        let _held = SessionJournal::open(Path::new(&alice)).unwrap();
+        assert_eq!(
+            run(&running).unwrap_err(),
+            "journal: another process holds this session"
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 
