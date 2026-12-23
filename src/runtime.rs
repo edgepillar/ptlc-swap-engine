@@ -39,6 +39,7 @@ pub mod keystore;
 pub mod mailbox;
 mod nodes;
 mod outbid;
+mod relay;
 mod removal;
 pub mod tcp;
 
@@ -851,7 +852,7 @@ impl<T: Transport> Runtime<T> {
                     return Ok(false);
                 }
                 if matches!(draft, Draft::Offer | Draft::Accept)
-                    && !self.unlock_can_pay(&format!("{draft:?}"), 2)?
+                    && !self.may_commit(&format!("{draft:?}"), 2)?
                 {
                     return Ok(false);
                 }
@@ -1206,9 +1207,9 @@ impl<T: Transport> Runtime<T> {
         let Some(policy) = self.bump else {
             return Ok(());
         };
-        // A spend in a block needs no bump. One the node does not know, for
-        // instance because its fee is below the relay floor, goes out with
-        // its child as a package.
+        // A spend in a block needs no bump. One the node does not know,
+        // because it refuses it at its own fee, goes out with its child as a
+        // package.
         let packaged = match depth {
             Some(0) => false,
             None => true,
@@ -1263,7 +1264,19 @@ impl<T: Transport> Runtime<T> {
             .fee_estimate(2)
             .ok()
             .flatten();
-        let base = policy.feerate.max(estimate.unwrap_or(0));
+        // The package has to pay what the node asks for now, or it is refused
+        // too: the first step would be for nothing, and the next one can come
+        // too late for Bob's claim.
+        let asked = if packaged {
+            let fees = self.nodes.bitcoin_on_chain()?.relay_fees().ok();
+            fees.map(|fees| fees.least().div_ceil(1000))
+        } else {
+            None
+        };
+        let base = policy
+            .feerate
+            .max(estimate.unwrap_or(0))
+            .max(asked.unwrap_or(0));
         let Some(target) = policy.target_from(base, waited) else {
             return Ok(());
         };
@@ -1451,18 +1464,19 @@ impl<T: Transport> Runtime<T> {
     /// `NomFunded` in v1b. She then unlocks it, which reveals `t`, and he
     /// must be able to read `t` and take his side: like a send that commits
     /// funds, this waits until every node of the session answers and the NoM
-    /// node follows its chain. If they come back too late, he reclaims the
-    /// entry.
+    /// node follows its chain, and in v1b until his claim could go out. If
+    /// that comes too late, he reclaims the entry.
     fn may_invite_unlock(&mut self, now: i64) -> bool {
-        match self.nodes_answer(now) {
-            Ok(()) => true,
-            Err(error) => {
-                self.notes.push(format!(
-                    "holding the message about our entry: Alice would unlock it, and a node is not ready: {error}"
-                ));
-                false
-            }
-        }
+        let obstacle = self.nodes_answer(now).and_then(|()| self.spend_obstacle());
+        let reason = match obstacle {
+            Ok(None) => return true,
+            Ok(Some(obstacle)) => obstacle,
+            Err(error) => format!("a node is not ready: {error}"),
+        };
+        self.notes.push(format!(
+            "holding the message about our entry: Alice would unlock it, and {reason}"
+        ));
+        false
     }
 
     fn deliver(&mut self, sequence: u64, body: Body) -> Result<(), RuntimeError> {
@@ -1793,6 +1807,13 @@ impl<T: Transport> Runtime<T> {
             .cloned();
         if let Some(send) = prepared {
             if on_bitcoin(intent) {
+                // A funding that never left has locked nothing yet.
+                if commits {
+                    let known = self.nodes.bitcoin()?.transaction_depth(&send.hash)?;
+                    if known.is_none() && !self.may_lock(intent)? {
+                        return Ok(false);
+                    }
+                }
                 self.rebroadcast(&send.signed, intent);
                 // The session publishes its claim or refund again while no
                 // block spends the output. A bump only helps: the spend
@@ -2271,7 +2292,8 @@ impl<T: Transport> Runtime<T> {
     /// restart that loses the mempool, or after a reorganization whose
     /// blocks the mempool did not take back. Her refund needs the funding's
     /// output. A funding that was never deep may never have left this
-    /// process: it waits for both nodes, as a new one does.
+    /// process: it waits for both nodes, and until she would commit to the
+    /// swap, as a new one does.
     fn restore_funding(&mut self, txid: &Hash, now: i64) {
         let Some(send) =
             funding_to_restore(self.role(), self.journal.prepared_sends(), txid).cloned()
@@ -2279,7 +2301,10 @@ impl<T: Transport> Runtime<T> {
             return;
         };
         let was_deep = self.watch.blocks.iter().any(|deep| deep.txid == *txid);
-        if !was_deep && self.nodes_answer(now).is_err() {
+        if !was_deep
+            && (self.nodes_answer(now).is_err()
+                || !matches!(self.may_lock(Intent::FundBitcoin), Ok(true)))
+        {
             return;
         }
         self.notes.push(format!(

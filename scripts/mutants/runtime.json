@@ -212,14 +212,14 @@
   {
    "id": "RG35 a funding that was never deep restored with a node down",
    "file": "src/runtime.rs",
-   "old": "        if !was_deep && self.nodes_answer",
-   "new": "        if false && self.nodes_answer"
+   "old": "        if !was_deep\n            && (self.nodes_answer(now).is_err()\n",
+   "new": "        if !was_deep\n            && (false\n"
   },
   {
    "id": "RG36 a deep funding not restored while a node is down",
    "file": "src/runtime.rs",
-   "old": "        if !was_deep && self.nodes_answer",
-   "new": "        if self.nodes_answer"
+   "old": "        if !was_deep\n            && (self.nodes_answer(now).is_err()\n",
+   "new": "        if true\n            && (self.nodes_answer(now).is_err()\n"
   },
   {
    "id": "RG37 a broadcast waits for the transaction index",

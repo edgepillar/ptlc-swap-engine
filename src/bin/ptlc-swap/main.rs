@@ -788,7 +788,9 @@ fn run(options: &Options) -> Result<(), Failure> {
         };
         runtime.bump_spends(Bump {
             after: i64::try_from(options.seconds("bump-after", 600)?)
-                .map_err(|_| "--bump-after is too large")?,
+                .ok()
+                .filter(|after| *after > 0)
+                .ok_or("--bump-after needs a number of seconds, from 1 on")?,
             feerate: feerate
                 .parse()
                 .ok()

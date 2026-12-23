@@ -1,0 +1,128 @@
+{
+ "stages": [
+  "--lib -- relay takes_a_transaction a_refund_has_the_size",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "RF1 the relay floor not asked for",
+   "file": "src/btc.rs",
+   "old": "self.floor.max(self.minimum)",
+   "new": "self.minimum"
+  },
+  {
+   "id": "RF2 the full mempool's minimum not asked for",
+   "file": "src/btc.rs",
+   "old": "self.floor.max(self.minimum)",
+   "new": "self.floor"
+  },
+  {
+   "id": "RF3 every release lifts over the floor",
+   "file": "src/runtime/relay.rs",
+   "old": "let lifted = version >= LIFTS_OVER_FLOOR || ",
+   "new": "let lifted = true || "
+  },
+  {
+   "id": "RF4 no release lifts over the floor",
+   "file": "src/runtime/relay.rs",
+   "old": "let lifted = version >= LIFTS_OVER_FLOOR || ",
+   "new": "let lifted = "
+  },
+  {
+   "id": "RF5 a child below what the engine gives it",
+   "file": "src/runtime/relay.rs",
+   "old": "lifted && child_fee >= CHILD_VSIZE && goes_alone",
+   "new": "lifted && goes_alone"
+  },
+  {
+   "id": "RF6 a bump past its cap",
+   "file": "src/runtime/relay.rs",
+   "old": "with(bump.max_fee_sat.min(most))",
+   "new": "with(most)"
+  },
+  {
+   "id": "RF7 a child that leaves less than the dust limit",
+   "file": "src/runtime/relay.rs",
+   "old": "output.saturating_sub(bump::DUST_SAT)",
+   "new": "output"
+  },
+  {
+   "id": "RF8 a fee rounded down",
+   "file": "src/runtime/relay.rs",
+   "old": ".div_ceil(1000)",
+   "new": ".div_euclid(1000)"
+  },
+  {
+   "id": "RF9 the size of the other party's spend",
+   "file": "src/runtime/relay.rs",
+   "old": "v1b::refund_vsize(leg.locktime)",
+   "new": "v1b::CLAIM_VSIZE"
+  },
+  {
+   "id": "RF10 no question before a party commits",
+   "file": "src/runtime/outbid.rs",
+   "old": " && self.spend_goes_out(step)?",
+   "new": ""
+  },
+  {
+   "id": "RF11 a feerate cut off, not rounded",
+   "file": "src/btc.rs",
+   "old": "(value.as_f64()? * 100_000_000.0).round()",
+   "new": "(value.as_f64()? * 100_000_000.0).floor()"
+  },
+  {
+   "id": "RF12 a bump that never comes",
+   "file": "src/runtime/relay.rs",
+   "old": "self.bump.filter(|bump| bump.after > 0)",
+   "new": "self.bump"
+  },
+  {
+   "id": "RF13 a wallet that was not tried",
+   "file": "src/runtime/relay.rs",
+   "old": "        if bump.is_some()\n            && let Err(error) = wallet_signs",
+   "new": "        if false\n            && let Err(error) = wallet_signs"
+  },
+  {
+   "id": "RF14 a full mempool holds Alice back",
+   "file": "src/runtime/relay.rs",
+   "old": "minimum: fees.floor,",
+   "new": "minimum: fees.minimum,"
+  },
+  {
+   "id": "RF15 Bob invites an Unlock that he could not answer",
+   "file": "src/runtime.rs",
+   "old": ".and_then(|()| self.spend_obstacle())",
+   "new": ".map(|()| None)"
+  },
+  {
+   "id": "RF16 a journaled funding goes out unasked",
+   "file": "src/runtime.rs",
+   "old": "if known.is_none() && !self.may_lock(intent)? {",
+   "new": "if false && known.is_none() {"
+  },
+  {
+   "id": "RF17 a journaled funding is restored unasked",
+   "file": "src/runtime.rs",
+   "old": "\n                || !matches!(self.may_lock(Intent::FundBitcoin), Ok(true)))",
+   "new": ")"
+  },
+  {
+   "id": "RF18 a funding that is out waits",
+   "file": "src/runtime.rs",
+   "old": "if known.is_none() && !self.may_lock(intent)? {",
+   "new": "if !self.may_lock(intent)? {"
+  },
+  {
+   "id": "RF19 a first package below what the node asks for",
+   "file": "src/runtime.rs",
+   "old": "\n            .max(asked.unwrap_or(0));",
+   "new": ";"
+  },
+  {
+   "id": "RF20 a refund past 2038",
+   "file": "src/session/v1b.rs",
+   "old": "138 + u64::from(locktime > i32::MAX as u32)",
+   "new": "138"
+  }
+ ]
+}
