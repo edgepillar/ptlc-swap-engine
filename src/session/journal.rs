@@ -435,8 +435,16 @@ pub struct SessionView {
 }
 
 impl SessionJournal {
-    /// Start a session and its journal in an empty private directory.
+    /// Start a session and its journal in an empty private directory, if the
+    /// terms keep the rules for new ones.
     pub fn create(directory: &Path, role: Role, terms: Terms) -> Result<Self, JournalError> {
+        terms.validate_new().map_err(JournalError::Agreement)?;
+        Self::begin(directory, role, terms)
+    }
+
+    /// [`create`](Self::create), on terms that an older engine would have
+    /// taken too.
+    pub(crate) fn begin(directory: &Path, role: Role, terms: Terms) -> Result<Self, JournalError> {
         let session = Session::new(role, terms).map_err(JournalError::Agreement)?;
         let (directory_path, directory) = private_directory(directory)?;
         let path = directory_path.join(NAME);

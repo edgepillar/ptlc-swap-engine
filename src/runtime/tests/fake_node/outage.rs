@@ -33,9 +33,9 @@ pub(super) struct Swap {
     answers: Arc<Mutex<HashMap<&'static str, Value>>>,
     /// What happens to the Bitcoin node's answers on their way.
     pub(super) bitcoin_damage: Arc<Mutex<Option<Damage>>>,
-    bitcoin_url: String,
+    pub(super) bitcoin_url: String,
     pub(super) funding: Vec<u8>,
-    txid: [u8; 32],
+    pub(super) txid: [u8; 32],
 }
 
 impl Swap {

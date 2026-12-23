@@ -936,7 +936,7 @@ mod rounds {
         btc::BitcoinRpcError,
         nom::client::NomError,
         runtime::{RuntimeError, attempt},
-        session::{Action, Watch},
+        session::{Action, Watch, journal::JournalError},
     };
 
     fn actions() -> Vec<Action> {
@@ -947,7 +947,7 @@ mod rounds {
     fn a_node_error_fails_one_action_not_the_round() {
         let mut trouble = None;
         let mut calls = 0;
-        let changed = attempt(actions(), &mut trouble, |_| {
+        let changed = attempt(actions(), false, &mut trouble, |_| {
             calls += 1;
             match calls {
                 1 => Err(RuntimeError::Chain(NomError::Response)),
@@ -961,7 +961,7 @@ mod rounds {
 
         // Every action still runs, and the first node error is kept.
         let mut calls = 0;
-        let changed = attempt(actions(), &mut trouble, |_| {
+        let changed = attempt(actions(), false, &mut trouble, |_| {
             calls += 1;
             Err(RuntimeError::Bitcoin(BitcoinRpcError::Response))
         });
@@ -977,7 +977,7 @@ mod rounds {
         for unchecked_first in [true, false] {
             let mut trouble = None;
             let mut calls = 0;
-            let changed = attempt(actions(), &mut trouble, |_| {
+            let changed = attempt(actions(), false, &mut trouble, |_| {
                 calls += 1;
                 Err(if (calls == 1) == unchecked_first {
                     RuntimeError::Unchecked
@@ -990,17 +990,48 @@ mod rounds {
         }
     }
 
+    /// A step that cannot be built ends a run with nothing at stake. Later
+    /// it must not keep the party from the step that takes its funds back.
+    /// What a party cannot journal, and a node that it may not use, end every
+    /// run.
     #[test]
-    fn any_other_error_stops_the_round() {
+    fn any_other_error_stops_a_party_with_nothing_at_stake() {
         let mut trouble = None;
         let mut calls = 0;
-        let result = attempt(actions(), &mut trouble, |_| {
+        let result = attempt(actions(), false, &mut trouble, |_| {
             calls += 1;
             Err(RuntimeError::Keys)
         });
         assert!(matches!(result, Err(RuntimeError::Keys)));
         assert_eq!(calls, 1);
         assert!(trouble.is_none());
+
+        let mut calls = 0;
+        let result = attempt(actions(), true, &mut trouble, |_| {
+            calls += 1;
+            Err(RuntimeError::Keys)
+        });
+        assert!(!result.unwrap());
+        assert_eq!(calls, 3);
+        assert!(matches!(trouble.take(), Some(RuntimeError::Keys)));
+
+        type Failure = fn() -> RuntimeError;
+        let ends: [Failure; 5] = [
+            || RuntimeError::Journal(JournalError::Full),
+            || RuntimeError::Transport(std::io::ErrorKind::StorageFull.into()),
+            || RuntimeError::ChainWatch,
+            || RuntimeError::Network,
+            || RuntimeError::BitcoinVersion(270_000),
+        ];
+        for error in ends {
+            let mut calls = 0;
+            let result = attempt(actions(), true, &mut trouble, |_| {
+                calls += 1;
+                Err(error())
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, 1);
+        }
         assert!(!RuntimeError::Keys.is_transient());
         assert!(RuntimeError::Chain(NomError::Response).is_transient());
     }
@@ -1015,7 +1046,7 @@ mod rounds {
             let mut trouble = None;
             let mut calls = 0;
             let mut first = Some(error);
-            let changed = attempt(actions(), &mut trouble, |_| {
+            let changed = attempt(actions(), false, &mut trouble, |_| {
                 calls += 1;
                 first.take().map_or(Ok(false), Err)
             });
@@ -1954,6 +1985,7 @@ mod payouts {
 /// stream of payouts, blocks held in the pool, and the contract's chain.
 mod fake_node {
     mod behind;
+    mod core;
     mod damaged;
     mod dropped;
     mod outage;

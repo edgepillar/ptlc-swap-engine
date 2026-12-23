@@ -30,6 +30,12 @@ const MAX_MARGIN: u64 = 365 * 24 * 60 * 60;
 /// is. A momentum comes about every ten seconds. After five minutes without
 /// one, the node is cut off or the chain stands still.
 const MOST_LAG: u64 = 5 * 60;
+/// How much of an agreement's `skew` counts there. The other party can write
+/// any, and a clock that is off by more than a minute is no reason to trust a
+/// node that is behind.
+const MOST_SKEW: u64 = 60;
+/// Seconds from one momentum to the next.
+const MOMENTUM: u64 = 10;
 
 /// One party's public identity and NoM account.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -120,6 +126,10 @@ pub enum AgreementError {
     Timing,
     /// The Bitcoin leg: keys, amount, fee, locktime or network.
     Bitcoin,
+    /// `confirm` is too short for the `confirmations`.
+    Confirm,
+    /// A party's Bitcoin address is the output that the swap locks.
+    Address,
 }
 
 /// The rule in words, with the names that the terms give the values.
@@ -152,6 +162,13 @@ impl fmt::Display for AgreementError {
                  than zero, what is left of `amount_sat` at least {MIN_OUTPUT_SAT} sat, \
                  `confirmations` from 1 to 100, and the genesis and the keys valid"
             ),
+            Self::Confirm => write!(
+                out,
+                "`confirm` has to be at least {MOMENTUM} s for each of the `confirmations`"
+            ),
+            Self::Address => {
+                out.write_str("a party's Bitcoin address is the output of the swap itself")
+            }
         }
     }
 }
@@ -691,6 +708,36 @@ impl Terms {
         }
     }
 
+    /// [`validate`](Self::validate), and the rules for new agreements only.
+    /// Terms that break these can cost a party its leg. A session that began
+    /// before a rule was made is still carried to its end.
+    pub fn validate_new(&self) -> Result<(), AgreementError> {
+        self.validate()?;
+        let confirm = match self {
+            Self::V1a(agreement) => agreement.timing.confirm,
+            Self::V1b(agreement) => agreement.timing.confirm,
+        };
+        // An entry counts once its Create has all its confirmations. Bob
+        // could otherwise reclaim his only long after his limits say.
+        if confirm < MOMENTUM * self.confirmations() {
+            return Err(AgreementError::Confirm);
+        }
+        // Neither party's engine signs a spend that pays back into the swap.
+        // With Bob's address there, Alice could not build his claim, and she
+        // would have funded already.
+        if let Self::V1b(agreement) = self {
+            let leg = &agreement.bitcoin;
+            let own = agreement.contract().commitment().script_pubkey();
+            if [leg.alice_output_key, leg.bob_output_key]
+                .iter()
+                .any(|key| own.ends_with(key))
+            {
+                return Err(AgreementError::Address);
+            }
+        }
+        Ok(())
+    }
+
     /// The canonical encoding, which begins with the version and a profile
     /// byte, so the two profiles never share a digest.
     pub fn canonical(&self) -> Vec<u8> {
@@ -736,13 +783,14 @@ impl Terms {
     /// the node follows its chain: a send is confirmed within `confirm`
     /// seconds, so a momentum comes at least that often, and the two clocks
     /// differ by at most `skew`. A long `confirm` leaves time for bids and not
-    /// for such a node, so it counts for [`MOST_LAG`] at most.
+    /// for such a node, so it counts for [`MOST_LAG`] at most, and `skew` for
+    /// [`MOST_SKEW`].
     pub fn momentum_lag(&self) -> i64 {
         let (confirm, skew) = match self {
             Self::V1a(agreement) => (agreement.timing.confirm, agreement.timing.skew),
             Self::V1b(agreement) => (agreement.timing.confirm, agreement.timing.skew),
         };
-        seconds(confirm.min(MOST_LAG)) + seconds(skew)
+        seconds(confirm.min(MOST_LAG)) + seconds(skew.min(MOST_SKEW))
     }
 
     pub fn party(&self, role: Role) -> &Party {

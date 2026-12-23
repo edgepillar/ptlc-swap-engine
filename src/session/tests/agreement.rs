@@ -171,13 +171,69 @@ fn deadlines_follow_the_plan() {
 /// node that has seen no momentum for five minutes.
 #[test]
 fn a_long_confirm_excuses_no_node_that_is_behind() {
-    for (confirm, lag) in [(299, 329), (300, 330), (301, 330), (1_800, 330)] {
+    for (confirm, skew, lag) in [
+        (299, 30, 329),
+        (300, 30, 330),
+        (301, 30, 330),
+        (1_800, 30, 330),
+        // Nor does a long `skew`, which the other party may have written.
+        (60, 60, 120),
+        (60, 61, 120),
+        (60, 3_800, 120),
+        (1_800, 3_800, 360),
+    ] {
         let mut v1a = agreement();
         let mut v1b = bitcoin_swap::bitcoin_agreement();
         (v1a.timing.confirm, v1b.timing.confirm) = (confirm, confirm);
+        (v1a.timing.skew, v1b.timing.skew) = (skew, skew);
         for terms in [Terms::V1a(v1a), Terms::V1b(v1b)] {
-            assert_eq!(terms.momentum_lag(), lag, "{confirm}");
+            assert_eq!(terms.momentum_lag(), lag, "{confirm} {skew}");
         }
+    }
+}
+
+/// New terms keep two rules that a session under way need not: `confirm`
+/// holds all the confirmations, and no address is the swap's own output.
+#[test]
+fn new_terms_keep_rules_that_old_ones_need_not() {
+    for (confirm, confirmations, kept) in [
+        (10, 1, true),
+        (9, 1, false),
+        (60, 6, true),
+        (60, 7, false),
+        (9_999, 1_000, false),
+        (10_000, 1_000, true),
+    ] {
+        let mut v1a = agreement();
+        let mut v1b = bitcoin_swap::bitcoin_agreement();
+        (v1a.timing.confirm, v1b.timing.confirm) = (confirm, confirm);
+        (v1a.confirmations, v1b.confirmations) = (confirmations, confirmations);
+        // Room for the longest of them.
+        (v1a.timing.alice_window, v1b.timing.alice_window) = (20_000, 20_000);
+        v1b.bitcoin.locktime += 20_000;
+        for terms in [Terms::V1a(v1a), Terms::V1b(v1b)] {
+            assert_eq!(terms.validate(), Ok(()));
+            let expected = if kept {
+                Ok(())
+            } else {
+                Err(AgreementError::Confirm)
+            };
+            assert_eq!(terms.validate_new(), expected, "{confirm} {confirmations}");
+        }
+    }
+
+    let swap = bitcoin_swap::bitcoin_agreement();
+    let own = swap.contract().commitment().script_pubkey();
+    for party in [Role::Alice, Role::Bob] {
+        let mut swap = swap.clone();
+        let key = match party {
+            Role::Alice => &mut swap.bitcoin.alice_output_key,
+            Role::Bob => &mut swap.bitcoin.bob_output_key,
+        };
+        key.copy_from_slice(&own[2..]);
+        let terms = Terms::V1b(swap);
+        assert_eq!(terms.validate(), Ok(()));
+        assert_eq!(terms.validate_new(), Err(AgreementError::Address));
     }
 }
 
