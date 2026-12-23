@@ -4,7 +4,8 @@ docs/DEVNET_SWAP.md takes both parties through a whole swap.
 
 COMMANDS
 
-All but the devnet commands need --dir D, the party's own session directory.
+All but terms, limits and the devnet commands need --dir D, the party's own
+session directory.
 
   keygen --role alice|bob --account-seed-file F [--bitcoin-address A]
       Make the directory with fresh keys, and print the card for the peer.
@@ -13,6 +14,12 @@ All but the devnet commands need --dir D, the party's own session directory.
       Bitcoin wallet.
   card
       Print the card again.
+  terms --give SUM --get SUM NODES [PACE] [--fee-sat N]
+      Alice: print the terms of a swap as JSON. A SUM is "2.5 ZNN", "30 QSR",
+      "0.001 BTC" or "10 zts1...". In v1b, she gives the bitcoin.
+  limits --give SUM --get SUM [NODES] [PACE] [--fee-sat N]
+      Bob: print his own limits for the same swap as JSON, from what he gives
+      and gets.
   offer --peer BOB_CARD --terms TERMS
       Alice: start a session with the terms in the JSON file TERMS.
   accept --peer ALICE_CARD --expect LIMITS TRANSPORT [--wait S]
@@ -39,6 +46,14 @@ NODES
                            and a bump needs it.
   --rpc-pin SHA256         For an https URL, in a build with the tls feature:
   --bitcoin-rpc-pin SHA256 the digest of the node's certificate (DER).
+
+PACE, for terms and limits: how long a step may take
+
+  --start-within S         Until Alice funds, from now (600).
+  --confirm S              Until a NoM send is confirmed (40, for a devnet).
+  --btc-confirm S          v1b: until a Bitcoin transaction is confirmed (30 on
+                           regtest, 7200 on signet).
+  --fee-sat N              v1b: what the claim or refund pays (1000).
 
 TRANSPORT, one of
 

@@ -304,6 +304,13 @@ struct EntryJson {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct TokenJson {
+    token_standard: String,
+    decimals: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct QuoteJson {
     available_plasma: u64,
     base_plasma: u64,
@@ -538,6 +545,20 @@ impl NomClient {
             point_lock,
             destination: as_bech32(&entry.destination, "z")?,
         }))
+    }
+
+    /// With how many decimals the token's amounts are written, or `None` for
+    /// a token that was never issued.
+    pub fn token_decimals(&self, token: &TokenStandard) -> Result<Option<u8>, NomError> {
+        let zts = encode::token(token);
+        let Some(raw) = self.call("embedded.token.getByZts", json!([zts]))? else {
+            return Ok(None);
+        };
+        let answer: TokenJson = parse(&raw)?;
+        if answer.token_standard != zts {
+            return Err(NomError::Response);
+        }
+        Ok(Some(answer.decimals))
     }
 
     /// The node's plasma quote for a block of `block_type` to `to_address`.

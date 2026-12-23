@@ -122,6 +122,48 @@
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "        Some(_) if !unlocks => {",
    "new": "        Some(_) if false => {"
+  },
+  {
+   "id": "C21 an amount with too many decimals",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "decimals.checked_sub(u32::try_from(places.len()).ok()?)?",
+   "new": "decimals.saturating_sub(u32::try_from(places.len()).ok()?)"
+  },
+  {
+   "id": "C22 an amount of zero",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "\n        .filter(|units| *units > 0)",
+   "new": ""
+  },
+  {
+   "id": "C23 a first expiry too early for Bob's Create",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "self.start + alice_funds + self.confirm + self.alice_window()",
+   "new": "self.start + alice_funds + self.alice_window()"
+  },
+  {
+   "id": "C24 a refund too early on signet",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "expiry.saturating_add_unsigned(spare + lead)",
+   "new": "expiry.saturating_add_unsigned(spare)"
+  },
+  {
+   "id": "C25 a limit that refuses the terms of the same deal",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "pace.first_expiry(on_bitcoin) + SKEW",
+   "new": "pace.first_expiry(on_bitcoin)"
+  },
+  {
+   "id": "C26 no limit for Bob's answer",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "\"answer_at_least\": pace.answer(on_bitcoin)",
+   "new": "\"answer_at_least\": 0"
+  },
+  {
+   "id": "C27 a claim fee that some nodes do not relay",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "fee_sat.min(v1b::CLAIM_VSIZE)",
+   "new": "1"
   }
  ]
 }

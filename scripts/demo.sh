@@ -25,11 +25,9 @@ set -eu
 PROFILE="${1:?usage: scripts/demo.sh v1a|v1b}"
 case "$PROFILE" in v1a|v1b) ;; *) echo "unknown profile $PROFILE" >&2; exit 2 ;; esac
 BITCOIN="${DEMO_BITCOIN:-regtest}"
-# LEAD is how far the network's median time past may run ahead of the clocks.
 case "$BITCOIN" in
-  regtest) LEAD=0; BITCOIN_ARGS="" ;;
+  regtest) BITCOIN_ARGS="" ;;
   signet)
-    LEAD=7200
     BITCOIN_ARGS="-signetchallenge=51 -connect=0 -dnsseed=0 -fixedseeds=0 -discover=0"
     ;;
   *) echo "unknown DEMO_BITCOIN $BITCOIN" >&2; exit 2 ;;
@@ -99,7 +97,6 @@ rpc() {
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$RPC"
 }
 CHAIN=$(rpc ledger.getFrontierMomentum '[]' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["chainIdentifier"])')
-GENESIS=$(rpc ledger.getMomentumsByHeight '[1,1]' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["list"][0]["hash"])')
 if [ "$CHAIN" = 1 ]; then echo "refusing chain identifier 1" >&2; exit 1; fi
 
 say "deriving devnet test accounts 1 (Alice) and 3 (Bob)"
@@ -133,7 +130,6 @@ if [ "$PROFILE" = v1b ]; then
   ALICE_BTC="--bitcoin-address $ALICE_ADDRESS"
   BOB_BTC="--bitcoin-address $BOB_ADDRESS"
   BTC_RUN="--bitcoin-rpc http://127.0.0.1:18643 --bitcoin-cookie $WORK/btc/$BITCOIN/.cookie"
-  BTC_GENESIS=$(btc getblockhash 0)
 fi
 
 say "creating both parties' keys"
@@ -145,38 +141,21 @@ BOB_KEYS="--passphrase-file $WORK/bob.passphrase"
 # shellcheck disable=SC2086
 "$SWAP" keygen --dir "$WORK/bob" --role bob --account-seed-file "$WORK/bob.seed" $BOB_BTC $BOB_KEYS > "$WORK/bob.card"
 
-NOW=$(date +%s)
-EXPIRY=$((NOW + 300))
+# Each party writes its own file, from what it gives and gets. The NoM leg
+# that expires first does so five minutes from now.
 if [ "$PROFILE" = v1a ]; then
-  cat > "$WORK/terms.json" <<JSON
-{"profile": "v1a", "chain_id": $CHAIN, "genesis": "$GENESIS", "confirmations": 1,
- "long": {"token": "14e66318c6318c6318c6", "amount": "200000000", "expiry": $((EXPIRY + 120))},
- "short": {"token": "04066318c6318c6318c6", "amount": "3000000000", "expiry": $EXPIRY},
- "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
-JSON
-  # Bob's own limits: what he pays and receives, how long his funds may stay
-  # locked, and the time he needs to answer Alice's Unlock.
-  cat > "$WORK/bob.limits" <<JSON
-{"profile": "v1a",
- "receive": {"token": "14e66318c6318c6318c6", "amount": "200000000"},
- "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
- "lock_at_most": 360, "answer_at_least": 120, "confirmations_at_least": 1}
-JSON
+  PACE="--start-within 130"
+  ALICE_SUM="2 ZNN" BOB_SUM="30 QSR"
 else
-  cat > "$WORK/terms.json" <<JSON
-{"profile": "v1b", "chain_id": $CHAIN, "genesis": "$GENESIS", "confirmations": 1,
- "nom": {"token": "04066318c6318c6318c6", "amount": "2500000000", "expiry": $EXPIRY},
- "bitcoin": {"network": "$BITCOIN", "genesis": "$BTC_GENESIS", "amount_sat": 150000,
-             "locktime": $((EXPIRY + 120 + LEAD)), "fee_sat": 1000, "confirmations": 2},
- "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "btc_confirm": 30, "btc_window": 60}}
-JSON
-  cat > "$WORK/bob.limits" <<JSON
-{"profile": "v1b", "receive_sat": 149000, "fee_sat_at_least": 500, "fee_sat_at_most": 2000,
- "pay": {"token": "04066318c6318c6318c6", "amount": "2500000000"},
- "lock_at_most": 360, "answer_at_least": 120,
- "confirmations_at_least": 1, "bitcoin_confirmations_at_least": 2}
-JSON
+  # A signet makes its margins for a block every ten minutes. This one has a
+  # block every two seconds.
+  PACE="--start-within 140 --btc-confirm 30"
+  ALICE_SUM="0.0015 BTC" BOB_SUM="25 QSR"
 fi
+# shellcheck disable=SC2086
+"$SWAP" terms --give "$ALICE_SUM" --get "$BOB_SUM" --rpc "$RPC" ${BTC_RUN:-} $PACE > "$WORK/terms.json"
+# shellcheck disable=SC2086
+"$SWAP" limits --give "$BOB_SUM" --get "$ALICE_SUM" $PACE > "$WORK/bob.limits"
 
 case "${DEMO_TRANSPORT:-mailbox}" in
   mailbox)

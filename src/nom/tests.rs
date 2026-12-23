@@ -386,6 +386,36 @@ fn amounts_render_in_base_ten() {
     assert_eq!(as_amount(&text).unwrap(), largest);
 }
 
+/// A token's decimals come from the node, for that token only. A token that
+/// was never issued has none.
+#[test]
+fn a_token_s_decimals_come_from_the_node() {
+    let znn = "zts1znnxxxxxxxxxxxxx9z4ulx";
+    let token = |zts: &str| {
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"name": "Zenon", "symbol": "ZNN",
+            "tokenStandard": zts, "decimals": 8, "totalSupply": "1"}})
+        .to_string()
+    };
+    let (url, server) = serve(vec![
+        token(znn),
+        token("zts1qsrxxxxxxxxxxxxxmrhjll").replace("\"id\":1", "\"id\":2"),
+        json!({"jsonrpc": "2.0", "id": 3, "result": null}).to_string(),
+    ]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    assert_eq!(client.token_decimals(&ZNN).unwrap(), Some(8));
+    assert!(matches!(
+        client.token_decimals(&ZNN),
+        Err(NomError::Response)
+    ));
+    assert_eq!(client.token_decimals(&ZNN).unwrap(), None);
+    for request in server.join().unwrap() {
+        assert_eq!(request["method"], "embedded.token.getByZts");
+        assert_eq!(request["params"], json!([znn]));
+    }
+    assert_eq!(token_standard(znn), Some(ZNN));
+    assert_eq!(token_standard("zts1znnxxxxxxxxxxxxx9z4uly"), None);
+}
+
 /// Serve one canned JSON-RPC body per connection and return the requests.
 fn serve(responses: Vec<String>) -> (String, thread::JoinHandle<Vec<Value>>) {
     serve_statuses(responses.into_iter().map(|body| ("200 OK", body)).collect())
