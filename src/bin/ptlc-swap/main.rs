@@ -744,6 +744,49 @@ fn least_unlock_price(options: &Options, unlocks: bool) -> Result<u64, Failure> 
     }
 }
 
+/// What `run` prints. A round comes every few seconds, and what holds a step
+/// up is noted in each, so a line that was printed less than a minute ago is
+/// left out.
+struct Log {
+    name: String,
+    /// When each line of the last minute was printed.
+    printed: BTreeMap<String, i64>,
+}
+
+impl Log {
+    fn new(role: Role) -> Self {
+        Self {
+            name: format!("{role:?}").to_lowercase(),
+            printed: BTreeMap::new(),
+        }
+    }
+
+    /// The line to print for `what` at `now`, with the time as `status`
+    /// tells it, unless it says nothing new.
+    fn line(&mut self, what: &str, now: i64) -> Option<String> {
+        // Also a line from the future, if the clock was set back.
+        self.printed.retain(|_, at| (0..60).contains(&(now - *at)));
+        if self.printed.contains_key(what) {
+            return None;
+        }
+        self.printed.insert(what.to_owned(), now);
+        Some(format!("{} {}: {what}", utc(now), self.name))
+    }
+
+    fn say(&mut self, what: &str) {
+        if let Some(line) = self.line(what, unix_now()) {
+            println!("{line}");
+        }
+    }
+
+    /// Print a change, which is news also if it goes back to what was
+    /// printed a moment ago.
+    fn say_change(&mut self, what: &str) {
+        self.printed.remove(what);
+        self.say(what);
+    }
+}
+
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
@@ -825,19 +868,17 @@ fn run(options: &Options) -> Result<(), Failure> {
         };
         runtime.abort_after(AbortAfter::Message(body.kind()));
     }
-    let name = format!("{role:?}").to_lowercase();
-    // Each line says when, as `status` tells the times.
-    let say = |what: &str| println!("{} {name}: {what}", utc(unix_now()));
+    let mut log = Log::new(role);
     let mut last = String::new();
     loop {
         match runtime.round(unix_now()) {
             Ok(progress) => {
                 for note in runtime.take_notes() {
-                    say(&note);
+                    log.say(&note);
                 }
                 let state = progress.summary.to_string();
                 if state != last {
-                    say(&state);
+                    log.say_change(&state);
                     last = state;
                 }
                 if progress.finished() {
@@ -850,12 +891,12 @@ fn run(options: &Options) -> Result<(), Failure> {
             Err(error) => {
                 // The round's notes are shown whatever it ended with.
                 for note in runtime.take_notes() {
-                    say(&note);
+                    log.say(&note);
                 }
                 if !error.fails_one_action() {
                     return Err(error.to_string());
                 }
-                say(&error.to_string());
+                log.say(&error.to_string());
             }
         }
         if limit.is_some_and(|limit| Instant::now() > limit) {
@@ -1115,6 +1156,29 @@ mod tests {
                 .requires("bump-after", "bump-feerate")
                 .is_ok()
         );
+    }
+
+    /// A line that says the same is printed again after a minute, and a new
+    /// one at once.
+    #[test]
+    fn the_log_says_the_same_once_a_minute() {
+        let mut log = Log::new(Role::Bob);
+        let mut said = |what: &str, now| log.line(what, now).is_some();
+        let held = "holding CreateShort: a node is not ready";
+        assert!(said(held, 1_000));
+        assert!(!said(held, 1_002));
+        assert!(said("sent Accept", 1_002));
+        assert!(!said(held, 1_059));
+        assert!(said(held, 1_060));
+        assert!(!said(held, 1_061));
+        assert!(said("sent Accept", 1_062));
+        // The clock was set back.
+        assert!(said(held, 900));
+        assert_eq!(
+            log.line("sent Accept", 1_800_000_000).unwrap(),
+            "2027-01-15 08:00:00 UTC bob: sent Accept"
+        );
+        assert_eq!(log.printed.len(), 1);
     }
 
     /// The help names every command with its options, and no others.
