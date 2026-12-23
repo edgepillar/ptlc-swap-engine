@@ -253,7 +253,7 @@ fn txid(hash: &Hash) -> String {
 }
 
 /// `at`, in seconds since 1970, as a date and time.
-pub(super) fn utc(at: i64) -> String {
+pub fn utc(at: i64) -> String {
     const DAY: i64 = 24 * 60 * 60;
     let leap = |year: i64| i64::from(year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
     let (days, second) = (at.div_euclid(DAY), at.rem_euclid(DAY));

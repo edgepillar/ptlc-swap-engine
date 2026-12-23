@@ -127,7 +127,7 @@ When the peer's address is known, add `--accept-from IP` (several separated by c
 
 ## 4. What `run` does
 
-`run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step.
+`run` polls the node and the mailbox until the session requests nothing more and every payout is received. It prints each step, with the time in UTC.
 
 A NoM or Bitcoin node error fails only the action that needed that node. The round still runs the others, because each has its own deadline: a NoM outage must not hold up a Bitcoin claim, nor the other way round. `run` prints the error and tries again in the next round. A transport that cannot receive brings no message that round. The Bitcoin client reads its cookie again when a restarted `bitcoind` refuses the old one. A `bitcoind` that has stopped leaves no cookie file: that counts as a node error, not as a wrong option. Other errors stop `run`; a restart resumes from the journal.
 

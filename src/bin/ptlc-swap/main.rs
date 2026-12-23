@@ -112,7 +112,7 @@ use ptlc_swap_engine::{
         expectation::Expectation,
         journal::SessionJournal,
         message::Body,
-        status::report,
+        status::{report, utc},
     },
 };
 use serde::Deserialize;
@@ -809,16 +809,18 @@ fn run(options: &Options) -> Result<(), Failure> {
         runtime.abort_after(AbortAfter::Message(body.kind()));
     }
     let name = format!("{role:?}").to_lowercase();
+    // Each line says when, as `status` tells the times.
+    let say = |what: &str| println!("{} {name}: {what}", utc(unix_now()));
     let mut last = String::new();
     loop {
         match runtime.round(unix_now()) {
             Ok(progress) => {
                 for note in runtime.take_notes() {
-                    println!("{name}: {note}");
+                    say(&note);
                 }
                 let state = progress.summary.to_string();
                 if state != last {
-                    println!("{name}: {state}");
+                    say(&state);
                     last = state;
                 }
                 if progress.finished() {
@@ -831,20 +833,17 @@ fn run(options: &Options) -> Result<(), Failure> {
             Err(error) => {
                 // The round's notes are shown whatever it ended with.
                 for note in runtime.take_notes() {
-                    println!("{name}: {note}");
+                    say(&note);
                 }
                 match error {
-                    RuntimeError::BitcoinIndex => println!(
-                        "{name}: the Bitcoin node has no synced transaction index (-txindex=1)"
-                    ),
-                    error if error.is_transient() => println!("{name}: node error {error:?}"),
-                    RuntimeError::Plasma => println!(
-                        "{name}: waiting for plasma: the block needs more work than the engine \
-                         does"
-                    ),
-                    RuntimeError::Work => {
-                        println!("{name}: the proof of work goes on in the next round")
+                    RuntimeError::BitcoinIndex => {
+                        say("the Bitcoin node has no synced transaction index (-txindex=1)")
                     }
+                    error if error.is_transient() => say(&format!("node error {error:?}")),
+                    RuntimeError::Plasma => {
+                        say("waiting for plasma: the block needs more work than the engine does")
+                    }
+                    RuntimeError::Work => say("the proof of work goes on in the next round"),
                     error => return Err(fail("runtime", error)),
                 }
             }
