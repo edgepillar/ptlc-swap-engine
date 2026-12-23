@@ -135,6 +135,31 @@ enum Delivery {
     Failed,
 }
 
+/// The block that receives a payout, which is not journaled: a send can be
+/// received only once.
+#[derive(Clone, Copy, Debug)]
+struct Receiving {
+    hash: Hash,
+    /// Rounds in a row in which the node did not hold it.
+    misses: u32,
+    /// The chain's height when the node was first seen to hold it, or when
+    /// this process last signed another one to take its place.
+    held_at: Option<u64>,
+    /// How many blocks in a row paid only a little more than the one before.
+    offers: u32,
+}
+
+impl Receiving {
+    fn new(hash: Hash) -> Self {
+        Self {
+            hash,
+            misses: 0,
+            held_at: None,
+            offers: 0,
+        }
+    }
+}
+
 /// What this process saw the node do with the block of a journaled NoM send.
 #[derive(Clone, Copy, Debug)]
 struct Attempt {
@@ -503,8 +528,8 @@ pub struct Runtime<T: Transport> {
     /// block hash. A block does not change, so the search reads each once
     /// while it stays within the depth searched.
     scanned: HashMap<(bitcoin::OutPoint, bitcoin::BlockHash), ScannedBlock>,
-    /// A receive block published this run and not yet confirmed.
-    receiving: Option<Hash>,
+    /// The receive of a payout, until the payout is in.
+    receiving: Option<Receiving>,
     /// The wallet's change output that this run's bump children pay.
     /// Children of one spend replace one another, so at most one of them
     /// confirms; a child the node refuses does not take another address
@@ -528,8 +553,6 @@ pub struct Runtime<T: Transport> {
     /// how long a round may search in all: [`WORK_BUDGET`] outside tests.
     work_left: Duration,
     work_budget: Duration,
-    /// Rounds in a row in which the node did not hold `receiving`.
-    receive_misses: u32,
     /// How the current block of each journaled NoM send fared.
     attempts: Vec<Attempt>,
     /// The least that this party's Unlock has to be able to pay before the
@@ -709,7 +732,7 @@ impl<T: Transport> Runtime<T> {
             scan_from: None,
             contract_scan: None,
             scanned: HashMap::new(),
-            round_started: Instant::now(),
+            round_started: clock(),
             work_left: WORK_BUDGET,
             work_budget: WORK_BUDGET,
             receiving: None,
@@ -717,8 +740,7 @@ impl<T: Transport> Runtime<T> {
             climb: None,
             headers: Vec::new(),
             tip: None,
-            started: Instant::now(),
-            receive_misses: 0,
+            started: clock(),
             attempts: Vec::new(),
             min_unlock_price: 0,
             noted_unlock_price: None,
@@ -817,7 +839,7 @@ impl<T: Transport> Runtime<T> {
 
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
-        self.round_started = Instant::now();
+        self.round_started = clock();
         self.work_left = self.work_budget;
         self.record(Event::Tick, now)?;
         // A node error, or a block without plasma, fails one action. The
@@ -834,7 +856,7 @@ impl<T: Transport> Runtime<T> {
         // After the actions, since it can ask a node that does not answer.
         self.deliver_again(now);
         let payouts = self
-            .receive_payouts()
+            .receive_payouts(now)
             .and_then(|receiving| Ok(receiving | self.payouts_owed()?));
         let payouts_pending = match payouts {
             Ok(pending) => pending,
@@ -877,7 +899,7 @@ impl<T: Transport> Runtime<T> {
         if self.bump.is_some() {
             let tip = self.nodes.bitcoin_on_chain().map(BitcoinClient::tip);
             let tip = tip.ok().and_then(Result::ok);
-            let up = i64::try_from(self.started.elapsed().as_secs()).unwrap_or(i64::MAX);
+            let up = i64::try_from(since(self.started).as_secs()).unwrap_or(i64::MAX);
             bump::TipWatch::note(&mut self.tip, tip, at, up);
         }
         at
@@ -1673,8 +1695,8 @@ impl<T: Transport> Runtime<T> {
         // A send can follow a receive the node holds, as it follows a send:
         // should the node drop the receive, it refuses the send, which is
         // then replaced. Only a receive the node does not know holds it up.
-        if let Some(hash) = self.receiving
-            && !self.holds(&hash)?
+        if let Some(receiving) = self.receiving
+            && !self.holds(&receiving.hash)?
         {
             return Ok(false);
         }
@@ -1759,14 +1781,14 @@ impl<T: Transport> Runtime<T> {
         whole: bool,
         hurry: Option<Hurry>,
     ) -> Result<SignedBlock, RuntimeError> {
-        let started = Instant::now();
+        let started = clock();
         let work = self.work(&unpaid.position, payment, whole, hurry)?;
         let pow::Work { difficulty, nonce } = work;
         let fused = payment.fused;
         let paid = if difficulty > 0 {
             self.notes.push(format!(
                 "paid with proof of work: difficulty {difficulty} in {:.1} s",
-                started.elapsed().as_secs_f64()
+                since(started).as_secs_f64()
             ));
             unpaid.with_work(fused, difficulty, nonce)
         } else {
@@ -1850,13 +1872,12 @@ impl<T: Transport> Runtime<T> {
         if limit.is_zero() {
             return Ok(pow::Work::default());
         }
-        let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
         let mut start = [0; 8];
         start.copy_from_slice(&keystore::random()?[..8]);
         let start = u64::from_le_bytes(start);
-        let started = Instant::now();
-        let found = pow::solve(data, difficulty, start, threads, started + limit);
-        self.work_left = self.work_left.saturating_sub(started.elapsed());
+        let started = clock();
+        let found = solve(data, difficulty, start, limit);
+        self.work_left = self.work_left.saturating_sub(since(started));
         if found.difficulty < difficulty {
             self.notes.push(format!(
                 "no proof of work for difficulty {difficulty} within {:.0} s",
@@ -2804,15 +2825,16 @@ impl<T: Transport> Runtime<T> {
                     owed = true;
                     continue;
                 };
-                let paid = self
-                    .nodes
-                    .nom()?
-                    .account_block(&hash)?
-                    .and_then(|block| json(&block))
-                    .is_some_and(|payout| !payout["pairedAccountBlock"].is_null());
-                if !paid {
+                let payout = self.nodes.nom()?.account_block(&hash)?;
+                let payout = payout.and_then(|payout| json(&payout));
+                let received = payout.map(|mut payout| payout["pairedAccountBlock"].take());
+                let Some(received) = received.filter(|received| !received.is_null()) else {
                     return Ok((true, Some(hash)));
-                }
+                };
+                // A reorganization can still drop a shallow receive, and
+                // nobody receives the payout again once the process is gone.
+                let depth = received["confirmationDetail"]["numConfirmations"].as_u64();
+                owed |= depth.is_none_or(|depth| depth < self.terms.confirmations());
             }
         }
         Ok((owed, None))
@@ -2950,31 +2972,45 @@ impl<T: Transport> Runtime<T> {
     /// that pay what a leg pays are, such as that of an entry of ours that
     /// someone else unlocked for us, so that no stream of them keeps it from
     /// ending.
-    fn receive_payouts(&mut self) -> Result<bool, RuntimeError> {
-        if let Some(hash) = self.receiving {
+    fn receive_payouts(&mut self, now: i64) -> Result<bool, RuntimeError> {
+        let done = self.session().summary().done;
+        let mut settling = false;
+        if let Some(receiving) = self.receiving {
+            let hash = receiving.hash;
             match self.nodes.nom()?.account_block(&hash)? {
-                Some(block) if block.confirmation.is_some() => {
-                    self.receiving = None;
-                    self.receive_misses = 0;
+                // While the session runs, it need not be deep: if a
+                // reorganization drops it, the payout is found again, and a
+                // send that was dropped with it does not wait for it. At the
+                // end the process stays until it is.
+                Some(block) => {
+                    settling = done && !deep_enough(Some(&block), self.terms.confirmations());
+                    if !settling {
+                        self.receiving = None;
+                    }
                 }
-                Some(_) => return Ok(true),
                 // `getAccountBlockByHash` reads only confirmed blocks.
-                None if self.pooled(|block| block.hash == hash)?.is_some() => return Ok(true),
+                None if self.pooled(|block| block.hash == hash)?.is_some() => {
+                    self.receive_again(receiving, now)?;
+                    return Ok(true);
+                }
                 // As with a refused send, give the node a few rounds before
                 // signing the receive again on the current frontier.
-                None if self.receive_misses + 1 < REPLACE_AFTER => {
-                    self.receive_misses += 1;
+                None if receiving.misses + 1 < REPLACE_AFTER => {
+                    self.receiving = Some(Receiving {
+                        misses: receiving.misses + 1,
+                        ..receiving
+                    });
                     return Ok(true);
                 }
                 None => {
                     self.notes
                         .push(format!("the node dropped receive {}", short(&hash)));
                     self.receiving = None;
-                    self.receive_misses = 0;
                 }
             }
         }
         let (owed, own) = self.own_payouts()?;
+        let owed = owed | settling;
         if self.wants_a_new_send() {
             return Ok(owed);
         }
@@ -2986,7 +3022,7 @@ impl<T: Transport> Runtime<T> {
             // Unlock would drop with its receive, Alice's after her secret is
             // out. And full momentums that would take the Unlock can pass
             // over the receive, which pays less, and so over both.
-            None if !self.session().summary().done
+            None if !done
                 && !self
                     .journal
                     .prepared_sends()
@@ -3003,7 +3039,6 @@ impl<T: Transport> Runtime<T> {
                 // ProxyUnlock of our entry pays us, though it is no send of
                 // ours. A stream of those costs its sender a leg each, so
                 // it cannot keep a finished session from ending cheaply.
-                let done = self.session().summary().done;
                 let proceeds = self.proceeds();
                 let Some(hash) = first_payout(
                     |page| {
@@ -3027,7 +3062,7 @@ impl<T: Transport> Runtime<T> {
         // the node links a send to its receive only once a momentum holds
         // both. Wait for it rather than sign a second one.
         if let Some(pending) = self.receive_in_pool(&from)? {
-            self.receiving = Some(pending);
+            self.receiving = Some(Receiving::new(pending));
             return Ok(true);
         }
         if !self.ready_to_prepare(None)? {
@@ -3040,7 +3075,7 @@ impl<T: Transport> Runtime<T> {
         )?;
         debug_assert_eq!(block.template().block_type, USER_RECEIVE);
         self.nodes.nom()?.publish(&block)?;
-        self.receiving = Some(block.hash());
+        self.receiving = Some(Receiving::new(block.hash()));
         self.notes
             .push(format!("receiving payout {}", short(&from)));
         Ok(true)
@@ -3626,7 +3661,29 @@ pub(crate) fn first_payout(
 /// moment the round began: everything the round did before a block was
 /// ready, its node reads and its proof of work included.
 fn later(now: i64, started: Instant) -> i64 {
-    now.saturating_add(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX))
+    now.saturating_add(i64::try_from(since(started).as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The monotonic clock, or that of a test's simulated world.
+fn clock() -> Instant {
+    #[cfg(test)]
+    return crate::simulated::now();
+    #[cfg(not(test))]
+    Instant::now()
+}
+
+fn since(started: Instant) -> Duration {
+    clock().saturating_duration_since(started)
+}
+
+/// [`pow::solve`] on every core, for at most `limit`.
+fn solve(data: &Hash, difficulty: u64, start: u64, limit: Duration) -> pow::Work {
+    #[cfg(test)]
+    if let Some(found) = crate::simulated::solve(data, difficulty, start, limit) {
+        return found;
+    }
+    let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    pow::solve(data, difficulty, start, threads, Instant::now() + limit)
 }
 
 fn json(block: &ObservedBlock) -> Option<Value> {

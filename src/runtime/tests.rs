@@ -1981,6 +1981,8 @@ mod payouts {
     }
 }
 
+mod world;
+
 /// Runtimes against a fake NoM node that answers their JSON-RPC calls: a
 /// stream of payouts, blocks held in the pool, and the contract's chain.
 mod fake_node {

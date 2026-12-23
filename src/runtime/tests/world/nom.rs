@@ -1,0 +1,1449 @@
+//! A NoM network in memory: nodes that each have a chain and a pool, pillars
+//! that make the momentums, and the PTLC contract.
+//!
+//! It does what go-zenon does at e4d3b59, as far as a swap can tell:
+//!
+//! - **Between nodes** (`protocol/handler.go`). A node offers a block that
+//!   comes in over its RPC, or that it makes itself, to each peer it is
+//!   connected to, once. The peers do not pass it on. Only a new connection
+//!   gets the whole pool, and the first block in it that the other node
+//!   refuses ends that. Momentums go from node to node.
+//! - **Branches** (`protocol/chain_bridge.go`). A node changes to another
+//!   branch only if that is longer, and gives up at most 30 momentums.
+//! - **The pool** (`chain/account_pool.go`). For each account, a node holds the
+//!   blocks above the confirmed ones. When it takes a momentum back, it
+//!   forgets those of every account in it, those that receive a send in it,
+//!   and those that acknowledge it. It does not put the blocks of the
+//!   momentum into its pool again.
+//! - **Plasma** (`dp/dp.go`, `pillar/content_selector.go`). A momentum sets
+//!   the prices for the next one. A pillar takes the blocks that pay the most
+//!   first, and leaves out those below the price.
+//! - **The contract** (`vm/embedded/implementation/ptlc.go`). The pillar that
+//!   made a momentum makes the contract's receives of the calls in it, in
+//!   order. Each call is judged at the time of the momentum that confirmed it.
+//!
+//! All plasma is a thousandth of go-zenon's, and so is the proof of work.
+
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    rc::Rc,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use bitcoin::secp256k1::{Message, PublicKey, Secp256k1, SecretKey, XOnlyPublicKey, schnorr};
+use ptlc_crypto_core::{nom_send::AccountBlock, nom_unlock::FixedUnlock};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    nom::{
+        Address, Hash, PTLC_CONTRACT, TokenStandard, ZNN,
+        abi::{self, PointType},
+        amount_from_u128,
+        block::{Account, CONTRACT_RECEIVE, Position, Template, USER_RECEIVE},
+        encode, pow,
+    },
+    rpc::{as_amount, as_bech32, as_hex, decode64},
+    session::tests::Rng,
+};
+
+pub(super) const CHAIN: u64 = 69;
+/// How many milliseconds one momentum comes after another.
+pub(super) const SLOT: i64 = 10_000;
+
+const CONTRACT_SEND: u64 = 4;
+const SCALE: u64 = 1_000;
+/// The least price: one unit of plasma for each of base plasma.
+const LEAST: u64 = SCALE;
+/// The base plasma of the users' blocks that fit into a momentum, and what
+/// leaves each of its two prices as it is.
+const ROOM: u64 = 4_200;
+const TARGET: u64 = 1_050;
+/// The most momentums that a node gives up for a longer branch.
+const DEEPEST: usize = 30;
+
+/// An account block.
+#[derive(Clone, Debug)]
+pub(super) struct Block {
+    pub(super) hash: Hash,
+    pub(super) kind: u64,
+    pub(super) account: Address,
+    pub(super) height: u64,
+    previous: Hash,
+    /// The momentum that it acknowledges, and the height of that.
+    momentum: (Hash, u64),
+    pub(super) to: Address,
+    pub(super) amount: [u8; 32],
+    pub(super) token: TokenStandard,
+    pub(super) from: Hash,
+    pub(super) data: Vec<u8>,
+    fused: u64,
+    difficulty: u64,
+    nonce: [u8; 8],
+    base: u64,
+    /// The sends that the contract makes with this receive. They come right
+    /// before it in the contract's chain.
+    payouts: Vec<Rc<Block>>,
+}
+
+/// The base plasma of a block with `data`.
+fn base_plasma(kind: u64, to: &Address, data: &[u8]) -> u64 {
+    let bytes = |from: usize| 68 * data.len().saturating_sub(from) as u64;
+    let plasma = match kind {
+        USER_RECEIVE => 21_000,
+        _ if *to != PTLC_CONTRACT => 21_000 + bytes(0),
+        _ if data.starts_with(&abi::CREATE) => 52_500 + bytes(4),
+        _ => 73_500 + bytes(4),
+    };
+    plasma.div_ceil(SCALE)
+}
+
+impl Block {
+    /// The block with its hash.
+    fn sealed(mut self) -> Rc<Self> {
+        let payouts: Vec<Hash> = self.payouts.iter().map(|payout| payout.hash).collect();
+        self.hash = AccountBlock {
+            version: 1,
+            chain_id: CHAIN,
+            block_type: self.kind,
+            previous_hash: self.previous,
+            height: self.height,
+            momentum_hash: self.momentum.0,
+            momentum_height: self.momentum.1,
+            sender: self.account,
+            destination: self.to,
+            amount: self.amount,
+            token: self.token,
+            from_block_hash: self.from,
+            descendant_hashes: &payouts,
+            data: &self.data,
+            fused_plasma: self.fused,
+            difficulty: self.difficulty,
+            nonce: self.nonce,
+        }
+        .computed_hash();
+        Rc::new(self)
+    }
+
+    /// A user's block from the form in which it is published.
+    fn read(block: &Value) -> Option<Rc<Self>> {
+        let text = |field: &str| block[field].as_str();
+        let number = |field: &str| block[field].as_u64();
+        let hash = |field: &str| as_hex::<32>(text(field)?).ok();
+        let (kind, to) = (
+            number("blockType")?,
+            as_bech32(text("toAddress")?, "z").ok()?,
+        );
+        let data = text("data").map_or(Some(Vec::new()), |data| decode64(data).ok())?;
+        let acknowledged = &block["momentumAcknowledged"];
+        let read = Self {
+            hash: [0; 32],
+            kind,
+            account: as_bech32(text("address")?, "z").ok()?,
+            height: number("height")?,
+            previous: hash("previousHash")?,
+            momentum: (
+                as_hex(acknowledged["hash"].as_str()?).ok()?,
+                acknowledged["height"].as_u64()?,
+            ),
+            to,
+            amount: as_amount(text("amount")?).ok()?,
+            token: as_bech32(text("tokenStandard")?, "zts").ok()?,
+            from: hash("fromBlockHash")?,
+            fused: number("fusedPlasma")?,
+            difficulty: number("difficulty")?,
+            nonce: as_hex(text("nonce")?).ok()?,
+            base: base_plasma(kind, &to, &data),
+            data,
+            payouts: Vec::new(),
+        }
+        .sealed();
+        (Some(read.hash) == hash("hash")).then_some(read)
+    }
+
+    /// The block as the RPC shows it, without what the chain adds.
+    fn json(&self) -> Value {
+        let payouts: Vec<Value> = self.payouts.iter().map(|payout| payout.json()).collect();
+        let data = (!self.data.is_empty()).then(|| STANDARD.encode(&self.data));
+        json!({
+            "blockType": self.kind,
+            "hash": encode::hex(&self.hash),
+            "previousHash": encode::hex(&self.previous),
+            "height": self.height,
+            "momentumAcknowledged": {
+                "hash": encode::hex(&self.momentum.0),
+                "height": self.momentum.1,
+            },
+            "address": encode::address(&self.account),
+            "toAddress": encode::address(&self.to),
+            "amount": encode::amount(&self.amount),
+            "tokenStandard": encode::token(&self.token),
+            "fromBlockHash": encode::hex(&self.from),
+            "descendantBlocks": payouts,
+            "data": data,
+            "fusedPlasma": self.fused,
+            "difficulty": self.difficulty,
+            "nonce": encode::hex(&self.nonce),
+            "basePlasma": self.base,
+            "confirmationDetail": Value::Null,
+            "pairedAccountBlock": Value::Null,
+        })
+    }
+
+    pub(super) fn receives(&self) -> bool {
+        matches!(self.kind, USER_RECEIVE | CONTRACT_RECEIVE)
+    }
+
+    fn work(&self) -> u64 {
+        self.difficulty / pow::DIFFICULTY_PER_PLASMA
+    }
+}
+
+/// What a momentum asks of the blocks in the next one: a price for fused
+/// plasma and one for that of proof of work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Prices {
+    pub(super) fusion: u64,
+    pub(super) work: u64,
+}
+
+impl Prices {
+    fn worth(self, block: &Block) -> u128 {
+        let fused = u128::from(block.fused) * u128::from(self.work);
+        fused + u128::from(block.work()) * u128::from(self.fusion)
+    }
+
+    /// Which block pays more for its size.
+    fn compare(self, a: &Block, b: &Block) -> Ordering {
+        let a_worth = self.worth(a) * u128::from(b.base);
+        a_worth.cmp(&(self.worth(b) * u128::from(a.base)))
+    }
+
+    /// Whether the block pays `times` thousandths of the price.
+    fn paid_by(self, block: &Block, times: u64) -> bool {
+        let price = u128::from(block.base) * u128::from(self.fusion) * u128::from(self.work);
+        self.worth(block) * u128::from(SCALE * SCALE) >= price * u128::from(times)
+    }
+
+    /// The prices after a momentum with so much base plasma of each kind.
+    fn next(self, fused: u64, work: u64) -> Self {
+        let step = |price: u64, used: u64| {
+            let (price, used) = (i128::from(price), i128::from(used));
+            let target = i128::from(TARGET);
+            let change = (price * (used - target)).div_euclid(target).div_euclid(20);
+            let next = (price + change).clamp(price * 90 / 100, price * 110 / 100);
+            u64::try_from(next).unwrap().max(LEAST)
+        };
+        Self {
+            fusion: step(self.fusion, fused),
+            work: step(self.work, work),
+        }
+    }
+}
+
+/// The blocks of everybody else in each momentum.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Traffic {
+    /// Their base plasma, by what they pay with.
+    pub(super) fused: u64,
+    pub(super) work: u64,
+    /// What they pay, in thousandths of the price.
+    pub(super) pays: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Entry {
+    pub(super) creator: Address,
+    token: TokenStandard,
+    pub(super) amount: [u8; 32],
+    expiry: i64,
+    point_type: u8,
+    lock: Vec<u8>,
+    destination: Address,
+}
+
+/// How an entry ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum End {
+    Unlocked,
+    Reclaimed,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Contract {
+    pub(super) entries: BTreeMap<Hash, Entry>,
+    /// Every entry that it had, with its end.
+    pub(super) ended: BTreeMap<Hash, (Entry, End)>,
+    /// How many calls it has received.
+    received: usize,
+}
+
+type Payout = (Address, TokenStandard, [u8; 32]);
+
+impl Contract {
+    /// Receive `call`, which a momentum from `time` confirmed. Returns what
+    /// the contract pays then. A call that fails gets back what it sent.
+    fn receive(&mut self, call: &Block, time: i64) -> Option<Payout> {
+        self.received += 1;
+        let done = if call.data.starts_with(&abi::CREATE) {
+            self.create(call, time)
+        } else if call.data.starts_with(&abi::RECLAIM) {
+            self.reclaim(call, time)
+        } else {
+            self.unlock(call, time)
+        };
+        match done {
+            Some(payout) => payout,
+            None if call.amount == [0; 32] => None,
+            None => Some((call.account, call.token, call.amount)),
+        }
+    }
+
+    fn create(&mut self, call: &Block, time: i64) -> Option<Option<Payout>> {
+        let word = |index: usize| call.data.get(4 + 32 * index..36 + 32 * index);
+        let expiry = i64::from_be_bytes(word(0)?[24..].try_into().unwrap());
+        let length = usize::from(word(4)?[31]);
+        if time >= expiry {
+            return None;
+        }
+        let entry = Entry {
+            creator: call.account,
+            token: call.token,
+            amount: call.amount,
+            expiry,
+            point_type: word(1)?[31],
+            lock: call.data.get(4 + 32 * 5..)?.get(..length)?.to_vec(),
+            destination: word(3)?[12..].try_into().unwrap(),
+        };
+        self.entries.insert(call.hash, entry);
+        Some(None)
+    }
+
+    fn reclaim(&mut self, call: &Block, time: i64) -> Option<Option<Payout>> {
+        let id: Hash = call.data.get(4..36)?.try_into().unwrap();
+        let entry = self.entries.get(&id)?;
+        if entry.creator != call.account || time < entry.expiry {
+            return None;
+        }
+        Some(Some(self.end(id, call.account, End::Reclaimed)))
+    }
+
+    fn unlock(&mut self, call: &Block, time: i64) -> Option<Option<Payout>> {
+        let call_data = abi::decode_unlock(&call.data)?;
+        let paid = call_data.paid(&call.account);
+        let entry = self.entries.get(&call_data.id)?;
+        if entry.destination != paid || time >= entry.expiry {
+            return None;
+        }
+        let opens = match entry.point_type {
+            1 => {
+                let message = *FixedUnlock::new(CHAIN, call_data.id, paid).ok()?.message();
+                let key = XOnlyPublicKey::from_slice(&entry.lock).ok()?;
+                let signature = schnorr::Signature::from_slice(&call_data.witness).ok()?;
+                Secp256k1::verification_only()
+                    .verify_schnorr(&signature, &Message::from_digest(message), &key)
+                    .is_ok()
+            }
+            _ => {
+                let secret = SecretKey::from_slice(&call_data.witness).ok()?;
+                let point = PublicKey::from_secret_key(&Secp256k1::signing_only(), &secret);
+                point.serialize()[..] == entry.lock[..]
+            }
+        };
+        opens.then(|| Some(self.end(call_data.id, paid, End::Unlocked)))
+    }
+
+    fn end(&mut self, id: Hash, to: Address, end: End) -> Payout {
+        let entry = self.entries.remove(&id).unwrap();
+        let payout = (to, entry.token, entry.amount);
+        self.ended.insert(id, (entry, end));
+        payout
+    }
+}
+
+/// What the chain up to a momentum says.
+#[derive(Clone, Default)]
+pub(super) struct Ledger {
+    /// The confirmed blocks of each account, from height one on.
+    chains: BTreeMap<Address, Vec<Rc<Block>>>,
+    /// The height of the momentum that has each block.
+    confirmed: HashMap<Hash, u64>,
+    /// The block that receives each send.
+    received: HashMap<Hash, Rc<Block>>,
+    /// The calls of the contract, in the order of the momentums.
+    calls: Vec<Rc<Block>>,
+    pub(super) contract: Contract,
+}
+
+impl Ledger {
+    pub(super) fn chain(&self, account: &Address) -> &[Rc<Block>] {
+        self.chains.get(account).map_or(&[], Vec::as_slice)
+    }
+
+    fn find(&self, hash: &Hash) -> Option<&Rc<Block>> {
+        self.confirmed.get(hash)?;
+        let mut all = self.chains.values().flatten();
+        all.find(|block| block.hash == *hash)
+    }
+
+    /// The sends of confirmed blocks to `account`.
+    fn sends_to(&self, account: &Address) -> impl Iterator<Item = &Rc<Block>> {
+        let all = self.chains.values().flatten();
+        all.filter(move |block| !block.receives() && block.to == *account)
+    }
+
+    /// The payouts of the contract to `account` that it has not received.
+    pub(super) fn waiting_for(&self, account: &Address) -> usize {
+        self.sends_to(account)
+            .filter(|send| send.kind == CONTRACT_SEND && !self.received.contains_key(&send.hash))
+            .count()
+    }
+}
+
+/// A block of the chain that orders the account blocks.
+pub(super) struct Momentum {
+    pub(super) hash: Hash,
+    previous: Hash,
+    pub(super) height: u64,
+    /// In seconds.
+    pub(super) time: i64,
+    blocks: Vec<Rc<Block>>,
+    pub(super) prices: Prices,
+    pub(super) ledger: Rc<Ledger>,
+}
+
+struct Node {
+    chain: Vec<Rc<Momentum>>,
+    /// The blocks of each account above its confirmed ones, in order.
+    pool: BTreeMap<Address, Vec<Rc<Block>>>,
+    peers: BTreeSet<usize>,
+    /// What each peer has had from this node, or the other way round.
+    known: HashSet<(usize, Hash)>,
+    up: bool,
+}
+
+impl Node {
+    fn head(&self) -> &Rc<Momentum> {
+        self.chain.last().unwrap()
+    }
+
+    fn ledger(&self) -> &Ledger {
+        &self.head().ledger
+    }
+
+    fn momentum_at(&self, height: u64) -> Option<&Rc<Momentum>> {
+        self.chain
+            .get(usize::try_from(height).ok()?.checked_sub(1)?)
+    }
+
+    fn waiting(&self, account: &Address) -> &[Rc<Block>] {
+        self.pool.get(account).map_or(&[], Vec::as_slice)
+    }
+
+    /// The account's chain, with the blocks that wait.
+    fn chain_of(&self, account: &Address) -> Vec<Rc<Block>> {
+        let confirmed = self.ledger().chain(account).iter();
+        confirmed.chain(self.waiting(account)).cloned().collect()
+    }
+
+    /// The contract with the receives that wait.
+    fn contract(&self) -> Contract {
+        let mut contract = self.ledger().contract.clone();
+        for receive in self.waiting(&PTLC_CONTRACT) {
+            if receive.receives() {
+                let call = &self.ledger().calls[contract.received];
+                let time = self.momentum_at(receive.momentum.1).unwrap().time;
+                contract.receive(call, time);
+            }
+        }
+        contract
+    }
+
+    /// The fused plasma that is left for a block of `account` at `height` that
+    /// acknowledges the momentum at `at`. A block below it has its own until
+    /// a momentum confirms it.
+    fn plasma(&self, account: &Address, height: u64, at: u64, fused: u64) -> u64 {
+        let taken: u64 = self
+            .chain_of(account)
+            .iter()
+            .filter(|block| block.height < height)
+            .filter(|block| {
+                let confirmed = self.ledger().confirmed.get(&block.hash);
+                confirmed.is_none_or(|confirmed| *confirmed > at)
+            })
+            .map(|block| block.fused)
+            .sum();
+        fused.checked_sub(taken).unwrap()
+    }
+
+    /// Take back the newest momentum.
+    fn give_up(&mut self) {
+        let gone = self.chain.pop().unwrap();
+        for block in &gone.blocks {
+            self.pool.remove(&block.account);
+        }
+        let sent = |hash: &Hash| {
+            let mut blocks = gone.blocks.iter();
+            blocks.any(|block| !block.receives() && block.hash == *hash)
+        };
+        self.pool.retain(|_, waiting| {
+            !waiting
+                .iter()
+                .any(|block| block.receives() && sent(&block.from))
+        });
+        for waiting in self.pool.values_mut() {
+            let stale = waiting.iter().position(|b| b.momentum.1 >= gone.height);
+            waiting.truncate(stale.unwrap_or(waiting.len()));
+        }
+        self.pool.retain(|_, waiting| !waiting.is_empty());
+    }
+
+    /// Go on with `momentum`, which is built on the newest one.
+    fn follow(&mut self, momentum: Rc<Momentum>) {
+        assert_eq!(momentum.previous, self.head().hash);
+        for block in &momentum.blocks {
+            let Some(waiting) = self.pool.get_mut(&block.account) else {
+                continue;
+            };
+            if waiting[0].hash == block.hash {
+                waiting.remove(0);
+            } else {
+                // The others are built on a block that lost its place.
+                waiting.clear();
+            }
+            if waiting.is_empty() {
+                self.pool.remove(&block.account);
+            }
+        }
+        self.chain.push(momentum);
+    }
+}
+
+enum Event {
+    Slot,
+    Blocks {
+        to: usize,
+        from: usize,
+        blocks: Vec<Rc<Block>>,
+    },
+    Momentum {
+        to: usize,
+        from: usize,
+        momentum: Rc<Momentum>,
+    },
+}
+
+pub(super) struct Nom {
+    /// In milliseconds.
+    pub(super) now: i64,
+    nodes: Vec<Node>,
+    /// The first so many nodes are pillars.
+    pillars: usize,
+    momentums: HashMap<Hash, Rc<Momentum>>,
+    /// The plasma of the QSR fused for each account.
+    pub(super) fused: BTreeMap<Address, u64>,
+    events: BTreeMap<(i64, u64), Event>,
+    numbered: u64,
+    rng: Rng,
+    /// How many milliseconds a message between two nodes takes.
+    pub(super) latency: (i64, i64),
+    /// One slot in so many stays empty.
+    pub(super) missed: u64,
+    pub(super) traffic: Traffic,
+    /// The most momentums that a node gave up at once.
+    pub(super) deepest: usize,
+    /// A node that refuses the receives of users, and how often it has.
+    pub(super) no_receives: Option<usize>,
+    pub(super) refused: u32,
+}
+
+impl Nom {
+    /// `nodes` nodes, the first `pillars` of them pillars, none connected to
+    /// any other. The chain begins right before `now`.
+    pub(super) fn new(pillars: usize, nodes: usize, now: i64, rng: Rng) -> Self {
+        let genesis = Rc::new(Momentum {
+            hash: super::GENESIS,
+            previous: [0; 32],
+            height: 1,
+            time: now / 1_000,
+            blocks: Vec::new(),
+            prices: Prices {
+                fusion: LEAST,
+                work: LEAST,
+            },
+            ledger: Rc::default(),
+        });
+        let node = || Node {
+            chain: vec![Rc::clone(&genesis)],
+            pool: BTreeMap::new(),
+            peers: BTreeSet::new(),
+            known: HashSet::new(),
+            up: true,
+        };
+        let mut nom = Self {
+            now,
+            nodes: (0..nodes).map(|_| node()).collect(),
+            pillars,
+            momentums: HashMap::from([(genesis.hash, Rc::clone(&genesis))]),
+            fused: BTreeMap::new(),
+            events: BTreeMap::new(),
+            numbered: 0,
+            rng,
+            latency: (20, 400),
+            missed: u64::MAX,
+            traffic: Traffic::default(),
+            deepest: 0,
+            no_receives: None,
+            refused: 0,
+        };
+        nom.schedule((now / SLOT + 1) * SLOT, Event::Slot);
+        nom
+    }
+
+    fn schedule(&mut self, at: i64, event: Event) {
+        self.numbered += 1;
+        self.events.insert((at, self.numbered), event);
+    }
+
+    /// Send something to another node.
+    fn send(&mut self, event: Event) {
+        let at = self.now + self.rng.range(self.latency.0, self.latency.1);
+        self.schedule(at, event);
+    }
+
+    /// Let everything happen that does until `now`.
+    pub(super) fn advance(&mut self, now: i64) {
+        while let Some(next) = self.events.first_entry() {
+            if next.key().0 > now {
+                break;
+            }
+            let ((at, _), event) = next.remove_entry();
+            self.now = at;
+            match event {
+                Event::Slot => {
+                    self.slot(at);
+                    self.schedule(at + SLOT, Event::Slot);
+                }
+                Event::Blocks { to, from, blocks } => {
+                    if self.connected(to, from) {
+                        self.hear_blocks(to, from, &blocks);
+                    }
+                }
+                Event::Momentum { to, from, momentum } => {
+                    if self.connected(to, from) {
+                        self.hear_momentum(to, from, &momentum);
+                    }
+                }
+            }
+        }
+        self.now = now;
+    }
+
+    pub(super) fn connected(&self, a: usize, b: usize) -> bool {
+        self.nodes[a].peers.contains(&b)
+    }
+
+    /// Connect two nodes. Each gets the other's pool and newest momentum.
+    pub(super) fn connect(&mut self, a: usize, b: usize) {
+        if !self.nodes[a].up || !self.nodes[b].up || self.connected(a, b) {
+            return;
+        }
+        self.nodes[a].peers.insert(b);
+        self.nodes[b].peers.insert(a);
+        for (from, to) in [(a, b), (b, a)] {
+            let mut accounts: Vec<_> = self.nodes[from].pool.values().cloned().collect();
+            for index in (1..accounts.len()).rev() {
+                let other = self.rng.range(0, index as i64) as usize;
+                accounts.swap(index, other);
+            }
+            let blocks: Vec<_> = accounts.into_iter().flatten().collect();
+            let hashes = blocks.iter().map(|block| (to, block.hash));
+            self.nodes[from].known.extend(hashes);
+            if !blocks.is_empty() {
+                self.send(Event::Blocks { to, from, blocks });
+            }
+            let momentum = Rc::clone(self.nodes[from].head());
+            self.send(Event::Momentum { to, from, momentum });
+        }
+    }
+
+    pub(super) fn disconnect(&mut self, a: usize, b: usize) {
+        for (node, peer) in [(a, b), (b, a)] {
+            let node = &mut self.nodes[node];
+            node.peers.remove(&peer);
+            node.known.retain(|(known, _)| *known != peer);
+        }
+    }
+
+    /// Stop a node. Its pool is lost.
+    pub(super) fn stop(&mut self, node: usize) {
+        for peer in self.nodes[node].peers.clone() {
+            self.disconnect(node, peer);
+        }
+        self.nodes[node].up = false;
+        self.nodes[node].pool.clear();
+    }
+
+    pub(super) fn start(&mut self, node: usize) {
+        self.nodes[node].up = true;
+    }
+
+    pub(super) fn is_up(&self, node: usize) -> bool {
+        self.nodes[node].up
+    }
+
+    /// The newest momentum of the longest chain that a pillar has.
+    pub(super) fn longest(&self) -> &Rc<Momentum> {
+        let heads = self.nodes[..self.pillars].iter().map(Node::head);
+        heads.max_by_key(|head| head.height).unwrap()
+    }
+
+    /// Take the blocks of `account` that wait out of every pool but that of
+    /// `node`, as a branch that loses does.
+    pub(super) fn forget_elsewhere(&mut self, node: usize, account: &Address) {
+        for (other, at) in self.nodes.iter_mut().enumerate() {
+            if other != node {
+                at.pool.remove(account);
+            }
+        }
+    }
+
+    /// How many blocks `account` has at `node`, with those that wait.
+    pub(super) fn blocks(&self, node: usize, account: &Address) -> usize {
+        self.nodes[node].chain_of(account).len()
+    }
+
+    /// What the blocks of `account` that wait at `node` pay with fused plasma.
+    pub(super) fn paid(&self, node: usize, account: &Address) -> Vec<u64> {
+        let waiting = self.nodes[node].waiting(account).iter();
+        waiting.map(|block| block.fused).collect()
+    }
+
+    /// When a momentum of the longest chain confirmed the newest block of
+    /// `account`, in seconds.
+    pub(super) fn confirmed_at(&self, account: &Address) -> i64 {
+        let head = self.longest();
+        let block = head.ledger.chain(account).last().unwrap();
+        let mut at = head;
+        while at.height > head.ledger.confirmed[&block.hash] {
+            at = &self.momentums[&at.previous];
+        }
+        at.time
+    }
+
+    /// Every node changes to a longer branch that has neither the momentum
+    /// with the block of `account` at `height` nor any later one, and none of
+    /// their blocks.
+    pub(super) fn lose(&mut self, account: &Address, height: usize) {
+        let block = &self.longest().ledger.chain(account)[height - 1];
+        let from = self.longest().ledger.confirmed[&block.hash];
+        let lost = self.longest().height - from + 1;
+        for node in &mut self.nodes {
+            while node.head().height >= from {
+                node.give_up();
+            }
+        }
+        for _ in 0..=lost {
+            self.produce(0, self.now / 1_000);
+        }
+    }
+
+    /// Somebody else calls the contract, from the first pillar's node.
+    pub(super) fn stranger_calls(&mut self, data: Vec<u8>) {
+        let stranger = Account::from_seed(&mut [0x99; 32]);
+        self.fused.insert(stranger.address(), 1_000);
+        send(self, 0, &stranger, (PTLC_CONTRACT, 0, data), 200).unwrap();
+    }
+
+    /// Whether no node has a momentum that is not in the longest chain.
+    pub(super) fn agrees(&self) -> bool {
+        let longest = self.longest();
+        self.nodes.iter().all(|node| {
+            let mut at = longest;
+            while at.height > node.head().height {
+                at = &self.momentums[&at.previous];
+            }
+            at.hash == node.head().hash
+        })
+    }
+
+    fn slot(&mut self, at: i64) {
+        let pillar = self.rng.range(0, self.pillars as i64 - 1) as usize;
+        if self.nodes[pillar].up && !self.rng.one_in(self.missed) {
+            self.produce(pillar, at / 1_000);
+        }
+    }
+
+    /// `pillar` makes a momentum at `time`, and then the contract's receives.
+    fn produce(&mut self, pillar: usize, time: i64) {
+        let momentum = self.make(pillar, time);
+        self.momentums.insert(momentum.hash, Rc::clone(&momentum));
+        self.nodes[pillar].follow(momentum);
+        self.announce(pillar, None);
+        while let Some(blocks) = self.next_receive(pillar) {
+            let waiting = self.nodes[pillar].pool.entry(PTLC_CONTRACT).or_default();
+            waiting.extend(blocks.iter().cloned());
+            self.offer(pillar, &blocks);
+        }
+    }
+
+    /// The momentum that `pillar` makes on its newest one.
+    fn make(&self, pillar: usize, time: i64) -> Rc<Momentum> {
+        let node = &self.nodes[pillar];
+        let (head, prices) = (node.head(), node.head().prices);
+        let mut blocks = node.waiting(&PTLC_CONTRACT).to_vec();
+        let mut accounts: Vec<&[Rc<Block>]> = node
+            .pool
+            .iter()
+            .filter(|(account, _)| **account != PTLC_CONTRACT)
+            .map(|(_, waiting)| waiting.as_slice())
+            .collect();
+        let others = self.traffic;
+        let (mut used, mut fused, mut work) = (0, 0, 0);
+        let mut others_came = false;
+        let come = |used: &mut u64, fused: &mut u64, work: &mut u64| {
+            let room = ROOM - *used;
+            let all = (others.fused + others.work).max(1);
+            let volume = room.min(others.fused + others.work);
+            *used += volume;
+            *fused += volume * others.fused / all;
+            *work += volume * others.work / all;
+        };
+        while let Some(best) =
+            (0..accounts.len()).max_by(|a, b| prices.compare(&accounts[*a][0], &accounts[*b][0]))
+        {
+            let block = &accounts[best][0];
+            if !others_came && !prices.paid_by(block, others.pays + 1) {
+                others_came = true;
+                come(&mut used, &mut fused, &mut work);
+            }
+            if !prices.paid_by(block, SCALE) || used + block.base > ROOM {
+                // The account's other blocks are built on this one.
+                accounts.remove(best);
+                continue;
+            }
+            used += block.base;
+            let by_fusion = u128::from(block.fused) * u128::from(prices.work);
+            let share = u128::from(block.base) * by_fusion / prices.worth(block);
+            fused += share as u64;
+            work += block.base - share as u64;
+            blocks.push(Rc::clone(block));
+            accounts[best] = &accounts[best][1..];
+            if accounts[best].is_empty() {
+                accounts.remove(best);
+            }
+        }
+        if !others_came {
+            come(&mut used, &mut fused, &mut work);
+        }
+        let mut hash = Sha256::new();
+        hash.update(head.hash);
+        hash.update(time.to_be_bytes());
+        hash.update([pillar as u8]);
+        for block in &blocks {
+            hash.update(block.hash);
+        }
+        let height = head.height + 1;
+        Rc::new(Momentum {
+            hash: hash.finalize().into(),
+            previous: head.hash,
+            height,
+            time,
+            prices: prices.next(fused, work),
+            ledger: match blocks.is_empty() {
+                true => Rc::clone(&head.ledger),
+                false => Rc::new(self.ledger_with(node, &blocks, height)),
+            },
+            blocks,
+        })
+    }
+
+    /// The ledger of `node` with the blocks of the next momentum.
+    fn ledger_with(&self, node: &Node, blocks: &[Rc<Block>], height: u64) -> Ledger {
+        let mut ledger = node.ledger().clone();
+        for block in blocks {
+            let chain = ledger.chains.entry(block.account).or_default();
+            assert_eq!(block.height, chain.len() as u64 + 1);
+            chain.push(Rc::clone(block));
+            ledger.confirmed.insert(block.hash, height);
+            if block.receives() {
+                ledger.received.insert(block.from, Rc::clone(block));
+            }
+            if block.kind == CONTRACT_RECEIVE {
+                let call = Rc::clone(&ledger.calls[ledger.contract.received]);
+                let time = node.momentum_at(block.momentum.1).unwrap().time;
+                ledger.contract.receive(&call, time);
+            }
+        }
+        let calls = blocks.iter().filter(|block| block.to == PTLC_CONTRACT);
+        ledger.calls.extend(calls.cloned());
+        ledger
+    }
+
+    /// The contract's receive of the next call that waits for it at `node`,
+    /// with the sends that go with it.
+    fn next_receive(&self, node: usize) -> Option<Vec<Rc<Block>>> {
+        let node = &self.nodes[node];
+        let mut contract = node.contract();
+        let call = node.ledger().calls.get(contract.received)?;
+        let at = node
+            .momentum_at(node.ledger().confirmed[&call.hash])
+            .unwrap();
+        let chain = node.chain_of(&PTLC_CONTRACT);
+        let mut block = Block {
+            hash: [0; 32],
+            kind: CONTRACT_SEND,
+            account: PTLC_CONTRACT,
+            height: chain.len() as u64 + 1,
+            previous: chain.last().map_or([0; 32], |block| block.hash),
+            momentum: (at.hash, at.height),
+            to: [0; 20],
+            amount: [0; 32],
+            token: [0; 10],
+            from: [0; 32],
+            data: Vec::new(),
+            fused: 0,
+            difficulty: 0,
+            nonce: [0; 8],
+            base: 0,
+            payouts: Vec::new(),
+        };
+        let mut blocks = Vec::new();
+        if let Some((to, token, amount)) = contract.receive(call, at.time) {
+            let payout = Block {
+                to,
+                token,
+                amount,
+                ..block.clone()
+            }
+            .sealed();
+            block.height += 1;
+            block.previous = payout.hash;
+            block.payouts.push(Rc::clone(&payout));
+            blocks.push(payout);
+        }
+        block.kind = CONTRACT_RECEIVE;
+        block.from = call.hash;
+        blocks.push(block.sealed());
+        Some(blocks)
+    }
+
+    /// Offer blocks to every peer that has not had them.
+    fn offer(&mut self, from: usize, blocks: &[Rc<Block>]) {
+        for to in self.nodes[from].peers.clone() {
+            let known = &mut self.nodes[from].known;
+            let new = blocks.iter().filter(|block| known.insert((to, block.hash)));
+            let blocks: Vec<_> = new.cloned().collect();
+            if !blocks.is_empty() {
+                self.send(Event::Blocks { to, from, blocks });
+            }
+        }
+    }
+
+    fn announce(&mut self, from: usize, except: Option<usize>) {
+        for to in self.nodes[from].peers.clone() {
+            if Some(to) != except {
+                let momentum = Rc::clone(self.nodes[from].head());
+                self.send(Event::Momentum { to, from, momentum });
+            }
+        }
+    }
+
+    fn hear_blocks(&mut self, node: usize, from: usize, blocks: &[Rc<Block>]) {
+        let hashes = blocks.iter().map(|block| (from, block.hash));
+        self.nodes[node].known.extend(hashes);
+        for block in blocks {
+            if self.take(node, block).is_err() {
+                break;
+            }
+        }
+    }
+
+    fn hear_momentum(&mut self, node: usize, from: usize, momentum: &Rc<Momentum>) {
+        let at = &mut self.nodes[node];
+        if momentum.height <= at.head().height {
+            return;
+        }
+        let mut branch = vec![Rc::clone(momentum)];
+        loop {
+            let lowest = branch.last().unwrap();
+            let below = at.momentum_at(lowest.height - 1);
+            if below.is_some_and(|below| below.hash == lowest.previous) {
+                break;
+            }
+            branch.push(Rc::clone(&self.momentums[&lowest.previous]));
+        }
+        let kept = branch.last().unwrap().height as usize - 1;
+        if at.chain.len() - kept > DEEPEST {
+            return;
+        }
+        self.deepest = self.deepest.max(at.chain.len() - kept);
+        while at.chain.len() > kept {
+            at.give_up();
+        }
+        for momentum in branch.into_iter().rev() {
+            at.follow(momentum);
+        }
+        self.announce(node, Some(from));
+    }
+
+    /// Put a block into a node's pool. Nothing changes if it is there.
+    fn take(&mut self, node: usize, block: &Rc<Block>) -> Result<(), &'static str> {
+        let at = &self.nodes[node];
+        if at
+            .waiting(&block.account)
+            .iter()
+            .any(|b| b.hash == block.hash)
+        {
+            return Ok(());
+        }
+        if block.account == PTLC_CONTRACT {
+            // A node knows what the next one has to be.
+            let next = self.next_receive(node).unwrap_or_default();
+            return match next.iter().any(|next| next.hash == block.hash) {
+                true if block.kind == CONTRACT_SEND => Ok(()),
+                true => {
+                    let waiting = self.nodes[node].pool.entry(PTLC_CONTRACT).or_default();
+                    waiting.extend(next);
+                    Ok(())
+                }
+                false => Err("not the contract's next block"),
+            };
+        }
+        let confirmed = at.ledger().chain(&block.account).len() as u64;
+        if block.height <= confirmed {
+            return Err("previous block has a cemented block on top");
+        }
+        let acknowledged = at.momentum_at(block.momentum.1).map(|m| m.hash);
+        if acknowledged != Some(block.momentum.0) {
+            return Err("momentum-acknowledged is missing");
+        }
+        let chain = at.chain_of(&block.account);
+        let below = (block.height as usize)
+            .checked_sub(2)
+            .map(|at| chain.get(at));
+        match below {
+            None if block.previous == [0; 32] => {}
+            Some(Some(below)) if below.hash == block.previous => {
+                if below.momentum.1 > block.momentum.1 {
+                    return Err("momentum-acknowledged is below that of the previous block");
+                }
+            }
+            _ => return Err("previous block is missing"),
+        }
+        if block.kind == USER_RECEIVE {
+            let send = at.ledger().confirmed.get(&block.from);
+            if send.is_none_or(|height| *height > block.momentum.1) {
+                return Err("from block is missing");
+            }
+            if at.ledger().find(&block.from).unwrap().to != block.account {
+                return Err("from block is for another account");
+            }
+            let mut before = chain.iter().take(block.height as usize - 1);
+            if before.any(|b| b.receives() && b.from == block.from) {
+                return Err("from block was received");
+            }
+        }
+        let work = pow::data_hash(&block.account, &block.previous);
+        if block.difficulty > 0 && !pow::meets(&block.nonce, &work, block.difficulty) {
+            return Err("the proof of work is not valid");
+        }
+        let fused = self.fused.get(&block.account).copied().unwrap_or(0);
+        if block.fused > at.plasma(&block.account, block.height, block.momentum.1, fused) {
+            return Err("not enough plasma");
+        }
+        if block.fused + block.work() < block.base {
+            return Err("not enough total plasma");
+        }
+        let place = (block.height - confirmed) as usize - 1;
+        if let Some(rival) = at.waiting(&block.account).get(place) {
+            match at.head().prices.compare(block, rival) {
+                Ordering::Less => return Err("block price is smaller for current block"),
+                Ordering::Equal if block.hash >= rival.hash => {
+                    return Err("hash tie-break is worse for current block");
+                }
+                _ => {}
+            }
+        }
+        let waiting = self.nodes[node].pool.entry(block.account).or_default();
+        waiting.truncate(place);
+        waiting.push(Rc::clone(block));
+        Ok(())
+    }
+
+    /// A block with what the node's chain adds to it.
+    fn shown(&self, node: &Node, block: &Block) -> Value {
+        let ledger = node.ledger();
+        let detail = |hash: &Hash| {
+            let at = node.momentum_at(*ledger.confirmed.get(hash)?)?;
+            Some(json!({
+                "numConfirmations": node.head().height - at.height + 1,
+                "momentumHeight": at.height,
+                "momentumHash": encode::hex(&at.hash),
+                "momentumTimestamp": at.time,
+            }))
+        };
+        let paired = match block.receives() {
+            true => ledger.find(&block.from),
+            false => ledger.received.get(&block.hash),
+        };
+        let mut shown = block.json();
+        shown["confirmationDetail"] = json!(detail(&block.hash));
+        if let Some(paired) = paired {
+            shown["pairedAccountBlock"] = paired.json();
+            shown["pairedAccountBlock"]["confirmationDetail"] = json!(detail(&paired.hash));
+        }
+        shown
+    }
+
+    /// Answer a call of the node's RPC.
+    pub(super) fn call(
+        &mut self,
+        node: usize,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, &'static str> {
+        let at = &self.nodes[node];
+        let account =
+            |index: usize| -> Address { as_bech32(params[index].as_str().unwrap(), "z").unwrap() };
+        let hash = |index: usize| -> Hash { as_hex(params[index].as_str().unwrap()).unwrap() };
+        let number = |index: usize| params[index].as_u64().unwrap();
+        let momentum = |momentum: &Momentum| {
+            json!({
+                "chainIdentifier": CHAIN,
+                "hash": encode::hex(&momentum.hash),
+                "height": momentum.height,
+                "timestamp": momentum.time,
+                "nextFusionPrice": momentum.prices.fusion,
+                "nextWorkPrice": momentum.prices.work,
+            })
+        };
+        let list = |blocks: Vec<Value>| json!({"count": blocks.len(), "list": blocks});
+        Ok(match method {
+            "ledger.getFrontierMomentum" => momentum(at.head()),
+            "ledger.getMomentumsByHeight" => {
+                let height = number(0);
+                let found = (height..height + number(1)).filter_map(|at_| at.momentum_at(at_));
+                list(found.map(|found| momentum(found)).collect())
+            }
+            "ledger.getFrontierAccountBlock" => match at.chain_of(&account(0)).last() {
+                Some(top) => self.shown(at, top),
+                None => Value::Null,
+            },
+            "ledger.getAccountBlockByHash" => match at.ledger().find(&hash(0)) {
+                Some(block) => self.shown(at, block),
+                None => Value::Null,
+            },
+            "ledger.getAccountBlocksByHeight" => {
+                let chain = at.chain_of(&account(0));
+                let from = number(1) as usize - 1;
+                let page = chain.iter().skip(from).take(number(2) as usize);
+                list(page.map(|block| self.shown(at, block)).collect())
+            }
+            "ledger.getUnreceivedBlocksByAddress" => {
+                let account = account(0);
+                let chain = at.chain_of(&account);
+                let received = |send: &&Rc<Block>| {
+                    let mut blocks = chain.iter();
+                    blocks.any(|block| block.receives() && block.from == send.hash)
+                };
+                let sends = at.ledger().sends_to(&account);
+                let mut sends: Vec<_> = sends.filter(|send| !received(send)).collect();
+                sends.sort_by_key(|send| send.hash);
+                let (page, size) = (number(1) as usize, number(2) as usize);
+                let page = sends.into_iter().skip(page * size).take(size);
+                list(page.map(|block| self.shown(at, block)).collect())
+            }
+            "embedded.ptlc.getById" => {
+                let id = hash(0);
+                let contract = at.contract();
+                let entry = contract.entries.get(&id).ok_or("data non existent")?;
+                json!({
+                    "id": encode::hex(&id),
+                    "timeLocked": encode::address(&entry.creator),
+                    "tokenStandard": encode::token(&entry.token),
+                    "amount": encode::amount(&entry.amount),
+                    "expirationTime": entry.expiry,
+                    "pointType": entry.point_type,
+                    "pointLock": STANDARD.encode(&entry.lock),
+                    "destination": encode::address(&entry.destination),
+                })
+            }
+            "embedded.plasma.get" => {
+                let fused = self.fused.get(&account(0)).copied().unwrap_or(0);
+                json!({"currentPlasma": 0, "maxPlasma": fused, "qsrAmount": "0"})
+            }
+            "embedded.plasma.getRequiredPoWForAccountBlock" => {
+                let asked = &params[0];
+                let account = as_bech32(asked["address"].as_str().unwrap(), "z").unwrap();
+                let to = as_bech32(asked["toAddress"].as_str().unwrap(), "z").unwrap();
+                let data = decode64(asked["data"].as_str().unwrap()).unwrap();
+                let base = base_plasma(asked["blockType"].as_u64().unwrap(), &to, &data);
+                let fused = self.fused.get(&account).copied().unwrap_or(0);
+                let head = at.head();
+                let available = at.plasma(&account, u64::MAX, head.height, fused);
+                let Prices { fusion, work } = head.prices;
+                let required = (base * fusion).div_ceil(SCALE);
+                let difficulty = if available >= required {
+                    0
+                } else {
+                    let short = base - available * SCALE / fusion;
+                    (short * work).div_ceil(SCALE) * pow::DIFFICULTY_PER_PLASMA
+                };
+                json!({
+                    "availablePlasma": available,
+                    "basePlasma": base,
+                    "requiredDifficulty": difficulty,
+                    "requiredFusedPlasma": required,
+                })
+            }
+            "ledger.publishRawTransaction"
+                if self.no_receives == Some(node)
+                    && params[0]["blockType"] == json!(USER_RECEIVE) =>
+            {
+                self.refused += 1;
+                return Err("refused");
+            }
+            "ledger.publishRawTransaction" => {
+                let block = Block::read(&params[0]).ok_or("the block is malformed")?;
+                self.take(node, &block)?;
+                self.offer(node, &[block]);
+                Value::Null
+            }
+            other => panic!("no answer for {other}"),
+        })
+    }
+}
+
+/// A network without a momentum but the first. The tests make each one.
+fn still(pillars: usize, nodes: usize) -> Nom {
+    let mut nom = Nom::new(pillars, nodes, 1_800_000_000_000, Rng::new(1));
+    nom.missed = 1;
+    nom
+}
+
+/// `pillar` makes a momentum, and every message arrives.
+fn momentum(nom: &mut Nom, pillar: usize) {
+    nom.advance(nom.now + SLOT);
+    nom.produce(pillar, nom.now / 1_000);
+    nom.advance(nom.now + 1_000);
+}
+
+/// A user's account, and the plasma of the QSR fused for it.
+fn user(nom: &mut Nom, seed: u8, fused: u64) -> Account {
+    let account = Account::from_seed(&mut [seed; 32]);
+    nom.fused.insert(account.address(), fused);
+    account
+}
+
+/// Publish the user's next send at `node`, which pays `fused` plasma.
+fn send(
+    nom: &mut Nom,
+    node: usize,
+    user: &Account,
+    (to, amount, data): (Address, u128, Vec<u8>),
+    fused: u64,
+) -> Result<Hash, &'static str> {
+    let at = &nom.nodes[node];
+    let chain = at.chain_of(&user.address());
+    let position = Position {
+        chain_id: CHAIN,
+        previous_hash: chain.last().map_or([0; 32], |below| below.hash),
+        height: chain.len() as u64 + 1,
+        momentum_hash: at.head().hash,
+        momentum_height: at.head().height,
+    };
+    let block = Template::send(position, to, amount_from_u128(amount), ZNN, data);
+    let block = user.sign(block.with_fused_plasma(fused)).unwrap();
+    let block = (block.hash(), block.rpc_json());
+    nom.call(node, "ledger.publishRawTransaction", &json!([block.1]))?;
+    Ok(block.0)
+}
+
+const NOTHING: (Address, u128, Vec<u8>) = ([0; 20], 0, Vec::new());
+
+fn confirmed(nom: &Nom, hash: &Hash) -> bool {
+    nom.longest().ledger.confirmed.contains_key(hash)
+}
+
+/// The nodes that a block came to do not pass it on, and its first node offers
+/// it to each peer once. A real devnet did the same, with a node that had no
+/// pillar for a peer: it followed the chain, and its block never got into it.
+#[test]
+fn a_block_goes_once_to_the_peers_of_the_node_that_it_came_in_at() {
+    let mut nom = still(1, 3);
+    let (pillar, between, far) = (0, 1, 2);
+    nom.connect(pillar, between);
+    nom.connect(between, far);
+    let user = user(&mut nom, 1, 1_000);
+    let hash = send(&mut nom, far, &user, NOTHING, 21).unwrap();
+    let waits = |nom: &Nom| {
+        [pillar, between, far].map(|node| nom.nodes[node].waiting(&user.address()).len())
+    };
+    for _ in 0..3 {
+        momentum(&mut nom, pillar);
+        assert_eq!(nom.nodes[far].head().hash, nom.longest().hash);
+        assert_eq!((waits(&nom), confirmed(&nom, &hash)), ([0, 1, 1], false));
+    }
+    // A new connection gets the whole pool.
+    nom.connect(pillar, far);
+    nom.advance(nom.now + 1_000);
+    assert_eq!(waits(&nom), [1, 1, 1]);
+    nom.forget_elsewhere(far, &user.address());
+    momentum(&mut nom, pillar);
+    assert_eq!((waits(&nom), confirmed(&nom, &hash)), ([0, 0, 1], false));
+    nom.disconnect(pillar, far);
+    nom.connect(pillar, far);
+    nom.advance(nom.now + 1_000);
+    momentum(&mut nom, pillar);
+    assert_eq!((waits(&nom), confirmed(&nom, &hash)), ([0, 0, 0], true));
+}
+
+/// A node changes to a longer branch, not to one of the same length, and
+/// forgets the blocks of the momentums that it gives up.
+#[test]
+fn a_branch_that_loses_takes_its_blocks_with_it() {
+    let mut nom = still(2, 3);
+    let (first, second, node) = (0, 1, 2);
+    nom.connect(first, node);
+    let user = user(&mut nom, 1, 1_000);
+    let hash = send(&mut nom, node, &user, NOTHING, 21).unwrap();
+    momentum(&mut nom, first);
+    momentum(&mut nom, second);
+    nom.connect(first, second);
+    nom.advance(nom.now + 1_000);
+    assert!(!nom.agrees());
+    assert_eq!(nom.nodes[node].head().hash, nom.nodes[first].head().hash);
+    momentum(&mut nom, second);
+    assert!(nom.agrees() && nom.deepest == 1);
+    assert!(!confirmed(&nom, &hash));
+    let waits = [first, second, node].map(|node| nom.nodes[node].pool.len());
+    assert_eq!(waits, [0, 0, 0]);
+    // Another block takes its place.
+    let other = send(&mut nom, node, &user, NOTHING, 22).unwrap();
+    assert_ne!(other, hash);
+    momentum(&mut nom, first);
+    assert!(confirmed(&nom, &other));
+}
+
+/// The time of the momentum that confirms a call decides, whenever the
+/// contract receives it. A Create that comes too late is paid back.
+#[test]
+fn the_contract_goes_by_the_momentum_that_confirmed_a_call() {
+    let secret = SecretKey::from_slice(&[7; 32]).unwrap();
+    let lock = PublicKey::from_secret_key(&Secp256k1::signing_only(), &secret).serialize();
+    // The momentum with the later calls comes after 21 seconds.
+    for (expires, unlocks, end) in [
+        (21, false, End::Reclaimed),
+        (21, true, End::Reclaimed),
+        (22, true, End::Unlocked),
+    ] {
+        let mut nom = still(1, 1);
+        let [alice, bob] = [1, 2].map(|seed| user(&mut nom, seed, 1_000));
+        let expiry = nom.now / 1_000 + expires;
+        let create = |expiry, to: &Account| {
+            let data = abi::create(expiry, PointType::Secp256k1Point, &lock, &to.address());
+            (PTLC_CONTRACT, 5, data.unwrap())
+        };
+        let id = send(&mut nom, 0, &alice, create(expiry, &bob), 200).unwrap();
+        momentum(&mut nom, 0);
+        assert_eq!(nom.nodes[0].contract().entries.len(), 1);
+        assert!(nom.longest().ledger.contract.entries.is_empty());
+        let wrong = abi::unlock(&id, PointType::Secp256k1Point, &[8; 32]).unwrap();
+        let right = abi::unlock(&id, PointType::Secp256k1Point, &[7; 32]).unwrap();
+        for data in [wrong, right] {
+            if unlocks {
+                send(&mut nom, 0, &bob, (PTLC_CONTRACT, 0, data), 200).unwrap();
+            }
+        }
+        let reclaim = (PTLC_CONTRACT, 0, abi::reclaim(&id));
+        send(&mut nom, 0, &alice, reclaim, 200).unwrap();
+        momentum(&mut nom, 0);
+        momentum(&mut nom, 0);
+        let contract = &nom.longest().ledger.contract;
+        assert_eq!(contract.ended[&id].1, end, "{expires} {unlocks}");
+        let paid = if end == End::Unlocked { &bob } else { &alice };
+        assert_eq!(nom.longest().ledger.waiting_for(&paid.address()), 1);
+
+        let late = create(nom.now / 1_000, &bob);
+        send(&mut nom, 0, &alice, late, 200).unwrap();
+        momentum(&mut nom, 0);
+        momentum(&mut nom, 0);
+        let ledger = &nom.longest().ledger;
+        assert!(ledger.contract.entries.is_empty());
+        let back = 1 + usize::from(end == End::Reclaimed);
+        assert_eq!(ledger.waiting_for(&alice.address()), back);
+    }
+}
+
+/// A pillar takes what pays the most first, and nothing below the price. Full
+/// momentums raise the prices by a tenth each, and empty ones lower them by a
+/// twentieth. In the place of a block that waits a node takes one that pays
+/// more.
+#[test]
+fn a_momentum_takes_the_blocks_that_pay_the_most() {
+    let mut nom = still(1, 1);
+    let [rich, poor] = [1, 2].map(|seed| user(&mut nom, seed, 1_000));
+    nom.traffic = Traffic {
+        fused: ROOM,
+        work: 0,
+        pays: 2_000,
+    };
+    let low = send(&mut nom, 0, &poor, NOTHING, 42).unwrap();
+    let high = send(&mut nom, 0, &rich, NOTHING, 43).unwrap();
+    momentum(&mut nom, 0);
+    assert_eq!(
+        [low, high].map(|hash| confirmed(&nom, &hash)),
+        [false, true]
+    );
+    assert_eq!(
+        nom.longest().prices,
+        Prices {
+            fusion: 1_100,
+            work: 1_000
+        }
+    );
+    let before = nom.nodes[0].waiting(&poor.address())[0].clone();
+    let instead = |fused: u64| {
+        Block {
+            fused,
+            ..(*before).clone()
+        }
+        .sealed()
+    };
+    assert!(nom.take(0, &instead(41)).is_err());
+    nom.take(0, &instead(47)).unwrap();
+    nom.traffic = Traffic::default();
+    momentum(&mut nom, 0);
+    assert_eq!(nom.longest().prices.fusion, 1_100 - 1_100 / 20 + 1);
+    assert_eq!(nom.longest().ledger.chain(&poor.address())[0].fused, 47);
+
+    let price = |fusion, used| {
+        Prices {
+            fusion,
+            work: LEAST,
+        }
+        .next(used, 0)
+        .fusion
+    };
+    assert_eq!(
+        [0, TARGET, 3 * TARGET, ROOM].map(|used| price(2_000, used)),
+        [1_900, 2_000, 2_200, 2_200]
+    );
+    assert_eq!(price(LEAST, 0), LEAST);
+    // An account has the plasma of its blocks back once they are confirmed.
+    assert_eq!(
+        send(&mut nom, 0, &poor, NOTHING, 1_001),
+        Err("not enough plasma")
+    );
+    send(&mut nom, 0, &poor, NOTHING, 990).unwrap();
+    assert_eq!(
+        send(&mut nom, 0, &poor, NOTHING, 11),
+        Err("not enough plasma")
+    );
+    assert_eq!(
+        send(&mut nom, 0, &poor, NOTHING, 10),
+        Err("not enough total plasma")
+    );
+}

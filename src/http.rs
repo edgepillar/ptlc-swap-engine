@@ -271,6 +271,10 @@ pub fn post_json(
     if endpoint.tls != endpoint.pin.is_some() {
         return Err(HttpError::Pin);
     }
+    #[cfg(test)]
+    if let Some(answer) = crate::simulated::answer(&endpoint.host, body) {
+        return answer;
+    }
     let mut stream = Deadline {
         stream: connect(endpoint, limits)?,
         io_timeout: limits.io_timeout,

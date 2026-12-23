@@ -30,19 +30,20 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{
-    Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, nodes, short,
-    wire_form,
+    Receiving, Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, nodes,
+    short, wire_form,
 };
 use crate::{
     nom::{
         Hash, PTLC_CONTRACT,
         abi::{self, PointType},
-        block::{SignedBlock, Template, USER_SEND},
-        client::{self, NomError, ObservedBlock, PlasmaQuote},
+        block::{SignedBlock, Template, USER_RECEIVE, USER_SEND},
+        client::{self, MomentumHead, NomError, ObservedBlock, PlasmaQuote},
         encode,
         plasma::{self, PLASMA_PER_QSR, Payment, Prices, Rival},
         pow,
     },
+    rpc::as_hex,
     session::{Action, Intent, Publish, Role, agreement::Terms, journal::PreparedSend},
 };
 
@@ -182,6 +183,14 @@ struct Paid {
     base_plasma: u64,
 }
 
+/// What it reads of one that may be a receive.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Receives {
+    block_type: u64,
+    from_block_hash: String,
+}
+
 fn paid(block: &ObservedBlock) -> Option<Paid> {
     serde_json::from_str(block.json.get()).ok()
 }
@@ -214,6 +223,17 @@ impl Waiting {
 
     fn hashes(&self) -> impl Iterator<Item = Hash> {
         self.blocks.iter().map(|block| block.hash)
+    }
+
+    /// The payout that the lowest block receives, if none of them is a send.
+    fn receives(&self) -> Option<Hash> {
+        let mut payouts = self.blocks.iter().map(|block| {
+            let block: Receives = serde_json::from_str(block.json.get()).ok()?;
+            let from = as_hex(&block.from_block_hash).ok()?;
+            (block.block_type == USER_RECEIVE).then_some(from)
+        });
+        let lowest = payouts.next()??;
+        payouts.all(|payout| payout.is_some()).then_some(lowest)
     }
 
     /// The lowest block, which a bid has to pay more than.
@@ -380,17 +400,13 @@ impl<T: Transport> Runtime<T> {
     ) -> Result<bool, RuntimeError> {
         let (intent, old) = (publish.intent(), send.hash);
         let head = self.nodes.nom()?.frontier_momentum()?;
-        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-        let follows = nodes::follows(&self.terms, chain_time, later(now, self.round_started));
         let urgent = self.hurries(publish);
         let attempt = self.attempt(intent, old);
-        let (refused, offers) = (attempt.refused_bids, attempt.offers);
-        // A node that is behind may not know the momentum that has it. So its
-        // momentums do not count. An Unlock that pays too little searches on
-        // all the same.
-        let since = attempt.held_at.unwrap_or(head.height).min(head.height);
-        attempt.held_at = follows.then_some(since);
-        let passed = if follows { head.height - since } else { 0 };
+        let (refused, offers, held_at) = (attempt.refused_bids, attempt.offers, attempt.held_at);
+        // An Unlock that pays too little searches on also while the node is
+        // behind.
+        let (since, passed) = self.passed_over(held_at, &head, now);
+        self.attempt(intent, old).held_at = since;
         let wait = |weak| Wait {
             urgent,
             passed,
@@ -448,6 +464,105 @@ impl<T: Transport> Runtime<T> {
             _ => 0,
         };
         Ok(changed)
+    }
+
+    /// Since when a block waits that the node has held since `held_at`, or
+    /// that it was not seen to hold before, and how many momentums have passed
+    /// it over. A node that is behind may not know the momentum that has it, so
+    /// its momentums do not count.
+    fn passed_over(
+        &self,
+        held_at: Option<u64>,
+        head: &MomentumHead,
+        now: i64,
+    ) -> (Option<u64>, u64) {
+        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+        if !nodes::follows(&self.terms, chain_time, later(now, self.round_started)) {
+            return (None, 0);
+        }
+        let since = held_at.unwrap_or(head.height).min(head.height);
+        (Some(since), head.height - since)
+    }
+
+    /// Sign the receive that waits in the node again, so that it pays more,
+    /// once momentums have passed it over for as long as another send
+    /// ([`Wait::over`]). After a reorganization the pillars may not have it any
+    /// more, and the node does not offer it to them again. Without another one
+    /// it would wait for good.
+    pub(super) fn receive_again(
+        &mut self,
+        receiving: Receiving,
+        now: i64,
+    ) -> Result<(), RuntimeError> {
+        let head = self.nodes.nom()?.frontier_momentum()?;
+        let (since, passed) = self.passed_over(receiving.held_at, &head, now);
+        self.receiving = Some(Receiving {
+            misses: 0,
+            held_at: since,
+            ..receiving
+        });
+        let wait = Wait {
+            urgent: false,
+            passed,
+            risen: head.prices.risen(),
+            weak: false,
+            refused: 0,
+            offers: receiving.offers,
+        };
+        let Some(why) = wait.over() else {
+            return Ok(());
+        };
+        // A send among them has a bid of its own, which takes the lowest place
+        // too.
+        let Some(waiting) = self.waiting()? else {
+            return Ok(());
+        };
+        let Some((from, rival)) = waiting.receives().zip(waiting.rival()) else {
+            return Ok(());
+        };
+        let address = self.keys.account().address();
+        let position = client::position_on(self.terms.chain_id(), &head, waiting.below)?;
+        let unpaid = Template::receive(position, from);
+        let quote = self.nodes.nom()?.plasma_quote(
+            &address,
+            unpaid.block_type,
+            &unpaid.to_address,
+            &unpaid.data,
+        )?;
+        let available = quote.available.saturating_add(waiting.fused().unwrap_or(0));
+        let payment = match why {
+            Why::Stuck => plasma::just_above(head.prices, quote.base, available, rival),
+            _ => plasma::outbid(head.prices, quote.base, available, most_work(false), rival),
+        };
+        let Some(payment) = payment else {
+            self.notes.push(format!(
+                "receive {} waits for a momentum, and the account cannot pay more for it",
+                short(&receiving.hash)
+            ));
+            return Ok(());
+        };
+        let block = self.sign_paid(unpaid, payment, false, None)?;
+        let offers = match why {
+            Why::Stuck => receiving.offers + 1,
+            _ => 0,
+        };
+        // If the node refuses this one, the next has to wait too.
+        self.receiving = Some(Receiving {
+            held_at: Some(head.height),
+            offers,
+            ..receiving
+        });
+        self.nodes.nom()?.publish(&block)?;
+        self.notes.push(format!(
+            "{passed} momentums passed receive {} over: signed it again as {}",
+            short(&receiving.hash),
+            short(&block.hash())
+        ));
+        self.receiving = Some(Receiving {
+            offers,
+            ..Receiving::new(block.hash())
+        });
+        Ok(())
     }
 
     /// A block for `publish`, and what it pays, that takes the place of every
@@ -737,6 +852,37 @@ mod tests {
         let mut twice = page(5..9, 1);
         twice[3].height = 7;
         assert_eq!(read(twice), None);
+    }
+
+    /// Another receive takes the lowest place only if no send waits above it:
+    /// that one has a bid of its own.
+    #[test]
+    fn only_receives_alone_are_signed_again() {
+        let block = |height: u64, kind: u64, from: u8| ObservedBlock {
+            hash: hash(height),
+            height,
+            confirmation: None,
+            json: to_raw_value(
+                &json!({"blockType": kind, "previousHash": encode::hex(&hash(height - 1)),
+                "fromBlockHash": encode::hex(&[from; 32])}),
+            )
+            .unwrap(),
+        };
+        let receives = |blocks| {
+            Waiting {
+                below: None,
+                blocks,
+            }
+            .receives()
+        };
+        assert_eq!(receives(vec![]), None);
+        assert_eq!(receives(vec![block(1, 3, 7)]), Some([7; 32]));
+        assert_eq!(
+            receives(vec![block(1, 3, 7), block(2, 3, 8)]),
+            Some([7; 32])
+        );
+        assert_eq!(receives(vec![block(1, 3, 7), block(2, 2, 0)]), None);
+        assert_eq!(receives(vec![block(1, 2, 0), block(2, 3, 8)]), None);
     }
 
     /// The bid has to beat the lowest block, and the plasma of all of them

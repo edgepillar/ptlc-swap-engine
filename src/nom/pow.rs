@@ -100,6 +100,10 @@ fn most(prefix: u64) -> u64 {
 }
 
 fn prefix(nonce: &[u8; 8], data: &Hash) -> u64 {
+    #[cfg(test)]
+    if let Some(prefix) = crate::simulated::prefix(nonce, data) {
+        return prefix;
+    }
     let digest = Sha3_256::new()
         .chain_update(nonce)
         .chain_update(data)

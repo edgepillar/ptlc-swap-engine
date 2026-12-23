@@ -1,0 +1,74 @@
+{
+ "stages": [
+  "--lib -- world::v1a outbid::tests",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "RC1 an own payout that is in after one momentum",
+   "file": "src/runtime.rs",
+   "old": "                owed |= depth.is_none_or(|depth| depth < self.terms.confirmations());\n",
+   "new": ""
+  },
+  {
+   "id": "RC2 someone else's payout that is in after one momentum",
+   "file": "src/runtime.rs",
+   "old": "                    settling = done && !deep_enough(Some(&block), self.terms.confirmations());\n",
+   "new": "                    settling = false;\n"
+  },
+  {
+   "id": "RC3 a send that waits for a receive that was dropped with it",
+   "file": "src/runtime.rs",
+   "old": "settling = done && !deep_enough(Some(&block), self.terms.confirmations());",
+   "new": "settling = !deep_enough(Some(&block), self.terms.confirmations());"
+  },
+  {
+   "id": "RC4 a receive that is never signed again",
+   "file": "src/runtime.rs",
+   "old": "                    self.receive_again(receiving, now)?;\n",
+   "new": ""
+  },
+  {
+   "id": "RC5 a waiting receive offered again and again",
+   "file": "src/runtime/outbid.rs",
+   "old": "            Why::Stuck => receiving.offers + 1,\n",
+   "new": "            Why::Stuck => 0,\n"
+  },
+  {
+   "id": "RC6 a receive signed again below a send",
+   "file": "src/runtime/outbid.rs",
+   "old": "        payouts.all(|payout| payout.is_some()).then_some(lowest)\n",
+   "new": "        Some(lowest)\n"
+  },
+  {
+   "id": "RC7 a receive in a send's place",
+   "file": "src/runtime/outbid.rs",
+   "old": "            (block.block_type == USER_RECEIVE).then_some(from)\n",
+   "new": "            Some(from)\n"
+  },
+  {
+   "id": "RC8 the plasma of the waiting receive left out",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let available = quote.available.saturating_add(waiting.fused().unwrap_or(0));\n        let payment = match why {",
+   "new": "        let available = quote.available;\n        let payment = match why {"
+  },
+  {
+   "id": "RC9 a little more for a receive that is outpaid",
+   "file": "src/runtime/outbid.rs",
+   "old": "            Why::Stuck => plasma::just_above(head.prices, quote.base, available, rival),\n            _ =>",
+   "new": "            Why::Stuck | Why::Outpaid => {\n                plasma::just_above(head.prices, quote.base, available, rival)\n            }\n            _ =>"
+  },
+  {
+   "id": "RC10 a refused receive tried again at once",
+   "file": "src/runtime/outbid.rs",
+   "old": "            held_at: Some(head.height),\n            offers,\n            ..receiving\n",
+   "new": "            ..receiving\n"
+  },
+  {
+   "id": "RC11 a receive counted from the first round of the process",
+   "file": "src/runtime/outbid.rs",
+   "old": "            misses: 0,\n            held_at: since,\n            ..receiving\n",
+   "new": "            misses: 0,\n            ..receiving\n"
+  }
+ ]
+}
