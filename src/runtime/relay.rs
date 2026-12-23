@@ -13,12 +13,19 @@
 //! The answer holds for that moment. A mempool can fill up later, and other
 //! nodes can ask for more.
 
-use bitcoin::{ScriptBuf, Txid, consensus::serialize, hashes::Hash as _};
+use bitcoin::{
+    Address, ScriptBuf, Txid, address::NetworkUnchecked, consensus::serialize, hashes::Hash as _,
+};
 
 use super::{Runtime, RuntimeError, Transport, bump};
 use crate::{
-    btc::{BitcoinClient, BitcoinRpcError, LIFTS_OVER_FLOOR, RelayFees},
-    session::{Role, agreement::Terms, v1b},
+    btc::{LIFTS_OVER_FLOOR, RelayFees},
+    session::{
+        Role,
+        agreement::Terms,
+        status::utc,
+        v1b::{self, BitcoinError},
+    },
 };
 
 /// The virtual size of a bump's child: one key-path input, one P2TR output.
@@ -45,33 +52,58 @@ fn goes_with_a_child(fees: RelayFees, version: u64, vsize: u64, fee: u64, child_
     lifted && child_fee >= CHILD_VSIZE && goes_alone(fees, vsize + CHILD_VSIZE, together)
 }
 
-/// Try the wallet that has to sign a bump's child, on a child of an output
-/// to `key` that does not exist.
-fn wallet_signs(node: &BitcoinClient, key: &[u8; 32], value: u64) -> Result<(), BitcoinRpcError> {
-    let script = ScriptBuf::from_bytes([&[0x51, 32][..], key].concat());
-    let parent = [0x01; 32];
-    let child = bump::child(Txid::from_byte_array(parent), 0, value, script.clone(), 0)
-        .ok_or(BitcoinRpcError::Response)?;
-    node.sign_with_wallet(&serialize(&child), &[(parent, 0, script.as_bytes(), value)])
-        .map(|_| ())
-}
-
 impl<T: Transport> Runtime<T> {
+    /// The change output of the wallet that this run's bumps pay.
+    pub(super) fn bump_output(&mut self) -> Result<ScriptBuf, RuntimeError> {
+        if let Some(script) = &self.bump_output {
+            return Ok(script.clone());
+        }
+        let Terms::V1b(agreement) = &self.terms else {
+            return Err(RuntimeError::Keys);
+        };
+        let network = agreement.bitcoin.network.network();
+        let address = self.nodes.bitcoin_on_chain()?.change_address()?;
+        let script = address
+            .parse::<Address<NetworkUnchecked>>()
+            .ok()
+            .and_then(|address| address.require_network(network).ok())
+            .map(|address| address.script_pubkey())
+            // A child's fee is set for a P2TR output.
+            .filter(|script| script.is_p2tr())
+            .ok_or(RuntimeError::BitcoinTransaction(BitcoinError::Review))?;
+        Ok(self.bump_output.insert(script).clone())
+    }
+
+    /// Try all that a bump asks of the wallet: a change output, and a
+    /// signature for a child of an output to `key`. That output does not
+    /// exist.
+    fn wallet_signs(&mut self, key: &[u8; 32], value: u64) -> Result<(), RuntimeError> {
+        let change = self.bump_output()?;
+        let script = ScriptBuf::from_bytes([&[0x51, 32][..], key].concat());
+        let parent = [0x01; 32];
+        let child = bump::child(Txid::from_byte_array(parent), 0, value, change, 0)
+            .ok_or(RuntimeError::BitcoinTransaction(BitcoinError::Review))?;
+        let spent = [(parent, 0, script.as_bytes(), value)];
+        let node = self.nodes.bitcoin_on_chain()?;
+        node.sign_with_wallet(&serialize(&child), &spent)?;
+        Ok(())
+    }
+
     /// Why this party's own Bitcoin spend could not go out now, alone or
     /// with a bump's child, if it could not. A bump that this party asked
     /// for has to work in any case: its wallet has to sign for it.
-    pub(super) fn spend_obstacle(&self) -> Result<Option<String>, RuntimeError> {
+    pub(super) fn spend_obstacle(&mut self) -> Result<Option<String>, RuntimeError> {
         let Terms::V1b(agreement) = &self.terms else {
             return Ok(None);
         };
         let leg = &agreement.bitcoin;
         let (fee, output) = (leg.fee_sat, leg.amount_sat - leg.fee_sat);
-        let node = self.nodes.bitcoin()?;
-        let fees = node.relay_fees()?;
+        let locktime = i64::from(leg.locktime);
+        let fees = self.nodes.bitcoin()?.relay_fees()?;
         let (name, key, vsize, fees) = match self.role() {
             Role::Alice => (
                 "refund",
-                &leg.alice_output_key,
+                leg.alice_output_key,
                 v1b::refund_vsize(leg.locktime),
                 // Her refund has no deadline. It can wait for a mempool that
                 // is full to empty, but not for the floor to fall.
@@ -80,20 +112,32 @@ impl<T: Transport> Runtime<T> {
                     ..fees
                 },
             ),
-            Role::Bob => ("claim", &leg.bob_output_key, v1b::CLAIM_VSIZE, fees),
+            Role::Bob => ("claim", leg.bob_output_key, v1b::CLAIM_VSIZE, fees),
         };
         let bump = self.bump.filter(|bump| bump.after > 0);
-        if bump.is_some()
-            && let Err(error) = wallet_signs(node, key, output)
-        {
-            return Ok(Some(format!(
-                "the wallet that has to sign a bump of this party's {name} does not: {error}"
-            )));
+        if bump.is_some() {
+            let wallet = format!("the wallet that has to sign a bump of this party's {name}");
+            if let Err(error) = self.wallet_signs(&key, output) {
+                return Ok(Some(format!("{wallet} does not: {error}")));
+            }
+            // A refund has no deadline: Alice can unlock her wallet again. A
+            // claim may need a bump at any time until she can refund.
+            if self.role() == Role::Bob
+                && let Some(until) = self.nodes.bitcoin()?.unlocked_until()?
+                && until < locktime
+            {
+                return Ok(Some(format!(
+                    "{wallet} locks itself at {}, and has to be unlocked until {} \
+                     (`walletpassphrase`)",
+                    utc(until),
+                    utc(locktime)
+                )));
+            }
         }
         if goes_alone(fees, vsize, fee) {
             return Ok(None);
         }
-        let version = node.version()?;
+        let version = self.nodes.bitcoin()?.version()?;
         let most = output.saturating_sub(bump::DUST_SAT);
         let with = |child_fee: u64| goes_with_a_child(fees, version, vsize, fee, child_fee);
         if bump.is_some_and(|bump| with(bump.max_fee_sat.min(most))) {

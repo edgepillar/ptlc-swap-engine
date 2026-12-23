@@ -79,8 +79,8 @@
   {
    "id": "RF13 a wallet that was not tried",
    "file": "src/runtime/relay.rs",
-   "old": "        if bump.is_some()\n            && let Err(error) = wallet_signs",
-   "new": "        if false\n            && let Err(error) = wallet_signs"
+   "old": "            if let Err(error) = self.wallet_signs(&key, output) {",
+   "new": "            if let Err(error) = self.wallet_signs(&key, output)\n                && false\n            {"
   },
   {
    "id": "RF14 a full mempool holds Alice back",
@@ -115,8 +115,8 @@
   {
    "id": "RF19 a first package below what the node asks for",
    "file": "src/runtime.rs",
-   "old": "\n            .max(asked.unwrap_or(0));",
-   "new": ";"
+   "old": "\n                .max(asked.unwrap_or(0)),",
+   "new": ","
   },
   {
    "id": "RF20 a refund past 2038",

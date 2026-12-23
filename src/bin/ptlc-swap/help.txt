@@ -69,7 +69,8 @@ OPTIONS of run
                            times the least price of plasma.
   --bump-feerate N         v1b: bump an own claim or refund that is slow, to N
                            sat/vB at first and twice as much at each step.
-  --bump-after S           Let S seconds (600) pass before each step.
+  --bump-after S           Let at least S seconds (600) pass before each step,
+                           and a block that did not take it.
   --bump-max-sat N         Pay at most N satoshis for a bump (half the output).
 
 SEALED KEYS

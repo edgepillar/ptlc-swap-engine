@@ -1985,6 +1985,7 @@ mod payouts {
 /// stream of payouts, blocks held in the pool, and the contract's chain.
 mod fake_node {
     mod behind;
+    mod climb;
     mod core;
     mod damaged;
     mod dropped;

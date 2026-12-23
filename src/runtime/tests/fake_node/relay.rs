@@ -300,11 +300,6 @@ fn the_first_package_pays_what_the_node_asks_for() {
         swap.bob_learns_t(id, at + 2);
         swap.answer("gettxout", Value::Null);
         swap.answer("estimatesmartfee", json!({"errors": ["no data"]}));
-        let key =
-            bitcoin::secp256k1::XOnlyPublicKey::from_slice(&swap.agreement.bitcoin.bob_output_key);
-        let key = bitcoin::key::TweakedPublicKey::dangerous_assume_tweaked(key.unwrap());
-        let change = bitcoin::Address::p2tr_tweaked(key, bitcoin::Network::Regtest);
-        swap.answer("getrawchangeaddress", json!(change.to_string()));
         swap.answer("submitpackage", json!({"package_msg": "success"}));
         match minimum {
             Some(minimum) => takes(&swap, 1.0, minimum),

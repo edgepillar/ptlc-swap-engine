@@ -5,8 +5,14 @@
 //! replacing the claim. Each spend pays its party's own output key, though.
 //! When the spend waits in the mempool too long, the party spends that
 //! output with a child that pays for both: miners select the pair at its
-//! package feerate. Each later step doubles the feerate, and a new child
-//! replaces the last.
+//! package feerate. Each later step doubles what the last one paid, and a new
+//! child replaces the last.
+//!
+//! The climb goes by what was tried, and not by the time that has passed. A
+//! step has failed once a block came that did not take the spend. While no
+//! block comes, or the node is away or the wallet locked, the climb stays
+//! where it is. Otherwise a slow block or an outage would cost doublings that
+//! no miner ever saw.
 //!
 //! The claim must be confirmed before Alice may refund, once the median time
 //! past exceeds `L`. From then on, a refund that pays more than the claim
@@ -99,38 +105,123 @@ impl TipWatch {
     }
 }
 
+/// How long a block takes on average, in seconds.
+pub const BLOCK: i64 = 600;
+
 /// When and how far a party bumps its own claim or refund while it waits
 /// unconfirmed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bump {
-    /// Seconds the spend may wait in the mempool before each step.
+    /// Seconds the spend waits alone before the first step, and at least at
+    /// each step.
     pub after: i64,
-    /// The package feerate of the first step, in sat/vB. Each later step
-    /// doubles it.
+    /// The package feerate of the first step, in sat/vB. Later steps double
+    /// it.
     pub feerate: u64,
     /// The most a child may pay.
     pub max_fee_sat: u64,
 }
 
-impl Bump {
-    /// The package feerate wanted once the spend has waited `waited`
-    /// seconds, or `None` before the first step.
-    pub fn target(&self, waited: i64) -> Option<u64> {
-        self.target_from(self.feerate, waited)
+/// A step of the climb.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Step {
+    /// The package feerate that it asks for, in sat/vB.
+    pub feerate: u64,
+    /// When it was first tried.
+    pub since: i64,
+    /// The height of the chain then. `None` once the step has failed without
+    /// a later block: the node refused it.
+    pub height: Option<u64>,
+}
+
+/// What the next step goes by.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct View {
+    pub now: i64,
+    /// The height of the chain.
+    pub height: u64,
+    /// Whether the first step is due: the spend has waited for
+    /// [`Bump::after`], or the node refuses it on its own.
+    pub first_due: bool,
+    /// The feerate that the spend pays without a child, in sat/vB.
+    pub alone: u64,
+    /// The least package feerate that is worth trying now.
+    pub base: u64,
+    /// The highest one that the policy allows.
+    pub most: u64,
+    /// About how many more blocks can take the spend before the other party
+    /// can take the output back. `None` if it never can.
+    pub chances: Option<u64>,
+}
+
+impl View {
+    /// How often a step doubles `feerate`, if `most` is to be reached: once,
+    /// or more often if single steps would not get there in the blocks that
+    /// are left.
+    fn doublings(&self, feerate: u64, most: u64) -> u32 {
+        let Some(chances) = self.chances else {
+            return 1;
+        };
+        let missing = most.div_ceil(feerate.max(1)).max(1);
+        let needed = missing.checked_next_power_of_two().map_or(64, u64::ilog2);
+        let each = u64::from(needed).div_ceil(chances.max(1));
+        u32::try_from(each).unwrap_or(64).max(1)
     }
 
-    /// As [`Bump::target`], with the first step at `base` instead of the
-    /// configured feerate, for example the node's estimate.
-    pub fn target_from(&self, base: u64, waited: i64) -> Option<u64> {
-        if self.after <= 0 || waited < self.after {
-            return None;
+    /// A step that begins now, at `feerate` doubled so often.
+    fn step(&self, feerate: u64, doublings: u32) -> Step {
+        let times = 1_u64 << doublings.min(63);
+        Step {
+            feerate: self.base.max(feerate.saturating_mul(times)),
+            since: self.now,
+            height: Some(self.height),
         }
-        let steps = u32::try_from(waited / self.after - 1).unwrap_or(u32::MAX);
-        Some(
-            base.checked_shl(steps.min(63))
-                .filter(|feerate| feerate >> steps.min(63) == base)
-                .unwrap_or(u64::MAX),
-        )
+    }
+}
+
+impl Bump {
+    /// About how many blocks can still take a spend if the other party can
+    /// take the output back in `left` seconds, and a block takes `block`
+    /// seconds. The next one always can.
+    pub fn chances(&self, left: i64, block: i64) -> u64 {
+        let each = self.after.max(block).max(1);
+        u64::try_from(left / each).unwrap_or(0) + 1
+    }
+
+    /// The step to be on after `last`, if there was one. `None` while the
+    /// spend still waits alone.
+    ///
+    /// The first step asks for [`View::base`], or for twice what the spend
+    /// has waited at in vain. A later one doubles the last, once that has had
+    /// its time and a block has come that did not take the spend. Without
+    /// such a block, nothing says that the price was too low. Only when few
+    /// blocks are left does the climb not wait for one.
+    pub fn step(&self, last: Option<Step>, view: &View) -> Option<Step> {
+        let Some(last) = last else {
+            let first = match view.base > view.alone {
+                true => view.base,
+                false => view.alone.saturating_mul(2),
+            };
+            // As if it doubled half of `first`: this step is a chance too.
+            let more = view.doublings(first, view.most.saturating_mul(2)) - 1;
+            return (view.first_due || more > 0).then(|| view.step(first, more));
+        };
+        let doublings = view.doublings(last.feerate, view.most);
+        let passed_over = last.height != Some(view.height);
+        if view.now - last.since >= self.after && (passed_over || doublings > 1) {
+            return Some(view.step(last.feerate, doublings));
+        }
+        // Until then only a higher `base` moves the step. One that is twice
+        // as high is a step of its own: no block has judged it yet.
+        if view.base >= last.feerate.saturating_mul(2) {
+            return Some(view.step(view.base, 0));
+        }
+        // A clock that was set back does not stretch a step.
+        Some(Step {
+            feerate: view.base.max(last.feerate),
+            since: last.since.min(view.now),
+            ..last
+        })
     }
 }
 
@@ -355,21 +446,198 @@ mod tests {
         assert!(after(-3_600).settled(at - 3_610 + SETTLE));
     }
 
+    /// At height 100, for a spend that pays 2 sat/vB alone and has no
+    /// deadline.
+    const VIEW: View = View {
+        now: 1_000,
+        height: 100,
+        first_due: true,
+        alone: 2,
+        base: 5,
+        most: 400,
+        chances: None,
+    };
+
+    const fn step(feerate: u64, since: i64, height: Option<u64>) -> Step {
+        Step {
+            feerate,
+            since,
+            height,
+        }
+    }
+
+    /// The first step waits for its time. It asks for what the policy and
+    /// the node say, and for more than the spend has waited at in vain.
     #[test]
-    fn each_step_doubles_the_feerate() {
-        assert_eq!(POLICY.target(0), None);
-        assert_eq!(POLICY.target(59), None);
-        assert_eq!(POLICY.target(60), Some(5));
-        assert_eq!(POLICY.target(119), Some(5));
-        assert_eq!(POLICY.target(120), Some(10));
-        assert_eq!(POLICY.target(240), Some(40));
-        assert_eq!(POLICY.target(i64::MAX), Some(u64::MAX));
-        let never = Bump { after: 0, ..POLICY };
-        assert_eq!(never.target(1_000), None);
-        // A higher estimate moves every step.
-        assert_eq!(POLICY.target_from(13, 60), Some(13));
-        assert_eq!(POLICY.target_from(13, 120), Some(26));
-        assert_eq!(POLICY.target_from(13, 59), None);
+    fn the_first_step_lifts_the_spend_over_what_it_pays_alone() {
+        let first = |base, alone| {
+            let view = View {
+                base,
+                alone,
+                ..VIEW
+            };
+            let early = View {
+                first_due: false,
+                ..view
+            };
+            assert_eq!(POLICY.step(None, &early), None);
+            POLICY.step(None, &view)
+        };
+        for (base, alone, feerate) in [(5, 2, 5), (5, 4, 5), (5, 5, 10), (5, 31, 62), (13, 0, 13)] {
+            let expected = Some(step(feerate, 1_000, Some(100)));
+            assert_eq!(first(base, alone), expected, "{base} {alone}");
+        }
+        assert_eq!(first(5, u64::MAX).unwrap().feerate, u64::MAX);
+    }
+
+    /// A step doubles once it has had its time and a block came that did not
+    /// take the spend. An outage, or a slow block, makes it no more than
+    /// that.
+    #[test]
+    fn a_step_doubles_once_a_block_has_passed_the_spend_over() {
+        let after = |last, now, height| {
+            let view = View {
+                now,
+                height,
+                ..VIEW
+            };
+            POLICY.step(Some(last), &view).unwrap()
+        };
+        let last = step(20, 1_000, Some(100));
+        assert_eq!(after(last, 1_059, 101), last);
+        assert_eq!(after(last, 1_000_000, 100), last);
+        assert_eq!(after(last, 1_060, 101), step(40, 1_060, Some(101)));
+        assert_eq!(after(last, 1_000_000, 900), step(40, 1_000_000, Some(900)));
+        // The node refused it.
+        let refused = step(20, 1_000, None);
+        assert_eq!(after(refused, 1_059, 101), refused);
+        assert_eq!(after(refused, 1_060, 100), step(40, 1_060, Some(100)));
+        // A clock that was set back by an hour does not stretch the step.
+        let back = after(last, -2_600, 101);
+        assert_eq!(back, step(20, -2_600, Some(100)));
+        assert_eq!(after(back, -2_540, 101).feerate, 40);
+        let most = step(u64::MAX - 1, 1_000, Some(100));
+        assert_eq!(after(most, 1_060, 101).feerate, u64::MAX);
+    }
+
+    #[test]
+    fn a_higher_estimate_moves_a_step_at_once() {
+        let last = step(20, 1_000, Some(100));
+        let at = |now, base| {
+            let view = View {
+                now,
+                height: 101,
+                base,
+                ..VIEW
+            };
+            POLICY.step(Some(last), &view).unwrap()
+        };
+        assert_eq!(at(1_001, 19), last);
+        assert_eq!(at(1_001, 39), step(39, 1_000, Some(100)));
+        assert_eq!(at(1_001, 40), step(40, 1_001, Some(101)));
+        assert_eq!(at(1_060, 39), step(40, 1_060, Some(101)));
+        assert_eq!(at(1_060, 41), step(41, 1_060, Some(101)));
+    }
+
+    /// From 10 sat/vB, 365 is six doublings away. With fewer blocks left,
+    /// each step takes a larger share of them, and does not wait for a block.
+    #[test]
+    fn the_climb_reaches_the_most_before_the_last_block() {
+        let last = step(10, 1_000, Some(100));
+        let next = |chances, height| {
+            let view = View {
+                now: 1_060,
+                height,
+                most: 365,
+                chances: Some(chances),
+                ..VIEW
+            };
+            POLICY.step(Some(last), &view).unwrap().feerate
+        };
+        for (chances, waits, passed_over) in [
+            (100, 10, 20),
+            (6, 10, 20),
+            (5, 40, 40),
+            (3, 40, 40),
+            (2, 80, 80),
+            (1, 640, 640),
+            (0, 640, 640),
+        ] {
+            assert_eq!(next(chances, 100), waits, "{chances}");
+            assert_eq!(next(chances, 101), passed_over, "{chances}");
+        }
+
+        // The first step goes out at once, and pays for the steps that are
+        // missing: 5 to 400 takes seven.
+        let first = |chances, first_due| {
+            let view = View {
+                first_due,
+                chances: Some(chances),
+                ..VIEW
+            };
+            POLICY.step(None, &view).map(|step| step.feerate)
+        };
+        assert_eq!((first(8, false), first(8, true)), (None, Some(5)));
+        assert_eq!((first(7, false), first(7, true)), (Some(10), Some(10)));
+        assert_eq!(first(1, false), Some(640));
+        // At the most already, or past it.
+        for feerate in [365, 500] {
+            let last = step(feerate, 1_000, Some(100));
+            let view = View {
+                now: 2_000,
+                most: 365,
+                chances: Some(1),
+                ..VIEW
+            };
+            assert_eq!(POLICY.step(Some(last), &view), Some(last));
+        }
+    }
+
+    /// However many blocks are left when the climb begins, the child that
+    /// waits for the last of them pays the most. No step takes more than its
+    /// share of the way.
+    #[test]
+    fn no_climb_ends_below_the_most() {
+        for (base, most) in [(1, 5), (5, 400), (10, 365), (10, 183_823), (400, 400)] {
+            for blocks in 1..=30_u64 {
+                let mut last = None;
+                for block in 0..blocks {
+                    let view = View {
+                        now: 1_000 + 60 * i64::try_from(block).unwrap(),
+                        height: 100 + block,
+                        alone: 0,
+                        base,
+                        most,
+                        chances: Some(blocks - block),
+                        ..VIEW
+                    };
+                    let next = POLICY.step(last, &view).unwrap();
+                    let share = u64::from((2 * most / base).next_power_of_two().ilog2());
+                    let from = last.map_or(base, |last: Step| last.feerate);
+                    let at_most = 1 << share.div_ceil(blocks);
+                    assert!(next.feerate <= from * at_most, "{base} {most} {blocks}");
+                    last = Some(next);
+                }
+                assert!(last.unwrap().feerate >= most, "{base} {most} {blocks}");
+            }
+        }
+    }
+
+    /// The next block is a chance in any case. Each later one takes ten
+    /// minutes, or as long as a step does.
+    #[test]
+    fn blocks_that_are_left_are_counted_by_their_time() {
+        for (left, block, chances) in [
+            (-10_000, BLOCK, 1),
+            (0, BLOCK, 1),
+            (599, BLOCK, 1),
+            (600, BLOCK, 2),
+            (6_000, BLOCK, 11),
+            (599, 0, 10),
+            (i64::MAX, 0, 153_722_867_280_912_931),
+        ] {
+            assert_eq!(POLICY.chances(left, block), chances, "{left} {block}");
+        }
     }
 
     #[test]

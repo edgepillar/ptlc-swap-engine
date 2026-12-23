@@ -64,8 +64,8 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 
 **State.**
 - Bob bounds the agreement's fee (`fee_sat_at_least`, `fee_sat_at_most`).
-- Each party bumps its own claim or refund while it is unconfirmed, with a child that spends the party's own output (#75, #82). The package feerate doubles at each step, up to a cap (`runtime::bump`).
-- A claim or refund the node refuses on its own, because its mempool is full, goes out with its child as a package. The climb counts from the journaled preparation, so a restart does not restart it (#107).
+- Each party bumps its own claim or refund while it is unconfirmed, with a child that spends the party's own output (#75, #82). The package feerate doubles at each step, up to a cap (`runtime::bump`). A step comes once a block has passed the spend over, and Bob's steps grow when few blocks are left before Alice can refund.
+- A claim or refund the node refuses on its own, because its mempool is full, goes out with its child as a package (#107). A restart goes on from the child in the mempool.
 - One below the node's relay floor goes out in a package only from Bitcoin Core 31.0 on ([bitcoin/bitcoin#33892](https://github.com/bitcoin/bitcoin/pull/33892)). A party asks its node before it commits, and locks no funds if its claim or refund could not go out (`runtime::relay`). A live test runs a claim that pays 10 sat, on 32.1 and on 28.0.
 - The first step starts from the node's `estimatesmartfee` when that is higher than the configured feerate (#84).
 - Live tests deprioritize a claim and a refund with `prioritisetransaction`, and the parties' children get each mined.
@@ -82,7 +82,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 - It never showed the spike.
 
 **Decision.**
-- The engine does not rely on the estimate to follow a spike. The estimate can only raise the first step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before Alice's refund can become valid.
+- The engine does not rely on the estimate to follow a spike. The estimate can only raise a step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before Alice's refund can become valid.
 - Whether a node on a public network, with its longer history, reacts faster still needs item 1. This measurement covers one Bitcoin Core version, on an artificial market.
 
 ## 4. Funding message size
