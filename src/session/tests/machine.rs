@@ -94,7 +94,7 @@ fn completed(leg: LegId) -> [u8; 64] {
 }
 
 /// Alice's short Unlock send as Bob's runtime reports it.
-fn short_unlock(confirmed_at: Option<i64>) -> Event {
+pub(super) fn short_unlock(confirmed_at: Option<i64>) -> Event {
     Event::UnlockSend {
         leg: LegId::Short,
         hash: UNLOCK_SHORT,
@@ -255,7 +255,7 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
     ]
 }
 
-fn path(role: Role) -> Vec<(Event, Vec<Action>)> {
+pub(super) fn path(role: Role) -> Vec<(Event, Vec<Action>)> {
     match role {
         Role::Alice => alice_path(),
         Role::Bob => bob_path(),

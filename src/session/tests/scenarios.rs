@@ -415,6 +415,7 @@ fn random_schedules_keep_the_swap_atomic() {
     let confirm = i64::try_from(agreement().timing.confirm).unwrap();
     let mut seen: BTreeMap<String, u64> = BTreeMap::new();
     let mut dropped = 0;
+    let mut announced = 0;
     for seed in 1..=runs {
         let mut rng = Rng::new(seed);
         let start = rng.range(START, E_SHORT - 400);
@@ -510,6 +511,7 @@ fn random_schedules_keep_the_swap_atomic() {
         );
         *seen.entry(format!("{long:?}/{short:?}")).or_default() += 1;
         dropped += usize::from(sim.chain.dropped_past(alice_unlock_deadline()));
+        announced += sim.alice.told.announced + sim.bob.told.announced;
     }
     eprintln!("random schedule outcomes (long/short): {seen:?}, {dropped} Unlocks dropped late");
     // The schedules reach both settlement and refunds.
@@ -524,4 +526,5 @@ fn random_schedules_keep_the_swap_atomic() {
         .sum();
     assert!(settled > 0 && refunded > 0, "outcomes {seen:?}");
     assert!(dropped > 0, "no Unlock was dropped past the deadline");
+    assert!(announced > 0, "no status told when a Reclaim would come");
 }

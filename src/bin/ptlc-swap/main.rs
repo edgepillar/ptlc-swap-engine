@@ -35,6 +35,10 @@
 //! pays at most `--bump-max-sat`, by default half the output. The wallet
 //! named by `--bitcoin-wallet` must hold the key of the party's output.
 //!
+//! `status` says where both legs stand, what the party does next, which
+//! chain sends it signed and until when each step is possible. It only
+//! reads the journal, so it also works while `run` goes on.
+//!
 //! With `--min-unlock-price`, a party sends no first message and locks no
 //! funds until the QSR fused for its account lets its NoM Unlock pay N times
 //! the least price of plasma. The more the Unlock pays, the more it costs a
@@ -100,7 +104,7 @@ use ptlc_swap_engine::{
         tcp::TcpTransport,
     },
     session::{
-        Intent, LegEnd, Role, Summary,
+        Intent, Role,
         agreement::{
             Agreement, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, Leg, NomLeg,
             Party, Terms, Timing, VERSION,
@@ -108,6 +112,7 @@ use ptlc_swap_engine::{
         expectation::Expectation,
         journal::SessionJournal,
         message::Body,
+        status::report,
     },
 };
 use serde::Deserialize;
@@ -580,25 +585,6 @@ fn accept(options: &Options) -> Result<(), Failure> {
     }
 }
 
-fn end(end: LegEnd) -> &'static str {
-    match end {
-        LegEnd::NotFunded => "not funded",
-        LegEnd::Open => "open",
-        LegEnd::LeftOpen => "left open",
-        LegEnd::Redeemed => "redeemed",
-        LegEnd::Reclaimed => "reclaimed",
-    }
-}
-
-fn describe(summary: &Summary) -> String {
-    format!(
-        "long {}, short {}{}",
-        end(summary.long),
-        end(summary.short),
-        if summary.done { ", done" } else { "" }
-    )
-}
-
 /// The directory mailbox from `--mailbox`, or TCP from `--listen` and
 /// `--peer-address`.
 fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failure> {
@@ -830,7 +816,7 @@ fn run(options: &Options) -> Result<(), Failure> {
                 for note in runtime.take_notes() {
                     println!("{name}: {note}");
                 }
-                let state = describe(&progress.summary);
+                let state = progress.summary.to_string();
                 if state != last {
                     println!("{name}: {state}");
                     last = state;
@@ -871,15 +857,10 @@ fn run(options: &Options) -> Result<(), Failure> {
 }
 
 fn status(options: &Options) -> Result<(), Failure> {
-    let journal =
-        SessionJournal::open(&options.path("dir")?).map_err(|error| fail("journal", error))?;
-    let session = journal.session();
-    println!(
-        "{:?}: {} (agreement {})",
-        session.role(),
-        describe(&session.summary()),
-        hex(&session.digest())
-    );
+    let view =
+        SessionJournal::view(&options.path("dir")?).map_err(|error| fail("journal", error))?;
+    // One write: a reader such as `grep -q` may leave after the first line.
+    print!("{}", report(&view, unix_now()));
     Ok(())
 }
 
@@ -1463,10 +1444,10 @@ mod tests {
                 );
             }
             offer_from(&alice_dir, "bob.card").unwrap();
-            let terms = SessionJournal::open(Path::new(&alice_dir))
-                .unwrap()
-                .session()
-                .terms();
+            let journal = SessionJournal::open(Path::new(&alice_dir)).unwrap();
+            let terms = journal.session().terms();
+            // A session can be read while another process holds it.
+            status(&options(&["--dir", &alice_dir])).unwrap();
             assert!(names_cards(&terms, &alice, &bob), "{profile}");
             for (index, change) in common.iter().chain(changes).enumerate() {
                 let (mut alice, mut bob) = (alice.clone(), bob.clone());

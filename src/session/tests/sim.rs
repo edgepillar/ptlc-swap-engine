@@ -19,7 +19,7 @@ use ptlc_crypto_core::nom_unlock::FixedUnlock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::*;
+use super::{status::Told, *};
 use crate::{
     nom::abi::{self, PointType},
     runtime::{chain_lets, own_confirmations},
@@ -462,6 +462,8 @@ pub(super) struct Runtime {
     pub pause: Option<(i64, i64)>,
     /// Extra delivery delay for messages to this runtime, by body kind.
     pub hold: fn(&Body) -> i64,
+    /// What this party could read about its session so far.
+    pub told: Told,
 }
 
 impl Runtime {
@@ -479,11 +481,19 @@ impl Runtime {
             offline: |_, _| false,
             pause: None,
             hold: |_| 0,
+            told: Told::default(),
         }
     }
 
     pub fn session(&self) -> &Session {
         self.journal.as_ref().unwrap().session()
+    }
+
+    /// The party reads its status.
+    pub fn read(&mut self, now: i64) {
+        if let Some(journal) = &self.journal {
+            self.told.check(journal, &Event::Tick, now);
+        }
     }
 }
 
@@ -602,6 +612,7 @@ impl Sim {
         let now = self.now;
         let runtime = self.runtime(role);
         let journal = runtime.journal.as_mut().unwrap();
+        runtime.told.check(journal, &event, now);
         if event == Event::Revealed && std::mem::take(&mut runtime.crash_unrecorded) {
             runtime.crashed_state = Some(journal.session().clone());
             runtime.journal = None;
@@ -916,5 +927,7 @@ impl Sim {
             self.drive(Role::Bob);
             self.now += STEP;
         }
+        self.alice.read(self.now);
+        self.bob.read(self.now);
     }
 }

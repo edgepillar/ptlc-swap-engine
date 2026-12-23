@@ -149,6 +149,27 @@ The timing rules come from the agreement:
 | Bob reclaims even if he saw an Unlock confirmed in time, once the entry is still there at | `E_short + skew + confirm` |
 | Bob unlocks the long leg until | `E_long + skew` |
 
+### Where a session stands
+
+`ptlc-swap status --dir <dir>` says where a party's session stands and what it does next. It only reads the journal, so it also works while `run` goes on:
+
+```text
+Bob: long left open, short open (agreement 6c1c...)
+  run:  a process holds this session
+  next: watches the short entry
+  next: looks for the peer's Unlock of the short entry
+  sent: Create of the short entry 5252..., confirmed
+  time: Unlock of the long entry has to be confirmed before 2026-12-23 09:47:00 UTC (in 6 min 10 s)
+  time: Reclaim of the short entry goes out from 2026-12-23 09:45:10 UTC on (in 4 min 20 s), if the entry is still there
+```
+
+- **`run`** says whether a process holds the session. Without one nothing goes on, but the times still pass: start `run` again (section 5).
+- **`next`** is what the party does now.
+- **`sent`** names each chain send that the party signed, with the hash that nodes and explorers show.
+- **`time`** bounds each step that is left, by the rules above and the local clock.
+
+In v1b, the long leg is the Bitcoin output and the short leg the NoM entry. `status` asks no node, so a chain may be further than it says. What holds a step up, such as a node that is down or too little plasma, only `run` prints.
+
 ## 5. Stop and restart
 
 The journal `session-v1.journal` records every decision before the runtime acts on it. If `run` is stopped, even with `kill -9`, run it again with the same arguments. On restart, it:
@@ -163,7 +184,7 @@ A first start needs both nodes. Once this party has journaled a send, `run` also
 
 It signs a second block for a step only in place of one that no momentum of its node holds, and at most one block of a step can execute.
 
-`ptlc-swap status --dir <dir>` prints a party's view of both legs. Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the Bitcoin node options for v1b, checks that the blocks and momentums its runtime noted at the agreement's depth are still there. Run it once the session's `run` has stopped, since it opens the journal. It checks the nodes as `run` does, reads the chains, changes nothing, and fails if a deeper reorganization moved any of them or a node cannot tell.
+Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the Bitcoin node options for v1b, checks that the blocks and momentums its runtime noted at the agreement's depth are still there. Run it once the session's `run` has stopped, since it opens the journal. It checks the nodes as `run` does, reads the chains, changes nothing, and fails if a deeper reorganization moved any of them or a node cannot tell.
 
 ## v1b: NoM to Bitcoin
 

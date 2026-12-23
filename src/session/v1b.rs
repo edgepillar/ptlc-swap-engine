@@ -1112,6 +1112,15 @@ impl Bob {
         })
     }
 
+    /// When Bob reclaims his entry if it is still there, as far as he knows.
+    pub(super) fn reclaims_from(&self) -> i64 {
+        if self.unlock_in_time() {
+            self.agreement.bob_reclaims_anyway_from()
+        } else {
+            self.agreement.reclaim_from()
+        }
+    }
+
     pub(super) fn actions(&self) -> Vec<Action> {
         let mut out = Vec::new();
         let Some(id) = self.nom.create.hash else {

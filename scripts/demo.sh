@@ -181,7 +181,20 @@ PIDS="$PIDS $ALICE"
   $BOB_LINK --wait 60 >/dev/null
 # shellcheck disable=SC2086
 "$SWAP" run --dir "$WORK/bob" --rpc "$RPC" $BOB_LINK --for 900 ${BTC_RUN:-} $BOB_KEYS \
-  ${BOB_BTC:+--bitcoin-wallet bob --bump-feerate 10}
+  ${BOB_BTC:+--bitcoin-wallet bob --bump-feerate 10} &
+BOB=$!
+PIDS="$PIDS $BOB"
+# A party's status can be read while it runs: show both once Bob has funded.
+while kill -0 "$BOB" 2>/dev/null; do
+  if "$SWAP" status --dir "$WORK/bob" | grep -q "Create of the short entry .*, confirmed"; then
+    say "status while both run"
+    "$SWAP" status --dir "$WORK/alice"
+    "$SWAP" status --dir "$WORK/bob"
+    break
+  fi
+  sleep 1
+done
+wait "$BOB"
 wait "$ALICE"
 
 say "result"

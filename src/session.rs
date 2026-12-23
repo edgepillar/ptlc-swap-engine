@@ -28,6 +28,7 @@ pub mod agreement;
 pub mod expectation;
 pub mod journal;
 pub mod message;
+pub mod status;
 pub mod v1a;
 pub mod v1b;
 pub(crate) mod wire;
