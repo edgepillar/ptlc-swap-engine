@@ -24,7 +24,7 @@ case "$SUITE" in
   demos|nom|bitcoin|live|crash|all) ;;
   *) echo "unknown suite $SUITE" >&2; exit 2 ;;
 esac
-: "${GO_ZENON:?set GO_ZENON to an upstream go-zenon checkout}"
+: "${GO_ZENON:?set GO_ZENON to a checkout of the dev branch of go-zenon}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${ACCEPTANCE_WORK:-$(mktemp -d)}"
 mkdir -p "$WORK/logs"

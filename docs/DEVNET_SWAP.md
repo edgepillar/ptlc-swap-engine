@@ -15,13 +15,21 @@ GO_ZENON=$HOME/go-zenon make demo-v1a
 GO_ZENON=$HOME/go-zenon make demo-v1b
 ```
 
-`GO_ZENON` names an upstream go-zenon checkout. `scripts/demo.sh` then:
+`GO_ZENON` names a checkout of go-zenon's `dev` branch:
+
+```sh
+git clone --branch dev https://github.com/zenon-network/go-zenon $HOME/go-zenon
+```
+
+A plain clone gives `master`, which has neither the devnet nor the PTLC contract. CI runs the demos on [`e4d3b59`](https://github.com/zenon-network/go-zenon/tree/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254).
+
+`scripts/demo.sh` first says what is missing, if anything is. Then it:
 1. starts the devnet with `test/devnet/up.sh fast`, building the image first if it is missing. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
 2. derives devnet test accounts 1 and 3 from the devnet mnemonic in that checkout, with `ptlc-swap devnet-seed`;
 3. fuses plasma for Bob with `ptlc-swap devnet-fuse`;
 4. runs both parties through the steps below, over the directory mailbox. With `DEMO_TRANSPORT=tcp`, the parties talk over TCP on two free loopback ports instead, each with `--accept-from 127.0.0.1`.
 
-For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. With `DEMO_BITCOIN=signet`, that node runs a private signet instead: anyone may sign its blocks (`-signetchallenge=51`, which is `OP_TRUE`), and it connects to no other node. The demo needs `docker`, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
+For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. With `DEMO_BITCOIN=signet`, that node runs a private signet instead: anyone may sign its blocks (`-signetchallenge=51`, which is `OP_TRUE`), and it connects to no other node. The demo needs `docker` with its `compose` plugin, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
 
 ## 1. Start a devnet
 

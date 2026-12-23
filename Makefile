@@ -1,5 +1,5 @@
 # Demos on local development networks. See docs/DEVNET_SWAP.md.
-# GO_ZENON must name an upstream go-zenon checkout.
+# GO_ZENON must name a checkout of go-zenon's dev branch.
 
 .PHONY: demo-v1a demo-v1b
 
