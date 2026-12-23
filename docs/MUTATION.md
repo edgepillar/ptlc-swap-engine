@@ -35,7 +35,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `http` | Reading a node's response; URL and header rules | 26 | 17 | 26 | 0 | #134 |
 | `tcp` | The TCP transport's limits and allow list | 13 | 7 | 12 | 1 | #135 |
 | `nom` | The NoM client's reading of a node's answers, block templates, the parsers of hex, Bech32 and amount fields, the Unlock decoder and the runtime's reading of an Unlock | 48 | 30 | 47 | 1 | #137 |
-| `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list; the terms and limits that it writes | 27 | 10 | 26 | 1 | #138, #173 |
+| `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list; the terms and limits that it writes | 27 | 10 | 27 | 0 | #138, #173 |
 | `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
 | `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 27 | 7 | 26 | 1 | #140 |
 | `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, the node's estimate, and the watch on a node that may be catching up | 23 | 18 | 23 | 0 | #141 |
@@ -47,7 +47,10 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 109 | 104 | 109 | 0 | #156, #161 |
 | `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, and whether a process holds the session | 24 | 21 | 24 | 0 | #168 |
 | `relay` | Whether a party's Bitcoin claim or refund could enter its node's mempool, asked before the party commits: the node's floor and minimum, what a bump can lift and pay, and each way to a commitment | 20 | 19 | 20 | 0 | #171 |
-| | | 633 | 453 | 619 | 14 | |
+| `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
+| `climb` | When a bump takes its next step and how large that is, also after a restart, with few blocks left and for an offer that the node refuses; how many blocks are left before a refund; what the wallet has to be able to do | 51 | 50 | 51 | 0 | #175, #177 |
+| `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 25 | 23 | 25 | 0 | #176, #177 |
+| | | 718 | 535 | 705 | 13 | |
 
 ## What the sweeps found
 
@@ -68,6 +71,8 @@ The most important:
 - **Node checks:** nothing tested the refusal of NoM chain 1, a Bitcoin node's genesis, or its release.
 - **A node's answers:** no test gave the parsers of hex, Bech32 or amount fields a malformed value. Without the bound on its digits, the amount 2^256 + 1 would have read as 1. Nor did a test refuse an answer with another HTTP status or JSON-RPC version, or a genesis momentum at another height.
 
+A sweep asks whether a test notices a change, not whether the rule is right. The first list of the fee bump's climb (#175) was caught as well as any other. Two reviews then proved with probes that the rule itself was wrong near the locktime: it counted the blocks before Alice's refund by their average time. The tests had used a block every ten minutes, and so had not noticed either. They use random blocks now.
+
 Some tests did not reach the check they named:
 - The FIFO in the passphrase test had mode 0644, so the permission check refused it before the file-type check.
 - Two HTTP framing cases lacked a body. Without the rule they named, each still failed, for the missing body.
@@ -87,7 +92,6 @@ Two loops in the tests of dropped sends had no limit. Under mutant RG68, which l
 | `files` K19: the mailbox's file-type check | Reading a FIFO or a directory without blocking gives no message either. |
 | `nom` A4: the Unlock decoder's refusal of a word of 2^63 or more | On a 64-bit host, an offset or a length that large already reaches past the call data, so the read fails anyway. |
 | `tcp` T7: the time budget of one `receive` | One address's connections share `CONNECTION_BUDGET`, so reaching it needs connections from more source addresses than a test host has. |
-| `cli` C18: `ptlc-swap offer`'s validation of the agreement | Creating the journal validates the agreement again, so an invalid one is refused either way. |
 | `btcnode` Q10: the block hash of a transaction with no confirmations | Such a transaction has already read as unknown, so the hash is never kept. |
 | `wire` W3: the refusal of an empty amount | Parsing an empty string fails anyway. |
 | `journal` J8: the check that the session directory opened is the one inspected | Only a directory swapped between two system calls reaches it, a race that no test can order. |

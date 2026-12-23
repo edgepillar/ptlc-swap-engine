@@ -210,7 +210,8 @@ fn a_funding_that_the_wallet_replaced_is_refunded_by_hand() {
              stop this process and run `ptlc-swap refund --funding` with that txid"
         );
         assert!(said.contains(&expected), "{said}");
-        assert!(!said.contains("broadcasting it again"), "{said}");
+        // She does not send the old one again, which the node would refuse.
+        assert!(!said.contains("broadcast"), "{said}");
         let at = alice.at + second;
         alice.core().mine(at);
     }

@@ -528,6 +528,17 @@ mod tests {
             ..LAST
         };
         assert_eq!(at(huge, 1_060, 101).offer, u64::MAX);
+        // So does its share of the way, two doublings from here.
+        let high = Step {
+            offer: 1 << 62,
+            ..LAST
+        };
+        let last_block = View {
+            blocks: Some(1),
+            most: u64::MAX,
+            ..VIEW
+        };
+        assert_eq!(POLICY.step(high, &last_block).offer, u64::MAX);
     }
 
     /// The spend alone waits for its time. Then it offers what the policy and
