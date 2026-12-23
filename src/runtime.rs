@@ -35,6 +35,7 @@
 
 pub mod bump;
 pub mod devnet;
+pub mod funding;
 pub mod keystore;
 pub mod mailbox;
 mod nodes;
@@ -1026,7 +1027,9 @@ impl<T: Transport> Runtime<T> {
                 )
             }
             Action::Watch(Watch::Funding { txid, vout }) => {
-                let node = self.nodes.bitcoin()?;
+                let Ok(node) = self.nodes.bitcoin() else {
+                    return self.unspent_without_index(txid, vout, now);
+                };
                 // Every answer below must describe one chain. Read the tip
                 // first and again at the end, and try again next round if a
                 // block arrived in between.
@@ -1075,6 +1078,32 @@ impl<T: Transport> Runtime<T> {
                 self.record(Event::BitcoinTip { median_time }, now)
             }
         }
+    }
+
+    /// The funding output while the node still builds its transaction index.
+    /// That no block spends it is known without the index, and is what a
+    /// party has to know: a reorganization may have dropped its claim or
+    /// refund, which then has to go out again. An index can take hours.
+    fn unspent_without_index(
+        &mut self,
+        txid: Hash,
+        vout: u32,
+        now: i64,
+    ) -> Result<bool, RuntimeError> {
+        let node = self.nodes.bitcoin_on_chain()?;
+        let Some(confirmations) = node.unspent_depth(&txid, vout)? else {
+            return Err(RuntimeError::Unchecked);
+        };
+        self.record(
+            Event::Funding {
+                txid,
+                vout,
+                confirmations,
+                spent: false,
+                spend: None,
+            },
+            now,
+        )
     }
 
     /// Note the block of a watched Bitcoin transaction once it is
@@ -2248,33 +2277,7 @@ impl<T: Transport> Runtime<T> {
             result.map_err(RuntimeError::BitcoinTransaction)
         };
         let transaction = match publish {
-            Publish::FundBitcoin => {
-                let script = agreement.contract().commitment().script_pubkey();
-                let address = bitcoin::Address::from_script(
-                    bitcoin::Script::from_bytes(&script),
-                    agreement.bitcoin.network.network(),
-                )
-                .map_err(|_| RuntimeError::Network)?;
-                let funding = self
-                    .nodes
-                    .bitcoin()?
-                    .fund_address(&address.to_string(), agreement.bitcoin.amount_sat)?;
-                // Refuse a transaction Bob could not receive before it is
-                // journaled or broadcast.
-                if funding.len() > v1b::MAX_FUNDING_BYTES {
-                    return Err(RuntimeError::BitcoinTransaction(BitcoinError::Funding));
-                }
-                // Once it is out, Alice has to pre-sign Bob's claim of it, or
-                // to refund it. She tries both first.
-                let random = keystore::random()?;
-                sign(
-                    v1b::pre_sign_claim(&agreement, &funding, self.keys.bitcoin(), &random)
-                        .map(|(_, claim, _)| claim),
-                )?;
-                let secret = self.keys.bitcoin_secret();
-                sign(v1b::sign_refund(&agreement, &funding, secret, &random))?;
-                funding
-            }
+            Publish::FundBitcoin => self.build_funding(&agreement)?,
             Publish::ClaimBitcoin { alice_signature } => {
                 let parts = self.session().bitcoin_claim().ok_or(RuntimeError::Keys)?;
                 sign(v1b::sign_claim(
@@ -2317,11 +2320,12 @@ impl<T: Transport> Runtime<T> {
             at,
         ) {
             Err(RuntimeError::Fault(Fault::Unrequested)) if intent == Intent::FundBitcoin => {
-                self.notes.push(
-                    "the wallet keeps the coins of the dropped funding locked until its node \
-                     restarts or lockunspent frees them"
-                        .to_owned(),
-                );
+                if let Err(error) = self.nodes.bitcoin()?.release_coins(&transaction) {
+                    self.notes.push(format!(
+                        "the wallet keeps the coins of the dropped funding locked until its node \
+                         restarts or lockunspent frees them: {error}"
+                    ));
+                }
                 return Ok(self.dropped(intent, at));
             }
             recorded => recorded?,
@@ -2352,6 +2356,9 @@ impl<T: Transport> Runtime<T> {
             && (self.nodes_answer(now).is_err()
                 || !matches!(self.may_lock(Intent::FundBitcoin), Ok(true)))
         {
+            return;
+        }
+        if self.funding_was_replaced(txid) {
             return;
         }
         self.notes.push(format!(

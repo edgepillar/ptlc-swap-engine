@@ -62,10 +62,15 @@ pub(super) struct Core {
     pub(super) spender_index: Option<bool>,
     pub(super) calls: Vec<(String, Value)>,
     pub(super) refused: Vec<String>,
-    /// What the wallet funds with.
+    /// What the wallet funds with, and how long it takes for that.
     pub(super) wallet_funding: Option<Vec<u8>>,
+    pub(super) wallet_takes: Duration,
     /// The wallet's coins, from before this chain begins.
     pub(super) coins: BTreeMap<OutPoint, u64>,
+    /// Those that the wallet does not choose by itself.
+    pub(super) reserved: Vec<OutPoint>,
+    /// Every transaction that spent one of the wallet's coins.
+    pub(super) wallet_transactions: BTreeMap<Txid, Transaction>,
     /// Whether the transaction index is synced.
     pub(super) index: bool,
 }
@@ -112,7 +117,10 @@ impl Core {
             calls: Vec::new(),
             refused: Vec::new(),
             wallet_funding: None,
+            wallet_takes: Duration::ZERO,
             coins: BTreeMap::new(),
+            reserved: Vec::new(),
+            wallet_transactions: BTreeMap::new(),
             index: true,
         };
         for index in 0..11 {
@@ -281,6 +289,10 @@ impl Core {
 
     fn enter(&mut self, tx: &Transaction) {
         let txid = tx.compute_txid();
+        let mut spent = tx.input.iter().map(|input| input.previous_output);
+        if spent.any(|coin| self.coins.contains_key(&coin)) {
+            self.wallet_transactions.insert(txid, tx.clone());
+        }
         self.mempool.insert(txid, tx.clone());
         self.entered.insert(txid, self.now);
     }
@@ -446,6 +458,8 @@ impl Core {
             "signrawtransactionwithwallet",
             "createrawtransaction",
             "fundrawtransaction",
+            "lockunspent",
+            "gettransaction",
         ];
         if wallet.contains(&method) && !self.loaded {
             let reason = "Requested wallet does not exist or is not loaded";
@@ -502,8 +516,8 @@ impl Core {
                 let txid = txid(0);
                 let (tx, block) = match (self.mempool.get(&txid), self.height_of(&txid)) {
                     (Some(tx), _) => (tx, None),
-                    (None, Some(at)) => (self.mined(&txid).unwrap(), Some(at)),
-                    (None, None) => {
+                    (None, Some(at)) if self.index => (self.mined(&txid).unwrap(), Some(at)),
+                    (None, _) => {
                         return Err((-5, "No such mempool or blockchain transaction".to_owned()));
                     }
                 };
@@ -581,8 +595,44 @@ impl Core {
             "signrawtransactionwithwallet" => wallet_signed(&params[0]),
             "createrawtransaction" => json!("00"),
             "fundrawtransaction" => {
-                json!({"hex": encode::hex(self.wallet_funding.as_ref().unwrap()),
-                    "fee": 0.0001, "changepos": 1})
+                thread::sleep(self.wallet_takes);
+                let funding = self.wallet_funding.clone().unwrap();
+                let tx: Transaction = bitcoin::consensus::deserialize(&funding).unwrap();
+                for input in &tx.input {
+                    if self.reserved.contains(&input.previous_output) {
+                        return Err((-4, "Insufficient funds".to_owned()));
+                    }
+                    self.reserved.push(input.previous_output);
+                }
+                json!({"hex": encode::hex(&funding), "fee": 0.0001, "changepos": 1})
+            }
+            "lockunspent" => {
+                assert_eq!(params[0], json!(true));
+                for coin in params[1].as_array().unwrap() {
+                    let coin = OutPoint::new(
+                        coin["txid"].as_str().unwrap().parse().unwrap(),
+                        coin["vout"].as_u64().unwrap() as u32,
+                    );
+                    let Some(at) = self.reserved.iter().position(|other| *other == coin) else {
+                        let reason = "Invalid parameter, expected locked output";
+                        return Err((-8, reason.to_owned()));
+                    };
+                    self.reserved.remove(at);
+                }
+                json!(true)
+            }
+            "gettransaction" => {
+                let Some(tx) = self.wallet_transactions.get(&txid(0)) else {
+                    return Err((-5, "Invalid or non-wallet transaction id".to_owned()));
+                };
+                let spends = |other: &&Transaction| {
+                    let mut coins = other.input.iter().map(|input| input.previous_output);
+                    coins.any(|coin| tx.input.iter().any(|input| input.previous_output == coin))
+                };
+                let others = self.wallet_transactions.values().filter(spends);
+                let others = others.map(|other| other.compute_txid().to_string());
+                let others: Vec<_> = others.filter(|other| *other != text(0)).collect();
+                json!({"hex": serialize_hex(tx), "walletconflicts": others})
             }
             other => panic!("no answer for {other}"),
         })

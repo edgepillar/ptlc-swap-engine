@@ -91,6 +91,8 @@ pub enum BitcoinRpcError {
     Cookie,
     /// The answer is not a well-formed JSON-RPC response.
     Response,
+    /// The wallet would fund from a coin whose signature the txid covers.
+    LegacyCoin,
     Rpc {
         code: i64,
         message: String,
@@ -105,6 +107,11 @@ impl fmt::Display for BitcoinRpcError {
                 "the Bitcoin node's cookie file is missing or not private, or the node refuses it",
             ),
             Self::Response => out.write_str("malformed Bitcoin RPC response"),
+            Self::LegacyCoin => out.write_str(
+                "the wallet would fund from a coin at a legacy address, and anybody could then \
+                 change the transaction's id on its way: move that coin to a segwit address, or \
+                 lock it with lockunspent",
+            ),
             Self::Rpc { code, message } => write!(out, "Bitcoin RPC error {code}: {message}"),
         }
     }
@@ -175,6 +182,14 @@ pub(crate) fn txid_text(txid: &Hash) -> String {
 fn sat_per_kvb(value: &Value) -> Option<u64> {
     let feerate = (value.as_f64()? * 100_000_000.0).round();
     (0.0..=1e15).contains(&feerate).then_some(feerate as u64)
+}
+
+/// The bytes that a hexadecimal string of an answer spells.
+fn hex_bytes(value: &Value) -> Result<Vec<u8>, BitcoinRpcError> {
+    value
+        .as_str()
+        .and_then(hex::decode)
+        .ok_or(BitcoinRpcError::Response)
 }
 
 /// An amount as the decimal string of bitcoins that Bitcoin Core reads
@@ -520,19 +535,97 @@ impl BitcoinClient {
     }
 
     /// Have the wallet build and sign a transaction that pays `amount_sat` to
-    /// `address` as its first output, with change after it.
+    /// `address` as its first output, with change after it. The wallet keeps
+    /// the coins that it spends locked, until [`release_coins`] or a restart
+    /// of the node. If it cannot sign, it gets them back at once.
+    ///
+    /// Before 30.0, a wallet's `bumpfee` replaces only a transaction that says
+    /// it can be replaced. This one does not say so.
+    ///
+    /// [`release_coins`]: Self::release_coins
     pub fn fund_address(&self, address: &str, amount_sat: u64) -> Result<Vec<u8>, BitcoinRpcError> {
         let outputs = json!([{ address: btc_text(amount_sat) }]);
         let raw = self.wallet_call("createrawtransaction", json!([[], outputs]))?;
-        let funded = self.wallet_call(
-            "fundrawtransaction",
-            json!([raw, {"changePosition": 1, "lockUnspents": true}]),
-        )?;
-        let signed = self.wallet_call("signrawtransactionwithwallet", json!([funded["hex"]]))?;
-        if signed["complete"] != json!(true) {
-            return Err(BitcoinRpcError::Response);
+        let options = json!({"changePosition": 1, "lockUnspents": true, "replaceable": false});
+        let funded = self.wallet_call("fundrawtransaction", json!([raw, options]))?;
+        let unsigned = hex_bytes(&funded["hex"])?;
+        let signed = self
+            .wallet_call("signrawtransactionwithwallet", json!([funded["hex"]]))
+            .and_then(|signed| match signed["complete"] == json!(true) {
+                true => hex_bytes(&signed["hex"]),
+                false => Err(BitcoinRpcError::Response),
+            });
+        if signed.is_err() {
+            self.release_coins(&unsigned)?;
         }
-        hex::decode(signed["hex"].as_str().ok_or(BitcoinRpcError::Response)?)
+        signed
+    }
+
+    /// Let the wallet spend the coins of `transaction` again, which will not
+    /// go out.
+    pub fn release_coins(&self, transaction: &[u8]) -> Result<(), BitcoinRpcError> {
+        let transaction: bitcoin::Transaction =
+            bitcoin::consensus::deserialize(transaction).map_err(|_| BitcoinRpcError::Response)?;
+        let coins: Vec<Value> = transaction
+            .input
+            .iter()
+            .map(|input| {
+                let coin = input.previous_output;
+                json!({"txid": coin.txid.to_string(), "vout": coin.vout})
+            })
+            .collect();
+        self.wallet_call("lockunspent", json!([true, coins]))?;
+        Ok(())
+    }
+
+    /// The bytes of one of the wallet's own transactions.
+    pub fn wallet_transaction(&self, txid: &Hash) -> Result<Option<Vec<u8>>, BitcoinRpcError> {
+        match self.wallet_call("gettransaction", json!([txid_text(txid)])) {
+            Ok(transaction) => hex_bytes(&transaction["hex"]).map(Some),
+            Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The transactions that spend the coins of the wallet's transaction
+    /// `txid` in its place, with their bytes, as far as the wallet has them.
+    pub fn wallet_replacements(
+        &self,
+        txid: &Hash,
+    ) -> Result<Vec<(Hash, Vec<u8>)>, BitcoinRpcError> {
+        let known = self.wallet_call("gettransaction", json!([txid_text(txid)]))?;
+        let mut others: Vec<Hash> = Vec::new();
+        let named = ["walletconflicts", "mempoolconflicts"]
+            .iter()
+            .filter_map(|name| known[*name].as_array())
+            .flatten()
+            .chain([&known["replaced_by_txid"]]);
+        for other in named.filter_map(Value::as_str) {
+            let other: Txid = other.parse().map_err(|_| BitcoinRpcError::Response)?;
+            let other = other.to_byte_array();
+            if !others.contains(&other) {
+                others.push(other);
+            }
+        }
+        let mut replacements = Vec::new();
+        for other in others {
+            if let Some(bytes) = self.wallet_transaction(&other)? {
+                replacements.push((other, bytes));
+            }
+        }
+        Ok(replacements)
+    }
+
+    /// How deep the output's transaction is in the chain, if no block spends
+    /// the output. Needs no transaction index.
+    pub fn unspent_depth(&self, txid: &Hash, vout: u32) -> Result<Option<u32>, BitcoinRpcError> {
+        let output = self.call("gettxout", json!([txid_text(txid), vout, false]))?;
+        if output.is_null() {
+            return Ok(None);
+        }
+        output["confirmations"]
+            .as_u64()
+            .map(|depth| Some(u32::try_from(depth).unwrap_or(u32::MAX)))
             .ok_or(BitcoinRpcError::Response)
     }
 
@@ -1604,6 +1697,127 @@ mod tests {
             };
             assert_eq!(request["params"][1], expected);
         }
+    }
+
+    /// A transaction that spends outputs 0 and 5 of `[9; 32]`, unsigned.
+    fn two_coins() -> String {
+        use bitcoin::{
+            Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
+            absolute::LockTime, transaction::Version,
+        };
+        let input = |vout| TxIn {
+            previous_output: OutPoint::new(Txid::from_byte_array([9; 32]), vout),
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        };
+        hex::encode(&bitcoin::consensus::serialize(&Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![input(0), input(5)],
+            output: vec![TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: ScriptBuf::new(),
+            }],
+        }))
+    }
+
+    /// The wallet locks the coins that it funds with. If it does not sign,
+    /// they are free again at once.
+    #[test]
+    fn a_funding_that_is_not_signed_frees_its_coins() {
+        let ok = |value: Value| ("200 OK", result(value));
+        let funded = || {
+            [
+                ok(json!("00")),
+                ok(json!({"hex": two_coins(), "fee": 0.0001, "changepos": 1})),
+            ]
+        };
+        let mut answers = Vec::from(funded());
+        answers.extend([rpc_error(-13), ok(json!(true))]);
+        answers.extend(funded());
+        answers.extend([
+            ok(json!({"hex": two_coins(), "complete": false})),
+            ok(json!(true)),
+        ]);
+        answers.extend(funded());
+        answers.push(ok(json!({"hex": two_coins(), "complete": true})));
+        let (url, node) = scripted(answers);
+        let client = client(&url);
+        let fund = || client.fund_address("bcrt1qaddress", 1);
+        assert_eq!(code(fund()), Some(-13));
+        assert!(matches!(fund(), Err(BitcoinRpcError::Response)));
+        assert_eq!(fund().unwrap(), hex::decode(&two_coins()).unwrap());
+
+        let requests = node.join().unwrap();
+        let (create, fund, sign, free) = (
+            "createrawtransaction",
+            "fundrawtransaction",
+            "signrawtransactionwithwallet",
+            "lockunspent",
+        );
+        assert_eq!(
+            methods(&requests),
+            [
+                create, fund, sign, free, create, fund, sign, free, create, fund, sign
+            ]
+        );
+        assert_eq!(
+            requests[1]["params"][1],
+            json!({"changePosition": 1, "lockUnspents": true, "replaceable": false})
+        );
+        let coin = |vout| json!({"txid": txid_text(&[9; 32]), "vout": vout});
+        assert_eq!(requests[3]["params"], json!([true, [coin(0), coin(5)]]));
+    }
+
+    /// What took the place of a transaction is named in up to three ways, and
+    /// the wallet may not have all of it.
+    #[test]
+    fn the_wallet_names_what_took_a_transaction_s_place() {
+        let ok = |value: Value| ("200 OK", result(value));
+        let id = |byte: u8| txid_text(&[byte; 32]);
+        let known = json!({"hex": "aa", "walletconflicts": [id(1), id(2)],
+            "mempoolconflicts": [id(2), id(3)], "replaced_by_txid": id(1)});
+        let (url, node) = scripted(vec![
+            ok(known),
+            ok(json!({"hex": "01"})),
+            rpc_error(NO_SUCH_TRANSACTION),
+            ok(json!({"hex": "03"})),
+            ok(json!({"hex": "aa", "walletconflicts": []})),
+            rpc_error(NO_SUCH_TRANSACTION),
+            ok(json!({"hex": "aa", "replaced_by_txid": "short"})),
+        ]);
+        let client = client(&url);
+        let replacements = || client.wallet_replacements(&[7; 32]);
+        assert_eq!(
+            replacements().unwrap(),
+            [([1; 32], vec![1]), ([3; 32], vec![3])]
+        );
+        assert_eq!(replacements().unwrap(), []);
+        assert_eq!(code(replacements()), Some(NO_SUCH_TRANSACTION));
+        assert!(matches!(replacements(), Err(BitcoinRpcError::Response)));
+        node.join().unwrap();
+    }
+
+    #[test]
+    fn an_unspent_output_says_how_deep_it_is() {
+        let ok = |value: Value| ("200 OK", result(value));
+        let (url, node) = scripted(vec![
+            ok(Value::Null),
+            ok(json!({"confirmations": 3, "value": 0.001})),
+            ok(json!({"value": 0.001})),
+        ]);
+        let client = client(&url);
+        let depth = || client.unspent_depth(&[7; 32], 4);
+        assert_eq!(depth().unwrap(), None);
+        assert_eq!(depth().unwrap(), Some(3));
+        assert!(matches!(depth(), Err(BitcoinRpcError::Response)));
+        // A spend that waits in the mempool does not count.
+        let requests = node.join().unwrap();
+        assert_eq!(
+            requests[0]["params"],
+            json!([txid_text(&[7; 32]), 4, false])
+        );
     }
 
     #[test]

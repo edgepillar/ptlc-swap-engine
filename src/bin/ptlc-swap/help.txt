@@ -32,6 +32,11 @@ session directory.
       works while run goes on.
   recheck NODES
       After a swap: check that what it relied on is still on both chains.
+  refund --funding TXID NODES [--fee-sat N]
+      Alice, v1b: take the bitcoin back by hand once the refund is valid, out
+      of a funding transaction that run does not know. That is so after her
+      wallet replaced the one that run made, for example with bumpfee. run
+      then says which TXID to give. Without --funding, it is run's own one.
   devnet-seed --mnemonic-file M --index N --out F
       Write the seed of devnet test account N to the new file F.
   devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N

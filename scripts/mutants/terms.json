@@ -48,15 +48,15 @@
   },
   {
    "id": "TR8 a funding whose claim cannot be signed",
-   "file": "src/runtime.rs",
-   "old": "                        .map(|(_, claim, _)| claim),\n                )?;",
-   "new": "                        .map(|(_, claim, _)| claim).or(Ok(Vec::new())),\n                )?;"
+   "file": "src/runtime/funding.rs",
+   "old": "        v1b::pre_sign_claim(agreement, funding, self.keys.bitcoin(), &random)\n            .map_err(RuntimeError::BitcoinTransaction)?;\n",
+   "new": ""
   },
   {
    "id": "TR9 a funding whose refund cannot be signed",
-   "file": "src/runtime.rs",
-   "old": "sign(v1b::sign_refund(&agreement, &funding, secret, &random))?;",
-   "new": "let _ = sign(v1b::sign_refund(&agreement, &funding, secret, &random));"
+   "file": "src/runtime/funding.rs",
+   "old": "        v1b::sign_refund(agreement, funding, self.keys.bitcoin_secret(), &random)\n            .map_err(RuntimeError::BitcoinTransaction)?;\n",
+   "new": ""
   }
  ]
 }

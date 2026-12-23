@@ -357,7 +357,10 @@ fn a_step_that_the_node_refuses_waits_for_no_block() {
 #[test]
 fn few_minutes_left_are_many_blocks_on_regtest() {
     let mut agreement = bitcoin_agreement();
-    agreement.bitcoin.amount_sat = 20_000_000;
+    // From 10 sat/vB, all that a claim of one bitcoin may pay is sixteen
+    // steps away, and Alice can refund in little more than two hours. At a
+    // block every ten minutes, the first step would be 20.
+    agreement.bitcoin.amount_sat = 100_000_000;
     let mut claim = Claim::with(agreement);
     claim.policy.after = 60;
     claim.core().market = 1_000;
