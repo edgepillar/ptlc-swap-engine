@@ -34,5 +34,10 @@ pub const ZNN: TokenStandard = [0x14, 0xe6, 0x63, 0x18, 0xc6, 0x31, 0x8c, 0x63, 
 /// QSR, `zts1qsrxxxxxxxxxxxxxmrhjll`.
 pub const QSR: TokenStandard = [0x04, 0x06, 0x63, 0x18, 0xc6, 0x31, 0x8c, 0x63, 0x18, 0xc6];
 
+/// The token that a `zts1...` text names, if it is one.
+pub fn token_standard(text: &str) -> Option<TokenStandard> {
+    crate::rpc::as_bech32(text, "zts").ok()
+}
+
 #[cfg(test)]
 mod tests;

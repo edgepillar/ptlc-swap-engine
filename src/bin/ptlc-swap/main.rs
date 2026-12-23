@@ -53,6 +53,8 @@
 // for two system calls the standard library does not offer.
 #![deny(unsafe_code)]
 
+mod deal;
+
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -68,7 +70,7 @@ use ptlc_swap_engine::{
     btc::BitcoinClient,
     http::Limits,
     nom::{
-        PLASMA_CONTRACT, QSR, abi, amount_from_u128,
+        PLASMA_CONTRACT, QSR, TokenStandard, abi, amount_from_u128,
         block::{Account, Template, USER_SEND},
         client::NomClient,
     },
@@ -98,6 +100,8 @@ use ptlc_swap_engine::{
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
+use deal::{BitcoinChain, Pace, Sum, sum};
+
 const USAGE: &str = "usage: ptlc-swap COMMAND [OPTIONS]. `ptlc-swap help` lists both.";
 /// What `ptlc-swap help` prints.
 const HELP: &str = include_str!("help.txt");
@@ -108,6 +112,15 @@ type Failure = String;
 const TRANSPORT: &[&str] = &["mailbox", "listen", "peer-address", "accept-from"];
 /// The options that name the NoM node.
 const NOM_NODE: &[&str] = &["rpc", "rpc-pin"];
+/// The options that say what a party gives and gets, and how fast.
+const DEAL: &[&str] = &[
+    "give",
+    "get",
+    "start-within",
+    "confirm",
+    "btc-confirm",
+    "fee-sat",
+];
 /// The options that name the Bitcoin node and wallet.
 const BITCOIN_NODE: &[&str] = &[
     "bitcoin-rpc",
@@ -127,6 +140,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             "passphrase-file",
         ]],
         "card" => &[&["dir", "passphrase-file"]],
+        "terms" | "limits" => &[DEAL, NOM_NODE, BITCOIN_NODE],
         "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
         "accept" => &[
             &["dir", "peer", "expect", "wait", "passphrase-file"],
@@ -449,16 +463,8 @@ fn leg(terms: &LegTerms, lock_key: [u8; 32]) -> Result<Leg, Failure> {
     })
 }
 
-fn offer(options: &Options) -> Result<(), Failure> {
-    let directory = options.path("dir")?;
-    let keys = open_keys(options, &directory)?;
-    let alice = keys.card();
-    let bob: Card = read_json(&options.path("peer")?)?;
-    let file: TermsFile = read_json(&options.path("terms")?)?;
-    if alice.role != Role::Alice || bob.role != Role::Bob {
-        return Err("an offer goes from Alice's keystore to Bob's card".into());
-    }
-    let session = random().map_err(|error| fail("random", error))?;
+/// The agreement between the two cards on the terms in `file`.
+fn agree(file: TermsFile, alice: &Card, bob: &Card, session: [u8; 32]) -> Result<Terms, Failure> {
     let alice_party = Party {
         identity: alice.identity,
         account: alice.account,
@@ -468,7 +474,7 @@ fn offer(options: &Options) -> Result<(), Failure> {
         account: bob.account,
     };
     let adaptor = alice.adaptor.ok_or("Alice's card has no adaptor point")?;
-    let terms = match file {
+    Ok(match file {
         TermsFile::V1a {
             chain_id,
             genesis,
@@ -519,15 +525,28 @@ fn offer(options: &Options) -> Result<(), Failure> {
                     bob_key: bob.bitcoin_key,
                     amount_sat: bitcoin.amount_sat,
                     locktime: bitcoin.locktime,
-                    bob_output_key: output_on(&bob, bitcoin.network)?,
-                    alice_output_key: output_on(&alice, bitcoin.network)?,
+                    bob_output_key: output_on(bob, bitcoin.network)?,
+                    alice_output_key: output_on(alice, bitcoin.network)?,
                     fee_sat: bitcoin.fee_sat,
                     confirmations: bitcoin.confirmations,
                 },
                 timing,
             })
         }
-    };
+    })
+}
+
+fn offer(options: &Options) -> Result<(), Failure> {
+    let directory = options.path("dir")?;
+    let keys = open_keys(options, &directory)?;
+    let alice = keys.card();
+    let bob: Card = read_json(&options.path("peer")?)?;
+    let file: TermsFile = read_json(&options.path("terms")?)?;
+    if alice.role != Role::Alice || bob.role != Role::Bob {
+        return Err("an offer goes from Alice's keystore to Bob's card".into());
+    }
+    let session = random().map_err(|error| fail("random", error))?;
+    let terms = agree(file, &alice, &bob, session)?;
     terms.validate().map_err(|error| fail("agreement", error))?;
     SessionJournal::create(&directory, Role::Alice, terms.clone())
         .map_err(|error| fail("journal", error))?;
@@ -605,6 +624,83 @@ fn accept(options: &Options) -> Result<(), Failure> {
         }
         sleep(Duration::from_secs(1));
     }
+}
+
+/// What the party gives and gets, and how long each step may take. A token
+/// other than ZNN and QSR has the decimals that the NoM node knows.
+fn deal(options: &Options, network: BitcoinNetwork) -> Result<((Sum, Sum), Pace, u64), Failure> {
+    let decimals = |token: &TokenStandard| {
+        if !options.0.contains_key("rpc") {
+            return Err("a token given as zts1... needs --rpc, for its decimals".to_owned());
+        }
+        let known = nom_client(options)?
+            .token_decimals(token)
+            .map_err(|error| fail("token", error))?;
+        known
+            .map(u32::from)
+            .ok_or_else(|| "the NoM node knows no such token".to_owned())
+    };
+    let side = |name| sum(options.get(name)?, decimals);
+    // Signet has a block every ten minutes on average.
+    let btc_confirm = match network {
+        BitcoinNetwork::Regtest => 30,
+        BitcoinNetwork::Signet => 7_200,
+    };
+    let pace = Pace {
+        start: options.seconds("start-within", 600)?,
+        confirm: options.seconds("confirm", 40)?,
+        btc_confirm: options.seconds("btc-confirm", btc_confirm)?,
+    };
+    let fee_sat = match options.0.get("fee-sat") {
+        Some(fee) => fee
+            .parse()
+            .ok()
+            .filter(|fee| *fee > 0)
+            .ok_or("--fee-sat needs a number of satoshis")?,
+        None => 1_000,
+    };
+    Ok(((side("give")?, side("get")?), pace.check()?, fee_sat))
+}
+
+/// The network and genesis of the Bitcoin node, if the options name one.
+fn bitcoin_chain(options: &Options) -> Result<Option<BitcoinChain>, Failure> {
+    let Some(node) = bitcoin_client(options)? else {
+        return Ok(None);
+    };
+    let context = |error| fail("bitcoin node", error);
+    let chain = node.chain_info().map_err(context)?.chain;
+    let network = BitcoinNetwork::ALL
+        .into_iter()
+        .find(|network| network.chain() == chain)
+        .ok_or_else(|| {
+            format!("the Bitcoin node is on {chain}, and the engine takes regtest and signet only")
+        })?;
+    Ok(Some((network, node.genesis_hash().map_err(context)?)))
+}
+
+/// Print Alice's terms, or Bob's limits, for the deal that the options name.
+fn write_deal(options: &Options, role: Role) -> Result<(), Failure> {
+    let bitcoin = bitcoin_chain(options)?;
+    let network = bitcoin.map_or(BitcoinNetwork::Regtest, |(network, _)| network);
+    let (sums, pace, fee_sat) = deal(options, network)?;
+    let file = match role {
+        Role::Alice => {
+            let node = nom_client(options)?;
+            let context = |error| fail("NoM node", error);
+            let chain_id = node.frontier_momentum().map_err(context)?.chain_id;
+            if chain_id == 1 {
+                return Err("the NoM node is on mainnet, which the engine refuses".into());
+            }
+            let nom = (chain_id, node.genesis_hash().map_err(context)?);
+            deal::terms(sums, pace, fee_sat, nom, bitcoin, unix_now())?
+        }
+        Role::Bob => deal::limits(sums, pace, fee_sat)?,
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&file).map_err(|error| fail("json", error))?
+    );
+    Ok(())
 }
 
 /// The directory mailbox from `--mailbox`, or TCP from `--listen` and
@@ -1074,6 +1170,8 @@ fn main() -> ExitCode {
         match command.as_str() {
             "keygen" => keygen(&options),
             "card" => card(&options),
+            "terms" => write_deal(&options, Role::Alice),
+            "limits" => write_deal(&options, Role::Bob),
             "offer" => offer(&options),
             "accept" => accept(&options),
             "run" => run(&options),
@@ -1184,9 +1282,11 @@ mod tests {
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 9] = [
+        const COMMANDS: [&str; 11] = [
             "keygen",
             "card",
+            "terms",
+            "limits",
             "offer",
             "accept",
             "run",
@@ -1631,6 +1731,145 @@ mod tests {
         assert_eq!(agreement.bitcoin.network, BitcoinNetwork::Signet);
         offer(&alice_regtest, &bob_regtest, &regtest).unwrap();
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Both parties' cards, from keys of their own.
+    fn cards() -> (Card, Card) {
+        let base = fresh_directory("cards");
+        let card = |role: Role, key: [u8; 32]| {
+            let directory = base.join(format!("{role:?}"));
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
+            let network = BitcoinNetwork::Regtest;
+            let output = Some(BitcoinOutput { network, key });
+            Keystore::generate(&directory, role, &[role as u8 + 1; 32], output)
+                .unwrap()
+                .card()
+        };
+        let cards = (card(Role::Alice, KEY), card(Role::Bob, OTHER_KEY));
+        fs::remove_dir_all(&base).unwrap();
+        cards
+    }
+
+    /// The agreement on the terms in `file`, if it is a valid one.
+    fn agreed(file: serde_json::Value, network: BitcoinNetwork) -> Result<Terms, Failure> {
+        let (mut alice, mut bob) = cards();
+        (alice.bitcoin_network, bob.bitcoin_network) = (network, network);
+        let file = serde_json::from_value(file).map_err(|error| fail("terms", error))?;
+        let terms = agree(file, &alice, &bob, [5; 32])?;
+        match terms.validate() {
+            Ok(()) => Ok(terms),
+            Err(broken) => Err(broken.to_string()),
+        }
+    }
+
+    /// For the same deal and pace, Alice's terms are valid, and Bob's limits
+    /// admit them until she has to fund. They admit no more than the deal.
+    #[test]
+    fn both_parties_files_fit_together() {
+        use BitcoinNetwork::{Regtest, Signet};
+
+        let now = 1_800_000_000;
+        let nom = (69, [0xab; 32]);
+        let token = |amount| Sum::Token(ptlc_swap_engine::nom::QSR, amount);
+        for network in [Regtest, Signet] {
+            for (start, confirm, btc_confirm) in [
+                (1, 20, 1),
+                (130, 40, 30),
+                (600, 40, 7_200),
+                (3_600, 1_800, 90),
+            ] {
+                let pace = Pace {
+                    start,
+                    confirm,
+                    btc_confirm,
+                };
+                let bitcoin = Some((network, [0xcd; 32]));
+                for give in [
+                    Sum::Token(ptlc_swap_engine::nom::ZNN, 200_000_000),
+                    Sum::Bitcoin(150_000),
+                ] {
+                    let context = format!("{network:?} {pace:?} {give:?}");
+                    let file = deal::terms((give, token(30)), pace, 1_000, nom, bitcoin, now);
+                    let terms = agreed(file.unwrap(), network)
+                        .unwrap_or_else(|error| panic!("{context}: {error}"));
+                    let limits = |give, get, pace| -> Expectation {
+                        let limits = deal::limits((give, get), pace, 1_000).unwrap();
+                        serde_json::from_value(limits).unwrap()
+                    };
+                    let bob = limits(token(30), give, pace);
+                    let start = i64::try_from(start).unwrap();
+                    for at in [now, now + start - 1, now + start] {
+                        assert_eq!(bob.check(&terms, at), Ok(()), "{context}");
+                    }
+                    assert!(bob.check(&terms, now - 1).is_err(), "{context}");
+                    assert!(bob.check(&terms, now + 50_000).is_err(), "{context}");
+
+                    // He pays less, gets more, or needs longer for each step.
+                    let more = match give {
+                        Sum::Token(token, amount) => Sum::Token(token, amount + 1),
+                        // The limits leave his claim's fee some room.
+                        Sum::Bitcoin(amount) => Sum::Bitcoin(amount + 1_001),
+                    };
+                    let slower = Pace {
+                        confirm: 2 * confirm + 100,
+                        ..pace
+                    };
+                    for limits in [
+                        limits(token(29), give, pace),
+                        limits(token(30), more, pace),
+                        limits(token(30), give, slower),
+                    ] {
+                        assert!(limits.check(&terms, now).is_err(), "{context}");
+                    }
+                    // A fee that every node relays is enough, whatever Bob
+                    // would pay himself.
+                    if let Sum::Bitcoin(_) = give {
+                        for (fee_sat, admitted) in [(161, true), (160, false)] {
+                            let file =
+                                deal::terms((give, token(30)), pace, fee_sat, nom, bitcoin, now);
+                            let terms = agreed(file.unwrap(), network).unwrap();
+                            assert_eq!(bob.check(&terms, now).is_ok(), admitted, "{context}");
+                        }
+                    }
+                    // Alice has as long as she was given.
+                    let deadline = match &terms {
+                        Terms::V1a(agreement) => agreement.alice_fund_deadline(),
+                        Terms::V1b(agreement) => agreement.alice_fund_deadline(),
+                    };
+                    assert_eq!(deadline, now + start, "{context}");
+                }
+            }
+        }
+    }
+
+    /// The files that the guide shows are read as they stand there, apart
+    /// from the hashes that it leaves open.
+    #[test]
+    fn the_guide_s_files_are_valid() {
+        let guide = include_str!("../../../docs/DEVNET_SWAP.md");
+        let (mut terms, mut limits) = (Vec::new(), Vec::new());
+        for block in guide.split("```json\n").skip(1) {
+            let block = block.split("```").next().unwrap();
+            let hash = "ab".repeat(32);
+            let block = block
+                .replace("<genesis momentum hash>", &hash)
+                .replace("<getblockhash 0>", &hash);
+            let file: serde_json::Value = serde_json::from_str(&block).unwrap();
+            if file.get("timing").is_some() {
+                terms.push(agreed(file, BitcoinNetwork::Regtest).unwrap());
+            } else {
+                limits.push(serde_json::from_value::<Expectation>(file).unwrap());
+            }
+        }
+        assert_eq!((terms.len(), limits.len()), (2, 1));
+        let Terms::V1a(agreement) = &terms[0] else {
+            panic!("the first terms are for v1a");
+        };
+        let now = agreement.alice_fund_deadline() - 100;
+        assert_eq!(limits[0].check(&terms[0], now), Ok(()));
     }
 
     /// A refusal says in words what is wrong, with the names that the

@@ -68,7 +68,31 @@ The card holds only the public half. The parties exchange cards before the offer
 
 ## 3. Offer and accept
 
-Alice writes the terms. Tokens are 20 hexadecimal digits, amounts are decimal strings in base units, and expiries are Unix seconds:
+The parties agree on what each gives. Then Alice writes the terms, and Bob his own limits, each from the same deal:
+
+```sh
+ptlc-swap terms  --give "2 ZNN"  --get "30 QSR" --rpc http://127.0.0.1:35997 > terms.json
+ptlc-swap limits --give "30 QSR" --get "2 ZNN" > bob.limits
+```
+
+```sh
+ptlc-swap offer --dir alice --peer bob.card --terms terms.json
+ptlc-swap run   --dir alice --rpc http://127.0.0.1:35997 --mailbox mail &
+ptlc-swap accept --dir bob --peer alice.card --expect bob.limits --mailbox mail
+ptlc-swap run   --dir bob   --rpc http://127.0.0.1:35997 --mailbox mail
+```
+
+- `terms` and `limits` take any other token as `zts1...`, and ask the node of `--rpc` for its decimals. Every time in both files follows from three numbers:
+  - `--start-within` (600 seconds) is how long Alice has, from now, until she has to fund. Bob has to accept before that.
+  - `--confirm` (40) is how long a NoM send may take to be confirmed. Forty seconds suit a devnet. Where a peer could hold an Unlock back, half an hour or more leaves far fewer who can (`docs/SAFETY.md`, Known limitations).
+  - `--btc-confirm` is the same for a Bitcoin transaction in v1b: 30 by default on regtest, and 7,200 on signet.
+- Both parties have to use the same numbers. Bob's limits then admit Alice's terms until she has to fund, and no others that cost him more or give him less time.
+- `offer` validates the agreement and starts Alice's journal. Alice's `run` signs the Offer and delivers it to the directory mailbox.
+- `accept` waits for an Offer that names exactly Bob's keys and the keys on Alice's card. It refuses an Offer outside Bob's limits and says which limit it breaks. Otherwise it starts Bob's journal.
+
+### The two files
+
+Both can also be written or changed by hand. In the terms, tokens are 20 hexadecimal digits, amounts are decimal strings in base units, and expiries are Unix seconds:
 
 ```json
 {"profile": "v1a", "chain_id": 69, "genesis": "<genesis momentum hash>", "confirmations": 1,
@@ -77,9 +101,9 @@ Alice writes the terms. Tokens are 20 hexadecimal digits, amounts are decimal st
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
 ```
 
-`confirm` is the time that a NoM send gets to be confirmed. The example's 40 seconds suit a devnet. Where a peer could hold an Unlock back, half an hour or more leaves far fewer who can (`docs/SAFETY.md`, Known limitations). The other times have to grow with it: `alice_window` has to be longer than `confirm + skew`. With a `confirm` of half an hour, `E_short` is at least an hour and a half after Alice funds the long leg, and Bob needs a `lock_at_most` and an `answer_at_least` to match.
+`confirm` is the time that a NoM send gets to be confirmed. The other times have to grow with it: `alice_window` has to be longer than `confirm + skew`. With a `confirm` of half an hour, `E_short` is at least an hour and a half after Alice funds the long leg, and Bob needs a `lock_at_most` and an `answer_at_least` to match.
 
-Bob writes his own limits before any Offer arrives. They are measured against what the chain allows, not against what an honest Alice would do:
+Bob's limits are his own, from before any Offer arrives. They are measured against what the chain allows, not against what an honest Alice would do:
 - **`receive`.** What Bob takes in, with the least amount.
 - **`pay`.** What Bob funds, with the most.
 - **`lock_at_most`.** The longest Bob's funds may stay locked if Alice never unlocks: seconds from `accept` until Bob may reclaim, at `E_short + skew`.
@@ -100,16 +124,6 @@ v1b limits differ in four ways:
  "pay": {"token": "04066318c6318c6318c6", "amount": "3000000000"},
  "lock_at_most": 360, "answer_at_least": 120, "confirmations_at_least": 1}
 ```
-
-```sh
-ptlc-swap offer --dir alice --peer bob.card --terms terms.json
-ptlc-swap run   --dir alice --rpc http://127.0.0.1:35997 --mailbox mail &
-ptlc-swap accept --dir bob --peer alice.card --expect bob.limits --mailbox mail
-ptlc-swap run   --dir bob   --rpc http://127.0.0.1:35997 --mailbox mail
-```
-
-- `offer` validates the agreement and starts Alice's journal. Alice's `run` signs the Offer and delivers it to the directory mailbox.
-- `accept` waits for an Offer that names exactly Bob's keys and the keys on Alice's card. It refuses an Offer outside Bob's limits and says which limit it breaks. Otherwise it starts Bob's journal.
 
 ### Over TCP
 
@@ -201,7 +215,15 @@ Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the 
 v1b also needs Bitcoin Core 28.0 or later on regtest or signet with `-txindex=1`. The runtime refuses an older node, because its `submitpackage` does not take `maxfeerate`. The workflow uses 32.1, and each night runs the live tests on 28.0 too. Alice needs a wallet with mature coins; it funds the Bitcoin output.
 
 1. **Keys.** Each `keygen` takes `--bitcoin-address`, a P2TR address of that party's wallet: `bcrt1p...` on regtest, `tb1p...` on signet. The card names a signet address's network, and `offer` and `accept` refuse a card whose address is for another network than the terms. Bob's address receives the claim, and Alice's receives the refund. The keystore also holds a fresh Bitcoin key for the output's leaves.
-2. **Terms.** The terms name the v1b profile:
+2. **Terms.** Alice gives the bitcoin, and her `terms` also asks the Bitcoin node which network it is on. The fee of the claim, or of the refund, comes out of the bitcoin: `--fee-sat`, 1,000 by default.
+
+   ```sh
+   ptlc-swap terms  --give "0.002 BTC" --get "25 QSR" --rpc http://127.0.0.1:35997 \
+                    --bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie > terms.json
+   ptlc-swap limits --give "25 QSR" --get "0.002 BTC" > bob.limits
+   ```
+
+   On signet, Bob names his node to `limits` too, or gives `--btc-confirm 7200`. By hand, the terms name the v1b profile:
 
    ```json
    {"profile": "v1b", "chain_id": 69, "genesis": "<genesis momentum hash>", "confirmations": 1,
