@@ -1,0 +1,62 @@
+{
+ "stages": [
+  "--lib -- fake_node::core rounds:: tests::agreement tests::journal",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "TR1 a confirm too short for the confirmations",
+   "file": "src/session/agreement.rs",
+   "old": "if confirm < MOMENTUM * self.confirmations() {",
+   "new": "if false {"
+  },
+  {
+   "id": "TR2 an address in the swap's own output",
+   "file": "src/session/agreement.rs",
+   "old": ".any(|key| own.ends_with(key))",
+   "new": ".any(|_| false)"
+  },
+  {
+   "id": "TR3 a skew that excuses a node behind",
+   "file": "src/session/agreement.rs",
+   "old": "seconds(skew.min(MOST_SKEW))",
+   "new": "seconds(skew)"
+  },
+  {
+   "id": "TR4 old rules for new sessions",
+   "file": "src/session/journal.rs",
+   "old": "        terms.validate_new().map_err(JournalError::Agreement)?;\n",
+   "new": "        terms.validate().map_err(JournalError::Agreement)?;\n"
+  },
+  {
+   "id": "TR5 a step that cannot be built ends the run",
+   "file": "src/runtime.rs",
+   "old": "error.fails_one_action() || at_stake && !error.ends_the_run()",
+   "new": "error.fails_one_action()"
+  },
+  {
+   "id": "TR6 a run that goes on without its journal",
+   "file": "src/runtime.rs",
+   "old": "            Self::Journal(_)\n                | Self::Transport(_)",
+   "new": "            Self::Transport(_)"
+  },
+  {
+   "id": "TR7 a caller that gives up too early",
+   "file": "src/runtime.rs",
+   "old": "error.fails_one_action() || self.at_stake() && !error.ends_the_run()",
+   "new": "error.fails_one_action()"
+  },
+  {
+   "id": "TR8 a funding whose claim cannot be signed",
+   "file": "src/runtime.rs",
+   "old": "                        .map(|(_, claim, _)| claim),\n                )?;",
+   "new": "                        .map(|(_, claim, _)| claim).or(Ok(Vec::new())),\n                )?;"
+  },
+  {
+   "id": "TR9 a funding whose refund cannot be signed",
+   "file": "src/runtime.rs",
+   "old": "sign(v1b::sign_refund(&agreement, &funding, secret, &random))?;",
+   "new": "let _ = sign(v1b::sign_refund(&agreement, &funding, secret, &random));"
+  }
+ ]
+}

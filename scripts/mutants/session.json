@@ -313,8 +313,8 @@
   {
    "id": "A20 a long `confirm` that excuses a node that is behind",
    "file": "src/session/agreement.rs",
-   "old": "        seconds(confirm.min(MOST_LAG)) + seconds(skew)\n",
-   "new": "        seconds(confirm) + seconds(skew)\n"
+   "old": "seconds(confirm.min(MOST_LAG)) + seconds(skew.min(MOST_SKEW))",
+   "new": "seconds(confirm) + seconds(skew.min(MOST_SKEW))"
   }
  ]
 }

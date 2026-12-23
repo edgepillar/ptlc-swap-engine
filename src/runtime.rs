@@ -313,6 +313,20 @@ impl RuntimeError {
     pub fn fails_one_action(&self) -> bool {
         self.is_transient() || matches!(self, Self::Plasma | Self::Work)
     }
+
+    /// An error after which a party cannot go on even with funds at stake:
+    /// what it does next could not be journaled, or a node is not one that
+    /// it may use.
+    fn ends_the_run(&self) -> bool {
+        matches!(
+            self,
+            Self::Journal(_)
+                | Self::Transport(_)
+                | Self::ChainWatch
+                | Self::Network
+                | Self::BitcoinVersion(_)
+        )
+    }
 }
 
 /// Whether the chain's own clock lets this NoM send go out at `chain_time`,
@@ -409,11 +423,13 @@ fn keep(trouble: &mut Option<RuntimeError>, error: RuntimeError) {
 
 /// Execute `actions` until one changes the session. An error that
 /// [fails one action](RuntimeError::fails_one_action) fails only its own:
-/// the others still run, and the first such error is kept in `trouble`.
-/// Proof of work that this round did not find is no error at all: the
-/// next round searches again. Any other error stops at once.
+/// the others still run, and the first such error is kept in `trouble`. Once
+/// the party has funds `at_stake`, so does any other that does not
+/// [end the run](RuntimeError::ends_the_run). Proof of work that this round
+/// did not find is no error at all: the next round searches again.
 pub(crate) fn attempt(
     actions: Vec<Action>,
+    at_stake: bool,
     trouble: &mut Option<RuntimeError>,
     mut execute: impl FnMut(Action) -> Result<bool, RuntimeError>,
 ) -> Result<bool, RuntimeError> {
@@ -421,7 +437,9 @@ pub(crate) fn attempt(
         match execute(action) {
             Ok(true) => return Ok(true),
             Ok(false) | Err(RuntimeError::Work) => {}
-            Err(error) if error.fails_one_action() => keep(trouble, error),
+            Err(error) if error.fails_one_action() || at_stake && !error.ends_the_run() => {
+                keep(trouble, error)
+            }
             Err(error) => return Err(error),
         }
     }
@@ -776,6 +794,19 @@ impl<T: Transport> Runtime<T> {
         Ok(changed)
     }
 
+    /// Whether this party journaled a send, so that funds of its own may be
+    /// locked.
+    fn at_stake(&self) -> bool {
+        !self.journal.prepared_sends().is_empty()
+    }
+
+    /// Whether the next round is worth trying after a round that ended with
+    /// `error`. A step that cannot be built must not keep a party from the
+    /// one that takes its funds back.
+    pub fn goes_on_after(&self, error: &RuntimeError) -> bool {
+        error.fails_one_action() || self.at_stake() && !error.ends_the_run()
+    }
+
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
         self.round_started = Instant::now();
@@ -786,8 +817,9 @@ impl<T: Transport> Runtime<T> {
         // its end.
         let mut trouble = None;
         for _ in 0..32 {
-            let actions = self.session().actions();
-            if !attempt(actions, &mut trouble, |action| self.execute(action, now))? {
+            let (actions, at_stake) = (self.session().actions(), self.at_stake());
+            let execute = |action| self.execute(action, now);
+            if !attempt(actions, at_stake, &mut trouble, execute)? {
                 break;
             }
         }
@@ -800,7 +832,7 @@ impl<T: Transport> Runtime<T> {
             Ok(pending) => pending,
             // A receive whose proof of work this round did not find.
             Err(RuntimeError::Work) => true,
-            Err(error) if error.fails_one_action() => {
+            Err(error) if self.goes_on_after(&error) => {
                 keep(&mut trouble, error);
                 true
             }
@@ -2226,6 +2258,15 @@ impl<T: Transport> Runtime<T> {
                 if funding.len() > v1b::MAX_FUNDING_BYTES {
                     return Err(RuntimeError::BitcoinTransaction(BitcoinError::Funding));
                 }
+                // Once it is out, Alice has to pre-sign Bob's claim of it, or
+                // to refund it. She tries both first.
+                let random = keystore::random()?;
+                sign(
+                    v1b::pre_sign_claim(&agreement, &funding, self.keys.bitcoin(), &random)
+                        .map(|(_, claim, _)| claim),
+                )?;
+                let secret = self.keys.bitcoin_secret();
+                sign(v1b::sign_refund(&agreement, &funding, secret, &random))?;
                 funding
             }
             Publish::ClaimBitcoin { alice_signature } => {

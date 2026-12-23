@@ -547,7 +547,9 @@ fn offer(options: &Options) -> Result<(), Failure> {
     }
     let session = random().map_err(|error| fail("random", error))?;
     let terms = agree(file, &alice, &bob, session)?;
-    terms.validate().map_err(|error| fail("agreement", error))?;
+    terms
+        .validate_new()
+        .map_err(|error| fail("agreement", error))?;
     SessionJournal::create(&directory, Role::Alice, terms.clone())
         .map_err(|error| fail("journal", error))?;
     println!(
@@ -605,12 +607,16 @@ fn accept(options: &Options) -> Result<(), Failure> {
             if !names_cards(terms, &alice, &bob) {
                 continue;
             }
-            if let Err(mismatch) = limits.check(terms, unix_now()) {
-                return Err(format!(
-                    "refused the Offer: {mismatch}\n{}",
-                    serde_json::to_string_pretty(terms).unwrap_or_default()
-                ));
-            }
+            let refused = |why: String| {
+                let terms = serde_json::to_string_pretty(terms).unwrap_or_default();
+                format!("refused the Offer: {why}\n{terms}")
+            };
+            terms
+                .validate_new()
+                .map_err(|broken| refused(broken.to_string()))?;
+            limits
+                .check(terms, unix_now())
+                .map_err(|mismatch| refused(mismatch.to_string()))?;
             SessionJournal::create(&directory, Role::Bob, terms.clone())
                 .map_err(|error| fail("journal", error))?;
             println!(
@@ -989,7 +995,7 @@ fn run(options: &Options) -> Result<(), Failure> {
                 for note in runtime.take_notes() {
                     log.say(&note);
                 }
-                if !error.fails_one_action() {
+                if !runtime.goes_on_after(&error) {
                     return Err(error.to_string());
                 }
                 log.say(&error.to_string());
@@ -1759,7 +1765,7 @@ mod tests {
         (alice.bitcoin_network, bob.bitcoin_network) = (network, network);
         let file = serde_json::from_value(file).map_err(|error| fail("terms", error))?;
         let terms = agree(file, &alice, &bob, [5; 32])?;
-        match terms.validate() {
+        match terms.validate_new() {
             Ok(()) => Ok(terms),
             Err(broken) => Err(broken.to_string()),
         }

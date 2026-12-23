@@ -108,7 +108,7 @@
   {
    "id": "C18 an Offer left unvalidated",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "    terms.validate().map_err(|error| fail(\"agreement\", error))?;\n",
+   "old": "    terms\n        .validate_new()\n        .map_err(|error| fail(\"agreement\", error))?;\n",
    "new": ""
   },
   {
