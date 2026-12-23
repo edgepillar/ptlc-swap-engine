@@ -26,38 +26,48 @@ use crate::session::{
     tests::bitcoin_swap::{bitcoin_agreement, signet_agreement},
 };
 
-type Refusal = (i64, String);
+pub(super) type Refusal = (i64, String);
 
 /// Bitcoin Core's `DEFAULT_MAX_RAW_TX_FEE_RATE`: 0.10 BTC/kvB.
 const CEILING: u64 = 10_000_000;
 
 pub(super) struct Core {
-    chain: &'static str,
-    genesis: String,
-    version: u64,
+    pub(super) chain: &'static str,
+    pub(super) genesis: String,
+    pub(super) version: u64,
     /// The block at height `n` is at index `n - 1`.
-    blocks: Vec<Block>,
-    mempool: BTreeMap<Txid, Transaction>,
+    pub(super) blocks: Vec<Block>,
+    pub(super) mempool: BTreeMap<Txid, Transaction>,
+    /// When a transaction entered the mempool last.
+    pub(super) entered: BTreeMap<Txid, i64>,
+    pub(super) now: i64,
     /// In sat/kvB.
-    floor: u64,
-    minimum: u64,
+    pub(super) floor: u64,
+    pub(super) minimum: u64,
     /// From which feerate on the next block takes a transaction, in sat/vB.
-    market: u64,
-    down: bool,
+    pub(super) market: u64,
+    pub(super) down: bool,
+    /// A method that the node does not answer.
+    pub(super) silent: Option<&'static str>,
     /// Whether the wallet is encrypted and locked.
-    locked: bool,
+    pub(super) locked: bool,
+    /// Until when an encrypted wallet stays unlocked.
+    pub(super) unlocked_until: Option<i64>,
+    /// Whether the node has loaded the wallet, and whether it can.
+    pub(super) loaded: bool,
+    pub(super) wallet_file: bool,
     /// Whether the wallet has an active P2TR descriptor for change.
-    change: Option<String>,
+    pub(super) change: Option<String>,
     /// `-txospenderindex`: whether it is there, and synced.
-    spender_index: Option<bool>,
-    calls: Vec<(String, Value)>,
-    refused: Vec<String>,
+    pub(super) spender_index: Option<bool>,
+    pub(super) calls: Vec<(String, Value)>,
+    pub(super) refused: Vec<String>,
     /// What the wallet funds with.
-    wallet_funding: Option<Vec<u8>>,
+    pub(super) wallet_funding: Option<Vec<u8>>,
     /// The wallet's coins, from before this chain begins.
-    coins: BTreeMap<OutPoint, u64>,
+    pub(super) coins: BTreeMap<OutPoint, u64>,
     /// Whether the transaction index is synced.
-    index: bool,
+    pub(super) index: bool,
 }
 
 fn coinbase(tag: u32) -> Transaction {
@@ -79,18 +89,24 @@ fn coinbase(tag: u32) -> Transaction {
 
 impl Core {
     /// A chain of eleven blocks and one with `funding`, two deep at `at`.
-    fn new(agreement: &BitcoinAgreement, funding: Option<&[u8]>, at: i64) -> Self {
+    pub(super) fn new(agreement: &BitcoinAgreement, funding: Option<&[u8]>, at: i64) -> Self {
         let mut core = Self {
             chain: agreement.bitcoin.network.chain(),
             genesis: encode::hex(&agreement.bitcoin.genesis),
             version: 320_100,
             blocks: Vec::new(),
             mempool: BTreeMap::new(),
+            entered: BTreeMap::new(),
+            now: at,
             floor: 1_000,
             minimum: 1_000,
             market: 1,
             down: false,
+            silent: None,
             locked: false,
+            unlocked_until: None,
+            loaded: true,
+            wallet_file: true,
             change: Some(p2tr_address(agreement)),
             spender_index: None,
             calls: Vec::new(),
@@ -108,7 +124,7 @@ impl Core {
         core
     }
 
-    fn block(&mut self, time: i64, transactions: Vec<Transaction>) {
+    pub(super) fn block(&mut self, time: i64, transactions: Vec<Transaction>) {
         let mut txdata = vec![coinbase(self.blocks.len() as u32)];
         txdata.extend(transactions);
         let previous = self
@@ -130,7 +146,7 @@ impl Core {
         self.blocks.push(block);
     }
 
-    fn median(&self) -> i64 {
+    pub(super) fn median(&self) -> i64 {
         let mut times: Vec<_> = self
             .blocks
             .iter()
@@ -143,26 +159,26 @@ impl Core {
     }
 
     /// The height of the block that holds `txid`.
-    fn height_of(&self, txid: &Txid) -> Option<usize> {
+    pub(super) fn height_of(&self, txid: &Txid) -> Option<usize> {
         self.blocks
             .iter()
             .position(|block| block.txdata.iter().any(|tx| tx.compute_txid() == *txid))
             .map(|index| index + 1)
     }
 
-    fn mined(&self, txid: &Txid) -> Option<&Transaction> {
+    pub(super) fn mined(&self, txid: &Txid) -> Option<&Transaction> {
         let mut all = self.blocks.iter().flat_map(|block| &block.txdata);
         all.find(|tx| tx.compute_txid() == *txid)
     }
 
-    fn spent_in_a_block(&self, output: OutPoint) -> bool {
+    pub(super) fn spent_in_a_block(&self, output: OutPoint) -> bool {
         self.blocks
             .iter()
             .flat_map(|block| &block.txdata)
             .any(|tx| tx.input.iter().any(|input| input.previous_output == output))
     }
 
-    fn output(&self, output: OutPoint) -> Option<TxOut> {
+    pub(super) fn output(&self, output: OutPoint) -> Option<TxOut> {
         let tx = self
             .mempool
             .get(&output.txid)
@@ -175,7 +191,7 @@ impl Core {
             .or(coin)
     }
 
-    fn fee(&self, tx: &Transaction) -> Option<u64> {
+    pub(super) fn fee(&self, tx: &Transaction) -> Option<u64> {
         let mut value = 0;
         for input in &tx.input {
             if self.spent_in_a_block(input.previous_output) {
@@ -187,7 +203,7 @@ impl Core {
         value.checked_sub(out)
     }
 
-    fn spender(&self, output: OutPoint) -> Option<Txid> {
+    pub(super) fn spender(&self, output: OutPoint) -> Option<Txid> {
         self.mempool
             .iter()
             .find(|(_, tx)| tx.input.iter().any(|input| input.previous_output == output))
@@ -218,7 +234,7 @@ impl Core {
         out
     }
 
-    fn accept(&mut self, tx: &Transaction, ceiling: Option<u64>) -> Result<(), Refusal> {
+    pub(super) fn accept(&mut self, tx: &Transaction, ceiling: Option<u64>) -> Result<(), Refusal> {
         let refuse = |code, reason: &str| Err((code, reason.to_owned()));
         let txid = tx.compute_txid();
         if self.mined(&txid).is_some()
@@ -259,8 +275,14 @@ impl Core {
         for txid in gone {
             self.mempool.remove(&txid);
         }
-        self.mempool.insert(txid, tx.clone());
+        self.enter(tx);
         Ok(())
+    }
+
+    fn enter(&mut self, tx: &Transaction) {
+        let txid = tx.compute_txid();
+        self.mempool.insert(txid, tx.clone());
+        self.entered.insert(txid, self.now);
     }
 
     fn package(&mut self, parent: &Transaction, child: &Transaction) -> Value {
@@ -268,14 +290,39 @@ impl Core {
         let alone = self.accept(parent, None);
         let outcome = match alone {
             Ok(()) => self.accept(child, None),
+            // A package of a parent and a child takes the place of what they
+            // conflict with if it pays more in all (`PackageRBFChecks`).
+            Err((-26, reason)) if reason.contains("insufficient fee") => {
+                let gone = self.conflicts(parent);
+                let conflicting = gone
+                    .iter()
+                    .map(|txid| self.fee(&self.mempool[txid]).unwrap());
+                let conflicting: u64 = conflicting.sum();
+                let paid = self.fee(parent).unwrap() + parent.output[0].value.to_sat()
+                    - child.output[0].value.to_sat();
+                let vsize = (parent.vsize() + child.vsize()) as u64;
+                if paid >= conflicting + vsize.div_ceil(10) {
+                    gone.iter().for_each(|txid| {
+                        self.mempool.remove(txid);
+                    });
+                    self.enter(parent);
+                    self.enter(child);
+                    Ok(())
+                } else {
+                    Err((
+                        -26,
+                        "package RBF failed: insufficient anti-DoS fees".to_owned(),
+                    ))
+                }
+            }
             Err((-26, reason)) if reason.contains("min fee") => {
                 let fee = self.fee(parent).unwrap();
                 let kept = child.output[0].value.to_sat();
                 let paid = parent.output[0].value.to_sat() - kept;
                 let vsize = (parent.vsize() + child.vsize()) as u64;
                 if (fee + paid) * 1_000 >= self.minimum * vsize {
-                    self.mempool.insert(parent.compute_txid(), parent.clone());
-                    self.mempool.insert(child.compute_txid(), child.clone());
+                    self.enter(parent);
+                    self.enter(child);
                     Ok(())
                 } else {
                     Err((-26, reason))
@@ -294,7 +341,7 @@ impl Core {
     }
 
     /// A block at `time` takes what pays the market, alone or with a child.
-    fn mine(&mut self, time: i64) {
+    pub(super) fn mine(&mut self, time: i64) {
         let mut taken = Vec::new();
         for (txid, tx) in &self.mempool {
             if tx
@@ -325,9 +372,42 @@ impl Core {
         self.prune();
     }
 
+    /// A spend that pays less than the minimum with its child leaves the
+    /// mempool, and the child with it.
+    pub(super) fn evict(&mut self) {
+        let mut poor = Vec::new();
+        for (txid, tx) in &self.mempool {
+            let parents = tx.input.iter().map(|input| input.previous_output.txid);
+            if parents.into_iter().any(|id| self.mempool.contains_key(&id)) {
+                continue;
+            }
+            let child = self.spender(OutPoint::new(*txid, 0));
+            let both = child.iter().map(|child| &self.mempool[child]).chain([tx]);
+            let (fee, vsize) = both.fold((0, 0), |(fee, vsize), tx| {
+                (fee + self.fee(tx).unwrap(), vsize + tx.vsize() as u64)
+            });
+            if fee * 1_000 < self.minimum * vsize {
+                poor.extend(child.into_iter().chain([*txid]));
+            }
+        }
+        for txid in poor {
+            self.mempool.remove(&txid);
+        }
+    }
+
+    /// How deep the transaction is that spends `output`, or 0.
+    pub(super) fn depth_of_the_spend(&self, output: OutPoint) -> usize {
+        let spends = |block: &Block| {
+            let mut inputs = block.txdata.iter().flat_map(|tx| &tx.input);
+            inputs.any(|input| input.previous_output == output)
+        };
+        let above = self.blocks.iter().rev().position(spends);
+        above.map_or(0, |above| above + 1)
+    }
+
     /// What a block spends, or what spends an output that is gone, leaves the
     /// mempool.
-    fn prune(&mut self) {
+    pub(super) fn prune(&mut self) {
         while let Some(txid) = self
             .mempool
             .iter()
@@ -343,6 +423,9 @@ impl Core {
             return Err((-28, "Loading block index…".to_owned()));
         }
         self.calls.push((method.to_owned(), params.clone()));
+        if self.silent == Some(method) {
+            return Err((-1, "silent".to_owned()));
+        }
         let outcome = self.answer(method, params);
         if let Err((code, reason)) = &outcome
             && *code != -5
@@ -357,7 +440,33 @@ impl Core {
         let txid = |index: usize| text(index).parse::<Txid>().unwrap();
         let height = self.blocks.len();
         let hash_at = |height: usize| self.blocks[height - 1].block_hash().to_string();
+        let wallet = [
+            "getwalletinfo",
+            "getrawchangeaddress",
+            "signrawtransactionwithwallet",
+            "createrawtransaction",
+            "fundrawtransaction",
+        ];
+        if wallet.contains(&method) && !self.loaded {
+            let reason = "Requested wallet does not exist or is not loaded";
+            return Err((-18, reason.to_owned()));
+        }
         Ok(match method {
+            "loadwallet" if !self.wallet_file => {
+                return Err((-18, "Wallet file verification failed.".to_owned()));
+            }
+            // An encrypted wallet is locked once it is loaded.
+            "loadwallet" => {
+                self.loaded = true;
+                self.locked |= self.unlocked_until.is_some();
+                json!({"name": params[0]})
+            }
+            "getwalletinfo" if self.locked => json!({"unlocked_until": 0}),
+            "getwalletinfo" => json!({"unlocked_until": self.unlocked_until}),
+            "getmempoolentry" => match self.mempool.contains_key(&txid(0)) {
+                true => json!({"time": self.entered[&txid(0)]}),
+                false => return Err((-5, "Transaction not in mempool".to_owned())),
+            },
             "getblockchaininfo" => {
                 json!({"chain": self.chain, "blocks": height, "mediantime": self.median(),
                 "time": self.blocks[height - 1].header.time, "bestblockhash": hash_at(height),
@@ -480,7 +589,7 @@ impl Core {
     }
 }
 
-fn p2tr_address(agreement: &BitcoinAgreement) -> String {
+pub(super) fn p2tr_address(agreement: &BitcoinAgreement) -> String {
     let key = bitcoin::secp256k1::XOnlyPublicKey::from_slice(&agreement.bitcoin.bob_output_key);
     let key = bitcoin::key::TweakedPublicKey::dangerous_assume_tweaked(key.unwrap());
     bitcoin::Address::p2tr_tweaked(key, agreement.bitcoin.network.network()).to_string()
@@ -521,7 +630,11 @@ fn core_node(core: Arc<Mutex<Core>>) -> String {
 }
 
 /// A swap whose parties use a `Core` that has Alice's funding two deep.
-fn swap_on_core(agreement: BitcoinAgreement, funded: bool, at: i64) -> (Swap, Arc<Mutex<Core>>) {
+pub(super) fn swap_on_core(
+    agreement: BitcoinAgreement,
+    funded: bool,
+    at: i64,
+) -> (Swap, Arc<Mutex<Core>>) {
     let mut swap = Swap::new(agreement);
     let funding = funded.then_some(swap.funding.as_slice());
     let core = Arc::new(Mutex::new(Core::new(&swap.agreement, funding, at)));
@@ -530,7 +643,7 @@ fn swap_on_core(agreement: BitcoinAgreement, funded: bool, at: i64) -> (Swap, Ar
 }
 
 /// Everything the runtime noted, each line once.
-fn notes(runtime: &mut Runtime<Mailbox>) -> Vec<String> {
+pub(super) fn notes(runtime: &mut Runtime<Mailbox>) -> Vec<String> {
     let mut notes = runtime.take_notes();
     notes.dedup();
     notes

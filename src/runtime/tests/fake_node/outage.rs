@@ -93,6 +93,9 @@ impl Swap {
                 "getmempoolinfo",
                 json!({"minrelaytxfee": 0.00001, "mempoolminfee": 0.00001}),
             ),
+            ("getrawchangeaddress", json!(core::p2tr_address(&agreement))),
+            // A wallet that is not encrypted.
+            ("getwalletinfo", json!({"walletname": "test"})),
             ("sendrawtransaction", json!("00".repeat(32))),
             ("getbestblockhash", json!("cd".repeat(32))),
             // Found in no block of the active chain, and not in the mempool.
@@ -1065,8 +1068,16 @@ fn a_bump_waits_for_a_node_that_is_catching_up() {
 fn a_slow_round_does_not_count_as_watched_time() {
     let place = json!({"confirmations": 0});
     let mut bumping = Bumping::new(signet_agreement(), place, ("newest", 0));
-    bumping.swap.node.lock().unwrap().stall = Some(Duration::from_secs(5));
+    // Bob journals his claim while the node is away.
+    bumping.away(true);
     assert!(!bumping.round(3));
+    bumping.away(false);
+    // A round that began at second 3 comes to the Bitcoin node at second 8.
+    let (bob, ago) = (&mut bumping.bob, Duration::from_secs(5));
+    bob.nodes.check(&bob.terms).unwrap_err();
+    bob.round_started = Instant::now().checked_sub(ago).unwrap();
+    bob.watch_tip(bumping.at + 3);
+    assert!(bob.tip.is_some());
     // 302 seconds after that round began, and 297 after it saw the node.
     assert!(!bumping.round(305));
     assert!(bumping.round(320));

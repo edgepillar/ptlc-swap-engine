@@ -41,8 +41,7 @@ pub const LIFTS_OVER_FLOOR: u64 = 310_000;
 pub enum FeeLimit {
     /// The RPC's built-in fee-rate ceiling (`maxfeerate`), 0.1 BTC/kvB when
     /// the call names none. Alice's funding keeps it, since her wallet chose
-    /// its fee, and so does a child sent alone, whose fee the engine chose:
-    /// it is a backstop against a bump gone wrong.
+    /// its fee.
     Node,
     /// No fee-rate ceiling. A claim or refund pays the fee both parties
     /// signed, which Bob's `fee_sat_at_most` bounds. The ceiling would
@@ -50,6 +49,10 @@ pub enum FeeLimit {
     /// claim of 161 vB paying more than 1,610,000 sat would never go out,
     /// and Alice would refund after `L`. A fee below the relay floor is
     /// still refused, as before.
+    ///
+    /// A bump's child pays at most what its party allows (`--bump-max-sat`).
+    /// Under the ceiling, a child of 111 vB could pay no more than 1,110,000
+    /// sat, and once the climb was past that, no child would go out at all.
     Engine,
 }
 
@@ -77,6 +80,8 @@ const NO_SUCH_TRANSACTION: i64 = -5;
 /// holds in its mempool is accepted again without an error; -26 is a
 /// refusal of any kind, such as a fee below the relay floor.
 const ALREADY_KNOWN: [i64; 1] = [-27];
+/// The code for a wallet that the node has not loaded.
+const WALLET_NOT_LOADED: i64 = -18;
 
 #[derive(Debug)]
 pub enum BitcoinRpcError {
@@ -117,6 +122,8 @@ pub struct ChainInfo {
     pub chain: String,
     pub blocks: u64,
     pub median_time: u32,
+    /// The time in the newest block's header.
+    pub time: Option<i64>,
     /// The node is still in its initial block download.
     pub syncing: bool,
 }
@@ -131,7 +138,8 @@ fn block_hash(value: &Value) -> Result<String, BitcoinRpcError> {
 
 pub struct BitcoinClient {
     endpoint: Endpoint,
-    wallet: Option<Endpoint>,
+    /// The wallet's name, and where its calls go.
+    wallet: Option<(String, Endpoint)>,
     cookie_file: PathBuf,
     /// The `Authorization` header from the cookie last read, or empty while
     /// none was read. A node writes a new cookie each time it starts, and
@@ -204,7 +212,8 @@ impl BitcoinClient {
                 {
                     return Err(BitcoinRpcError::Response);
                 }
-                Endpoint::parse(&format!("{base}/wallet/{name}")).map_err(BitcoinRpcError::from)
+                let endpoint = Endpoint::parse(&format!("{base}/wallet/{name}"))?;
+                Ok((name.to_owned(), endpoint))
             })
             .transpose()?;
         Ok(Self {
@@ -224,7 +233,7 @@ impl BitcoinClient {
         self.endpoint = self.endpoint.pinned(sha256)?;
         self.wallet = self
             .wallet
-            .map(|wallet| wallet.pinned(sha256))
+            .map(|(name, endpoint)| Ok::<_, HttpError>((name, endpoint.pinned(sha256)?)))
             .transpose()?;
         Ok(self)
     }
@@ -304,10 +313,27 @@ impl BitcoinClient {
         self.call_at(&self.endpoint, method, params)
     }
 
-    /// Call any method of the configured wallet.
+    /// Call any method of the configured wallet. A node that was started
+    /// again has not loaded it, unless its settings say so: then load it, and
+    /// ask once more.
     pub fn wallet_call(&self, method: &str, params: Value) -> Result<Value, BitcoinRpcError> {
-        let endpoint = self.wallet.as_ref().ok_or(BitcoinRpcError::Response)?;
-        self.call_at(endpoint, method, params)
+        let (name, endpoint) = self.wallet.as_ref().ok_or(BitcoinRpcError::Response)?;
+        match self.call_at(endpoint, method, params.clone()) {
+            Err(BitcoinRpcError::Rpc { code, .. }) if code == WALLET_NOT_LOADED => {
+                self.call("loadwallet", json!([name]))?;
+                self.call_at(endpoint, method, params)
+            }
+            answer => answer,
+        }
+    }
+
+    /// Until when the wallet can sign, in Unix seconds, if it is encrypted:
+    /// it locks itself then. 0 for one that is locked now.
+    pub fn unlocked_until(&self) -> Result<Option<i64>, BitcoinRpcError> {
+        match &self.wallet_call("getwalletinfo", json!([]))?["unlocked_until"] {
+            Value::Null => Ok(None),
+            until => until.as_i64().map(Some).ok_or(BitcoinRpcError::Response),
+        }
     }
 
     /// The node's release, as `getnetworkinfo` numbers it: 320100 for
@@ -338,6 +364,7 @@ impl BitcoinClient {
                 .as_u64()
                 .and_then(|time| u32::try_from(time).ok())
                 .ok_or(BitcoinRpcError::Response)?,
+            time: info["time"].as_i64(),
             syncing: info["initialblockdownload"] == json!(true),
         })
     }
@@ -553,16 +580,36 @@ impl BitcoinClient {
     }
 
     /// The mempool transaction that spends the output, if any.
+    ///
+    /// From 31.0 on, a node with `-txospenderindex` looks there next, and
+    /// fails while that index is being built. It is then asked for its
+    /// mempool alone, which an older release cannot be.
     pub fn mempool_spender(&self, txid: &Hash, vout: u32) -> Result<Option<Hash>, BitcoinRpcError> {
-        let spends = self.call(
-            "gettxspendingprevout",
-            json!([[{"txid": txid_text(txid), "vout": vout}]]),
-        )?;
-        let Some(spender) = spends[0]["spendingtxid"].as_str() else {
+        let output = json!([{"txid": txid_text(txid), "vout": vout}]);
+        let spends = match self.call("gettxspendingprevout", json!([output])) {
+            Err(BitcoinRpcError::Rpc { .. }) => self.call(
+                "gettxspendingprevout",
+                json!([output, {"mempool_only": true}]),
+            )?,
+            answer => answer?,
+        };
+        // One that the index found is in a block.
+        let spend = &spends[0];
+        let Some(spender) = spend["spendingtxid"]
+            .as_str()
+            .filter(|_| spend["blockhash"].is_null())
+        else {
             return Ok(None);
         };
         let txid: Txid = spender.parse().map_err(|_| BitcoinRpcError::Response)?;
         Ok(Some(txid.to_byte_array()))
+    }
+
+    /// When a transaction entered the node's mempool, by the node's clock.
+    pub fn in_mempool_since(&self, txid: &Hash) -> Result<i64, BitcoinRpcError> {
+        self.call("getmempoolentry", json!([txid_text(txid)]))?["time"]
+            .as_i64()
+            .ok_or(BitcoinRpcError::Response)
     }
 
     /// A transaction's bytes, from the mempool or the transaction index.
@@ -1252,7 +1299,10 @@ mod tests {
 
     #[test]
     fn a_median_time_past_2_to_the_32_is_refused() {
-        let info = |median: u64| json!({"chain": "regtest", "blocks": 7, "mediantime": median});
+        let info = |median: u64| {
+            json!({"chain": "regtest", "blocks": 7, "mediantime": median,
+                "time": 1_765_300_900})
+        };
         let syncing = json!({"chain": "signet", "blocks": 7, "mediantime": 1_765_300_000,
             "initialblockdownload": true});
         let (url, node) = scripted(vec![
@@ -1276,6 +1326,7 @@ mod tests {
                 chain: "regtest".to_owned(),
                 blocks: 7,
                 median_time: 1_765_300_000,
+                time: Some(1_765_300_900),
                 syncing: false,
             }
         );
@@ -1444,6 +1495,137 @@ mod tests {
     }
 
     /// A transaction the wallet could not sign completely is refused.
+    /// The methods that a scripted node was asked for, one after another.
+    fn methods(requests: &[Value]) -> Vec<&str> {
+        let names = requests.iter().map(|request| request["method"].as_str());
+        names.map(Option::unwrap).collect()
+    }
+
+    fn code<T>(answer: Result<T, BitcoinRpcError>) -> Option<i64> {
+        match answer {
+            Err(BitcoinRpcError::Rpc { code, .. }) => Some(code),
+            _ => None,
+        }
+    }
+
+    /// A node that was started again has not loaded the wallet: it is loaded
+    /// once, by the name that the user gave, and the call goes out again.
+    #[test]
+    fn a_wallet_that_the_node_has_not_loaded_is_loaded_once() {
+        let there = || ("200 OK", result(json!({"name": "alice"})));
+        let (url, node) = scripted(vec![
+            rpc_error(WALLET_NOT_LOADED),
+            there(),
+            ("200 OK", result(json!("bcrt1p"))),
+            // No such wallet.
+            rpc_error(WALLET_NOT_LOADED),
+            rpc_error(-4),
+            // Gone again.
+            rpc_error(WALLET_NOT_LOADED),
+            there(),
+            rpc_error(WALLET_NOT_LOADED),
+            // Locked, which loading does not help.
+            rpc_error(-13),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.change_address().unwrap(), "bcrt1p");
+        for expected in [-4, WALLET_NOT_LOADED, -13] {
+            assert_eq!(code(client.change_address()), Some(expected));
+        }
+        let requests = node.join().unwrap();
+        let (ask, load) = ("getrawchangeaddress", "loadwallet");
+        assert_eq!(
+            methods(&requests),
+            [ask, load, ask, ask, load, ask, load, ask, ask]
+        );
+        assert_eq!(requests[1]["params"], json!(["alice"]));
+        assert_eq!(requests[0]["params"], requests[2]["params"]);
+    }
+
+    #[test]
+    fn a_wallet_says_until_when_it_is_unlocked() {
+        let info = |until: Value| ("200 OK", result(json!({"unlocked_until": until})));
+        let (url, node) = scripted(vec![
+            ("200 OK", result(json!({"walletname": "alice"}))),
+            info(json!(0)),
+            info(json!(1_765_300_000)),
+            info(json!("soon")),
+        ]);
+        let client = client(&url);
+        // One that is not encrypted never locks itself.
+        assert_eq!(client.unlocked_until().unwrap(), None);
+        assert_eq!(client.unlocked_until().unwrap(), Some(0));
+        assert_eq!(client.unlocked_until().unwrap(), Some(1_765_300_000));
+        assert!(matches!(
+            client.unlocked_until(),
+            Err(BitcoinRpcError::Response)
+        ));
+        node.join().unwrap();
+    }
+
+    /// The output's spender is looked for in the mempool alone. While a node
+    /// builds its index of spent outputs, it has to be told so.
+    #[test]
+    fn a_child_is_found_while_the_index_of_spent_outputs_is_built() {
+        let ok = "200 OK";
+        let output = |more: Value| {
+            let mut output = json!({"txid": txid_text(&[7; 32]), "vout": 0});
+            output
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            result(json!([output]))
+        };
+        let child = json!({"spendingtxid": txid_text(&[8; 32])});
+        let mined = json!({"spendingtxid": txid_text(&[8; 32]), "blockhash": "ab".repeat(32)});
+        let (url, node) = scripted(vec![
+            (ok, output(json!({}))),
+            (ok, output(child.clone())),
+            (ok, output(mined)),
+            rpc_error(-1),
+            (ok, output(child)),
+            rpc_error(-1),
+            rpc_error(-8),
+        ]);
+        let client = client(&url);
+        let spender = || client.mempool_spender(&[7; 32], 0);
+        assert_eq!(spender().unwrap(), None);
+        assert_eq!(spender().unwrap(), Some([8; 32]));
+        // One in a block is not in the mempool.
+        assert_eq!(spender().unwrap(), None);
+        assert_eq!(spender().unwrap(), Some([8; 32]));
+        assert_eq!(code(spender()), Some(-8));
+        let requests = node.join().unwrap();
+        for (request, alone) in requests.iter().zip([false, false, false, false, true]) {
+            let expected = if alone {
+                json!({"mempool_only": true})
+            } else {
+                Value::Null
+            };
+            assert_eq!(request["params"][1], expected);
+        }
+    }
+
+    #[test]
+    fn a_transaction_s_time_in_the_mempool_is_read() {
+        let (url, node) = scripted(vec![
+            ("200 OK", result(json!({"time": 1_765_300_000}))),
+            ("200 OK", result(json!({}))),
+            rpc_error(NO_SUCH_TRANSACTION),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.in_mempool_since(&[7; 32]).unwrap(), 1_765_300_000);
+        assert!(matches!(
+            client.in_mempool_since(&[7; 32]),
+            Err(BitcoinRpcError::Response)
+        ));
+        assert_eq!(
+            code(client.in_mempool_since(&[7; 32])),
+            Some(NO_SUCH_TRANSACTION)
+        );
+        node.join().unwrap();
+    }
+
     #[test]
     fn only_a_complete_wallet_signature_is_taken() {
         let ok = "200 OK";

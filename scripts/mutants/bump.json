@@ -6,21 +6,21 @@
  "mutants": [
   {
    "id": "F1 bumping with no wait set",
-   "file": "src/runtime/bump.rs",
-   "old": "if self.after <= 0 || waited < self.after {",
-   "new": "if waited < self.after {"
+   "file": "src/runtime.rs",
+   "old": "let Some(policy) = self.bump.filter(|policy| policy.after > 0) else {",
+   "new": "let Some(policy) = self.bump else {"
   },
   {
    "id": "F2 the first step one wait late",
-   "file": "src/runtime/bump.rs",
-   "old": "if self.after <= 0 || waited < self.after {",
-   "new": "if self.after <= 0 || waited <= self.after {"
+   "file": "src/runtime.rs",
+   "old": "let first_due = packaged || now - prepared_at >= policy.after;",
+   "new": "let first_due = packaged || now - prepared_at > policy.after;"
   },
   {
    "id": "F3 a doubled feerate that overflows",
    "file": "src/runtime/bump.rs",
-   "old": "                .filter(|feerate| feerate >> steps.min(63) == base)\n",
-   "new": ""
+   "old": "feerate: self.base.max(feerate.saturating_mul(times)),",
+   "new": "feerate: self.base.max(feerate.wrapping_mul(times)),"
   },
   {
    "id": "F4 a child below one sat per vbyte",

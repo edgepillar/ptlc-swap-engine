@@ -344,20 +344,20 @@
   {
    "id": "RG57 a bump on a node that is catching up",
    "file": "src/runtime.rs",
-   "old": "            && !self.tip.as_ref().is_some_and(|tip| tip.settled(at))\n",
-   "new": "            && false\n"
+   "old": "        if !regtest && !self.tip.as_ref().is_some_and(|tip| tip.settled(at)) {\n",
+   "new": "        if !regtest && false {\n"
   },
   {
    "id": "RG58 a bump on a node not seen yet",
    "file": "src/runtime.rs",
-   "old": "            && !self.tip.as_ref().is_some_and(|tip| tip.settled(at))\n",
-   "new": "            && !self.tip.as_ref().is_none_or(|tip| tip.settled(at))\n"
+   "old": "        if !regtest && !self.tip.as_ref().is_some_and(|tip| tip.settled(at)) {\n",
+   "new": "        if !regtest && !self.tip.as_ref().is_none_or(|tip| tip.settled(at)) {\n"
   },
   {
    "id": "RG59 a bump on regtest waits for the node to catch up",
    "file": "src/runtime.rs",
-   "old": "        if !agreement.bitcoin.network.is_regtest()\n            && !self.tip",
-   "new": "        if true\n            && !self.tip"
+   "old": "        if !regtest && !self.tip.as_ref().is_some_and(|tip| tip.settled(at)) {\n",
+   "new": "        if !self.tip.as_ref().is_some_and(|tip| tip.settled(at)) {\n"
   },
   {
    "id": "RG60 a bump goes by what the round before saw",
