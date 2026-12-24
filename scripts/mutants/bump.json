@@ -141,6 +141,24 @@
    "file": "src/runtime/bump.rs",
    "old": "        self.failing.is_none()\n            && now",
    "new": "        now"
+  },
+  {
+   "id": "F24 a child that goes out only once",
+   "file": "src/runtime.rs",
+   "old": "                if waits && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin) {\n",
+   "new": "                if false && waits && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin) {\n"
+  },
+  {
+   "id": "F25 a refund whose child goes out only once",
+   "file": "src/runtime.rs",
+   "old": "                if waits && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin) {\n",
+   "new": "                if waits && matches!(intent, Intent::ClaimBitcoin) {\n"
+  },
+  {
+   "id": "F26 a child that goes out again only while the party bumps",
+   "file": "src/runtime.rs",
+   "old": "                if waits && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin) {\n",
+   "new": "                if waits && self.bump.is_some() && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin) {\n"
   }
  ]
 }

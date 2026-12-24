@@ -38,7 +38,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `cli` | How `ptlc-swap` binds an Offer to the cards; its options and the TCP allow list; the terms and limits that it writes | 27 | 10 | 27 | 0 | #138, #173 |
 | `peer` | The peer envelope's checks on opening and what its signature covers | 11 | 6 | 11 | 0 | #139 |
 | `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 27 | 7 | 26 | 1 | #140 |
-| `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, the node's estimate, and the watch on a node that may be catching up | 23 | 18 | 23 | 0 | #141 |
+| `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, the node's estimate, the watch on a node that may be catching up, and the child that goes out again | 26 | 21 | 26 | 0 | #141, #183 |
 | `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
 | `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
@@ -53,7 +53,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `receive` | The receive of a payout: when it is signed again and what it pays then, and until when the process stays for it | 13 | 12 | 13 | 0 | #179, #181 |
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 20 | 19 | 20 | 0 | #181 |
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, and one that is slow, does not answer or refuses | 13 | 13 | 13 | 0 | #182 |
-| | | 765 | 579 | 752 | 13 | |
+| | | 768 | 582 | 755 | 13 | |
 
 ## What the sweeps found
 
