@@ -743,6 +743,31 @@ impl V1bSim {
                     (None, None) => (false, true),
                 }
             }
+            // As in the v1a model.
+            Action::Watch(Watch::Lapse { leg, id, from }) => {
+                let confirm = i64::try_from(self.agreement.timing.confirm).unwrap();
+                if self.now < from + confirm {
+                    return (false, true);
+                }
+                let actions = self.runtime(role).session().actions();
+                for own in own_confirmations(&actions, leg) {
+                    let (changed, running) = self.execute(role, own);
+                    if changed || !running {
+                        return (changed, running);
+                    }
+                }
+                if !self.nom.entry.as_ref().is_some_and(|entry| entry.id == id) {
+                    return (false, true);
+                }
+                let momentum_timestamp = self.now - confirm;
+                self.feed(
+                    role,
+                    Event::Lapsed {
+                        leg,
+                        momentum_timestamp,
+                    },
+                )
+            }
             Action::Watch(Watch::Unlocks { leg, id }) => {
                 let unlocks: Vec<Block<NomOp>> = self
                     .nom

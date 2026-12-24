@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use crate::session::{
-    Action, LegEnd, Publish, Summary,
+    Action, LegEnd, Publish, Summary, Watch,
     message::{AbortReason, Body},
 };
 
@@ -105,6 +105,41 @@ fn both_reclaim_when_alice_never_unlocks() {
     );
     assert!(sim.chain.entries.is_empty());
     assert_eq!(unlocks_on_chain(&sim), 0);
+}
+
+/// A peer who is gone for good takes nothing back. The party whose Unlock no
+/// momentum took still ends: with its own funds back, or, when it is Bob,
+/// with a loss that no waiting makes good.
+#[test]
+fn a_party_does_not_wait_for_ever_for_a_peer_who_is_gone() {
+    let gone = |actions: &[Action], _: i64| {
+        let reclaims = |action: &Action| matches!(action, Action::Publish(Publish::Reclaim { .. }));
+        actions.iter().any(reclaims)
+    };
+    let mut sim = Sim::new(START);
+    sim.chain.drop_unlocks_by = Some(ALICE_ACCOUNT);
+    sim.bob.offline = |actions, _| {
+        let used = |action: &Action| matches!(action, Action::Watch(Watch::Unlocks { .. }));
+        actions.iter().any(used)
+    };
+    sim.run(UNTIL);
+    assert!(!sim.done());
+    assert_eq!(
+        sim.summary(Role::Alice),
+        done(LegEnd::Reclaimed, LegEnd::LeftOpen)
+    );
+    assert_eq!(sim.chain.entries.len(), 1);
+
+    let mut sim = Sim::new(START);
+    sim.chain.drop_unlocks_by = Some(BOB_ACCOUNT);
+    sim.alice.offline = gone;
+    sim.run(UNTIL);
+    assert!(!sim.done());
+    assert_eq!(
+        sim.summary(Role::Bob),
+        done(LegEnd::LeftOpen, LegEnd::Redeemed)
+    );
+    assert_eq!(sim.chain.entries.len(), 1);
 }
 
 /// The node holds Alice's Unlock but never confirms it. Bob learns `t` from

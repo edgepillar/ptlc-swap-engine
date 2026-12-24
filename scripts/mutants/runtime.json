@@ -718,6 +718,54 @@
    "file": "src/runtime.rs",
    "old": "                let waits = !matches!(depth(self), Ok(Some(1..)));\n",
    "new": "                let waits = depth(self).is_ok() | true;\n"
+  },
+  {
+   "id": "RG120 an Unlock judged by the newest momentum",
+   "file": "src/runtime.rs",
+   "old": "        let above = self.terms.confirmations().saturating_sub(1);\n",
+   "new": "        let above = 0;\n"
+  },
+  {
+   "id": "RG121 an Unlock judged by a momentum one deeper than agreed",
+   "file": "src/runtime.rs",
+   "old": "        let above = self.terms.confirmations().saturating_sub(1);\n",
+   "new": "        let above = self.terms.confirmations();\n"
+  },
+  {
+   "id": "RG122 an Unlock judged by a momentum from before the expiry",
+   "file": "src/runtime.rs",
+   "old": "time.filter(|time| *time >= from)",
+   "new": "time"
+  },
+  {
+   "id": "RG123 an Unlock too late without another look for it",
+   "file": "src/runtime.rs",
+   "old": "            && taken.momentum_height <= final_height\n",
+   "new": "            && false && taken.momentum_height <= final_height\n"
+  },
+  {
+   "id": "RG124 an entry that is gone taken for one that is left",
+   "file": "src/runtime.rs",
+   "old": "        if node.ptlc_entry(&id)?.is_none() {\n            return Ok(false);\n        }\n        let lapsed",
+   "new": "        let lapsed"
+  },
+  {
+   "id": "RG125 a wait for the peer's Reclaim without an end",
+   "file": "src/runtime.rs",
+   "old": "Watch::Lapse { leg, id, from }) => self.judge_lapse(leg, id, from, now),\n",
+   "new": "Watch::Lapse { leg, id, from }) => Ok(false && self.judge_lapse(leg, id, from, now)?),\n"
+  },
+  {
+   "id": "RG126 a late Unlock that waits for more confirmations first",
+   "file": "src/runtime.rs",
+   "old": "            && taken.momentum_height <= final_height\n",
+   "new": "            && taken.momentum_height <= u64::MAX\n"
+  },
+  {
+   "id": "RG127 an Unlock too late although a block that it replaced was in time",
+   "file": "src/runtime.rs",
+   "old": "        if let Some(hash) = self.held(send)?\n            && let Some(block) = node",
+   "new": "        if let Some(hash) = Some(send.hash)\n            && let Some(block) = node"
   }
  ]
 }

@@ -36,7 +36,7 @@ use super::{
     Watch, Witness as UnlockWitness,
     agreement::BitcoinAgreement,
     message::{AbortReason, Body},
-    v1a::{ChainSend, Funded, Presence, requests_publish, requests_send, touches},
+    v1a::{ChainSend, Funded, Presence, lapse, requests_publish, requests_send, touches},
 };
 use crate::{
     bitcoin::{
@@ -591,6 +591,18 @@ impl Alice {
                 intent: Intent::UnlockShort,
                 momentum_timestamp,
             } => self.unlock.confirm(*momentum_timestamp),
+            Event::Lapsed {
+                leg: LegId::Short,
+                momentum_timestamp,
+            } => {
+                let actions = self.actions();
+                lapse(
+                    &mut self.unlock,
+                    &actions,
+                    LegId::Short,
+                    *momentum_timestamp,
+                )
+            }
             Event::Revealed if self.unlock.hash.is_none() => Err(Fault::Unrequested),
             Event::Revealed => {
                 self.revealed = true;
@@ -783,7 +795,7 @@ impl Alice {
                         id,
                     }));
                 }
-                (Presence::Live, prepared, None) => {
+                (Presence::Live, prepared, None) if self.unlock.waits() => {
                     let publish = Publish::Unlock {
                         leg: LegId::Short,
                         entry_id: id,
@@ -803,6 +815,13 @@ impl Alice {
                         out.push(Action::Watch(Watch::Entry {
                             leg: LegId::Short,
                             id,
+                        }));
+                    }
+                    if prepared.is_some() && self.unlock_over {
+                        out.push(Action::Watch(Watch::Lapse {
+                            leg: LegId::Short,
+                            id,
+                            from: self.agreement.reclaim_from(),
                         }));
                     }
                 }

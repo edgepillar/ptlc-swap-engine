@@ -1249,6 +1249,45 @@ fn alice_s_unlock_confirmed_at_the_expiry_does_not_redeem() {
     assert_eq!(late.summary().short, LegEnd::Reclaimed);
 }
 
+/// As in v1a: once the chain rules out her Unlock, Alice leaves Bob's entry
+/// to him. Her refund goes on.
+#[test]
+fn a_v1b_unlock_that_is_too_late_for_good_ends_the_wait() {
+    let from = bitcoin_agreement().reclaim_from();
+    let judge = W(Watch::Lapse {
+        leg: LegId::Short,
+        id: NOM_ID,
+        from,
+    });
+    let lapsed = |momentum_timestamp| Event::Lapsed {
+        leg: LegId::Short,
+        momentum_timestamp,
+    };
+    let pending = advanced(Role::Alice, 8);
+    let early = tick(&pending, from - 1);
+    assert!(!early.actions().contains(&judge));
+    assert_eq!(
+        early.clone().apply(&lapsed(from), from - 1),
+        Err(Fault::Unrequested)
+    );
+    let mut late = tick(&pending, from);
+    assert!(late.actions().contains(&judge));
+    assert_eq!(late.apply(&lapsed(from - 1), from), Err(Fault::Conflict));
+    assert_eq!(late.summary().short, LegEnd::Open);
+    assert_eq!(late.apply(&lapsed(from), from), Ok(true));
+    assert_eq!(late.apply(&lapsed(from), from), Ok(false));
+    let (_, txid, vout) = funding();
+    assert_eq!(
+        late.actions(),
+        [W(Watch::BitcoinTip), W(Watch::Funding { txid, vout })]
+    );
+    assert_eq!(late.summary().short, LegEnd::LeftOpen);
+
+    // Bob watches his own entry until it is gone, however long that takes.
+    let mut bob = tick(&advanced(Role::Bob, 7), from);
+    assert_eq!(bob.apply(&lapsed(from), from), Err(Fault::Unexpected));
+}
+
 /// As in v1a: an Unlock that Alice's node took goes out again past her
 /// deadline, under a replacement too, until the contract refuses it.
 #[test]

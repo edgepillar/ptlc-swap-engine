@@ -441,12 +441,23 @@ impl NomClient {
     /// The hash of the momentum at `height`, or `None` when the node has
     /// none there yet.
     pub fn momentum_hash_at(&self, height: u64) -> Result<Option<Hash>, NomError> {
+        let momentum = self.momentum_at(height)?;
+        Ok(momentum
+            .map(|momentum| as_hex(&momentum.hash))
+            .transpose()?)
+    }
+
+    /// The timestamp of the momentum at `height`, or `None` when the node
+    /// has none there yet.
+    pub fn momentum_time_at(&self, height: u64) -> Result<Option<u64>, NomError> {
+        Ok(self.momentum_at(height)?.map(|momentum| momentum.timestamp))
+    }
+
+    fn momentum_at(&self, height: u64) -> Result<Option<MomentumJson>, NomError> {
         let raw = self.call_some("ledger.getMomentumsByHeight", json!([height, 1]))?;
-        let list: MomentumListJson = parse(&raw)?;
-        match list.list.as_slice() {
-            [momentum] if momentum.height == height => Ok(Some(as_hex(&momentum.hash)?)),
-            _ => Ok(None),
-        }
+        let mut list: MomentumListJson = parse(&raw)?;
+        let only = list.list.pop().filter(|_| list.list.is_empty());
+        Ok(only.filter(|momentum| momentum.height == height))
     }
 
     /// The account's frontier block, or `None` for an account without blocks.

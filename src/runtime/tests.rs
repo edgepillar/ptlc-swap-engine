@@ -2194,15 +2194,18 @@ mod fake_node {
                     }
                     head
                 }
+                // The momentums are 10 seconds apart.
                 "ledger.getMomentumsByHeight" => {
                     let height = params[0].as_u64().unwrap();
+                    let below = self.height().saturating_sub(height);
+                    let timestamp = self.now.saturating_sub(10 * below);
                     let hash = if height == 1 {
                         encode::hex(&GENESIS)
                     } else {
                         self.momentum_hash()
                     };
                     json!({"list": [{"chainIdentifier": self.chain.unwrap_or(69), "hash": hash,
-                                     "height": height, "timestamp": 0}]})
+                                     "height": height, "timestamp": timestamp}]})
                 }
                 "ledger.getFrontierAccountBlock" => {
                     if self.last_method == "ledger.getFrontierMomentum" {

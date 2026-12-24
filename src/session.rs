@@ -187,6 +187,12 @@ pub enum Event {
     /// refused it, or once the entry is gone while the Reclaim is still
     /// unconfirmed, so that the contract can only refuse it.
     Verdict { intent: Intent, executed: bool },
+    /// Our Unlock of this entry can no longer take effect: a momentum with
+    /// this timestamp, from [`Watch::Lapse`]'s time or later, has the
+    /// agreement's confirmations, no momentum up to it holds the Unlock, and
+    /// the entry is still there. The contract refuses an Unlock that a later
+    /// momentum confirms.
+    Lapsed { leg: LegId, momentum_timestamp: i64 },
     /// The contract's current view of one entry; `None` when it does not exist.
     Entry {
         leg: LegId,
@@ -347,6 +353,9 @@ pub enum Watch {
     /// Whether the contract executed this Reclaim of ours once its entry is
     /// gone: report [`Event::Verdict`].
     Verdict { intent: Intent, hash: Hash },
+    /// Whether our Unlock of the peer's entry is too late for good, judged
+    /// by a momentum from this time or later: report [`Event::Lapsed`].
+    Lapse { leg: LegId, id: Hash, from: i64 },
     /// The funder's counterparty sends to the contract that may unlock this
     /// entry: report each as [`Event::UnlockSend`].
     Unlocks { leg: LegId, id: Hash },

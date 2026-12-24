@@ -850,6 +850,125 @@ fn a_restart_finds_that_the_node_took_the_unlock() {
     }
 }
 
+/// No momentum took Alice's Unlock in time, and Bob leaves his entry where it
+/// is. She waits only until a momentum from after the expiry is final. No
+/// Unlock can take effect after that, also not one that still waits in the
+/// pool, or that a later momentum holds. A restart finds it so.
+#[test]
+fn a_party_leaves_an_entry_once_its_unlock_is_too_late_for_good() {
+    for case in ["lost", "in the pool", "in a later momentum", "entry gone"] {
+        let swap = swap();
+        alice_may_unlock(&swap);
+        swap.node.lock().unwrap().pool_only = case == "in the pool";
+        let mut alice = swap.start(Role::Alice).unwrap();
+        let deadline = swap.agreement.alice_unlock_deadline();
+        round(&swap, &mut alice, deadline - 5);
+        assert!(alice.session().revealed());
+        let mut unlock = None;
+        if case != "in the pool" {
+            unlock = forget_sends(&swap, Role::Alice).pop();
+        }
+        if case == "entry gone" {
+            swap.node.lock().unwrap().entries.clear();
+        }
+        let from = swap.agreement.reclaim_from();
+        // Of two confirmations, the older momentum is ten seconds older. An
+        // entry that is gone tells later how it ended.
+        for (now, left) in [(from, false), (from + 9, false), (from + 10, true)] {
+            {
+                let mut node = swap.node.lock().unwrap();
+                node.now = now as u64;
+                node.momentum += 1;
+                if left && case == "in a later momentum" {
+                    node.confirm(unlock.take().unwrap());
+                }
+            }
+            alice.round(now).unwrap();
+            let (left, notes) = (left && case != "entry gone", alice.take_notes());
+            let expected = if left { LegEnd::LeftOpen } else { LegEnd::Open };
+            let short = alice.session().summary().short;
+            assert_eq!(short, expected, "{case} at {now}: {notes:?}");
+            let told = notes.concat().contains("too late for good");
+            assert_eq!(told, left, "{case} at {now}: {notes:?}");
+        }
+        let session = alice.session().clone();
+        drop(alice);
+        let alice = swap.start(Role::Alice).unwrap();
+        assert_eq!(*alice.session(), session, "{case}");
+    }
+}
+
+/// A momentum before the expiry held Alice's Unlock, or the block that it
+/// replaced. Her node lagged behind, reads the rest of the chain at any point
+/// of her round, and loses the newest two momentums at any later one, so that
+/// the Unlock has fewer confirmations than agreed again. She never takes it
+/// for too late.
+#[test]
+fn an_unlock_in_time_is_not_too_late_while_the_chain_grows_and_shrinks() {
+    for replaced in [false, true] {
+        let mut tried = 0;
+        for (calls, later) in (0..20).flat_map(|calls| (0..8).map(move |later| (calls, later))) {
+            let mut agreement = bitcoin_agreement();
+            agreement.confirmations = 3;
+            let swap = Swap::new(agreement);
+            swap.node.lock().unwrap().depth = Some(3);
+            alice_may_unlock(&swap);
+            let mut alice = swap.start(Role::Alice).unwrap();
+            let expiry = swap.agreement.nom.expiry;
+            round(&swap, &mut alice, expiry - 150);
+            let mut unlock = forget_sends(&swap, Role::Alice).remove(0);
+            if replaced {
+                round(&swap, &mut alice, expiry - 140);
+                assert_eq!(forget(&swap), 1);
+            }
+            let hash = unlock["hash"].as_str().unwrap().to_owned();
+            let late = swap.agreement.reclaim_from() + 20;
+            {
+                let shorter = hash.clone();
+                let shrinks: Change = Box::new(move |node| {
+                    node.momentum -= 2;
+                    node.now -= 20;
+                    let unlock = node.blocks.get_mut(&shorter).unwrap();
+                    unlock["confirmationDetail"]["numConfirmations"] = json!(2);
+                });
+                // The momentum above the Unlock's is the newest final one.
+                let grown = hash.clone();
+                let grows: Change = Box::new(move |node| {
+                    node.momentum += 4;
+                    node.now = late as u64;
+                    unlock["confirmationDetail"] = json!({"numConfirmations": 4,
+                        "momentumHeight": node.height() - 3,
+                        "momentumHash": node.momentum_hash(),
+                        "momentumTimestamp": expiry - 1});
+                    node.blocks.insert(grown, unlock);
+                    node.after_calls = Some((later, shrinks));
+                });
+                let mut node = swap.node.lock().unwrap();
+                node.now = (expiry - 1) as u64;
+                node.after_calls = Some((calls, grows));
+            }
+            let _ = alice.round(late);
+            let context = format!("replaced: {replaced}, after {calls} and {later} calls");
+            let notes = alice.take_notes().concat();
+            assert!(!notes.contains("too late for good"), "{context}: {notes}");
+            {
+                let mut node = swap.node.lock().unwrap();
+                if node.after_calls.is_some() {
+                    // The round was over before.
+                    continue;
+                }
+                let unlock = node.blocks.get_mut(&hash).unwrap();
+                unlock["confirmationDetail"]["numConfirmations"] = json!(3);
+            }
+            tried += 1;
+            round(&swap, &mut alice, late + 10);
+            let sends = alice.journal.prepared_sends();
+            assert!(sends.last().unwrap().confirmed, "{context}");
+        }
+        assert!(tried >= 30, "replaced: {replaced}, {tried} rounds");
+    }
+}
+
 /// Bob first sees Alice's Unlock under fewer confirmations than agreed, in
 /// her account or among the blocks the contract received. He learns `t` from
 /// it and claims. A reorganization then drops it for good: it must not hold
