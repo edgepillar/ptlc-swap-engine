@@ -19,7 +19,7 @@
 //! for each PTLC contract receive the scenario caused; see
 //! [`contract_rules_hold`].
 //!
-//! Three scenarios split the devnet and join it again; see [`Split`]. They use
+//! Four scenarios keep nodes apart and join them again; see [`Split`]. They use
 //! `docker`, and expect the containers of the upstream devnet. Two fill the
 //! momentums; see [`Flood`]. The price of plasma that they leave falls by a
 //! twentieth with each momentum.
@@ -620,32 +620,38 @@ fn undone(result: Result<String, String>) {
     }
 }
 
-/// The devnet split in two: the first `cut` nodes, and the others. A node
-/// drops every packet to the other side. Dropping this joins the sides, and
-/// the one with fewer momentums then rolls its own back.
+/// Nodes of the devnet that are kept apart, by their places in [`NODES`]. Each
+/// drops every packet to the other. Dropping this joins them again. If they
+/// had split the devnet in two, the side with fewer momentums then rolls its
+/// own back.
 struct Split {
-    cut: usize,
+    pairs: Vec<(usize, usize)>,
 }
 
 impl Split {
-    /// Split the devnet, and wait until no connection between the sides is
-    /// left. One that lives on would still deliver what waits in its buffers
-    /// once the sides are joined. A node need not be connected to all of its
-    /// own side.
+    /// Keep the first `cut` nodes apart from the others.
     fn new(cut: usize) -> Self {
-        let split = Self { cut };
+        let others = |node| (cut..NODES.len()).map(move |other| (node, other));
+        Self::between((0..cut).flat_map(others).collect())
+    }
+
+    /// Keep these nodes apart, and wait until no connection between them is
+    /// left. One that lives on would still deliver what waits in its buffers
+    /// once they are joined. A node need not be connected to all the others.
+    fn between(pairs: Vec<(usize, usize)>) -> Self {
+        let split = Self { pairs };
         let addresses = addresses().unwrap();
         let connected = |index: usize| {
             let others = split.others(index, &addresses);
             let peers = ask(NODES[index], "stats.networkInfo")["peers"].take();
             let peers = peers.as_array().expect("a node lists its peers");
             let mut peers = peers.iter().filter_map(|peer| peer["ip"].as_str());
-            peers.any(|peer| others.iter().any(|other| other == peer))
+            peers.any(|peer| others.iter().any(|other| *other == peer))
         };
         // A connection to lose shows that the nodes name these addresses.
         let limit = Instant::now() + Duration::from_secs(120);
         while !(0..NODES.len()).any(connected) {
-            assert!(Instant::now() < limit, "the sides were not connected");
+            assert!(Instant::now() < limit, "the nodes were not connected");
             sleep(POLL);
         }
         split.routes("add").unwrap();
@@ -661,13 +667,15 @@ impl Split {
         split
     }
 
-    /// The `addresses` of the other side, for the node at `index`.
-    fn others<'a>(&self, index: usize, addresses: &'a [String]) -> &'a [String] {
-        if index < self.cut {
-            &addresses[self.cut..]
-        } else {
-            &addresses[..self.cut]
-        }
+    /// Which of `addresses` the node at `index` is kept apart from.
+    fn others<'a>(&self, index: usize, addresses: &'a [String]) -> Vec<&'a String> {
+        let pairs = self.pairs.iter();
+        let others = pairs.filter_map(|(a, b)| match index {
+            _ if index == *a => Some(*b),
+            _ if index == *b => Some(*a),
+            _ => None,
+        });
+        others.map(|other| &addresses[other]).collect()
     }
 
     /// `add` or `del` each node's routes that drop its packets to the other
@@ -1313,6 +1321,67 @@ fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
     }
     assert_eq!(noted("alice: prepared UnlockShort"), None);
     assert!(noted("alice: holding UnlockShort: it reveals `t`").is_some());
+    drop(split);
+
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert!(contract_rules_hold(contract_from) >= 2);
+}
+
+/// Alice's node has no pillar for a peer any more. It still follows the chain,
+/// through another node that is none, and takes her blocks, but a node passes
+/// on no block that it got from a peer. Her Unlock would show `t` and get
+/// nowhere. Her runtime has started since, perhaps with another node: it tries
+/// the way with a block that moves nothing, and unlocks once that got into a
+/// momentum.
+#[test]
+#[ignore = "splits a local go-zenon devnet; see the module documentation"]
+fn alice_keeps_t_while_no_pillar_is_a_peer_of_her_node() {
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
+    let contract_from = contract_height();
+    let mut swap = propose_with(Windows {
+        short_after: 720,
+        ..Windows::default()
+    });
+    let mut bob = fund_both(&mut swap);
+    let client = client();
+
+    // The last of the nodes keeps its peers.
+    let split = Split::between(vec![(0, 3), (1, 3), (2, 3)]);
+    // The old runtime holds the session until it is gone.
+    drop(swap.alice);
+    swap.alice = Runtime::new(
+        SessionJournal::open(&swap.alice_directory).unwrap(),
+        Keystore::open(&swap.alice_directory).unwrap(),
+        crate::client(),
+        None,
+        Mailbox::open(&swap.mailbox, Role::Alice).unwrap(),
+        unix_now(),
+    )
+    .unwrap();
+    let latest = swap.agreement.alice_unlock_deadline() - 120;
+    while noted("alice: holding UnlockShort: first a trial").is_none() {
+        assert!(unix_now() < latest, "she did not try the way in time");
+        attempt("alice", &mut swap.alice);
+        sleep(POLL);
+    }
+    let own = swap.agreement.alice.account;
+    let trial = client.frontier_account_block(&own).unwrap().unwrap();
+    assert!(trial.confirmation.is_none());
+    // Four momentums, and none has it.
+    let height = client.frontier_momentum().unwrap().height;
+    while client.frontier_momentum().unwrap().height < height + 4 {
+        assert!(unix_now() < latest, "the node does not follow the chain");
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    let top = client.frontier_account_block(&own).unwrap().unwrap();
+    assert!(top.confirmation.is_none() && top.height == trial.height);
+    assert!(noted("alice: no momentum has taken trial").is_some());
+    assert_eq!(noted("alice: prepared UnlockShort"), None);
     drop(split);
 
     let (alice, bob) = finish(&mut swap, &mut bob);

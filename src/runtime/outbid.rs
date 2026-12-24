@@ -30,15 +30,15 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{
-    Receiving, Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, nodes,
-    short, wire_form,
+    Loose, Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, nodes, short,
+    trial, wire_form,
 };
 use crate::{
     nom::{
-        Hash, PTLC_CONTRACT,
+        Address, Hash, PTLC_CONTRACT,
         abi::{self, PointType},
         block::{SignedBlock, Template, USER_RECEIVE, USER_SEND},
-        client::{self, MomentumHead, NomError, ObservedBlock, PlasmaQuote},
+        client::{self, Confirmation, MomentumHead, NomError, ObservedBlock, PlasmaQuote},
         encode,
         plasma::{self, PLASMA_PER_QSR, Payment, Prices, Rival},
         pow,
@@ -183,11 +183,14 @@ struct Paid {
     base_plasma: u64,
 }
 
-/// What it reads of one that may be a receive.
+/// What it reads of one to tell what it is for.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Receives {
+struct ForWhat {
     block_type: u64,
+    #[serde(default)]
+    to_address: String,
+    #[serde(default)]
     from_block_hash: String,
 }
 
@@ -196,9 +199,12 @@ fn paid(block: &ObservedBlock) -> Option<Paid> {
 }
 
 /// The blocks of an account that no momentum has confirmed.
-struct Waiting {
+#[derive(Default)]
+pub(super) struct Waiting {
     /// The account's newest confirmed block and its height, if it has one.
     below: Option<(Hash, u64)>,
+    /// The momentum that has that one.
+    taken: Option<Confirmation>,
     /// The lowest first.
     blocks: Vec<ObservedBlock>,
 }
@@ -218,22 +224,43 @@ impl Waiting {
         let blocks = page.split_off(confirmed.map_or(0, |index| index + 1));
         let below = page.last().map(|block| (block.hash, block.height));
         let whole = below.is_some() || blocks.first().is_none_or(|block| block.height == 1);
-        whole.then_some(Self { below, blocks })
+        let taken = page.last().and_then(|block| block.confirmation);
+        whole.then_some(Self {
+            below,
+            taken,
+            blocks,
+        })
+    }
+
+    /// The momentum that has the account's newest confirmed block.
+    pub(super) fn taken(&self) -> Option<Confirmation> {
+        self.taken
+    }
+
+    /// The lowest first.
+    pub(super) fn blocks(&self) -> &[ObservedBlock] {
+        &self.blocks
     }
 
     fn hashes(&self) -> impl Iterator<Item = Hash> {
         self.blocks.iter().map(|block| block.hash)
     }
 
-    /// The payout that the lowest block receives, if none of them is a send.
-    fn receives(&self) -> Option<Hash> {
-        let mut payouts = self.blocks.iter().map(|block| {
-            let block: Receives = serde_json::from_str(block.json.get()).ok()?;
-            let from = as_hex(&block.from_block_hash).ok()?;
-            (block.block_type == USER_RECEIVE).then_some(from)
-        });
-        let lowest = payouts.next()??;
-        payouts.all(|payout| payout.is_some()).then_some(lowest)
+    pub(super) fn has(&self, hash: &Hash) -> bool {
+        self.hashes().any(|other| other == *hash)
+    }
+
+    /// What the lowest block is for that calls no contract: the payout that it
+    /// receives, or `None` if it is a trial of `own`.
+    fn loose(&self, own: &Address) -> Option<Option<Hash>> {
+        let own = encode::address(own);
+        self.blocks.iter().find_map(|block| {
+            let block: ForWhat = serde_json::from_str(block.json.get()).ok()?;
+            match block.block_type {
+                USER_RECEIVE => Some(Some(as_hex(&block.from_block_hash).ok()?)),
+                _ => (block.to_address == own).then_some(None),
+            }
+        })
     }
 
     /// The lowest block, which a bid has to pay more than.
@@ -346,9 +373,14 @@ impl<T: Transport> Runtime<T> {
     /// party's own funds. Bob's are the second. By then Alice waits for them, or
     /// for her entry to expire. So a price that has risen since his first
     /// message holds him back only if his Unlock could not go out at all.
-    pub(super) fn may_lock(&mut self, intent: Intent) -> Result<bool, RuntimeError> {
+    ///
+    /// Alice locks bitcoin before she has sent anything on NoM, so she has to
+    /// see first that her blocks get into the chain
+    /// ([`gets_into_the_chain`](Self::gets_into_the_chain)).
+    pub(super) fn may_lock(&mut self, intent: Intent, now: i64) -> Result<bool, RuntimeError> {
         let least = if intent == Intent::CreateShort { 1 } else { 2 };
-        self.may_commit(&format!("{intent:?}"), least)
+        Ok(self.may_commit(&format!("{intent:?}"), least)?
+            && (intent != Intent::FundBitcoin || self.gets_into_the_chain(intent, now)?))
     }
 
     /// `None` if the party has no NoM Unlock, as Bob in v1b.
@@ -406,7 +438,12 @@ impl<T: Transport> Runtime<T> {
         // An Unlock that pays too little searches on also while the node is
         // behind.
         let (since, passed) = self.passed_over(held_at, &head, now);
-        self.attempt(intent, old).held_at = since;
+        let attempt = self.attempt(intent, old);
+        attempt.held_at = since;
+        let first = *attempt.first.get_or_insert(head.height);
+        // An Unlock can be signed again after each momentum.
+        let waits = since.map_or(0, |_| head.height.saturating_sub(first));
+        self.say_that_it_waits(&format!("{intent:?}"), waits);
         let wait = |weak| Wait {
             urgent,
             passed,
@@ -484,45 +521,52 @@ impl<T: Transport> Runtime<T> {
         (Some(since), head.height - since)
     }
 
-    /// Sign the receive that waits in the node again, so that it pays more,
+    /// Sign a loose block that waits in the node again, so that it pays more,
     /// once momentums have passed it over for as long as another send
     /// ([`Wait::over`]). After a reorganization the pillars may not have it any
     /// more, and the node does not offer it to them again. Without another one
-    /// it would wait for good.
-    pub(super) fn receive_again(
+    /// it would wait for good. `loose` then is that one, and `what` says what
+    /// they are.
+    pub(super) fn again(
         &mut self,
-        receiving: Receiving,
+        loose: &mut Loose,
+        what: &str,
         now: i64,
     ) -> Result<(), RuntimeError> {
         let head = self.nodes.nom()?.frontier_momentum()?;
-        let (since, passed) = self.passed_over(receiving.held_at, &head, now);
-        self.receiving = Some(Receiving {
-            misses: 0,
-            held_at: since,
-            ..receiving
-        });
+        let (since, passed) = self.passed_over(loose.held_at, &head, now);
+        loose.misses = 0;
+        loose.held_at = since;
+        loose.first.get_or_insert(head.height);
+        self.say_that_it_waits(&format!("{what} {}", short(&loose.hash)), passed);
         let wait = Wait {
             urgent: false,
             passed,
             risen: head.prices.risen(),
             weak: false,
             refused: 0,
-            offers: receiving.offers,
+            offers: loose.offers,
         };
         let Some(why) = wait.over() else {
             return Ok(());
         };
-        // A send among them has a bid of its own, which takes the lowest place
-        // too.
+        let address = self.keys.account().address();
         let Some(waiting) = self.waiting()? else {
             return Ok(());
         };
-        let Some((from, rival)) = waiting.receives().zip(waiting.rival()) else {
+        // A send among them that the session still wants has a bid of its own,
+        // which takes the lowest place too.
+        if self.bidder(&waiting).is_some() {
+            return Ok(());
+        }
+        let Some((from, rival)) = waiting.loose(&address).zip(waiting.rival()) else {
             return Ok(());
         };
-        let address = self.keys.account().address();
         let position = client::position_on(self.terms.chain_id(), &head, waiting.below)?;
-        let unpaid = Template::receive(position, from);
+        let unpaid = match from {
+            Some(payout) => Template::receive(position, payout),
+            None => trial::template(position, address),
+        };
         let quote = self.nodes.nom()?.plasma_quote(
             &address,
             unpaid.block_type,
@@ -530,39 +574,52 @@ impl<T: Transport> Runtime<T> {
             &unpaid.data,
         )?;
         let available = quote.available.saturating_add(waiting.fused().unwrap_or(0));
+        // While the session runs, no search for the proof of work of a receive
+        // holds up a round.
+        let most = match from.is_none() || self.session().summary().done {
+            true => most_work(false),
+            false => 0,
+        };
         let payment = match why {
             Why::Stuck => plasma::just_above(head.prices, quote.base, available, rival),
-            _ => plasma::outbid(head.prices, quote.base, available, most_work(false), rival),
+            _ => plasma::outbid(head.prices, quote.base, available, most, rival),
         };
+        let payment = payment.filter(|payment| payment.difficulty <= most);
+        let old = short(&loose.hash);
         let Some(payment) = payment else {
             self.notes.push(format!(
-                "receive {} waits for a momentum, and the account cannot pay more for it",
-                short(&receiving.hash)
+                "{what} {old} waits for a momentum, and the account cannot pay more for it"
             ));
             return Ok(());
         };
         let block = self.sign_paid(unpaid, payment, false, None)?;
-        let offers = match why {
-            Why::Stuck => receiving.offers + 1,
+        // If the node refuses this one, the next has to wait too.
+        loose.held_at = Some(head.height);
+        loose.offers = match why {
+            Why::Stuck => loose.offers + 1,
             _ => 0,
         };
-        // If the node refuses this one, the next has to wait too.
-        self.receiving = Some(Receiving {
-            held_at: Some(head.height),
-            offers,
-            ..receiving
-        });
         self.nodes.nom()?.publish(&block)?;
         self.notes.push(format!(
-            "{passed} momentums passed receive {} over: signed it again as {}",
-            short(&receiving.hash),
+            "{passed} momentums passed {what} {old} over: signed it again as {}",
             short(&block.hash())
         ));
-        self.receiving = Some(Receiving {
-            offers,
-            ..Receiving::new(block.hash())
-        });
+        *loose = Loose {
+            offers: loose.offers,
+            first: loose.first,
+            ..Loose::new(block.hash())
+        };
         Ok(())
+    }
+
+    /// Say why it may be that none of so many momentums has taken `what`.
+    fn say_that_it_waits(&mut self, what: &str, momentums: u64) {
+        if momentums >= OUTBID_AFTER {
+            self.notes.push(format!(
+                "no momentum has taken {what} yet; {}",
+                trial::PEERS
+            ));
+        }
     }
 
     /// A block for `publish`, and what it pays, that takes the place of every
@@ -772,12 +829,12 @@ impl<T: Transport> Runtime<T> {
     }
 
     /// The blocks of this account that no momentum has confirmed, as the
-    /// node holds them.
-    fn waiting(&self) -> Result<Option<Waiting>, RuntimeError> {
+    /// node holds them. `None` if the account changed meanwhile.
+    pub(super) fn waiting(&self) -> Result<Option<Waiting>, RuntimeError> {
         let address = self.keys.account().address();
         let node = self.nodes.nom()?;
         let Some(top) = node.frontier_account_block(&address)? else {
-            return Ok(None);
+            return Ok(Some(Waiting::default()));
         };
         let start = top.height.saturating_sub(SCAN_PAGE - 1).max(1);
         let page = node.account_blocks_by_height(&address, start, SCAN_PAGE)?;
@@ -790,7 +847,6 @@ mod tests {
     use serde_json::{json, value::to_raw_value};
 
     use super::*;
-    use crate::nom::client::Confirmation;
 
     fn hash(height: u64) -> Hash {
         [height as u8; 32]
@@ -854,35 +910,38 @@ mod tests {
         assert_eq!(read(twice), None);
     }
 
-    /// Another receive takes the lowest place only if no send waits above it:
-    /// that one has a bid of its own.
+    /// What is signed again is the lowest block that calls no contract.
     #[test]
-    fn only_receives_alone_are_signed_again() {
-        let block = |height: u64, kind: u64, from: u8| ObservedBlock {
-            hash: hash(height),
-            height,
+    fn the_lowest_loose_block_is_the_one_to_sign_again() {
+        let own = [7; 20];
+        let block = |kind: u64, to: Address, from: u8| ObservedBlock {
+            hash: hash(1),
+            height: 1,
             confirmation: None,
             json: to_raw_value(
-                &json!({"blockType": kind, "previousHash": encode::hex(&hash(height - 1)),
+                &json!({"blockType": kind, "toAddress": encode::address(&to),
                 "fromBlockHash": encode::hex(&[from; 32])}),
             )
             .unwrap(),
         };
-        let receives = |blocks| {
-            Waiting {
-                below: None,
+        let receive = |from| block(USER_RECEIVE, [0; 20], from);
+        let trial = || block(USER_SEND, own, 0);
+        let call = || block(USER_SEND, PTLC_CONTRACT, 0);
+        let loose = |blocks| {
+            let waiting = Waiting {
                 blocks,
-            }
-            .receives()
+                ..Waiting::default()
+            };
+            waiting.loose(&own)
         };
-        assert_eq!(receives(vec![]), None);
-        assert_eq!(receives(vec![block(1, 3, 7)]), Some([7; 32]));
-        assert_eq!(
-            receives(vec![block(1, 3, 7), block(2, 3, 8)]),
-            Some([7; 32])
-        );
-        assert_eq!(receives(vec![block(1, 3, 7), block(2, 2, 0)]), None);
-        assert_eq!(receives(vec![block(1, 2, 0), block(2, 3, 8)]), None);
+        assert_eq!(loose(vec![]), None);
+        assert_eq!(loose(vec![receive(7)]), Some(Some([7; 32])));
+        assert_eq!(loose(vec![receive(7), receive(8)]), Some(Some([7; 32])));
+        assert_eq!(loose(vec![trial(), receive(8)]), Some(None));
+        assert_eq!(loose(vec![receive(7), call()]), Some(Some([7; 32])));
+        assert_eq!(loose(vec![call(), receive(8)]), Some(Some([8; 32])));
+        assert_eq!(loose(vec![call(), trial()]), Some(None));
+        assert_eq!(loose(vec![call()]), None);
     }
 
     /// The bid has to beat the lowest block, and the plasma of all of them

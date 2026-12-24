@@ -65,7 +65,7 @@ pub(super) fn some_role(rng: &mut Rng) -> Role {
 /// Something that goes wrong, and for how many milliseconds at most.
 fn fault(rng: &mut Rng, confirmations: i64) -> (i64, Fault) {
     let role = some_role(rng);
-    let fault = match rng.range(0, 11) {
+    let fault = match rng.range(0, 12) {
         0..=2 => Fault::Kill {
             role,
             calls: rng.range(0, 60) as u64,
@@ -83,6 +83,7 @@ fn fault(rng: &mut Rng, confirmations: i64) -> (i64, Fault) {
             true => Fault::Quiet,
             false => Fault::NoMail,
         },
+        11 => Fault::NoPillar(role),
         _ => Fault::Full(rng.range(1_000, 4_000) as u64),
     };
     let most = match fault {
@@ -118,6 +119,16 @@ pub(super) fn trouble(rng: &mut Rng, confirmations: i64) -> Trouble {
         },
     };
     Trouble { when, faults }
+}
+
+/// In one run of four, Alice's node has no pillar for a peer for long, from
+/// some time before her Unlock would expire on.
+pub(super) fn lonely(rng: &mut Rng, expiry: i64, end: i64) -> Option<(i64, i64)> {
+    let from = rng.range(START, expiry);
+    let until = from + rng.range(60, 2 * (expiry - START));
+    // Then she still has time to finish.
+    let until = until.min(end - 1_800);
+    rng.one_in(4).then_some((1_000 * from, 1_000 * until))
 }
 
 /// Which parties look after themselves: they are away when they should not be.
@@ -164,11 +175,15 @@ fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, Careless) {
         (1_000 * from, 1_000 * (expiry + SKEW))
     };
     let pillars = rng.range(2, 4) as usize;
+    let lonely = lonely(rng, short, end);
     let plan = Plan {
         terms: Terms::V1a(agreement),
         bitcoin: None,
         pillars,
         near: [0, 1].map(|_| rng.range(1, pillars as i64) as usize),
+        neighbors: rng.one_in(2),
+        lonely,
+        no_trials: number("PTLC_WORLD_NO_TRIALS", 0) == 1,
         fused: [0, 1].map(|_| [0, 100, 2_000, 2_000][rng.range(0, 3) as usize]),
         hashes: [0, 1].map(|_| rng.range(20_000, 60_000) as u64),
         ahead: [0, 1].map(|_| rng.range(-SKEW, SKEW)),
@@ -214,7 +229,7 @@ impl Run {
 
 /// What is wrong with how the run ended for a party that was there, if
 /// anything is.
-fn wrong(run: &Run, role: Role) -> Option<String> {
+pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
     let (own, peer) = (run.legs(role), run.legs(role.peer()));
     let account = run.world.borrow_mut().party(role).account;
     let waiting = run
@@ -370,7 +385,7 @@ fn tell_one_swap() {
 
 /// A swap in which nothing goes wrong by itself, with nodes that are
 /// connected to every pillar. Alice has this much fused plasma.
-fn quiet(confirmations: u64, alice_s: u64) -> Run {
+pub(super) fn quiet(confirmations: u64, alice_s: u64) -> Run {
     Run::new(1, false, |rng, keys| {
         let mut agreement = agreement(rng, keys);
         agreement.confirmations = confirmations;
@@ -380,6 +395,9 @@ fn quiet(confirmations: u64, alice_s: u64) -> Run {
             bitcoin: None,
             pillars: 3,
             near: [3, 3],
+            neighbors: false,
+            lonely: None,
+            no_trials: false,
             fused: [alice_s, 2_000],
             hashes: [20_000, 20_000],
             ahead: [0, 0],
@@ -458,7 +476,10 @@ fn a_receive_that_no_other_node_has_is_signed_again() {
     assert_eq!(paid, [42]);
     let (mut waits, mut height) = (Vec::new(), run.world.borrow().nom.longest().height);
     while waits.len() < 5 {
-        run.world.borrow_mut().nom.forget_elsewhere(node, &account);
+        run.world
+            .borrow_mut()
+            .nom
+            .forget_elsewhere(node, &account, 0);
         let last = *paid.last().unwrap();
         let world = Rc::clone(&run.world);
         let again = |_: &Run| world.borrow().nom.paid(node, &account) != [last];
@@ -500,14 +521,14 @@ fn a_receive_that_the_node_refuses_waits_too() {
     let (mut run, node, account) = alice_receives(2_000);
     let height = {
         let mut world = run.world.borrow_mut();
-        world.nom.forget_elsewhere(node, &account);
-        world.nom.no_receives = Some(node);
+        world.nom.forget_elsewhere(node, &account, 0);
+        world.nom.no_loose = Some(node);
         world.nom.longest().height
     };
     let world = Rc::clone(&run.world);
     assert!(run.until(|_| world.borrow().nom.longest().height == height + 16));
     assert_eq!(world.borrow().nom.refused, 4);
-    world.borrow_mut().nom.no_receives = None;
+    world.borrow_mut().nom.no_loose = None;
     run.go();
     assert_eq!(wrong(&run, Role::Alice), None);
 }
@@ -538,16 +559,18 @@ fn an_unlock_does_not_wait_for_a_receive_that_was_dropped_with_it() {
     assert!(run.until(|_| world.borrow().nom.blocks(node, &account) == 2));
     let took = world.borrow().now() - lost;
     assert!(took < 5_000, "{took}");
+    run.turn(Role::Alice);
+    // A momentum had taken the one before.
+    assert!(!run.noted(Role::Alice, "no momentum has taken UnlockShort yet"));
     run.go();
     assert_eq!(wrong(&run, Role::Alice), None);
 }
 
-/// Someone else unlocks Bob's entry with Alice's witness, before she has sent
-/// it. The contract pays her all the same. That is no payout of a send of
-/// hers, and she stays until its receive is deep, too.
-#[test]
-fn a_payout_that_someone_else_got_for_her_is_received() {
-    let mut run = quiet(5, 2_000);
+/// A quiet swap in which Alice sends no Unlock of her own once she wants to,
+/// and what someone else has to call the contract with to unlock Bob's entry
+/// for her.
+fn unlocked_by_someone_else(confirmations: u64) -> (Run, Vec<u8>) {
+    let mut run = quiet(confirmations, 2_000);
     assert!(run.until(|run| run.processes[0].runtime.is_some()));
     let withheld = Intent::UnlockShort;
     run.processes[0]
@@ -567,12 +590,18 @@ fn a_payout_that_someone_else_got_for_her_is_received() {
     let alice = run.processes[0].runtime.as_ref().unwrap();
     let (_, _, data) = alice.nom_call(publish).unwrap();
     let call = abi::decode_unlock(&data).unwrap();
-    {
-        let mut world = run.world.borrow_mut();
-        let to = world.party(Role::Alice).account;
-        let data = abi::proxy_unlock(&call.id, &to, PointType::Bip340, &call.witness).unwrap();
-        world.nom.stranger_calls(data);
-    }
+    let to = run.world.borrow_mut().party(Role::Alice).account;
+    let data = abi::proxy_unlock(&call.id, &to, PointType::Bip340, &call.witness).unwrap();
+    (run, data)
+}
+
+/// Someone else unlocks Bob's entry with Alice's witness, before she has sent
+/// it. The contract pays her all the same. That is no payout of a send of
+/// hers, and she stays until its receive is deep, too.
+#[test]
+fn a_payout_that_someone_else_got_for_her_is_received() {
+    let (mut run, data) = unlocked_by_someone_else(5);
+    run.world.borrow_mut().nom.stranger_calls(data);
     run.go();
     for role in PARTIES {
         assert_eq!(run.legs(role).unlocked, 1);
@@ -590,4 +619,54 @@ fn a_payout_that_someone_else_got_for_her_is_received() {
         let done = run.processes[role as usize].finished_at / 1_000;
         assert!((received + 40..received + 52).contains(&done), "{role:?}");
     }
+}
+
+/// Bob reclaims his entry although a momentum from just before its expiry has
+/// an Unlock of it, since that one is not deep yet. It stands. His Reclaim, for
+/// which nobody bids any more, waits in his own node alone, and the receive of
+/// his payout is built on it. So the receive takes its place.
+#[test]
+fn a_receive_does_not_wait_for_a_reclaim_that_nobody_wants() {
+    let (mut run, data) = unlocked_by_someone_else(4);
+    let expiry = {
+        let world = run.world.borrow();
+        let Terms::V1a(agreement) = &world.plan.terms else {
+            unreachable!()
+        };
+        agreement.short.expiry
+    };
+    run.processes[1].next = 1_000 * (expiry + 21);
+    let world = Rc::clone(&run.world);
+    let last = 1_000 * ((expiry - 1) / 10 * 10);
+    let wait = last - 2_000 - world.borrow().now();
+    assert!(wait > 0);
+    world.borrow_mut().pass(wait);
+    world.borrow_mut().nom.stranger_calls(data);
+    assert!(run.until(|run| run.noted(Role::Bob, "prepared ReclaimShort")));
+    assert!(run.noted(Role::Bob, "prepared UnlockLong"));
+    let (node, account) = {
+        let mut world = world.borrow_mut();
+        let bob = world.party(Role::Bob);
+        (bob.node, bob.account)
+    };
+    let in_the_chain = || {
+        let world = world.borrow();
+        world.nom.longest().ledger.chain(&account).len()
+    };
+    // The other nodes lose the Reclaim, and each block in its place.
+    assert!(run.until(|run| {
+        let lowest = 2 - in_the_chain();
+        let mut world = world.borrow_mut();
+        world.pass(200);
+        world.nom.forget_elsewhere(node, &account, lowest);
+        run.noted(Role::Bob, "the contract did not execute ReclaimShort")
+    }));
+    assert_eq!(in_the_chain(), 2);
+    let start = world.borrow().now();
+    assert!(run.until(|run| run.processes[1].finished.is_some()));
+    let took = world.borrow().now() - start;
+    assert!(took < 300_000, "{took}");
+    // His Create, his Unlock and the receive.
+    assert_eq!(in_the_chain(), 3);
+    assert_eq!(world.borrow().nom.longest().ledger.waiting_for(&account), 0);
 }

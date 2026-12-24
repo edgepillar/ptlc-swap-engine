@@ -115,8 +115,8 @@
   {
    "id": "OB19 a wait that starts again each round",
    "file": "src/runtime/outbid.rs",
-   "old": "        self.attempt(intent, old).held_at = since;\n",
-   "new": "        self.attempt(intent, old).held_at = None;\n"
+   "old": "        attempt.held_at = since;\n",
+   "new": "        attempt.held_at = None;\n"
   },
   {
    "id": "OB20 a bid after two momentums",
@@ -247,8 +247,8 @@
   {
    "id": "OB41 a page that ends above the confirmed blocks",
    "file": "src/runtime/outbid.rs",
-   "old": "        whole.then_some(Self { below, blocks })",
-   "new": "        Some(Self { below, blocks })"
+   "old": "        whole.then_some(Self {\n",
+   "new": "        true.then_some(Self {\n"
   },
   {
    "id": "OB42 a bid above the oldest confirmed block",
@@ -493,8 +493,8 @@
   {
    "id": "OB82 an Unlock that pays too little and stops with a node that is behind",
    "file": "src/runtime/outbid.rs",
-   "old": "        self.attempt(intent, old).held_at = since;\n",
-   "new": "        self.attempt(intent, old).held_at = since;\n        if since.is_none() {\n            return Ok(false);\n        }\n"
+   "old": "        attempt.held_at = since;\n",
+   "new": "        attempt.held_at = since;\n        if since.is_none() {\n            return Ok(false);\n        }\n"
   },
   {
    "id": "OB83 an urgent Unlock that asks for no more work than the engine waits for",
@@ -601,7 +601,7 @@
   {
    "id": "OB100 a party commits its funds whatever its Unlock can pay",
    "file": "src/runtime.rs",
-   "old": "        if commits && !self.may_lock(intent)? {\n",
+   "old": "        if commits && !self.may_lock(intent, now)? {\n",
    "new": "        if false {\n"
   },
   {
@@ -655,8 +655,8 @@
   {
    "id": "OB109 a dropped Create that goes out again however expensive plasma is",
    "file": "src/runtime.rs",
-   "old": "        if held.is_none() && commits && !self.may_lock(intent)? {\n",
-   "new": "        if false {\n"
+   "old": "(commits && !self.may_lock(intent, now)? || !self.may_show_t(publish, now)?)",
+   "new": "!self.may_show_t(publish, now)?"
   }
  ]
 }

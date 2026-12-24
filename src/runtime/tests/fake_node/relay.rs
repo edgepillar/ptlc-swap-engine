@@ -103,7 +103,8 @@ fn alice_commits_only_if_her_refund_could_go_out() {
 }
 
 /// Alice journaled her funding, and stopped before she broadcast it. Nothing
-/// is locked yet, so she asks again. A funding that the node knows is out.
+/// is locked yet, so she asks again, also whether her blocks get into the NoM
+/// chain. A funding that the node knows is out.
 #[test]
 fn a_journaled_funding_that_never_left_is_asked_about() {
     for out in [false, true] {
@@ -122,7 +123,13 @@ fn a_journaled_funding_that_never_left_is_asked_about() {
         if !out {
             assert!(swap.broadcast().is_none());
             takes(&swap, 0.1, 0.1);
-            assert_eq!(holds(&mut alice, "FundBitcoin", at + 2), None);
+            alice.way.assumed = false;
+            swap.node.lock().unwrap().refuses = true;
+            let held = holds(&mut alice, "FundBitcoin", at + 2).unwrap();
+            assert!(held.contains("first a trial"), "{held}");
+            assert!(swap.broadcast().is_none());
+            alice.way.assumed = true;
+            assert_eq!(holds(&mut alice, "FundBitcoin", at + 3), None);
             assert!(swap.broadcast().is_some());
         }
     }

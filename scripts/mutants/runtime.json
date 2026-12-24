@@ -626,8 +626,8 @@
   {
    "id": "RG104 a new send not held after a deeper reorganization",
    "file": "src/runtime.rs",
-   "old": "        if self.reorganization_holds(publish)? {\n            return Ok(false);\n        }\n",
-   "new": ""
+   "old": "        if self.reorganization_holds(publish)? || !self.may_show_t(publish, now)? {\n",
+   "new": "        if !self.may_show_t(publish, now)? {\n"
   },
   {
    "id": "RG105 a dropped send signed again after a deeper reorganization",
