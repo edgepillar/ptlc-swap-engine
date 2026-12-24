@@ -36,7 +36,7 @@ use crate::nom::{
 };
 
 const BIP340_POINT_TYPE: u8 = 1;
-/// Valid short Unlock sends Bob tracks; later ones add nothing he needs.
+/// Valid Unlock sends of his entry that Bob keeps in mind.
 const MAX_UNLOCKS: usize = 8;
 
 /// Why a pre-signature or completion could not be produced.
@@ -851,11 +851,46 @@ impl Alice {
     }
 }
 
-/// A valid short Unlock send that Bob observed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct SeenUnlock {
-    hash: Hash,
-    confirmed_at: Option<i64>,
+/// The valid Unlock sends of his entry that Bob observed, with the time of the
+/// momentum that confirmed each.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct SeenUnlocks(Vec<(Hash, Option<i64>)>);
+
+impl SeenUnlocks {
+    /// Take in what is new of `hash`. Returns whether it was seen before.
+    pub(super) fn update(&mut self, hash: &Hash, confirmed_at: Option<i64>) -> Result<bool, Fault> {
+        let Some((_, known)) = self.0.iter_mut().find(|(seen, _)| seen == hash) else {
+            return Ok(false);
+        };
+        match (*known, confirmed_at) {
+            (None, Some(_)) => *known = confirmed_at,
+            (Some(known), Some(reported)) if known != reported => return Err(Fault::Conflict),
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    /// Whether one of them was confirmed before `expiry`, when the contract
+    /// executes it.
+    pub(super) fn in_time(&self, expiry: i64) -> bool {
+        self.0
+            .iter()
+            .any(|(_, at)| at.is_some_and(|timestamp| timestamp < expiry))
+    }
+
+    /// Whether one more could tell Bob something. Once there are
+    /// [`MAX_UNLOCKS`], only the first one that was confirmed in time does.
+    /// Alice can sign as many others as she likes.
+    pub(super) fn wants(&self, confirmed_at: Option<i64>, expiry: i64) -> bool {
+        self.0.len() < MAX_UNLOCKS
+            || confirmed_at.is_some_and(|timestamp| timestamp < expiry) && !self.in_time(expiry)
+    }
+
+    /// Keep one more, in the place of the last one if there is no room.
+    pub(super) fn keep(&mut self, hash: Hash, confirmed_at: Option<i64>) {
+        self.0.truncate(MAX_UNLOCKS - 1);
+        self.0.push((hash, confirmed_at));
+    }
 }
 
 /// Bob: funds the short leg after verifying the long leg, learns `t` from
@@ -878,7 +913,7 @@ pub struct Bob {
     short: Funded,
     /// Bob's pre-signature as sent in `ShortFunded`.
     short_pre_signature: Option<[u8; 65]>,
-    unlocks: Vec<SeenUnlock>,
+    unlocks: SeenUnlocks,
     /// Alice's long pre-signature completed with the `t` her Unlock revealed.
     long_signature: Option<[u8; 64]>,
 }
@@ -897,7 +932,7 @@ impl Bob {
             long: Received::default(),
             short: Funded::default(),
             short_pre_signature: None,
-            unlocks: Vec::new(),
+            unlocks: SeenUnlocks::default(),
             long_signature: None,
         }
     }
@@ -1076,16 +1111,12 @@ impl Bob {
         else {
             return Err(Fault::Unrequested);
         };
-        if let Some(seen) = self.unlocks.iter_mut().find(|seen| seen.hash == *hash) {
-            match (seen.confirmed_at, confirmed_at) {
-                (None, Some(_)) => seen.confirmed_at = confirmed_at,
-                (Some(known), Some(reported)) if known != reported => return Err(Fault::Conflict),
-                _ => {}
-            }
+        if self.unlocks.update(hash, confirmed_at)? {
             return Ok(());
         }
         // A send that cannot unlock this entry tells Bob nothing.
-        if *amount != [0; 32] || self.unlocks.len() == MAX_UNLOCKS {
+        let expiry = self.agreement.short.expiry;
+        if *amount != [0; 32] || !self.unlocks.wants(confirmed_at, expiry) {
             return Ok(());
         }
         // Read the call as the contract does, so that no encoding it accepts
@@ -1117,10 +1148,7 @@ impl Bob {
         else {
             return Ok(());
         };
-        self.unlocks.push(SeenUnlock {
-            hash: *hash,
-            confirmed_at,
-        });
+        self.unlocks.keep(*hash, confirmed_at);
         if self.long_signature.is_none()
             && let (Some(long_id), Some(long_pre)) = (self.long.entry_id, self.long.pre_signature)
         {
@@ -1159,11 +1187,7 @@ impl Bob {
     /// and the Unlock was in fact confirmed in time, the contract executes it
     /// first and refuses the Reclaim, and the verdict reports that.
     fn unlock_in_time(&self) -> bool {
-        let expiry = self.agreement.short.expiry;
-        self.unlocks.iter().any(|seen| {
-            seen.confirmed_at
-                .is_some_and(|timestamp| timestamp < expiry)
-        })
+        self.unlocks.in_time(self.agreement.short.expiry)
     }
 
     /// When Bob reclaims his entry if it is still there, as far as he knows.
