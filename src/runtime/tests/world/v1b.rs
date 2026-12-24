@@ -395,3 +395,48 @@ fn a_spend_in_a_block_is_not_sent_again() {
         assert!(!run.noted(who, missing), "{who:?}");
     }
 }
+
+/// A party's Bitcoin node has no peer while it takes the child that lifts a
+/// claim or a refund. The party allows no more than that child pays, so no
+/// other one follows. The peers that come later hear of the child all the same,
+/// since it goes out again with the spend, whether the party still bumps or
+/// not. A Core node hands over neither by itself.
+#[test]
+fn a_child_goes_out_again_with_its_spend() {
+    for (role, name, intent, bumps) in [
+        (Role::Bob, "claim", "ClaimBitcoin", true),
+        (Role::Bob, "claim", "ClaimBitcoin", false),
+        (Role::Alice, "refund", "RefundBitcoin", true),
+    ] {
+        let mut run = quiet(12);
+        {
+            let mut world = run.world.borrow_mut();
+            let plan = world.plan.bitcoin.as_mut().unwrap();
+            plan.bumps[role as usize] = Some(Bump {
+                after: 60,
+                feerate: 50,
+                max_fee_sat: 4_400,
+            });
+        }
+        if role == Role::Alice {
+            assert!(run.until(|run| run.noted(Role::Alice, "sent BtcFunded")));
+            // Bob does not come back.
+            let end = run.world.borrow().plan.end * 1_000;
+            run.processes[Role::Bob as usize].next = end + 1;
+        }
+        assert!(run.until(|run| run.noted(role, &format!("prepared {intent}"))));
+        run.world.borrow_mut().set_bitcoin(role, true, false);
+        let bumped = format!("bumped the {name}");
+        assert!(run.until(|run| run.noted(role, &bumped)));
+        if !bumps {
+            run.processes[role as usize].runtime.as_mut().unwrap().bump = None;
+        }
+        run.world.borrow_mut().set_bitcoin(role, true, true);
+        run.go();
+        assert_eq!(wrong(&run, role), None, "{role:?}");
+        let ends = run.ends().bitcoin;
+        assert_eq!(ends == LegEnd::Redeemed, role == Role::Bob, "{ends:?}");
+        let notes = run.processes[role as usize].notes.iter();
+        assert_eq!(notes.filter(|note| note.starts_with(&bumped)).count(), 1);
+    }
+}

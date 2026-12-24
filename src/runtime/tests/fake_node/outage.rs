@@ -112,6 +112,8 @@ impl Swap {
                 json!({"confirmations": 1, "height": 200, "time": 1_000}),
             ),
             ("sendrawtransaction", json!("00".repeat(32))),
+            // Nothing in the mempool spends the claim or the refund.
+            ("gettxspendingprevout", json!([{}])),
             ("getbestblockhash", json!("cd".repeat(32))),
             // Found in no block of the active chain, and not in the mempool.
             (
@@ -997,7 +999,6 @@ impl Bumping {
         swap.answer("getrawtransaction", place);
         // No block spends the funding.
         swap.answer("gettxout", json!({"value": 0.001, "confirmations": 5}));
-        swap.answer("gettxspendingprevout", json!([{}]));
         swap.answer("estimatesmartfee", json!({"errors": ["no data"]}));
         swap.index(false);
         swap.nom_down(true);

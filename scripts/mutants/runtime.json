@@ -716,8 +716,8 @@
   {
    "id": "RG119 a Bitcoin spend sent again although a block has it",
    "file": "src/runtime.rs",
-   "old": "                if !matches!(depth(self), Ok(Some(1..))) {\n",
-   "new": "                if true {\n"
+   "old": "                let waits = !matches!(depth(self), Ok(Some(1..)));\n",
+   "new": "                let waits = depth(self).is_ok() | true;\n"
   }
  ]
 }

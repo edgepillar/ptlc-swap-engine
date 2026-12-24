@@ -63,6 +63,8 @@ All nodes of the parties had a pillar for a peer then. A go-zenon node hands a b
 
 A review of these changes found that the receive of a payout waited for good if it was built on a Reclaim that the session no longer wanted. It takes the place of that one now.
 
+A party sent its claim or refund again each round, but not the child that lifts it. If the child reached no miner because its node had no peer when it took the child, or if a miner lost it, the miners had the claim or refund alone and took it into no block. While the party still had room to pay more, the next step made a new child. At `--bump-max-sat` there was none, and Bob could lose the bitcoin that way. One of 15,000 random swaps of the simulated world, made harsher, showed it. Two nodes of Bitcoin Core 32.1 behave the same. The child goes out again with its spend now.
+
 A check of the locked crates against published advisories moved serde_json to 1.0.157: before it, a node's answer nested through serde_json's private RawValue key could overflow the stack. The live tests no longer use a devnet pillar's producing address, whose node sends blocks from it on its own, and `devnet-fuse` waits for the momentum after genesis, since a new devnet's nodes drop a block that acknowledges genesis.
 
 The kill harness now aborts each v1b party at every journal write of a settlement. It used to stop at the 14th, so Bob's 15th and last write was never interrupted. When a slow settlement outlives a deadline and writes one more `Tick`, the harness now aborts that party later, and it fails if a few more jobs still do not reach the end of a settlement. The models of both profiles crash each party at every write of a settlement, of a refund, and of a swap Bob never funds.

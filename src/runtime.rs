@@ -1992,8 +1992,12 @@ impl<T: Transport> Runtime<T> {
                 };
                 // The node refuses one that is in a block already, and the
                 // note would read as if it were lost.
-                if !matches!(depth(self), Ok(Some(1..))) {
+                let waits = !matches!(depth(self), Ok(Some(1..)));
+                if waits {
                     self.rebroadcast(&send.signed, intent);
+                }
+                if waits && matches!(intent, Intent::ClaimBitcoin | Intent::RefundBitcoin) {
+                    self.rebroadcast_child(&send.hash, intent);
                 }
                 // The session publishes its claim or refund again while no
                 // block spends the output. A bump only helps: the spend
@@ -2587,6 +2591,22 @@ impl<T: Transport> Runtime<T> {
             && let Err(error) = node.send_raw(transaction, fee_limit(intent))
         {
             self.notes.push(format!("broadcast refused: {error}"));
+        }
+    }
+
+    /// Broadcast the child that lifts our claim or refund `txid` again, if the
+    /// node holds one, right after the spend itself. A node tells its peers of
+    /// a transaction when it takes it, and again when it is asked to send it.
+    /// So a peer that connects later, or that has lost its mempool, would hear
+    /// of the spend alone, and no block would take that at its own fee. Without
+    /// an answer the next round asks again.
+    fn rebroadcast_child(&mut self, txid: &Hash, intent: Intent) {
+        let child = self.nodes.bitcoin_on_chain().ok().and_then(|node| {
+            let child = node.mempool_spender(txid, 0).ok()??;
+            node.raw_transaction(&child).ok()?
+        });
+        if let Some(child) = child {
+            self.rebroadcast(&child, intent);
         }
     }
 
