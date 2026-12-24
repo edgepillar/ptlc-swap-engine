@@ -4,7 +4,7 @@
 //! keys and a clock of their own. Their nodes are models (`nom`), and so are
 //! the messages between them, the time, the random source and the hash rate
 //! (`crate::simulated`). A run follows from its seed alone, so one that fails
-//! can be repeated.
+//! can be repeated. In some runs, one of the two is no runtime but a `rogue`.
 //!
 //! The world does not wait for a round. Each call of a node takes some time,
 //! and meanwhile momentums come, blocks arrive, branches lose and nodes fail.
@@ -14,6 +14,7 @@
 mod bitcoin;
 mod further;
 mod nom;
+mod rogue;
 mod trial;
 mod v1a;
 mod v1b;
@@ -43,6 +44,7 @@ use crate::{
     nom::{
         Address, Hash,
         abi::{self, PointType},
+        block::Account,
         client::NomClient,
     },
     peer::envelope::Envelope,
@@ -56,6 +58,7 @@ use crate::{
 };
 use bitcoin::Bitcoin;
 use nom::{End, Nom};
+use rogue::Rogue;
 
 const GENESIS: Hash = [0x47; 32];
 /// When every world begins, in seconds.
@@ -273,6 +276,8 @@ struct World {
     /// whether they have.
     witness: Option<Vec<u8>>,
     unlocked_by_other: bool,
+    /// The entries by which a rogue pays its peer for nothing.
+    gifts: Vec<Hash>,
     /// What came to pass, each thing once.
     events: BTreeSet<String>,
     /// Blocks that a party's node has taken.
@@ -732,7 +737,8 @@ impl World {
             let blocks = ledger.chain(&accounts[0]).iter();
             blocks.filter(|block| block.receives()).count()
         };
-        if received(now) != received(&deep) {
+        // Nobody has to stay for a gift.
+        if self.gifts.is_empty() && received(now) != received(&deep) {
             return Some("relies on the receive of a payout that is not final");
         }
         let (Terms::V1b(agreement), Some(bitcoin)) = (&self.plan.terms, &self.bitcoin) else {
@@ -953,6 +959,8 @@ struct Process {
 struct Run {
     world: Shared,
     processes: [Process; 2],
+    /// Who takes the place of one of the processes.
+    rogue: Option<Rogue>,
     /// The thread stays in the world until the run is dropped.
     _stay: simulated::Stay,
 }
@@ -1025,6 +1033,7 @@ impl Run {
             shown_late: false,
             witness: None,
             unlocked_by_other: false,
+            gifts: Vec::new(),
             events: BTreeSet::new(),
             seen: HashSet::new(),
             trouble: 0,
@@ -1050,6 +1059,7 @@ impl Run {
                 notes: Vec::new(),
             }),
             world,
+            rogue: None,
             _stay: stay,
         }
     }
@@ -1058,6 +1068,12 @@ impl Run {
     fn turn(&mut self, role: Role) {
         let index = role as usize;
         let world = &self.world;
+        if let Some(rogue) = self.rogue.as_mut().filter(|rogue| rogue.role == role) {
+            let mut world = world.borrow_mut();
+            rogue.turn(&mut world);
+            self.processes[index].next = world.now() + rogue.pause(&world);
+            return;
+        }
         let (folder, now, poll) = {
             let mut world = world.borrow_mut();
             simulated::hash_rate(world.plan.hashes[index]);
@@ -1169,7 +1185,12 @@ impl Run {
     /// it did before both parties were done, or before the end.
     fn until(&mut self, there: impl Fn(&Self) -> bool) -> bool {
         let end = self.world.borrow().plan.end * 1_000;
+        let peer = self.rogue.as_ref().map(|rogue| rogue.role.peer());
         loop {
+            // A rogue is never done.
+            if peer.is_some_and(|peer| self.processes[peer as usize].finished.is_some()) {
+                return false;
+            }
             let waiting = PARTIES.into_iter().filter(|role| {
                 let process = &self.processes[*role as usize];
                 process.finished.is_none()

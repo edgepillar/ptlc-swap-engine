@@ -1,0 +1,127 @@
+{
+ "stages": [
+  "--lib -- with_a_rogue"
+ ],
+ "mutants": [
+  {
+   "id": "RP1 a v1a entry with another destination",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.destination == recipient(agreement, leg)\n",
+   "new": ""
+  },
+  {
+   "id": "RP2 a v1a entry with another token",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.token == terms.token\n",
+   "new": ""
+  },
+  {
+   "id": "RP3 a v1a entry with another amount",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.amount == amount_from_u128(terms.amount)\n",
+   "new": ""
+  },
+  {
+   "id": "RP4 a v1a entry with another expiry",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.expiration_time == terms.expiry\n",
+   "new": ""
+  },
+  {
+   "id": "RP5 a v1a entry with another lock",
+   "file": "src/session/v1a.rs",
+   "old": "        && entry.point_lock == terms.lock_key\n}",
+   "new": "\n}"
+  },
+  {
+   "id": "RP6 a v1b entry with another destination",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.destination == agreement.alice.account\n",
+   "new": ""
+  },
+  {
+   "id": "RP7 a v1b entry with another token",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.token == agreement.nom.token\n",
+   "new": ""
+  },
+  {
+   "id": "RP8 a v1b entry with another amount",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.amount == amount_from_u128(agreement.nom.amount)\n",
+   "new": ""
+  },
+  {
+   "id": "RP9 a v1b entry with another expiry",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.expiration_time == agreement.nom.expiry\n",
+   "new": ""
+  },
+  {
+   "id": "RP10 a v1b entry with another lock",
+   "file": "src/session/v1b.rs",
+   "old": "        && entry.point_lock == agreement.adaptor\n}",
+   "new": "\n}"
+  },
+  {
+   "id": "RP11 a v1a pre-signature that does not verify",
+   "file": "src/session/v1a.rs",
+   "old": "        if verify_pre_signature(agreement, leg, entry_id, pre) {\n",
+   "new": "        if verify_pre_signature(agreement, leg, entry_id, pre) || true {\n"
+  },
+  {
+   "id": "RP12 a v1b pre-signature that does not verify",
+   "file": "src/session/v1b.rs",
+   "old": "    claim\n        .verify_alice_pre_signature(agreement.adaptor, pre_signature)\n        .ok()?;\n",
+   "new": "    let _ = claim.verify_alice_pre_signature(agreement.adaptor, pre_signature);\n"
+  },
+  {
+   "id": "RP13 a v1a Unlock that someone else sent, not read",
+   "file": "src/session/v1a.rs",
+   "old": "abi::decode_unlock(data).filter(|call| call.id == short_id)",
+   "new": "abi::decode_unlock(data).filter(|call| call.id == short_id && call.destination.is_none())"
+  },
+  {
+   "id": "RP14 a v1b Unlock that someone else sent, not read",
+   "file": "src/session/v1b.rs",
+   "old": "    if call.paid(sender) != agreement.alice.account ",
+   "new": "    if call.destination.is_some() || call.paid(sender) != agreement.alice.account "
+  },
+  {
+   "id": "RP15 a Bob who funds before the bitcoin is in a block",
+   "file": "src/session/v1b.rs",
+   "old": "                if self.funding_depth >= self.agreement.bitcoin.confirmations {\n",
+   "new": "                if self.funding_depth + 9 >= self.agreement.bitcoin.confirmations {\n"
+  },
+  {
+   "id": "RP16 a Bob who funds once a single block has the bitcoin",
+   "file": "src/session/v1b.rs",
+   "old": "                if self.funding_depth >= self.agreement.bitcoin.confirmations {\n",
+   "new": "                if self.funding_depth >= 1 {\n"
+  },
+  {
+   "id": "RP17 a v1b Bob who looks for `t` only until his entry expires",
+   "file": "src/session/v1b.rs",
+   "old": "            && settled.is_none()\n            && !reclaimed\n",
+   "new": "            && settled.is_none()\n            && !self.reclaim_open\n            && !reclaimed\n"
+  },
+  {
+   "id": "RP18 a v1a Bob who looks for `t` only until his entry expires",
+   "file": "src/session/v1a.rs",
+   "old": "            && !self.unlock_closed\n            && !reclaimed\n",
+   "new": "            && !self.unlock_closed\n            && !self.reclaim_open\n            && !reclaimed\n"
+  },
+  {
+   "id": "RP19 a list of Unlocks without room for the one that counts",
+   "file": "src/session/v1a.rs",
+   "old": "            || confirmed_at.is_some_and(|timestamp| timestamp < expiry) && !self.in_time(expiry)\n",
+   "new": ""
+  },
+  {
+   "id": "RP20 an end before the payout that someone else got is deep",
+   "file": "src/runtime.rs",
+   "old": "            true => self.unsettled_receive()?,\n",
+   "new": "            true => self.unsettled_receive()?.filter(|_| false),\n"
+  }
+ ]
+}
