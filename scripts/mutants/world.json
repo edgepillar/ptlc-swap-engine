@@ -1,0 +1,79 @@
+{
+ "stages": [
+  "--lib -- whole_"
+ ],
+ "mutants": [
+  {
+   "id": "WD1 a peer's entry that counts at half its depth",
+   "file": "src/runtime.rs",
+   "old": "                    if !deep_enough(create.as_ref(), self.terms.confirmations()) {\n",
+   "new": "                    if !deep_enough(create.as_ref(), self.terms.confirmations().div_ceil(2)) {\n"
+  },
+  {
+   "id": "WD2 an own send that counts at half its depth",
+   "file": "src/runtime.rs",
+   "old": "                let required = self.terms.confirmations();\n",
+   "new": "                let required = self.terms.confirmations().div_ceil(2);\n"
+  },
+  {
+   "id": "WD3 an end once a momentum has the payout",
+   "file": "src/runtime.rs",
+   "old": "                owed |= depth.is_none_or(|depth| depth < self.terms.confirmations());\n",
+   "new": "                owed |= depth.is_none_or(|depth| depth < 1);\n"
+  },
+  {
+   "id": "WD4 a dropped send that is signed again only after twenty rounds",
+   "file": "src/runtime.rs",
+   "old": "        before.map_or(1, replace_after)\n",
+   "new": "        before.map_or(20, replace_after)\n"
+  },
+  {
+   "id": "WD5 a dropped send that is never signed again",
+   "file": "src/runtime.rs",
+   "old": "        let ready = attempt.missed >= attempt.replace_after();\n",
+   "new": "        let ready = false && attempt.missed >= attempt.replace_after();\n"
+  },
+  {
+   "id": "WD6 a send that momentums pass over for good",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if !next {\n            return None;\n        }\n",
+   "new": "        if !next || self.passed < u64::MAX {\n            return None;\n        }\n"
+  },
+  {
+   "id": "WD7 a second entry that is not journaled",
+   "file": "src/runtime.rs",
+   "old": "        self.submit_new(intent, block.hash(), &signed, now)?;\n        Ok(changed)\n    }\n",
+   "new": "        self.submit_new(intent, block.hash(), &signed, now)?;\n        if intent == Intent::CreateShort\n            && let Ok((_, second)) = self.build_block(publish)\n        {\n            self.republish(&second);\n        }\n        Ok(changed)\n    }\n"
+  },
+  {
+   "id": "WD8 a v1a Unlock without the time for its confirmations",
+   "file": "src/session/agreement.rs",
+   "old": "        self.short.expiry - seconds(self.timing.confirm) - seconds(self.timing.skew)\n    }\n",
+   "new": "        self.short.expiry - seconds(self.timing.skew)\n    }\n"
+  },
+  {
+   "id": "WD9 a v1b Unlock without the time for its confirmations",
+   "file": "src/session/agreement.rs",
+   "old": "        self.nom.expiry - seconds(self.timing.confirm) - seconds(self.timing.skew)\n    }\n",
+   "new": "        self.nom.expiry - seconds(self.timing.skew)\n    }\n"
+  },
+  {
+   "id": "WD10 no trial before the Unlock",
+   "file": "src/runtime/trial.rs",
+   "old": "        Ok(!shows || self.gets_into_the_chain(Intent::UnlockShort, now)?)\n",
+   "new": "        Ok(shows || !shows)\n"
+  },
+  {
+   "id": "WD11 a bump that offers all at once",
+   "file": "src/runtime/bump.rs",
+   "old": "        let offer = least.saturating_mul(1 << (share - 1).min(63));\n",
+   "new": "        let offer = view.most.max(least) + 0 * share;\n"
+  },
+  {
+   "id": "WD12 a Bob who looks for `t` only until his entry expires",
+   "file": "src/session/v1a.rs",
+   "old": "            && !self.unlock_closed\n            && !reclaimed\n",
+   "new": "            && !self.unlock_closed\n            && !self.reclaim_open\n            && !reclaimed\n"
+  }
+ ]
+}
