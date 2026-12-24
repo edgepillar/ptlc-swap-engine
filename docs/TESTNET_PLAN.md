@@ -163,6 +163,14 @@ The review's smaller points are fixed too:
 - Every resolved address is tried.
 - An accept error keeps the envelopes already read.
 
+## 8. The way to a pillar
+
+**State.** A go-zenon node hands a block that comes in over its RPC to its peers, and those do not pass it on. So one of them has to be a pillar, and nothing in the RPC says which are. Alice sends a block that moves nothing before she locks bitcoin and before she shows `t`, and goes on once a momentum has it (`runtime::trial`). `docs/SAFETY.md` says what that does not cover (Known limitations).
+
+**Remaining.**
+- Hand each block to more than one node, for example with a second option for nodes that only take sends. One of them with a pillar among its peers is enough, and none could keep an Unlock to itself.
+- Measure on a public Zenon test network how many momentums a block from an ordinary node waits for, to choose `confirm`.
+
 ## Order
 
-Items 2 to 7 are done, apart from the remaining parts each item lists. Item 1, enabling a public network, is a decision for the owner.
+Items 2 to 8 are done, apart from the remaining parts each item lists. Item 1, enabling a public network, is a decision for the owner.

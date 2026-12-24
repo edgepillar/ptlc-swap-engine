@@ -554,7 +554,7 @@ pub(super) struct Nom {
     /// The most momentums that a node gave up at once.
     pub(super) deepest: usize,
     /// A node that refuses the receives of users, and how often it has.
-    pub(super) no_receives: Option<usize>,
+    pub(super) no_loose: Option<usize>,
     pub(super) refused: u32,
 }
 
@@ -594,7 +594,7 @@ impl Nom {
             missed: u64::MAX,
             traffic: Traffic::default(),
             deepest: 0,
-            no_receives: None,
+            no_loose: None,
             refused: 0,
         };
         nom.schedule((now / SLOT + 1) * SLOT, Event::Slot);
@@ -699,13 +699,18 @@ impl Nom {
         heads.max_by_key(|head| head.height).unwrap()
     }
 
-    /// Take the blocks of `account` that wait out of every pool but that of
-    /// `node`, as a branch that loses does.
-    pub(super) fn forget_elsewhere(&mut self, node: usize, account: &Address) {
+    /// Take the blocks of `account` that wait, but the lowest so many, out of
+    /// every pool but that of `node`, as a branch that loses does.
+    pub(super) fn forget_elsewhere(&mut self, node: usize, account: &Address, lowest: usize) {
         for (other, at) in self.nodes.iter_mut().enumerate() {
-            if other != node {
-                at.pool.remove(account);
+            if other != node
+                && let Some(waiting) = at.pool.get_mut(account)
+            {
+                waiting.truncate(lowest);
             }
+        }
+        for at in &mut self.nodes {
+            at.pool.retain(|_, waiting| !waiting.is_empty());
         }
     }
 
@@ -1199,8 +1204,9 @@ impl Nom {
                 })
             }
             "ledger.publishRawTransaction"
-                if self.no_receives == Some(node)
-                    && params[0]["blockType"] == json!(USER_RECEIVE) =>
+                if self.no_loose == Some(node)
+                    && (params[0]["blockType"] == json!(USER_RECEIVE)
+                        || params[0]["toAddress"] == params[0]["address"]) =>
             {
                 self.refused += 1;
                 return Err("refused");
@@ -1290,7 +1296,7 @@ fn a_block_goes_once_to_the_peers_of_the_node_that_it_came_in_at() {
     nom.connect(pillar, far);
     nom.advance(nom.now + 1_000);
     assert_eq!(waits(&nom), [1, 1, 1]);
-    nom.forget_elsewhere(far, &user.address());
+    nom.forget_elsewhere(far, &user.address(), 0);
     momentum(&mut nom, pillar);
     assert_eq!((waits(&nom), confirmed(&nom, &hash)), ([0, 0, 1], false));
     nom.disconnect(pillar, far);

@@ -12,7 +12,7 @@ use super::{
 use crate::{
     nom::{Hash, block::Position, plasma::Payment, pow},
     runtime::{
-        WORK_BUDGET,
+        Loose, WORK_BUDGET,
         outbid::{Hurry, Wait, Why, patience},
     },
     session::{Action, Event, journal::PreparedSend, tests::bitcoin_swap::bitcoin_agreement},
@@ -232,7 +232,7 @@ fn receive_waits(swap: &Swap, role: Role, pays: u64) -> String {
         "momentumHeight": 90, "momentumHash": "ab".repeat(32), "momentumTimestamp": 5}});
     let receive = json!({"hash": hash, "height": 5, "blockType": 3, "address": own,
         "previousHash": below, "fusedPlasma": pays, "difficulty": 0, "basePlasma": 21_000,
-        "confirmationDetail": null});
+        "toAddress": own, "fromBlockHash": "5c".repeat(32), "confirmationDetail": null});
     let mut node = swap.node.lock().unwrap();
     node.fused = Some(1_000_000);
     node.blocks.insert(below.clone(), confirmed);
@@ -267,6 +267,61 @@ fn a_bid_takes_the_place_of_the_lowest_block_that_waits() {
         assert_eq!(bid["previousHash"], confirmed);
         assert_eq!(hash_of(bid), last_send(&party).hash);
         assert_eq!((fused(bid), &bid["difficulty"]), (pays, &json!(0)));
+    }
+}
+
+/// The receive below a send that the session wants is not signed again: a bid
+/// for the send takes its place.
+#[test]
+fn a_receive_leaves_the_lowest_place_to_a_send_that_is_wanted() {
+    let swap = swap();
+    let own = account(&swap, Role::Bob);
+    receive_waits(&swap, Role::Bob, 45_000);
+    let (mut bob, at) = create_waits(&swap);
+    let before = chain_of(&swap.node, &own);
+    assert_eq!(before.len(), 3);
+    let mut receive = Loose {
+        held_at: Some(50),
+        ..Loose::new([0x5b; 32])
+    };
+    bob.again(&mut receive, "receive", at + 1).unwrap();
+    assert_eq!(chain_of(&swap.node, &own), before);
+    // It is, once the send is not there.
+    {
+        let mut node = swap.node.lock().unwrap();
+        node.pool.pop();
+        node.frontiers.insert(own.clone(), before[1].clone());
+    }
+    bob.again(&mut receive, "receive", at + 1).unwrap();
+    let after = chain_of(&swap.node, &own);
+    assert_eq!((after.len(), &after[1]["blockType"]), (2, &json!(3)));
+    assert_eq!(hash_of(&after[1]), receive.hash);
+    assert_ne!(receive.hash, [0x5b; 32]);
+}
+
+/// While the session runs, a receive that momentums pass over pays more only
+/// if that takes no proof of work.
+#[test]
+fn a_receive_asks_for_no_work_while_the_session_runs() {
+    for (fused, again) in [(45_000, false), (80_000, true)] {
+        let swap = swap();
+        let own = account(&swap, Role::Bob);
+        receive_waits(&swap, Role::Bob, 45_000);
+        momentums_fill(&swap);
+        {
+            let mut node = swap.node.lock().unwrap();
+            (node.fused, node.pool_only) = (Some(fused), true);
+            node.now = swap.early() as u64;
+        }
+        let mut bob = swap.start(Role::Bob).unwrap();
+        let mut receive = Loose {
+            held_at: Some(50),
+            ..Loose::new([0x5b; 32])
+        };
+        bob.again(&mut receive, "receive", swap.early()).unwrap();
+        assert_eq!(receive.hash != [0x5b; 32], again);
+        let top = chain_of(&swap.node, &own).pop().unwrap();
+        assert_eq!((hash_of(&top), difficulty(&top)), (receive.hash, 0));
     }
 }
 

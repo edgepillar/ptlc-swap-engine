@@ -1,0 +1,128 @@
+{
+ "stages": [
+  "--lib -- world:: fake_node::outbid",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "WY1 bitcoin locked without a trial",
+   "file": "src/runtime/outbid.rs",
+   "old": "            && (intent != Intent::FundBitcoin || self.gets_into_the_chain(intent, now)?))\n",
+   "new": "        )\n"
+  },
+  {
+   "id": "WY2 t shown without a trial",
+   "file": "src/runtime/trial.rs",
+   "old": "        Ok(!shows || self.gets_into_the_chain(Intent::UnlockShort, now)?)\n",
+   "new": "        Ok(shows || !shows)\n"
+  },
+  {
+   "id": "WY3 a trial once t is out",
+   "file": "src/runtime/trial.rs",
+   "old": " && !self.session().revealed();\n",
+   "new": ";\n"
+  },
+  {
+   "id": "WY4 an Unlock that never left goes out unasked",
+   "file": "src/runtime.rs",
+   "old": "(commits && !self.may_lock(intent, now)? || !self.may_show_t(publish, now)?)",
+   "new": "commits\n            && !self.may_lock(intent, now)?"
+  },
+  {
+   "id": "WY5 a block that vouches for good",
+   "file": "src/runtime/trial.rs",
+   "old": "        let most = if journaled { FRESH } else { FRESH.min(ran) };\n",
+   "new": "        let most = if journaled { i64::MAX } else { ran };\n"
+  },
+  {
+   "id": "WY6 a block from before the start that vouches for a new step",
+   "file": "src/runtime/trial.rs",
+   "old": "        let most = if journaled { FRESH } else { FRESH.min(ran) };\n",
+   "new": "        let most = FRESH;\n"
+  },
+  {
+   "id": "WY7 a journaled Unlock that waits for a trial of this process",
+   "file": "src/runtime/trial.rs",
+   "old": "        let most = if journaled { FRESH } else { FRESH.min(ran) };\n",
+   "new": "        let most = FRESH.min(ran);\n"
+  },
+  {
+   "id": "WY8 a trial on top of a block that waits",
+   "file": "src/runtime/trial.rs",
+   "old": "        if let Some(lowest) = waiting.blocks().first() {\n",
+   "new": "        if let Some(lowest) = waiting.blocks().first()\n            && self.way.trial.is_some()\n        {\n"
+  },
+  {
+   "id": "WY9 a trial that is never signed again",
+   "file": "src/runtime/trial.rs",
+   "old": "            let again = self.again(&mut trial, \"trial\", now);\n",
+   "new": "            let again = Ok::<(), RuntimeError>(());\n"
+  },
+  {
+   "id": "WY10 a trial right after one that the node refused",
+   "file": "src/runtime/trial.rs",
+   "old": "            if trial.misses < REPLACE_AFTER {\n",
+   "new": "            if false {\n"
+  },
+  {
+   "id": "WY11 a refused trial that is not noted",
+   "file": "src/runtime/trial.rs",
+   "old": "        self.way.trial = Some(Loose::new(block.hash()));\n",
+   "new": ""
+  },
+  {
+   "id": "WY12 a trial that moves something",
+   "file": "src/runtime/trial.rs",
+   "old": "    Template::send(position, own, [0; 32], ZNN, Vec::new())\n",
+   "new": "    Template::send(position, own, crate::nom::amount_from_u128(1), ZNN, Vec::new())\n"
+  },
+  {
+   "id": "WY13 no word of the peers",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if momentums >= OUTBID_AFTER {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "WY14 word of the peers at once",
+   "file": "src/runtime/outbid.rs",
+   "old": "        if momentums >= OUTBID_AFTER {\n",
+   "new": "        if true {\n"
+  },
+  {
+   "id": "WY15 a wait that counts from the last block of a send",
+   "file": "src/runtime.rs",
+   "old": "                first: attempt.first,\n",
+   "new": ""
+  },
+  {
+   "id": "WY16 a wait that counts on over a momentum that had the send",
+   "file": "src/runtime.rs",
+   "old": "                    let first = self.attempt(intent, hash).first.take();\n",
+   "new": "                    let first = self.attempt(intent, hash).first;\n"
+  },
+  {
+   "id": "WY17 a block that waited for long vouches",
+   "file": "src/runtime/trial.rs",
+   "old": "        if self.way.slow == Some(taken.momentum_height) {\n            return Ok(false);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "WY18 a wait that counts from the last trial signed",
+   "file": "src/runtime/outbid.rs",
+   "old": "            first: loose.first,\n",
+   "new": ""
+  },
+  {
+   "id": "WY19 a trial whose wait is not looked at",
+   "file": "src/runtime/trial.rs",
+   "old": "            self.note_wait(trial.first, taken);\n",
+   "new": "            let _ = trial;\n"
+  },
+  {
+   "id": "WY20 a send whose wait is not looked at",
+   "file": "src/runtime.rs",
+   "old": "                    let first = self.attempt(intent, hash).first.take();\n                    self.note_wait(first, taken);\n",
+   "new": "                    let _ = taken;\n                    self.attempt(intent, hash).first = None;\n"
+  }
+ ]
+}

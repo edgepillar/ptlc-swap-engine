@@ -43,6 +43,7 @@ mod outbid;
 mod relay;
 mod removal;
 pub mod tcp;
+mod trial;
 
 use std::{
     collections::HashMap,
@@ -135,10 +136,10 @@ enum Delivery {
     Failed,
 }
 
-/// The block that receives a payout, which is not journaled: a send can be
-/// received only once.
+/// A block of ours that is not journaled, since a second one in its place
+/// changes nothing: the receive of a payout, or a [`trial`].
 #[derive(Clone, Copy, Debug)]
-struct Receiving {
+struct Loose {
     hash: Hash,
     /// Rounds in a row in which the node did not hold it.
     misses: u32,
@@ -147,15 +148,19 @@ struct Receiving {
     held_at: Option<u64>,
     /// How many blocks in a row paid only a little more than the one before.
     offers: u32,
+    /// The chain's height when the node was first seen to hold it, or one whose
+    /// place it took.
+    first: Option<u64>,
 }
 
-impl Receiving {
+impl Loose {
     fn new(hash: Hash) -> Self {
         Self {
             hash,
             misses: 0,
             held_at: None,
             offers: 0,
+            first: None,
         }
     }
 }
@@ -186,6 +191,9 @@ struct Attempt {
     /// them, also those that the node refused. This count outlives the block,
     /// unless the node has dropped it.
     offers: u32,
+    /// The chain's height when the node was first seen to hold a block of this
+    /// send since a momentum last had one. This outlives the block.
+    first: Option<u64>,
 }
 
 impl Attempt {
@@ -200,6 +208,7 @@ impl Attempt {
             held_at: None,
             refused_bids: 0,
             offers: 0,
+            first: None,
         }
     }
 
@@ -529,7 +538,9 @@ pub struct Runtime<T: Transport> {
     /// while it stays within the depth searched.
     scanned: HashMap<(bitcoin::OutPoint, bitcoin::BlockHash), ScannedBlock>,
     /// The receive of a payout, until the payout is in.
-    receiving: Option<Receiving>,
+    receiving: Option<Loose>,
+    /// Whether blocks get from this party's node into the chain.
+    way: trial::Way,
     /// The wallet's change output that this run's bump children pay.
     /// Children of one spend replace one another, so at most one of them
     /// confirms; a child the node refuses does not take another address
@@ -736,6 +747,7 @@ impl<T: Transport> Runtime<T> {
             work_left: WORK_BUDGET,
             work_budget: WORK_BUDGET,
             receiving: None,
+            way: trial::Way::default(),
             bump_output: None,
             climb: None,
             headers: Vec::new(),
@@ -992,6 +1004,10 @@ impl<T: Transport> Runtime<T> {
                 // and a recheck after the session, can tell whether the
                 // send still has it.
                 self.note_momentum(&hash, block.as_ref())?;
+                if let Some(taken) = block.as_ref().and_then(|block| block.confirmation) {
+                    let first = self.attempt(intent, hash).first.take();
+                    self.note_wait(first, taken);
+                }
                 match block.and_then(|block| block.confirmation) {
                     Some(confirmation) if confirmation.confirmations >= required => {
                         self.notes.push(format!("{intent:?} confirmed"));
@@ -1960,7 +1976,7 @@ impl<T: Transport> Runtime<T> {
                     let known = self.nodes.bitcoin()?.transaction_depth(&send.hash)?;
                     // Another transaction in its place keeps it out for good.
                     if known.is_none()
-                        && (self.funding_was_replaced(&send.hash) || !self.may_lock(intent)?)
+                        && (self.funding_was_replaced(&send.hash) || !self.may_lock(intent, now)?)
                     {
                         return Ok(false);
                     }
@@ -1991,10 +2007,10 @@ impl<T: Transport> Runtime<T> {
             }
             return self.republish_or_replace(publish, &send, commits, now);
         }
-        if self.reorganization_holds(publish)? {
+        if self.reorganization_holds(publish)? || !self.may_show_t(publish, now)? {
             return Ok(false);
         }
-        if commits && !self.may_lock(intent)? {
+        if commits && !self.may_lock(intent, now)? {
             return Ok(false);
         }
         if on_bitcoin(intent) {
@@ -2121,7 +2137,9 @@ impl<T: Transport> Runtime<T> {
         if held.is_none() && !pays_back && self.reorganization_holds(publish)? {
             return Ok(false);
         }
-        if held.is_none() && commits && !self.may_lock(intent)? {
+        if held.is_none()
+            && (commits && !self.may_lock(intent, now)? || !self.may_show_t(publish, now)?)
+        {
             return Ok(false);
         }
         let refused = self.attempt(intent, old).refused;
@@ -2255,6 +2273,7 @@ impl<T: Transport> Runtime<T> {
             *attempt = Attempt {
                 refused_bids: attempt.refused_bids,
                 offers: attempt.offers,
+                first: attempt.first,
                 ..Attempt::new(intent, block)
             };
         }
@@ -2447,7 +2466,7 @@ impl<T: Transport> Runtime<T> {
         let was_deep = self.watch.blocks.iter().any(|deep| deep.txid == *txid);
         if !was_deep
             && (self.nodes_answer(now).is_err()
-                || !matches!(self.may_lock(Intent::FundBitcoin), Ok(true)))
+                || !matches!(self.may_lock(Intent::FundBitcoin, now), Ok(true)))
         {
             return;
         }
@@ -2995,13 +3014,16 @@ impl<T: Transport> Runtime<T> {
                 }
                 // `getAccountBlockByHash` reads only confirmed blocks.
                 None if self.pooled(|block| block.hash == hash)?.is_some() => {
-                    self.receive_again(receiving, now)?;
+                    let mut waits = receiving;
+                    let again = self.again(&mut waits, "receive", now);
+                    self.receiving = Some(waits);
+                    again?;
                     return Ok(true);
                 }
                 // As with a refused send, give the node a few rounds before
                 // signing the receive again on the current frontier.
                 None if receiving.misses + 1 < REPLACE_AFTER => {
-                    self.receiving = Some(Receiving {
+                    self.receiving = Some(Loose {
                         misses: receiving.misses + 1,
                         ..receiving
                     });
@@ -3067,7 +3089,7 @@ impl<T: Transport> Runtime<T> {
         // the node links a send to its receive only once a momentum holds
         // both. Wait for it rather than sign a second one.
         if let Some(pending) = self.receive_in_pool(&from)? {
-            self.receiving = Some(Receiving::new(pending));
+            self.receiving = Some(Loose::new(pending));
             return Ok(true);
         }
         if !self.ready_to_prepare(None)? {
@@ -3080,7 +3102,7 @@ impl<T: Transport> Runtime<T> {
         )?;
         debug_assert_eq!(block.template().block_type, USER_RECEIVE);
         self.nodes.nom()?.publish(&block)?;
-        self.receiving = Some(Receiving::new(block.hash()));
+        self.receiving = Some(Loose::new(block.hash()));
         self.notes
             .push(format!("receiving payout {}", short(&from)));
         Ok(true)

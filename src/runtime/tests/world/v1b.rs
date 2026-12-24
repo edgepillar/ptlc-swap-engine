@@ -7,7 +7,7 @@ use ::bitcoin::{
 
 use super::{
     nom::End,
-    v1a::{CALM, CONFIRM, Outcome, SKEW, TROUBLE, number, some_role, sweep, trouble},
+    v1a::{CALM, CONFIRM, Outcome, SKEW, TROUBLE, lonely, number, some_role, sweep, trouble},
     *,
 };
 use crate::{
@@ -164,6 +164,7 @@ fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, [bool; 2]) {
     });
     let quick = expiry - CONFIRM - SKEW - TROUBLE;
     let pillars = rng.range(2, 4) as usize;
+    let lonely = lonely(rng, expiry, end);
     let dearest = [5, 60, 150][rng.range(0, 2) as usize];
     // The agreed fee pays six sat/vB for a claim or a refund. Where a block can
     // cost more, a party needs a bump.
@@ -186,6 +187,9 @@ fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, [bool; 2]) {
         }),
         pillars,
         near: [0, 1].map(|_| rng.range(1, pillars as i64) as usize),
+        neighbors: rng.one_in(2),
+        lonely,
+        no_trials: number("PTLC_WORLD_NO_TRIALS", 0) == 1,
         fused: [0, 1].map(|_| [0, 100, 2_000, 2_000][rng.range(0, 3) as usize]),
         hashes: [0, 1].map(|_| rng.range(20_000, 60_000) as u64),
         ahead: [0, 1].map(|_| rng.range(-SKEW, SKEW)),
@@ -243,7 +247,7 @@ impl Run {
 
 /// What is wrong with how the run ended for a party that was there, if
 /// anything is.
-fn wrong(run: &Run, role: Role) -> Option<String> {
+pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
     let ends = run.ends();
     let account = run.world.borrow_mut().party(role).account;
     let waiting = run
@@ -323,9 +327,15 @@ fn tell_one_bitcoin_swap() {
 
 /// A swap in which nothing goes wrong. A place in a block costs so many sat/vB,
 /// which is more than the agreed fee pays from seven on.
-fn quiet(price: i64) -> Run {
+pub(super) fn quiet(price: i64) -> Run {
+    quiet_with(price, 2)
+}
+
+/// The same, with so many confirmations for a send on NoM.
+pub(super) fn quiet_with(price: i64, confirmations: u64) -> Run {
     Run::new(1, false, |rng, keys| {
-        let agreement = agreement(rng, keys);
+        let mut agreement = agreement(rng, keys);
+        agreement.confirmations = confirmations;
         let bump = Bump {
             after: 60,
             feerate: 2,
@@ -342,6 +352,9 @@ fn quiet(price: i64) -> Run {
             }),
             pillars: 3,
             near: [3, 3],
+            neighbors: false,
+            lonely: None,
+            no_trials: false,
             fused: [2_000, 2_000],
             hashes: [20_000, 20_000],
             ahead: [0, 0],

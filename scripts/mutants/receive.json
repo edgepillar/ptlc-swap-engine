@@ -25,32 +25,32 @@
   {
    "id": "RC4 a receive that is never signed again",
    "file": "src/runtime.rs",
-   "old": "                    self.receive_again(receiving, now)?;\n",
-   "new": ""
+   "old": "                    let again = self.again(&mut waits, \"receive\", now);\n",
+   "new": "                    let again = Ok::<(), RuntimeError>(());\n"
   },
   {
    "id": "RC5 a waiting receive offered again and again",
    "file": "src/runtime/outbid.rs",
-   "old": "            Why::Stuck => receiving.offers + 1,\n",
+   "old": "            Why::Stuck => loose.offers + 1,\n",
    "new": "            Why::Stuck => 0,\n"
   },
   {
-   "id": "RC6 a receive signed again below a send",
+   "id": "RC6 a receive in the place of a send that is wanted",
    "file": "src/runtime/outbid.rs",
-   "old": "        payouts.all(|payout| payout.is_some()).then_some(lowest)\n",
-   "new": "        Some(lowest)\n"
+   "old": "        if self.bidder(&waiting).is_some() {\n            return Ok(());\n        }\n",
+   "new": ""
   },
   {
-   "id": "RC7 a receive in a send's place",
+   "id": "RC7 a call of the contract taken for a trial",
    "file": "src/runtime/outbid.rs",
-   "old": "            (block.block_type == USER_RECEIVE).then_some(from)\n",
-   "new": "            Some(from)\n"
+   "old": "                _ => (block.to_address == own).then_some(None),\n",
+   "new": "                _ => Some(None),\n"
   },
   {
    "id": "RC8 the plasma of the waiting receive left out",
    "file": "src/runtime/outbid.rs",
-   "old": "        let available = quote.available.saturating_add(waiting.fused().unwrap_or(0));\n        let payment = match why {",
-   "new": "        let available = quote.available;\n        let payment = match why {"
+   "old": "        let available = quote.available.saturating_add(waiting.fused().unwrap_or(0));\n        // While",
+   "new": "        let available = quote.available;\n        // While"
   },
   {
    "id": "RC9 a little more for a receive that is outpaid",
@@ -61,14 +61,26 @@
   {
    "id": "RC10 a refused receive tried again at once",
    "file": "src/runtime/outbid.rs",
-   "old": "            held_at: Some(head.height),\n            offers,\n            ..receiving\n",
-   "new": "            ..receiving\n"
+   "old": "        loose.held_at = Some(head.height);\n",
+   "new": ""
   },
   {
    "id": "RC11 a receive counted from the first round of the process",
    "file": "src/runtime/outbid.rs",
-   "old": "            misses: 0,\n            held_at: since,\n            ..receiving\n",
-   "new": "            misses: 0,\n            ..receiving\n"
+   "old": "        loose.held_at = since;\n",
+   "new": ""
+  },
+  {
+   "id": "RC12 a receive that waits for a call that nobody wants",
+   "file": "src/runtime/outbid.rs",
+   "old": "        self.blocks.iter().find_map(|block| {\n",
+   "new": "        self.blocks.iter().take(1).find_map(|block| {\n"
+  },
+  {
+   "id": "RC13 a receive that searches for work while the session runs",
+   "file": "src/runtime/outbid.rs",
+   "old": "            false => 0,\n        };\n        let payment = match why {",
+   "new": "            false => most_work(false),\n        };\n        let payment = match why {"
   }
  ]
 }

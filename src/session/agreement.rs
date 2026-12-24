@@ -35,7 +35,7 @@ const MOST_LAG: u64 = 5 * 60;
 /// node that is behind.
 const MOST_SKEW: u64 = 60;
 /// Seconds from one momentum to the next.
-const MOMENTUM: u64 = 10;
+pub(crate) const MOMENTUM: u64 = 10;
 
 /// One party's public identity and NoM account.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -713,13 +713,9 @@ impl Terms {
     /// before a rule was made is still carried to its end.
     pub fn validate_new(&self) -> Result<(), AgreementError> {
         self.validate()?;
-        let confirm = match self {
-            Self::V1a(agreement) => agreement.timing.confirm,
-            Self::V1b(agreement) => agreement.timing.confirm,
-        };
         // An entry counts once its Create has all its confirmations. Bob
         // could otherwise reclaim his only long after his limits say.
-        if confirm < MOMENTUM * self.confirmations() {
+        if self.confirm() < MOMENTUM * self.confirmations() {
             return Err(AgreementError::Confirm);
         }
         // Neither party's engine signs a spend that pays back into the swap.
@@ -769,6 +765,14 @@ impl Terms {
         match self {
             Self::V1a(agreement) => &agreement.genesis,
             Self::V1b(agreement) => &agreement.genesis,
+        }
+    }
+
+    /// Within how many seconds a NoM send has its confirmations.
+    pub fn confirm(&self) -> u64 {
+        match self {
+            Self::V1a(agreement) => agreement.timing.confirm,
+            Self::V1b(agreement) => agreement.timing.confirm,
         }
     }
 

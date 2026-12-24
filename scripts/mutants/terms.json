@@ -7,7 +7,7 @@
   {
    "id": "TR1 a confirm too short for the confirmations",
    "file": "src/session/agreement.rs",
-   "old": "if confirm < MOMENTUM * self.confirmations() {",
+   "old": "if self.confirm() < MOMENTUM * self.confirmations() {",
    "new": "if false {"
   },
   {

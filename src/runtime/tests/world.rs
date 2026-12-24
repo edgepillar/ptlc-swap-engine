@@ -13,6 +13,7 @@
 
 mod bitcoin;
 mod nom;
+mod trial;
 mod v1a;
 mod v1b;
 
@@ -73,6 +74,9 @@ enum Fault {
     NodeStops(Role),
     /// The party's node loses every peer.
     NodeCutOff(Role),
+    /// The party's node loses every peer that is a pillar. It still follows the
+    /// chain, but its blocks get nowhere.
+    NoPillar(Role),
     /// The nodes split into two sides with a pillar each: one has the
     /// parties' nodes that are named.
     Split {
@@ -100,8 +104,8 @@ enum Fault {
 enum When {
     /// So many milliseconds after the calm.
     Later(i64),
-    /// So many milliseconds after the party's node takes its next new block
-    /// but `skip`. That is when it matters most.
+    /// So many milliseconds after the party's node takes its next new call of
+    /// the contract but `skip`. That is when it matters most.
     Publishes { role: Role, skip: u32, after: i64 },
 }
 
@@ -130,8 +134,15 @@ struct Plan {
     terms: Terms,
     bitcoin: Option<BitcoinPlan>,
     pillars: usize,
-    /// To how many pillars each party's node is connected.
+    /// To how many pillars each party's node is connected. Another node that
+    /// is no pillar is a peer of both.
     near: [usize; 2],
+    /// Whether the parties' nodes are peers of each other.
+    neighbors: bool,
+    /// When Alice's node has no pillar for a peer for long, in milliseconds.
+    lonely: Option<(i64, i64)>,
+    /// Whether the parties do without trials of the way into the chain.
+    no_trials: bool,
     /// The plasma of the QSR fused for each party.
     fused: [u64; 2],
     /// How many hashes a second each party finds.
@@ -176,9 +187,14 @@ struct Party {
     leaves: Option<(When, i64)>,
     /// Its process does not start before then, in milliseconds.
     back: i64,
+    /// Its process is killed right when its node takes its Unlock.
+    dies_unlocking: bool,
+    /// The answers to what it publishes are lost.
+    muted: bool,
     /// Its Unlock is out and not confirmed.
     exposed: bool,
-    /// How many new blocks its node took, and when it took the last one.
+    /// How many new calls of the contract its node took, and when it took the
+    /// last one.
     published: u32,
     published_at: i64,
     /// How many milliseconds a call takes on its way there, and back.
@@ -210,6 +226,8 @@ struct World {
     before: u32,
     /// The faults that have begun or will begin, with their times.
     faults: Vec<(i64, i64, Fault, bool)>,
+    /// Whether Alice's node is without a pillar for long.
+    is_lonely: bool,
     rng: Rng,
     /// What happened, for a run that is looked at.
     story: Option<Vec<String>>,
@@ -283,10 +301,30 @@ impl World {
             .filter(|fault| fault.3)
             .map(|fault| fault.1);
         let trouble = self.faults.is_empty().then(|| self.trouble_at()).flatten();
-        begins.chain(ends).chain(trouble).min()
+        begins
+            .chain(ends)
+            .chain(trouble)
+            .chain(self.lonely_at())
+            .min()
+    }
+
+    /// When Alice's node loses its last pillar for long, or finds one again.
+    fn lonely_at(&self) -> Option<i64> {
+        let (from, until) = self.plan.lonely?;
+        Some(if self.is_lonely { until } else { from })
     }
 
     fn change(&mut self, at: i64) {
+        if self.lonely_at() == Some(at) {
+            self.is_lonely = !self.is_lonely;
+            if !self.is_lonely {
+                self.plan.lonely = None;
+            }
+            let lonely = self.is_lonely;
+            self.tell(|| format!("Alice's node is without a pillar: {lonely}"));
+            self.link();
+            return;
+        }
         if self.faults.is_empty() {
             let trouble = self.plan.troubles[self.trouble].clone();
             self.trouble += 1;
@@ -344,7 +382,7 @@ impl World {
                 let node = self.party(role).node;
                 self.nom.stop(node);
             }
-            Fault::NodeCutOff(_) | Fault::Split { .. } => {}
+            Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
             Fault::Slow(role, most) => self.party(role).calls_take = (1, most * 1_000),
             Fault::Lossy(role, one_in) => self.party(role).loses = one_in,
             Fault::Quiet => self.nom.missed = 1,
@@ -374,7 +412,7 @@ impl World {
                 let node = self.party(role).node;
                 self.nom.start(node);
             }
-            Fault::NodeCutOff(_) | Fault::Split { .. } => {}
+            Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
             Fault::Slow(role, _) => self.party(role).calls_take = QUICK,
             Fault::Lossy(role, _) => self.party(role).loses = NEVER,
             Fault::Quiet => self.nom.missed = NEVER,
@@ -392,29 +430,39 @@ impl World {
             let mut parties = PARTIES.into_iter();
             parties.find(|role| self.parties[*role as usize].node == node)
         };
+        let of = |role| owner(a) == Some(role) || owner(b) == Some(role);
+        let pillar = a.min(b) < self.plan.pillars;
         let begun = self.faults.iter().filter(|fault| fault.3);
-        begun.map(|fault| fault.2).any(|fault| match fault {
-            Fault::NodeCutOff(role) => owner(a) == Some(role) || owner(b) == Some(role),
-            Fault::Split { alice, bob } => {
-                // The first pillar is alone on its side, but for them.
-                let side = |node| match owner(node) {
-                    Some(Role::Alice) => alice,
-                    Some(Role::Bob) => bob,
-                    None => node == 0,
-                };
-                side(a) != side(b)
-            }
-            _ => false,
-        })
+        let lonely = self.is_lonely.then_some(Fault::NoPillar(Role::Alice));
+        begun
+            .map(|fault| fault.2)
+            .chain(lonely)
+            .any(|fault| match fault {
+                Fault::NodeCutOff(role) => of(role),
+                Fault::NoPillar(role) => of(role) && pillar,
+                Fault::Split { alice, bob } => {
+                    // The first pillar is alone on its side, but for them.
+                    let side = |node| match owner(node) {
+                        Some(Role::Alice) => alice,
+                        Some(Role::Bob) => bob,
+                        None => node == 0,
+                    };
+                    side(a) != side(b)
+                }
+                _ => false,
+            })
     }
 
     /// Connect the nodes that should be, and no others. The pillars all know
-    /// each other. A party's node has some of them for peers.
+    /// each other, and so does the node that is none. A party's node has some
+    /// of them for peers.
     fn link(&mut self) {
         let pillars = self.plan.pillars;
+        let observer = pillars + PARTIES.len();
         let mut links = Vec::new();
         for a in 0..pillars {
             links.extend((0..a).map(|b| (a, b)));
+            links.push((observer, a));
         }
         for role in PARTIES {
             let index = role as usize;
@@ -422,6 +470,10 @@ impl World {
             // Not the same ones for both.
             let near = (0..self.plan.near[index]).map(|near| (near + index) % pillars);
             links.extend(near.map(|pillar| (node, pillar)));
+            links.push((node, observer));
+        }
+        if self.plan.neighbors {
+            links.push((self.parties[0].node, self.parties[1].node));
         }
         for (a, b) in links {
             match self.apart(a, b) {
@@ -471,14 +523,39 @@ impl World {
         if !self.seen.insert(crate::rpc::as_hex(hash).unwrap()) {
             return;
         }
+        // A receive or a trial says nothing of how far the swap is.
+        let data = block["data"].as_str();
+        let Some(data) = data.and_then(|data| crate::rpc::decode64(data).ok()) else {
+            return;
+        };
         let now = self.now();
         let party = self.party(role);
         party.published += 1;
         party.published_at = now;
-        let data = block["data"]
-            .as_str()
-            .and_then(|data| crate::rpc::decode64(data).ok());
-        party.exposed |= data.is_some_and(|data| data.starts_with(&crate::nom::abi::UNLOCK));
+        let unlocks = data.starts_with(&crate::nom::abi::UNLOCK);
+        if unlocks && std::mem::take(&mut party.dies_unlocking) {
+            let (calls, after) = (0, true);
+            party.kill = Some(Kill { calls, after });
+        }
+        let first = unlocks && !party.exposed;
+        party.exposed |= unlocks;
+        // A block that a momentum took in the last ten minutes vouches for this
+        // one, also if it got to a pillar by luck. In the random runs, what she
+        // cannot know does not last.
+        let random = !self.plan.troubles.is_empty();
+        let vouched = role == Role::Alice && {
+            let account = self.party(role).account;
+            let taken = !self.nom.longest().ledger.chain(&account).is_empty();
+            taken && now - 1_000 * self.nom.confirmed_at(&account) < 700_000
+        };
+        if first
+            && random
+            && vouched
+            && self.is_lonely
+            && let Some((_, until)) = &mut self.plan.lonely
+        {
+            *until = (*until).min(now + 60_000);
+        }
     }
 }
 
@@ -536,7 +613,8 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         drop(at);
         kill();
     }
-    if at.rng.one_in(loses) {
+    let muted = method == "ledger.publishRawTransaction" && at.party(role).muted;
+    if at.rng.one_in(loses) || muted {
         return lost(&mut at);
     }
     let takes = at.rng.range(least, most);
@@ -653,7 +731,7 @@ impl Run {
         });
         let plan = plan(&mut rng, [&keys[0], &keys[1]]);
         let start = START * 1_000;
-        let nodes = plan.pillars + 2;
+        let nodes = plan.pillars + PARTIES.len() + 1;
         let mut nom = Nom::new(plan.pillars, nodes, start, Rng::new(rng.next()));
         let parties = PARTIES.map(|role| {
             let index = role as usize;
@@ -668,6 +746,8 @@ impl Run {
                 kill: None,
                 leaves: plan.away[index],
                 back: start,
+                dies_unlocking: false,
+                muted: false,
                 exposed: false,
                 published: 0,
                 published_at: start,
@@ -691,6 +771,7 @@ impl Run {
             calm_until: start,
             before: 0,
             faults: Vec::new(),
+            is_lonely: false,
             rng: Rng::new(rng.next()),
             story: story.then(Vec::new),
         };
@@ -745,6 +826,7 @@ impl Run {
                 if let Some(policy) = bumps.and_then(|bumps| bumps[index]) {
                     started.bump_spends(policy);
                 }
+                started.way.assumed = world.borrow().plan.no_trials;
                 runtime = Some(started);
                 Ok(None)
             }

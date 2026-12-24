@@ -101,7 +101,7 @@ Both can also be written or changed by hand. In the terms, tokens are 20 hexadec
  "timing": {"confirm": 40, "skew": 10, "alice_window": 90, "bob_window": 40}}
 ```
 
-`confirm` is the time that a NoM send gets to be confirmed: at least ten seconds for each of the `confirmations`. The other times have to grow with it: `alice_window` has to be longer than `confirm + skew`. With a `confirm` of half an hour, `E_short` is at least an hour and a half after Alice funds the long leg, and Bob needs a `lock_at_most` and an `answer_at_least` to match.
+`confirm` is the time that a NoM send gets to be confirmed: at least ten seconds for each of the `confirmations`. The 40 seconds of `--confirm` suit a devnet, where every pillar is a peer of every node. A node hands a block only to its own peers. So where only a few of the pillars are peers of a party's node, a block can wait for many momentums, and `confirm` has to allow for that: with one pillar in four, 80 seconds at least (`docs/SAFETY.md`, Known limitations). The other times have to grow with it: `alice_window` has to be longer than `confirm + skew`. With a `confirm` of half an hour, `E_short` is at least an hour and a half after Alice funds the long leg, and Bob needs a `lock_at_most` and an `answer_at_least` to match.
 
 Bob's limits are his own, from before any Offer arrives. They are measured against what the chain allows, not against what an honest Alice would do:
 - **`receive`.** What Bob takes in, with the least amount.
@@ -150,6 +150,8 @@ The session decides with the local clock. Two NoM sends also wait for the chain'
 - **Alice's Unlock.** Alice's Unlock reveals `t`. It goes out only while the chain is still before her unlock deadline, including after a restart. A local clock that runs behind therefore cannot publish it too late. Once her node has taken it, `t` is out: if a reorganization then drops the Unlock, she signs another one, until the chain reaches the expiry.
 
 The same clock shows whether the NoM node follows its chain. While its newest momentum is more than `confirm + skew` older than the local clock, or more than five minutes plus `skew` if `confirm` is longer (a `skew` of more than a minute counts as one), a party sends no Create, no Bitcoin funding and no first Unlock, and Bob does not tell Alice of his entry. The note says that the node's newest momentum is too old, or how old it is. Check that the node has peers and is synced, and that the local clock is right. Claims and refunds still go out, and so does a Reclaim once the node has reached the expiry.
+
+A node can follow the chain and still get no block into it: the peers that it hands a block to do not pass it on, so one of them has to be a pillar, and nothing shows which of them are. Alice therefore tries it before she locks bitcoin, and before she shows `t`, unless a momentum has taken a block of hers since `run` started and in the last ten minutes. `run` sends a block from her account to itself that moves nothing, notes `first a trial`, and goes on once a momentum has it, mostly after one or two. If that takes more than five minutes, or more than `confirm`, it sends another one. Leave room for that in `alice_window`. If three momentums have come and none has a block that the node holds, of a trial or of any send, `run` notes `no momentum has taken` it yet. Then connect the node to a pillar. Or stop `run` and start it again with the `--rpc` of another node: it signs the send again there.
 
 A reorganization can drop a send before it has the agreement's `confirmations`. The node then no longer holds the block, and publishing it again would not get it to the other nodes: go-zenon offers a block to a connected peer once. So `run` signs a new block for the same call and notes `replaced dropped`, with both hashes. At most one of the two can execute. If the old one turns up again, `run` says that the node holds it after all and goes on with it.
 
@@ -318,10 +320,12 @@ The script records each test binary's exit status beside its log. A suite passes
 
 `tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read. Each `devnet_swap.rs` scenario also checks the contract's receive order and confirming-momentum rule; see [the devnet assumptions](MVP_PLAN.md#devnet-assumptions).
 
-Three `devnet_swap.rs` scenarios split the devnet's five nodes in two and join them again. Each node gets routes that drop its packets to the other side, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between the sides has ended:
+Four `devnet_swap.rs` scenarios keep some of the devnet's five nodes apart and join them again. Each node gets routes that drop its packets to the others, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between them has ended. Three split the devnet in two:
 - **A reorganization drops Alice's Unlock.** Her node keeps one of the three pillars. That pillar confirms the Unlock and is then paused, so the other side gets ahead. Once her deadline has passed, the sides are joined, and her side rolls its momentums back.
 - **A deep reorganization takes both Creates away.** The parties' node keeps one pillar, which confirms both Creates as deep as agreed and is then paused. Alice's runtime stops before the sides are joined. Started again afterwards, it keeps her Unlock back.
 - **Alice's node is cut off.** It keeps no pillar, so its newest momentum grows old, and she holds her Unlock until the sides are joined.
+
+In the fourth, **no pillar is a peer of Alice's node**. It still follows the chain, through the node that is no pillar. Her trial gets into no momentum, and she keeps `t` until the nodes are joined.
 
 The routes and the pause end with the test, also when it fails. If a run is killed before that, start the devnet again.
 

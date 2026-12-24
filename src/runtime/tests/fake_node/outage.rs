@@ -182,14 +182,17 @@ impl Swap {
     /// Start `role` when its local clock reads `now`.
     pub(super) fn start_at(&self, role: Role, now: i64) -> Result<Runtime<Mailbox>, RuntimeError> {
         let folder = &self.folders[role as usize];
-        Runtime::new(
+        let mut runtime = Runtime::new(
             SessionJournal::open(folder).unwrap(),
             Keystore::open(folder).unwrap(),
             self.nom(),
             Some(self.bitcoin()),
             Mailbox::open(&self.mail, role).unwrap(),
             now,
-        )
+        )?;
+        // This node has no peers to hand a trial to.
+        runtime.way.assumed = true;
+        Ok(runtime)
     }
 
     pub(super) fn nom(&self) -> NomClient {
