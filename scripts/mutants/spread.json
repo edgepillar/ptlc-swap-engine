@@ -1,0 +1,87 @@
+{
+ "stages": [
+  "--lib -- world::further nom::tests::blocks_match",
+  "--bin ptlc-swap",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "SP1 blocks that go to no further node",
+   "file": "src/runtime.rs",
+   "old": "        self.spread();\n        match self.nodes.check(&self.terms) {\n",
+   "new": "        match self.nodes.check(&self.terms) {\n"
+  },
+  {
+   "id": "SP2 a further node that is asked again at once",
+   "file": "src/runtime/spread.rs",
+   "old": "has || self.silent.as_ref().is_some_and(lately) || !self.fits(terms)?",
+   "new": "has || !self.fits(terms)?"
+  },
+  {
+   "id": "SP3 a block given again each round",
+   "file": "src/runtime/spread.rs",
+   "old": "        self.taken.push((hash, clock()));\n",
+   "new": ""
+  },
+  {
+   "id": "SP4 a block given once for good",
+   "file": "src/runtime/spread.rs",
+   "old": "        self.taken.retain(|(_, at)| lately(at));\n",
+   "new": ""
+  },
+  {
+   "id": "SP5 a node on another chain gets blocks",
+   "file": "src/runtime/spread.rs",
+   "old": " || !self.fits(terms)? {\n",
+   "new": " {\n"
+  },
+  {
+   "id": "SP6 a party starts with a node on another chain",
+   "file": "src/runtime/spread.rs",
+   "old": "                checked => _ = checked?,\n",
+   "new": "                _ => {}\n"
+  },
+  {
+   "id": "SP7 a node that said no is asked for its chain again",
+   "file": "src/runtime/spread.rs",
+   "old": "            _ => self.fits = Some(checked.is_ok()),\n",
+   "new": "            _ => self.fits = checked.is_ok().then_some(true),\n"
+  },
+  {
+   "id": "SP8 a node that refused a block is left alone",
+   "file": "src/runtime/spread.rs",
+   "old": "        if given.is_err() && !refuses || since(started) > SLOW {\n",
+   "new": "        if given.is_err() || since(started) > SLOW {\n"
+  },
+  {
+   "id": "SP9 a block with what the node added",
+   "file": "src/nom/block.rs",
+   "old": "    for added in [\"token\", \"confirmationDetail\", \"pairedAccountBlock\"] {\n        block.remove(added);\n    }\n",
+   "new": ""
+  },
+  {
+   "id": "SP10 any number of further nodes",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    if urls.len() > spread::MOST {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "SP11 a digest too many",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    match pins.next() {\n        Some(_) => Err(\"--also-rpc-pin has more digests than --also-rpc has https:// URLs\".into()),\n        None => Ok(nodes),\n    }\n",
+   "new": "    Ok(nodes)\n"
+  },
+  {
+   "id": "SP12 a slow node asked in each round",
+   "file": "src/runtime/spread.rs",
+   "old": "        if given.is_err() && !refuses || since(started) > SLOW {\n",
+   "new": "        if given.is_err() && !refuses {\n"
+  },
+  {
+   "id": "SP13 each refusal is noted",
+   "file": "src/runtime/spread.rs",
+   "old": "        if refuses && self.refused.replace(hash) != Some(hash) {\n            return Ok(());\n        }\n",
+   "new": ""
+  }
+ ]
+}

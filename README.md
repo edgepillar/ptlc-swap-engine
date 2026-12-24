@@ -40,7 +40,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 - **It trusts no counterparty.** It checks every entry, transaction and signature against the agreement before it acts on it.
 - **It survives crashes.** It journals each decision before it acts on it, so `ptlc-swap run` goes on where it was stopped. `ptlc-swap status` says at any time what comes next, and until when.
 - **It follows reorganizations.** Nothing counts before it has the agreed depth. When a reorganization drops a send, the party brings it back.
-- **It gets its sends confirmed.** It pays with fused plasma or proof of work, pays more when momentums are full, and can bump a slow Bitcoin claim or refund.
+- **It gets its sends confirmed.** It pays with fused plasma or proof of work, pays more when momentums are full, can give its blocks to several nodes, and can bump a slow Bitcoin claim or refund.
 - **It commits no funds while something is wrong,** such as a node that is behind, plasma that is too expensive, or a reorganization deeper than agreed. Alice also sees first that her blocks get into the chain, before she locks bitcoin and before she shows `t`.
 - **It runs where the parties are.** They exchange signed messages through a shared directory or over TCP. A build with the `tls` feature reaches remote nodes over TLS 1.3, and trusts one pinned certificate.
 
@@ -50,7 +50,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 - **A simulated world** runs whole swaps of both profiles between two real engines, on a model of the NoM network with its nodes, pillars and contract, and one of a Bitcoin network with a miner and a fee market. Processes are killed, nodes fail, branches lose and calls get lost, often several at once and when it matters most. Each pull request runs 6,000 swaps there.
 - **Live tests** run swaps on a go-zenon devnet and Bitcoin Core regtest every night, with nodes that fail, a devnet that splits, and momentums that are full.
 - **A kill harness** kills each party at every journal write of a swap and restarts it.
-- **Mutation sweeps** put 752 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left.
+- **Mutation sweeps** put 765 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left.
 
 None of this replaces an independent review.
 

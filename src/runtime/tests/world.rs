@@ -12,6 +12,7 @@
 //! after.
 
 mod bitcoin;
+mod further;
 mod nom;
 mod trial;
 mod v1a;
@@ -34,6 +35,7 @@ use super::super::{
     bump::Bump,
     keystore::{BitcoinOutput, Keystore},
     mailbox::Transport,
+    spread,
 };
 use crate::{
     btc::BitcoinClient,
@@ -117,6 +119,20 @@ struct Trouble {
     faults: Vec<(i64, i64, Fault)>,
 }
 
+/// How the node behaves that only gets the parties' blocks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum More {
+    Fine,
+    /// It does not answer.
+    Hangs,
+    /// Every answer takes this many milliseconds.
+    Slow(i64),
+    /// It is on another chain.
+    Elsewhere,
+    /// It takes no block.
+    Refuses,
+}
+
 /// The Bitcoin network of a v1b run.
 struct BitcoinPlan {
     /// How many seconds a block takes on average.
@@ -139,6 +155,8 @@ struct Plan {
     near: [usize; 2],
     /// Whether the parties' nodes are peers of each other.
     neighbors: bool,
+    /// Which parties give their blocks to the node that is no pillar too.
+    further: [bool; 2],
     /// When Alice's node has no pillar for a peer for long, in milliseconds.
     lonely: Option<(i64, i64)>,
     /// Whether the parties do without trials of the way into the chain.
@@ -217,6 +235,11 @@ struct World {
     /// it is lost.
     mail_takes: (i64, i64),
     no_mail: bool,
+    /// The node that only gets the parties' blocks, how it behaves, and how
+    /// many calls it got.
+    more_at: usize,
+    more: More,
+    asked: u32,
     /// Blocks that a party's node has taken.
     seen: HashSet<Hash>,
     /// The next trouble, and how many blocks its party had published before
@@ -559,7 +582,8 @@ impl World {
     }
 }
 
-/// Answer a request of a party to one of its nodes.
+/// Answer a request of a party to one of its nodes. `more` is the NoM node that
+/// only gets its blocks.
 fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpError> {
     let (party, chain) = host.trim_end_matches(DOMAIN).split_once('-').unwrap();
     let role = match party {
@@ -584,13 +608,28 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         at.pass(waits);
         Err(HttpError::Io(io::ErrorKind::TimedOut.into()))
     };
-    let (node, loses) = (at.party(role).node, at.party(role).loses);
+    let (own, loses) = (at.party(role).node, at.party(role).loses);
+    let node = match chain {
+        "more" => at.more_at,
+        _ => own,
+    };
     let up = match &at.bitcoin {
         Some(bitcoin) if chain == "btc" => bitcoin.is_up(role as usize),
         _ => at.nom.is_up(node),
     };
     if !up {
         return Err(HttpError::Connect(io::ErrorKind::ConnectionRefused.into()));
+    }
+    if chain == "more" {
+        at.asked += 1;
+        match at.more {
+            More::Hangs => {
+                at.pass(spread::LIMITS.connect_timeout.as_millis() as i64);
+                return Err(HttpError::Connect(io::ErrorKind::TimedOut.into()));
+            }
+            More::Slow(takes) => at.pass(takes),
+            More::Fine | More::Elsewhere | More::Refuses => {}
+        }
     }
     if at.rng.one_in(loses) {
         return lost(&mut at);
@@ -602,6 +641,16 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
             let outcome = at.nom.call(node, method, params);
             outcome.map_err(|why| (-32_000, why.to_owned()))
         }
+    };
+    let outcome = match (chain, at.more, method) {
+        ("more", More::Elsewhere, "ledger.getFrontierMomentum") => outcome.map(|mut head| {
+            head["chainIdentifier"] = json!(nom::CHAIN + 1);
+            head
+        }),
+        ("more", More::Refuses, "ledger.publishRawTransaction") => {
+            Err((-32_601, "not here".to_owned()))
+        }
+        _ => outcome,
     };
     if method == "ledger.publishRawTransaction" {
         match &outcome {
@@ -766,6 +815,9 @@ impl Run {
             posted: 0,
             mail_takes: (50, 3_000),
             no_mail: false,
+            more_at: nodes - 1,
+            more: More::Fine,
+            asked: 0,
             seen: HashSet::new(),
             trouble: 0,
             calm_until: start,
@@ -827,6 +879,10 @@ impl Run {
                     started.bump_spends(policy);
                 }
                 started.way.assumed = world.borrow().plan.no_trials;
+                if world.borrow().plan.further[index] {
+                    let more = NomClient::new(&url("more"), spread::LIMITS).unwrap();
+                    started.also_send_to(vec![more])?;
+                }
                 runtime = Some(started);
                 Ok(None)
             }

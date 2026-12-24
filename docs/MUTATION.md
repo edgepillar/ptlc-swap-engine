@@ -52,7 +52,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 25 | 23 | 25 | 0 | #176, #177 |
 | `receive` | The receive of a payout: when it is signed again and what it pays then, and until when the process stays for it | 13 | 12 | 13 | 0 | #179, #181 |
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 20 | 19 | 20 | 0 | #181 |
-| | | 752 | 566 | 739 | 13 | |
+| `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, and one that is slow, does not answer or refuses | 13 | 13 | 13 | 0 | #182 |
+| | | 765 | 579 | 752 | 13 | |
 
 ## What the sweeps found
 

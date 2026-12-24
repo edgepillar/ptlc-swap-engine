@@ -3,25 +3,25 @@
 use super::*;
 use crate::{nom::ZNN, session::LegEnd};
 
-const MINUTE: i64 = 60_000;
+pub(super) const MINUTE: i64 = 60_000;
 /// What a party says of the long and the short leg.
-const SETTLED: (LegEnd, LegEnd) = (LegEnd::Redeemed, LegEnd::Redeemed);
+pub(super) const SETTLED: (LegEnd, LegEnd) = (LegEnd::Redeemed, LegEnd::Redeemed);
 
 /// A party's node and account.
-fn place(run: &Run, role: Role) -> (usize, Address) {
+pub(super) fn place(run: &Run, role: Role) -> (usize, Address) {
     let mut world = run.world.borrow_mut();
     let party = world.party(role);
     (party.node, party.account)
 }
 
 /// How many blocks a party's account has at its node.
-fn blocks(run: &Run, role: Role) -> usize {
+pub(super) fn blocks(run: &Run, role: Role) -> usize {
     let (node, account) = place(run, role);
     run.world.borrow().nom.blocks(node, &account)
 }
 
 /// From now on, the party's node has no pillar for a peer, for so long.
-fn lose_the_pillars(run: &Run, role: Role, lasts: i64) {
+pub(super) fn lose_the_pillars(run: &Run, role: Role, lasts: i64) {
     let mut world = run.world.borrow_mut();
     let now = world.now();
     let fault = Fault::NoPillar(role);
@@ -30,16 +30,16 @@ fn lose_the_pillars(run: &Run, role: Role, lasts: i64) {
 }
 
 /// How many of Alice's notes say this.
-fn count(run: &Run, what: &str) -> usize {
+pub(super) fn count(run: &Run, what: &str) -> usize {
     let notes = run.processes[0].notes.iter();
     notes.filter(|note| note.contains(what)).count()
 }
 
-fn trials(run: &Run) -> usize {
+pub(super) fn trials(run: &Run) -> usize {
     count(run, "first a trial")
 }
 
-fn ended(run: &Run, role: Role) -> (LegEnd, LegEnd) {
+pub(super) fn ended(run: &Run, role: Role) -> (LegEnd, LegEnd) {
     let summary = run.processes[role as usize].finished.unwrap();
     (summary.long, summary.short)
 }

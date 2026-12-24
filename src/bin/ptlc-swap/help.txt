@@ -72,6 +72,11 @@ OPTIONS of run
   --for S                  Stop after S seconds even if it is not finished.
   --min-unlock-price N     Lock no funds until the party's NoM Unlock can pay N
                            times the least price of plasma.
+  --also-rpc URL,...       Give the party's NoM blocks to these nodes too, four
+                           at most. A block needs a pillar among the peers of
+                           one of the nodes that have it.
+  --also-rpc-pin SHA256,...
+                           As --rpc-pin, for each https URL in --also-rpc.
   --bump-feerate N         v1b: bump an own claim or refund that is slow, to N
                            sat/vB at least and to twice what has failed.
   --bump-after S           Let an offer stand for S seconds (600) and a block

@@ -161,6 +161,21 @@ fn blocks_match_go_zenon_bytes_hashes_signatures_and_json() {
             "{name}"
         );
         assert_eq!(&block.rpc_json(), rpc, "{name}");
+        // A node shows it with what it has filled in and added.
+        let mut shown = rpc.clone();
+        for (field, value) in [
+            ("basePlasma", json!(21_000)),
+            ("usedPlasma", json!(63_000)),
+            ("changesHash", json!("ab".repeat(32))),
+            ("token", json!({"name": "ZNN", "decimals": 8})),
+            ("confirmationDetail", json!({"numConfirmations": 1})),
+            ("pairedAccountBlock", json!(null)),
+        ] {
+            shown[field] = value;
+        }
+        let signed = super::block::signed_form(&shown.to_string()).unwrap();
+        let signed: Value = serde_json::from_slice(&signed).unwrap();
+        assert_eq!(&signed, rpc, "{name}");
     }
 }
 
