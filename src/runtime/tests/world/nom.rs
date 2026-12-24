@@ -408,6 +408,8 @@ pub(super) struct Momentum {
     pub(super) height: u64,
     /// In seconds.
     pub(super) time: i64,
+    /// The pillar that made it.
+    by: usize,
     blocks: Vec<Rc<Block>>,
     pub(super) prices: Prices,
     pub(super) ledger: Rc<Ledger>,
@@ -553,6 +555,12 @@ pub(super) struct Nom {
     pub(super) traffic: Traffic,
     /// The most momentums that a node gave up at once.
     pub(super) deepest: usize,
+    /// No branch that loses gets longer than this.
+    pub(super) longest_loser: usize,
+    /// While messages are late: the side of each node. What a node sends to the
+    /// other side arrives once this is over. The connections stay.
+    pub(super) late: Option<Vec<bool>>,
+    held: Vec<Event>,
     /// A node that refuses the receives of users, and how often it has.
     pub(super) no_loose: Option<usize>,
     pub(super) refused: u32,
@@ -567,6 +575,7 @@ impl Nom {
             previous: [0; 32],
             height: 1,
             time: now / 1_000,
+            by: 0,
             blocks: Vec::new(),
             prices: Prices {
                 fusion: LEAST,
@@ -594,6 +603,9 @@ impl Nom {
             missed: u64::MAX,
             traffic: Traffic::default(),
             deepest: 0,
+            longest_loser: usize::MAX,
+            late: None,
+            held: Vec::new(),
             no_loose: None,
             refused: 0,
         };
@@ -604,6 +616,23 @@ impl Nom {
     fn schedule(&mut self, at: i64, event: Event) {
         self.numbered += 1;
         self.events.insert((at, self.numbered), event);
+    }
+
+    fn waits(&self, event: &Event) -> bool {
+        let (Event::Blocks { to, from, .. } | Event::Momentum { to, from, .. }) = event else {
+            return false;
+        };
+        let sides = self.late.as_ref();
+        sides.is_some_and(|sides| sides[*to] != sides[*from])
+    }
+
+    /// The messages that were late arrive, in their order.
+    pub(super) fn catch_up(&mut self) {
+        self.late = None;
+        let at = self.now + self.rng.range(self.latency.0, self.latency.1);
+        for event in std::mem::take(&mut self.held) {
+            self.schedule(at, event);
+        }
     }
 
     /// Send something to another node.
@@ -620,6 +649,10 @@ impl Nom {
             }
             let ((at, _), event) = next.remove_entry();
             self.now = at;
+            if self.waits(&event) {
+                self.held.push(event);
+                continue;
+            }
             match event {
                 Event::Slot => {
                     self.slot(at);
@@ -775,9 +808,85 @@ impl Nom {
 
     fn slot(&mut self, at: i64) {
         let pillar = self.rng.range(0, self.pillars as i64 - 1) as usize;
-        if self.nodes[pillar].up && !self.rng.one_in(self.missed) {
+        let up = self.nodes[pillar].up && !self.rng.one_in(self.missed);
+        if up && !self.makes_a_loser_too_long(pillar) {
             self.produce(pillar, at / 1_000);
         }
+    }
+
+    /// Whether one more momentum of `pillar` leaves two branches, both of which
+    /// are longer than one that loses may be.
+    fn makes_a_loser_too_long(&self, pillar: usize) -> bool {
+        let own = &self.nodes[pillar].chain;
+        self.nodes[..self.pillars].iter().any(|other| {
+            let mut same = own.len().min(other.chain.len());
+            while own[same - 1].hash != other.chain[same - 1].hash {
+                same -= 1;
+            }
+            let branches = (own.len() + 1 - same, other.chain.len() - same);
+            branches.0.min(branches.1) > self.longest_loser
+        })
+    }
+
+    /// The time of the momentum of the longest chain at `height`, in seconds, or
+    /// of its newest one.
+    pub(super) fn time_at(&self, height: u64) -> i64 {
+        let mut at = self.longest();
+        while at.height > height {
+            at = &self.momentums[&at.previous];
+        }
+        at.time
+    }
+
+    /// The longest time between `from` and `until`, in seconds, in which none of
+    /// `pillars` made a momentum of the longest chain.
+    pub(super) fn longest_wait(&self, pillars: &[usize], from: i64, until: i64) -> i64 {
+        let mut at = self.longest();
+        let (mut next, mut longest) = (until, 0);
+        while at.time > from {
+            if at.time < until && pillars.contains(&at.by) {
+                longest = longest.max(next - at.time);
+                next = at.time;
+            }
+            at = &self.momentums[&at.previous];
+        }
+        longest.max(next - from)
+    }
+
+    /// At which height the longest chain has a call of `account` whose data
+    /// begins with `selector`, if it has one.
+    pub(super) fn called_at(&self, account: &Address, selector: &[u8]) -> Option<u64> {
+        let ledger = &self.longest().ledger;
+        let mut calls = ledger.chain(account).iter();
+        let call = calls.rfind(|block| block.data.starts_with(selector))?;
+        Some(ledger.confirmed[&call.hash])
+    }
+
+    /// The ledger of the longest chain without its newest momentums.
+    pub(super) fn below(&self, momentums: usize) -> Rc<Ledger> {
+        let mut at = self.longest();
+        for _ in 0..momentums {
+            at = self.momentums.get(&at.previous).unwrap_or(at);
+        }
+        Rc::clone(&at.ledger)
+    }
+
+    /// What `account` has won or lost of `token` in the longest chain.
+    pub(super) fn change(&self, account: &Address, token: TokenStandard) -> i128 {
+        let ledger = &self.longest().ledger;
+        let moved = ledger.chain(account).iter().map(|block| {
+            let (block, sign) = match block.receives() {
+                true => (ledger.find(&block.from).unwrap(), 1),
+                false => (block, -1),
+            };
+            let amount = i128::from_be_bytes(block.amount[16..].try_into().unwrap());
+            if block.token == token {
+                sign * amount
+            } else {
+                0
+            }
+        });
+        moved.sum()
     }
 
     /// `pillar` makes a momentum at `time`, and then the contract's receives.
@@ -855,6 +964,7 @@ impl Nom {
             previous: head.hash,
             height,
             time,
+            by: pillar,
             prices: prices.next(fused, work),
             ledger: match blocks.is_empty() {
                 true => Rc::clone(&head.ledger),

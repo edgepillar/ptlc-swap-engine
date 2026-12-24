@@ -240,6 +240,17 @@ impl Bitcoin {
         transactions.find(|tx| tx.input.iter().any(|input| input.previous_output == output))
     }
 
+    /// How many blocks deep the spend of `output` is at a party's node.
+    pub(super) fn depth_of_spend(&self, party: usize, output: OutPoint) -> Option<usize> {
+        let mut blocks = self.nodes[party].blocks.iter().rev();
+        let spends = |tx: &Transaction| {
+            let mut inputs = tx.input.iter();
+            inputs.any(|input| input.previous_output == output)
+        };
+        let above = blocks.position(|block| block.txdata.iter().any(spends))?;
+        Some(above + 1)
+    }
+
     pub(super) fn mined(&self, txid: &Txid) -> bool {
         self.nodes[MINER].mined(txid).is_some()
     }

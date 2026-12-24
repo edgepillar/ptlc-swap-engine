@@ -20,7 +20,7 @@ mod v1b;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::PathBuf,
@@ -40,10 +40,14 @@ use super::super::{
 use crate::{
     btc::BitcoinClient,
     http::{HttpError, Limits, Response},
-    nom::{Address, Hash, client::NomClient},
+    nom::{
+        Address, Hash,
+        abi::{self, PointType},
+        client::NomClient,
+    },
     peer::envelope::Envelope,
     session::{
-        Intent, Role, Summary,
+        Action, Intent, Role, Summary,
         agreement::{BitcoinNetwork, Terms},
         journal::SessionJournal,
         tests::{Rng, bitcoin_swap::x_only, directory},
@@ -51,7 +55,7 @@ use crate::{
     simulated::{self, DOMAIN},
 };
 use bitcoin::Bitcoin;
-use nom::Nom;
+use nom::{End, Nom};
 
 const GENESIS: Hash = [0x47; 32];
 /// When every world begins, in seconds.
@@ -85,6 +89,12 @@ enum Fault {
         alice: bool,
         bob: bool,
     },
+    /// The same, but the connections stay: what a node sends to the other side
+    /// arrives when this is over.
+    Late {
+        alice: bool,
+        bob: bool,
+    },
     /// The calls of a party take so many seconds at most.
     Slow(Role, i64),
     /// One call of a party in so many is lost, or its answer is.
@@ -106,8 +116,10 @@ enum Fault {
 enum When {
     /// So many milliseconds after the calm.
     Later(i64),
-    /// So many milliseconds after the party's node takes its next new call of
-    /// the contract but `skip`. That is when it matters most.
+    /// So many milliseconds after the party's NoM node takes its next new call
+    /// of the contract but `skip`, or its Bitcoin node a new funding, claim or
+    /// refund. That is when it matters most. If none comes for long
+    /// ([`Plan::patience`]), it begins all the same.
     Publishes { role: Role, skip: u32, after: i64 },
 }
 
@@ -157,10 +169,13 @@ struct Plan {
     neighbors: bool,
     /// Which parties give their blocks to the node that is no pillar too.
     further: [bool; 2],
-    /// When Alice's node has no pillar for a peer for long, in milliseconds.
-    lonely: Option<(i64, i64)>,
+    /// From when until when Alice's node has no pillar for a peer, or no peer at
+    /// all, in milliseconds. That lasts longer than any trouble.
+    lonely: Option<(i64, i64, Fault)>,
     /// Whether the parties do without trials of the way into the chain.
     no_trials: bool,
+    /// One slot in so many stays without a momentum.
+    missed: u64,
     /// The plasma of the QSR fused for each party.
     fused: [u64; 2],
     /// How many hashes a second each party finds.
@@ -170,6 +185,8 @@ struct Plan {
     /// How many seconds pass between two rounds of a party.
     poll: [i64; 2],
     troubles: Vec<Trouble>,
+    /// How many milliseconds a trouble waits for a party to publish something.
+    patience: i64,
     /// The times in which a party may have to be quick, in milliseconds, and
     /// how much calm follows a trouble that ends in one, or shortly before.
     careful: Vec<(i64, i64)>,
@@ -177,6 +194,13 @@ struct Plan {
     /// When each party stops for long, and when it comes back, in
     /// milliseconds.
     away: [Option<(When, i64)>; 2],
+    /// So many seconds before Bob's entry expires, someone else unlocks it with
+    /// Alice's witness, as she could do herself against her own rules. So Bob
+    /// learns `t` as late as he can. She sends no Unlock of her own then.
+    stranger: Option<i64>,
+    /// Which parties do not look after themselves: they are away when they
+    /// should not be.
+    careless: [bool; 2],
     /// Until when the world goes on at most, in seconds.
     end: i64,
 }
@@ -211,6 +235,8 @@ struct Party {
     muted: bool,
     /// Its Unlock is out and not confirmed.
     exposed: bool,
+    /// When its first Unlock went out.
+    unlocked_at: Option<i64>,
     /// How many new calls of the contract its node took, and when it took the
     /// last one.
     published: u32,
@@ -240,6 +266,15 @@ struct World {
     more_at: usize,
     more: More,
     asked: u32,
+    /// Whether Alice's first Unlock went out less than `confirm` before the
+    /// expiry.
+    shown_late: bool,
+    /// What someone else will unlock Bob's entry with ([`Plan::stranger`]), and
+    /// whether they have.
+    witness: Option<Vec<u8>>,
+    unlocked_by_other: bool,
+    /// What came to pass, each thing once.
+    events: BTreeSet<String>,
     /// Blocks that a party's node has taken.
     seen: HashSet<Hash>,
     /// The next trouble, and how many blocks its party had published before
@@ -249,7 +284,9 @@ struct World {
     before: u32,
     /// The faults that have begun or will begin, with their times.
     faults: Vec<(i64, i64, Fault, bool)>,
-    /// Whether Alice's node is without a pillar for long.
+    /// From when until when each trouble so far has lasted.
+    lasted: Vec<(i64, i64)>,
+    /// Whether [`Plan::lonely`] has begun.
     is_lonely: bool,
     rng: Rng,
     /// What happened, for a run that is looked at.
@@ -305,8 +342,10 @@ impl World {
             When::Later(after) => Some(self.calm_until + after),
             When::Publishes { role, skip, .. } => {
                 let party = &self.parties[role as usize];
-                let due = party.published > self.before + skip;
-                due.then_some(self.calm_until)
+                Some(match party.published > self.before + skip {
+                    true => self.calm_until,
+                    false => self.calm_until + self.plan.patience,
+                })
             }
         }
     }
@@ -331,20 +370,27 @@ impl World {
             .min()
     }
 
-    /// When Alice's node loses its last pillar for long, or finds one again.
+    /// When [`Plan::lonely`] begins, or ends if it has begun.
     fn lonely_at(&self) -> Option<i64> {
-        let (from, until) = self.plan.lonely?;
+        let (from, until, _) = self.plan.lonely?;
         Some(if self.is_lonely { until } else { from })
     }
 
     fn change(&mut self, at: i64) {
         if self.lonely_at() == Some(at) {
             self.is_lonely = !self.is_lonely;
-            if !self.is_lonely {
-                self.plan.lonely = None;
+            let exposed = self.parties[0].exposed;
+            match &mut self.plan.lonely {
+                // Her Unlock is out, and no trial could have told her.
+                Some((_, until, _)) if self.is_lonely && exposed => {
+                    *until = (*until).min(at + 60_000);
+                }
+                Some(_) if self.is_lonely => {}
+                over => *over = None,
             }
-            let lonely = self.is_lonely;
-            self.tell(|| format!("Alice's node is without a pillar: {lonely}"));
+            let lonely = self.plan.lonely;
+            self.tell(|| format!("Alice's node is lonely: {lonely:?}"));
+            self.happened("Alice's node was lonely");
             self.link();
             return;
         }
@@ -359,13 +405,16 @@ impl World {
             self.faults.extend(
                 faults.map(|(begin, end, fault)| (from + begin, from + end, *fault, false)),
             );
+            let until = trouble.faults.iter().map(|(_, end, _)| from + end);
+            self.lasted.push((from, until.max().unwrap()));
             return;
         }
         for index in 0..self.faults.len() {
             let (begins, ends, fault, begun) = self.faults[index];
             if !begun && begins <= at {
                 self.faults[index].3 = true;
-                if matches!(fault, Fault::Split { .. }) && !self.nom.agrees() {
+                let branches = matches!(fault, Fault::Split { .. } | Fault::Late { .. });
+                if branches && !self.nom.agrees() {
                     // The branches of the last one would only get longer.
                     self.faults[index].1 = at;
                     continue;
@@ -395,6 +444,9 @@ impl World {
     }
 
     fn begin(&mut self, fault: Fault, until: i64) {
+        let name = format!("{fault:?}");
+        let name = name.split([' ', '(']).next().unwrap();
+        self.happened(&format!("a trouble: {name}"));
         match fault {
             Fault::Kill { role, calls, after } => {
                 let party = self.party(role);
@@ -404,6 +456,10 @@ impl World {
             Fault::NodeStops(role) => {
                 let node = self.party(role).node;
                 self.nom.stop(node);
+            }
+            Fault::Late { alice, bob } => {
+                let nodes = 0..self.plan.pillars + PARTIES.len() + 1;
+                self.nom.late = Some(nodes.map(|node| self.side(node, alice, bob)).collect());
             }
             Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
             Fault::Slow(role, most) => self.party(role).calls_take = (1, most * 1_000),
@@ -435,10 +491,11 @@ impl World {
                 let node = self.party(role).node;
                 self.nom.start(node);
             }
+            Fault::Late { .. } => self.nom.catch_up(),
             Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
             Fault::Slow(role, _) => self.party(role).calls_take = QUICK,
             Fault::Lossy(role, _) => self.party(role).loses = NEVER,
-            Fault::Quiet => self.nom.missed = NEVER,
+            Fault::Quiet => self.nom.missed = self.plan.missed,
             Fault::Full(_) => self.nom.traffic = nom::Traffic::default(),
             Fault::NoMail => self.no_mail = false,
             Fault::BitcoinStops(role) | Fault::BitcoinCutOff(role) => {
@@ -447,31 +504,35 @@ impl World {
         }
     }
 
+    fn owner(&self, node: usize) -> Option<Role> {
+        let mut parties = PARTIES.into_iter();
+        parties.find(|role| self.parties[*role as usize].node == node)
+    }
+
+    /// On which side of a split a node is. The first pillar is alone on its
+    /// side, but for the parties' nodes that are named.
+    fn side(&self, node: usize, alice: bool, bob: bool) -> bool {
+        match self.owner(node) {
+            Some(Role::Alice) => alice,
+            Some(Role::Bob) => bob,
+            None => node == 0,
+        }
+    }
+
     /// Whether a fault keeps two nodes apart.
     fn apart(&self, a: usize, b: usize) -> bool {
-        let owner = |node: usize| {
-            let mut parties = PARTIES.into_iter();
-            parties.find(|role| self.parties[*role as usize].node == node)
-        };
-        let of = |role| owner(a) == Some(role) || owner(b) == Some(role);
+        let of = |role| self.owner(a) == Some(role) || self.owner(b) == Some(role);
         let pillar = a.min(b) < self.plan.pillars;
         let begun = self.faults.iter().filter(|fault| fault.3);
-        let lonely = self.is_lonely.then_some(Fault::NoPillar(Role::Alice));
+        let lonely = self.plan.lonely.filter(|_| self.is_lonely);
+        let lonely = lonely.map(|(_, _, fault)| fault);
         begun
             .map(|fault| fault.2)
             .chain(lonely)
             .any(|fault| match fault {
                 Fault::NodeCutOff(role) => of(role),
                 Fault::NoPillar(role) => of(role) && pillar,
-                Fault::Split { alice, bob } => {
-                    // The first pillar is alone on its side, but for them.
-                    let side = |node| match owner(node) {
-                        Some(Role::Alice) => alice,
-                        Some(Role::Bob) => bob,
-                        None => node == 0,
-                    };
-                    side(a) != side(b)
-                }
+                Fault::Split { alice, bob } => self.side(a, alice, bob) != self.side(b, alice, bob),
                 _ => false,
             })
     }
@@ -482,17 +543,16 @@ impl World {
     fn link(&mut self) {
         let pillars = self.plan.pillars;
         let observer = pillars + PARTIES.len();
+        let near = PARTIES.map(|role| self.pillars_near(role));
         let mut links = Vec::new();
         for a in 0..pillars {
             links.extend((0..a).map(|b| (a, b)));
             links.push((observer, a));
         }
         for role in PARTIES {
-            let index = role as usize;
-            let node = self.parties[index].node;
-            // Not the same ones for both.
-            let near = (0..self.plan.near[index]).map(|near| (near + index) % pillars);
-            links.extend(near.map(|pillar| (node, pillar)));
+            let node = self.parties[role as usize].node;
+            let near = near[role as usize].iter();
+            links.extend(near.map(|pillar| (node, *pillar)));
             links.push((node, observer));
         }
         if self.plan.neighbors {
@@ -519,6 +579,7 @@ impl World {
             && let Some((_, back)) = party.leaves.take_if(|(leaves, _)| due(*leaves))
         {
             party.back = party.back.max(back);
+            self.happened(&format!("{role:?} was away for long"));
             self.tell(|| {
                 format!(
                     "{role:?} leaves until {:.0}",
@@ -535,8 +596,25 @@ impl World {
             return false;
         }
         party.kill = None;
+        self.happened(&format!("{role:?} was killed"));
         self.tell(|| format!("{role:?} is killed"));
         true
+    }
+
+    /// A party's Bitcoin node took this transaction from it.
+    fn spent(&mut self, role: Role, transaction: &str) {
+        let transaction: ::bitcoin::Transaction =
+            ::bitcoin::consensus::encode::deserialize_hex(transaction).unwrap();
+        // A child of a claim or a refund spends an output that is no script's.
+        let bump = transaction.input[0].witness.len() == 1 && transaction.output.len() == 1;
+        let txid = ::bitcoin::hashes::Hash::to_byte_array(transaction.compute_txid());
+        let from_wallet = transaction.input[0].previous_output.txid == v1b::coin();
+        if (!bump || from_wallet) && self.seen.insert(txid) {
+            let now = self.now();
+            let party = self.party(role);
+            party.published += 1;
+            party.published_at = now;
+        }
     }
 
     /// A party's node took this block from it.
@@ -562,6 +640,12 @@ impl World {
         }
         let first = unlocks && !party.exposed;
         party.exposed |= unlocks;
+        if unlocks && party.unlocked_at.is_none() {
+            party.unlocked_at = Some(now);
+            // Hers has to be confirmed before the expiry.
+            let late = now > 1_000 * (self.first_expiry() - v1a::CONFIRM);
+            self.shown_late |= late && role == Role::Alice;
+        }
         // A block that a momentum took in the last ten minutes vouches for this
         // one, also if it got to a pillar by luck. In the random runs, what she
         // cannot know does not last.
@@ -575,10 +659,120 @@ impl World {
             && random
             && vouched
             && self.is_lonely
-            && let Some((_, until)) = &mut self.plan.lonely
+            && let Some((from, until, fault)) = &mut self.plan.lonely
+            // A node that is cut off for longer does not follow the chain.
+            && (matches!(fault, Fault::NoPillar(_)) || now - *from < 1_000 * (v1a::CONFIRM + 60))
         {
             *until = (*until).min(now + 60_000);
         }
+    }
+}
+
+impl World {
+    /// The pillars that are peers of a party's node, not the same ones for both.
+    fn pillars_near(&self, role: Role) -> Vec<usize> {
+        let index = role as usize;
+        let near = (0..self.plan.near[index]).map(|near| (near + index) % self.plan.pillars);
+        near.collect()
+    }
+
+    /// Something came to pass in this run. A sweep says in how many runs it did,
+    /// so that nothing in a plan stays idle without a word.
+    fn happened(&mut self, what: &str) {
+        self.events.insert(format!("[world] {what}"));
+    }
+
+    /// When Bob's entry expires, in seconds.
+    fn first_expiry(&self) -> i64 {
+        match &self.plan.terms {
+            Terms::V1a(agreement) => agreement.short.expiry,
+            Terms::V1b(agreement) => agreement.nom.expiry,
+        }
+    }
+
+    /// Whether nothing is asked of how the run ends for a party. It was away when
+    /// it should not have been, and came back too late to finish, if at all. Or
+    /// it is Alice, and someone else has used her witness.
+    fn excused(&self, role: Role) -> bool {
+        self.plan.careless[role as usize] && self.came_too_late(role)
+            || role == Role::Alice && self.unlocked_by_other
+    }
+
+    /// Whether a party came back so late that it could not finish, if at all.
+    fn came_too_late(&self, role: Role) -> bool {
+        let back = self.plan.away[role as usize].map_or(0, |(_, back)| back);
+        // A refund waits for blocks, and may have to be bumped for that.
+        let needs = if self.bitcoin.is_some() {
+            14_400
+        } else {
+            1_800
+        };
+        back > 1_000 * (self.plan.end - needs)
+    }
+
+    /// What a party that is done relies on although a branch that is shorter
+    /// than the agreed confirmations could still take it away.
+    fn not_final(&self, role: Role) -> Option<&'static str> {
+        let accounts = [role, role.peer()].map(|role| self.parties[role as usize].account);
+        let confirmations = self.plan.terms.confirmations() as usize;
+        let deep = self.nom.below(confirmations - 1);
+        let now = &self.nom.longest().ledger;
+        // The peer's Reclaim is no concern of this party.
+        for (of, how) in [(0, End::Unlocked), (0, End::Reclaimed), (1, End::Unlocked)] {
+            let count = |ledger: &nom::Ledger| {
+                let ended = ledger.contract.ended.values();
+                let own = ended.filter(|(entry, _)| entry.creator == accounts[of]);
+                own.filter(|(_, end)| *end == how).count()
+            };
+            if count(now) != count(&deep) {
+                return Some("relies on an entry whose end is not final");
+            }
+        }
+        let received = |ledger: &nom::Ledger| {
+            let blocks = ledger.chain(&accounts[0]).iter();
+            blocks.filter(|block| block.receives()).count()
+        };
+        if received(now) != received(&deep) {
+            return Some("relies on the receive of a payout that is not final");
+        }
+        let (Terms::V1b(agreement), Some(bitcoin)) = (&self.plan.terms, &self.bitcoin) else {
+            return None;
+        };
+        // Bob relies on his claim, and Alice on her refund.
+        let output = v1b::contract_output(agreement);
+        let own = bitcoin.spender(output).is_some_and(|spend| {
+            let is_refund = spend.input[0].witness.len() == 3;
+            is_refund == (role == Role::Alice)
+        });
+        let depth = bitcoin.depth_of_spend(role as usize, output);
+        let shallow = depth.is_none_or(|depth| depth < agreement.bitcoin.confirmations as usize);
+        (own && shallow).then_some("relies on a spend of the bitcoin that is not final")
+    }
+
+    /// How many seconds more than `confirm` it took until the party's Unlock had
+    /// its confirmations, from when the first one went out. A long wait for a
+    /// momentum of a pillar that gets the party's blocks is bad luck.
+    fn late_unlock(&self, role: Role) -> i64 {
+        let party = &self.parties[role as usize];
+        let at = self.nom.called_at(&party.account, &crate::nom::abi::UNLOCK);
+        let (Some(at), Some(out)) = (at, party.unlocked_at) else {
+            return 0;
+        };
+        // `confirm` leaves time for one trouble. Near a deadline there is no
+        // more than one, but at other times one can follow the other.
+        let deep = self.nom.time_at(at + self.plan.terms.confirmations() - 1);
+        let out = out / 1_000;
+        let met = self.lasted.iter().filter(|(from, until)| {
+            from / 1_000 <= deep.min(out + v1a::CONFIRM) && until / 1_000 >= out
+        });
+        if met.count() > 1 {
+            return 0;
+        }
+        let wait = self
+            .nom
+            .longest_wait(&self.pillars_near(role), out, self.nom.time_at(at));
+        let luck = (wait - v1a::TROUBLE).max(0);
+        (deep - out - v1a::CONFIRM - luck).max(0)
     }
 }
 
@@ -652,6 +846,11 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         }
         _ => outcome,
     };
+    if outcome.is_ok() && matches!(method, "sendrawtransaction" | "submitpackage") {
+        // Of a package, the first one: a bump adds a child to it.
+        let sent = params[0].as_str().or(params[0][0].as_str()).unwrap();
+        at.spent(role, sent);
+    }
     if method == "ledger.publishRawTransaction" {
         match &outcome {
             Ok(_) => at.published(role, &params[0]),
@@ -743,6 +942,8 @@ struct Process {
     /// What the runtime said when it was done, and when that was.
     finished: Option<Summary>,
     finished_at: i64,
+    /// What it relied on then although a branch could still take it away.
+    not_final: Option<&'static str>,
     /// What the last round came to.
     last: String,
     /// Every note once.
@@ -782,6 +983,8 @@ impl Run {
         let start = START * 1_000;
         let nodes = plan.pillars + PARTIES.len() + 1;
         let mut nom = Nom::new(plan.pillars, nodes, start, Rng::new(rng.next()));
+        nom.longest_loser = plan.terms.confirmations() as usize - 1;
+        nom.missed = plan.missed;
         let parties = PARTIES.map(|role| {
             let index = role as usize;
             write_cookie(&folders[index].join(".cookie"));
@@ -798,6 +1001,7 @@ impl Run {
                 dies_unlocking: false,
                 muted: false,
                 exposed: false,
+                unlocked_at: None,
                 published: 0,
                 published_at: start,
                 calls_take: QUICK,
@@ -818,11 +1022,16 @@ impl Run {
             more_at: nodes - 1,
             more: More::Fine,
             asked: 0,
+            shown_late: false,
+            witness: None,
+            unlocked_by_other: false,
+            events: BTreeSet::new(),
             seen: HashSet::new(),
             trouble: 0,
             calm_until: start,
             before: 0,
             faults: Vec::new(),
+            lasted: Vec::new(),
             is_lonely: false,
             rng: Rng::new(rng.next()),
             story: story.then(Vec::new),
@@ -836,6 +1045,7 @@ impl Run {
                 next: start + 1_000 * index,
                 finished: None,
                 finished_at: 0,
+                not_final: None,
                 last: String::new(),
                 notes: Vec::new(),
             }),
@@ -879,6 +1089,9 @@ impl Run {
                     started.bump_spends(policy);
                 }
                 started.way.assumed = world.borrow().plan.no_trials;
+                if role == Role::Alice && world.borrow().plan.stranger.is_some() {
+                    started.withhold(Intent::UnlockShort);
+                }
                 if world.borrow().plan.further[index] {
                     let more = NomClient::new(&url("more"), spread::LIMITS).unwrap();
                     started.also_send_to(vec![more])?;
@@ -920,6 +1133,7 @@ impl Run {
                     world.tell(|| format!("{role:?} is done: {}", progress.summary));
                     process.finished = Some(progress.summary);
                     process.finished_at = world.now();
+                    process.not_final = world.not_final(role);
                     return;
                 }
             }
@@ -972,9 +1186,58 @@ impl Run {
                 }
             }
             self.turn(role);
+            self.stranger_unlocks();
             if there(self) {
                 return true;
             }
+        }
+    }
+
+    /// What someone else has to call the contract with to unlock Bob's entry for
+    /// Alice, once she could do so herself.
+    fn witness(&self) -> Option<Vec<u8>> {
+        let alice = self.processes[0].runtime.as_ref()?;
+        let mut actions = alice.session().actions().into_iter();
+        let publish = actions.find_map(|action| match action {
+            Action::Publish(publish) => {
+                (publish.intent() == Intent::UnlockShort).then_some(publish)
+            }
+            _ => None,
+        })?;
+        let (_, _, data) = alice.nom_call(publish).ok()?;
+        let mut world = self.world.borrow_mut();
+        let point = match &world.plan.terms {
+            Terms::V1a(_) => PointType::Bip340,
+            Terms::V1b(_) => PointType::Secp256k1Point,
+        };
+        let call = abi::decode_unlock(&data).unwrap();
+        let to = world.party(Role::Alice).account;
+        Some(abi::proxy_unlock(&call.id, &to, point, &call.witness).unwrap())
+    }
+
+    /// Someone else gets Alice's witness as soon as she has it, and unlocks Bob's
+    /// entry when the plan says so.
+    fn stranger_unlocks(&mut self) {
+        let (left, knows) = {
+            let world = self.world.borrow();
+            let left = world.first_expiry() - world.now() / 1_000;
+            if world.plan.stranger.is_none() || world.unlocked_by_other || left <= 0 {
+                return;
+            }
+            (left, world.witness.is_some())
+        };
+        if !knows {
+            let witness = self.witness();
+            self.world.borrow_mut().witness = witness;
+        }
+        let mut world = self.world.borrow_mut();
+        if world.plan.stranger >= Some(left)
+            && let Some(data) = world.witness.clone()
+        {
+            world.unlocked_by_other = true;
+            world.nom.stranger_calls(data);
+            world.tell(|| "someone else unlocks Bob's entry for Alice".into());
+            world.happened("someone else unlocked Bob's entry");
         }
     }
 

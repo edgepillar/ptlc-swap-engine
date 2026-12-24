@@ -13,9 +13,11 @@ use crate::{
 };
 
 /// Within so many seconds a send has its confirmations, whatever one trouble
-/// does to it. Troubles last for so long at most, and so much calm follows.
+/// does to it. Troubles last for so long at most, or for so long if the network
+/// is split, and so much calm follows.
 pub(super) const CONFIRM: i64 = 300;
 pub(super) const TROUBLE: i64 = 60;
+pub(super) const SPLIT: i64 = 150;
 pub(super) const CALM: i64 = 200;
 pub(super) const SKEW: i64 = 20;
 
@@ -73,7 +75,11 @@ fn fault(rng: &mut Rng, confirmations: i64) -> (i64, Fault) {
         },
         3 => Fault::NodeStops(role),
         4 => Fault::NodeCutOff(role),
-        5..=7 => Fault::Split {
+        5..=6 => Fault::Split {
+            alice: rng.one_in(2),
+            bob: rng.one_in(2),
+        },
+        7 => Fault::Late {
             alice: rng.one_in(2),
             bob: rng.one_in(2),
         },
@@ -87,8 +93,10 @@ fn fault(rng: &mut Rng, confirmations: i64) -> (i64, Fault) {
         _ => Fault::Full(rng.range(1_000, 4_000) as u64),
     };
     let most = match fault {
-        // No branch that loses is as long as the agreed confirmations.
-        Fault::Split { .. } => (10_000 * (confirmations - 1) - 3_000).min(1_000 * TROUBLE),
+        // Long enough for two branches with one momentum less than the agreed
+        // confirmations. The model sees to it that the loser gets no longer.
+        Fault::Split { .. } => 1_000 * SPLIT.min(10 * (2 * confirmations - 1)),
+        Fault::Late { .. } => 1_000 * TROUBLE / 2,
         _ => 1_000 * TROUBLE,
     };
     (most, fault)
@@ -99,12 +107,12 @@ pub(super) fn trouble(rng: &mut Rng, confirmations: i64) -> Trouble {
     for _ in 0..rng.range(1, 4) {
         let (most, fault) = fault(rng, confirmations);
         // Two splits, one after the other, would make one long branch.
-        let split = |fault: &Fault| matches!(fault, Fault::Split { .. });
+        let split = |fault: &Fault| matches!(fault, Fault::Split { .. } | Fault::Late { .. });
         if split(&fault) && faults.iter().any(|(_, _, other)| split(other)) {
             continue;
         }
         let lasts = rng.range(1_000.min(most), most);
-        let begins = rng.range(0, 1_000 * TROUBLE - lasts);
+        let begins = rng.range(0, (1_000 * TROUBLE - lasts).max(0));
         faults.push((begins, begins + lasts, fault));
     }
     let when = match rng.one_in(3) {
@@ -121,20 +129,31 @@ pub(super) fn trouble(rng: &mut Rng, confirmations: i64) -> Trouble {
     Trouble { when, faults }
 }
 
-/// In one run of four, Alice's node has no pillar for a peer for long, from
-/// some time before her Unlock would expire on.
-pub(super) fn lonely(rng: &mut Rng, expiry: i64, end: i64) -> Option<(i64, i64)> {
-    let from = rng.range(START, expiry);
+/// In one run of four, Alice's node has no pillar for a peer for long, or no
+/// peer at all, from some time before Bob's entry expires on. Often that begins
+/// while she is away, so that she finds it so when she is back.
+pub(super) fn lonely(
+    rng: &mut Rng,
+    expiry: i64,
+    end: i64,
+    away: Option<(When, i64)>,
+) -> Option<(i64, i64, Fault)> {
+    let from = match away.filter(|_| rng.one_in(2)) {
+        Some((_, back)) => (back / 1_000 - rng.range(0, 1_500)).clamp(START, expiry),
+        None => rng.range(START, expiry),
+    };
     let until = from + rng.range(60, 2 * (expiry - START));
     // Then she still has time to finish.
     let until = until.min(end - 1_800);
-    rng.one_in(4).then_some((1_000 * from, 1_000 * until))
+    let fault = match rng.one_in(3) {
+        true => Fault::NodeCutOff(Role::Alice),
+        false => Fault::NoPillar(Role::Alice),
+    };
+    rng.one_in(4)
+        .then_some((1_000 * from, 1_000 * until, fault))
 }
 
-/// Which parties look after themselves: they are away when they should not be.
-type Careless = [bool; 2];
-
-fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, Careless) {
+fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
     let agreement = agreement(rng, keys);
     let (short, long) = (agreement.short.expiry, agreement.long.expiry);
     let end = long + 3_600;
@@ -171,12 +190,12 @@ fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, Careless) {
     });
     // An Unlock may go out as late as so long before the expiry.
     let quick = |expiry: i64| {
-        let from = expiry - CONFIRM - SKEW - TROUBLE;
+        let from = expiry - CONFIRM - SKEW - SPLIT;
         (1_000 * from, 1_000 * (expiry + SKEW))
     };
     let pillars = rng.range(2, 4) as usize;
-    let lonely = lonely(rng, short, end);
-    let plan = Plan {
+    let lonely = lonely(rng, short, end, away[0]);
+    Plan {
         terms: Terms::V1a(agreement),
         bitcoin: None,
         pillars,
@@ -185,29 +204,32 @@ fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> (Plan, Careless) {
         further: [0, 1].map(|_| rng.one_in(3)),
         lonely,
         no_trials: number("PTLC_WORLD_NO_TRIALS", 0) == 1,
+        missed: [NEVER, 30, 8][rng.range(0, 2) as usize],
         fused: [0, 1].map(|_| [0, 100, 2_000, 2_000][rng.range(0, 3) as usize]),
         hashes: [0, 1].map(|_| rng.range(20_000, 60_000) as u64),
         ahead: [0, 1].map(|_| rng.range(-SKEW, SKEW)),
         poll: [0, 1].map(|_| rng.range(2, 10)),
         troubles: (0..200).map(|_| trouble(rng, confirmations)).collect(),
+        patience: 600_000,
         careful: vec![quick(short), quick(long)],
         calm: 1_000 * CALM,
         away,
+        stranger: rng.one_in(8).then(|| rng.range(1, 60)),
+        careless,
         end,
-    };
-    (plan, careless)
+    }
 }
 
 /// What the longest chain says of the entries of one party.
 #[derive(Debug, Default)]
-struct Legs {
-    unlocked: usize,
-    reclaimed: usize,
-    open: usize,
+pub(super) struct Legs {
+    pub(super) unlocked: usize,
+    pub(super) reclaimed: usize,
+    pub(super) open: usize,
 }
 
 impl Run {
-    fn legs(&self, role: Role) -> Legs {
+    pub(super) fn legs(&self, role: Role) -> Legs {
         let mut world = self.world.borrow_mut();
         let account = world.party(role).account;
         let contract = &world.nom.longest().ledger.contract;
@@ -228,9 +250,13 @@ impl Run {
     }
 }
 
-/// What is wrong with how the run ended for a party that was there, if
-/// anything is.
+/// What is wrong with how the run ended for a party, if anything is. One that
+/// was away when it should not have been may have paid for nothing.
 pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
+    let careless = run.world.borrow().plan.careless[role as usize];
+    if run.world.borrow().excused(role) {
+        return None;
+    }
     let (own, peer) = (run.legs(role), run.legs(role.peer()));
     let account = run.world.borrow_mut().party(role).account;
     let waiting = run
@@ -241,6 +267,12 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
         .ledger
         .waiting_for(&account);
     let Some(summary) = run.processes[role as usize].finished else {
+        // One who has unlocked the peer's entry in vain waits until the peer has
+        // reclaimed it.
+        let gone = run.world.borrow().came_too_late(role.peer());
+        if own.reclaimed == 1 && peer.open == 1 && gone {
+            return None;
+        }
         return Some(format!("not done: own {own:?}, the peer's {peer:?}"));
     };
     let (ours, theirs) = match role {
@@ -252,9 +284,19 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
         Legs { reclaimed: 1, .. } => LegEnd::Reclaimed,
         _ => LegEnd::NotFunded,
     };
+    let (gives, gets) = match role {
+        Role::Alice => ((ZNN, 100), (QSR, 70)),
+        Role::Bob => ((QSR, 70), (ZNN, 100)),
+    };
+    let change = |token| run.world.borrow().nom.change(&account, token);
+    let tokens = (change(gives.0), change(gets.0));
+    let should = (
+        -gives.1 * own.unlocked as i128,
+        gets.1 * peer.unlocked as i128,
+    );
     let what = if own.unlocked + own.reclaimed + own.open > 1 {
         "locked funds twice"
-    } else if own.unlocked > peer.unlocked {
+    } else if own.unlocked > peer.unlocked && !careless {
         "paid and got nothing"
     } else if own.open > 0 {
         "left funds in the contract"
@@ -262,6 +304,14 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
         "left a payout"
     } else if ours != expected || (theirs == LegEnd::Redeemed) != (peer.unlocked == 1) {
         "tells it wrong"
+    } else if tokens != should {
+        "has other tokens than it should"
+    } else if let Some(what) = run.processes[role as usize].not_final {
+        what
+    } else if run.world.borrow().late_unlock(role) > 0 && !careless {
+        "had its Unlock confirmed late"
+    } else if role == Role::Alice && run.world.borrow().shown_late {
+        "showed `t` too late"
     } else {
         return None;
     };
@@ -281,8 +331,19 @@ pub(super) struct Outcome {
 
 impl Run {
     pub(super) fn outcome(&mut self, settled: bool, wrong: Option<String>) -> Outcome {
+        let mut world = self.world.borrow_mut();
+        let deepest = world.nom.deepest;
+        if deepest > 0 {
+            world.happened("a node gave momentums up");
+        }
+        if deepest == world.nom.longest_loser {
+            world.happened("a node gave up as many as it ever should");
+        }
+        let events = std::mem::take(&mut world.events);
+        drop(world);
         let notes = self.processes.iter_mut();
         let notes = notes.flat_map(|process| std::mem::take(&mut process.notes));
+        let notes = notes.chain(events);
         Outcome {
             settled,
             wrong,
@@ -294,16 +355,11 @@ impl Run {
 
 /// Run the swap of `seed`.
 fn swap(seed: u64, story: bool) -> Outcome {
-    let mut careless = [false; 2];
-    let mut run = Run::new(seed, story, |rng, keys| {
-        let (plan, alone) = plan(rng, keys);
-        careless = alone;
-        plan
-    });
+    let mut run = Run::new(seed, story, plan);
     let confirmations = run.world.borrow().plan.terms.confirmations();
     run.go();
-    let mut parties = PARTIES.into_iter().filter(|role| !careless[*role as usize]);
-    let wrong = parties
+    let wrong = PARTIES
+        .into_iter()
         .find_map(|role| wrong(&run, role).map(|wrong| format!("seed {seed}: {role:?} {wrong}")));
     let settled = PARTIES.into_iter().all(|role| run.legs(role).unlocked == 1);
     let deepest = run.world.borrow().nom.deepest as u64;
@@ -400,14 +456,18 @@ pub(super) fn quiet(confirmations: u64, alice_s: u64) -> Run {
             further: [false; 2],
             lonely: None,
             no_trials: false,
+            missed: NEVER,
             fused: [alice_s, 2_000],
             hashes: [20_000, 20_000],
             ahead: [0, 0],
             poll: [2, 2],
             troubles: Vec::new(),
+            patience: 0,
             careful: Vec::new(),
             calm: 0,
             away: [None, None],
+            stranger: None,
+            careless: [false; 2],
         }
     })
 }
