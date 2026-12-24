@@ -42,6 +42,7 @@ mod nodes;
 mod outbid;
 mod relay;
 mod removal;
+pub mod spread;
 pub mod tcp;
 mod trial;
 
@@ -541,6 +542,8 @@ pub struct Runtime<T: Transport> {
     receiving: Option<Loose>,
     /// Whether blocks get from this party's node into the chain.
     way: trial::Way,
+    /// More NoM nodes that get this party's blocks.
+    further: Vec<spread::Further>,
     /// The wallet's change output that this run's bump children pay.
     /// Children of one spend replace one another, so at most one of them
     /// confirms; a child the node refuses does not take another address
@@ -748,6 +751,7 @@ impl<T: Transport> Runtime<T> {
             work_budget: WORK_BUDGET,
             receiving: None,
             way: trial::Way::default(),
+            further: Vec::new(),
             bump_output: None,
             climb: None,
             headers: Vec::new(),
@@ -890,6 +894,7 @@ impl<T: Transport> Runtime<T> {
         }
         // Only now, so that a node that does not answer has held up no action
         // on the other chain.
+        self.spread();
         match self.nodes.check(&self.terms) {
             Err(error) if error.is_transient() => match &trouble {
                 None | Some(RuntimeError::Unchecked) => trouble = Some(error),

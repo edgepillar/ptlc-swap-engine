@@ -153,6 +153,8 @@ The same clock shows whether the NoM node follows its chain. While its newest mo
 
 A node can follow the chain and still get no block into it: the peers that it hands a block to do not pass it on, so one of them has to be a pillar, and nothing shows which of them are. Alice therefore tries it before she locks bitcoin, and before she shows `t`, unless a momentum has taken a block of hers since `run` started and in the last ten minutes. `run` sends a block from her account to itself that moves nothing, notes `first a trial`, and goes on once a momentum has it, mostly after one or two. If that takes more than five minutes, or more than `confirm`, it sends another one. Leave room for that in `alice_window`. If three momentums have come and none has a block that the node holds, of a trial or of any send, `run` notes `no momentum has taken` it yet. Then connect the node to a pillar. Or stop `run` and start it again with the `--rpc` of another node: it signs the send again there.
 
+Better, name more nodes from the start. With `--also-rpc URL,...`, `run` gives every block that waits to up to four more NoM nodes, so that one of all of them has to have a pillar for a peer. It asks them for nothing but their chain, and what it knows still comes from the node of `--rpc` alone. One that does not answer costs a few seconds a minute, and a note says so. Choose nodes that do not depend on each other. On the devnet, one node is enough, since all are connected.
+
 A reorganization can drop a send before it has the agreement's `confirmations`. The node then no longer holds the block, and publishing it again would not get it to the other nodes: go-zenon offers a block to a connected peer once. So `run` signs a new block for the same call and notes `replaced dropped`, with both hashes. At most one of the two can execute. If the old one turns up again, `run` says that the node holds it after all and goes on with it.
 
 Momentums can also pass over a block, because others pay more. After three of them, or one for an Unlock whose `t` is out, `run` signs a block for the same call that pays more, twice as much if the account can, and notes `replaced waiting`, with both hashes. If it notes that the account cannot pay more for a send, fuse QSR for the account.
@@ -320,12 +322,12 @@ The script records each test binary's exit status beside its log. A suite passes
 
 `tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read. Each `devnet_swap.rs` scenario also checks the contract's receive order and confirming-momentum rule; see [the devnet assumptions](MVP_PLAN.md#devnet-assumptions).
 
-Four `devnet_swap.rs` scenarios keep some of the devnet's five nodes apart and join them again. Each node gets routes that drop its packets to the others, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between them has ended. Three split the devnet in two:
+Five `devnet_swap.rs` scenarios keep some of the devnet's five nodes apart and join them again. Each node gets routes that drop its packets to the others, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between them has ended. Three split the devnet in two:
 - **A reorganization drops Alice's Unlock.** Her node keeps one of the three pillars. That pillar confirms the Unlock and is then paused, so the other side gets ahead. Once her deadline has passed, the sides are joined, and her side rolls its momentums back.
 - **A deep reorganization takes both Creates away.** The parties' node keeps one pillar, which confirms both Creates as deep as agreed and is then paused. Alice's runtime stops before the sides are joined. Started again afterwards, it keeps her Unlock back.
 - **Alice's node is cut off.** It keeps no pillar, so its newest momentum grows old, and she holds her Unlock until the sides are joined.
 
-In the fourth, **no pillar is a peer of Alice's node**. It still follows the chain, through the node that is no pillar. Her trial gets into no momentum, and she keeps `t` until the nodes are joined.
+In the fourth, **no pillar is a peer of Alice's node**. It still follows the chain, through the node that is no pillar. Her trial gets into no momentum, and she keeps `t` until the nodes are joined. In the fifth, both parties give their blocks to that other node too (`--also-rpc`), and settle while their own one still has no pillar.
 
 The routes and the pause end with the test, also when it fails. If a run is killed before that, start the devnet again.
 
@@ -350,7 +352,7 @@ A build with the `tls` feature (`cargo build --release --features tls`) also tak
 openssl x509 -in node-cert.pem -outform DER | shasum -a 256
 ```
 
-Pass it as `--rpc-pin` for `--rpc`, or as `--bitcoin-rpc-pin` for `--bitcoin-rpc`. The client speaks TLS 1.3 only. It trusts that one certificate, whatever its issuer, host name or validity period. A node that speaks only plain HTTP can be put behind a TLS proxy.
+Pass it as `--rpc-pin` for `--rpc`, or as `--bitcoin-rpc-pin` for `--bitcoin-rpc`. `--also-rpc-pin` takes one digest for each `https://` URL in `--also-rpc`, in their order, separated by commas. The client speaks TLS 1.3 only. It trusts that one certificate, whatever its issuer, host name or validity period. A node that speaks only plain HTTP can be put behind a TLS proxy.
 
 - **Use a certificate that stays put.** Give the proxy a dedicated, long-lived self-signed certificate, and do not let it renew during a session. A renewed certificate, for instance from automatic ACME renewal, no longer matches the pin. Every node call then fails until `run` restarts with the new pin, while the swap's timelocks keep running.
 - **Copy the Bitcoin cookie.** `--bitcoin-cookie` reads a local file. With a remote node it is a copy of the node's cookie, which `bitcoind` replaces each time it starts. Copy it again after the node restarts.

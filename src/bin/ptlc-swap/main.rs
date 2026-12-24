@@ -24,6 +24,11 @@
 //! the least price of plasma. The more the Unlock pays, the more it costs a
 //! peer to hold it back by filling the momentums.
 //!
+//! With `--also-rpc`, every block of the party that waits for a momentum goes
+//! to these NoM nodes too, up to four. A node hands a block only to its own
+//! peers, so one node with a pillar among them is enough. All that the party
+//! asks them is which chain they are on.
+//!
 //! With `--passphrase-file P`, `keygen` seals the keystore with the first
 //! line of P, and `card`, `offer`, `accept` and `run` open it with that
 //! line. P must be a regular file only its owner can read.
@@ -37,6 +42,7 @@
 //! with the `tls` feature also takes `https://` for a remote node, together
 //! with `--rpc-pin` or `--bitcoin-rpc-pin`: the SHA-256 digest, in hex, of
 //! the DER encoding of the one certificate the node may present.
+//! `--also-rpc-pin` has one for each `https://` URL in `--also-rpc`, in order.
 //!
 //! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
 //! `--listen HOST:PORT --peer-address HOST:PORT [--accept-from IP,...]` for
@@ -85,6 +91,7 @@ use ptlc_swap_engine::{
             read_seed,
         },
         mailbox::{Mailbox, Transport},
+        spread,
         tcp::TcpTransport,
     },
     session::{
@@ -158,6 +165,8 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
                 "bump-after",
                 "bump-max-sat",
                 "min-unlock-price",
+                "also-rpc",
+                "also-rpc-pin",
                 "abort-after-records",
                 "abort-after-prepared",
                 "abort-after-message",
@@ -750,13 +759,19 @@ fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failur
 /// The certificate digest `--NAME-pin` gives for the node at `--NAME`. An
 /// `https://` URL needs one, and an `http://` URL takes none.
 fn pin(options: &Options, name: &str) -> Result<Option<[u8; 32]>, Failure> {
-    let https = options.get(name)?.starts_with("https://");
+    let pin = options.0.get(&format!("{name}-pin"));
+    pin_of(options.get(name)?, pin.map(String::as_str), name)
+}
+
+/// The same for `url`, one of those in `--{name}`, with the digest `pin`.
+fn pin_of(url: &str, pin: Option<&str>, name: &str) -> Result<Option<[u8; 32]>, Failure> {
+    let https = url.starts_with("https://");
     if https && !cfg!(feature = "tls") {
         return Err(format!(
             "an https:// URL in --{name} needs a build with --features tls"
         ));
     }
-    match options.0.get(&format!("{name}-pin")) {
+    match pin {
         Some(text) if https => hex32(text)
             .map(Some)
             .map_err(|error| format!("--{name}-pin: {error}")),
@@ -768,14 +783,39 @@ fn pin(options: &Options, name: &str) -> Result<Option<[u8; 32]>, Failure> {
 
 /// The NoM node at `--rpc`, pinned by `--rpc-pin` when it is https.
 fn nom_client(options: &Options) -> Result<NomClient, Failure> {
-    let rpc_pin = pin(options, "rpc")?;
-    let client = NomClient::new(options.get("rpc")?, Limits::default())
-        .map_err(|error| fail("rpc endpoint", error))?;
-    match rpc_pin {
-        Some(pin) => client
-            .with_pin(pin)
-            .map_err(|error| fail("rpc endpoint", error)),
-        None => Ok(client),
+    let pin = pin(options, "rpc")?;
+    nom_node(options.get("rpc")?, pin, Limits::default())
+}
+
+fn nom_node(url: &str, pin: Option<[u8; 32]>, limits: Limits) -> Result<NomClient, Failure> {
+    let client = NomClient::new(url, limits);
+    let client = match pin {
+        Some(pin) => client.and_then(|client| client.with_pin(pin)),
+        None => client,
+    };
+    client.map_err(|error| fail("rpc endpoint", error))
+}
+
+/// The NoM nodes in `--also-rpc`, which get this party's blocks too. The next
+/// digest in `--also-rpc-pin` pins each https one.
+fn further_nodes(options: &Options) -> Result<Vec<NomClient>, Failure> {
+    let list = |name: &str| -> Vec<&str> {
+        let list = options.0.get(name).map(String::as_str);
+        list.map_or_else(Vec::new, |list| list.split(',').collect())
+    };
+    let (urls, pins) = (list("also-rpc"), list("also-rpc-pin"));
+    if urls.len() > spread::MOST {
+        return Err(format!("--also-rpc takes {} nodes at most", spread::MOST));
+    }
+    let mut pins = pins.into_iter();
+    let nodes = urls.into_iter().map(|url| {
+        let digest = url.starts_with("https://").then(|| pins.next()).flatten();
+        nom_node(url, pin_of(url, digest, "also-rpc")?, spread::LIMITS)
+    });
+    let nodes = nodes.collect::<Result<_, _>>()?;
+    match pins.next() {
+        Some(_) => Err("--also-rpc-pin has more digests than --also-rpc has https:// URLs".into()),
+        None => Ok(nodes),
     }
 }
 
@@ -952,6 +992,9 @@ fn run(options: &Options) -> Result<(), Failure> {
     }
     let unlocks = matches!(terms, Terms::V1a(_)) || role == Role::Alice;
     runtime.min_unlock_price(least_unlock_price(options, unlocks)?);
+    runtime
+        .also_send_to(further_nodes(options)?)
+        .map_err(|error| fail("--also-rpc", error))?;
     // Crash test aids for kill harnesses; see `Runtime::abort_after`.
     if let Some(count) = options.0.get("abort-after-records") {
         let count = count
@@ -1198,6 +1241,7 @@ fn main() -> ExitCode {
             return Err("only one --abort-after- option goes at a time".into());
         }
         options.requires("rpc-pin", "rpc")?;
+        options.requires("also-rpc-pin", "also-rpc")?;
         if options.0.contains_key("mailbox")
             && ["listen", "peer-address", "accept-from"]
                 .iter()
@@ -1474,6 +1518,34 @@ mod tests {
         assert_eq!(hex32(&"AB".repeat(32)).unwrap(), [0xab; 32]);
         assert!(hex32(&"+a".repeat(32)).is_err());
         assert!(hex32(&format!("a{}a", "\u{e9}".repeat(31))).is_err());
+    }
+
+    /// `--also-rpc` takes up to four nodes. Each https URL there needs the digest
+    /// at its place among them, and no digest is left over.
+    #[test]
+    fn further_nodes_are_few_and_pinned_in_their_order() {
+        let further = |urls: &str, pins: Option<&str>| {
+            let mut words = vec!["--also-rpc".to_owned(), urls.to_owned()];
+            if let Some(pins) = pins {
+                words.extend(["--also-rpc-pin".to_owned(), pins.to_owned()]);
+            }
+            further_nodes(&Options::parse(&words).unwrap()).map(|nodes| nodes.len())
+        };
+        let none = Options::parse(&[]).unwrap();
+        assert!(further_nodes(&none).unwrap().is_empty());
+        let (http, https) = ("http://127.0.0.1:35997", "https://node.example:8443");
+        let (one, other) = ("ab".repeat(32), "cd".repeat(32));
+        assert_eq!(further(&[http; 4].join(","), None), Ok(4));
+        assert!(further(&[http; 5].join(","), None).is_err());
+        assert!(further("", None).is_err());
+        assert!(further(&format!("{http},"), None).is_err());
+        assert!(further(http, Some(&one)).is_err());
+        let mixed = [https, http, https].join(",");
+        assert!(further(&mixed, Some(&one)).is_err());
+        let both = further(&mixed, Some(&format!("{one},{other}")));
+        assert_eq!(both.is_ok(), cfg!(feature = "tls"), "{both:?}");
+        assert!(further(&mixed, Some(&format!("{one},{other},{one}"))).is_err());
+        assert!(further(&mixed, Some(&format!("{one},ab"))).is_err());
     }
 
     /// The x-coordinate of the secp256k1 generator: a public key only.

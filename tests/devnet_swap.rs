@@ -19,7 +19,7 @@
 //! for each PTLC contract receive the scenario caused; see
 //! [`contract_rules_hold`].
 //!
-//! Four scenarios keep nodes apart and join them again; see [`Split`]. They use
+//! Five scenarios keep nodes apart and join them again; see [`Split`]. They use
 //! `docker`, and expect the containers of the upstream devnet. Two fill the
 //! momentums; see [`Flood`]. The price of plasma that they leave falls by a
 //! twentieth with each momentum.
@@ -55,7 +55,7 @@ use ptlc_swap_engine::{
         Progress, Runtime,
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
-        recheck,
+        recheck, spread,
     },
     session::{
         Action, Intent, LegEnd, LegId, Publish, Role, Witness,
@@ -594,6 +594,58 @@ fn ask(node: &str, method: &str) -> Value {
     ])
     .unwrap();
     serde_json::from_str::<Value>(&answer).unwrap()["result"].take()
+}
+
+/// The RPC of one of [`NODES`] for this host, although the devnet does not
+/// publish it: a container beside the node passes a port on.
+struct Forward {
+    container: String,
+    url: String,
+}
+
+impl Forward {
+    fn to(node: &str) -> Self {
+        let inspect = |format: &str| docker(&["inspect", "--format", format, node]).unwrap();
+        let image = inspect("{{.Config.Image}}");
+        let network = inspect("{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}");
+        let pass_on = format!("nc -lk -p 35998 -e nc {node} 35997");
+        let publish = "127.0.0.1::35998";
+        let container = docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--network",
+            &network,
+            "-p",
+            publish,
+            "--entrypoint",
+            "sh",
+            &image,
+            "-c",
+            &pass_on,
+        ])
+        .unwrap();
+        let mut forward = Self {
+            container,
+            url: String::new(),
+        };
+        let port = docker(&["port", &forward.container, "35998"]).unwrap();
+        forward.url = format!("http://{}", port.lines().next().unwrap());
+        // The port is there a moment after the container.
+        let limit = Instant::now() + Duration::from_secs(30);
+        let node = NomClient::new(&forward.url, spread::LIMITS).unwrap();
+        while let Err(error) = node.frontier_momentum() {
+            assert!(Instant::now() < limit, "{error}");
+            sleep(POLL);
+        }
+        forward
+    }
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        undone(docker(&["rm", "-f", &self.container]));
+    }
 }
 
 /// The address of each of [`NODES`] on the devnet's network.
@@ -1387,6 +1439,38 @@ fn alice_keeps_t_while_no_pillar_is_a_peer_of_her_node() {
     let (alice, bob) = finish(&mut swap, &mut bob);
     assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
     assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert!(contract_rules_hold(contract_from) >= 2);
+}
+
+/// The parties' node has no pillar for a peer from the first Unlock on until
+/// the end. Both give their blocks to a second node too, which has all three.
+/// The swap settles all the same.
+#[test]
+#[ignore = "splits a local go-zenon devnet; see the module documentation"]
+fn a_second_node_gets_the_blocks_to_the_pillars() {
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
+    let contract_from = contract_height();
+    let mut swap = propose_with(Windows {
+        short_after: 720,
+        ..Windows::default()
+    });
+    let mut bob = fund_both(&mut swap);
+
+    let split = Split::between(vec![(0, 3), (1, 3), (2, 3)]);
+    let second = Forward::to(NODES[4]);
+    for runtime in [&mut swap.alice, &mut bob] {
+        let node = NomClient::new(&second.url, spread::LIMITS).unwrap();
+        runtime.also_send_to(vec![node]).unwrap();
+        assert_eq!(runtime.take_notes(), Vec::<String>::new());
+    }
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(noted("alice: no momentum takes"), None);
+    let peers = ask(NODES[3], "stats.networkInfo")["numPeers"].take();
+    assert_eq!(peers, 1, "their node found a pillar again");
+    drop(split);
     assert!(contract_rules_hold(contract_from) >= 2);
 }
 

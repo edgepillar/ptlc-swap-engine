@@ -164,7 +164,7 @@ pub(crate) fn check_nodes(
     check_bitcoin(terms, bitcoin, index)
 }
 
-fn check_nom(terms: &Terms, client: &NomClient) -> Result<(), RuntimeError> {
+pub(super) fn check_nom(terms: &Terms, client: &NomClient) -> Result<(), RuntimeError> {
     let head = client.frontier_momentum()?;
     if terms.chain_id() == 1
         || head.chain_id != terms.chain_id()

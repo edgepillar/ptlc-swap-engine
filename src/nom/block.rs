@@ -9,7 +9,7 @@ use std::fmt;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer as _, SigningKey};
 use ptlc_crypto_core::nom_send::{AccountBlock, SendError};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroize;
 
@@ -29,6 +29,21 @@ pub fn address_of(public_key: &[u8; 32]) -> Address {
     let mut address = [0; 20];
     address[1..].copy_from_slice(&digest[..19]);
     address
+}
+
+/// A user block that a node shows, in the form in which its sender published it
+/// ([`SignedBlock::rpc_json`]).
+pub fn signed_form(shown: &str) -> Option<Vec<u8>> {
+    let mut block: Map<String, Value> = serde_json::from_str(shown).ok()?;
+    for added in ["token", "confirmationDetail", "pairedAccountBlock"] {
+        block.remove(added);
+    }
+    // What the node has filled in.
+    block.insert("descendantBlocks".into(), json!([]));
+    block.insert("basePlasma".into(), json!(0));
+    block.insert("usedPlasma".into(), json!(0));
+    block.insert("changesHash".into(), json!(encode::hex(&[0; 32])));
+    serde_json::to_vec(&block).ok()
 }
 
 /// An account key for synthetic devnet use. It is not a wallet: the MVP keeps

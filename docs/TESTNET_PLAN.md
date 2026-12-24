@@ -165,10 +165,9 @@ The review's smaller points are fixed too:
 
 ## 8. The way to a pillar
 
-**State.** A go-zenon node hands a block that comes in over its RPC to its peers, and those do not pass it on. So one of them has to be a pillar, and nothing in the RPC says which are. Alice sends a block that moves nothing before she locks bitcoin and before she shows `t`, and goes on once a momentum has it (`runtime::trial`). `docs/SAFETY.md` says what that does not cover (Known limitations).
+**State.** A go-zenon node hands a block that comes in over its RPC to its peers, and those do not pass it on. So one of them has to be a pillar, and nothing in the RPC says which are. Alice sends a block that moves nothing before she locks bitcoin and before she shows `t`, and goes on once a momentum has it (`runtime::trial`). With `--also-rpc`, a party gives each block to more nodes than its own (`runtime::spread`). `docs/SAFETY.md` says what that does not cover (Known limitations).
 
 **Remaining.**
-- Hand each block to more than one node, for example with a second option for nodes that only take sends. One of them with a pillar among its peers is enough, and none could keep an Unlock to itself.
 - Measure on a public Zenon test network how many momentums a block from an ordinary node waits for, to choose `confirm`.
 
 ## Order

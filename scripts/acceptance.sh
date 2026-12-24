@@ -11,7 +11,7 @@
 # way, so each suite also runs on its own. They derive devnet test accounts 1,
 # 3, 8 and 9 from the devnet mnemonic of the GO_ZENON checkout, and fuse
 # plasma for 3, 8 and 9 from account 1. `bitcoin` and `crash` start a private
-# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Four of
+# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Five of
 # the `nom` tests keep nodes of the devnet apart for a while. Logs go to
 # $ACCEPTANCE_WORK/logs. Synthetic devnet keys only. Account 0 is left
 # out: it is the producing address of the devnet pillar dev1, whose node
