@@ -2952,6 +2952,34 @@ impl<T: Transport> Runtime<T> {
         Ok((owed, None))
     }
 
+    /// The topmost receive of this account that pays what a leg pays and does
+    /// not have the agreement's confirmations yet, if there is one. Momentums
+    /// confirm an account's blocks in height order, so the search ends at the
+    /// first block from the top that has them.
+    fn unsettled_receive(&self) -> Result<Option<ObservedBlock>, RuntimeError> {
+        let address = self.keys.account().address();
+        let Some(frontier) = self.nodes.nom()?.frontier_account_block(&address)? else {
+            return Ok(None);
+        };
+        let (required, proceeds) = (self.terms.confirmations(), self.proceeds());
+        let mut above = frontier.height + 1;
+        while above > 1 {
+            let start = above.saturating_sub(POOL_DEPTH as u64).max(1);
+            let node = self.nodes.nom()?;
+            let blocks = node.account_blocks_by_height(&address, start, above - start)?;
+            for block in blocks.into_iter().rev() {
+                if deep_enough(Some(&block), required) {
+                    return Ok(None);
+                }
+                if receives_a_leg(&block, &proceeds) {
+                    return Ok(Some(block));
+                }
+            }
+            above = start;
+        }
+        Ok(None)
+    }
+
     /// A receive of `from` among this account's blocks still in the pool,
     /// read from its frontier back.
     fn receive_in_pool(&self, from: &Hash) -> Result<Option<Hash>, RuntimeError> {
@@ -3086,20 +3114,13 @@ impl<T: Transport> Runtime<T> {
     /// ending.
     fn receive_payouts(&mut self, now: i64) -> Result<bool, RuntimeError> {
         let done = self.session().summary().done;
-        let mut settling = false;
         if let Some(receiving) = self.receiving {
             let hash = receiving.hash;
             match self.nodes.nom()?.account_block(&hash)? {
-                // While the session runs, it need not be deep: if a
-                // reorganization drops it, the payout is found again, and a
-                // send that was dropped with it does not wait for it. At the
-                // end the process stays until it is.
-                Some(block) => {
-                    settling = done && !deep_enough(Some(&block), self.terms.confirmations());
-                    if !settling {
-                        self.receiving = None;
-                    }
-                }
+                // It need not be deep yet: if a reorganization drops it, the
+                // payout is found again, and a send that was dropped with it
+                // does not wait for it.
+                Some(_) => self.receiving = None,
                 // `getAccountBlockByHash` reads only confirmed blocks.
                 None if self.pooled(|block| block.hash == hash)?.is_some() => {
                     let mut waits = receiving;
@@ -3124,8 +3145,22 @@ impl<T: Transport> Runtime<T> {
                 }
             }
         }
+        // At the end the process stays until each receive is deep. Whoever
+        // stops before leaves a payout behind if a reorganization drops its
+        // receive. An earlier process may have signed that, or this one while
+        // the session ran, so the account's chain says which there are.
+        let settling = match done {
+            true => self.unsettled_receive()?,
+            false => None,
+        };
+        if let Some(block) = &settling
+            && block.confirmation.is_none()
+        {
+            // Nobody but the process that knows it signs it again.
+            self.receiving.get_or_insert(Loose::new(block.hash));
+        }
         let (owed, own) = self.own_payouts()?;
-        let owed = owed | settling;
+        let owed = owed | settling.is_some();
         if self.wants_a_new_send() {
             return Ok(owed);
         }
@@ -3807,9 +3842,21 @@ fn json(block: &ObservedBlock) -> Option<Value> {
 
 /// Whether the send `block` pays one of `proceeds`, a token and an amount.
 pub(crate) fn pays(block: &ObservedBlock, proceeds: &[(crate::nom::TokenStandard, u128)]) -> bool {
-    let Some(json) = json(block) else {
-        return false;
-    };
+    json(block).is_some_and(|json| pays_one_of(&json, proceeds))
+}
+
+/// Whether `block` receives a send of the PTLC contract that pays one of
+/// `proceeds`. The node shows the send that a receive is paired with.
+fn receives_a_leg(block: &ObservedBlock, proceeds: &[(crate::nom::TokenStandard, u128)]) -> bool {
+    json(block).is_some_and(|json| {
+        let send = &json["pairedAccountBlock"];
+        json["blockType"].as_u64() == Some(USER_RECEIVE)
+            && send["address"].as_str() == Some(&crate::nom::encode::address(&PTLC_CONTRACT))
+            && pays_one_of(send, proceeds)
+    })
+}
+
+fn pays_one_of(json: &Value, proceeds: &[(crate::nom::TokenStandard, u128)]) -> bool {
     let token = json["tokenStandard"]
         .as_str()
         .and_then(|token| as_bech32::<10>(token, "zts").ok());
