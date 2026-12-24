@@ -527,6 +527,76 @@ fn alice_s_unlock_confirmed_at_the_expiry_does_not_redeem() {
     assert_eq!(late.summary().short, LegEnd::Reclaimed);
 }
 
+/// Neither party waits for ever for a peer who does not take its entry back.
+/// Once the chain rules out an Unlock that nobody confirmed, there is nothing
+/// left to do for that entry.
+#[test]
+fn an_unlock_that_is_too_late_for_good_ends_the_wait() {
+    for (role, steps, leg, intent) in [
+        (Role::Alice, 9, LegId::Short, Intent::UnlockShort),
+        (Role::Bob, 9, LegId::Long, Intent::UnlockLong),
+    ] {
+        let from = agreement().reclaim_from(leg);
+        let judge = W(Watch::Lapse {
+            leg,
+            id: id(leg),
+            from,
+        });
+        let lapsed = |leg, momentum_timestamp| Event::Lapsed {
+            leg,
+            momentum_timestamp,
+        };
+        let pending = advanced(role, steps);
+        let asks = |session: &Session| session.actions().contains(&judge);
+        // Before that time nobody asks, and an answer counts for nothing.
+        let early = tick(&pending, from - 1);
+        assert!(!asks(&early), "{role:?}");
+        assert_eq!(
+            early.clone().apply(&lapsed(leg, from), from - 1),
+            Err(Fault::Unrequested)
+        );
+
+        let mut late = tick(&pending, from);
+        assert!(asks(&late) && !publishes(&late, intent), "{role:?}");
+        assert_eq!(
+            late.apply(&lapsed(leg, from - 1), from),
+            Err(Fault::Conflict)
+        );
+        let other = match leg {
+            LegId::Long => LegId::Short,
+            LegId::Short => LegId::Long,
+        };
+        assert_eq!(
+            late.apply(&lapsed(other, from), from),
+            Err(Fault::Unexpected)
+        );
+        assert_eq!(late.apply(&lapsed(leg, from), from), Ok(true));
+        // A second one changes nothing, and nothing is asked of the entry.
+        assert_eq!(late.apply(&lapsed(leg, from + 10), from), Ok(false));
+        let of_the_entry = |action: &Action| match action {
+            W(Watch::Entry { leg: of, .. } | Watch::Lapse { leg: of, .. }) => *of == leg,
+            W(Watch::Confirmation { intent: of, .. }) => *of == intent,
+            P(publish) => publish.intent() == intent,
+            _ => false,
+        };
+        assert!(!late.actions().iter().any(of_the_entry), "{role:?}");
+        let end = |session: &Session| match leg {
+            LegId::Long => session.summary().long,
+            LegId::Short => session.summary().short,
+        };
+        assert_eq!(
+            (end(&pending), end(&late)),
+            (LegEnd::Open, LegEnd::LeftOpen)
+        );
+
+        // One that was confirmed in time is not in question.
+        let mut paid = pending;
+        paid.apply(&confirmed(intent, agreement().leg(leg).expiry - 1), T0)
+            .unwrap();
+        assert!(!asks(&tick(&paid, from)), "{role:?}");
+    }
+}
+
 #[test]
 fn funders_reclaim_only_from_expiry_plus_skew() {
     for (role, leg, intent, steps, reclaim) in [

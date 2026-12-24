@@ -516,7 +516,7 @@ fn the_client_waits_for_a_momentum_height() {
 fn the_client_reads_momentums_only_at_the_height_asked_for() {
     let at = |height: u64, byte: u8| {
         json!({"chainIdentifier": 69, "hash": encode::hex(&[byte; 32]),
-               "height": height, "timestamp": 1765300000})
+               "height": height, "timestamp": 1_765_300_000 + height})
     };
     let list = |momentums: Vec<Value>| result(json!({"count": momentums.len(), "list": momentums}));
     let (url, server) = serve(vec![
@@ -527,6 +527,8 @@ fn the_client_reads_momentums_only_at_the_height_asked_for() {
         list(vec![at(7, 0x77)]),
         list(vec![at(8, 0x88)]),
         list(vec![]),
+        list(vec![at(7, 0x77)]),
+        list(vec![at(7, 0x77), at(8, 0x88)]),
     ]);
     let client = NomClient::new(&url, Limits::default()).unwrap();
     assert_eq!(client.genesis_hash().unwrap(), [0x11; 32]);
@@ -536,6 +538,8 @@ fn the_client_reads_momentums_only_at_the_height_asked_for() {
     assert_eq!(client.momentum_hash_at(7).unwrap(), Some([0x77; 32]));
     assert_eq!(client.momentum_hash_at(7).unwrap(), None);
     assert_eq!(client.momentum_hash_at(7).unwrap(), None);
+    assert_eq!(client.momentum_time_at(7).unwrap(), Some(1_765_300_007));
+    assert_eq!(client.momentum_time_at(7).unwrap(), None);
     let requests = server.join().unwrap();
     assert!(
         requests

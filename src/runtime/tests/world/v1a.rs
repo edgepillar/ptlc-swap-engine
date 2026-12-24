@@ -267,12 +267,6 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
         .ledger
         .waiting_for(&account);
     let Some(summary) = run.processes[role as usize].finished else {
-        // One who has unlocked the peer's entry in vain waits until the peer has
-        // reclaimed it.
-        let gone = run.world.borrow().came_too_late(role.peer());
-        if own.reclaimed == 1 && peer.open == 1 && gone {
-            return None;
-        }
         return Some(format!("not done: own {own:?}, the peer's {peer:?}"));
     };
     let (ours, theirs) = match role {
@@ -509,6 +503,49 @@ fn a_process_stays_until_its_payout_is_deep() {
             let done = run.processes[role as usize].finished_at / 1_000;
             assert!((deep..deep + 12).contains(&done), "{role:?}: {deep} {done}");
         }
+    }
+}
+
+/// Bob funds, and never comes back. Alice's node has no pillar for a peer when
+/// she unlocks, and has lost her Unlock when it finds one again. So nobody ever
+/// takes Bob's entry out of the contract. Alice ends by herself, with her own
+/// funds back.
+#[test]
+fn a_party_ends_although_nobody_takes_the_peer_s_entry() {
+    let swaps: [fn() -> Run; 2] = [|| quiet(2, 2_000), || super::v1b::quiet(1)];
+    for swap in swaps {
+        let mut run = swap();
+        let world = Rc::clone(&run.world);
+        assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort ")));
+        // A trial would keep her from it.
+        let alice = &mut run.processes[Role::Alice as usize].runtime;
+        alice.as_mut().unwrap().way.assumed = true;
+        let expiry = world.borrow().first_expiry();
+        {
+            let mut world = world.borrow_mut();
+            let no_pillar = Fault::NoPillar(Role::Alice);
+            world.plan.lonely = Some((world.now(), 1_000 * (expiry + 600), no_pillar));
+        }
+        assert!(run.until(|_| world.borrow().parties[Role::Alice as usize].exposed));
+        run.processes[Role::Bob as usize].runtime = None;
+        run.processes[Role::Bob as usize].next = 1_000 * (world.borrow().plan.end + 1);
+        // Past the expiry she does not sign it again.
+        assert!(run.until(|_| world.borrow().now() > 1_000 * (expiry + 12)));
+        {
+            let mut world = world.borrow_mut();
+            let node = world.party(Role::Alice).node;
+            world.nom.stop(node);
+            world.pass(500);
+            world.nom.start(node);
+        }
+        run.go();
+        let summary = run.processes[Role::Alice as usize].finished.unwrap();
+        assert_eq!(
+            (summary.long, summary.short),
+            (LegEnd::Reclaimed, LegEnd::LeftOpen)
+        );
+        assert!(run.noted(Role::Alice, "no momentum took our Unlock of "));
+        assert_eq!(run.legs(Role::Bob).open, 1);
     }
 }
 

@@ -325,6 +325,16 @@ fn every_step_has_its_words() {
             "watches the short entry",
         ]
     );
+    // Bob could have taken his entry back by now.
+    assert_eq!(
+        next(&alice[9], agreement().reclaim_from(LegId::Short)),
+        [
+            "watches the long entry",
+            "waits for confirmations of the Unlock of the short entry",
+            "watches the short entry",
+            "checks whether the Unlock of the short entry is too late",
+        ]
+    );
     // Her Reclaim is out, and the entry is gone.
     let mut alice = alice.swap_remove(6);
     let gone = Event::Entry {

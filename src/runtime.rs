@@ -1059,6 +1059,7 @@ impl<T: Transport> Runtime<T> {
                     None => Ok(false),
                 }
             }
+            Action::Watch(Watch::Lapse { leg, id, from }) => self.judge_lapse(leg, id, from, now),
             Action::Watch(Watch::Unlocks { leg, id }) => self.scan_unlocks(leg, id, now),
             Action::Watch(Watch::BitcoinTx { intent, txid }) => {
                 let place = self.nodes.bitcoin()?.transaction_place(&txid)?;
@@ -2504,6 +2505,68 @@ impl<T: Transport> Runtime<T> {
             }
         }
         Ok(false)
+    }
+
+    /// Record that our Unlock of the peer's entry `id` is too late for good,
+    /// if it is. Returns whether it is.
+    ///
+    /// The newest momentum that has the agreement's confirmations must be
+    /// from `from`, past the expiry, or later. No reorganization takes it
+    /// away, nor any below it. Our Unlock is looked for only after that
+    /// momentum was read. So if one up to there holds it, or a block that it
+    /// replaced, the node shows that. Its confirmations may be fewer than
+    /// agreed for a while, when the chain has just lost its newest momentums:
+    /// the watch on the send waits for the rest. A block that is in none up
+    /// to there can be confirmed only by a later momentum, for which the
+    /// contract refuses it.
+    fn judge_lapse(
+        &mut self,
+        leg: LegId,
+        id: Hash,
+        from: i64,
+        now: i64,
+    ) -> Result<bool, RuntimeError> {
+        let node = self.nodes.nom()?;
+        // The newest momentum counts as one confirmation.
+        let above = self.terms.confirmations().saturating_sub(1);
+        let Some(final_height) = node.frontier_momentum()?.height.checked_sub(above) else {
+            return Ok(false);
+        };
+        let time = node.momentum_time_at(final_height)?;
+        let time = time.and_then(|time| i64::try_from(time).ok());
+        let Some(momentum_timestamp) = time.filter(|time| *time >= from) else {
+            return Ok(false);
+        };
+        let unlock = match leg {
+            LegId::Long => Intent::UnlockLong,
+            LegId::Short => Intent::UnlockShort,
+        };
+        let mut sends = self.journal.prepared_sends().iter();
+        let Some(send) = sends.find(|send| send.intent == unlock) else {
+            return Ok(false);
+        };
+        if let Some(hash) = self.held(send)?
+            && let Some(block) = node.account_block(&hash)?
+            && let Some(taken) = block.confirmation
+            && taken.momentum_height <= final_height
+        {
+            return Ok(false);
+        }
+        // An entry that is gone, though not deep enough yet, says itself how
+        // it ended. The entry's own watch waits for that.
+        if node.ptlc_entry(&id)?.is_none() {
+            return Ok(false);
+        }
+        let lapsed = Event::Lapsed {
+            leg,
+            momentum_timestamp,
+        };
+        let changed = self.record(lapsed, now)?;
+        self.notes.push(format!(
+            "no momentum took our Unlock of {} before it expired: too late for good",
+            short(&id)
+        ));
+        Ok(changed)
     }
 
     /// Whether the node's chain made the entry that `reclaim` takes back,

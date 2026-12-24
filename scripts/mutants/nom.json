@@ -49,8 +49,8 @@
   {
    "id": "N8 a momentum at another height",
    "file": "src/nom/client.rs",
-   "old": "[momentum] if momentum.height == height =>",
-   "new": "[momentum] =>"
+   "old": "Ok(only.filter(|momentum| momentum.height == height))",
+   "new": "Ok(only)"
   },
   {
    "id": "N9 a next position on another chain",

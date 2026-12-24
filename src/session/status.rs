@@ -219,6 +219,12 @@ fn step(action: &Action, actions: &[Action]) -> Option<String> {
             Watch::Verdict { intent, .. } => {
                 format!("checks whether the {} took effect", name(*intent))
             }
+            Watch::Lapse { leg, .. } => {
+                format!(
+                    "checks whether the Unlock of the {} is too late",
+                    entry(*leg)
+                )
+            }
             Watch::Unlocks { leg, .. } => {
                 format!("looks for the peer's Unlock of the {}", entry(*leg))
             }

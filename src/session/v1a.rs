@@ -13,7 +13,9 @@
 //! again until `E_short + skew`. Bob does not reclaim the short leg once an
 //! Unlock send for it was confirmed before `E_short`, unless the entry is
 //! still there at `E_short + skew + confirm`. A funder reports a leg as
-//! reclaimed only when the contract executed its Reclaim.
+//! reclaimed only when the contract executed its Reclaim. A recipient whose
+//! Unlock no momentum took in time waits for the funder's Reclaim only until
+//! the chain rules the Unlock out ([`Watch::Lapse`]).
 
 use ptlc_crypto_core::{
     AdaptorPoint, CompletionSecret, PreSignature, VerificationKey,
@@ -183,6 +185,9 @@ pub(super) struct ChainSend {
     /// The blocks that `hash` replaced. One of them can still be confirmed
     /// in its place.
     earlier: Vec<Hash>,
+    /// An Unlock that no momentum took before the entry's expiry, so that
+    /// the contract refuses it from now on.
+    lapsed: bool,
 }
 
 impl ChainSend {
@@ -233,6 +238,21 @@ impl ChainSend {
             Some(_) => return Err(Fault::Conflict),
         }
         Ok(())
+    }
+
+    /// Note that no momentum up to one at `timestamp` took this Unlock. That
+    /// rules it out if the momentum is not from before `from`.
+    fn lapse(&mut self, timestamp: i64, from: i64) -> Result<(), Fault> {
+        if timestamp < from {
+            return Err(Fault::Conflict);
+        }
+        self.lapsed = true;
+        Ok(())
+    }
+
+    /// Whether an Unlock waits for a confirmation that can still come.
+    pub(super) fn waits(&self) -> bool {
+        self.confirmed.is_none() && !self.lapsed
     }
 
     pub(super) fn confirmed_before(&self, expiry: i64) -> bool {
@@ -392,8 +412,16 @@ impl Received {
     }
 
     /// Publish the Unlock while `open`, watch its confirmation, then watch
-    /// the entry until the contract executes it.
-    fn unlock_actions(&self, leg: LegId, expiry: i64, witness: Witness, open: bool) -> Vec<Action> {
+    /// the entry until the contract executes it. From `late` on, also ask
+    /// whether it is too late for good, and if it is, leave the entry.
+    fn unlock_actions(
+        &self,
+        leg: LegId,
+        expiry: i64,
+        witness: Witness,
+        open: bool,
+        late: Option<i64>,
+    ) -> Vec<Action> {
         let (Some(id), Presence::Live) = (self.entry_id, self.presence) else {
             return Vec::new();
         };
@@ -408,6 +436,7 @@ impl Received {
                 out.push(Action::Watch(Watch::Entry { leg, id }));
             }
             (_, Some(_)) => {}
+            (_, None) if !self.unlock.waits() => {}
             (prepared, None) => {
                 if open {
                     out.push(Action::Publish(publish));
@@ -420,6 +449,11 @@ impl Received {
                 }
                 if open || prepared.is_some() {
                     out.push(Action::Watch(Watch::Entry { leg, id }));
+                }
+                if prepared.is_some()
+                    && let Some(from) = late
+                {
+                    out.push(Action::Watch(Watch::Lapse { leg, id, from }));
                 }
             }
         }
@@ -457,12 +491,32 @@ pub(super) fn requests_send(actions: &[Action], draft: Draft) -> Result<(), Faul
     requests(actions, |action| *action == Action::Send(draft))
 }
 
+/// Take a [`Event::Lapsed`] for `leg` if `actions` ask for it. One that is
+/// already known changes nothing.
+pub(super) fn lapse(
+    unlock: &mut ChainSend,
+    actions: &[Action],
+    leg: LegId,
+    timestamp: i64,
+) -> Result<(), Fault> {
+    let asked = actions.iter().find_map(|action| match action {
+        Action::Watch(Watch::Lapse { leg: l, from, .. }) if *l == leg => Some(*from),
+        _ => None,
+    });
+    match asked {
+        Some(from) => unlock.lapse(timestamp, from),
+        None if unlock.lapsed => Ok(()),
+        None => Err(Fault::Unrequested),
+    }
+}
+
 pub(super) fn touches(actions: &[Action], leg: LegId) -> bool {
     actions.iter().any(|action| match action {
         Action::Publish(Publish::Create { leg: l })
         | Action::Publish(Publish::Unlock { leg: l, .. })
         | Action::Publish(Publish::Reclaim { leg: l, .. })
         | Action::Watch(Watch::Entry { leg: l, .. })
+        | Action::Watch(Watch::Lapse { leg: l, .. })
         | Action::Watch(Watch::Unlocks { leg: l, .. }) => *l == leg,
         Action::Watch(Watch::Confirmation { intent, .. } | Watch::Verdict { intent, .. }) => {
             match intent {
@@ -612,6 +666,19 @@ impl Alice {
                 executed,
             } => self.long.record_verdict(*executed),
             Event::Verdict { .. } => Err(Fault::Unexpected),
+            Event::Lapsed {
+                leg: LegId::Short,
+                momentum_timestamp,
+            } => {
+                let actions = self.actions();
+                lapse(
+                    &mut self.short.unlock,
+                    &actions,
+                    LegId::Short,
+                    *momentum_timestamp,
+                )
+            }
+            Event::Lapsed { .. } => Err(Fault::Unexpected),
             Event::Entry { leg, id, entry } => {
                 let matches = entry
                     .as_ref()
@@ -748,11 +815,13 @@ impl Alice {
                         id,
                     }));
                 }
+                let bob_reclaims = self.agreement.reclaim_from(LegId::Short);
                 out.extend(self.short.unlock_actions(
                     LegId::Short,
                     self.agreement.short.expiry,
                     Witness::CompleteWithSecret { pre_signature },
                     self.may_unlock(),
+                    self.unlock_over.then_some(bob_reclaims),
                 ));
             }
             _ => {
@@ -894,6 +963,19 @@ impl Bob {
                 executed,
             } => self.short.record_verdict(*executed),
             Event::Verdict { .. } => Err(Fault::Unexpected),
+            Event::Lapsed {
+                leg: LegId::Long,
+                momentum_timestamp,
+            } => {
+                let actions = self.actions();
+                lapse(
+                    &mut self.long.unlock,
+                    &actions,
+                    LegId::Long,
+                    *momentum_timestamp,
+                )
+            }
+            Event::Lapsed { .. } => Err(Fault::Unexpected),
             Event::Entry { leg, id, entry } => {
                 let matches = entry
                     .as_ref()
@@ -1151,11 +1233,13 @@ impl Bob {
             }));
         }
         if let Some(signature) = self.long_signature {
+            let alice_reclaims = self.agreement.reclaim_from(LegId::Long);
             out.extend(self.long.unlock_actions(
                 LegId::Long,
                 self.agreement.long.expiry,
                 Witness::Signature(signature),
                 !self.unlock_closed,
+                self.unlock_closed.then_some(alice_reclaims),
             ));
         }
         // Last: the search for her Unlock and the answer to it have a

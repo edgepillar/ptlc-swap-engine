@@ -495,6 +495,10 @@ fn events_round_trip_through_json() {
                 reason: AbortReason::InvalidEntry,
             },
         },
+        Event::Lapsed {
+            leg: LegId::Short,
+            momentum_timestamp: 50_030,
+        },
     ];
     for event in events {
         let json = serde_json::to_vec(&event).unwrap();

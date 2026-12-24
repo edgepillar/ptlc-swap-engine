@@ -185,8 +185,10 @@ impl<Op: Clone + PartialEq> Blocks<Op> {
             let reorgs = self.reorgs.as_mut();
             let drawn = reorgs.and_then(|reorgs| reorgs.draw(now, self.confirm, back, expiry));
             let due = drawn.map_or(now + delay, |(_, due)| due);
-            // An account's blocks are confirmed in order.
-            let after = self.list.iter().filter(own).map(|block| block.due).max();
+            // An account's blocks are confirmed in order. One that no
+            // momentum ever takes is not in the way of the next.
+            let taken = self.list.iter().filter(own).map(|block| block.due);
+            let after = taken.filter(|due| *due != i64::MAX).max();
             (
                 drawn.map(|(dropped, _)| dropped),
                 due.max(after.unwrap_or(due)),
@@ -870,6 +872,32 @@ impl Sim {
             Action::Watch(Watch::Verdict { intent, hash }) => {
                 let executed = self.chain.executed.get(&hash).copied().unwrap_or(false);
                 self.feed(role, Event::Verdict { intent, executed })
+            }
+            // As the runtime does: judge by a momentum that is final, look at
+            // one's own sends after it, and then at the entry.
+            Action::Watch(Watch::Lapse { leg, id, from }) => {
+                let confirm = i64::try_from(self.agreement.timing.confirm).unwrap();
+                if now < from + confirm {
+                    return (false, true);
+                }
+                let actions = self.runtime(role).session().actions();
+                for own in own_confirmations(&actions, leg) {
+                    let (changed, running) = self.execute(role, own);
+                    if changed || !running {
+                        return (changed, running);
+                    }
+                }
+                if !self.chain.entries.contains_key(&id) {
+                    return (false, true);
+                }
+                let momentum_timestamp = now - confirm;
+                self.feed(
+                    role,
+                    Event::Lapsed {
+                        leg,
+                        momentum_timestamp,
+                    },
+                )
             }
             Action::Watch(Watch::Unlocks { leg, id }) => {
                 let mut changed = false;
