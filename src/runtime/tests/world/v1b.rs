@@ -29,14 +29,14 @@ use crate::{
 const HOUR: i64 = 3_600;
 
 /// Alice's wallet pays the swap's output with a coin of this much more.
-const FUNDING_FEE: u64 = 30_000;
+pub(super) const FUNDING_FEE: u64 = 30_000;
 
 /// The transaction with that coin.
 pub(super) fn coin() -> Txid {
     Txid::from_byte_array([0x99; 32])
 }
 
-fn funding(agreement: &BitcoinAgreement) -> Transaction {
+pub(super) fn funding(agreement: &BitcoinAgreement) -> Transaction {
     let script = agreement.contract().commitment().script_pubkey();
     Transaction {
         version: Version::TWO,
@@ -61,7 +61,7 @@ pub(super) fn contract_output(agreement: &BitcoinAgreement) -> OutPoint {
 
 /// Whether a node takes `spend` of the contract's output: the engine's own
 /// review of a finished claim or refund, which says so for each signature.
-fn is_valid(agreement: &BitcoinAgreement, spend: &Transaction) -> bool {
+pub(super) fn is_valid(agreement: &BitcoinAgreement, spend: &Transaction) -> bool {
     let (contract, leg) = (agreement.contract(), &agreement.bitcoin);
     let funding = serialize(&funding(agreement));
     let output = contract_output(agreement);
@@ -174,7 +174,7 @@ fn troubles(rng: &mut Rng, confirmations: i64) -> Vec<Trouble> {
     (0..300).map(&mut one).collect()
 }
 
-fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
+pub(super) fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
     let agreement = agreement(rng, keys);
     let (expiry, locktime) = (agreement.nom.expiry, i64::from(agreement.bitcoin.locktime));
     let end = locktime + 24 * HOUR;

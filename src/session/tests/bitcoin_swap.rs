@@ -1053,6 +1053,69 @@ fn publishes(session: &Session, intent: Intent) -> bool {
         .any(|action| matches!(action, P(publish) if publish.intent() == intent))
 }
 
+/// Alice can sign as many Unlocks of Bob's entry as she likes. However many
+/// there are that never get in, or that come too late, he still finds the one
+/// that took the entry before he saw it live. Without that he would wait for
+/// ever.
+#[test]
+fn bob_finds_the_unlock_that_counts_behind_any_number_of_others() {
+    let missing = Event::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+        entry: None,
+    };
+    let reads_on = |bob: &Session| {
+        let mut actions = bob.actions().into_iter();
+        actions.any(|action| matches!(action, W(Watch::Unlocks { .. })))
+    };
+    let other = |number: u8, at| match nom_unlock(at) {
+        Event::UnlockSend {
+            leg,
+            sender,
+            amount,
+            data,
+            ..
+        } => Event::UnlockSend {
+            leg,
+            hash: [number; 32],
+            sender,
+            amount,
+            data,
+            confirmed_at: at,
+        },
+        _ => unreachable!(),
+    };
+    for at in [None, Some(E), Some(E + 10)] {
+        // His Create is confirmed, and he has not seen the entry.
+        let mut bob = advanced(Role::Bob, 6);
+        for number in 0..20 {
+            bob.apply(&other(number, at), T0).unwrap();
+        }
+        assert!(publishes(&bob, Intent::ClaimBitcoin), "{at:?}");
+        assert_eq!(bob.apply(&missing, T0), Ok(false), "{at:?}");
+        assert!(reads_on(&bob), "{at:?}");
+        assert_eq!(bob.apply(&nom_unlock(Some(E - 1)), T0), Ok(true), "{at:?}");
+        assert_eq!(bob.apply(&missing, T0), Ok(true), "{at:?}");
+        assert!(!reads_on(&bob), "{at:?}");
+        assert_eq!(bob.summary().short, LegEnd::Redeemed, "{at:?}");
+        // More of them change nothing now.
+        for number in 20..40 {
+            assert_eq!(bob.apply(&other(number, at), T0), Ok(false), "{at:?}");
+        }
+    }
+
+    // A Create that came too late made no entry, so there is no such Unlock.
+    let mut refused = advanced(Role::Bob, 5);
+    refused.apply(&nom_unlock(None), T0).unwrap();
+    assert!(reads_on(&refused));
+    let late = Event::Confirmed {
+        intent: Intent::CreateShort,
+        momentum_timestamp: E,
+    };
+    assert_eq!(refused.apply(&late, T0), Ok(true));
+    assert!(!reads_on(&refused));
+}
+
 /// A claim that drops out of the mempool, for example when bitcoind restarts
 /// without it, while no block spends the output. Bob publishes it again and
 /// does not finish. The runtime reports a spend only once a block holds it.

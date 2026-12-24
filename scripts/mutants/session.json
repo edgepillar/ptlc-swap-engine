@@ -151,14 +151,14 @@
   {
    "id": "A7",
    "file": "src/session/v1a.rs",
-   "old": "                .is_some_and(|timestamp| timestamp < expiry)",
-   "new": "                .is_some_and(|timestamp| timestamp <= expiry)"
+   "old": "self.unlocks.in_time(self.agreement.short.expiry)",
+   "new": "self.unlocks.in_time(self.agreement.short.expiry + 1)"
   },
   {
    "id": "B9",
    "file": "src/session/v1b.rs",
-   "old": "                .is_some_and(|timestamp| timestamp < expiry)",
-   "new": "                .is_some_and(|timestamp| timestamp <= expiry)"
+   "old": "self.unlocks.in_time(self.agreement.nom.expiry)",
+   "new": "self.unlocks.in_time(self.agreement.nom.expiry + 1)"
   },
   {
    "id": "G11",
@@ -357,6 +357,24 @@
    "file": "src/session/v1b.rs",
    "old": "                (Presence::Live, prepared, None) if self.unlock.waits() => {\n",
    "new": "                (Presence::Live, prepared, None) => {\n"
+  },
+  {
+   "id": "A26 a list of Unlocks without room for the one that counts",
+   "file": "src/session/v1a.rs",
+   "old": "            || confirmed_at.is_some_and(|timestamp| timestamp < expiry) && !self.in_time(expiry)\n",
+   "new": ""
+  },
+  {
+   "id": "B21 an Unlock from after the expiry taken for the end of the entry",
+   "file": "src/session/v1b.rs",
+   "old": "            && !self.unlock_in_time();\n",
+   "new": "            && !self.unlocks.in_time(i64::MAX);\n"
+  },
+  {
+   "id": "B22 a wait for an Unlock of an entry that never was",
+   "file": "src/session/v1b.rs",
+   "old": "            && !self.nom.refused(expiry)\n            && !self.unlock_in_time();\n",
+   "new": "            && !self.unlock_in_time();\n"
   }
  ]
 }

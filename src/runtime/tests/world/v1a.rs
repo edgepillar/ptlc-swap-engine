@@ -153,7 +153,7 @@ pub(super) fn lonely(
         .then_some((1_000 * from, 1_000 * until, fault))
 }
 
-fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
+pub(super) fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
     let agreement = agreement(rng, keys);
     let (short, long) = (agreement.short.expiry, agreement.long.expiry);
     let end = long + 3_600;

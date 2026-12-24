@@ -233,6 +233,31 @@ impl Bitcoin {
         Ok(answer)
     }
 
+    /// Hand a transaction to every node, with a child if there is one, unless the
+    /// miner has it.
+    pub(super) fn hand_in(&mut self, transaction: &Transaction, child: Option<&Transaction>) {
+        let (miner, txid) = (&self.nodes[MINER], transaction.compute_txid());
+        if miner.mempool.contains_key(&txid) || miner.mined(&txid).is_some() {
+            return;
+        }
+        let all: Vec<_> = [transaction].into_iter().chain(child).cloned().collect();
+        for node in 0..=MINER {
+            let arrives = self.now + self.rng.range(100, 5_000);
+            self.schedule(arrives, Event::Transactions(node, all.clone()));
+        }
+    }
+
+    /// The transactions in the miner's chain that pay to `script`.
+    pub(super) fn paid_to(&self, script: &[u8]) -> usize {
+        let blocks = self.nodes[MINER].blocks.iter();
+        let transactions = blocks.flat_map(|block| &block.txdata);
+        let pays = |tx: &&Transaction| {
+            let mut outputs = tx.output.iter();
+            outputs.any(|output| output.script_pubkey.as_bytes() == script)
+        };
+        transactions.filter(pays).count()
+    }
+
     /// The transaction that spends `output` in the miner's chain.
     pub(super) fn spender(&self, output: OutPoint) -> Option<&Transaction> {
         let blocks = self.nodes[MINER].blocks.iter();

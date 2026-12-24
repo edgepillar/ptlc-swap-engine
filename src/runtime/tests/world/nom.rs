@@ -255,12 +255,12 @@ pub(super) struct Traffic {
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
     pub(super) creator: Address,
-    token: TokenStandard,
+    pub(super) token: TokenStandard,
     pub(super) amount: [u8; 32],
     expiry: i64,
     point_type: u8,
     lock: Vec<u8>,
-    destination: Address,
+    pub(super) destination: Address,
 }
 
 /// How an entry ended.
@@ -391,6 +391,18 @@ impl Ledger {
     fn sends_to(&self, account: &Address) -> impl Iterator<Item = &Rc<Block>> {
         let all = self.chains.values().flatten();
         all.filter(move |block| !block.receives() && block.to == *account)
+    }
+
+    /// The calls whose payout to `account` is not among those that it has
+    /// received in `deep`.
+    pub(super) fn left_behind(&self, deep: &Self, account: &Address) -> Vec<&Rc<Block>> {
+        let receives = self.chain(&PTLC_CONTRACT).iter();
+        let left = receives.filter(|receive| {
+            let mut payouts = receive.payouts.iter();
+            payouts.any(|payout| payout.to == *account && !deep.received.contains_key(&payout.hash))
+        });
+        left.map(|receive| self.find(&receive.from).unwrap())
+            .collect()
     }
 
     /// The payouts of the contract to `account` that it has not received.
@@ -792,6 +804,90 @@ impl Nom {
         let stranger = Account::from_seed(&mut [0x99; 32]);
         self.fused.insert(stranger.address(), 1_000);
         send(self, 0, &stranger, (PTLC_CONTRACT, 0, data), 200).unwrap();
+    }
+
+    /// `user` calls the contract at the first pillar's node, and pays well. If it
+    /// contradicts itself, the other pillars get a block for the same place in
+    /// its chain that moves nothing. A momentum takes one of the two.
+    pub(super) fn calls(
+        &mut self,
+        user: &Account,
+        (token, amount): (TokenStandard, u128),
+        data: Vec<u8>,
+        contradicts: bool,
+    ) -> Option<Hash> {
+        let (position, pillars) = (next_position(self, 0, user), self.pillars);
+        let nothing = Template::send(position, [0; 20], [0; 32], token, Vec::new());
+        let amount = amount_from_u128(amount);
+        let block = Template::send(position, PTLC_CONTRACT, amount, token, data);
+        let mut publish = |node, block: Template| {
+            // Both pay the same for their size, so the first one stays.
+            let base = base_plasma(block.block_type, &block.to_address, &block.data);
+            let block = user.sign(block.with_fused_plasma(200 * base)).unwrap();
+            let json = json!([block.rpc_json()]);
+            let taken = self.call(node, "ledger.publishRawTransaction", &json);
+            taken.ok().map(|_| block.hash())
+        };
+        let hash = publish(0, block);
+        if contradicts {
+            for pillar in 1..pillars {
+                publish(pillar, nothing.clone());
+            }
+        }
+        hash
+    }
+
+    /// Whether a block of `user` waits at the first pillar's node.
+    pub(super) fn waits_for(&self, user: &Account) -> bool {
+        !self.nodes[0].waiting(&user.address()).is_empty()
+    }
+
+    /// Whether the first pillar's node has the block, or the longest chain does.
+    pub(super) fn has(&self, hash: &Hash) -> bool {
+        let mut waiting = self.nodes[0].pool.values().flatten();
+        waiting.any(|block| block.hash == *hash)
+            || self.longest().ledger.confirmed.contains_key(hash)
+    }
+
+    pub(super) fn entry(&self, id: &Hash) -> Option<&Entry> {
+        self.longest().ledger.contract.entries.get(id)
+    }
+
+    /// An entry of `creator` that the first pillar's node has, maybe not in a
+    /// momentum yet.
+    pub(super) fn entry_of(&self, creator: &Address) -> Option<Hash> {
+        let contract = self.nodes[0].contract();
+        let mut entries = contract.entries.iter();
+        let own = entries.find(|(_, entry)| entry.creator == *creator);
+        own.map(|(id, _)| *id)
+    }
+
+    /// A call of the contract that any node has and that is `wanted`.
+    pub(super) fn finds_a_call(&self, wanted: impl Fn(&Block) -> bool) -> Option<Rc<Block>> {
+        let nodes = self.nodes.iter();
+        let waiting = nodes.flat_map(|node| node.pool.values().flatten());
+        let mut calls = waiting.chain(&self.longest().ledger.calls);
+        let call = calls.find(|block| block.to == PTLC_CONTRACT && wanted(block));
+        call.cloned()
+    }
+
+    /// Hand `node` so many calls of `user`, one upon the other, as a peer does.
+    /// It does not pass them on. Returns how many it took.
+    pub(super) fn hands(
+        &mut self,
+        node: usize,
+        user: &Account,
+        data: &[u8],
+        count: usize,
+    ) -> usize {
+        let taken = (0..count).filter(|_| {
+            let position = next_position(self, node, user);
+            let block = Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, data.to_vec());
+            let block = user.sign(block.with_fused_plasma(20_000)).unwrap();
+            let block = Block::read(&block.rpc_json()).unwrap();
+            self.take(node, &block).is_ok()
+        });
+        taken.count()
     }
 
     /// Whether no node has a momentum that is not in the longest chain.
@@ -1353,6 +1449,19 @@ fn user(nom: &mut Nom, seed: u8, fused: u64) -> Account {
     account
 }
 
+/// Where the user's next block goes at `node`.
+fn next_position(nom: &Nom, node: usize, user: &Account) -> Position {
+    let at = &nom.nodes[node];
+    let chain = at.chain_of(&user.address());
+    Position {
+        chain_id: CHAIN,
+        previous_hash: chain.last().map_or([0; 32], |below| below.hash),
+        height: chain.len() as u64 + 1,
+        momentum_hash: at.head().hash,
+        momentum_height: at.head().height,
+    }
+}
+
 /// Publish the user's next send at `node`, which pays `fused` plasma.
 fn send(
     nom: &mut Nom,
@@ -1361,15 +1470,7 @@ fn send(
     (to, amount, data): (Address, u128, Vec<u8>),
     fused: u64,
 ) -> Result<Hash, &'static str> {
-    let at = &nom.nodes[node];
-    let chain = at.chain_of(&user.address());
-    let position = Position {
-        chain_id: CHAIN,
-        previous_hash: chain.last().map_or([0; 32], |below| below.hash),
-        height: chain.len() as u64 + 1,
-        momentum_hash: at.head().hash,
-        momentum_height: at.head().height,
-    };
+    let position = next_position(nom, node, user);
     let block = Template::send(position, to, amount_from_u128(amount), ZNN, data);
     let block = user.sign(block.with_fused_plasma(fused)).unwrap();
     let block = (block.hash(), block.rpc_json());

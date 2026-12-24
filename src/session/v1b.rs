@@ -36,7 +36,9 @@ use super::{
     Watch, Witness as UnlockWitness,
     agreement::BitcoinAgreement,
     message::{AbortReason, Body},
-    v1a::{ChainSend, Funded, Presence, lapse, requests_publish, requests_send, touches},
+    v1a::{
+        ChainSend, Funded, Presence, SeenUnlocks, lapse, requests_publish, requests_send, touches,
+    },
 };
 use crate::{
     bitcoin::{
@@ -47,8 +49,6 @@ use crate::{
 };
 
 const POINT_TYPE: u8 = 2;
-/// Valid NoM Unlock sends Bob tracks.
-const MAX_UNLOCKS: usize = 8;
 /// The largest funding transaction accepted. A `BtcFunded` message carries
 /// it in hexadecimal, and each party journals that message, so it must fit
 /// in one envelope and one journal record (64 KiB each) with room to spare.
@@ -870,13 +870,6 @@ struct ClaimOffer {
     sighash: [u8; 32],
 }
 
-/// A valid NoM Unlock send that Bob observed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct SeenUnlock {
-    hash: Hash,
-    confirmed_at: Option<i64>,
-}
-
 /// Bob: checks the Bitcoin output, funds the NoM entry, learns `t` from
 /// Alice's Unlock and claims the bitcoin.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -898,7 +891,7 @@ pub struct Bob {
     output: Output,
     nom: Funded,
     nom_funded_sent: bool,
-    unlocks: Vec<SeenUnlock>,
+    unlocks: SeenUnlocks,
     /// Alice's claim signature, completed with the `t` her Unlock revealed.
     alice_signature: Option<[u8; 64]>,
     claim: BitcoinSend,
@@ -926,7 +919,7 @@ impl Bob {
             output: Output::default(),
             nom: Funded::default(),
             nom_funded_sent: false,
-            unlocks: Vec::new(),
+            unlocks: SeenUnlocks::default(),
             alice_signature: None,
             claim: BitcoinSend::default(),
         }
@@ -1126,24 +1119,15 @@ impl Bob {
         let Some(id) = self.nom.create.hash else {
             return Err(Fault::Unrequested);
         };
-        if let Some(seen) = self.unlocks.iter_mut().find(|seen| seen.hash == *hash) {
-            match (seen.confirmed_at, confirmed_at) {
-                (None, Some(_)) => seen.confirmed_at = confirmed_at,
-                (Some(known), Some(reported)) if known != reported => return Err(Fault::Conflict),
-                _ => {}
-            }
-            return Ok(());
-        }
-        if self.unlocks.len() == MAX_UNLOCKS {
+        if self.unlocks.update(hash, confirmed_at)?
+            || !self.unlocks.wants(confirmed_at, self.agreement.nom.expiry)
+        {
             return Ok(());
         }
         let Some(secret) = revealed_secret(&self.agreement, &id, sender, amount, data) else {
             return Ok(());
         };
-        self.unlocks.push(SeenUnlock {
-            hash: *hash,
-            confirmed_at,
-        });
+        self.unlocks.keep(*hash, confirmed_at);
         if self.alice_signature.is_none()
             && let Some(offer) = &self.offer
         {
@@ -1169,11 +1153,7 @@ impl Bob {
     /// unconfirmed one, which the node may have dropped, does not hold back
     /// Bob's Reclaim. Nor does one that the entry outlives.
     fn unlock_in_time(&self) -> bool {
-        let expiry = self.agreement.nom.expiry;
-        self.unlocks.iter().any(|seen| {
-            seen.confirmed_at
-                .is_some_and(|timestamp| timestamp < expiry)
-        })
+        self.unlocks.in_time(self.agreement.nom.expiry)
     }
 
     /// When Bob reclaims his entry if it is still there, as far as he knows.
@@ -1235,12 +1215,14 @@ impl Bob {
             && settled.is_none()
             && !reclaimed
             && !self.nom.refused(expiry);
-        // An entry Bob never saw live ends only on a confirmed Unlock. If he
-        // first read hers unconfirmed, he keeps reading until its
-        // confirmation arrives.
+        // An entry Bob never saw live ends only on an Unlock confirmed in
+        // time. If he first read `t` in one that was not, he keeps reading
+        // until that one comes. A Create that the contract refused made no
+        // entry.
         let wants_evidence = self.alice_signature.is_some()
             && self.nom.presence == Presence::Unseen
-            && !self.unlocks.iter().any(|seen| seen.confirmed_at.is_some());
+            && !self.nom.refused(expiry)
+            && !self.unlock_in_time();
         if wants_t || wants_evidence {
             out.push(Action::Watch(Watch::Unlocks {
                 leg: LegId::Short,
