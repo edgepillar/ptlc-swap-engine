@@ -275,6 +275,10 @@ pub fn post_json(
     if let Some(answer) = crate::simulated::answer(&endpoint.host, body) {
         return answer;
     }
+    #[cfg(test)]
+    if let Some(bytes) = crate::simulated::served(&endpoint.host, body) {
+        return read_response(&mut &bytes?[..], limits.max_body);
+    }
     let mut stream = Deadline {
         stream: connect(endpoint, limits)?,
         io_timeout: limits.io_timeout,

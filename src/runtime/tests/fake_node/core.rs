@@ -954,42 +954,23 @@ pub(crate) fn p2tr_address(agreement: &BitcoinAgreement) -> String {
     bitcoin::Address::p2tr_tweaked(key, agreement.bitcoin.network.network()).to_string()
 }
 
-/// Serve `core` over HTTP.
+/// Serve `core`, and return its URL.
 fn core_node(core: Arc<Mutex<Core>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" || line.is_empty() {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            let request: Value = serde_json::from_slice(&body).unwrap();
-            let method = request["method"].as_str().unwrap();
-            let outcome = core.lock().unwrap().handle(method, &request["params"]);
-            if core.lock().unwrap().mute == Some(method) {
-                continue;
-            }
-            let (result, error) = match outcome {
-                Ok(result) => (result, Value::Null),
-                Err((code, message)) => (Value::Null, json!({"code": code, "message": message})),
-            };
-            let response = json!({"result": result, "error": error, "id": request["id"]});
-            let _ = stream.write_all(&answer_with(&response, &mut None));
+    simulated::serve(move |body| {
+        let request: Value = serde_json::from_slice(body).unwrap();
+        let method = request["method"].as_str().unwrap();
+        let mut core = core.lock().unwrap();
+        let outcome = core.handle(method, &request["params"]);
+        if core.mute == Some(method) {
+            return None;
         }
-    });
-    url
+        let (result, error) = match outcome {
+            Ok(result) => (result, Value::Null),
+            Err((code, message)) => (Value::Null, json!({"code": code, "message": message})),
+        };
+        let response = json!({"result": result, "error": error, "id": request["id"]});
+        Some(answer_with(&response, &mut None))
+    })
 }
 
 /// A swap whose parties use a `Core` that has Alice's funding two deep.

@@ -5,10 +5,19 @@
 //! models of both networks. Nothing there may come from the host, so that
 //! every run follows from its seed and one that fails can be repeated. Only
 //! tests have this module. A thread without a world uses the host.
+//!
+//! The fake nodes of `runtime::tests::fake_node` are here too ([`serve`]). They
+//! belong to no world and no thread, and need no port of the host.
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
+    io,
     rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -74,6 +83,45 @@ pub(crate) fn answer(host: &str, body: &[u8]) -> Option<Result<Response, HttpErr
     // The call can unwind, so nothing stays borrowed for it.
     let network = NETWORK.with_borrow(Clone::clone)?;
     host.ends_with(DOMAIN).then(|| network(host, body))
+}
+
+/// A fake node: the bytes of the HTTP answer that it gives to the body of a
+/// request, or nothing if it hangs up.
+type Served = Arc<dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync>;
+
+/// The hosts of fake nodes end in this.
+const FAKE: &str = ".fake";
+
+static SERVED: Mutex<BTreeMap<String, Served>> = Mutex::new(BTreeMap::new());
+
+/// Serve a fake `node`, and return its URL. A test can ask its node thousands of
+/// times, and a connection for each of these would use up the ports of the host.
+/// The answer still goes through the reader of real ones.
+pub(crate) fn serve(node: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let host = format!("{}{FAKE}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let url = format!("http://{host}");
+    SERVED.lock().unwrap().insert(host, Arc::new(node));
+    url
+}
+
+/// From now on, nothing listens at `url`.
+pub(crate) fn stop(url: &str) {
+    let host = url.strip_prefix("http://").unwrap();
+    assert!(SERVED.lock().unwrap().remove(host).is_some(), "{url}");
+}
+
+/// The bytes that the fake node at `host` sends back, if `host` is one.
+pub(crate) fn served(host: &str, body: &[u8]) -> Option<Result<Vec<u8>, HttpError>> {
+    if !host.ends_with(FAKE) {
+        return None;
+    }
+    // The node can take its time, and panic.
+    let node = SERVED.lock().unwrap().get(host).cloned();
+    Some(match node {
+        Some(node) => Ok(node(body).unwrap_or_default()),
+        None => Err(HttpError::Connect(io::ErrorKind::ConnectionRefused.into())),
+    })
 }
 
 /// How many hashes a second this party finds from now on.
