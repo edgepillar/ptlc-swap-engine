@@ -140,6 +140,12 @@
    "file": "src/runtime.rs",
    "old": "            None => true,\n",
    "new": "            None => return Ok(()),\n"
+  },
+  {
+   "id": "RP24 a climb that goes by time alone",
+   "file": "src/runtime/bump.rs",
+   "old": "        let failed = last.height != Some(view.height) && (ripe || tight);\n",
+   "new": "        let failed = ripe || tight;\n"
   }
  ]
 }
