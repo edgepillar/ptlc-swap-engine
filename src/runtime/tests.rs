@@ -909,6 +909,40 @@ mod tcp {
         assert_eq!(bob.receive().unwrap().len(), MAX_ENVELOPES);
     }
 
+    /// Whoever reaches the port can send what looks like messages. What is not
+    /// from the peer does not count, so that a genuine delivery behind it, even
+    /// from the same address, arrives in the same round. The runtime holds its
+    /// transport in a box.
+    #[test]
+    fn junk_from_one_address_cannot_hide_a_delivery() {
+        let (bob_listener, bob_address) = listener();
+        let bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob: Box<dyn Transport> = Box::new(bob);
+        let expected = terms();
+        bob.only(Box::new(move |envelope| {
+            envelope.open(&expected, Role::Bob).map(|_| ())
+        }));
+        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let mut elsewhere = accept.clone();
+        elsewhere.session[0] ^= 1;
+        let mut forged = accept.clone();
+        forged.signature[0] ^= 1;
+        deliver_lines(&bob_address, &forged, 1);
+        // Many times what a call takes, and fewer than the backlog holds.
+        for _ in 0..100 {
+            deliver_lines(&bob_address, &elsewhere, MAX_LINES);
+        }
+        deliver(&bob_address, &accept);
+        thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        assert_eq!(bob.receive().unwrap(), [accept]);
+        assert!(started.elapsed() < RECEIVE_BUDGET + SLACK);
+        let ignored = "ignored 1601 message(s), the first: its signature does not verify";
+        assert_eq!(bob.take_problems(), [ignored]);
+        assert_eq!(bob.receive().unwrap(), []);
+        assert_eq!(bob.take_problems(), Vec::<String>::new());
+    }
+
     /// Idle connections from one address use up only that address's read
     /// budget. A genuine delivery queued behind them, even from the same
     /// address, arrives in the same round.

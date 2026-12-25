@@ -1,6 +1,6 @@
 //! Text from outside, on its way to a screen or a log.
 
-/// The most characters of such a text that are shown.
+/// How long such a text can get on the screen, in characters.
 const MOST: usize = 300;
 
 /// `text` as a part of one line. Whoever wrote it could otherwise add lines
@@ -9,16 +9,18 @@ const MOST: usize = 300;
 /// character that does not print shows as its escape, and the rest of a long
 /// text is left out.
 pub fn one_line(text: &str) -> String {
-    let mut line = String::new();
-    for (count, letter) in text.chars().enumerate() {
-        if count == MOST {
+    let (mut line, mut length) = (String::new(), 0);
+    for letter in text.chars() {
+        let shown = match letter {
+            '"' | '\'' | '\\' => letter.to_string(),
+            _ => letter.escape_debug().to_string(),
+        };
+        length += shown.chars().count();
+        if length > MOST {
             line.push_str("...");
             break;
         }
-        match letter {
-            '"' | '\'' | '\\' => line.push(letter),
-            _ => line.extend(letter.escape_debug()),
-        }
+        line.push_str(&shown);
     }
     line
 }
@@ -48,6 +50,9 @@ mod tests {
         let cut = format!("{}...", "é".repeat(MOST));
         assert_eq!(one_line(&"é".repeat(MOST + 1)), cut);
         assert_eq!(one_line(&"é".repeat(8 << 20)), cut);
+        // Six characters for each of these.
+        let cut = format!("{}...", r"\u{1b}".repeat(MOST / 6));
+        assert_eq!(one_line(&"\u{1b}".repeat(MOST)), cut);
     }
 
     #[test]

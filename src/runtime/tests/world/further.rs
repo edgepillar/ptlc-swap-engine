@@ -103,7 +103,7 @@ fn a_slow_further_node_is_left_alone_too() {
 fn a_further_node_that_refuses_a_block_twice_is_noted() {
     let mut run = quiet(false, Role::Alice);
     let world = Rc::clone(&run.world);
-    world.borrow_mut().more = More::Refuses;
+    world.borrow_mut().more = More::Refuses(0);
     assert!(run.until(|_| world.borrow().asked > 2));
     let refused = format!("{NOTE}NoM RPC error -32601: not here");
     assert!(!run.noted(Role::Alice, &refused));
@@ -111,6 +111,55 @@ fn a_further_node_that_refuses_a_block_twice_is_noted() {
     assert!(run.noted(Role::Alice, &refused));
     run.go();
     assert_eq!(ended(&run, Role::Alice), SETTLED);
+}
+
+/// One that refuses slowly holds a round up too, and it does so in each round
+/// for each block that waits. It gets three seconds a minute, and one call more.
+#[test]
+fn a_further_node_that_refuses_slowly_is_left_alone() {
+    for takes in [900, 1_900, 2_900] {
+        let mut run = quiet(true, Role::Alice);
+        let world = Rc::clone(&run.world);
+        world.borrow_mut().more = More::Refuses(takes);
+        lose_the_pillars(&run, Role::Alice, 60 * 60 * MINUTE);
+        let start = world.borrow().now();
+        assert!(run.until(|_| world.borrow().now() > start + 6 * MINUTE));
+        let minutes = (world.borrow().now() - start) / MINUTE;
+        let asked = i64::from(world.borrow().asked);
+        let most = (minutes + 1) * (spread::SLOW.as_millis() as i64 / takes + 1);
+        assert!(
+            (minutes..=most).contains(&asked),
+            "{asked} in {minutes} min"
+        );
+        assert!(run.noted(Role::Alice, NOTE));
+    }
+}
+
+/// Two blocks that wait are refused in turn, and the party reads of both.
+#[test]
+fn a_further_node_that_refuses_two_blocks_is_noted() {
+    let url = format!("http://alice-more{DOMAIN}");
+    let node = NomClient::new(&url, spread::LIMITS);
+    let mut further = spread::Further::new(node.unwrap());
+    let mut run = quiet(false, Role::Alice);
+    run.world.borrow_mut().more = More::Refuses(0);
+    assert!(run.until(|run| run.noted(Role::Alice, "prepared CreateLong")));
+    let terms = run.world.borrow().plan.terms.clone();
+    let block = run.processes[0]
+        .runtime
+        .as_ref()
+        .unwrap()
+        .journal
+        .prepared(Intent::CreateLong);
+    let block = block.unwrap().to_vec();
+    let mut told = [0; 2];
+    for _ in 0..5 {
+        for (index, told) in told.iter_mut().enumerate() {
+            let given = further.give(&terms, [index as u8; 32], &block);
+            *told += i32::from(given.is_err());
+        }
+    }
+    assert_eq!(told, [4, 4]);
 }
 
 /// A further node is trusted with nothing, and that goes for its words too. It
