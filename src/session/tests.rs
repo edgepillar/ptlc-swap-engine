@@ -14,6 +14,7 @@ mod sim_v1b;
 mod status;
 
 use std::{
+    cell::RefCell,
     env,
     fs::{self, DirBuilder},
     io,
@@ -147,7 +148,28 @@ pub(crate) fn entry(leg: LegId, id: Hash) -> EntryView {
     }
 }
 
-/// A fresh private directory for one journal.
+/// The directories that this thread has made. Each test has a thread of its own,
+/// so they go with it, also if it fails. A run of all tests would otherwise
+/// leave thousands behind, and a full disk fails tests that have no fault. With
+/// `PTLC_KEEP_FOLDERS` set they stay, for a look at a journal.
+struct Made(Vec<PathBuf>);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        if env::var_os("PTLC_KEEP_FOLDERS").is_none() {
+            for path in &self.0 {
+                // Most tests that make many have removed them.
+                let _ = fs::remove_dir_all(path);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static MADE: RefCell<Made> = const { RefCell::new(Made(Vec::new())) };
+}
+
+/// A fresh private directory for one journal, until the thread ends.
 pub(crate) fn directory() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     fresh_directory("ptlc-session", &NEXT)
@@ -162,11 +184,26 @@ pub(crate) fn fresh_directory(prefix: &str, next: &AtomicUsize) -> PathBuf {
         let index = next.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!("{prefix}-{}-{index}", process::id()));
         match DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => return path,
+            Ok(()) => {
+                MADE.with_borrow_mut(|made| made.0.push(path.clone()));
+                return path;
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => panic!("cannot create {}: {error}", path.display()),
         }
     }
+}
+
+#[test]
+fn a_test_leaves_no_directory_behind() {
+    let make = || {
+        let path = directory();
+        fs::write(path.join("journal"), b"a test's").unwrap();
+        path
+    };
+    let own = make();
+    let other = std::thread::spawn(make).join().unwrap();
+    assert!(own.exists() && !other.exists());
 }
 
 #[test]
