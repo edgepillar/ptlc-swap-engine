@@ -12,10 +12,12 @@
 //! after.
 
 mod bitcoin;
+mod contract;
 mod further;
 mod margins;
 mod nom;
 mod offer;
+mod replayed;
 mod rogue;
 mod trial;
 mod v1a;
@@ -59,7 +61,8 @@ use crate::{
     simulated::{self, DOMAIN},
 };
 use bitcoin::Bitcoin;
-use nom::{End, Nom};
+use contract::End;
+use nom::Nom;
 use rogue::Rogue;
 
 const GENESIS: Hash = [0x47; 32];

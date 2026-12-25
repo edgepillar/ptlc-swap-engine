@@ -1,6 +1,6 @@
 //! Swaps of tokens for tokens (v1a) in the world.
 
-use super::{nom::End, *};
+use super::*;
 use crate::{
     nom::{
         QSR, ZNN,

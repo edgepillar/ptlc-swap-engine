@@ -16,6 +16,7 @@ use ::bitcoin::{
 use ptlc_crypto_core::{AdaptorPoint, CompletionSecret, PreSignature, VerificationKey};
 
 use super::{
+    contract::{Call, Key, Lock, reclaim_message},
     v1a::{Outcome, number, sweep},
     *,
 };
@@ -38,6 +39,8 @@ enum BadEntry {
     PointType,
     Lock,
     Destination,
+    /// Whoever has a witness gets it, if the contract allows that.
+    Anyone,
 }
 
 /// How a message about a funded leg differs from what it should say.
@@ -132,7 +135,16 @@ struct Ways {
     undoes: Option<u64>,
     /// As v1b's Alice, she sends an Unlock that gets in before Bob's Create.
     early: bool,
+    /// Its entry has a reclaim lock, which the peer's node does not tell of. It
+    /// takes the entry back with a signature.
+    signs: bool,
 }
+
+/// The key of its reclaim lock.
+const RECLAIMS: Key = Key {
+    kind: 0,
+    secret: [0x33; 32],
+};
 
 pub(super) struct Rogue {
     pub(super) role: Role,
@@ -169,13 +181,14 @@ fn maybe<T>(rng: &mut Rng, one_in: u64, some: impl FnOnce(&mut Rng) -> T) -> Opt
 impl Ways {
     fn new(rng: &mut Rng, wrote: bool) -> Self {
         Self {
-            entry: maybe(rng, 5, |rng| match rng.range(0, 5) {
+            entry: maybe(rng, 5, |rng| match rng.range(0, 6) {
                 0 => BadEntry::Amount([-1, 1][rng.range(0, 1) as usize]),
                 1 => BadEntry::Token,
                 2 => BadEntry::Expiry([-600, -300, -1, 1, 600][rng.range(0, 4) as usize]),
                 3 => BadEntry::PointType,
                 4 => BadEntry::Lock,
-                _ => BadEntry::Destination,
+                5 => BadEntry::Destination,
+                _ => BadEntry::Anyone,
             }),
             word: maybe(rng, 5, |rng| match rng.range(0, 4) {
                 0 => BadWord::Entry,
@@ -220,6 +233,7 @@ impl Ways {
             idles: rng.one_in(8),
             undoes: maybe(rng, 3, |rng| rng.range(2, 6) as u64),
             early: rng.one_in(4),
+            signs: rng.one_in(3),
         }
     }
 
@@ -489,11 +503,32 @@ impl Rogue {
             Some(BadEntry::PointType) => {
                 (funded.3, funded.4) = (PointType::Bip340, lock[1..].to_vec());
             }
-            Some(BadEntry::Lock) => *funded.4.last_mut().unwrap() ^= 1,
+            Some(BadEntry::Lock) => {
+                // The next one that is a key: the contract takes no other.
+                let is_key = |point: &[u8]| {
+                    let (kind, point) = (point_type as u8, point.to_vec());
+                    Lock { kind, point }.is_valid()
+                };
+                let last = funded.4.len() - 1;
+                funded.4[last] ^= 1;
+                while !is_key(&funded.4) {
+                    funded.4[last] = funded.4[last].wrapping_add(1);
+                }
+            }
             Some(BadEntry::Destination) => funded.5 = self.keys.account().address(),
-            None => {}
+            Some(BadEntry::Anyone) if point_type == PointType::Bip340 => funded.5 = [0; 20],
+            Some(BadEntry::Anyone) | None => {}
         }
-        let data = abi::create(funded.2, funded.3, &funded.4, &funded.5).unwrap();
+        let call = Call::Create {
+            expiry: funded.2,
+            lock: Lock {
+                kind: funded.3 as u8,
+                point: funded.4,
+            },
+            destination: funded.5,
+            reclaim: self.ways.signs.then(|| RECLAIMS.lock()),
+        };
+        let data = call.data();
         if let Some(entry) = self.call(world, false, (funded.0, funded.1), data) {
             world.tell(|| format!("the rogue funds {}, {bad:?}", encode_short(&entry)));
             self.entries.push(entry);
@@ -524,9 +559,17 @@ impl Rogue {
             return;
         }
         for entry in self.entries.clone() {
-            if world.nom.entry(&entry).is_some() && !world.nom.waits_for(self.keys.account()) {
-                self.call(world, false, (ZNN, 0), abi::reclaim(&entry));
-            }
+            let waits = world.nom.waits_for(self.keys.account());
+            let Some(terms) = world.nom.entry(&entry).filter(|_| !waits) else {
+                continue;
+            };
+            let signature = self.ways.signs.then(|| {
+                let message = reclaim_message(nom::CHAIN, RECLAIMS.kind, terms);
+                RECLAIMS.witness(message)
+            });
+            let id = entry;
+            let data = Call::Reclaim { id, signature }.data();
+            self.call(world, false, (ZNN, 0), data);
         }
     }
 

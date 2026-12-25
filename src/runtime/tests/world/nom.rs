@@ -18,9 +18,10 @@
 //! - **Plasma** (`dp/dp.go`, `pillar/content_selector.go`). A momentum sets
 //!   the prices for the next one. A pillar takes the blocks that pay the most
 //!   first, and leaves out those below the price.
-//! - **The contract** (`vm/embedded/implementation/ptlc.go`). The pillar that
-//!   made a momentum makes the contract's receives of the calls in it, in
-//!   order. Each call is judged at the time of the momentum that confirmed it.
+//! - **The contract** (`contract.rs`). The pillar that made a momentum makes the
+//!   contract's receives of the calls in it, in order. Each call is judged at
+//!   the time of the momentum that confirmed it. A node takes only calls that
+//!   the contract can read.
 //!
 //! All plasma is a thousandth of go-zenon's, and so is the proof of work.
 
@@ -31,11 +32,11 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use bitcoin::secp256k1::{Message, PublicKey, Secp256k1, SecretKey, XOnlyPublicKey, schnorr};
-use ptlc_crypto_core::{nom_send::AccountBlock, nom_unlock::FixedUnlock};
+use ptlc_crypto_core::nom_send::AccountBlock;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::contract::{CREATE_LOCKED, Call, Contract, Entry};
 use crate::{
     nom::{
         Address, Hash, PTLC_CONTRACT, TokenStandard, ZNN,
@@ -81,22 +82,31 @@ pub(super) struct Block {
     fused: u64,
     difficulty: u64,
     nonce: [u8; 8],
-    base: u64,
+    pub(super) base: u64,
     /// The sends that the contract makes with this receive. They come right
     /// before it in the contract's chain.
     payouts: Vec<Rc<Block>>,
 }
 
-/// The base plasma of a block with `data`.
-fn base_plasma(kind: u64, to: &Address, data: &[u8]) -> u64 {
+/// The base plasma of a block with `data`, as go-zenon has it.
+pub(super) fn full_plasma(kind: u64, to: &Address, data: &[u8]) -> u64 {
     let bytes = |from: usize| 68 * data.len().saturating_sub(from) as u64;
-    let plasma = match kind {
+    match kind {
         USER_RECEIVE => 21_000,
         _ if *to != PTLC_CONTRACT => 21_000 + bytes(0),
-        _ if data.starts_with(&abi::CREATE) => 52_500 + bytes(4),
+        _ if [abi::CREATE, CREATE_LOCKED]
+            .iter()
+            .any(|call| data.starts_with(call)) =>
+        {
+            52_500 + bytes(4)
+        }
         _ => 73_500 + bytes(4),
-    };
-    plasma.div_ceil(SCALE)
+    }
+}
+
+/// The same, in the unit of the model.
+fn base_plasma(kind: u64, to: &Address, data: &[u8]) -> u64 {
+    full_plasma(kind, to, data).div_ceil(SCALE)
 }
 
 impl Block {
@@ -126,8 +136,8 @@ impl Block {
         Rc::new(self)
     }
 
-    /// A user's block from the form in which it is published.
-    fn read(block: &Value) -> Option<Rc<Self>> {
+    /// A block from the form in which the RPC takes and shows it.
+    pub(super) fn shown(block: &Value) -> Option<Self> {
         let text = |field: &str| block[field].as_str();
         let number = |field: &str| block[field].as_u64();
         let hash = |field: &str| as_hex::<32>(text(field)?).ok();
@@ -137,8 +147,8 @@ impl Block {
         );
         let data = text("data").map_or(Some(Vec::new()), |data| decode64(data).ok())?;
         let acknowledged = &block["momentumAcknowledged"];
-        let read = Self {
-            hash: [0; 32],
+        Some(Self {
+            hash: hash("hash")?,
             kind,
             account: as_bech32(text("address")?, "z").ok()?,
             height: number("height")?,
@@ -157,9 +167,14 @@ impl Block {
             base: base_plasma(kind, &to, &data),
             data,
             payouts: Vec::new(),
-        }
-        .sealed();
-        (Some(read.hash) == hash("hash")).then_some(read)
+        })
+    }
+
+    /// A user's block from the form in which it is published.
+    fn read(block: &Value) -> Option<Rc<Self>> {
+        let shown = Self::shown(block)?;
+        let hash = shown.hash;
+        Some(shown.sealed()).filter(|block| block.hash == hash)
     }
 
     /// The block as the RPC shows it, without what the chain adds.
@@ -214,6 +229,18 @@ impl Prices {
         fused + u128::from(block.work()) * u128::from(self.fusion)
     }
 
+    /// Whether a node takes `block` in the place of `rival`, which it has: if it
+    /// pays more for its size, or as much and its hash is the lower one.
+    pub(super) fn prefers(self, block: &Block, rival: &Block) -> Result<(), &'static str> {
+        match self.compare(block, rival) {
+            Ordering::Less => Err("block price is smaller for current block"),
+            Ordering::Equal if block.hash >= rival.hash => {
+                Err("hash tie-break is worse for current block")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Which block pays more for its size.
     fn compare(self, a: &Block, b: &Block) -> Ordering {
         let a_worth = self.worth(a) * u128::from(b.base);
@@ -221,16 +248,27 @@ impl Prices {
     }
 
     /// Whether the block pays `times` thousandths of the price.
-    fn paid_by(self, block: &Block, times: u64) -> bool {
+    pub(super) fn paid_by(self, block: &Block, times: u64) -> bool {
         let price = u128::from(block.base) * u128::from(self.fusion) * u128::from(self.work);
         self.worth(block) * u128::from(SCALE * SCALE) >= price * u128::from(times)
     }
 
+    /// How much of a block's base plasma it pays with fused plasma.
+    pub(super) fn fused_share(self, block: &Block) -> u64 {
+        let by_fusion = u128::from(block.fused) * u128::from(self.work);
+        (u128::from(block.base) * by_fusion / self.worth(block)) as u64
+    }
+
     /// The prices after a momentum with so much base plasma of each kind.
     fn next(self, fused: u64, work: u64) -> Self {
+        self.after(fused, work, TARGET)
+    }
+
+    /// The same, for a `target` that leaves each price as it is.
+    pub(super) fn after(self, fused: u64, work: u64, target: u64) -> Self {
         let step = |price: u64, used: u64| {
             let (price, used) = (i128::from(price), i128::from(used));
-            let target = i128::from(TARGET);
+            let target = i128::from(target);
             let change = (price * (used - target)).div_euclid(target).div_euclid(20);
             let next = (price + change).clamp(price * 90 / 100, price * 110 / 100);
             u64::try_from(next).unwrap().max(LEAST)
@@ -250,116 +288,6 @@ pub(super) struct Traffic {
     pub(super) work: u64,
     /// What they pay, in thousandths of the price.
     pub(super) pays: u64,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct Entry {
-    pub(super) creator: Address,
-    pub(super) token: TokenStandard,
-    pub(super) amount: [u8; 32],
-    expiry: i64,
-    point_type: u8,
-    lock: Vec<u8>,
-    pub(super) destination: Address,
-}
-
-/// How an entry ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum End {
-    Unlocked,
-    Reclaimed,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Contract {
-    pub(super) entries: BTreeMap<Hash, Entry>,
-    /// Every entry that it had, with its end.
-    pub(super) ended: BTreeMap<Hash, (Entry, End)>,
-    /// How many calls it has received.
-    received: usize,
-}
-
-type Payout = (Address, TokenStandard, [u8; 32]);
-
-impl Contract {
-    /// Receive `call`, which a momentum from `time` confirmed. Returns what
-    /// the contract pays then. A call that fails gets back what it sent.
-    fn receive(&mut self, call: &Block, time: i64) -> Option<Payout> {
-        self.received += 1;
-        let done = if call.data.starts_with(&abi::CREATE) {
-            self.create(call, time)
-        } else if call.data.starts_with(&abi::RECLAIM) {
-            self.reclaim(call, time)
-        } else {
-            self.unlock(call, time)
-        };
-        match done {
-            Some(payout) => payout,
-            None if call.amount == [0; 32] => None,
-            None => Some((call.account, call.token, call.amount)),
-        }
-    }
-
-    fn create(&mut self, call: &Block, time: i64) -> Option<Option<Payout>> {
-        let word = |index: usize| call.data.get(4 + 32 * index..36 + 32 * index);
-        let expiry = i64::from_be_bytes(word(0)?[24..].try_into().unwrap());
-        let length = usize::from(word(4)?[31]);
-        if time >= expiry {
-            return None;
-        }
-        let entry = Entry {
-            creator: call.account,
-            token: call.token,
-            amount: call.amount,
-            expiry,
-            point_type: word(1)?[31],
-            lock: call.data.get(4 + 32 * 5..)?.get(..length)?.to_vec(),
-            destination: word(3)?[12..].try_into().unwrap(),
-        };
-        self.entries.insert(call.hash, entry);
-        Some(None)
-    }
-
-    fn reclaim(&mut self, call: &Block, time: i64) -> Option<Option<Payout>> {
-        let id: Hash = call.data.get(4..36)?.try_into().unwrap();
-        let entry = self.entries.get(&id)?;
-        if entry.creator != call.account || time < entry.expiry {
-            return None;
-        }
-        Some(Some(self.end(id, call.account, End::Reclaimed)))
-    }
-
-    fn unlock(&mut self, call: &Block, time: i64) -> Option<Option<Payout>> {
-        let call_data = abi::decode_unlock(&call.data)?;
-        let paid = call_data.paid(&call.account);
-        let entry = self.entries.get(&call_data.id)?;
-        if entry.destination != paid || time >= entry.expiry {
-            return None;
-        }
-        let opens = match entry.point_type {
-            1 => {
-                let message = *FixedUnlock::new(CHAIN, call_data.id, paid).ok()?.message();
-                let key = XOnlyPublicKey::from_slice(&entry.lock).ok()?;
-                let signature = schnorr::Signature::from_slice(&call_data.witness).ok()?;
-                Secp256k1::verification_only()
-                    .verify_schnorr(&signature, &Message::from_digest(message), &key)
-                    .is_ok()
-            }
-            _ => {
-                let secret = SecretKey::from_slice(&call_data.witness).ok()?;
-                let point = PublicKey::from_secret_key(&Secp256k1::signing_only(), &secret);
-                point.serialize()[..] == entry.lock[..]
-            }
-        };
-        opens.then(|| Some(self.end(call_data.id, paid, End::Unlocked)))
-    }
-
-    fn end(&mut self, id: Hash, to: Address, end: End) -> Payout {
-        let entry = self.entries.remove(&id).unwrap();
-        let payout = (to, entry.token, entry.amount);
-        self.ended.insert(id, (entry, end));
-        payout
-    }
 }
 
 /// What the chain up to a momentum says.
@@ -1143,10 +1071,9 @@ impl Nom {
                 continue;
             }
             used += block.base;
-            let by_fusion = u128::from(block.fused) * u128::from(prices.work);
-            let share = u128::from(block.base) * by_fusion / prices.worth(block);
-            fused += share as u64;
-            work += block.base - share as u64;
+            let share = prices.fused_share(block);
+            fused += share;
+            work += block.base - share;
             blocks.push(Rc::clone(block));
             accounts[best] = &accounts[best][1..];
             if accounts[best].is_empty() {
@@ -1365,6 +1292,9 @@ impl Nom {
                 return Err("from block was received");
             }
         }
+        if block.to == PTLC_CONTRACT && Call::read(&block.data, &block.amount).is_none() {
+            return Err("the contract cannot read the call");
+        }
         let work = pow::data_hash(&block.account, &block.previous);
         if block.difficulty > 0 && !pow::meets(&block.nonce, &work, block.difficulty) {
             return Err("the proof of work is not valid");
@@ -1378,13 +1308,7 @@ impl Nom {
         }
         let place = (block.height - confirmed) as usize - 1;
         if let Some(rival) = at.waiting(&block.account).get(place) {
-            match at.head().prices.compare(block, rival) {
-                Ordering::Less => return Err("block price is smaller for current block"),
-                Ordering::Equal if block.hash >= rival.hash => {
-                    return Err("hash tie-break is worse for current block");
-                }
-                _ => {}
-            }
+            at.head().prices.prefers(block, rival)?;
         }
         let waiting = self.nodes[node].pool.entry(block.account).or_default();
         waiting.truncate(place);
@@ -1488,8 +1412,8 @@ impl Nom {
                     "tokenStandard": encode::token(&entry.token),
                     "amount": encode::amount(&entry.amount),
                     "expirationTime": entry.expiry,
-                    "pointType": entry.point_type,
-                    "pointLock": STANDARD.encode(&entry.lock),
+                    "pointType": entry.lock.kind,
+                    "pointLock": STANDARD.encode(&entry.lock.point),
                     "destination": encode::address(&entry.destination),
                 })
             }
@@ -1660,6 +1584,9 @@ fn a_branch_that_loses_takes_its_blocks_with_it() {
 /// contract receives it. A Create that comes too late is paid back.
 #[test]
 fn the_contract_goes_by_the_momentum_that_confirmed_a_call() {
+    use super::End;
+    use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
+
     let secret = SecretKey::from_slice(&[7; 32]).unwrap();
     let lock = PublicKey::from_secret_key(&Secp256k1::signing_only(), &secret).serialize();
     // The momentum with the later calls comes after 21 seconds.
