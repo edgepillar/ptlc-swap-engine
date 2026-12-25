@@ -50,8 +50,8 @@
   {
    "id": "SK8 a further node that is asked only whether the entry was made",
    "file": "src/runtime/seek.rs",
-   "old": "                found.extend(send.and_then(|send| shown_unlock(leg, id, &send)));\n",
-   "new": "                found.extend(send.and_then(|_| None::<Event>));\n"
+   "old": "            found.extend(send.and_then(|send| shown_unlock(leg, id, &send)));\n",
+   "new": "            found.extend(send.and_then(|_| None::<Event>));\n"
   },
   {
    "id": "SK9 a time that is over told as one to come",
@@ -112,6 +112,24 @@
    "file": "src/runtime/seek.rs",
    "old": "since(at) < AGAIN && was_gone == gone;",
    "new": "since(at) < AGAIN && (was_gone || true);"
+  },
+  {
+   "id": "SK19 an Unlock that goes with the next page",
+   "file": "src/runtime/seek.rs",
+   "old": "            Err(error) if found.is_empty() => Err(error.into()),\n",
+   "new": "            Err(error) => Err(error.into()),\n"
+  },
+  {
+   "id": "SK20 a page that fails holds up the search for good",
+   "file": "src/runtime/seek.rs",
+   "old": "                    if sought.failed {\n",
+   "new": "                    if false {\n"
+  },
+  {
+   "id": "SK21 a search that never begins again",
+   "file": "src/runtime/seek.rs",
+   "old": "            let Some(next) = above.filter(|_| is_full) else {\n                return Ok(());\n",
+   "new": "            let Some(next) = above.filter(|_| is_full) else {\n                self.sought = Some(sought);\n                return Ok(());\n"
   }
  ]
 }

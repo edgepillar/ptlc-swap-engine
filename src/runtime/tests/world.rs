@@ -158,6 +158,8 @@ enum More {
     Forges,
     /// It adds so many bytes to each Unlock that it shows.
     Pads(usize),
+    /// Each list that begins at one of these heights fails.
+    Fails(u64, u64),
     /// Each list that it gives is full of false Unlocks of this entry, so many,
     /// and it says that the contract is as high as can be.
     Floods(usize, Hash),
@@ -860,7 +862,12 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
                 return Err(HttpError::Connect(io::ErrorKind::TimedOut.into()));
             }
             More::Slow(takes) | More::Refuses(takes) => at.pass(takes),
-            More::Fine | More::Elsewhere | More::Forges | More::Pads(_) | More::Floods(..) => {}
+            More::Fine
+            | More::Elsewhere
+            | More::Forges
+            | More::Pads(_)
+            | More::Fails(..)
+            | More::Floods(..) => {}
         }
     }
     if at.rng.one_in(loses) {
@@ -869,6 +876,12 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
     let params = &request["params"];
     let gives = chain == "more" && method == "ledger.publishRawTransaction";
     let refusal = match at.more {
+        More::Fails(from, to) if chain == "more" && method == "ledger.getAccountBlocksByHeight" => {
+            let begins = params[1].as_u64().unwrap();
+            (from..to)
+                .contains(&begins)
+                .then(|| (-32_000, "no such blocks".to_owned()))
+        }
         More::Refuses(_) if gives => Some((-32_601, "not here".to_owned())),
         More::Forges if gives => Some((-32_000, format!("{FORGED}{}", "x".repeat(1 << 20)))),
         _ => None,

@@ -765,7 +765,7 @@ impl Nom {
     /// Somebody else calls the contract, from the first pillar's node.
     pub(super) fn stranger_calls(&mut self, data: Vec<u8>) {
         let stranger = Account::from_seed(&mut [0x99; 32]);
-        self.fused.insert(stranger.address(), 1_000);
+        self.fused.insert(stranger.address(), 100_000);
         send(self, 0, &stranger, (PTLC_CONTRACT, 0, data), 200).unwrap();
     }
 

@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Runtime, RuntimeError, Transport, clock, nodes, since};
+use super::{Runtime, RuntimeError, Transport, clock, nodes, seek::Sought, since};
 use crate::{
     http::Limits,
     nom::{
@@ -56,9 +56,8 @@ pub(super) struct Further {
     refused: Vec<Hash>,
     /// How long its answers took since a moment less than a minute ago.
     took: (Instant, Duration),
-    /// The entry whose Unlock is looked for here, the contract's height at which
-    /// it was made, and that at which the search goes on.
-    pub(super) sought: Option<(Hash, u64, u64)>,
+    /// Where the last question for an Unlock stopped, if not at the end.
+    pub(super) sought: Option<Sought>,
 }
 
 impl Further {

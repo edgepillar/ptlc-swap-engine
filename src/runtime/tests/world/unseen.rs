@@ -3,6 +3,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::{
+    super::super::seek::Sought,
     trial::{MINUTE, SETTLED, ended, lose_the_pillars},
     *,
 };
@@ -420,6 +421,80 @@ fn a_slow_further_node_shows_bob_the_unlock() {
             assert_eq!(ended(&run, Role::Bob), SETTLED, "{context}");
         }
     }
+}
+
+/// A list that fails takes no other with it: not the Unlock that the one before
+/// has shown, and not the one that the next would show.
+#[test]
+fn a_list_that_fails_hides_no_other() {
+    for is_first in [true, false] {
+        let mut run = with_a_further_node(true, |_| More::Fine);
+        let world = Rc::clone(&run.world);
+        let id = {
+            let mut world = world.borrow_mut();
+            let bob = world.party(Role::Bob).account;
+            world.nom.entry_of(&bob).unwrap()
+        };
+        let node = NomClient::new(&format!("http://bob-more{DOMAIN}"), spread::LIMITS).unwrap();
+        let made = node.account_block(&id).unwrap().unwrap().paired().unwrap();
+        // The lists that fail are those beside the one with the Unlock.
+        world.borrow_mut().more = match is_first {
+            true => More::Fails(made.height + 64, u64::MAX),
+            false => More::Fails(made.height, made.height + 64),
+        };
+        let alice = run.processes[0].runtime.as_mut().unwrap();
+        alice.withhold(Intent::UnlockShort);
+        assert!(run.until(|run| run.witness().is_some()));
+        let unlock = run.witness().unwrap();
+        let others = (0..100)
+            .map(|other| abi::unlock(&[other; 32], PointType::Secp256k1Point, &[7; 32]).unwrap());
+        let mut calls: Vec<_> = others.collect();
+        let at = if is_first { 0 } else { calls.len() };
+        calls.insert(at, unlock);
+        for data in calls {
+            world.borrow_mut().nom.stranger_calls(data);
+        }
+        assert!(run.until(|run| run.noted(Role::Bob, SHOWN)), "{is_first}");
+        run.go();
+        assert_eq!(ended(&run, Role::Bob), SETTLED, "{is_first}");
+    }
+}
+
+/// A branch that loses can have made his entry higher up in the contract's chain
+/// than the one that wins. Each question looks where the entry begins now.
+#[test]
+fn a_further_node_is_asked_again_where_the_entry_begins() {
+    let mut run = with_a_further_node(true, |_| More::Fine);
+    let (id, terms, contract) = {
+        let mut world = run.world.borrow_mut();
+        let bob = world.party(Role::Bob).account;
+        let id = world.nom.entry_of(&bob).unwrap();
+        (id, world.plan.terms.clone(), PTLC_CONTRACT)
+    };
+    let node = NomClient::new(&format!("http://bob-more{DOMAIN}"), spread::LIMITS).unwrap();
+    let made = |node: &NomClient| {
+        let create = node.account_block(&id).unwrap().unwrap();
+        create.paired().unwrap().height
+    };
+    let height = made(&node);
+    let mut further = spread::Further::new(node);
+    assert_eq!(further.unlocks(&terms, LegId::Short, &id).unwrap(), []);
+    // It keeps no height once it was at the end.
+    assert_eq!(further.sought, None);
+    assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
+    let world = Rc::clone(&run.world);
+    assert!(
+        run.until(|_| world.borrow().nom.longest().ledger.chain(&contract).len() as u64 > height)
+    );
+    assert_eq!(further.unlocks(&terms, LegId::Short, &id).unwrap().len(), 1);
+    // One that ran out of time goes on, and then begins again.
+    further.sought = Some(Sought {
+        entry: id,
+        next: height + 60,
+        failed: false,
+    });
+    assert_eq!(further.unlocks(&terms, LegId::Short, &id).unwrap(), []);
+    assert_eq!(further.unlocks(&terms, LegId::Short, &id).unwrap().len(), 1);
 }
 
 /// In v1b, Alice needs nothing from Bob to unlock his entry. If his node stops

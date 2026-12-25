@@ -61,6 +61,15 @@ pub(super) struct Search {
     unsure: Option<Instant>,
 }
 
+/// Where a search among the contract's blocks at a further node goes on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Sought {
+    pub(super) entry: Hash,
+    pub(super) next: u64,
+    /// The page at that height has failed once.
+    pub(super) failed: bool,
+}
+
 /// The lowest height above every block that is `below`, looking from the
 /// `frontier` down, one page at a time. `read(start, count)` returns the blocks
 /// from `start` on.
@@ -136,56 +145,78 @@ fn shown_unlock(leg: LegId, id: &Hash, block: &ObservedBlock) -> Option<Event> {
 impl Further {
     /// The Unlocks of entry `id` that this node shows among the contract's
     /// receives, whoever sent them. One question takes [`SLOW`] and one answer
-    /// more at most, or two answers if it is the first.
+    /// more at most, or two answers if they are slower than that.
     pub(super) fn unlocks(
         &mut self,
         terms: &Terms,
         leg: LegId,
         id: &Hash,
     ) -> Result<Vec<Event>, RuntimeError> {
-        let mut found = Vec::new();
-        if self.fits(terms)? {
-            self.received(id, |receive| {
-                let send = receive.paired();
-                found.extend(send.and_then(|send| shown_unlock(leg, id, &send)));
-            })?;
+        if !self.fits(terms)? {
+            return Ok(Vec::new());
         }
-        Ok(found)
+        let mut found = Vec::new();
+        let read = self.received(id, |receive| {
+            let send = receive.paired();
+            found.extend(send.and_then(|send| shown_unlock(leg, id, &send)));
+        });
+        match read {
+            // What an earlier page has shown counts all the same.
+            Err(error) if found.is_empty() => Err(error.into()),
+            _ => Ok(found),
+        }
     }
 
     /// Let `see` have the contract's blocks from the one that made entry `id` on.
-    /// A question goes on where the last one ran out of time. Once it was at the
-    /// end, the next one begins again, since a reorganization can put other
-    /// blocks there.
+    /// A question goes on where the last one stopped. Once it was at the end, the
+    /// next one begins again: a reorganization can put other blocks there, and
+    /// make the entry at another height. A page that fails twice running is
+    /// passed over until then.
     fn received(&mut self, id: &Hash, mut see: impl FnMut(ObservedBlock)) -> Result<(), NomError> {
         let started = clock();
-        let (made, mut next) = match self.sought.filter(|sought| sought.0 == *id) {
-            Some((_, made, next)) => (made, next),
+        let left_off = self.sought.take().filter(|sought| sought.entry == *id);
+        let mut sought = match left_off {
+            Some(sought) => sought,
             None => match made_at(&self.node, id)? {
-                Some(height) => (height, height),
+                Some(next) => Sought {
+                    entry: *id,
+                    next,
+                    failed: false,
+                },
                 None => return Ok(()),
             },
         };
         for _ in 0..PAGES {
-            self.sought = Some((*id, made, next));
-            let blocks = self
+            let page = self
                 .node
-                .account_blocks_by_height(&PTLC_CONTRACT, next, SCAN_PAGE)?;
+                .account_blocks_by_height(&PTLC_CONTRACT, sought.next, SCAN_PAGE);
+            let blocks = match page {
+                Ok(blocks) => blocks,
+                Err(error) => {
+                    if sought.failed {
+                        sought.next = sought.next.saturating_add(SCAN_PAGE);
+                    }
+                    sought.failed = !sought.failed;
+                    self.sought = Some(sought);
+                    return Err(error);
+                }
+            };
             // It can give as many as it likes.
             let is_full = blocks.len() as u64 >= SCAN_PAGE;
             blocks
                 .into_iter()
                 .take(SCAN_PAGE as usize)
                 .for_each(&mut see);
-            next = match next.checked_add(SCAN_PAGE) {
-                Some(next) if is_full => next,
-                _ => made,
+            let above = sought.next.checked_add(SCAN_PAGE);
+            let Some(next) = above.filter(|_| is_full) else {
+                return Ok(());
             };
-            self.sought = Some((*id, made, next));
-            if next == made || since(started) > SLOW {
+            (sought.next, sought.failed) = (next, false);
+            if since(started) > SLOW {
                 break;
             }
         }
+        self.sought = Some(sought);
         Ok(())
     }
 }
