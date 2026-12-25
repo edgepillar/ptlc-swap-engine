@@ -360,7 +360,11 @@ fn whatever_is_locked_in_the_swap_can_be_refunded() {
         (|other| twice(other, 400, 99_000), &[99_000]),
     ];
     for (change, locked) in cases {
-        let mut alice = Funder::new(|_| ());
+        // The first one pays little, so that a large one can pay more for each
+        // of its bytes too.
+        let mut alice = Funder::new(|funding| {
+            funding.output[1].value += Amount::from_sat(1_800);
+        });
         alice.round(0).unwrap();
         let new = alice.replace(change);
         let at = alice.at + 200;

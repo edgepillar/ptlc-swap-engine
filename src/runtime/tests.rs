@@ -1988,6 +1988,7 @@ mod world;
 mod fake_node {
     mod behind;
     mod climb;
+    mod compared;
     pub(super) mod core;
     mod damaged;
     mod dropped;

@@ -141,7 +141,18 @@ nom_tests() {
   ignored devnet_swap --test-threads 1
 }
 
+# The model of a Bitcoin node that the offline tests use, against the bitcoind
+# in the path. The test starts nodes of its own.
+model() {
+  say "model"
+  status=0
+  (cd "$REPO" && cargo test --locked --release --lib -- --ignored --nocapture \
+    the_model_answers_as_bitcoin_core_does) 2>&1 | tee "$WORK/logs/model.log" || status=$?
+  echo "$status" > "$WORK/logs/model.status"
+}
+
 bitcoin_tests() {
+  model
   devnet
   accounts
   bitcoin
@@ -161,7 +172,7 @@ swap_seeds() {
 live() {
   nom_tests
   bitcoin_tests
-  check devnet_nom devnet_swap devnet_bitcoin devnet_tls
+  check devnet_nom devnet_swap model devnet_bitcoin devnet_tls
 }
 
 crash() {
@@ -208,7 +219,7 @@ demos_settled() {
 case "$SUITE" in
   demos) demos; demos_settled ;;
   nom) nom_tests; check devnet_nom devnet_swap ;;
-  bitcoin) bitcoin_tests; check devnet_bitcoin devnet_tls ;;
+  bitcoin) bitcoin_tests; check model devnet_bitcoin devnet_tls ;;
   live) live ;;
   crash) crash ;;
   all) demos; demos_settled; live; crash ;;

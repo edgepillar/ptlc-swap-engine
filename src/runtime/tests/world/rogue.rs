@@ -1170,6 +1170,21 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
             }
             _ => true,
         };
+    // Each block of the rogue's that leaves its spend out can make it offer
+    // twice as much, and no more. Shortly before Alice's refund opens, Bob
+    // offers more at once. Their blocks can say that it is two hours later.
+    let dear = match (&world.plan.terms, &world.bitcoin, role) {
+        (Terms::V1b(agreement), Some(chain), _) => {
+            let time = chain.time_of_spend(v1b::contract_output(agreement));
+            let early = i64::from(agreement.bitcoin.locktime) - 16_200;
+            let own = match role {
+                Role::Alice => end == LegEnd::Reclaimed,
+                Role::Bob => got && time.is_some_and(|time| time < early),
+            };
+            own && v1b::too_dear(&world, role, chain.left_out + chain.undone)
+        }
+        _ => false,
+    };
     let what = if end == LegEnd::Redeemed && !got {
         "paid and got nothing"
     } else if end == LegEnd::Open {
@@ -1191,6 +1206,8 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
         what
     } else if role == Role::Alice && world.shown_late {
         "showed `t` too late"
+    } else if dear {
+        "paid far too much for its spend"
     } else {
         return None;
     };

@@ -807,29 +807,33 @@ fn a_wallet_that_is_unlocked_as_asked_stays_so_until_the_refund() {
 }
 
 /// Alice's refund is in the mempool already, for more than the claim pays.
-/// Together with a child that pays more than both, the claim takes its
-/// place. Bob does not wait for a block to tell him that the first step was
-/// not enough.
+/// Together with a child, the claim takes its place, and Bob does not wait for
+/// a block to tell him that the first step was not enough. The refund alone is
+/// half as large as the claim with its child, and the mempool compares
+/// feerates: against one of 326 sat/vB, his 371 are enough. One of 434 stays,
+/// though he pays more than half as much again in all.
 #[test]
 fn bob_outbids_a_refund_that_is_in_the_mempool() {
-    let mut claim = Claim::new(200_000);
-    claim.round(3);
-    claim.core().down = true;
-    let late = claim.deadline() + 700;
-    let late = late - late % 600 + 100;
-    claim.core().market = 1_000;
-    claim.run(100, late);
-    let refund = claim.refund(60_000);
-    claim.core().accept(&refund, None).unwrap();
-    assert!(claim.offers().is_some());
-    claim.core().down = false;
-    for second in (late..late + 400).step_by(100) {
-        claim.round(second);
+    for (refunds, outbid) in [(45_000, true), (60_000, false)] {
+        let mut claim = Claim::new(200_000);
+        claim.round(3);
+        claim.core().down = true;
+        let late = claim.deadline() + 700;
+        let late = late - late % 600 + 100;
+        claim.core().market = 1_000;
+        claim.run(100, late);
+        let refund = claim.refund(refunds);
+        claim.core().accept(&refund, None).unwrap();
+        assert!(claim.offers().is_some());
+        claim.core().down = false;
+        for second in (late..late + 400).step_by(100) {
+            claim.round(second);
+        }
+        claim.core().market = 200;
+        claim.mine(late + 400);
+        let paid = outbid.then_some(claim.policy.max_fee_sat);
+        assert_eq!(claim.paid(), paid, "{:#?}", claim.notes);
     }
-    claim.core().market = 200;
-    claim.mine(late + 400);
-    let paid = claim.paid();
-    assert!(paid.is_some_and(|paid| paid > 59_000), "{:#?}", claim.notes);
 }
 
 /// A bump asks more of the wallet than a signature: a change output, and to

@@ -229,25 +229,9 @@ impl Bitcoin {
         }
         let chain = self.nodes[MINER].blocks.clone();
         let own = &mut self.nodes[node];
-        let same = |index: usize| {
-            let hash =
-                |blocks: &[bitcoin::Block]| blocks.get(index).map(|block| block.block_hash());
-            hash(&own.blocks) == hash(&chain)
-        };
-        let kept = (0..own.blocks.len())
-            .take_while(|index| same(*index))
-            .count();
-        let given_up = own.blocks.split_off(kept);
-        own.blocks.extend_from_slice(&chain[kept..]);
         own.market = self.market as u64;
         own.minimum = 1_000 * self.rng.range(1, self.market) as u64;
-        for (height, block) in (kept + 1..).zip(given_up) {
-            for transaction in &block.txdata[1..] {
-                let _ = own.accept(transaction, None);
-            }
-            own.stale.insert(block.block_hash(), (height, block));
-        }
-        own.prune();
+        own.follow(&chain);
         own.evict();
     }
 
@@ -343,6 +327,13 @@ impl Bitcoin {
         let blocks = self.nodes[MINER].blocks.iter();
         let mut transactions = blocks.flat_map(|block| &block.txdata);
         transactions.find(|tx| tx.input.iter().any(|input| input.previous_output == output))
+    }
+
+    /// What the block with the spend of `output` says that its time is.
+    pub(super) fn time_of_spend(&self, output: OutPoint) -> Option<i64> {
+        let depth = self.depth_of_spend(MINER, output)?;
+        let blocks = &self.nodes[MINER].blocks;
+        Some(blocks[blocks.len() - depth].header.time.into())
     }
 
     /// How many blocks deep the spend of `output` is at a party's node.
