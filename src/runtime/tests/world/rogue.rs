@@ -16,6 +16,7 @@ use ::bitcoin::{
 use ptlc_crypto_core::{AdaptorPoint, CompletionSecret, PreSignature, VerificationKey};
 
 use super::{
+    super::fake_node::damaged::{Damage, nonsense},
     contract::{Call, Key, Lock, reclaim_message},
     v1a::{Outcome, number, sweep},
     *,
@@ -160,6 +161,11 @@ pub(super) struct Rogue {
     said: BTreeMap<&'static str, (i64, u32)>,
     /// What the peer has said of the leg that it funds.
     heard: Vec<Body>,
+    /// What it has said itself.
+    words: Vec<Body>,
+    /// Draws what it says with something else in it, if it does that: its own
+    /// words and those of its peer, all well signed.
+    garbles: Option<Rng>,
     /// Its own entries.
     entries: Vec<Hash>,
     /// Its funding on Bitcoin.
@@ -247,11 +253,14 @@ impl Rogue {
     /// `wrote` says that the terms are its own.
     pub(super) fn new(world: &mut World, role: Role, seed: u64, wrote: bool) -> Self {
         let mut rng = Rng::new(seed ^ 0x0bad);
+        let mut odd = Rng::new(seed ^ 0x0ddd);
+        let garbles = odd.one_in(4).then_some(odd);
         let keys = Keystore::open(&world.party(role).folder).unwrap();
         let alice = Keystore::open(&world.party(Role::Alice).folder).unwrap();
         world.nom.fused.insert(keys.account().address(), 10_000_000);
         let ways = Ways::new(&mut rng, wrote);
-        world.tell(|| format!("{role:?} is a rogue: {ways:?}"));
+        let odd = garbles.as_ref().map_or("", |_| ", and garbles");
+        world.tell(|| format!("{role:?} is a rogue: {ways:?}{odd}"));
         let clocks = world.plan.ahead;
         let (terms, near) = (world.plan.terms.clone(), world.plan.near);
         world.tell(|| match &terms {
@@ -302,6 +311,8 @@ impl Rogue {
             due: BTreeMap::new(),
             said: BTreeMap::new(),
             heard: Vec::new(),
+            words: Vec::new(),
+            garbles,
             entries: Vec::new(),
             funding: None,
             was_mined: false,
@@ -341,8 +352,17 @@ impl Rogue {
         now >= at
     }
 
-    fn say(&mut self, world: &mut World, body: Body) {
+    fn say(&mut self, world: &mut World, mut body: Body) {
         self.sequence += 1;
+        if !self.words.contains(&body) {
+            self.words.push(body.clone());
+            // The peer goes by the first word on its leg, and looks at no other.
+            if let Some(rng) = &mut self.garbles
+                && rng.one_in(3)
+            {
+                body = nonsense(&body, rng);
+            }
+        }
         let terms = &world.plan.terms;
         let identity = self.keys.identity();
         let envelope = Envelope::seal(identity, terms, self.role, self.sequence, body).unwrap();
@@ -395,6 +415,38 @@ impl Rogue {
             _ if is_awaited => return,
             _ => {}
         }
+        self.post(world, envelope);
+    }
+
+    /// Say again what one of the two has said, with something else in it. Now
+    /// and then the message is damaged after it was signed.
+    fn garble(&mut self, world: &mut World) {
+        let Some(rng) = &mut self.garbles else {
+            return;
+        };
+        let bodies: Vec<_> = self.words.iter().chain(&self.heard).collect();
+        if bodies.is_empty() || !rng.one_in(6) {
+            return;
+        }
+        let body = bodies[(rng.next() % bodies.len() as u64) as usize];
+        // Only Alice can seal the Offer, and giving up is one of its ways.
+        if matches!(body, Body::Offer { .. } | Body::Abort { .. }) {
+            return;
+        }
+        let (body, number) = (nonsense(body, rng), u64::MAX / 2 + rng.next() % 9);
+        let damaged = rng.one_in(3).then(|| rng.next());
+        let terms = &world.plan.terms;
+        let identity = self.keys.identity();
+        let mut envelope = Envelope::seal(identity, terms, self.role, number, body).unwrap();
+        if let Some(seed) = damaged {
+            let sealed = serde_json::to_value(&envelope).unwrap();
+            // A transport drops what is no message.
+            let Ok(read) = Envelope::from_json(&Damage::new(seed, 1).of(&sealed)) else {
+                return;
+            };
+            envelope = read;
+        }
+        world.happened("a rogue signed its words with something else in them");
         self.post(world, envelope);
     }
 
@@ -788,6 +840,7 @@ impl Rogue {
         self.give(world);
         self.give_up(world);
         self.babble(world);
+        self.garble(world);
         self.copy(world);
         match (world.plan.terms.clone(), self.role) {
             (Terms::V1a(agreement), role) => self.nom_turn(world, &agreement, role),

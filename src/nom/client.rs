@@ -20,6 +20,7 @@ use super::{
 use crate::{
     http::{self, Endpoint, HttpError, Limits},
     rpc::{as_amount, as_bech32, as_hex, decode64},
+    text::one_line,
 };
 
 /// go-zenon reports a missing PTLC entry with this error message.
@@ -50,7 +51,9 @@ impl fmt::Display for NomError {
             Self::Http(error) => write!(f, "NoM RPC transport: {error}"),
             Self::Status(status) => write!(f, "NoM RPC HTTP status {status}"),
             Self::Response => f.write_str("malformed NoM RPC response"),
-            Self::Rpc { code, message } => write!(f, "NoM RPC error {code}: {message}"),
+            Self::Rpc { code, message } => {
+                write!(f, "NoM RPC error {code}: {}", one_line(message))
+            }
             Self::ChainMismatch { expected, actual } => {
                 write!(f, "node serves chain {actual}, expected {expected}")
             }

@@ -55,8 +55,8 @@
   {
    "id": "T9 room ignored",
    "file": "src/runtime/tcp.rs",
-   "old": "                    envelopes.extend(read.into_iter().take(room));",
-   "new": "                    envelopes.extend(read.into_iter().take(room.max(MAX_LINES)));"
+   "old": "                    envelopes.extend(awaited.into_iter().take(room));",
+   "new": "                    envelopes.extend(awaited.into_iter().take(room.max(MAX_LINES)));"
   },
   {
    "id": "T10 duplicate lines queued",
@@ -81,6 +81,24 @@
    "file": "src/runtime/tcp.rs",
    "old": "            Err(error) => {\n                self.retry_at",
    "new": "            Err(error) => {\n                self.outbox.clear();\n                self.retry_at"
+  },
+  {
+   "id": "T14 junk that counts as messages",
+   "file": "src/runtime/tcp.rs",
+   "old": "                            checked.is_ok()\n",
+   "new": "                            true\n"
+  },
+  {
+   "id": "T15 a boxed transport that is not told what to wait for",
+   "file": "src/runtime/mailbox.rs",
+   "old": "        (**self).only(check);\n",
+   "new": "        drop(check);\n"
+  },
+  {
+   "id": "T16 a runtime that does not say what it waits for",
+   "file": "src/runtime.rs",
+   "old": "        transport.only(Box::new(move |envelope| {\n            envelope.open(&expected, role.peer()).map(|_| ())\n        }));\n",
+   "new": "        let _ = (&mut transport, expected);\n"
   }
  ]
 }

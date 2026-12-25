@@ -39,7 +39,7 @@ use super::super::{
     Runtime, RuntimeError,
     bump::Bump,
     keystore::{BitcoinOutput, Keystore},
-    mailbox::Transport,
+    mailbox::{Check, Transport},
     spread,
 };
 use crate::{
@@ -149,9 +149,14 @@ enum More {
     Slow(i64),
     /// It is on another chain.
     Elsewhere,
-    /// It takes no block.
-    Refuses,
+    /// It takes no block, and says so after this many milliseconds.
+    Refuses(i64),
+    /// It takes none either, and says so with [`FORGED`].
+    Forges,
 }
+
+/// What a node answers that wants to be taken for the party's own program.
+const FORGED: &str = "no\r\n2026-01-01 00:00:00 alice: done\u{1b}[2J";
 
 /// The Bitcoin network of a v1b run.
 struct BitcoinPlan {
@@ -841,16 +846,24 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
                 at.pass(spread::LIMITS.connect_timeout.as_millis() as i64);
                 return Err(HttpError::Connect(io::ErrorKind::TimedOut.into()));
             }
-            More::Slow(takes) => at.pass(takes),
-            More::Fine | More::Elsewhere | More::Refuses => {}
+            More::Slow(takes) | More::Refuses(takes) => at.pass(takes),
+            More::Fine | More::Elsewhere | More::Forges => {}
         }
     }
     if at.rng.one_in(loses) {
         return lost(&mut at);
     }
     let params = &request["params"];
-    let outcome = match &mut at.bitcoin {
-        Some(bitcoin) if chain == "btc" => bitcoin.call(role as usize, method, params),
+    let gives = chain == "more" && method == "ledger.publishRawTransaction";
+    let refusal = match at.more {
+        More::Refuses(_) if gives => Some((-32_601, "not here".to_owned())),
+        More::Forges if gives => Some((-32_000, format!("{FORGED}{}", "x".repeat(1 << 20)))),
+        _ => None,
+    };
+    let outcome = match (refusal, &mut at.bitcoin) {
+        // It does not take the block and say otherwise.
+        (Some(refusal), _) => Err(refusal),
+        (_, Some(bitcoin)) if chain == "btc" => bitcoin.call(role as usize, method, params),
         _ => {
             let outcome = at.nom.call(node, method, params);
             outcome.map_err(|why| (-32_000, why.to_owned()))
@@ -861,9 +874,6 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
             head["chainIdentifier"] = json!(nom::CHAIN + 1);
             head
         }),
-        ("more", More::Refuses, "ledger.publishRawTransaction") => {
-            Err((-32_601, "not here".to_owned()))
-        }
         _ => outcome,
     };
     if outcome.is_ok() && matches!(method, "sendrawtransaction" | "submitpackage") {
@@ -904,6 +914,8 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
 struct Post {
     world: Shared,
     role: Role,
+    /// Whether the runtime has said which envelopes it waits for.
+    is_told: bool,
 }
 
 impl Transport for Post {
@@ -936,7 +948,14 @@ impl Transport for Post {
             }
             !arrived
         });
+        // The runtime has to see for itself that one is not from the peer, as
+        // with a transport that leaves out nothing.
+        assert!(self.is_told);
         Ok(here)
+    }
+
+    fn only(&mut self, _check: Check) {
+        self.is_told = true;
     }
 }
 
@@ -1113,6 +1132,7 @@ impl Run {
                 let post = Post {
                     world: Rc::clone(world),
                     role,
+                    is_told: false,
                 };
                 let mut started = Runtime::new(journal, keys, nom, bitcoin, post, now)?;
                 if let Some(policy) = bumps.and_then(|bumps| bumps[index]) {

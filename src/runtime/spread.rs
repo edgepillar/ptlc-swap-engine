@@ -33,11 +33,13 @@ pub const LIMITS: Limits = Limits {
 };
 /// How many of them a party may have.
 pub const MOST: usize = 4;
-/// How long one that did not answer, or took longer than [`SLOW`], is left
-/// alone, and when a block that still waits is given to one again. It may have
-/// lost its pool.
+/// How long one that did not answer is left alone, or whose answers of a minute
+/// took longer than [`SLOW`] together, and when a block that still waits is
+/// given to one again. It may have lost its pool.
 const AGAIN: Duration = Duration::from_secs(60);
-const SLOW: Duration = Duration::from_secs(3);
+pub(super) const SLOW: Duration = Duration::from_secs(3);
+/// How many refused blocks are kept in mind for each. Few wait at a time.
+const REFUSALS: usize = 8;
 
 /// One of these nodes.
 pub(super) struct Further {
@@ -48,18 +50,21 @@ pub(super) struct Further {
     silent: Option<Instant>,
     /// The blocks that it has taken, and when.
     taken: Vec<(Hash, Instant)>,
-    /// The last block that it has refused.
-    refused: Option<Hash>,
+    /// The last blocks that it has refused.
+    refused: Vec<Hash>,
+    /// How long its answers took since a moment less than a minute ago.
+    took: (Instant, Duration),
 }
 
 impl Further {
-    fn new(node: NomClient) -> Self {
+    pub(super) fn new(node: NomClient) -> Self {
         Self {
             node,
             fits: None,
             silent: None,
             taken: Vec::new(),
-            refused: None,
+            refused: Vec::new(),
+            took: (clock(), Duration::ZERO),
         }
     }
 
@@ -77,7 +82,12 @@ impl Further {
     }
 
     /// Give it `block`, unless it has it or is left alone.
-    fn give(&mut self, terms: &Terms, hash: Hash, block: &[u8]) -> Result<(), RuntimeError> {
+    pub(super) fn give(
+        &mut self,
+        terms: &Terms,
+        hash: Hash,
+        block: &[u8],
+    ) -> Result<(), RuntimeError> {
         let started = clock();
         let lately = |at: &Instant| since(*at) < AGAIN;
         self.taken.retain(|(_, at)| lately(at));
@@ -87,12 +97,21 @@ impl Further {
         }
         let given = self.node.publish_raw(block);
         let refuses = matches!(given, Err(NomError::Rpc { .. }));
-        if given.is_err() && !refuses || since(started) > SLOW {
+        if !lately(&self.took.0) {
+            self.took = (clock(), Duration::ZERO);
+        }
+        self.took.1 += since(started);
+        if given.is_err() && !refuses || self.took.1 > SLOW {
             self.silent = Some(clock());
+            self.took.1 = Duration::ZERO;
         }
         // One that is a momentum behind takes the block in the next round, and
         // one that is ahead may have it in a momentum by now.
-        if refuses && self.refused.replace(hash) != Some(hash) {
+        if refuses && !self.refused.contains(&hash) {
+            self.refused.push(hash);
+            if self.refused.len() > REFUSALS {
+                self.refused.remove(0);
+            }
             return Ok(());
         }
         given?;
@@ -103,13 +122,16 @@ impl Further {
 
 impl<T: Transport> Runtime<T> {
     /// Give the blocks of this party to these NoM nodes too. Fails if one of
-    /// them says that it is on another chain. One that does not answer is asked
-    /// again later.
+    /// them says that it is on another chain, unless the party has funds at
+    /// stake: then that node gets no block, and cannot keep the party from what
+    /// it still has to do. One that does not answer is asked again later.
     pub fn also_send_to(&mut self, nodes: Vec<NomClient>) -> Result<(), RuntimeError> {
         for node in nodes {
             let mut further = Further::new(node);
             match further.fits(&self.terms) {
-                Err(error) if error.is_transient() => self.say(self.further.len(), &error),
+                Err(error) if error.is_transient() || self.at_stake() => {
+                    self.say(self.further.len(), &error);
+                }
                 checked => _ = checked?,
             }
             self.further.push(further);

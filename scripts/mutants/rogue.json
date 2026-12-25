@@ -146,6 +146,12 @@
    "file": "src/runtime/bump.rs",
    "old": "        let failed = last.height != Some(view.height) && (ripe || tight);\n",
    "new": "        let failed = ripe || tight;\n"
+  },
+  {
+   "id": "RP25 a pre-signature that ends the program",
+   "file": "src/session/v1a.rs",
+   "old": "    let pre = PreSignature::from_bytes(bytes).ok()?;\n",
+   "new": "    let pre = PreSignature::from_bytes(bytes).unwrap();\n"
   }
  ]
 }

@@ -81,6 +81,7 @@ use ptlc_swap_engine::{
         block::{Account, Template, USER_SEND},
         client::NomClient,
     },
+    peer::envelope::{Envelope, EnvelopeError},
     runtime::{
         self as runtime, AbortAfter, Runtime, RuntimeError,
         bump::Bump,
@@ -105,6 +106,7 @@ use ptlc_swap_engine::{
         message::Body,
         status::{report, utc},
     },
+    text::one_line,
 };
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
@@ -271,9 +273,11 @@ fn hex32(text: &str) -> Result<[u8; 32], Failure> {
     Ok(bytes)
 }
 
+/// Read a JSON file. The peer writes its card, and an error can quote it.
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Failure> {
-    let bytes = fs::read(path).map_err(|error| fail(&path.display().to_string(), error))?;
-    serde_json::from_slice(&bytes).map_err(|error| fail(&path.display().to_string(), error))
+    let context = path.display().to_string();
+    let bytes = fs::read(path).map_err(|error| fail(&context, error))?;
+    serde_json::from_slice(&bytes).map_err(|error| fail(&context, one_line(&error.to_string())))
 }
 
 /// The first line of `--passphrase-file`, if given. The file must be a
@@ -603,6 +607,14 @@ fn names_cards(terms: &Terms, alice: &Card, bob: &Card) -> bool {
         }
 }
 
+/// Whether an envelope holds an Offer between these two cards.
+fn offers_to(envelope: &Envelope, (alice, bob): &(Card, Card)) -> Result<(), EnvelopeError> {
+    match names_cards(envelope.open_offer()?, alice, bob) {
+        true => Ok(()),
+        false => Err(EnvelopeError::Offer),
+    }
+}
+
 fn accept(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
@@ -611,11 +623,14 @@ fn accept(options: &Options) -> Result<(), Failure> {
     // Alice writes the agreement; Bob's own limits decide whether he takes it.
     let limits: Expectation = read_json(&options.path("expect")?)?;
     let mut mailbox = transport(options, Role::Bob)?;
+    let cards = (alice.clone(), bob.clone());
+    mailbox.only(Box::new(move |envelope| offers_to(envelope, &cards)));
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(options.seconds("wait", 120)?))
         .ok_or("--wait is too large")?;
     loop {
         for envelope in mailbox.receive().map_err(|error| fail("mailbox", error))? {
+            // The mailbox gives what it finds.
             let Ok(terms) = envelope.open_offer() else {
                 continue;
             };
@@ -1644,6 +1659,19 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    /// The peer writes its card. One that cannot be read is quoted in the
+    /// error, which stays one line of this program.
+    #[test]
+    fn a_card_cannot_write_lines_of_this_program() {
+        let directory = fresh_directory("card");
+        let forged = r#"{"role": "bob", "x\nptlc-swap: done\u001b[2J": 1}"#;
+        let path = private_file(&directory.join("card.json"), forged);
+        let error = read_json::<Card>(Path::new(&path)).unwrap_err();
+        assert!(error.contains(r"x\nptlc-swap: done\u{1b}[2J"), "{error}");
+        assert!(!error.contains(char::is_control), "{error}");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     /// The x-coordinate of twice the secp256k1 generator: a public key only.
     const OTHER_KEY: [u8; 32] = [
         0xc6, 0x04, 0x7f, 0x94, 0x41, 0xed, 0x7d, 0x6d, 0x30, 0x45, 0x40, 0x6e, 0x95, 0xc0, 0x7c,
@@ -1773,6 +1801,17 @@ mod tests {
             // A session can be read while another process holds it.
             status(&options(&["--dir", &alice_dir])).unwrap();
             assert!(names_cards(&terms, &alice, &bob), "{profile}");
+            // Of what reaches his port, nothing else counts as an Offer.
+            let keys = Keystore::open(Path::new(&alice_dir)).unwrap();
+            let seal = |body| Envelope::seal(keys.identity(), &terms, Role::Alice, 0, body);
+            let agreement = Box::new(terms.clone());
+            let offered = seal(Body::Offer { agreement }).unwrap();
+            let mut cards = (alice.clone(), bob.clone());
+            assert_eq!(offers_to(&offered, &cards), Ok(()));
+            let refused = Err(EnvelopeError::Offer);
+            assert_eq!(offers_to(&seal(Body::Accept).unwrap(), &cards), refused);
+            cards.1.account[19] ^= 1;
+            assert_eq!(offers_to(&offered, &cards), refused);
             for (index, change) in common.iter().chain(changes).enumerate() {
                 let (mut alice, mut bob) = (alice.clone(), bob.clone());
                 change(&mut alice, &mut bob);

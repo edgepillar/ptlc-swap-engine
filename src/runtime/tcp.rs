@@ -20,15 +20,18 @@
 //!   accepted. IPv6 addresses count by their /64 network;
 //! - one `receive` call accepts at most [`MAX_CONNECTIONS`] connections
 //!   within [`RECEIVE_BUDGET`], and takes at most [`MAX_ENVELOPES`]
-//!   envelopes; later connections wait in the backlog;
+//!   envelopes; later connections wait in the backlog. An envelope that is
+//!   not from the peer, or not for this swap, does not count
+//!   ([`Transport::only`]), so nobody else can use these up;
 //! - one delivery, from looking up the peer to its last byte, takes at
 //!   most [`TIMEOUT`]. Its connection attempts share that time, so an
 //!   address that never answers leaves some for the next. After a failed
 //!   delivery, the next waits [`RETRY_AFTER`], so an unreachable peer costs
 //!   a round at most one attempt.
 //!
-//! So idle connections from one address cannot keep a genuine delivery
-//! queued behind them for more than a round. A flood from many addresses
+//! So connections from one address cannot keep a genuine delivery queued
+//! behind them for more than a round, unless they are more than one call
+//! accepts. A flood from many addresses
 //! can still delay peer messages, and one cut short is delivered again by
 //! the runtime. It cannot delay the round's chain actions, and the actions
 //! that settle or refund a funded leg need no peer message.
@@ -44,10 +47,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::mailbox::Transport;
+use super::mailbox::{Check, Transport};
 use crate::{
     dial,
-    peer::envelope::{Envelope, MAX_ENVELOPE},
+    peer::envelope::{Envelope, EnvelopeError, MAX_ENVELOPE},
 };
 
 /// Lines read from one connection, each an envelope or not. A session has
@@ -69,8 +72,8 @@ pub const RECEIVE_BUDGET: Duration = Duration::from_secs(2);
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 /// How long deliveries wait after a failed one.
 pub const RETRY_AFTER: Duration = Duration::from_secs(15);
-/// Envelopes taken in one `receive` call. A session has fewer than ten
-/// messages.
+/// Envelopes taken in one `receive` call, of those that the party waits for.
+/// A session has fewer than ten messages.
 pub const MAX_ENVELOPES: usize = 64;
 /// How long a looked-up peer address is used before it is looked up again.
 const RESOLVED_FOR: Duration = Duration::from_secs(60);
@@ -131,6 +134,11 @@ pub struct TcpTransport {
     /// Connections closed unread in the last `receive` call because their
     /// address is not allowed.
     refused: usize,
+    /// Which envelopes the party waits for.
+    check: Option<Check>,
+    /// How many others came in the last `receive` call, and what is wrong
+    /// with the first.
+    ignored: Option<(usize, EnvelopeError)>,
 }
 
 impl TcpTransport {
@@ -151,6 +159,8 @@ impl TcpTransport {
             retry_after: RETRY_AFTER,
             problems: Vec::new(),
             refused: 0,
+            check: None,
+            ignored: None,
         })
     }
 
@@ -305,8 +315,18 @@ impl Transport for TcpTransport {
                         budget.min(now + left.max(REPEAT_BUDGET)),
                         !left.is_zero(),
                     );
+                    let mut awaited = read;
+                    if let Some(check) = &self.check {
+                        awaited.retain(|envelope| {
+                            let checked = check(envelope);
+                            if let Err(why) = checked {
+                                self.ignored.get_or_insert((0, why)).0 += 1;
+                            }
+                            checked.is_ok()
+                        });
+                    }
                     let room = MAX_ENVELOPES - envelopes.len();
-                    envelopes.extend(read.into_iter().take(room));
+                    envelopes.extend(awaited.into_iter().take(room));
                     let elapsed = now.elapsed();
                     match spent.iter_mut().find(|(address, _)| *address == key) {
                         Some((_, used)) => *used += elapsed,
@@ -327,7 +347,15 @@ impl Transport for TcpTransport {
             ));
             self.refused = 0;
         }
+        if let Some((count, first)) = self.ignored.take() {
+            self.problems
+                .push(format!("ignored {count} message(s), the first: {first}"));
+        }
         Ok(envelopes)
+    }
+
+    fn only(&mut self, check: Check) {
+        self.check = Some(check);
     }
 
     fn take_problems(&mut self) -> Vec<String> {

@@ -3,7 +3,7 @@ use crate::session::{
     LegId,
     agreement::Terms,
     message::AbortReason,
-    tests::{LONG_ID, bitcoin_swap::bitcoin_agreement, identity, pre_signature, terms},
+    tests::{LONG_ID, Rng, bitcoin_swap::bitcoin_agreement, identity, pre_signature, terms},
     v1b,
 };
 
@@ -206,4 +206,78 @@ fn the_largest_bitcoin_funding_fits_and_more_is_refused_on_write() {
         seal(vec![0xff; MAX_ENVELOPE / 2]).to_json(),
         Err(EnvelopeError::Size)
     );
+}
+
+/// Bytes that were changed on their way, or put together from two messages,
+/// open only as what the peer sealed. Whatever they are, reading them does not
+/// stop the program.
+#[test]
+fn damaged_bytes_open_only_as_what_was_sealed() {
+    const LETTERS: &[u8] = b"0123456789abcdef\"{}[]:,\\ -.eE";
+    let agreement = terms();
+    let alice = identity(Role::Alice);
+    let entry_id = LONG_ID;
+    let bodies = [
+        long_funded(),
+        Body::Abort {
+            reason: AbortReason::Timing,
+        },
+        Body::Offer {
+            agreement: Box::new(agreement.clone()),
+        },
+        Body::NomFunded { entry_id },
+    ];
+    let mut sealed = Vec::new();
+    for (sequence, body) in bodies.into_iter().enumerate() {
+        let sequence = sequence as u64;
+        sealed.push(Envelope::seal(&alice, &agreement, Role::Alice, sequence, body).unwrap());
+    }
+    let texts: Vec<_> = sealed.iter().map(|one| one.to_json().unwrap()).collect();
+    let (mut unread, mut refused, mut opened) = (0, 0, 0);
+    for seed in 1..=20_000 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |of: usize| (rng.next() % of as u64) as usize;
+        let mut bytes = texts[pick(texts.len())].clone();
+        for _ in 0..=pick(3) {
+            let (from, to) = (pick(bytes.len()), pick(bytes.len()));
+            let part = from.min(to)..from.max(to);
+            match pick(7) {
+                0 => bytes[from] = pick(256) as u8,
+                1 => bytes[from] = LETTERS[pick(LETTERS.len())],
+                2 => bytes.insert(from, LETTERS[pick(LETTERS.len())]),
+                3 => drop(bytes.remove(from)),
+                4 => bytes.truncate(from + 1),
+                // A part of another message, or the same part once more.
+                5 => {
+                    let other = &texts[pick(texts.len())];
+                    let end = part.end.min(other.len());
+                    let start = part.start.min(end);
+                    bytes.splice(part, other[start..end].iter().copied());
+                }
+                _ => {
+                    let again = bytes[part.clone()].to_vec();
+                    bytes.splice(part.start..part.start, again);
+                }
+            }
+        }
+        let Ok(read) = Envelope::from_json(&bytes) else {
+            unread += 1;
+            continue;
+        };
+        // It has one meaning, whatever its spelling.
+        assert_eq!(
+            Envelope::from_json(&read.to_json().unwrap()),
+            Ok(read.clone())
+        );
+        let _ = read.open_offer();
+        match read.open(&agreement, Role::Alice) {
+            Ok(_) => {
+                assert!(sealed.contains(&read), "seed {seed}");
+                opened += 1;
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    let ends = [unread, refused, opened];
+    assert!(ends.iter().all(|end| *end > 100), "{ends:?}");
 }

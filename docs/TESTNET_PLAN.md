@@ -143,7 +143,7 @@ The live suite also reaches the devnet and regtest nodes through a local TLS 1.3
 
 **Loss.** A connection that the read budget cuts short loses its message, while the sender believes it was delivered. Every journaled message now goes out again each minute until the session ends (#80), so the message arrives later.
 
-**Budget per address** (#85). The connections from one address share one read budget per round; further ones are read only briefly. Idle connections from one address therefore cannot keep a delivery waiting for more than a round.
+**Budget per address** (#85). The connections from one address share one read budget per round; further ones are read only briefly. Idle connections from one address therefore cannot keep a delivery waiting for more than a round. Nor can connections full of messages that are not from the peer (#192).
 
 **Allow list.** With `--accept-from`, connections from addresses outside the list are closed unread, at the cost of a fixed peer address. Without it, a flood from many addresses can still delay peer messages.
 

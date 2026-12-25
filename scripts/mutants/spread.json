@@ -50,8 +50,8 @@
   {
    "id": "SP8 a node that refused a block is left alone",
    "file": "src/runtime/spread.rs",
-   "old": "        if given.is_err() && !refuses || since(started) > SLOW {\n",
-   "new": "        if given.is_err() || since(started) > SLOW {\n"
+   "old": "        if given.is_err() && !refuses || self.took.1 > SLOW {\n",
+   "new": "        if given.is_err() || self.took.1 > SLOW {\n"
   },
   {
    "id": "SP9 a block with what the node added",
@@ -74,14 +74,56 @@
   {
    "id": "SP12 a slow node asked in each round",
    "file": "src/runtime/spread.rs",
-   "old": "        if given.is_err() && !refuses || since(started) > SLOW {\n",
+   "old": "        if given.is_err() && !refuses || self.took.1 > SLOW {\n",
    "new": "        if given.is_err() && !refuses {\n"
   },
   {
    "id": "SP13 each refusal is noted",
    "file": "src/runtime/spread.rs",
-   "old": "        if refuses && self.refused.replace(hash) != Some(hash) {\n            return Ok(());\n        }\n",
-   "new": ""
+   "old": "        if refuses && !self.refused.contains(&hash) {\n",
+   "new": "        if false && refuses && !self.refused.contains(&hash) {\n"
+  },
+  {
+   "id": "SP14 a further node that keeps a party from its funds",
+   "file": "src/runtime/spread.rs",
+   "old": "error.is_transient() || self.at_stake() =>",
+   "new": "error.is_transient() =>"
+  },
+  {
+   "id": "SP15 the words of a further node as it wrote them",
+   "file": "src/nom/client.rs",
+   "old": "write!(f, \"NoM RPC error {code}: {}\", one_line(message))",
+   "new": "write!(f, \"NoM RPC error {code}: {message}\")"
+  },
+  {
+   "id": "SP16 as many of them as it likes",
+   "file": "src/text.rs",
+   "old": "        if length > MOST {\n",
+   "new": "        if length > usize::MAX / 2 {\n"
+  },
+  {
+   "id": "SP17 letters that do not print",
+   "file": "src/text.rs",
+   "old": "            _ => letter.escape_debug().to_string(),\n",
+   "new": "            _ => letter.to_string(),\n"
+  },
+  {
+   "id": "SP18 a peer's card quoted as it is",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "fail(&context, one_line(&error.to_string()))",
+   "new": "fail(&context, error)"
+  },
+  {
+   "id": "SP19 each slow refusal timed on its own",
+   "file": "src/runtime/spread.rs",
+   "old": "        self.took.1 += since(started);\n",
+   "new": "        self.took.1 = since(started);\n"
+  },
+  {
+   "id": "SP20 one refused block in mind",
+   "file": "src/runtime/spread.rs",
+   "old": "            if self.refused.len() > REFUSALS {\n",
+   "new": "            if self.refused.len() > 1 {\n"
   }
  ]
 }

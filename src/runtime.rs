@@ -692,7 +692,7 @@ impl<T: Transport> Runtime<T> {
         keys: Keystore,
         client: NomClient,
         bitcoin: Option<BitcoinClient>,
-        transport: T,
+        mut transport: T,
         now: i64,
     ) -> Result<Self, RuntimeError> {
         let session = journal.session();
@@ -701,6 +701,10 @@ impl<T: Transport> Runtime<T> {
         if !keys_match(&keys, &terms, role) {
             return Err(RuntimeError::Keys);
         }
+        let expected = terms.clone();
+        transport.only(Box::new(move |envelope| {
+            envelope.open(&expected, role.peer()).map(|_| ())
+        }));
         let mut nodes = Nodes::new(client, bitcoin);
         let mut notes = Vec::new();
         for checked in [nodes.check(&terms), nodes.synced(&terms)] {

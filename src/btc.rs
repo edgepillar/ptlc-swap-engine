@@ -25,6 +25,7 @@ use crate::{
     http::{self, Endpoint, HttpError, Limits},
     nom::Hash,
     session::wire::hex,
+    text::one_line,
 };
 
 /// The oldest Bitcoin Core release a runtime accepts, as `getnetworkinfo`
@@ -112,7 +113,9 @@ impl fmt::Display for BitcoinRpcError {
                  change the transaction's id on its way: move that coin to a segwit address, or \
                  lock it with lockunspent",
             ),
-            Self::Rpc { code, message } => write!(out, "Bitcoin RPC error {code}: {message}"),
+            Self::Rpc { code, message } => {
+                write!(out, "Bitcoin RPC error {code}: {}", one_line(message))
+            }
         }
     }
 }

@@ -23,19 +23,19 @@ use crate::{
 };
 
 /// What happens to a node's answers: one in `one_in` has something wrong.
-pub(super) struct Damage {
+pub(in crate::runtime::tests) struct Damage {
     rng: Rng,
     one_in: u64,
 }
 
 impl Damage {
-    pub(super) fn new(seed: u64, one_in: u64) -> Self {
+    pub(in crate::runtime::tests) fn new(seed: u64, one_in: u64) -> Self {
         let rng = Rng::new(seed);
         Self { rng, one_in }
     }
 
     /// The bytes that arrive for `answer`.
-    pub(super) fn of(&mut self, answer: &Value) -> Vec<u8> {
+    pub(in crate::runtime::tests) fn of(&mut self, answer: &Value) -> Vec<u8> {
         let rng = &mut self.rng;
         if !rng.one_in(self.one_in) {
             return answer.to_string().into_bytes();
@@ -327,7 +327,7 @@ fn garble_all(bytes: &mut Vec<u8>, rng: &mut Rng) {
 
 /// `body` with something else in one of its fields, or as it is now and
 /// then. The peer can sign all of it.
-fn nonsense(body: &Body, rng: &mut Rng) -> Body {
+pub(in crate::runtime::tests) fn nonsense(body: &Body, rng: &mut Rng) -> Body {
     let mut body = body.clone();
     match &mut body {
         _ if rng.one_in(8) => {}

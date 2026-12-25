@@ -16,9 +16,12 @@ use std::{
 };
 
 use crate::{
-    peer::envelope::{Envelope, MAX_ENVELOPE},
+    peer::envelope::{Envelope, EnvelopeError, MAX_ENVELOPE},
     session::{Role, wire::hex},
 };
+
+/// Whether an envelope is one that this party waits for, or why not.
+pub type Check = Box<dyn Fn(&Envelope) -> Result<(), EnvelopeError>>;
 
 /// Moves envelopes between the two parties.
 pub trait Transport {
@@ -26,6 +29,11 @@ pub trait Transport {
     /// Envelopes that arrived since the last call. A malformed message is
     /// skipped.
     fn receive(&mut self) -> io::Result<Vec<Envelope>>;
+    /// From now on this party waits only for envelopes that pass `check`. A
+    /// transport that others can reach has to leave out the rest before it
+    /// counts what it takes in a call, so that they cannot use that up. The
+    /// receiver checks each envelope all the same.
+    fn only(&mut self, _check: Check) {}
     /// What went wrong since the last call that did not fail a call, such
     /// as a peer that could not be reached while a message waits for it.
     fn take_problems(&mut self) -> Vec<String> {
@@ -157,6 +165,10 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
 
     fn receive(&mut self) -> io::Result<Vec<Envelope>> {
         (**self).receive()
+    }
+
+    fn only(&mut self, check: Check) {
+        (**self).only(check);
     }
 
     fn take_problems(&mut self) -> Vec<String> {
