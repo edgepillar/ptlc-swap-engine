@@ -1716,8 +1716,11 @@ impl<T: Transport> Runtime<T> {
     fn ready_to_prepare(&self, intent: Option<Intent>) -> Result<bool, RuntimeError> {
         // A send can follow a receive the node holds, as it follows a send:
         // should the node drop the receive, it refuses the send, which is
-        // then replaced. Only a receive the node does not know holds it up.
-        if let Some(receiving) = self.receiving
+        // then replaced. Only a receive the node does not know holds it up,
+        // and not an Unlock whose `t` is out: that has no round to lose, and
+        // pays more than a receive that another node may still have.
+        if !intent.is_some_and(|intent| self.hurries_for(intent))
+            && let Some(receiving) = self.receiving
             && !self.holds(&receiving.hash)?
         {
             return Ok(false);
@@ -2863,7 +2866,18 @@ impl<T: Transport> Runtime<T> {
                     created_deep |= deep;
                     continue;
                 }
-                let Some(send) = self.nodes.nom()?.account_block(&from)? else {
+                // The node shows the send with its receive. Anyone can call the
+                // contract as often as they pay for, and to ask for each send
+                // again, in every round until its receive is deep, would cost
+                // Bob the time that he has to answer.
+                let shown = block
+                    .paired()
+                    .filter(|send| send.hash == from && send.confirmation.is_some());
+                let send = match shown {
+                    Some(send) => Some(send),
+                    None => self.nodes.nom()?.account_block(&from)?,
+                };
+                let Some(send) = send else {
                     continue;
                 };
                 if let Some(event) = unlock_event(leg, &id, &send, required) {

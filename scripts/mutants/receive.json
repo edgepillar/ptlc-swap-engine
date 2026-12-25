@@ -87,6 +87,12 @@
    "file": "src/runtime.rs",
    "old": "            self.receiving.get_or_insert(Loose::new(block.hash));\n",
    "new": ""
+  },
+  {
+   "id": "RC15 an Unlock that waits for a receive that was dropped with it",
+   "file": "src/runtime.rs",
+   "old": "        if !intent.is_some_and(|intent| self.hurries_for(intent))\n            && let Some(receiving) = self.receiving\n",
+   "new": "        if let Some(receiving) = self.receiving\n"
   }
  ]
 }

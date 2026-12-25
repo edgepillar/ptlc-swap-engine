@@ -2994,6 +2994,54 @@ mod fake_node {
         assert_eq!(bob_rt.contract_scan.map(|scan| scan.next), Some(9));
     }
 
+    /// The node shows each receive of the contract with its send. The scan asks
+    /// for a send only if it is not shown whole, so that others who keep the
+    /// contract busy cost Bob no call for each of theirs.
+    #[test]
+    fn the_contract_scan_asks_for_no_send_that_the_node_shows() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (_, mut bob_rt) = parties(&node, &url, 2);
+        let entry = [0x3e; 32];
+        let hash = |height: u64| format!("{:064x}", 0xf000 + height);
+        {
+            let mut node = node.lock().unwrap();
+            let detail = node.detail();
+            node.blocks.insert(
+                encode::hex(&entry),
+                json!({"hash": encode::hex(&entry), "height": 1, "blockType": 2,
+                       "pairedAccountBlock": {"height": 5}, "confirmationDetail": detail}),
+            );
+            for height in 5..=40u64 {
+                let mut send = json!({"hash": hash(height), "height": 1, "blockType": 2,
+                    "data": null, "toAddress": encode::address(&PTLC_CONTRACT),
+                    "confirmationDetail": detail});
+                match height {
+                    // No momentum, another send, and none at all.
+                    38 => send["confirmationDetail"] = Value::Null,
+                    39 => send["hash"] = json!(hash(1)),
+                    40 => send = Value::Null,
+                    _ => {}
+                }
+                node.contract.push(json!({
+                    "hash": format!("{:064x}", 0xc000 + height), "height": height,
+                    "blockType": 5, "fromBlockHash": hash(height),
+                    "address": encode::address(&PTLC_CONTRACT),
+                    "confirmationDetail": detail, "pairedAccountBlock": send,
+                }));
+            }
+        }
+        for _ in 0..3 {
+            node.lock().unwrap().asked.clear();
+            bob_rt.scan_contract(LegId::Short, entry, now()).unwrap();
+            let asked = node.lock().unwrap().asked.clone();
+            assert_eq!(asked, [encode::hex(&entry), hash(38), hash(39), hash(40)]);
+        }
+    }
+
     /// A reorganization shallower than the agreement's depth can drop
     /// receives before the one that created the entry, and so move that
     /// receive lower, and an unlock received after it to a height below

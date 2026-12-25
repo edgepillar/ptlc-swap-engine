@@ -1,6 +1,6 @@
 {
  "stages": [
-  "--lib -- fake_node::outage fake_node::dropped fake_node::behind nodes_off",
+  "--lib -- fake_node::outage fake_node::dropped fake_node::behind nodes_off contract_scan",
   "--lib -- runtime:: session::",
   "--lib"
  ],
@@ -766,6 +766,24 @@
    "file": "src/runtime.rs",
    "old": "        if let Some(hash) = self.held(send)?\n            && let Some(block) = node",
    "new": "        if let Some(hash) = Some(send.hash)\n            && let Some(block) = node"
+  },
+  {
+   "id": "RG128 each send that the contract received asked for again",
+   "file": "src/runtime.rs",
+   "old": "                    .filter(|send| send.hash == from && send.confirmation.is_some());\n",
+   "new": "                    .filter(|_| false);\n"
+  },
+  {
+   "id": "RG129 another send taken for the one that was received",
+   "file": "src/runtime.rs",
+   "old": "                    .filter(|send| send.hash == from && send.confirmation.is_some());\n",
+   "new": "                    .filter(|send| send.confirmation.is_some());\n"
+  },
+  {
+   "id": "RG130 a send that is shown without its momentum not asked for",
+   "file": "src/runtime.rs",
+   "old": "                    .filter(|send| send.hash == from && send.confirmation.is_some());\n",
+   "new": "                    .filter(|send| send.hash == from);\n"
   }
  ]
 }

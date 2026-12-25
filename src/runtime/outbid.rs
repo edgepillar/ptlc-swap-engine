@@ -797,7 +797,12 @@ impl<T: Transport> Runtime<T> {
 
     /// Whether `publish` is an Unlock whose `t` is out ([`Hurry`]).
     pub(super) fn hurries(&self, publish: Publish) -> bool {
-        must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())
+        self.hurries_for(publish.intent())
+    }
+
+    /// The same for a send of `intent`.
+    pub(super) fn hurries_for(&self, intent: Intent) -> bool {
+        must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())
     }
 
     /// [`patience`], for the entry that `publish` unlocks.
