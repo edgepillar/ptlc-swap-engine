@@ -984,10 +984,17 @@ fn an_unlock_that_pays_too_little_asks_for_twice_the_price() {
 /// makes it pay more at no cost.
 #[test]
 fn an_unlock_with_enough_fused_plasma_still_names_the_work_it_has() {
-    let mut answer = Answer::unlocks(50, 50);
-    let start = answer.reclaims - 50;
-    let (first, notes) = answer.momentum(start);
-    assert!(difficulty(&first[0]) >= 50 * 1_500, "{notes}");
+    // A nonce is worth a random amount. About one in a thousand is worth so much
+    // that the next Unlock has to pay all the plasma that there is.
+    let (mut answer, start, first) = loop {
+        let mut answer = Answer::unlocks(50, 50);
+        let start = answer.reclaims - 50;
+        let (first, notes) = answer.momentum(start);
+        assert!(difficulty(&first[0]) >= 50 * 1_500, "{notes}");
+        if difficulty(&first[0]) < 50_000 * 1_500 {
+            break (answer, start, first);
+        }
+    };
     {
         let mut node = answer.node.lock().unwrap();
         (node.fused, node.prices) = (Some(100_000), Some((1_001, 1_000)));
