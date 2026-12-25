@@ -103,13 +103,16 @@ impl Further {
 
 impl<T: Transport> Runtime<T> {
     /// Give the blocks of this party to these NoM nodes too. Fails if one of
-    /// them says that it is on another chain. One that does not answer is asked
-    /// again later.
+    /// them says that it is on another chain, unless the party has funds at
+    /// stake: then that node gets no block, and cannot keep the party from what
+    /// it still has to do. One that does not answer is asked again later.
     pub fn also_send_to(&mut self, nodes: Vec<NomClient>) -> Result<(), RuntimeError> {
         for node in nodes {
             let mut further = Further::new(node);
             match further.fits(&self.terms) {
-                Err(error) if error.is_transient() => self.say(self.further.len(), &error),
+                Err(error) if error.is_transient() || self.at_stake() => {
+                    self.say(self.further.len(), &error);
+                }
                 checked => _ = checked?,
             }
             self.further.push(further);

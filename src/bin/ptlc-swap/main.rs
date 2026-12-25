@@ -105,6 +105,7 @@ use ptlc_swap_engine::{
         message::Body,
         status::{report, utc},
     },
+    text::one_line,
 };
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
@@ -271,9 +272,11 @@ fn hex32(text: &str) -> Result<[u8; 32], Failure> {
     Ok(bytes)
 }
 
+/// Read a JSON file. The peer writes its card, and an error can quote it.
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Failure> {
-    let bytes = fs::read(path).map_err(|error| fail(&path.display().to_string(), error))?;
-    serde_json::from_slice(&bytes).map_err(|error| fail(&path.display().to_string(), error))
+    let context = path.display().to_string();
+    let bytes = fs::read(path).map_err(|error| fail(&context, error))?;
+    serde_json::from_slice(&bytes).map_err(|error| fail(&context, one_line(&error.to_string())))
 }
 
 /// The first line of `--passphrase-file`, if given. The file must be a
@@ -1642,6 +1645,19 @@ mod tests {
             .unwrap();
         std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    /// The peer writes its card. One that cannot be read is quoted in the
+    /// error, which stays one line of this program.
+    #[test]
+    fn a_card_cannot_write_lines_of_this_program() {
+        let directory = fresh_directory("card");
+        let forged = r#"{"role": "bob", "x\nptlc-swap: done\u001b[2J": 1}"#;
+        let path = private_file(&directory.join("card.json"), forged);
+        let error = read_json::<Card>(Path::new(&path)).unwrap_err();
+        assert!(error.contains(r"x\nptlc-swap: done\u{1b}[2J"), "{error}");
+        assert!(!error.contains(char::is_control), "{error}");
+        fs::remove_dir_all(directory).unwrap();
     }
 
     /// The x-coordinate of twice the secp256k1 generator: a public key only.

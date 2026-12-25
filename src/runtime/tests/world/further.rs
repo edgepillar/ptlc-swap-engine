@@ -113,6 +113,22 @@ fn a_further_node_that_refuses_a_block_twice_is_noted() {
     assert_eq!(ended(&run, Role::Alice), SETTLED);
 }
 
+/// A further node is trusted with nothing, and that goes for its words too. It
+/// can add no line to those of the party, and cannot fill a disk.
+#[test]
+fn a_further_node_cannot_speak_for_the_party() {
+    let mut run = quiet(false, Role::Alice);
+    run.world.borrow_mut().more = More::Forges;
+    run.go();
+    assert_eq!(ended(&run, Role::Alice), SETTLED);
+    let shown = format!("{NOTE}NoM RPC error -32000: no\\r\\n2026-01-01 00:00:00 alice: done");
+    assert!(run.noted(Role::Alice, &shown));
+    for note in &run.processes[0].notes {
+        assert!(!note.contains(char::is_control), "{note:?}");
+        assert!(note.len() < 1_000, "{} bytes", note.len());
+    }
+}
+
 /// A further node may lose its pool, so it gets a block that waits again after
 /// a minute, and not in each round.
 #[test]
@@ -133,8 +149,9 @@ fn a_further_node_gets_a_block_that_waits_once_a_minute() {
     assert_eq!(world.borrow().asked, asked + 1);
 }
 
-/// A further node on another chain keeps a party from starting. If it says so
-/// only later, it gets no block, and the party reads it once.
+/// A further node on another chain keeps a party from starting that has nothing
+/// at stake. If it says so only later, it gets no block, and the party reads it
+/// once.
 #[test]
 fn a_further_node_on_another_chain_gets_no_block() {
     let mut run = quiet(false, Role::Alice);
@@ -157,4 +174,30 @@ fn a_further_node_on_another_chain_gets_no_block() {
     assert!(run.until(|_| world.borrow().now() > start + MINUTE));
     assert!(run.processes[0].runtime.is_none());
     assert!(run.processes[0].last.contains(elsewhere));
+}
+
+/// With funds at stake it keeps nobody from starting: a node that is trusted
+/// with nothing could otherwise wait until then to say so, and cost the party
+/// its leg.
+#[test]
+fn a_further_node_cannot_keep_a_party_from_its_funds() {
+    for (v1b, role, funded) in [
+        (false, Role::Alice, "prepared CreateLong"),
+        (false, Role::Bob, "prepared CreateShort"),
+        (true, Role::Alice, "prepared FundBitcoin"),
+        (true, Role::Bob, "prepared CreateShort"),
+    ] {
+        let mut run = quiet(v1b, role);
+        assert!(run.until(|run| run.noted(role, funded)), "{funded}");
+        let index = role as usize;
+        run.world.borrow_mut().more = More::Elsewhere;
+        run.processes[index].runtime = None;
+        run.processes[index].notes.clear();
+        let asked = run.world.borrow().asked;
+        run.go();
+        assert_eq!(ended(&run, role), SETTLED, "{funded}");
+        assert!(run.noted(role, &format!("{NOTE}a node is on mainnet")));
+        // It was asked for its chain, once.
+        assert_eq!(run.world.borrow().asked, asked + 1, "{funded}");
+    }
 }

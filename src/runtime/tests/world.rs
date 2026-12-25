@@ -151,7 +151,12 @@ enum More {
     Elsewhere,
     /// It takes no block.
     Refuses,
+    /// It takes none either, and says so with [`FORGED`].
+    Forges,
 }
+
+/// What a node answers that wants to be taken for the party's own program.
+const FORGED: &str = "no\r\n2026-01-01 00:00:00 alice: done\u{1b}[2J";
 
 /// The Bitcoin network of a v1b run.
 struct BitcoinPlan {
@@ -842,7 +847,7 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
                 return Err(HttpError::Connect(io::ErrorKind::TimedOut.into()));
             }
             More::Slow(takes) => at.pass(takes),
-            More::Fine | More::Elsewhere | More::Refuses => {}
+            More::Fine | More::Elsewhere | More::Refuses | More::Forges => {}
         }
     }
     if at.rng.one_in(loses) {
@@ -863,6 +868,10 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         }),
         ("more", More::Refuses, "ledger.publishRawTransaction") => {
             Err((-32_601, "not here".to_owned()))
+        }
+        ("more", More::Forges, "ledger.publishRawTransaction") => {
+            let filler = "x".repeat(1 << 20);
+            Err((-32_000, format!("{FORGED}{filler}")))
         }
         _ => outcome,
     };

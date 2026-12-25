@@ -17,3 +17,4 @@ pub mod runtime;
 pub mod session;
 #[cfg(test)]
 mod simulated;
+pub mod text;
