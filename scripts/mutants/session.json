@@ -325,8 +325,8 @@
   {
    "id": "A22 Bob's Unlock judged too late from the start",
    "file": "src/session/v1a.rs",
-   "old": "                self.unlock_closed.then_some(",
-   "new": "                true.then_some("
+   "old": "                self.unlock_over.then_some(alice_reclaims)",
+   "new": "                true.then_some(alice_reclaims)"
   },
   {
    "id": "A23 an Unlock judged by a momentum from before the expiry",
@@ -363,6 +363,18 @@
    "file": "src/session/v1a.rs",
    "old": "            || confirmed_at.is_some_and(|timestamp| timestamp < expiry) && !self.in_time(expiry)\n",
    "new": ""
+  },
+  {
+   "id": "A27 Bob's last moment by the `skew` that Alice wrote",
+   "file": "src/session/agreement.rs",
+   "old": "self.long.expiry + seconds(self.timing.skew.max(MOST_SKEW))",
+   "new": "self.long.expiry + seconds(self.timing.skew)"
+  },
+  {
+   "id": "A28 Bob's Unlock judged too late only once he has stopped",
+   "file": "src/session/v1a.rs",
+   "old": "                self.unlock_over.then_some(alice_reclaims)",
+   "new": "                self.unlock_closed.then_some(alice_reclaims)"
   },
   {
    "id": "B21 an Unlock from after the expiry taken for the end of the entry",

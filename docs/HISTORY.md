@@ -83,6 +83,8 @@ The same review kept the contract busy with calls that nobody needs. For each of
 
 One of 30,000 random swaps then had an Unlock that was confirmed later than the terms promise. A branch that lost had taken Alice's Unlock, and the receive of its payout with it. She signed the Unlock again only once she had given the receive up, which takes three rounds, and her rounds were 55 seconds apart. An Unlock whose `t` is out waits for no receive any more.
 
+A review of these fixes asked what else the numbers in the terms decide for Bob that his limits do not name. It found one more: he stopped answering at `E_long + skew` by his own clock. With no `skew` in the terms, a clock that is 18 seconds ahead took the last 18 seconds from him, and he lost his leg when his node came back 16 seconds before the end. He goes on for a minute after `E_long` at least now.
+
 A check of the locked crates against published advisories moved serde_json to 1.0.157: before it, a node's answer nested through serde_json's private RawValue key could overflow the stack. The live tests no longer use a devnet pillar's producing address, whose node sends blocks from it on its own, and `devnet-fuse` waits for the momentum after genesis, since a new devnet's nodes drop a block that acknowledges genesis.
 
 The kill harness now aborts each v1b party at every journal write of a settlement. It used to stop at the 14th, so Bob's 15th and last write was never interrupted. When a slow settlement outlives a deadline and writes one more `Tick`, the harness now aborts that party later, and it fails if a few more jobs still do not reach the end of a settlement. The models of both profiles crash each party at every write of a settlement, of a refund, and of a swap Bob never funds.
