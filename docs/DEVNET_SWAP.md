@@ -325,12 +325,14 @@ The script records each test binary's exit status beside its log. A suite passes
 
 `tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read. Each `devnet_swap.rs` scenario also checks the contract's receive order and confirming-momentum rule; see [the devnet assumptions](MVP_PLAN.md#devnet-assumptions).
 
-Five `devnet_swap.rs` scenarios keep some of the devnet's five nodes apart and join them again. Each node gets routes that drop its packets to the others, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between them has ended. Three split the devnet in two:
+Six `devnet_swap.rs` scenarios keep some of the devnet's five nodes apart and join them again. Each node gets routes that drop its packets to the others, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between them has ended. Three split the devnet in two:
 - **A reorganization drops Alice's Unlock.** Her node keeps one of the three pillars. That pillar confirms the Unlock and is then paused, so the other side gets ahead. Once her deadline has passed, the sides are joined, and her side rolls its momentums back.
 - **A deep reorganization takes both Creates away.** The parties' node keeps one pillar, which confirms both Creates as deep as agreed and is then paused. Alice's runtime stops before the sides are joined. Started again afterwards, it keeps her Unlock back.
 - **Alice's node is cut off.** It keeps no pillar, so its newest momentum grows old, and she holds her Unlock until the sides are joined.
 
 In the fourth, **no pillar is a peer of Alice's node**. It still follows the chain, through the node that is no pillar. Her trial gets into no momentum, and she keeps `t` until the nodes are joined. In the fifth, both parties give their blocks to that other node too (`--also-rpc`), and settle while their own one still has no pillar.
+
+In the sixth, **Bob's node is cut off** from all others right after he has told Alice of his entry. He takes `t` from a node of `--also-rpc`, and gives his Unlock to it. A momentum has it while his own node still knows nothing of Alice's.
 
 The routes and the pause end with the test, also when it fails. If a run is killed before that, start the devnet again.
 
