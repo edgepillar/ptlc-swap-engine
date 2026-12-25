@@ -91,6 +91,14 @@ The model of go-zenon in the simulated world has had the same test (`src/runtime
 
 Reading the contract for that showed two calls that the model did not have: a Create with a reclaim lock, and the Reclaim with a signature that such an entry asks for. A peer's entry can have such a lock, and the node's answer to the engine does not tell. The rogue uses both now, and entries that anyone with a witness can unlock. 2,000 random swaps lost nothing to that: the engine does not look at how a peer takes back what is its own.
 
+A look at what others can write to a party found four flaws, three of them with the nodes of `--also-rpc`, which are trusted with nothing:
+- **Words of a node.** `run` printed the reason that such a node gives for an error as it came, so the node could add a line that the swap is done, or fill the disk. It is a part of one line now, and a short one.
+- **A start that a node can prevent.** One that says it is on another chain kept `run` from starting, also when a party started again with funds at stake. Now that only costs the node its blocks.
+- **Slow refusals.** One that refuses a block in just under three seconds was asked again in every round, for each block. Its answers of a minute count together now.
+- **Junk that counts.** A round takes 64 envelopes, and took them from anyone, so one address could keep the peer's messages waiting for as long as it liked. Only what the peer has signed for this swap counts now. No funds hung on that, but the swap did.
+
+Random tests of such inputs are new too (`src/session/tests/hostile.rs`, and the rogue): Offers with any number in any field, messages that are well signed and garbled in both profiles, damaged envelopes, and any bytes for an HTTP response. In 200,000 tries, Bob took no Offer that leaves his limits or the order of the deadlines. The first version of the garbled messages was no test at all, which a broken engine showed: the peer goes by the first word on its leg, and the garbled one always came second.
+
 A check of the locked crates against published advisories moved serde_json to 1.0.157: before it, a node's answer nested through serde_json's private RawValue key could overflow the stack. The live tests no longer use a devnet pillar's producing address, whose node sends blocks from it on its own, and `devnet-fuse` waits for the momentum after genesis, since a new devnet's nodes drop a block that acknowledges genesis.
 
 The kill harness now aborts each v1b party at every journal write of a settlement. It used to stop at the 14th, so Bob's 15th and last write was never interrupted. When a slow settlement outlives a deadline and writes one more `Tick`, the harness now aborts that party later, and it fails if a few more jobs still do not reach the end of a settlement. The models of both profiles crash each party at every write of a settlement, of a refund, and of a swap Bob never funds.
