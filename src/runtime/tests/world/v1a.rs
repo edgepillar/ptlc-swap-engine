@@ -649,9 +649,16 @@ fn a_receive_that_the_node_refuses_waits_too() {
 
 /// A branch that loses can take Alice's Unlock with it, and the receive that is
 /// built on it. The Unlock goes out again in her next round. It does not wait
-/// until the process gives the receive up, which takes three.
+/// until the process gives the receive up, which takes three, whether or not
+/// that has seen it in a momentum.
 #[test]
 fn an_unlock_does_not_wait_for_a_receive_that_was_dropped_with_it() {
+    for sees_it in [true, false] {
+        drop_the_unlock_and_the_receive(sees_it);
+    }
+}
+
+fn drop_the_unlock_and_the_receive(sees_it: bool) {
     let mut run = quiet(7, 2_000);
     let (node, account) = {
         let mut world = run.world.borrow_mut();
@@ -660,9 +667,16 @@ fn an_unlock_does_not_wait_for_a_receive_that_was_dropped_with_it() {
     };
     let world = Rc::clone(&run.world);
     let received = |_: &Run| world.borrow().nom.longest().ledger.chain(&account).len() == 3;
-    assert!(run.until(received));
-    // She sees that a momentum has her receive.
-    run.turn(Role::Alice);
+    assert!(run.until(|run| run.noted(Role::Alice, "receiving payout")));
+    while !received(&run) {
+        run.world.borrow_mut().pass(500);
+    }
+    if sees_it {
+        // She sees that a momentum has her receive.
+        run.turn(Role::Alice);
+    }
+    let alice = run.processes[0].runtime.as_ref().unwrap();
+    assert_eq!(alice.receiving.is_none(), sees_it);
     let lost = {
         let mut world = run.world.borrow_mut();
         world.nom.lose(&account, 2);

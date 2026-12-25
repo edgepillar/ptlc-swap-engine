@@ -1716,8 +1716,11 @@ impl<T: Transport> Runtime<T> {
     fn ready_to_prepare(&self, intent: Option<Intent>) -> Result<bool, RuntimeError> {
         // A send can follow a receive the node holds, as it follows a send:
         // should the node drop the receive, it refuses the send, which is
-        // then replaced. Only a receive the node does not know holds it up.
-        if let Some(receiving) = self.receiving
+        // then replaced. Only a receive the node does not know holds it up,
+        // and not an Unlock whose `t` is out: that has no round to lose, and
+        // pays more than a receive that another node may still have.
+        if !intent.is_some_and(|intent| self.hurries_for(intent))
+            && let Some(receiving) = self.receiving
             && !self.holds(&receiving.hash)?
         {
             return Ok(false);

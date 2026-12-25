@@ -81,6 +81,8 @@ A review of this found a loss that no random swap had come to, since it needs th
 
 The same review kept the contract busy with calls that nobody needs. For each of them Bob asked his node once more in every round, until the contract's receive of it was deep. With 1,700 of them in the queue and a slow node, he answered 11 seconds before his time was over. The node shows the send with its receive, so he asks no more.
 
+One of 30,000 random swaps then had an Unlock that was confirmed later than the terms promise. A branch that lost had taken Alice's Unlock, and the receive of its payout with it. She signed the Unlock again only once she had given the receive up, which takes three rounds, and her rounds were 55 seconds apart. An Unlock whose `t` is out waits for no receive any more.
+
 A check of the locked crates against published advisories moved serde_json to 1.0.157: before it, a node's answer nested through serde_json's private RawValue key could overflow the stack. The live tests no longer use a devnet pillar's producing address, whose node sends blocks from it on its own, and `devnet-fuse` waits for the momentum after genesis, since a new devnet's nodes drop a block that acknowledges genesis.
 
 The kill harness now aborts each v1b party at every journal write of a settlement. It used to stop at the 14th, so Bob's 15th and last write was never interrupted. When a slow settlement outlives a deadline and writes one more `Tick`, the harness now aborts that party later, and it fails if a few more jobs still do not reach the end of a settlement. The models of both profiles crash each party at every write of a settlement, of a refund, and of a swap Bob never funds.

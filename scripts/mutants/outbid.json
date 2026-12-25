@@ -325,20 +325,20 @@
   {
    "id": "OB54 Bob's Unlock waiting for its proof of work",
    "file": "src/runtime/outbid.rs",
-   "old": "must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())",
-   "new": "must_not_wait(publish.intent()) && self.session().revealed()"
+   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())",
+   "new": "must_not_wait(intent) && self.session().revealed()"
   },
   {
    "id": "OB55 a dropped Unlock waiting for its proof of work",
    "file": "src/runtime/outbid.rs",
-   "old": "must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())",
-   "new": "must_not_wait(publish.intent()) && self.role() == Role::Bob"
+   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())",
+   "new": "must_not_wait(intent) && self.role() == Role::Bob"
   },
   {
    "id": "OB56 a first Unlock not waiting for its proof of work",
    "file": "src/runtime/outbid.rs",
-   "old": "must_not_wait(publish.intent()) && (self.role() == Role::Bob || self.session().revealed())",
-   "new": "must_not_wait(publish.intent())"
+   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())",
+   "new": "must_not_wait(intent)"
   },
   {
    "id": "OB57 a Reclaim ahead of an Unlock still to come",

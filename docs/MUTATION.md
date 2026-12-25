@@ -50,12 +50,12 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
 | `climb` | When a bump takes its next step and how large that is, also after a restart, with few blocks left and for an offer that the node refuses; how many blocks are left before a refund; what the wallet has to be able to do | 51 | 50 | 51 | 0 | #175, #177 |
 | `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 25 | 23 | 25 | 0 | #176, #177 |
-| `receive` | The receive of a payout: when it is signed again and what it pays then, and until when the process stays for it | 14 | 13 | 14 | 0 | #179, #181, #186 |
+| `receive` | The receive of a payout: when it is signed again and what it pays then, until when the process stays for it, and what does not wait for it | 15 | 14 | 15 | 0 | #179, #181, #186, #188 |
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 20 | 19 | 20 | 0 | #181 |
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, and one that is slow, does not answer or refuses | 13 | 13 | 13 | 0 | #182 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
 | `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, room for the Unlock that counts, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, or a refund that takes the place of a claim that waits | 23 | 17 | 23 | 0 | #186, #187 |
-| | | 826 | 624 | 813 | 13 | |
+| | | 827 | 625 | 814 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs:
 
