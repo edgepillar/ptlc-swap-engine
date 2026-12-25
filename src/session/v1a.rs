@@ -907,8 +907,10 @@ pub struct Bob {
     reclaim_open: bool,
     /// `now >= E_short + skew + confirm`.
     reclaim_anyway: bool,
-    /// `now >= E_long + skew`.
+    /// `now >= bob_unlock_until`.
     unlock_closed: bool,
+    /// `now >= E_long + skew`: the contract refuses an Unlock.
+    unlock_over: bool,
     long: Received,
     short: Funded,
     /// Bob's pre-signature as sent in `ShortFunded`.
@@ -929,6 +931,7 @@ impl Bob {
             reclaim_open: false,
             reclaim_anyway: false,
             unlock_closed: false,
+            unlock_over: false,
             long: Received::default(),
             short: Funded::default(),
             short_pre_signature: None,
@@ -947,6 +950,7 @@ impl Bob {
         self.reclaim_open |= now >= agreement.reclaim_from(LegId::Short);
         self.reclaim_anyway |= now >= agreement.bob_reclaims_anyway_from();
         self.unlock_closed |= now >= agreement.bob_unlock_until();
+        self.unlock_over |= now >= agreement.reclaim_from(LegId::Long);
     }
 
     pub(super) fn apply(&mut self, event: &Event, now: i64) -> Result<(), Fault> {
@@ -1263,7 +1267,7 @@ impl Bob {
                 self.agreement.long.expiry,
                 Witness::Signature(signature),
                 !self.unlock_closed,
-                self.unlock_closed.then_some(alice_reclaims),
+                self.unlock_over.then_some(alice_reclaims),
             ));
         }
         // Last: the search for her Unlock and the answer to it have a

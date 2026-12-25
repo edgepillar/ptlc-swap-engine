@@ -175,7 +175,7 @@ The timing rules come from the agreement:
 | Alice signs another Unlock, if a reorganization drops one that was out, until | `E_short` |
 | Each funder reclaims from | `expiry + skew` |
 | Bob reclaims even if he saw an Unlock confirmed in time, once the entry is still there at | `E_short + skew + confirm` |
-| Bob unlocks the long leg until | `E_long + skew` |
+| Bob unlocks the long leg until | `E_long + skew`, or a minute after `E_long` if that is later |
 
 ### Where a session stands
 

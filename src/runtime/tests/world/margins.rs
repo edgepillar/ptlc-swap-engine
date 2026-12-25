@@ -116,3 +116,21 @@ fn a_reclaim_that_no_other_node_has_goes_out_again() {
         assert!(took < 120_000, "least {least}, {ahead} s ahead: {took}");
     }
 }
+
+/// Bob comes back shortly before Alice's entry expires. His clock is ahead, and
+/// says that it has expired already. A momentum can still take his Unlock.
+#[test]
+fn an_answer_goes_out_until_the_entry_has_expired() {
+    for (least, ahead) in [(false, 18), (true, 0), (true, 18)] {
+        let mut run = swap(1, least, ahead);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent ShortFunded ")));
+        let Terms::V1a(agreement) = run.world.borrow().plan.terms.clone() else {
+            unreachable!("a v1a swap")
+        };
+        run.processes[1].runtime = None;
+        run.processes[1].next = 1_000 * (agreement.long.expiry - 17);
+        run.go();
+        let ends = PARTIES.map(|role| run.legs(role).unlocked);
+        assert_eq!(ends, [1, 1], "least {least}, {ahead} s ahead");
+    }
+}

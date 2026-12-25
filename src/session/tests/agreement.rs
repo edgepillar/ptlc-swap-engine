@@ -157,7 +157,7 @@ fn deadlines_follow_the_plan() {
     assert_eq!(agreement.alice_unlock_deadline(), 49_910);
     assert_eq!(agreement.reclaim_from(LegId::Short), 50_030);
     assert_eq!(agreement.reclaim_from(LegId::Long), 100_030);
-    assert_eq!(agreement.bob_unlock_until(), 100_030);
+    assert_eq!(agreement.bob_unlock_until(), 100_060);
     // A send is confirmed within 60 seconds, and the clocks differ by 30.
     assert_eq!(terms().momentum_lag(), 90);
     // Bob's funding check leaves Alice her whole window before her deadline.

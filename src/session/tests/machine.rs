@@ -556,8 +556,10 @@ fn an_unlock_that_is_too_late_for_good_ends_the_wait() {
             Err(Fault::Unrequested)
         );
 
+        // Bob still tries for a while: his clock may be ahead.
         let mut late = tick(&pending, from);
-        assert!(asks(&late) && !publishes(&late, intent), "{role:?}");
+        assert!(asks(&late), "{role:?}");
+        assert_eq!(publishes(&late, intent), role == Role::Bob);
         assert_eq!(
             late.apply(&lapsed(leg, from - 1), from),
             Err(Fault::Conflict)
@@ -736,10 +738,16 @@ fn bob_answers_alice_s_unlock_before_he_reclaims() {
     assert!(place(&both, &publishes(Intent::UnlockLong)) < place(&both, &reclaim));
 }
 
+/// Alice writes `skew`. With none of it, a clock of Bob's that is ahead would
+/// take from the time that he has to answer.
 #[test]
-fn bob_unlocks_the_long_leg_until_its_expiry_plus_skew() {
+fn bob_unlocks_the_long_leg_until_a_minute_after_its_expiry() {
+    for (skew, longer) in [(0, 60), (30, 60), (60, 60), (90, 90)] {
+        let mut agreement = agreement();
+        agreement.timing.skew = skew;
+        assert_eq!(agreement.bob_unlock_until(), E_LONG + longer, "{skew}");
+    }
     let until = agreement().bob_unlock_until();
-    assert_eq!(until, E_LONG + 30);
     let informed = advanced(Role::Bob, 8);
     assert!(publishes(&tick(&informed, until - 1), Intent::UnlockLong));
     let closed = tick(&informed, until);

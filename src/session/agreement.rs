@@ -374,9 +374,12 @@ impl Agreement {
     }
 
     /// Bob stops publishing the long Unlock from this time on, when the
-    /// contract would refuse it.
+    /// contract would refuse it. Alice writes `skew`, and with none of it a
+    /// clock of his that is ahead would take from the time that he has to
+    /// answer. So the clocks may differ by a minute here, whatever she writes.
+    /// An Unlock that comes too late costs nothing.
     pub fn bob_unlock_until(&self) -> i64 {
-        self.long.expiry + seconds(self.timing.skew)
+        self.long.expiry + seconds(self.timing.skew.max(MOST_SKEW))
     }
 }
 
