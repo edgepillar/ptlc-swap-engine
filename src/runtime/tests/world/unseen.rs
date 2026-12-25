@@ -1,12 +1,14 @@
 //! A Bob whose node does not show him the Unlock of his entry, in the world.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
 use super::{
     trial::{MINUTE, SETTLED, ended, lose_the_pillars},
     *,
 };
 use crate::{
     nom::PTLC_CONTRACT,
-    session::{LegEnd, status::utc},
+    session::{LegEnd, LegId, status::utc},
 };
 
 pub(super) const NOTE: &str = "someone took our entry, and the NoM node shows no Unlock of it.";
@@ -294,6 +296,168 @@ fn a_leg_that_someone_else_took_for_her_is_no_loss() {
         assert!(run.noted(Role::Alice, "receiving payout"));
         assert!(!lost(&run, Role::Alice) && !lost(&run, Role::Bob));
     }
+}
+
+/// What a further node makes of an answer that lies.
+pub(super) fn twisted(more: More, method: &str, mut answer: Value) -> Value {
+    fn pad(block: &mut Value, by: usize) {
+        let data = block["data"].as_str().map(|data| STANDARD.decode(data));
+        if let Some(Ok(data)) = data
+            && abi::decode_unlock(&data).is_some()
+        {
+            block["data"] = json!(STANDARD.encode([data, vec![0; by]].concat()));
+        }
+    }
+    match (more, method) {
+        (More::Pads(by), "ledger.getAccountBlocksByHeight") => {
+            for block in answer["list"].as_array_mut().into_iter().flatten() {
+                pad(block, by);
+                pad(&mut block["pairedAccountBlock"], by);
+            }
+        }
+        (More::Floods(count, id), "ledger.getAccountBlocksByHeight") => {
+            let data = abi::unlock(&id, PointType::Secp256k1Point, &[7; 32]).unwrap();
+            let send = json!({
+                "hash": encode::hex(&[9; 32]),
+                "height": 1,
+                "blockType": 2,
+                "address": encode::address(&[0; 20]),
+                "toAddress": encode::address(&PTLC_CONTRACT),
+                "amount": "0",
+                "data": STANDARD.encode(data),
+            });
+            let mut receive = send.clone();
+            receive["pairedAccountBlock"] = send;
+            answer["list"] = json!(vec![receive; count]);
+        }
+        (More::Floods(..), "ledger.getAccountBlockByHash") if !answer.is_null() => {
+            answer["pairedAccountBlock"]["height"] = json!(u64::MAX - 100);
+        }
+        _ => {}
+    }
+    answer
+}
+
+/// Bob has told Alice of his entry, his node hides both places from now on, and
+/// his further node behaves like this.
+fn with_a_further_node(v1b: bool, more: impl FnOnce(Hash) -> More) -> Run {
+    let run = quiet(v1b);
+    run.world.borrow_mut().plan.further[1] = true;
+    let mut run = without(run, &[]);
+    let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
+    assert!(run.until(|run| run.noted(Role::Bob, told)));
+    let hides = Some((Role::Bob, places(&run).to_vec()));
+    let mut world = run.world.borrow_mut();
+    let bob = world.party(Role::Bob).account;
+    let id = world.nom.entry_of(&bob).unwrap();
+    (world.hides, world.more) = (hides, more(id));
+    drop(world);
+    run
+}
+
+/// A further node can add what it likes to an Unlock that shows the true `t`. A
+/// call that long would not fit into the journal, and end `run`. So Bob is not
+/// shown it, and goes on.
+#[test]
+fn a_further_node_cannot_stop_bob_with_a_long_unlock() {
+    for v1b in [false, true] {
+        for by in [32, 40_000] {
+            let mut run = with_a_further_node(v1b, |_| More::Pads(by));
+            assert!(run.until(|run| run.noted(Role::Bob, NOTE)), "{v1b} {by}");
+            assert!(run.processes[1].runtime.is_some());
+            assert!(!run.noted(Role::Bob, SHOWN));
+            // Once it shows the Unlock as it is, he takes it.
+            run.world.borrow_mut().more = More::Fine;
+            run.go();
+            assert_eq!(ended(&run, Role::Bob), SETTLED, "{v1b} {by}");
+        }
+    }
+}
+
+/// However long its lists are and wherever they begin, one question has an end,
+/// and leaves little behind.
+#[test]
+fn a_further_node_cannot_hold_bob_up_with_long_lists() {
+    for count in [64, 5_000] {
+        let run = with_a_further_node(true, |id| More::Floods(count, id));
+        let (id, terms) = {
+            let mut world = run.world.borrow_mut();
+            let bob = world.party(Role::Bob).account;
+            (world.nom.entry_of(&bob).unwrap(), world.plan.terms.clone())
+        };
+        let url = format!("http://bob-more{DOMAIN}");
+        let node = NomClient::new(&url, spread::LIMITS).unwrap();
+        let mut further = spread::Further::new(node);
+        let asked = run.world.borrow().asked;
+        let shown = further.unlocks(&terms, LegId::Short, &id).unwrap();
+        // Two pages are left up to the greatest height.
+        assert_eq!(shown.len(), 2 * 64);
+        assert!(run.world.borrow().asked - asked < 10);
+    }
+}
+
+/// An honest node that takes its time is of use too. It gets each question to an
+/// end some day, and Bob's own blocks in between.
+#[test]
+fn a_slow_further_node_shows_bob_the_unlock() {
+    for v1b in [false, true] {
+        for takes in [950, 1_100, 1_900] {
+            let context = format!("{v1b} {takes}");
+            let mut run = with_a_further_node(v1b, |_| More::Slow(takes));
+            // Only the contract's receives show this one.
+            let alice = run.processes[0].runtime.as_mut().unwrap();
+            alice.withhold(Intent::UnlockShort);
+            assert!(run.until(|run| run.witness().is_some()), "{context}");
+            let data = run.witness().unwrap();
+            run.world.borrow_mut().nom.stranger_calls(data);
+            let start = run.world.borrow().now();
+            assert!(run.until(|run| run.noted(Role::Bob, SHOWN)), "{context}");
+            let took = run.world.borrow().now() - start;
+            assert!(took < 4 * MINUTE, "{context}: {took}");
+            let bob = run.processes[1].runtime.as_ref().unwrap();
+            assert!(!bob.further[0].is_left_alone(), "{context}");
+            run.go();
+            assert_eq!(ended(&run, Role::Bob), SETTLED, "{context}");
+        }
+    }
+}
+
+/// In v1b, Alice needs nothing from Bob to unlock his entry. If his node stops
+/// right after a momentum has his Create, he does not know that it is confirmed,
+/// and asks all the same. His claim needs no NoM node.
+#[test]
+fn bob_asks_from_his_create_on() {
+    let mut run = v1b::quiet_with(1, 6);
+    run.world.borrow_mut().plan.further[1] = true;
+    assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort")));
+    let alice = run.processes[0].runtime.as_mut().unwrap();
+    alice.withhold(Intent::UnlockShort);
+    let world = Rc::clone(&run.world);
+    let bob = world.borrow_mut().party(Role::Bob).account;
+    assert!(run.until(|_| world.borrow().nom.entry_of(&bob).is_some()));
+    assert!(!run.noted(Role::Bob, "CreateShort confirmed"));
+    let id = world.borrow().nom.entry_of(&bob).unwrap();
+    let (keys, to) = {
+        let mut world = world.borrow_mut();
+        let alice = world.party(Role::Alice);
+        (Keystore::open(&alice.folder).unwrap(), alice.account)
+    };
+    let scalar = *keys.adaptor_scalar().unwrap();
+    let data = abi::proxy_unlock(&id, &to, PointType::Secp256k1Point, &scalar);
+    let refund = deadline(&run);
+    {
+        let mut world = world.borrow_mut();
+        world.nom.stranger_calls(data.unwrap());
+        let now = world.now();
+        let back = (refund + 3_600) * 1_000;
+        let fault = Fault::NodeStops(Role::Bob);
+        world.faults.push((now, back, fault, false));
+        world.catch_up();
+    }
+    assert!(run.until(|run| run.noted(Role::Bob, SHOWN)));
+    assert!(world.borrow().now() / 1_000 < refund);
+    run.go();
+    assert_eq!(ended(&run, Role::Bob), SETTLED);
 }
 
 /// It shows an Unlock that someone else sent, too, among the contract's receives.

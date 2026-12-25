@@ -56,9 +56,9 @@ pub(super) struct Further {
     refused: Vec<Hash>,
     /// How long its answers took since a moment less than a minute ago.
     took: (Instant, Duration),
-    /// The entry whose Unlock was looked for here, and the height of the
-    /// contract at which that goes on.
-    pub(super) sought: Option<(Hash, u64)>,
+    /// The entry whose Unlock is looked for here, the contract's height at which
+    /// it was made, and that at which the search goes on.
+    pub(super) sought: Option<(Hash, u64, u64)>,
 }
 
 impl Further {
@@ -87,13 +87,9 @@ impl Further {
         checked.map(|()| true)
     }
 
-    /// Whether it did not answer lately, or too slowly.
+    /// Whether it did not take a block lately, or too slowly.
     pub(super) fn is_left_alone(&self) -> bool {
         self.silent.is_some_and(|at| since(at) < AGAIN)
-    }
-
-    pub(super) fn leave_alone(&mut self) {
-        self.silent = Some(clock());
     }
 
     /// Give it `block`, unless it has it or is left alone.
@@ -117,7 +113,7 @@ impl Further {
         }
         self.took.1 += since(started);
         if given.is_err() && !refuses || self.took.1 > SLOW {
-            self.leave_alone();
+            self.silent = Some(clock());
             self.took.1 = Duration::ZERO;
         }
         // One that is a momentum behind takes the block in the next round, and

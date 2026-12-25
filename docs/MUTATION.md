@@ -55,8 +55,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer or refuses; how what a node or a peer's card says is shown | 20 | 20 | 20 | 0 | #182, #192 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
 | `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, room for the Unlock that counts, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, a refund that takes the place of a claim that waits, a climb that waits for blocks, or a reading of pre-signatures that no garbled one ends | 25 | 17 | 25 | 0 | #186, #187, #190, #192 |
-| `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what he reads and until when, and whether a party has lost | 13 | 13 | 13 | 0 | #193, #194 |
-| | | 863 | 659 | 850 | 13 | |
+| `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what counts of what they say, what he reads and until when, and whether a party has lost | 18 | 18 | 18 | 0 | #193, #194 |
+| | | 868 | 664 | 855 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs:
 

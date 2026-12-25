@@ -311,10 +311,10 @@ impl Funded {
             && (self.reclaim.hash.is_none() || self.reclaim_executed == Some(false))
     }
 
-    /// Whether the peer may take the entry, or may have.
+    /// Whether the peer may take the entry, or may have: from the Create on, since
+    /// a node that stops can leave its confirmation unknown.
     pub(super) fn may_be_taken(&self, expiry: i64) -> bool {
-        let made = self.presence != Presence::Unseen || self.create.confirmed_before(expiry);
-        made && self.reclaim_executed != Some(true)
+        self.create.hash.is_some() && !self.refused(expiry) && self.reclaim_executed != Some(true)
     }
 
     /// Republish the Create until confirmed, then watch for its entry.

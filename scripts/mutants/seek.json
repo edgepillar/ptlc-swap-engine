@@ -1,6 +1,7 @@
 {
  "stages": [
   "--lib -- world::unseen",
+  "--lib -- seek::tests",
   "--lib -- world::"
  ],
  "mutants": [
@@ -47,10 +48,10 @@
    "new": "        if true || self.search.asked.is_some_and(lately) {\n"
   },
   {
-   "id": "SK8 a further node asked for Alice's own blocks only",
+   "id": "SK8 a further node that is asked only whether the entry was made",
    "file": "src/runtime/seek.rs",
-   "old": "            found.extend(block.paired().filter(is_wanted));\n",
-   "new": "            _ = &block;\n"
+   "old": "                found.extend(send.and_then(|send| shown_unlock(leg, id, &send)));\n",
+   "new": "                found.extend(send.and_then(|_| None::<Event>));\n"
   },
   {
    "id": "SK9 a time that is over told as one to come",
@@ -81,6 +82,36 @@
    "file": "src/session/v1a.rs",
    "old": "                until: self.agreement.long.expiry,\n",
    "new": "                until: self.agreement.bob_unlock_until(),\n"
+  },
+  {
+   "id": "SK14 a call from outside in any form",
+   "file": "src/runtime/seek.rs",
+   "old": "    (canonical.ok()? == *data).then_some(event)\n",
+   "new": "    canonical.ok().map(|_| event)\n"
+  },
+  {
+   "id": "SK15 a confirmation from outside that counts",
+   "file": "src/runtime/seek.rs",
+   "old": "    *confirmed_at = None;\n",
+   "new": "    _ = confirmed_at;\n"
+  },
+  {
+   "id": "SK16 a list from outside as long as it comes",
+   "file": "src/runtime/seek.rs",
+   "old": "                .take(SCAN_PAGE as usize)\n",
+   "new": ""
+  },
+  {
+   "id": "SK17 an Unlock awaited only once the Create is known to be confirmed",
+   "file": "src/session/v1a.rs",
+   "old": "        self.create.hash.is_some() && !self.refused(expiry) && self.reclaim_executed != Some(true)\n",
+   "new": "        self.create.confirmed_before(expiry) && self.reclaim_executed != Some(true)\n"
+  },
+  {
+   "id": "SK18 a minute's wait although the entry is gone",
+   "file": "src/runtime/seek.rs",
+   "old": "since(at) < AGAIN && was_gone == gone;",
+   "new": "since(at) < AGAIN && (was_gone || true);"
   }
  ]
 }

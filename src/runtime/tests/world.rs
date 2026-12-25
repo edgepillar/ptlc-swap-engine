@@ -156,6 +156,11 @@ enum More {
     Refuses(i64),
     /// It takes none either, and says so with [`FORGED`].
     Forges,
+    /// It adds so many bytes to each Unlock that it shows.
+    Pads(usize),
+    /// Each list that it gives is full of false Unlocks of this entry, so many,
+    /// and it says that the contract is as high as can be.
+    Floods(usize, Hash),
 }
 
 /// What a node answers that wants to be taken for the party's own program.
@@ -855,7 +860,7 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
                 return Err(HttpError::Connect(io::ErrorKind::TimedOut.into()));
             }
             More::Slow(takes) | More::Refuses(takes) => at.pass(takes),
-            More::Fine | More::Elsewhere | More::Forges => {}
+            More::Fine | More::Elsewhere | More::Forges | More::Pads(_) | More::Floods(..) => {}
         }
     }
     if at.rng.one_in(loses) {
@@ -897,6 +902,9 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
             head["chainIdentifier"] = json!(nom::CHAIN + 1);
             head
         }),
+        ("more", More::Pads(_) | More::Floods(..), _) => {
+            outcome.map(|answer| unseen::twisted(at.more, method, answer))
+        }
         _ => outcome,
     };
     if outcome.is_ok() && matches!(method, "sendrawtransaction" | "submitpackage") {
