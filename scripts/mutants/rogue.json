@@ -122,6 +122,24 @@
    "file": "src/runtime.rs",
    "old": "            true => self.unsettled_receive()?,\n",
    "new": "            true => self.unsettled_receive()?.filter(|_| false),\n"
+  },
+  {
+   "id": "RP21 a v1a Bob who does not ask for time to answer",
+   "file": "src/session/expectation.rs",
+   "old": "        if !at_least(*answer_at_least, short.expiry, long.expiry) {\n",
+   "new": "        if false && !at_least(*answer_at_least, short.expiry, long.expiry) {\n"
+  },
+  {
+   "id": "RP22 a v1a Bob who takes any number of confirmations",
+   "file": "src/session/expectation.rs",
+   "old": "        if !at_least(*answer_at_least, short.expiry, long.expiry) {\n            return Err(Mismatch::Answer);\n        }\n        if agreement.confirmations < *confirmations_at_least {\n",
+   "new": "        if !at_least(*answer_at_least, short.expiry, long.expiry) {\n            return Err(Mismatch::Answer);\n        }\n        if agreement.confirmations < 0 * *confirmations_at_least {\n"
+  },
+  {
+   "id": "RP23 a refund that a claim in the mempool keeps out",
+   "file": "src/runtime.rs",
+   "old": "            None => true,\n",
+   "new": "            None => return Ok(()),\n"
   }
  ]
 }

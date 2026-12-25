@@ -15,7 +15,10 @@ use crate::{
         Loose, WORK_BUDGET,
         outbid::{Hurry, Wait, Why, patience},
     },
-    session::{Action, Event, journal::PreparedSend, tests::bitcoin_swap::bitcoin_agreement},
+    session::{
+        Action, Event, agreement::COUNTS_FOR, journal::PreparedSend,
+        tests::bitcoin_swap::bitcoin_agreement,
+    },
 };
 
 /// Bob's Create is in his node's pool, and the momentums pass it over from
@@ -37,9 +40,14 @@ fn momentums_fill(swap: &Swap) {
 
 /// The same for Alice's Unlock.
 fn unlock_waits(swap: &Swap) -> (Runtime<Mailbox>, i64) {
+    unlock_waits_from(swap, 200)
+}
+
+/// The same, so many seconds before her deadline.
+fn unlock_waits_from(swap: &Swap, before: i64) -> (Runtime<Mailbox>, i64) {
     alice_may_unlock(swap);
     swap.node.lock().unwrap().pool_only = true;
-    let at = swap.agreement.alice_unlock_deadline() - 200;
+    let at = swap.agreement.alice_unlock_deadline() - before;
     let mut alice = swap.start(Role::Alice).unwrap();
     round(swap, &mut alice, at);
     assert!(on_top(swap, Role::Alice).is_some());
@@ -519,15 +527,15 @@ fn momentums_that_were_rolled_back_do_not_count() {
     assert_eq!(bids, [false, false, false, true]);
 }
 
-/// A node that does not follow the chain does not know which momentum has
-/// the block. Only the momentums after it is back count.
+/// A node that is far behind does not know which momentum has the block. Only
+/// the momentums after it is back count.
 #[test]
 fn a_node_that_is_behind_starts_no_bid() {
     let swap = swap();
-    let (mut alice, at) = unlock_waits(&swap);
+    let (mut alice, at) = unlock_waits_from(&swap, 500);
     swap.node.lock().unwrap().fused = Some(100_000_000);
     let first = last_send(&alice).hash;
-    let lag = Terms::V1b(swap.agreement.clone()).momentum_lag();
+    let lag = COUNTS_FOR;
     // Enough momentums for a bid come before each round, also before the first
     // one in which the node is behind.
     for second in 1..=10 {
@@ -1058,7 +1066,7 @@ fn a_bid_that_never_arrived_is_published_again() {
     assert_eq!((sent.hash, sent.earlier.len()), (*bid, 1), "{notes:?}");
 }
 
-/// A node that is behind may not know the momentum that has a block, so its
+/// A node that is far behind may not know the momentum that has a block, so its
 /// momentums do not count. An Unlock that pays less than twice the price
 /// searches on all the same.
 #[test]
@@ -1069,7 +1077,7 @@ fn an_unlock_that_pays_too_little_searches_on_with_a_node_that_is_behind() {
     let (first, _) = answer.momentum(at);
     assert_eq!(difficulty(&first[0]), 0);
     answer.bob.work_budget = WORK_BUDGET;
-    let lag = answer.bob.terms.momentum_lag();
+    let lag = COUNTS_FOR;
     for second in 1..=5 {
         answer.node.lock().unwrap().momentum += 1;
         let _ = answer.bob.round(at + lag + second);

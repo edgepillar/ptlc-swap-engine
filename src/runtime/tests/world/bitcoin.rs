@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use bitcoin::{OutPoint, Transaction, Txid, consensus::encode::deserialize_hex};
+use bitcoin::{OutPoint, ScriptBuf, Transaction, Txid, consensus::encode::deserialize_hex};
 use serde_json::Value;
 
 use super::super::fake_node::core::{Core, Refusal};
@@ -44,7 +44,22 @@ pub(super) struct Bitcoin {
     /// most.
     pub(super) branches: u64,
     pub(super) longest_branch: i64,
+    /// One block in so many leaves out what pays to one of these scripts.
+    pub(super) shuns: Option<(u64, Vec<ScriptBuf>)>,
+    /// How many blocks left something out.
+    pub(super) left_out: u32,
+    /// One block in so many takes the place of the newest one if that has
+    /// something of theirs, and leaves it out.
+    pub(super) undoes: u64,
+    pub(super) undone: u32,
+    /// One block in three says that it is as early or as late as nodes accept.
+    pub(super) odd_times: bool,
+    /// From when on every block says that it is two hours later, in seconds.
+    pub(super) ahead_from: i64,
 }
+
+/// The most that a node lets a block be ahead of its clock, in seconds.
+const AHEAD: i64 = 7_200;
 
 impl Bitcoin {
     pub(super) fn new(agreement: &BitcoinAgreement, spacing: i64, now: i64, rng: Rng) -> Self {
@@ -62,6 +77,12 @@ impl Bitcoin {
             market: 1,
             branches: u64::MAX,
             longest_branch: 1,
+            shuns: None,
+            left_out: 0,
+            undoes: u64::MAX,
+            undone: 0,
+            odd_times: false,
+            ahead_from: i64::MAX,
         };
         let first = network.gap();
         network.schedule(now + first, Event::Block);
@@ -114,6 +135,14 @@ impl Bitcoin {
             true => self.rng.range(1, self.longest_branch),
             false => 0,
         };
+        let theirs = self.shuns.as_ref().is_some_and(|(_, scripts)| {
+            let newest = self.nodes[MINER].blocks.last().unwrap();
+            let mut all = newest.txdata.iter().skip(1);
+            all.any(|tx| scripts.contains(&tx.output[0].script_pubkey))
+        });
+        let undoes = theirs && self.rng.one_in(self.undoes);
+        self.undone += u32::from(undoes);
+        let losing = if undoes { 1 } else { losing };
         let miner = &mut self.nodes[MINER];
         miner.market = self.market as u64;
         miner.minimum = least;
@@ -124,14 +153,27 @@ impl Bitcoin {
         }
         for transaction in dropped {
             // Some miners have not seen it.
-            if self.rng.one_in(2) {
+            if !undoes && self.rng.one_in(2) {
                 let _ = self.nodes[MINER].accept(&transaction, None);
             }
         }
         // What was built on the others has no input any more.
         self.nodes[MINER].prune();
+        let left_out = self.leave_out();
+        // Its own blocks can say any time that nodes accept, one by one.
+        let odd = self.odd_times && self.rng.one_in(3);
         for block in 0..=losing {
-            self.nodes[MINER].mine(at / 1_000 - losing + block);
+            let time = at / 1_000 - losing + block;
+            let ahead = if time < self.ahead_from { 0 } else { AHEAD };
+            let time = match odd {
+                false => time + ahead,
+                true if self.rng.one_in(2) => time + AHEAD,
+                true => self.nodes[MINER].median() + 1,
+            };
+            self.nodes[MINER].mine(time.max(self.nodes[MINER].median() + 1));
+        }
+        for transaction in left_out {
+            let _ = self.nodes[MINER].accept(&transaction, None);
         }
         for party in 0..MINER {
             let arrives = at + self.rng.range(100, 5_000);
@@ -139,6 +181,44 @@ impl Bitcoin {
         }
         let next = self.gap();
         self.schedule(at + next, Event::Block);
+    }
+
+    /// Take out of the miner's mempool what this block leaves out: each such
+    /// transaction, and then what spends it.
+    fn leave_out(&mut self) -> Vec<Transaction> {
+        let Some((one_in, scripts)) = &self.shuns else {
+            return Vec::new();
+        };
+        if !self.rng.one_in(*one_in) {
+            return Vec::new();
+        }
+        let mempool = &mut self.nodes[MINER].mempool;
+        let pays = |tx: &Transaction| scripts.contains(&tx.output[0].script_pubkey);
+        let (mut out, mut children) = (Vec::new(), Vec::new());
+        let own: Vec<Txid> = mempool
+            .values()
+            .filter(|tx| pays(tx))
+            .map(Transaction::compute_txid)
+            .collect();
+        mempool.retain(|txid, tx| {
+            let mut inputs = tx.input.iter();
+            if own.contains(txid) {
+                out.push(tx.clone());
+            } else if inputs.any(|input| own.contains(&input.previous_output.txid)) {
+                children.push(tx.clone());
+            } else {
+                return true;
+            }
+            false
+        });
+        out.extend(children);
+        self.left_out += u32::from(!out.is_empty());
+        out
+    }
+
+    /// Whether what is locked until `locktime` can be in the next block.
+    pub(super) fn is_over(&self, locktime: i64) -> bool {
+        self.nodes[MINER].median() > locktime
     }
 
     /// A node takes over the miner's chain. The transactions of the blocks

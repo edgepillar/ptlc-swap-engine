@@ -97,7 +97,7 @@
   {
    "id": "OB16 a bid from a node that is behind",
    "file": "src/runtime/outbid.rs",
-   "old": "        if !nodes::follows(&self.terms, chain_time, later(now, self.round_started)) {\n            return (None, 0);\n        }\n",
+   "old": "        if later(now, self.round_started).saturating_sub(chain_time) > COUNTS_FOR {\n            return (None, 0);\n        }\n",
    "new": ""
   },
   {
@@ -657,6 +657,12 @@
    "file": "src/runtime.rs",
    "old": "(commits && !self.may_lock(intent, now)? || !self.may_show_t(publish, now)?)",
    "new": "!self.may_show_t(publish, now)?"
+  },
+  {
+   "id": "OB110 momentums counted by the margins that the peer wrote",
+   "file": "src/runtime/outbid.rs",
+   "old": "saturating_sub(chain_time) > COUNTS_FOR {",
+   "new": "saturating_sub(chain_time) > self.terms.momentum_lag() {"
   }
  ]
 }

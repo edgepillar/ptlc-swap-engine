@@ -36,6 +36,23 @@ pub(super) fn coin() -> Txid {
     Txid::from_byte_array([0x99; 32])
 }
 
+/// One more coin of hers, of twice that. Her wallet does not take it.
+fn other_coin() -> OutPoint {
+    OutPoint::new(coin(), 4)
+}
+
+/// Another funding of the same output. It spends the same coin and one more,
+/// and pays more, so it can take the place of the first.
+pub(super) fn other_funding(agreement: &BitcoinAgreement) -> Transaction {
+    let mut other = funding(agreement);
+    let coin = TxIn {
+        previous_output: other_coin(),
+        ..other.input[0].clone()
+    };
+    other.input.push(coin);
+    other
+}
+
 pub(super) fn funding(agreement: &BitcoinAgreement) -> Transaction {
     let script = agreement.contract().commitment().script_pubkey();
     Transaction {
@@ -97,7 +114,7 @@ pub(super) fn network(plan: &Plan, now: i64, rng: Rng) -> Option<Bitcoin> {
     let mut network = Bitcoin::new(agreement, bitcoin.spacing, now, rng);
     network.prices = bitcoin.prices;
     network.branches = bitcoin.branches;
-    network.longest_branch = i64::from(agreement.bitcoin.confirmations) - 1;
+    network.longest_branch = i64::from(bitcoin.depth) - 1;
     if network.longest_branch == 0 {
         (network.branches, network.longest_branch) = (NEVER, 1);
     }
@@ -105,6 +122,7 @@ pub(super) fn network(plan: &Plan, now: i64, rng: Rng) -> Option<Bitcoin> {
     let coin = agreement.bitcoin.amount_sat + FUNDING_FEE;
     for node in &mut network.nodes {
         node.coins.insert(funding.input[0].previous_output, coin);
+        node.coins.insert(other_coin(), 2 * FUNDING_FEE);
     }
     network.nodes[Role::Alice as usize].wallet_funding = Some(serialize(&funding));
     Some(network)
@@ -174,8 +192,21 @@ fn troubles(rng: &mut Rng, confirmations: i64) -> Vec<Trouble> {
     (0..300).map(&mut one).collect()
 }
 
-pub(super) fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
-    let agreement = agreement(rng, keys);
+pub(super) fn terms(rng: &mut Rng, keys: [&Keystore; 2]) -> Terms {
+    Terms::V1b(agreement(rng, keys))
+}
+
+fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
+    let terms = terms(rng, keys);
+    plan_for(rng, &terms, &terms)
+}
+
+/// A plan for a swap with these `terms`, where the chains are as `asked`
+/// expects.
+pub(super) fn plan_for(rng: &mut Rng, terms: &Terms, asked: &Terms) -> Plan {
+    let (Terms::V1b(agreement), Terms::V1b(asked)) = (terms, asked) else {
+        unreachable!("a v1b swap")
+    };
     let (expiry, locktime) = (agreement.nom.expiry, i64::from(agreement.bitcoin.locktime));
     let end = locktime + 24 * HOUR;
     let deadline = agreement.alice_unlock_deadline();
@@ -225,10 +256,12 @@ pub(super) fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
             max_fee_sat: [99_000, enough][rng.range(0, 1) as usize],
         })
     });
-    let confirmations = agreement.confirmations as i64;
+    let confirmations = asked.confirmations as i64;
     Plan {
-        terms: Terms::V1b(agreement),
+        terms: terms.clone(),
+        depth: asked.confirmations,
         bitcoin: Some(BitcoinPlan {
+            depth: asked.bitcoin.confirmations,
             spacing: 600,
             prices: (1, dearest),
             branches: [NEVER, 6][rng.range(0, 1) as usize],
@@ -439,13 +472,15 @@ pub(super) fn quiet_with(price: i64, confirmations: u64) -> Run {
         };
         Plan {
             end: i64::from(agreement.bitcoin.locktime) + 24 * HOUR,
-            terms: Terms::V1b(agreement),
+            depth: confirmations,
             bitcoin: Some(BitcoinPlan {
+                depth: agreement.bitcoin.confirmations,
                 spacing: 600,
                 prices: (price, price),
                 branches: NEVER,
                 bumps: [Some(bump); 2],
             }),
+            terms: Terms::V1b(agreement),
             pillars: 3,
             near: [3, 3],
             neighbors: false,

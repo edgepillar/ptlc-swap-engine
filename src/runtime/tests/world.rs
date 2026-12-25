@@ -13,7 +13,9 @@
 
 mod bitcoin;
 mod further;
+mod margins;
 mod nom;
+mod offer;
 mod rogue;
 mod trial;
 mod v1a;
@@ -150,6 +152,8 @@ enum More {
 
 /// The Bitcoin network of a v1b run.
 struct BitcoinPlan {
+    /// So many blocks are final. A branch that loses is shorter.
+    depth: u32,
     /// How many seconds a block takes on average.
     spacing: i64,
     /// The least and the most that a place in a block costs, in sat/vB.
@@ -163,6 +167,8 @@ struct BitcoinPlan {
 /// How a run goes: everything that its seed decides beforehand.
 struct Plan {
     terms: Terms,
+    /// So many momentums are final. A branch that loses is shorter.
+    depth: u64,
     bitcoin: Option<BitcoinPlan>,
     pillars: usize,
     /// To how many pillars each party's node is connected. Another node that
@@ -766,7 +772,9 @@ impl World {
         };
         // `confirm` leaves time for one trouble. Near a deadline there is no
         // more than one, but at other times one can follow the other.
-        let deep = self.nom.time_at(at + self.plan.terms.confirmations() - 1);
+        // As many confirmations as `confirm` is meant for, not all those that a
+        // rogue may have asked for.
+        let deep = self.nom.time_at(at + self.plan.depth - 1);
         let out = out / 1_000;
         let met = self.lasted.iter().filter(|(from, until)| {
             from / 1_000 <= deep.min(out + v1a::CONFIRM) && until / 1_000 >= out
@@ -774,9 +782,9 @@ impl World {
         if met.count() > 1 {
             return 0;
         }
-        let wait = self
-            .nom
-            .longest_wait(&self.pillars_near(role), out, self.nom.time_at(at));
+        let mut pillars = self.pillars_near(role);
+        pillars.retain(|pillar| *pillar > 0 || self.nom.shuns != Some(party.account));
+        let wait = self.nom.longest_wait(&pillars, out, self.nom.time_at(at));
         let luck = (wait - v1a::TROUBLE).max(0);
         (deep - out - v1a::CONFIRM - luck).max(0)
     }
@@ -991,7 +999,7 @@ impl Run {
         let start = START * 1_000;
         let nodes = plan.pillars + PARTIES.len() + 1;
         let mut nom = Nom::new(plan.pillars, nodes, start, Rng::new(rng.next()));
-        nom.longest_loser = plan.terms.confirmations() as usize - 1;
+        nom.longest_loser = plan.depth as usize - 1;
         nom.missed = plan.missed;
         let parties = PARTIES.map(|role| {
             let index = role as usize;
