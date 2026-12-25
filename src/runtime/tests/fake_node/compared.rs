@@ -235,6 +235,10 @@ struct Pair {
     miner: Node,
     chain: Vec<Block>,
     now: i64,
+    /// How far the miner's clock is behind, in seconds.
+    behind: i64,
+    /// How many blocks it has looked for.
+    looked: u32,
     coins: Vec<OutPoint>,
     version: u64,
 }
@@ -246,6 +250,8 @@ impl Pair {
             miner: Node::start(&[]),
             chain: Vec::new(),
             now: 1_800_000_000,
+            behind: 0,
+            looked: 0,
             coins: Vec::new(),
             version: 0,
         };
@@ -278,14 +284,18 @@ impl Pair {
 
     fn pass(&mut self, seconds: i64) {
         self.now += seconds;
-        for node in [&mut self.node, &mut self.miner] {
-            node.get("setmocktime", json!([self.now]));
-        }
+        let miners = self.now - self.behind;
+        self.node.get("setmocktime", json!([self.now]));
+        self.miner.get("setmocktime", json!([miners]));
     }
 
     /// The miner finds a block with these transactions, if it can.
     fn mine(&mut self, transactions: &[&Transaction]) -> Result<Transaction, Refusal> {
-        self.mine_to(&ScriptBuf::from_bytes(vec![0x51]), transactions)
+        // Each pays someone else. One just like a block that was given up would
+        // be refused with it.
+        self.looked += 1;
+        let script = [&[0x51, 0x04][..], &self.looked.to_le_bytes()].concat();
+        self.mine_to(&ScriptBuf::from_bytes(script), transactions)
     }
 
     fn mine_to(
@@ -524,10 +534,10 @@ impl Compared<'_> {
         });
         let whole = size + under.1;
         let asked = self.model.minimum.max(self.model.floor);
-        let edge = match self.rng.range(0, 7) {
+        let edge = match self.rng.range(0, 8) {
             // What it takes the place of, and its own way through the network.
-            0 => paid.0 + whole.div_ceil(10),
-            1 => paid.0 + whole,
+            0 | 7 => paid.0 + (self.model.incremental * whole).div_ceil(1_000),
+            1 => paid.0,
             // The feerate of what it takes the place of.
             2 if paid.1 > 0 => paid.0 * whole / paid.1,
             // What the node asks for, alone and with what is under it.
@@ -575,9 +585,22 @@ impl Compared<'_> {
         );
     }
 
-    /// One of the two spends, and its child if it has had one.
+    /// One of the two spends, and its child if it has had one. While the
+    /// mempool has one of them, it is more often the other.
     fn pick(&mut self) -> (Transaction, [u8; 32], Option<Transaction>) {
-        let (tx, secret) = self.spends.all[self.rng.range(0, 1) as usize].clone();
+        let mut spends = self.spends.all.iter();
+        let held = |(tx, _): &_| {
+            self.model
+                .mempool
+                .contains_key(&Transaction::compute_txid(tx))
+        };
+        let mut index = self.rng.range(0, 1) as usize;
+        if let Some(held) = spends.position(held)
+            && self.rng.one_in(2)
+        {
+            index = 1 - held;
+        }
+        let (tx, secret) = self.spends.all[index].clone();
         let mut children = self.spends.children.iter().rev();
         let coin = OutPoint::new(tx.compute_txid(), 0);
         let child = children.find(|child| child.input[0].previous_output == coin);
@@ -585,6 +608,15 @@ impl Compared<'_> {
     }
 
     fn step(&mut self) {
+        // A refund that has only just opened can be locked again by a branch.
+        let refund = &self.spends.all[1].0;
+        let locktime = i64::from(refund.lock_time.to_consensus_u32());
+        let just_open = self.model.mempool.contains_key(&refund.compute_txid())
+            && self.model.median() - locktime < 15;
+        if just_open && self.rng.one_in(2) {
+            self.branch(true);
+            return self.check();
+        }
         let (tx, secret, child) = self.pick();
         let own = (self.spends.fee_sat, tx.vsize() as u64);
         match self.rng.range(0, 11) {
@@ -617,7 +649,7 @@ impl Compared<'_> {
                 }
             }
             9 | 10 => self.block(),
-            _ => self.branch(),
+            _ => self.branch(false),
         }
         self.check();
     }
@@ -633,11 +665,10 @@ impl Compared<'_> {
         }
     }
 
-    fn found(&mut self) {
-        // One just like a block that was given up would be refused with it.
-        let seconds = self.rng.range(1, 20);
+    fn found(&mut self, empty: bool) {
+        let seconds = self.rng.range(0, 20);
         self.pair.pass(seconds);
-        let taken = self.taken();
+        let taken = if empty { Vec::new() } else { self.taken() };
         let names: Vec<_> = taken
             .iter()
             .map(|tx| self.spends.name(&tx.compute_txid()))
@@ -652,13 +683,15 @@ impl Compared<'_> {
     }
 
     fn block(&mut self) {
-        self.found();
+        self.found(false);
         self.fees();
         self.model.follow(&self.pair.chain);
     }
 
-    /// A branch of one or two blocks loses against a longer one.
-    fn branch(&mut self) {
+    /// A branch of one or two blocks loses against a longer one. The clock of
+    /// its miner can be late, and the median time past go back with that. Such
+    /// a one comes with empty blocks if it `locks`.
+    fn branch(&mut self, locks: bool) {
         let lost = self.rng.range(1, 2) as usize;
         let funded = self.model.height_of(&self.spends.funding.compute_txid());
         if self.pair.chain.len() < funded.unwrap() + lost {
@@ -666,9 +699,13 @@ impl Compared<'_> {
         }
         self.story.push(format!("{lost} blocks lose"));
         self.pair.give_up(lost);
+        let late = self.rng.one_in(2);
+        self.pair.behind = if locks || late { 100 } else { 0 };
         for _ in 0..=lost {
-            self.found();
+            self.found(locks);
         }
+        self.pair.behind = 0;
+        self.pair.pass(0);
         self.fees();
         self.model.follow(&self.pair.chain);
     }
