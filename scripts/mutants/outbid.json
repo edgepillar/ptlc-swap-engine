@@ -1,6 +1,6 @@
 {
  "stages": [
-  "--lib -- outbid plasma",
+  "--lib -- outbid plasma margins",
   "--lib -- runtime:: nom::"
  ],
  "mutants": [

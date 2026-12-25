@@ -280,6 +280,13 @@ struct BlockJson {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairedJson {
+    #[serde(default)]
+    paired_account_block: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
 struct BlockListJson {
     list: Option<Vec<Box<RawValue>>>,
 }
@@ -347,6 +354,16 @@ fn observed(raw: Box<RawValue>) -> Result<ObservedBlock, NomError> {
         confirmation,
         json: raw,
     })
+}
+
+impl ObservedBlock {
+    /// The other half of this block, as the node shows it with this one: the
+    /// send of a receive, or the receive of a send. `None` if it shows none that
+    /// can be read.
+    pub(crate) fn paired(&self) -> Option<Self> {
+        let shown: PairedJson = parse(&self.json).ok()?;
+        observed(shown.paired_account_block?).ok()
+    }
 }
 
 impl NomClient {

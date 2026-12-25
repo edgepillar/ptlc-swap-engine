@@ -2863,7 +2863,18 @@ impl<T: Transport> Runtime<T> {
                     created_deep |= deep;
                     continue;
                 }
-                let Some(send) = self.nodes.nom()?.account_block(&from)? else {
+                // The node shows the send with its receive. Anyone can call the
+                // contract as often as they pay for, and to ask for each send
+                // again, in every round until its receive is deep, would cost
+                // Bob the time that he has to answer.
+                let shown = block
+                    .paired()
+                    .filter(|send| send.hash == from && send.confirmation.is_some());
+                let send = match shown {
+                    Some(send) => Some(send),
+                    None => self.nodes.nom()?.account_block(&from)?,
+                };
+                let Some(send) = send else {
                     continue;
                 };
                 if let Some(event) = unlock_event(leg, &id, &send, required) {
