@@ -468,14 +468,15 @@ impl Compared<'_> {
             Err((code, reason)) => (false, *code, Some(reason.clone())),
         };
         let (node, model) = (brief(&node), brief(&model));
-        // Up to the figures and names of the case at hand.
+        // Without the names and figures of the case at hand.
         let reason = node.2.clone().unwrap_or("taken".to_owned());
-        let end = reason.find([',', ';', '(']).unwrap_or(reason.len());
-        let reason = match reason.split_once("fee, rejecting replacement ") {
+        let reason = match reason.split_once("rejecting replacement ") {
             Some((_, why)) => &why[why.find([',', ';']).unwrap() + 2..],
-            None => &reason[..end],
+            None => &reason,
         };
-        let reason = reason.split([';', ',']).next().unwrap();
+        let end = reason.find([',', ';', '(']).unwrap_or(reason.len());
+        let end = reason.find(" 0.").unwrap_or(end).min(end);
+        let reason = &reason[..end];
         *self.said.entry(format!("{method}: {reason}")).or_default() += 1;
         self.story
             .push(format!("{what}: {node:?}, the model {model:?}"));

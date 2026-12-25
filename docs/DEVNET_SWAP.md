@@ -297,7 +297,7 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 
 `scripts/acceptance.sh demos|nom|bitcoin|live|crash|all` runs the acceptance suites:
 - `demos` runs three demos on a fresh devnet: v1a over TCP, v1b over the mailbox, so both transports run end to end, and v1b again on a private signet.
-- `nom` runs the ignored live tests that need only the devnet. Three of them split it, so this suite needs the `docker` command. Two others fill its momentums.
+- `nom` runs the ignored live tests that need only the devnet. Three of them split it, so this suite needs the `docker` command. Two others fill its momentums. Then it publishes random calls of the PTLC contract, right and wrong ones, and reads the whole chain through the model of go-zenon that the offline tests use (`src/runtime/tests/world/replayed.rs`).
 - `bitcoin` runs those that also need Bitcoin. Before that, it holds the model of a Bitcoin node, which the offline tests use, against the `bitcoind` in the path (`src/runtime/tests/fake_node/compared.rs`).
 - `live` runs `nom` and `bitcoin`.
 - `crash` runs the kill harness for both profiles.

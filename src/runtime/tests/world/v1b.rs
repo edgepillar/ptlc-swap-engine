@@ -8,7 +8,6 @@ use ::bitcoin::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    nom::End,
     v1a::{
         CALM, CONFIRM, Outcome, SKEW, SPLIT, TROUBLE, lonely, number, some_role, sweep, trouble,
     },
