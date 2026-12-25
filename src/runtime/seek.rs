@@ -1,0 +1,330 @@
+//! An Unlock that the party's own node does not show.
+//!
+//! Bob learns `t` from Alice's Unlock of his entry alone, and has to answer it
+//! in time. His own node shows it to him, unless the node is behind, cut off or
+//! down, cannot show what the contract received, or hides the block. Then:
+//! - he asks the nodes of `--also-rpc` for it, once a minute. They are trusted
+//!   with nothing here either: the session takes `t` only if it fits the
+//!   agreement, so such a node can keep an Unlock to itself, and make none up.
+//!   What it says of confirmations does not count;
+//! - his own search goes back in Alice's account to where his entry began. A
+//!   new process otherwise leaves out what was confirmed before it started,
+//!   since the contract's receives have it;
+//! - he reads that he may miss an Unlock, and until when he can answer one.
+
+use std::time::{Duration, Instant};
+
+use super::{
+    Runtime, RuntimeError, SCAN_PAGE, Transport, UNLISTED_FOR, clock, nodes, since,
+    spread::{Further, SLOW},
+    unlock_event,
+};
+use crate::{
+    nom::{
+        Address, Hash, PTLC_CONTRACT,
+        client::{NomClient, NomError, ObservedBlock},
+    },
+    session::{Awaited, LegId, Role, Summary, agreement::Terms, status::utc},
+};
+
+/// So many rounds running have to go wrong. One can fail by itself.
+const ROUNDS: u32 = 3;
+/// A node may take so long to come back before the party reads of it.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// How often the further nodes are asked.
+const AGAIN: Duration = Duration::from_secs(60);
+/// How many pages a search goes back.
+const PAGES_BACK: usize = 100;
+
+/// What Bob knows of his search.
+#[derive(Debug, Default)]
+pub(super) struct Search {
+    /// The contract has made his entry, and it is missing now.
+    pub(super) missing: bool,
+    /// The contract's receives were read in this round, to their end.
+    pub(super) complete: bool,
+    /// In how many rounds running he could have missed an Unlock, and since
+    /// when.
+    blind: Option<(u32, Instant)>,
+    /// Whether his search in Alice's account has to go back, and whether it
+    /// did.
+    pub(super) back: Option<bool>,
+    /// When he last asked the further nodes.
+    asked: Option<Instant>,
+    /// Since when, at the end, his node has not shown whether a party that took
+    /// no leg was paid all the same.
+    unsure: Option<Instant>,
+}
+
+/// The lowest height above every block that is `below`, looking from the
+/// `frontier` down, one page at a time. `read(start, count)` returns the blocks
+/// from `start` on.
+pub(super) fn height_above<E>(
+    frontier: Option<u64>,
+    mut read: impl FnMut(u64, u64) -> Result<Vec<ObservedBlock>, E>,
+    below: impl Fn(&ObservedBlock) -> bool,
+    pages: usize,
+) -> Result<u64, E> {
+    let Some(mut end) = frontier.filter(|height| *height > 0) else {
+        return Ok(1);
+    };
+    for _ in 0..pages {
+        let start = end.saturating_sub(SCAN_PAGE - 1).max(1);
+        let blocks = read(start, end - start + 1)?;
+        let highest = blocks.iter().filter(|block| below(block));
+        if let Some(height) = highest.map(|block| block.height).max() {
+            return Ok(height + 1);
+        }
+        if start == 1 {
+            return Ok(1);
+        }
+        end = start - 1;
+    }
+    Ok(end + 1)
+}
+
+/// The lowest height of an account from which on momentums at `since` or above
+/// hold its blocks, or none yet. It looks back [`PAGES_BACK`] pages at most.
+pub(super) fn from_momentum<E>(
+    frontier: Option<u64>,
+    read: impl FnMut(u64, u64) -> Result<Vec<ObservedBlock>, E>,
+    since: u64,
+) -> Result<u64, E> {
+    let is_older = |block: &ObservedBlock| {
+        let confirmed = block.confirmation.as_ref();
+        confirmed.is_some_and(|confirmed| confirmed.momentum_height < since)
+    };
+    height_above(frontier, read, is_older, PAGES_BACK)
+}
+
+/// The height of the contract's receive of the Create that made entry `id`.
+fn made_at(node: &NomClient, id: &Hash) -> Result<Option<u64>, NomError> {
+    let create = node.account_block(id)?;
+    let receive = create.and_then(|create| create.paired());
+    Ok(receive.map(|receive| receive.height))
+}
+
+impl Further {
+    /// The Unlocks of entry `id` that this node shows, in the newest blocks of
+    /// `unlocker` and among the contract's receives. It is asked for about
+    /// [`SLOW`] at most, and goes on the next time where it stopped.
+    fn unlocks(
+        &mut self,
+        terms: &Terms,
+        leg: LegId,
+        id: &Hash,
+        unlocker: &Address,
+    ) -> Result<Vec<ObservedBlock>, RuntimeError> {
+        if self.is_left_alone() || !self.fits(terms)? {
+            return Ok(Vec::new());
+        }
+        let started = clock();
+        let is_wanted = |block: &ObservedBlock| unlock_event(leg, id, block, u64::MAX).is_some();
+        let mut found = Vec::new();
+        let top = self.node.frontier_account_block(unlocker);
+        let newest = top.and_then(|top| {
+            let start = top.map_or(1, |top| top.height.saturating_sub(SCAN_PAGE - 1).max(1));
+            self.node
+                .account_blocks_by_height(unlocker, start, SCAN_PAGE)
+        });
+        let failed = match newest {
+            Ok(blocks) => {
+                found.extend(blocks.into_iter().filter(is_wanted));
+                None
+            }
+            Err(error) => Some(error),
+        };
+        let received = self.received(id, started, |block| {
+            found.extend(block.paired().filter(is_wanted));
+        });
+        if since(started) > SLOW {
+            self.leave_alone();
+        }
+        // Either place is enough.
+        match (failed, received) {
+            (Some(error), Err(_)) => Err(error.into()),
+            _ => Ok(found),
+        }
+    }
+
+    /// Let `see` have each block of the contract from the one that made entry
+    /// `id` on.
+    fn received(
+        &mut self,
+        id: &Hash,
+        started: Instant,
+        mut see: impl FnMut(ObservedBlock),
+    ) -> Result<(), NomError> {
+        let mut next = match self.sought.filter(|(entry, _)| entry == id) {
+            Some((_, next)) => next,
+            None => match made_at(&self.node, id)? {
+                Some(height) => height,
+                None => return Ok(()),
+            },
+        };
+        while since(started) <= SLOW {
+            // The last page is read again the next time: a reorganization can
+            // put other blocks there.
+            self.sought = Some((*id, next));
+            let blocks = self
+                .node
+                .account_blocks_by_height(&PTLC_CONTRACT, next, SCAN_PAGE)?;
+            let count = blocks.len() as u64;
+            blocks.into_iter().for_each(&mut see);
+            if count < SCAN_PAGE {
+                break;
+            }
+            next += SCAN_PAGE;
+        }
+        Ok(())
+    }
+}
+
+impl<T: Transport> Runtime<T> {
+    /// After the round's actions: see whether Bob can have missed an Unlock,
+    /// and look for it elsewhere.
+    pub(super) fn seek_an_unlock(&mut self, now: i64) -> Result<(), RuntimeError> {
+        let complete = std::mem::take(&mut self.search.complete);
+        let Some(awaited) = self.session().awaits_unlock(self.search.missing) else {
+            self.search.blind = None;
+            return Ok(());
+        };
+        if !awaited.gone && complete && self.follows_the_chain(now) {
+            self.search.blind = None;
+            return Ok(());
+        }
+        let (rounds, from) = self.search.blind.unwrap_or((0, clock()));
+        self.search.blind = Some((rounds + 1, from));
+        if rounds + 1 < ROUNDS {
+            return Ok(());
+        }
+        self.search.back.get_or_insert(true);
+        if self.ask_for_the_unlock(now)? {
+            return Ok(());
+        }
+        if awaited.gone || since(from) >= PATIENCE {
+            self.note_a_missed_unlock(awaited, now);
+        }
+        Ok(())
+    }
+
+    /// Whether the NoM node answers and can be following its chain.
+    fn follows_the_chain(&self, now: i64) -> bool {
+        let head = self.nodes.nom().map(NomClient::frontier_momentum);
+        head.ok().and_then(Result::ok).is_some_and(|head| {
+            let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+            nodes::follows(&self.terms, time, now)
+        })
+    }
+
+    /// Ask the further nodes for the Unlock. Returns whether one has shown `t`.
+    fn ask_for_the_unlock(&mut self, now: i64) -> Result<bool, RuntimeError> {
+        let lately = |at: Instant| since(at) < AGAIN;
+        if self.further.is_empty() || self.search.asked.is_some_and(lately) {
+            return Ok(false);
+        }
+        self.search.asked = Some(clock());
+        let Some(id) = self.session().own_entry() else {
+            return Ok(false);
+        };
+        let unlocker = self.terms.party(Role::Alice).account;
+        for index in 0..self.further.len() {
+            let shown = self.further[index].unlocks(&self.terms, LegId::Short, &id, &unlocker);
+            let blocks = match shown {
+                Ok(blocks) => blocks,
+                Err(error) => {
+                    self.notes.push(format!(
+                        "further NoM node {} does not show the peer's Unlock: {error}",
+                        index + 1
+                    ));
+                    continue;
+                }
+            };
+            for block in blocks {
+                // Unconfirmed, whatever it says.
+                let Some(event) = unlock_event(LegId::Short, &id, &block, u64::MAX) else {
+                    continue;
+                };
+                self.record(event, now)?;
+                if self.session().awaits_unlock(self.search.missing).is_none() {
+                    self.notes.push(format!(
+                        "further NoM node {} has shown the peer's Unlock, which our own does not \
+                         show",
+                        index + 1
+                    ));
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn note_a_missed_unlock(&mut self, awaited: Awaited, now: i64) {
+        let Awaited { gone, until } = awaited;
+        let what = match gone {
+            true => "someone took our entry, and the NoM node shows no Unlock of it",
+            false => {
+                "the peer's Unlock may be out, and we would not see it: the NoM node does not \
+                 answer, is behind, or cannot show what the contract received"
+            }
+        };
+        let time = utc(until);
+        let by_when = match &self.terms {
+            // The contract refuses it then.
+            Terms::V1a(_) if now >= until => return,
+            Terms::V1a(_) => format!("Our own Unlock has to be confirmed before {time}"),
+            Terms::V1b(_) if now >= until => format!(
+                "The peer can take the bitcoin back since {time}, and we have not seen that yet"
+            ),
+            Terms::V1b(_) => format!("The peer can take the bitcoin back from {time} on"),
+        };
+        self.notes.push(format!(
+            "{what}. It shows the secret that we need for the peer's leg. Look for it with \
+             another node at once: stop `run`, and start it with the --rpc of that node. {by_when}"
+        ));
+    }
+
+    /// Whether the party has lost, at the end of its session. It has not if
+    /// someone else unlocked the peer's entry for it. A node that cannot show
+    /// that keeps `run` from ending for [`UNLISTED_FOR`] only.
+    pub(super) fn lost(&mut self, summary: &Summary) -> Result<bool, RuntimeError> {
+        if !summary.is_loss(self.session().role()) {
+            return Ok(false);
+        }
+        let from = *self.search.unsure.get_or_insert_with(clock);
+        match self.was_paid() {
+            Err(error) if error.is_transient() && since(from) >= UNLISTED_FOR => Ok(true),
+            paid => Ok(!paid?),
+        }
+    }
+
+    /// Whether the contract has paid this party for an Unlock of the peer's
+    /// entry.
+    fn was_paid(&self) -> Result<bool, RuntimeError> {
+        let node = self.nodes.nom()?;
+        let Some(id) = self.session().peers_entry() else {
+            return Ok(false);
+        };
+        let Some(mut next) = made_at(node, &id)? else {
+            return Ok(false);
+        };
+        let own = crate::nom::encode::address(&self.keys.account().address());
+        loop {
+            let blocks = node.account_blocks_by_height(&PTLC_CONTRACT, next, SCAN_PAGE)?;
+            let paid = blocks.iter().any(|block| {
+                let send = block.paired();
+                let unlocks = |send| unlock_event(LegId::Short, &id, &send, u64::MAX).is_some();
+                send.is_some_and(unlocks)
+                    && super::json(block).is_some_and(|receive| {
+                        let paid = receive["descendantBlocks"].as_array();
+                        let own = |payout: &serde_json::Value| payout["toAddress"] == own.as_str();
+                        paid.is_some_and(|paid| paid.iter().any(own))
+                    })
+            });
+            if paid || (blocks.len() as u64) < SCAN_PAGE {
+                return Ok(paid);
+            }
+            next += SCAN_PAGE;
+        }
+    }
+}

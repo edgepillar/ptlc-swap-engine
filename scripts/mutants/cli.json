@@ -168,8 +168,8 @@
   {
    "id": "C28 a loss that ends like a success",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "    match summary.is_loss(role) {\n",
-   "new": "    match false && summary.is_loss(role) {\n"
+   "old": "    match loss {\n",
+   "new": "    match false && loss {\n"
   }
  ]
 }

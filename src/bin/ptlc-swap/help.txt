@@ -74,7 +74,8 @@ OPTIONS of run
                            times the least price of plasma.
   --also-rpc URL,...       Give the party's NoM blocks to these nodes too, four
                            at most. A block needs a pillar among the peers of
-                           one of the nodes that have it.
+                           one of the nodes that have it. Bob also asks them for
+                           the peer's Unlock if his own node does not show it.
   --also-rpc-pin SHA256,...
                            As --rpc-pin, for each https URL in --also-rpc.
   --bump-feerate N         v1b: bump an own claim or refund that is slow, to N

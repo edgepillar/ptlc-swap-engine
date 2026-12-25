@@ -1004,6 +1004,8 @@ struct Process {
     /// What the runtime said when it was done, and when that was.
     finished: Option<Summary>,
     finished_at: i64,
+    /// Whether it said that it has lost.
+    lost: bool,
     /// What it relied on then although a branch could still take it away.
     not_final: Option<&'static str>,
     /// What the last round came to.
@@ -1112,6 +1114,7 @@ impl Run {
                 next: start + 1_000 * index,
                 finished: None,
                 finished_at: 0,
+                lost: false,
                 not_final: None,
                 last: String::new(),
                 notes: Vec::new(),
@@ -1208,6 +1211,7 @@ impl Run {
                     world.tell(|| format!("{role:?} is done: {}", progress.summary));
                     process.finished = Some(progress.summary);
                     process.finished_at = world.now();
+                    process.lost = progress.loss;
                     process.not_final = world.not_final(role);
                     return;
                 }

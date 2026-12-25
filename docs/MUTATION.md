@@ -28,7 +28,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | --- | --- | --- | --- | --- | --- | --- |
 | `session` | Funding, unlock and refund conditions of both session machines; when an Unlock is too late for good, until when Bob answers, and which one tells how an entry ended; the agreement's rules; an Unlock that Bob's node does not show | 68 | 59 | 68 | 0 | #127, #185, #186, #189, #193 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped or no momentum took, the funding lookup, the sends that the contract's receives are shown with, an Unlock that the node does not show | 133 | 106 | 132 | 1 | #130, #180, #185, #188, #193 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped or no momentum took, the funding lookup, the sends that the contract's receives are shown with, one of two searches for an Unlock that fails | 131 | 104 | 130 | 1 | #130, #180, #185, #188, #193 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -55,7 +55,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer or refuses; how what a node or a peer's card says is shown | 20 | 20 | 20 | 0 | #182, #192 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
 | `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, room for the Unlock that counts, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, a refund that takes the place of a claim that waits, a climb that waits for blocks, or a reading of pre-signatures that no garbled one ends | 25 | 17 | 25 | 0 | #186, #187, #190, #192 |
-| | | 852 | 648 | 839 | 13 | |
+| `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what he reads and until when, and whether a party has lost | 13 | 13 | 13 | 0 | #193, #194 |
+| | | 863 | 659 | 850 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs:
 

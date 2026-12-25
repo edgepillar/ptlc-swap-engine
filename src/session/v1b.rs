@@ -32,8 +32,8 @@ use ptlc_crypto_core::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, OutputSpend, Publish, Summary,
-    Watch, Witness as UnlockWitness,
+    Action, Awaited, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, OutputSpend, Publish,
+    Summary, Watch, Witness as UnlockWitness,
     agreement::BitcoinAgreement,
     message::{AbortReason, Body},
     v1a::{
@@ -533,6 +533,10 @@ impl Alice {
         self.revealed
     }
 
+    pub(super) fn peers_entry(&self) -> Option<Hash> {
+        self.entry_id
+    }
+
     fn latch(&mut self, now: i64) {
         self.fund_closed |= now >= self.agreement.alice_fund_deadline();
         self.unlock_closed |= now >= self.agreement.alice_unlock_deadline();
@@ -1025,8 +1029,8 @@ impl Bob {
                 // Alice as soon as his Create was on chain. A missing entry
                 // alone is no evidence: the contract makes the entry only
                 // when it receives the Create, after the Create is
-                // confirmed. An Unlock confirmed before the expiry is. Once
-                // Alice's refund is final, nothing depends on it any more.
+                // confirmed. An Unlock confirmed before the expiry is. Once a
+                // spend of the bitcoin is final, nothing depends on it any more.
                 let required = self.agreement.bitcoin.confirmations;
                 let over = self.output.settled(required).is_some() && self.is_made_unseen();
                 if self.nom.presence == Presence::Unseen
@@ -1161,12 +1165,20 @@ impl Bob {
         self.unlocks.in_time(self.agreement.nom.expiry)
     }
 
-    /// See [`super::Session::unlock_unseen_until`].
-    pub(super) fn unlock_unseen_until(&self, is_missing: bool) -> Option<i64> {
-        let unseen = self.nom.taken() || is_missing && self.is_made_unseen();
+    /// See [`super::Session::awaits_unlock`].
+    pub(super) fn awaits_unlock(&self, is_missing: bool) -> Option<Awaited> {
         let settled = self.output.settled(self.agreement.bitcoin.confirmations);
-        (unseen && self.alice_signature.is_none() && settled.is_none())
-            .then(|| self.agreement.earliest_refund())
+        (self.nom.may_be_taken(self.agreement.nom.expiry)
+            && self.alice_signature.is_none()
+            && settled.is_none())
+        .then(|| Awaited {
+            gone: self.nom.taken() || is_missing && self.is_made_unseen(),
+            until: self.agreement.earliest_refund(),
+        })
+    }
+
+    pub(super) fn own_entry(&self) -> Option<Hash> {
+        self.nom.create.hash
     }
 
     /// Whether the contract takes Bob's Create, and he never saw the entry.
@@ -1234,8 +1246,8 @@ impl Bob {
             && settled.is_none()
             && !reclaimed
             && !self.nom.refused(expiry);
-        // An entry Bob never saw live ends only on an Unlock confirmed in
-        // time. If he first read `t` in one that was not, he keeps reading
+        // While the bitcoin is not gone for good, an entry Bob never saw live
+        // ends only on an Unlock confirmed in time. If he first read `t` in one that was not, he keeps reading
         // until that one comes. A Create that the contract refused made no
         // entry.
         let wants_evidence = self.alice_signature.is_some()

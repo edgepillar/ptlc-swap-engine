@@ -14,7 +14,7 @@
   {
    "id": "SP2 a further node that is asked again at once",
    "file": "src/runtime/spread.rs",
-   "old": "has || self.silent.as_ref().is_some_and(lately) || !self.fits(terms)?",
+   "old": "has || self.is_left_alone() || !self.fits(terms)?",
    "new": "has || !self.fits(terms)?"
   },
   {

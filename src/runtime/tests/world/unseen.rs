@@ -1,12 +1,17 @@
 //! A Bob whose node does not show him the Unlock of his entry, in the world.
 
 use super::{
-    trial::{SETTLED, ended},
+    trial::{MINUTE, SETTLED, ended, lose_the_pillars},
     *,
 };
-use crate::{nom::PTLC_CONTRACT, session::LegEnd};
+use crate::{
+    nom::PTLC_CONTRACT,
+    session::{LegEnd, status::utc},
+};
 
 pub(super) const NOTE: &str = "someone took our entry, and the NoM node shows no Unlock of it.";
+const BEHIND: &str = "the peer's Unlock may be out, and we would not see it";
+const SHOWN: &str = "further NoM node 1 has shown the peer's Unlock";
 
 /// Where he looks for an Unlock: in Alice's account, and in the contract's.
 fn places(run: &Run) -> [Address; 2] {
@@ -14,13 +19,16 @@ fn places(run: &Run) -> [Address; 2] {
     [alice, PTLC_CONTRACT]
 }
 
-/// A quiet swap up to where Bob's entry is there. From then on his node does not
-/// list the blocks of these.
-fn without(v1b: bool, which: &[usize]) -> Run {
-    let mut run = match v1b {
+fn quiet(v1b: bool) -> Run {
+    match v1b {
         true => v1b::quiet(1),
         false => v1a::quiet(2, 2_000),
-    };
+    }
+}
+
+/// A quiet swap up to where Bob's entry is there. From then on his node does not
+/// list the blocks of these.
+fn without(mut run: Run, which: &[usize]) -> Run {
     assert!(run.until(|run| run.noted(Role::Bob, "CreateShort confirmed")));
     let accounts = which.iter().map(|index| places(&run)[*index]).collect();
     run.world.borrow_mut().hides = Some((Role::Bob, accounts));
@@ -28,20 +36,56 @@ fn without(v1b: bool, which: &[usize]) -> Run {
 }
 
 fn hidden(v1b: bool) -> Run {
-    without(v1b, &[0, 1])
+    without(quiet(v1b), &[0, 1])
 }
 
-/// Either place is enough.
+/// The seconds until which he can answer: in v1a until the long leg expires, and
+/// in v1b until Alice can take the bitcoin back.
+fn deadline(run: &Run) -> i64 {
+    match &run.world.borrow().plan.terms {
+        Terms::V1a(agreement) => agreement.long.expiry,
+        Terms::V1b(agreement) => agreement.earliest_refund(),
+    }
+}
+
+/// Run until so many seconds, or until both are done.
+fn wait(run: &mut Run, until: i64) {
+    let world = Rc::clone(&run.world);
+    run.until(|_| world.borrow().now() / 1_000 >= until);
+}
+
+/// A new process for Bob, with a node that shows everything.
+fn with_another_node(run: &mut Run) {
+    run.world.borrow_mut().hides = None;
+    run.processes[1].runtime = None;
+}
+
+fn lost(run: &Run, role: Role) -> bool {
+    run.processes[role as usize].lost
+}
+
+/// Either place is enough, also for a process that starts only once her Unlock
+/// is confirmed.
 #[test]
 fn bob_finds_an_unlock_in_the_place_that_is_left() {
     for v1b in [false, true] {
         for which in [0, 1] {
-            let mut run = without(v1b, &[which]);
-            run.go();
-            assert_eq!(ended(&run, Role::Bob), SETTLED, "{v1b} {which}");
-            let failed = "one of two searches for the Unlock failed: NoM RPC error";
-            assert!(run.noted(Role::Bob, failed), "{v1b} {which}");
-            assert!(!run.noted(Role::Bob, NOTE), "{v1b} {which}");
+            for restarts in [false, true] {
+                let context = format!("{v1b} {which} {restarts}");
+                let mut run = without(quiet(v1b), &[which]);
+                if restarts {
+                    let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
+                    assert!(run.until(|run| run.noted(Role::Bob, told)), "{context}");
+                    run.processes[1].runtime = None;
+                    run.processes[1].next = i64::MAX;
+                    let confirmed = |run: &Run| run.noted(Role::Alice, "UnlockShort confirmed");
+                    assert!(run.until(confirmed), "{context}");
+                    run.processes[1].next = run.world.borrow().now() + MINUTE;
+                }
+                run.go();
+                assert_eq!(ended(&run, Role::Bob), SETTLED, "{context}");
+                assert!(!lost(&run, Role::Bob), "{context}");
+            }
         }
     }
 }
@@ -53,19 +97,19 @@ fn bob_reads_that_he_misses_an_unlock() {
     for v1b in [false, true] {
         let mut run = hidden(v1b);
         assert!(run.until(|run| run.noted(Role::Bob, NOTE)));
-        let bob = run.processes[1].runtime.as_ref().unwrap();
-        let until = bob.session().unlock_unseen_until(false).unwrap();
-        let now = run.world.borrow().now() / 1_000;
-        assert!(now + 60 < until, "{now} {until}");
-        let told = format!("before {}", crate::session::status::utc(until));
+        let until = deadline(&run);
+        assert!(run.world.borrow().now() / 1_000 + 60 < until);
+        let time = utc(until);
+        let told = match v1b {
+            true => format!("The peer can take the bitcoin back from {time} on"),
+            false => format!("Our own Unlock has to be confirmed before {time}"),
+        };
         assert!(run.processes[1].notes.last().unwrap().ends_with(&told));
         run.go();
         // In v1b he sees that the bitcoin went back to her.
         let hers = [LegEnd::LeftOpen, LegEnd::Reclaimed][usize::from(v1b)];
         assert_eq!(ended(&run, Role::Bob), (hers, LegEnd::Redeemed));
-        let summary = |role: Role| run.processes[role as usize].finished.unwrap();
-        assert!(summary(Role::Bob).is_loss(Role::Bob));
-        assert!(!summary(Role::Alice).is_loss(Role::Alice));
+        assert!(lost(&run, Role::Bob) && !lost(&run, Role::Alice));
         // `status` says it too.
         let says_loss = |role: Role| {
             let folder = run.world.borrow_mut().party(role).folder.clone();
@@ -77,18 +121,46 @@ fn bob_reads_that_he_misses_an_unlock() {
     }
 }
 
-/// With another node he finds it, and gets his leg.
+/// With another node he finds it, and gets his leg: in v1a as long as his own
+/// Unlock can still be confirmed in time.
 #[test]
 fn another_node_shows_bob_the_unlock() {
+    for (v1b, before) in [(false, 3_600), (false, 60), (true, 3_600), (true, 60)] {
+        let mut run = hidden(v1b);
+        assert!(run.until(|run| run.noted(Role::Bob, NOTE)));
+        let until = deadline(&run);
+        wait(&mut run, until - before);
+        with_another_node(&mut run);
+        run.go();
+        assert_eq!(ended(&run, Role::Bob), SETTLED, "{v1b} {before}");
+        assert_eq!(ended(&run, Role::Alice), SETTLED, "{v1b} {before}");
+        assert!(!lost(&run, Role::Bob));
+    }
+}
+
+/// In v1b he can win the bitcoin for as long as Alice has not taken it back, and
+/// reads that. In v1a it is over once the long leg has expired, and he reads no
+/// more of it.
+#[test]
+fn what_bob_reads_after_the_deadline_is_true() {
     for v1b in [false, true] {
         let mut run = hidden(v1b);
         assert!(run.until(|run| run.noted(Role::Bob, NOTE)));
-        run.world.borrow_mut().hides = None;
-        run.processes[1].runtime = None;
-        run.go();
-        assert_eq!(ended(&run, Role::Bob), SETTLED);
-        assert_eq!(ended(&run, Role::Alice), SETTLED);
-        assert!(!run.processes[1].finished.unwrap().is_loss(Role::Bob));
+        let until = deadline(&run);
+        // She takes her time.
+        run.processes[0].next = (until + 30 * 3_600) * 1_000;
+        wait(&mut run, until + 4);
+        run.processes[1].notes.clear();
+        wait(&mut run, until + 50);
+        assert_eq!(run.noted(Role::Bob, NOTE), v1b);
+        if v1b {
+            let since = format!("The peer can take the bitcoin back since {}", utc(until));
+            let mut notes = run.processes[1].notes.iter();
+            assert!(notes.any(|note| note.contains(&since)));
+            with_another_node(&mut run);
+            run.go();
+            assert_eq!(ended(&run, Role::Bob), SETTLED);
+        }
     }
 }
 
@@ -102,7 +174,7 @@ fn an_entry_that_bob_took_back_is_no_loss() {
         run.go();
         let summary = run.processes[1].finished.unwrap();
         assert_eq!(summary.short, LegEnd::Reclaimed);
-        assert!(!summary.is_loss(Role::Bob));
+        assert!(!lost(&run, Role::Bob));
         assert!(!run.noted(Role::Bob, NOTE));
     }
 }
@@ -138,7 +210,107 @@ fn bob_reads_of_an_entry_that_he_never_saw() {
         run.go();
         let hers = [LegEnd::Reclaimed, LegEnd::Redeemed][usize::from(shows)];
         assert_eq!(ended(&run, Role::Bob), (hers, LegEnd::Redeemed));
-        let summary = run.processes[1].finished.unwrap();
-        assert_eq!(summary.is_loss(Role::Bob), !shows);
+        assert_eq!(lost(&run, Role::Bob), !shows);
+    }
+}
+
+/// His node hides her Unlock, is cut off from the others, or is down. A further
+/// node shows it to him, and he answers by himself.
+#[test]
+fn a_further_node_shows_bob_the_unlock() {
+    for v1b in [false, true] {
+        for trouble in 0..3 {
+            let context = format!("{v1b} {trouble}");
+            let run = quiet(v1b);
+            run.world.borrow_mut().plan.further[1] = true;
+            let mut run = without(run, &[]);
+            let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
+            assert!(run.until(|run| run.noted(Role::Bob, told)), "{context}");
+            let hides = Some((Role::Bob, places(&run).to_vec()));
+            // It comes back in time for his answer, and no earlier.
+            let back = (deadline(&run) - 600) * 1_000;
+            {
+                let mut world = run.world.borrow_mut();
+                let now = world.now();
+                let fault = match trouble {
+                    0 => None,
+                    1 => Some(Fault::NodeCutOff(Role::Bob)),
+                    _ => Some(Fault::NodeStops(Role::Bob)),
+                };
+                match fault {
+                    None => world.hides = hides,
+                    Some(fault) => world.faults.push((now, back, fault, false)),
+                }
+                world.catch_up();
+            }
+            assert!(run.until(|run| run.noted(Role::Bob, SHOWN)), "{context}");
+            assert!(!run.noted(Role::Bob, NOTE), "{context}");
+            run.go();
+            assert_eq!(ended(&run, Role::Bob), SETTLED, "{context}");
+            assert_eq!(ended(&run, Role::Alice), SETTLED, "{context}");
+        }
+    }
+}
+
+/// Without a further node, one that is cut off for long is no reason to wait and
+/// see. He reads of it after a minute, and not of a short stop.
+#[test]
+fn bob_reads_that_his_node_may_hide_an_unlock() {
+    for v1b in [false, true] {
+        for (lasts, is_noted) in [(30_000, false), (80 * 60 * MINUTE, true)] {
+            let mut run = quiet(v1b);
+            let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
+            assert!(run.until(|run| run.noted(Role::Bob, told)));
+            {
+                let mut world = run.world.borrow_mut();
+                let now = world.now();
+                let fault = Fault::NodeStops(Role::Bob);
+                world.faults.push((now, now + lasts, fault, false));
+                world.catch_up();
+            }
+            let now = run.world.borrow().now() / 1_000;
+            wait(&mut run, now + 300);
+            assert_eq!(run.noted(Role::Bob, BEHIND), is_noted, "{v1b} {lasts}");
+        }
+    }
+}
+
+/// Someone copies Alice's Unlock while hers waits, and theirs gets in first. Her
+/// session takes the entry for reclaimed, and she has its tokens all the same.
+#[test]
+fn a_leg_that_someone_else_took_for_her_is_no_loss() {
+    for v1b in [false, true] {
+        let mut run = quiet(v1b);
+        let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
+        assert!(run.until(|run| run.noted(Role::Bob, told)));
+        lose_the_pillars(&run, Role::Alice, 5 * MINUTE);
+        assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
+        let copy = run.witness().unwrap();
+        run.world.borrow_mut().nom.stranger_calls(copy);
+        run.go();
+        let alice = run.processes[0].finished.unwrap();
+        assert_eq!(alice.short, LegEnd::Reclaimed);
+        assert!(alice.is_loss(Role::Alice));
+        assert!(run.noted(Role::Alice, "receiving payout"));
+        assert!(!lost(&run, Role::Alice) && !lost(&run, Role::Bob));
+    }
+}
+
+/// It shows an Unlock that someone else sent, too, among the contract's receives.
+#[test]
+fn a_further_node_shows_bob_someone_else_s_unlock() {
+    for v1b in [false, true] {
+        let run = quiet(v1b);
+        run.world.borrow_mut().plan.further[1] = true;
+        let mut run = without(run, &[0, 1]);
+        let alice = run.processes[0].runtime.as_mut().unwrap();
+        alice.withhold(Intent::UnlockShort);
+        assert!(run.until(|run| run.witness().is_some()));
+        let data = run.witness().unwrap();
+        run.world.borrow_mut().nom.stranger_calls(data);
+        assert!(run.until(|run| run.noted(Role::Bob, SHOWN)));
+        run.go();
+        assert_eq!(ended(&run, Role::Bob), SETTLED);
+        assert!(!lost(&run, Role::Alice) && !lost(&run, Role::Bob));
     }
 }

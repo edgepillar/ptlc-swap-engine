@@ -24,8 +24,8 @@ use ptlc_crypto_core::{
 };
 
 use super::{
-    Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, Publish, Summary, Watch,
-    Witness,
+    Action, Awaited, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, Publish, Summary,
+    Watch, Witness,
     agreement::{Agreement, Terms},
     message::{AbortReason, Body},
 };
@@ -309,6 +309,12 @@ impl Funded {
     pub(super) fn taken(&self) -> bool {
         self.presence == Presence::Gone
             && (self.reclaim.hash.is_none() || self.reclaim_executed == Some(false))
+    }
+
+    /// Whether the peer may take the entry, or may have.
+    pub(super) fn may_be_taken(&self, expiry: i64) -> bool {
+        let made = self.presence != Presence::Unseen || self.create.confirmed_before(expiry);
+        made && self.reclaim_executed != Some(true)
     }
 
     /// Republish the Create until confirmed, then watch for its entry.
@@ -601,6 +607,14 @@ impl Alice {
     /// first.
     pub(super) fn revealed(&self) -> bool {
         self.revealed || self.long.presence == Presence::Gone
+    }
+
+    pub(super) fn own_entry(&self) -> Option<Hash> {
+        self.long.create.hash
+    }
+
+    pub(super) fn peers_entry(&self) -> Option<Hash> {
+        self.short.entry_id
     }
 
     fn latch(&mut self, now: i64) {
@@ -1201,10 +1215,25 @@ impl Bob {
         self.unlocks.in_time(self.agreement.short.expiry)
     }
 
-    /// See [`super::Session::unlock_unseen_until`].
-    pub(super) fn unlock_unseen_until(&self) -> Option<i64> {
-        let unseen = self.short.taken() && self.long_signature.is_none();
-        (unseen && !self.unlock_closed).then(|| self.agreement.bob_unlock_until())
+    /// See [`super::Session::awaits_unlock`]. Alice can unlock his entry only
+    /// once she has his pre-signature.
+    pub(super) fn awaits_unlock(&self) -> Option<Awaited> {
+        (self.short_pre_signature.is_some()
+            && self.short.may_be_taken(self.agreement.short.expiry)
+            && self.long_signature.is_none()
+            && !self.unlock_closed)
+            .then(|| Awaited {
+                gone: self.short.taken(),
+                until: self.agreement.long.expiry,
+            })
+    }
+
+    pub(super) fn own_entry(&self) -> Option<Hash> {
+        self.short.create.hash
+    }
+
+    pub(super) fn peers_entry(&self) -> Option<Hash> {
+        self.long.entry_id
     }
 
     /// When Bob reclaims his entry if it is still there, as far as he knows.

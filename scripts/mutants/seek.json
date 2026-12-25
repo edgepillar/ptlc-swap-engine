@@ -1,0 +1,86 @@
+{
+ "stages": [
+  "--lib -- world::unseen",
+  "--lib -- world::"
+ ],
+ "mutants": [
+  {
+   "id": "SK1 an Unlock that the node hides goes unsaid",
+   "file": "src/runtime/seek.rs",
+   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
+   "new": "        if !awaited.gone && since(from) >= PATIENCE {\n"
+  },
+  {
+   "id": "SK2 a node that is down for long goes unsaid",
+   "file": "src/runtime/seek.rs",
+   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
+   "new": "        if awaited.gone {\n"
+  },
+  {
+   "id": "SK3 a short stop of the node told at once",
+   "file": "src/runtime/seek.rs",
+   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
+   "new": "        if awaited.gone || since(from) >= Duration::ZERO {\n"
+  },
+  {
+   "id": "SK4 an entry that Bob never saw goes unsaid",
+   "file": "src/runtime.rs",
+   "old": "                    self.search.missing = entry.is_none();\n",
+   "new": ""
+  },
+  {
+   "id": "SK5 a node that is cut off taken for a good one",
+   "file": "src/runtime/seek.rs",
+   "old": "        if !awaited.gone && complete && self.follows_the_chain(now) {\n",
+   "new": "        if !awaited.gone && complete {\n"
+  },
+  {
+   "id": "SK6 a search that never goes back",
+   "file": "src/runtime.rs",
+   "old": "        let back = self.search.back == Some(true);\n",
+   "new": "        let back = false;\n"
+  },
+  {
+   "id": "SK7 no further node asked",
+   "file": "src/runtime/seek.rs",
+   "old": "        if self.further.is_empty() || self.search.asked.is_some_and(lately) {\n",
+   "new": "        if true || self.search.asked.is_some_and(lately) {\n"
+  },
+  {
+   "id": "SK8 a further node asked for Alice's own blocks only",
+   "file": "src/runtime/seek.rs",
+   "old": "            found.extend(block.paired().filter(is_wanted));\n",
+   "new": "            _ = &block;\n"
+  },
+  {
+   "id": "SK9 a time that is over told as one to come",
+   "file": "src/runtime/seek.rs",
+   "old": "            Terms::V1b(_) if now >= until => format!(\n",
+   "new": "            Terms::V1b(_) if false => format!(\n"
+  },
+  {
+   "id": "SK10 a hopeless search still told",
+   "file": "src/runtime/seek.rs",
+   "old": "            Terms::V1a(_) if now >= until => return,\n",
+   "new": ""
+  },
+  {
+   "id": "SK11 a leg that someone else took for the party told as a loss",
+   "file": "src/runtime/seek.rs",
+   "old": "            paid => Ok(!paid?),\n",
+   "new": "            _ => Ok(true),\n"
+  },
+  {
+   "id": "SK12 no end while the node cannot show whether the party was paid",
+   "file": "src/runtime/seek.rs",
+   "old": "error.is_transient() && since(from) >= UNLISTED_FOR => Ok(true)",
+   "new": "error.is_transient() && since(from) >= Duration::MAX => Ok(true)"
+  },
+  {
+   "id": "SK13 v1a's time told as the contract does not take it",
+   "file": "src/session/v1a.rs",
+   "old": "                until: self.agreement.long.expiry,\n",
+   "new": "                until: self.agreement.bob_unlock_until(),\n"
+  }
+ ]
+}

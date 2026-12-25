@@ -404,8 +404,8 @@
   {
    "id": "B25 an Unlock missed only once the entry was seen",
    "file": "src/session/v1b.rs",
-   "old": "self.nom.taken() || is_missing && self.is_made_unseen();",
-   "new": "self.nom.taken() || false && is_missing;"
+   "old": "            gone: self.nom.taken() || is_missing && self.is_made_unseen(),\n",
+   "new": "            gone: self.nom.taken() || false && is_missing,\n"
   },
   {
    "id": "A29 an own Reclaim taken for an Unlock",

@@ -42,6 +42,7 @@ mod nodes;
 mod outbid;
 mod relay;
 mod removal;
+mod seek;
 pub mod spread;
 pub mod tcp;
 mod trial;
@@ -515,6 +516,9 @@ pub struct Progress {
     pub summary: Summary,
     /// Contract sends to the account that still await a receive block.
     pub payouts_pending: bool,
+    /// The swap is over, the peer took what this party had locked, and nobody
+    /// took the peer's leg for this party.
+    pub loss: bool,
 }
 
 impl Progress {
@@ -543,10 +547,8 @@ pub struct Runtime<T: Transport> {
     /// Since when the node has not listed what waits for the account, once
     /// nothing else keeps `run` from ending.
     unlisted: Option<Instant>,
-    /// Whether the contract has made Bob's entry, and it is missing. In how many
-    /// rounds running it was gone without an Unlock.
-    missing: bool,
-    unseen: u32,
+    /// Bob's search for Alice's Unlock.
+    search: seek::Search,
     /// Whether blocks get from this party's node into the chain.
     way: trial::Way,
     /// More NoM nodes that get this party's blocks.
@@ -762,8 +764,7 @@ impl<T: Transport> Runtime<T> {
             work_budget: WORK_BUDGET,
             receiving: None,
             unlisted: None,
-            missing: false,
-            unseen: 0,
+            search: seek::Search::default(),
             way: trial::Way::default(),
             further: Vec::new(),
             bump_output: None,
@@ -883,7 +884,6 @@ impl<T: Transport> Runtime<T> {
                 break;
             }
         }
-        self.note_an_unseen_unlock();
         // After the actions, since it can ask a node that does not answer.
         self.deliver_again(now);
         let payouts = self
@@ -899,16 +899,25 @@ impl<T: Transport> Runtime<T> {
             }
             Err(error) => return Err(error),
         };
-        let progress = Progress {
+        let mut progress = Progress {
             summary: self.session().summary(),
             payouts_pending,
+            loss: false,
         };
         // A finished session needs no node any more.
         if trouble.is_none() && progress.finished() {
-            return Ok(progress);
+            match self.lost(&progress.summary) {
+                Ok(loss) => {
+                    progress.loss = loss;
+                    return Ok(progress);
+                }
+                Err(error) if self.goes_on_after(&error) => trouble = Some(error),
+                Err(error) => return Err(error),
+            }
         }
         // Only now, so that a node that does not answer has held up no action
         // on the other chain.
+        self.seek_an_unlock(now)?;
         self.spread();
         match self.nodes.check(&self.terms) {
             Err(error) if error.is_transient() => match &trouble {
@@ -921,24 +930,6 @@ impl<T: Transport> Runtime<T> {
         match trouble {
             Some(error) => Err(error),
             None => Ok(progress),
-        }
-    }
-
-    /// Tell Bob if someone took his entry and his node shows no Unlock of it.
-    /// He may still find it with another node, as long as he can answer.
-    fn note_an_unseen_unlock(&mut self) {
-        let Some(until) = self.session().unlock_unseen_until(self.missing) else {
-            self.unseen = 0;
-            return;
-        };
-        self.unseen += 1;
-        if self.unseen >= UNSEEN_ROUNDS {
-            self.notes.push(format!(
-                "someone took our entry, and the NoM node shows no Unlock of it. That Unlock has \
-                 shown the secret which this party needs for the peer's leg. Look for it with \
-                 another node: stop `run`, and start it with the --rpc of that node, before {}",
-                crate::session::status::utc(until)
-            ));
         }
     }
 
@@ -1033,7 +1024,7 @@ impl<T: Transport> Runtime<T> {
                     }
                 }
                 if leg == LegId::Short {
-                    self.missing = entry.is_none();
+                    self.search.missing = entry.is_none();
                 }
                 let entry = entry.as_ref().map(EntryView::from);
                 self.record(Event::Entry { leg, id, entry }, now)
@@ -2798,7 +2789,12 @@ impl<T: Transport> Runtime<T> {
         if own.as_ref().is_err_and(|error| !error.is_transient()) {
             return own;
         }
-        match (own, self.scan_contract(leg, id, now)) {
+        let contract = self.scan_contract(leg, id, now);
+        match &contract {
+            Ok(_) => self.search.complete = true,
+            Err(_) => _ = self.search.back.get_or_insert(true),
+        }
+        match (own, contract) {
             (Ok(own), Ok(contract)) => Ok(own | contract),
             (Err(error), Ok(true)) | (Ok(true), Err(error)) if error.is_transient() => {
                 self.notes.push(format!(
@@ -2820,14 +2816,26 @@ impl<T: Transport> Runtime<T> {
         // Confirmed ones come from the contract's receives. So a process
         // starts reading at the unconfirmed top of the chain, not at its
         // first block.
+        // Unless those cannot be read: then it goes back, once, to where the
+        // entry began.
+        let back = self.search.back == Some(true);
         let mut next = match self.scan_from {
-            Some(next) => next,
-            None => {
+            Some(next) if !back => next,
+            _ => {
                 let node = self.nodes.nom()?;
                 let frontier = node.frontier_account_block(&unlocker)?;
-                unconfirmed_tail(frontier.map(|block| block.height), |start, count| {
-                    node.account_blocks_by_height(&unlocker, start, count)
-                })?
+                let frontier = frontier.map(|block| block.height);
+                let read = |start, count| node.account_blocks_by_height(&unlocker, start, count);
+                match back {
+                    true => {
+                        let since = node
+                            .account_block(&id)?
+                            .and_then(|block| block.confirmation);
+                        let since = since.map_or(0, |since| since.momentum_height);
+                        seek::from_momentum(frontier, read, since)?
+                    }
+                    false => unconfirmed_tail(frontier, read)?,
+                }
             }
         };
         let mut changed = false;
@@ -2850,6 +2858,9 @@ impl<T: Transport> Runtime<T> {
             if count < SCAN_PAGE {
                 break;
             }
+        }
+        if back {
+            self.search.back = Some(false);
         }
         // Read unconfirmed blocks again until their confirmation is known.
         self.scan_from = Some(first_unconfirmed.unwrap_or(next));
@@ -3320,12 +3331,8 @@ impl<T: Transport> Runtime<T> {
     }
 }
 
-/// After so many rounds without an Unlock of Bob's entry, which is gone, he
-/// reads of it. His node may have failed in one round.
-const UNSEEN_ROUNDS: u32 = 3;
-
-/// How long `run` goes on at the end while its node answers and cannot list
-/// what waits for the account.
+/// How long `run` goes on at the end while its node cannot list what waits for
+/// the account, or show whether the contract has paid it.
 const UNLISTED_FOR: Duration = Duration::from_secs(600);
 
 /// Seconds between two deliveries of every journaled message.
@@ -3857,27 +3864,10 @@ pub(crate) fn deep_enough(block: Option<&ObservedBlock>, required: u64) -> bool 
 /// block.
 pub(crate) fn unconfirmed_tail<E>(
     frontier: Option<u64>,
-    mut read: impl FnMut(u64, u64) -> Result<Vec<ObservedBlock>, E>,
+    read: impl FnMut(u64, u64) -> Result<Vec<ObservedBlock>, E>,
 ) -> Result<u64, E> {
-    let Some(mut end) = frontier.filter(|height| *height > 0) else {
-        return Ok(1);
-    };
-    loop {
-        let start = end.saturating_sub(SCAN_PAGE - 1).max(1);
-        let blocks = read(start, end - start + 1)?;
-        let confirmed = blocks
-            .iter()
-            .filter(|block| block.confirmation.is_some())
-            .map(|block| block.height)
-            .max();
-        if let Some(height) = confirmed {
-            return Ok(height + 1);
-        }
-        if start == 1 {
-            return Ok(1);
-        }
-        end = start - 1;
-    }
+    let is_confirmed = |block: &ObservedBlock| block.confirmation.is_some();
+    seek::height_above(frontier, read, is_confirmed, usize::MAX)
 }
 
 /// The first unreceived send from the PTLC contract, reading every page that

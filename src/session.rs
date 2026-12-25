@@ -391,6 +391,17 @@ pub enum LegEnd {
     Reclaimed,
 }
 
+/// An Unlock that Bob waits for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Awaited {
+    /// His entry is gone, and he did not take it back: the Unlock is out.
+    pub gone: bool,
+    /// Until when he can answer it. In v1a, his own Unlock has to be confirmed
+    /// before this. In v1b, Alice can take the bitcoin back from then on, and he
+    /// can still win it for as long as she has not.
+    pub until: i64,
+}
+
 /// The state of both legs from one role's point of view. In v1b, `long`
 /// describes the Bitcoin leg and `short` the NoM leg.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -509,16 +520,35 @@ impl Session {
         }
     }
 
-    /// Bob: until when he can still answer, if his entry is gone, he has not
-    /// taken it back, and he knows no Unlock of it. `t` is out then, and his
-    /// node has not shown it. In v1b, Alice can unlock an entry before he ever
-    /// saw it live, so the runtime says whether the contract has made it and
-    /// it `is_missing` now.
-    pub fn unlock_unseen_until(&self, is_missing: bool) -> Option<i64> {
+    /// Bob: what he waits for while Alice may unlock his entry, or may have
+    /// done so, and he does not know `t`. In v1b, she can unlock an entry before
+    /// he ever saw it live, so the runtime says whether the contract has made it
+    /// and it `is_missing` now.
+    pub fn awaits_unlock(&self, is_missing: bool) -> Option<Awaited> {
         match self {
-            Self::Bob(bob) => bob.unlock_unseen_until(),
-            Self::BitcoinBob(bob) => bob.unlock_unseen_until(is_missing),
+            Self::Bob(bob) => bob.awaits_unlock(),
+            Self::BitcoinBob(bob) => bob.awaits_unlock(is_missing),
             Self::Alice(_) | Self::BitcoinAlice(_) => None,
+        }
+    }
+
+    /// The entry that this role funded.
+    pub fn own_entry(&self) -> Option<Hash> {
+        match self {
+            Self::Alice(alice) => alice.own_entry(),
+            Self::Bob(bob) => bob.own_entry(),
+            Self::BitcoinAlice(_) => None,
+            Self::BitcoinBob(bob) => bob.own_entry(),
+        }
+    }
+
+    /// The entry that the peer funded for this role.
+    pub fn peers_entry(&self) -> Option<Hash> {
+        match self {
+            Self::Alice(alice) => alice.peers_entry(),
+            Self::Bob(bob) => bob.peers_entry(),
+            Self::BitcoinAlice(alice) => alice.peers_entry(),
+            Self::BitcoinBob(_) => None,
         }
     }
 
