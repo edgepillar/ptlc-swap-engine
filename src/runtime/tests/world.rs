@@ -20,6 +20,7 @@ mod offer;
 mod replayed;
 mod rogue;
 mod trial;
+mod unlisted;
 mod unseen;
 mod v1a;
 mod v1b;
@@ -291,6 +292,8 @@ struct World {
     /// Whose own node does not list the blocks of these accounts. It still gives
     /// one at a time.
     hides: Option<(Role, Vec<Address>)>,
+    /// Whose own node cannot list what waits for an account.
+    lists_nothing: Option<Role>,
     /// Whether Alice's first Unlock went out less than `confirm` before the
     /// expiry.
     shown_late: bool,
@@ -872,6 +875,12 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
             let hides = hidden.any(|account| params[0] == json!(account));
             hides.then(|| (-32_000, "no such blocks".to_owned()))
         }
+        _ if at.lists_nothing == Some(role)
+            && chain == "nom"
+            && method == "ledger.getUnreceivedBlocksByAddress" =>
+        {
+            Some((-32_000, "no such list".to_owned()))
+        }
         _ => refusal,
     };
     let outcome = match (refusal, &mut at.bitcoin) {
@@ -1078,6 +1087,7 @@ impl Run {
             more: More::Fine,
             asked: 0,
             hides: None,
+            lists_nothing: None,
             shown_late: false,
             witness: None,
             unlocked_by_other: false,

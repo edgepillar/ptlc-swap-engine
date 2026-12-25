@@ -1,6 +1,7 @@
 {
  "stages": [
   "--lib -- world::v1a world::rogue outbid::tests",
+  "--lib -- world::unlisted",
   "--lib"
  ],
  "mutants": [
@@ -93,6 +94,18 @@
    "file": "src/runtime.rs",
    "old": "        if !intent.is_some_and(|intent| self.hurries_for(intent))\n            && let Some(receiving) = self.receiving\n",
    "new": "        if let Some(receiving) = self.receiving\n"
+  },
+  {
+   "id": "RC16 a wait without end for a list",
+   "file": "src/runtime.rs",
+   "old": "        if !end || since(*self.unlisted.get_or_insert_with(clock)) < UNLISTED_FOR {\n",
+   "new": "        if !end || since(*self.unlisted.get_or_insert_with(clock)) < Duration::MAX {\n"
+  },
+  {
+   "id": "RC17 no wait for a list",
+   "file": "src/runtime.rs",
+   "old": "        if !end || since(*self.unlisted.get_or_insert_with(clock)) < UNLISTED_FOR {\n",
+   "new": "        if !end || since(*self.unlisted.get_or_insert_with(clock)) < Duration::ZERO {\n"
   }
  ]
 }

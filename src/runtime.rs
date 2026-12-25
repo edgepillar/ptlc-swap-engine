@@ -540,6 +540,9 @@ pub struct Runtime<T: Transport> {
     scanned: HashMap<(bitcoin::OutPoint, bitcoin::BlockHash), ScannedBlock>,
     /// The receive of a payout, until the payout is in.
     receiving: Option<Loose>,
+    /// Since when the node has not listed what waits for the account, once
+    /// nothing else keeps `run` from ending.
+    unlisted: Option<Instant>,
     /// Whether the contract has made Bob's entry, and it is missing. In how many
     /// rounds running it was gone without an Unlock.
     missing: bool,
@@ -758,6 +761,7 @@ impl<T: Transport> Runtime<T> {
             work_left: WORK_BUDGET,
             work_budget: WORK_BUDGET,
             receiving: None,
+            unlisted: None,
             missing: false,
             unseen: 0,
             way: trial::Way::default(),
@@ -3163,6 +3167,31 @@ impl<T: Transport> Runtime<T> {
     /// Receive the PTLC contract's sends to this account, one block at a time.
     /// Returns whether any remain.
     ///
+    /// The payout that a search `found`. At the `end`, a node that answers and
+    /// cannot list what waits for the account keeps `run` from ending for
+    /// [`UNLISTED_FOR`] only. The session's own payouts are received by then:
+    /// they are found by hash.
+    fn listed(
+        &mut self,
+        found: Result<Option<Hash>, RuntimeError>,
+        end: bool,
+    ) -> Result<Option<Hash>, RuntimeError> {
+        let Err(RuntimeError::Chain(NomError::Rpc { .. })) = &found else {
+            self.unlisted = None;
+            return found;
+        };
+        if !end || since(*self.unlisted.get_or_insert_with(clock)) < UNLISTED_FOR {
+            return found;
+        }
+        self.notes.push(
+            "the NoM node cannot list what waits for this account. If someone else unlocked an \
+             entry for this party, that payout still waits there: look at the account with \
+             another node"
+                .to_owned(),
+        );
+        Ok(None)
+    }
+
     /// Anyone can make the contract pay this account, by creating and
     /// unlocking an entry for it. So a receive never goes ahead of a send
     /// the session still has to prepare. The session's own payouts come
@@ -3249,7 +3278,7 @@ impl<T: Transport> Runtime<T> {
                 // ours. A stream of those costs its sender a leg each, so
                 // it cannot keep a finished session from ending cheaply.
                 let proceeds = self.proceeds();
-                let Some(hash) = first_payout(
+                let found = first_payout(
                     |page| {
                         self.nodes
                             .nom()?
@@ -3257,8 +3286,8 @@ impl<T: Transport> Runtime<T> {
                             .map_err(RuntimeError::from)
                     },
                     |block| !done || pays(block, &proceeds),
-                )?
-                else {
+                );
+                let Some(hash) = self.listed(found, done && !owed)? else {
                     return Ok(owed);
                 };
                 if !done && self.receive_needs_work(hash)? {
@@ -3294,6 +3323,10 @@ impl<T: Transport> Runtime<T> {
 /// After so many rounds without an Unlock of Bob's entry, which is gone, he
 /// reads of it. His node may have failed in one round.
 const UNSEEN_ROUNDS: u32 = 3;
+
+/// How long `run` goes on at the end while its node answers and cannot list
+/// what waits for the account.
+const UNLISTED_FOR: Duration = Duration::from_secs(600);
 
 /// Seconds between two deliveries of every journaled message.
 pub(crate) const REDELIVER_AFTER: i64 = 60;
