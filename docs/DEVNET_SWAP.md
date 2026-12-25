@@ -212,6 +212,8 @@ A first start needs both nodes. Once this party has journaled a send, `run` also
 
 It signs a second block for a step only in place of one that no momentum of its node holds, and at most one block of a step can execute.
 
+`run` ends with a failure if the peer took what the party had locked and the party did not take the peer's leg. That happens to a party that was away for too long, for example. `status` then has a line that begins with `loss:`. If `run` says that someone took Bob's entry and that his node shows no Unlock of it, there is time left: stop it, and start it with the `--rpc` of another node.
+
 Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the Bitcoin node options for v1b, checks that the blocks and momentums its runtime noted at the agreement's depth are still there. Run it once the session's `run` has stopped, since it opens the journal. It checks the nodes as `run` does, reads the chains, changes nothing, and fails if a deeper reorganization moved any of them or a node cannot tell.
 
 ## v1b: NoM to Bitcoin

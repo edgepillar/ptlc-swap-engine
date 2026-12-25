@@ -1025,8 +1025,13 @@ impl Bob {
                 // Alice as soon as his Create was on chain. A missing entry
                 // alone is no evidence: the contract makes the entry only
                 // when it receives the Create, after the Create is
-                // confirmed. An Unlock confirmed before the expiry is.
-                if self.nom.presence == Presence::Unseen && entry.is_none() && self.unlock_in_time()
+                // confirmed. An Unlock confirmed before the expiry is. Once
+                // Alice's refund is final, nothing depends on it any more.
+                let required = self.agreement.bitcoin.confirmations;
+                let over = self.output.settled(required).is_some() && self.is_made_unseen();
+                if self.nom.presence == Presence::Unseen
+                    && entry.is_none()
+                    && (self.unlock_in_time() || over)
                 {
                     self.nom.presence = Presence::Gone;
                 }
@@ -1156,6 +1161,20 @@ impl Bob {
         self.unlocks.in_time(self.agreement.nom.expiry)
     }
 
+    /// See [`super::Session::unlock_unseen_until`].
+    pub(super) fn unlock_unseen_until(&self, is_missing: bool) -> Option<i64> {
+        let unseen = self.nom.taken() || is_missing && self.is_made_unseen();
+        let settled = self.output.settled(self.agreement.bitcoin.confirmations);
+        (unseen && self.alice_signature.is_none() && settled.is_none())
+            .then(|| self.agreement.earliest_refund())
+    }
+
+    /// Whether the contract takes Bob's Create, and he never saw the entry.
+    fn is_made_unseen(&self) -> bool {
+        self.nom.presence == Presence::Unseen
+            && self.nom.create.confirmed_before(self.agreement.nom.expiry)
+    }
+
     /// When Bob reclaims his entry if it is still there, as far as he knows.
     pub(super) fn reclaims_from(&self) -> i64 {
         if self.unlock_in_time() {
@@ -1227,6 +1246,18 @@ impl Bob {
             out.push(Action::Watch(Watch::Unlocks {
                 leg: LegId::Short,
                 id,
+            }));
+        }
+        // If the entry is gone, or never showed until its expiry, and nobody
+        // shows him `t`, he looks for it until Alice's refund is final. So he
+        // has to see that.
+        if wants_t
+            && (self.nom.taken() || self.reclaim_open && self.is_made_unseen())
+            && let Some(offer) = &self.offer
+        {
+            out.push(Action::Watch(Watch::Funding {
+                txid: offer.txid,
+                vout: offer.vout,
             }));
         }
 

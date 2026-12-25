@@ -304,6 +304,13 @@ impl Funded {
         self.presence == Presence::Unseen && self.create.confirmed_from(expiry)
     }
 
+    /// Whether the entry is gone, and no Reclaim of this role took it, or may
+    /// have.
+    pub(super) fn taken(&self) -> bool {
+        self.presence == Presence::Gone
+            && (self.reclaim.hash.is_none() || self.reclaim_executed == Some(false))
+    }
+
     /// Republish the Create until confirmed, then watch for its entry.
     pub(super) fn create_actions(&self, leg: LegId, expiry: i64, id: Hash, out: &mut Vec<Action>) {
         if self.refused(expiry) {
@@ -1192,6 +1199,12 @@ impl Bob {
     /// first and refuses the Reclaim, and the verdict reports that.
     fn unlock_in_time(&self) -> bool {
         self.unlocks.in_time(self.agreement.short.expiry)
+    }
+
+    /// See [`super::Session::unlock_unseen_until`].
+    pub(super) fn unlock_unseen_until(&self) -> Option<i64> {
+        let unseen = self.short.taken() && self.long_signature.is_none();
+        (unseen && !self.unlock_closed).then(|| self.agreement.bob_unlock_until())
     }
 
     /// When Bob reclaims his entry if it is still there, as far as he knows.

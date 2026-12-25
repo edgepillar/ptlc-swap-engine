@@ -327,6 +327,11 @@ fn bound(time: &Time, now: i64) -> String {
     }
 }
 
+/// What a party reads of a session that is a loss ([`Summary::is_loss`]).
+pub const LOSS: &str = "the peer took what this party had locked, and this party did not take the \
+                        peer's leg. If someone else unlocked that for it, the payout is in its \
+                        account";
+
 /// The session of `view` at time `now`, one fact per line.
 pub fn report(view: &SessionView, now: i64) -> String {
     // The runtime starts every round with this tick. It is never refused.
@@ -349,6 +354,9 @@ pub fn report(view: &SessionView, now: i64) -> String {
             );
         }
         (false, true) => {}
+    }
+    if summary.is_loss(session.role()) {
+        lines.push(format!("  loss: {LOSS}"));
     }
     let next = actions.iter().filter_map(|action| step(action, &actions));
     lines.extend(next.map(|step| format!("  next: {step}")));

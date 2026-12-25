@@ -302,7 +302,9 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
         -gives.1 * own.unlocked as i128,
         gets.1 * peer.unlocked as i128,
     );
-    let what = if own.unlocked + own.reclaimed + own.open > 1 {
+    let what = if run.noted(role, unseen::NOTE) {
+        "reads of an Unlock that it did not miss"
+    } else if own.unlocked + own.reclaimed + own.open > 1 {
         "locked funds twice"
     } else if own.unlocked > peer.unlocked && !careless {
         "paid and got nothing"

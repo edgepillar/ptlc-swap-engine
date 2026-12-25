@@ -164,6 +164,12 @@
    "file": "src/bin/ptlc-swap/deal.rs",
    "old": "fee_sat.min(v1b::CLAIM_VSIZE)",
    "new": "1"
+  },
+  {
+   "id": "C28 a loss that ends like a success",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    match summary.is_loss(role) {\n",
+   "new": "    match false && summary.is_loss(role) {\n"
   }
  ]
 }

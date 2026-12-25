@@ -1,6 +1,7 @@
 {
  "stages": [
   "--lib -- session::",
+  "--lib -- world::unseen",
   "--lib"
  ],
  "mutants": [
@@ -387,6 +388,30 @@
    "file": "src/session/v1b.rs",
    "old": "            && !self.nom.refused(expiry)\n            && !self.unlock_in_time();\n",
    "new": "            && !self.unlock_in_time();\n"
+  },
+  {
+   "id": "B23 a Bob without t who does not see Alice's refund",
+   "file": "src/session/v1b.rs",
+   "old": "            && (self.nom.taken() || self.reclaim_open && self.is_made_unseen())\n",
+   "new": "            && false\n"
+  },
+  {
+   "id": "B24 an entry never seen that ends with no refund",
+   "file": "src/session/v1b.rs",
+   "old": "                    && (self.unlock_in_time() || over)\n",
+   "new": "                    && (self.unlock_in_time() || false && over)\n"
+  },
+  {
+   "id": "B25 an Unlock missed only once the entry was seen",
+   "file": "src/session/v1b.rs",
+   "old": "self.nom.taken() || is_missing && self.is_made_unseen();",
+   "new": "self.nom.taken() || false && is_missing;"
+  },
+  {
+   "id": "A29 an own Reclaim taken for an Unlock",
+   "file": "src/session/v1a.rs",
+   "old": "            && (self.reclaim.hash.is_none() || self.reclaim_executed == Some(false))\n",
+   "new": ""
   }
  ]
 }

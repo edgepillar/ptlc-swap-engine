@@ -390,7 +390,9 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
     let legs = run.legs(Role::Bob);
     let change = run.world.borrow().nom.change(&account, QSR);
     let least = if ends.nom == LegEnd::Redeemed { 70 } else { 0 };
-    let what = if own == LegEnd::Redeemed && peer != LegEnd::Redeemed && !careless {
+    let what = if run.noted(role, unseen::NOTE) {
+        "reads of an Unlock that it did not miss"
+    } else if own == LegEnd::Redeemed && peer != LegEnd::Redeemed && !careless {
         "paid and got nothing"
     } else if legs.unlocked + legs.reclaimed + legs.open > 1 {
         "locked funds twice"

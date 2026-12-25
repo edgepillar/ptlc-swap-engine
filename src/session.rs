@@ -401,6 +401,19 @@ pub struct Summary {
     pub done: bool,
 }
 
+impl Summary {
+    /// Whether the session is over, the peer took what `role` had locked, and
+    /// `role` did not take the peer's leg. Someone else may have unlocked that
+    /// one for `role`, and the payout then shows in its account alone.
+    pub fn is_loss(&self, role: Role) -> bool {
+        let (paid, got) = match role {
+            Role::Alice => (self.long, self.short),
+            Role::Bob => (self.short, self.long),
+        };
+        self.done && paid == LegEnd::Redeemed && got != LegEnd::Redeemed
+    }
+}
+
 /// A runtime contract violation. The event is refused and changes nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
@@ -493,6 +506,19 @@ impl Session {
             Self::Alice(alice) => alice.revealed(),
             Self::BitcoinAlice(alice) => alice.revealed(),
             Self::Bob(_) | Self::BitcoinBob(_) => false,
+        }
+    }
+
+    /// Bob: until when he can still answer, if his entry is gone, he has not
+    /// taken it back, and he knows no Unlock of it. `t` is out then, and his
+    /// node has not shown it. In v1b, Alice can unlock an entry before he ever
+    /// saw it live, so the runtime says whether the contract has made it and
+    /// it `is_missing` now.
+    pub fn unlock_unseen_until(&self, is_missing: bool) -> Option<i64> {
+        match self {
+            Self::Bob(bob) => bob.unlock_unseen_until(),
+            Self::BitcoinBob(bob) => bob.unlock_unseen_until(is_missing),
+            Self::Alice(_) | Self::BitcoinAlice(_) => None,
         }
     }
 
