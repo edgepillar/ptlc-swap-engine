@@ -20,6 +20,7 @@ mod offer;
 mod replayed;
 mod rogue;
 mod trial;
+mod unseen;
 mod v1a;
 mod v1b;
 
@@ -50,6 +51,7 @@ use crate::{
         abi::{self, PointType},
         block::Account,
         client::NomClient,
+        encode,
     },
     peer::envelope::Envelope,
     session::{
@@ -286,6 +288,9 @@ struct World {
     more_at: usize,
     more: More,
     asked: u32,
+    /// Whose own node does not list the blocks of these accounts. It still gives
+    /// one at a time.
+    hides: Option<(Role, Vec<Address>)>,
     /// Whether Alice's first Unlock went out less than `confirm` before the
     /// expiry.
     shown_late: bool,
@@ -860,6 +865,15 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         More::Forges if gives => Some((-32_000, format!("{FORGED}{}", "x".repeat(1 << 20)))),
         _ => None,
     };
+    let lists = chain == "nom" && method == "ledger.getAccountBlocksByHeight";
+    let refusal = match &at.hides {
+        Some((whose, accounts)) if *whose == role && lists && params[2] != json!(1) => {
+            let mut hidden = accounts.iter().map(encode::address);
+            let hides = hidden.any(|account| params[0] == json!(account));
+            hides.then(|| (-32_000, "no such blocks".to_owned()))
+        }
+        _ => refusal,
+    };
     let outcome = match (refusal, &mut at.bitcoin) {
         // It does not take the block and say otherwise.
         (Some(refusal), _) => Err(refusal),
@@ -1063,6 +1077,7 @@ impl Run {
             more_at: nodes - 1,
             more: More::Fine,
             asked: 0,
+            hides: None,
             shown_late: false,
             witness: None,
             unlocked_by_other: false,

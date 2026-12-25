@@ -2,6 +2,7 @@
  "stages": [
   "--lib -- session::tests::status session::tests::journal",
   "--lib -- session::",
+  "--lib -- world::unseen",
   "--lib"
  ],
  "mutants": [
@@ -148,6 +149,12 @@
    "file": "src/session/journal.rs",
    "old": "for _ in 0..LOCK_TRIES {",
    "new": "for _ in 0..1 {"
+  },
+  {
+   "id": "ST25 a loss told like any other end",
+   "file": "src/session/status.rs",
+   "old": "    if summary.is_loss(session.role()) {\n",
+   "new": "    if false && summary.is_loss(session.role()) {\n"
   }
  ]
 }

@@ -540,6 +540,10 @@ pub struct Runtime<T: Transport> {
     scanned: HashMap<(bitcoin::OutPoint, bitcoin::BlockHash), ScannedBlock>,
     /// The receive of a payout, until the payout is in.
     receiving: Option<Loose>,
+    /// Whether the contract has made Bob's entry, and it is missing. In how many
+    /// rounds running it was gone without an Unlock.
+    missing: bool,
+    unseen: u32,
     /// Whether blocks get from this party's node into the chain.
     way: trial::Way,
     /// More NoM nodes that get this party's blocks.
@@ -754,6 +758,8 @@ impl<T: Transport> Runtime<T> {
             work_left: WORK_BUDGET,
             work_budget: WORK_BUDGET,
             receiving: None,
+            missing: false,
+            unseen: 0,
             way: trial::Way::default(),
             further: Vec::new(),
             bump_output: None,
@@ -873,6 +879,7 @@ impl<T: Transport> Runtime<T> {
                 break;
             }
         }
+        self.note_an_unseen_unlock();
         // After the actions, since it can ask a node that does not answer.
         self.deliver_again(now);
         let payouts = self
@@ -910,6 +917,24 @@ impl<T: Transport> Runtime<T> {
         match trouble {
             Some(error) => Err(error),
             None => Ok(progress),
+        }
+    }
+
+    /// Tell Bob if someone took his entry and his node shows no Unlock of it.
+    /// He may still find it with another node, as long as he can answer.
+    fn note_an_unseen_unlock(&mut self) {
+        let Some(until) = self.session().unlock_unseen_until(self.missing) else {
+            self.unseen = 0;
+            return;
+        };
+        self.unseen += 1;
+        if self.unseen >= UNSEEN_ROUNDS {
+            self.notes.push(format!(
+                "someone took our entry, and the NoM node shows no Unlock of it. That Unlock has \
+                 shown the secret which this party needs for the peer's leg. Look for it with \
+                 another node: stop `run`, and start it with the --rpc of that node, before {}",
+                crate::session::status::utc(until)
+            ));
         }
     }
 
@@ -1002,6 +1027,9 @@ impl<T: Transport> Runtime<T> {
                     if self.confirm_before_gone(leg, now)? {
                         return Ok(true);
                     }
+                }
+                if leg == LegId::Short {
+                    self.missing = entry.is_none();
                 }
                 let entry = entry.as_ref().map(EntryView::from);
                 self.record(Event::Entry { leg, id, entry }, now)
@@ -2759,10 +2787,23 @@ impl<T: Transport> Runtime<T> {
     /// A send reveals `t` whether or not it is confirmed. It counts as
     /// confirmed only with the agreement's confirmations, since a
     /// reorganization can drop it until then.
+    ///
+    /// Either source is enough, so an error in one keeps nobody from the other.
     fn scan_unlocks(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
-        let own = self.scan_unlocker(leg, id, now)?;
-        let contract = self.scan_contract(leg, id, now)?;
-        Ok(own | contract)
+        let own = self.scan_unlocker(leg, id, now);
+        if own.as_ref().is_err_and(|error| !error.is_transient()) {
+            return own;
+        }
+        match (own, self.scan_contract(leg, id, now)) {
+            (Ok(own), Ok(contract)) => Ok(own | contract),
+            (Err(error), Ok(true)) | (Ok(true), Err(error)) if error.is_transient() => {
+                self.notes.push(format!(
+                    "one of two searches for the Unlock failed: {error}"
+                ));
+                Ok(true)
+            }
+            (_, Err(error)) | (Err(error), _) => Err(error),
+        }
     }
 
     fn scan_unlocker(&mut self, leg: LegId, id: Hash, now: i64) -> Result<bool, RuntimeError> {
@@ -3249,6 +3290,10 @@ impl<T: Transport> Runtime<T> {
         Ok(true)
     }
 }
+
+/// After so many rounds without an Unlock of Bob's entry, which is gone, he
+/// reads of it. His node may have failed in one round.
+const UNSEEN_ROUNDS: u32 = 3;
 
 /// Seconds between two deliveries of every journaled message.
 pub(crate) const REDELIVER_AFTER: i64 = 60;
