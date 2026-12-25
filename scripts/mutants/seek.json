@@ -1,0 +1,135 @@
+{
+ "stages": [
+  "--lib -- world::unseen",
+  "--lib -- seek::tests",
+  "--lib -- world::"
+ ],
+ "mutants": [
+  {
+   "id": "SK1 an Unlock that the node hides goes unsaid",
+   "file": "src/runtime/seek.rs",
+   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
+   "new": "        if !awaited.gone && since(from) >= PATIENCE {\n"
+  },
+  {
+   "id": "SK2 a node that is down for long goes unsaid",
+   "file": "src/runtime/seek.rs",
+   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
+   "new": "        if awaited.gone {\n"
+  },
+  {
+   "id": "SK3 a short stop of the node told at once",
+   "file": "src/runtime/seek.rs",
+   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
+   "new": "        if awaited.gone || since(from) >= Duration::ZERO {\n"
+  },
+  {
+   "id": "SK4 an entry that Bob never saw goes unsaid",
+   "file": "src/runtime.rs",
+   "old": "                    self.search.missing = entry.is_none();\n",
+   "new": ""
+  },
+  {
+   "id": "SK5 a node that is cut off taken for a good one",
+   "file": "src/runtime/seek.rs",
+   "old": "        if !awaited.gone && complete && self.follows_the_chain(now) {\n",
+   "new": "        if !awaited.gone && complete {\n"
+  },
+  {
+   "id": "SK6 a search that never goes back",
+   "file": "src/runtime.rs",
+   "old": "        let back = self.search.back == Some(true);\n",
+   "new": "        let back = false;\n"
+  },
+  {
+   "id": "SK7 no further node asked",
+   "file": "src/runtime/seek.rs",
+   "old": "        if self.further.is_empty() || self.search.asked.is_some_and(lately) {\n",
+   "new": "        if true || self.search.asked.is_some_and(lately) {\n"
+  },
+  {
+   "id": "SK8 a further node that is asked only whether the entry was made",
+   "file": "src/runtime/seek.rs",
+   "old": "            found.extend(send.and_then(|send| shown_unlock(leg, id, &send)));\n",
+   "new": "            found.extend(send.and_then(|_| None::<Event>));\n"
+  },
+  {
+   "id": "SK9 a time that is over told as one to come",
+   "file": "src/runtime/seek.rs",
+   "old": "            Terms::V1b(_) if now >= until => format!(\n",
+   "new": "            Terms::V1b(_) if false => format!(\n"
+  },
+  {
+   "id": "SK10 a hopeless search still told",
+   "file": "src/runtime/seek.rs",
+   "old": "            Terms::V1a(_) if now >= until => return,\n",
+   "new": ""
+  },
+  {
+   "id": "SK11 a leg that someone else took for the party told as a loss",
+   "file": "src/runtime/seek.rs",
+   "old": "            paid => Ok(!paid?),\n",
+   "new": "            _ => Ok(true),\n"
+  },
+  {
+   "id": "SK12 no end while the node cannot show whether the party was paid",
+   "file": "src/runtime/seek.rs",
+   "old": "error.is_transient() && since(from) >= UNLISTED_FOR => Ok(true)",
+   "new": "error.is_transient() && since(from) >= Duration::MAX => Ok(true)"
+  },
+  {
+   "id": "SK13 v1a's time told as the contract does not take it",
+   "file": "src/session/v1a.rs",
+   "old": "                until: self.agreement.long.expiry,\n",
+   "new": "                until: self.agreement.bob_unlock_until(),\n"
+  },
+  {
+   "id": "SK14 a call from outside in any form",
+   "file": "src/runtime/seek.rs",
+   "old": "    (canonical.ok()? == *data).then_some(event)\n",
+   "new": "    canonical.ok().map(|_| event)\n"
+  },
+  {
+   "id": "SK15 a confirmation from outside that counts",
+   "file": "src/runtime/seek.rs",
+   "old": "    *confirmed_at = None;\n",
+   "new": "    _ = confirmed_at;\n"
+  },
+  {
+   "id": "SK16 a list from outside as long as it comes",
+   "file": "src/runtime/seek.rs",
+   "old": "                .take(SCAN_PAGE as usize)\n",
+   "new": ""
+  },
+  {
+   "id": "SK17 an Unlock awaited only once the Create is known to be confirmed",
+   "file": "src/session/v1a.rs",
+   "old": "        self.create.hash.is_some() && !self.refused(expiry) && self.reclaim_executed != Some(true)\n",
+   "new": "        self.create.confirmed_before(expiry) && self.reclaim_executed != Some(true)\n"
+  },
+  {
+   "id": "SK18 a minute's wait although the entry is gone",
+   "file": "src/runtime/seek.rs",
+   "old": "since(at) < AGAIN && was_gone == gone;",
+   "new": "since(at) < AGAIN && (was_gone || true);"
+  },
+  {
+   "id": "SK19 an Unlock that goes with the next page",
+   "file": "src/runtime/seek.rs",
+   "old": "            Err(error) if found.is_empty() => Err(error.into()),\n",
+   "new": "            Err(error) => Err(error.into()),\n"
+  },
+  {
+   "id": "SK20 a page that fails holds up the search for good",
+   "file": "src/runtime/seek.rs",
+   "old": "                    if sought.failed {\n",
+   "new": "                    if false {\n"
+  },
+  {
+   "id": "SK21 a search that never begins again",
+   "file": "src/runtime/seek.rs",
+   "old": "            let Some(next) = above.filter(|_| is_full) else {\n                return Ok(());\n",
+   "new": "            let Some(next) = above.filter(|_| is_full) else {\n                self.sought = Some(sought);\n                return Ok(());\n"
+  }
+ ]
+}

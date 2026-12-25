@@ -304,6 +304,8 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
     );
     let what = if run.noted(role, unseen::NOTE) {
         "reads of an Unlock that it did not miss"
+    } else if run.processes[role as usize].lost != (own.unlocked > peer.unlocked) {
+        "is wrong about a loss"
     } else if own.unlocked + own.reclaimed + own.open > 1 {
         "locked funds twice"
     } else if own.unlocked > peer.unlocked && !careless {

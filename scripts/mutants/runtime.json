@@ -787,19 +787,7 @@
    "new": "                    .filter(|send| send.hash == from);\n"
   },
   {
-   "id": "RG131 an Unlock that the node hides goes unsaid",
-   "file": "src/runtime.rs",
-   "old": "        if self.unseen >= UNSEEN_ROUNDS {\n",
-   "new": "        if self.unseen >= u32::MAX {\n"
-  },
-  {
-   "id": "RG132 an entry that Bob never saw goes unsaid",
-   "file": "src/runtime.rs",
-   "old": "                    self.missing = entry.is_none();\n",
-   "new": ""
-  },
-  {
-   "id": "RG133 one failed search for the Unlock that ends both",
+   "id": "RG131 one failed search for the Unlock that ends both",
    "file": "src/runtime.rs",
    "old": "        if own.as_ref().is_err_and(|error| !error.is_transient()) {\n",
    "new": "        if own.is_err() {\n"

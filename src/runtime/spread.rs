@@ -7,13 +7,15 @@
 //! the party's own node to these nodes too. It is enough if one of them has a
 //! pillar for a peer.
 //!
-//! They are trusted with nothing. What the engine knows of the chain comes from
+//! They are trusted with nothing. Bob may ask them for an Unlock that his own
+//! node does not show ([`seek`](super::seek)), and checks what they say. What else
+//! the engine knows of the chain comes from
 //! the party's own node alone. A block goes to them only once that node has it,
 //! and has given it to its own peers, so `t` is out no sooner than without them.
 
 use std::time::{Duration, Instant};
 
-use super::{Runtime, RuntimeError, Transport, clock, nodes, since};
+use super::{Runtime, RuntimeError, Transport, clock, nodes, seek::Sought, since};
 use crate::{
     http::Limits,
     nom::{
@@ -43,7 +45,7 @@ const REFUSALS: usize = 8;
 
 /// One of these nodes.
 pub(super) struct Further {
-    node: NomClient,
+    pub(super) node: NomClient,
     /// Whether it is on the agreed chain, once it has said so.
     fits: Option<bool>,
     /// When it last did not answer in time.
@@ -54,6 +56,8 @@ pub(super) struct Further {
     refused: Vec<Hash>,
     /// How long its answers took since a moment less than a minute ago.
     took: (Instant, Duration),
+    /// Where the last question for an Unlock stopped, if not at the end.
+    pub(super) sought: Option<Sought>,
 }
 
 impl Further {
@@ -65,11 +69,12 @@ impl Further {
             taken: Vec::new(),
             refused: Vec::new(),
             took: (clock(), Duration::ZERO),
+            sought: None,
         }
     }
 
     /// Whether it is on the agreed chain. One that is not is an error once.
-    fn fits(&mut self, terms: &Terms) -> Result<bool, RuntimeError> {
+    pub(super) fn fits(&mut self, terms: &Terms) -> Result<bool, RuntimeError> {
         if let Some(fits) = self.fits {
             return Ok(fits);
         }
@@ -79,6 +84,11 @@ impl Further {
             _ => self.fits = Some(checked.is_ok()),
         }
         checked.map(|()| true)
+    }
+
+    /// Whether it did not take a block lately, or too slowly.
+    pub(super) fn is_left_alone(&self) -> bool {
+        self.silent.is_some_and(|at| since(at) < AGAIN)
     }
 
     /// Give it `block`, unless it has it or is left alone.
@@ -92,7 +102,7 @@ impl Further {
         let lately = |at: &Instant| since(*at) < AGAIN;
         self.taken.retain(|(_, at)| lately(at));
         let has = self.taken.iter().any(|(taken, _)| *taken == hash);
-        if has || self.silent.as_ref().is_some_and(lately) || !self.fits(terms)? {
+        if has || self.is_left_alone() || !self.fits(terms)? {
             return Ok(());
         }
         let given = self.node.publish_raw(block);

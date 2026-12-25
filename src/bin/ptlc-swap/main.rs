@@ -26,8 +26,9 @@
 //!
 //! With `--also-rpc`, every block of the party that waits for a momentum goes
 //! to these NoM nodes too, up to four. A node hands a block only to its own
-//! peers, so one node with a pillar among them is enough. All that the party
-//! asks them is which chain they are on.
+//! peers, so one node with a pillar among them is enough. The party asks them
+//! which chain they are on, and Bob asks them for the peer's Unlock if his own
+//! node does not show it.
 //!
 //! With `--passphrase-file P`, `keygen` seals the keystore with the first
 //! line of P, and `card`, `offer`, `accept` and `run` open it with that
@@ -96,7 +97,7 @@ use ptlc_swap_engine::{
         tcp::TcpTransport,
     },
     session::{
-        Intent, Role, Summary,
+        Intent, Role,
         agreement::{
             Agreement, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, Leg, NomLeg,
             Party, Terms, Timing, VERSION,
@@ -1048,7 +1049,7 @@ fn run(options: &Options) -> Result<(), Failure> {
                     last = state;
                 }
                 if progress.finished() {
-                    return ended(&progress.summary, role);
+                    return ended(progress.loss);
                 }
             }
             // A node may be restarting, or fused plasma may be recharging;
@@ -1074,8 +1075,8 @@ fn run(options: &Options) -> Result<(), Failure> {
 
 /// What `run` ends with. A loss is a failure, also for whoever reads only the
 /// exit status.
-fn ended(summary: &Summary, role: Role) -> Result<(), Failure> {
-    match summary.is_loss(role) {
+fn ended(loss: bool) -> Result<(), Failure> {
+    match loss {
         true => Err(format!("the swap is over, and {LOSS}")),
         false => Ok(()),
     }
@@ -1668,25 +1669,10 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
-    /// `run` fails if the party paid and was not paid, and only then.
     #[test]
     fn a_loss_is_a_failure() {
-        use ptlc_swap_engine::session::LegEnd::{self, *};
-
-        let ends = |long: LegEnd, short: LegEnd, role| {
-            let done = true;
-            ended(&Summary { long, short, done }, role)
-        };
-        for other in [NotFunded, LeftOpen, Reclaimed] {
-            assert!(ends(Redeemed, other, Role::Alice).is_err());
-            assert!(ends(other, Redeemed, Role::Bob).is_err());
-            assert_eq!(ends(other, Redeemed, Role::Alice), Ok(()));
-            assert_eq!(ends(Redeemed, other, Role::Bob), Ok(()));
-            assert_eq!(ends(other, Reclaimed, Role::Bob), Ok(()));
-        }
-        for role in [Role::Alice, Role::Bob] {
-            assert_eq!(ends(Redeemed, Redeemed, role), Ok(()));
-        }
+        assert!(ended(true).unwrap_err().contains(LOSS));
+        assert_eq!(ended(false), Ok(()));
     }
 
     /// The peer writes its card. One that cannot be read is quoted in the

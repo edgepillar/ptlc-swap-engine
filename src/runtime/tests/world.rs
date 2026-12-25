@@ -20,6 +20,7 @@ mod offer;
 mod replayed;
 mod rogue;
 mod trial;
+mod unlisted;
 mod unseen;
 mod v1a;
 mod v1b;
@@ -155,6 +156,13 @@ enum More {
     Refuses(i64),
     /// It takes none either, and says so with [`FORGED`].
     Forges,
+    /// It adds so many bytes to each Unlock that it shows.
+    Pads(usize),
+    /// Each list that begins at one of these heights fails.
+    Fails(u64, u64),
+    /// Each list that it gives is full of false Unlocks of this entry, so many,
+    /// and it says that the contract is as high as can be.
+    Floods(usize, Hash),
 }
 
 /// What a node answers that wants to be taken for the party's own program.
@@ -291,6 +299,8 @@ struct World {
     /// Whose own node does not list the blocks of these accounts. It still gives
     /// one at a time.
     hides: Option<(Role, Vec<Address>)>,
+    /// Whose own node cannot list what waits for an account.
+    lists_nothing: Option<Role>,
     /// Whether Alice's first Unlock went out less than `confirm` before the
     /// expiry.
     shown_late: bool,
@@ -852,7 +862,12 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
                 return Err(HttpError::Connect(io::ErrorKind::TimedOut.into()));
             }
             More::Slow(takes) | More::Refuses(takes) => at.pass(takes),
-            More::Fine | More::Elsewhere | More::Forges => {}
+            More::Fine
+            | More::Elsewhere
+            | More::Forges
+            | More::Pads(_)
+            | More::Fails(..)
+            | More::Floods(..) => {}
         }
     }
     if at.rng.one_in(loses) {
@@ -861,6 +876,12 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
     let params = &request["params"];
     let gives = chain == "more" && method == "ledger.publishRawTransaction";
     let refusal = match at.more {
+        More::Fails(from, to) if chain == "more" && method == "ledger.getAccountBlocksByHeight" => {
+            let begins = params[1].as_u64().unwrap();
+            (from..to)
+                .contains(&begins)
+                .then(|| (-32_000, "no such blocks".to_owned()))
+        }
         More::Refuses(_) if gives => Some((-32_601, "not here".to_owned())),
         More::Forges if gives => Some((-32_000, format!("{FORGED}{}", "x".repeat(1 << 20)))),
         _ => None,
@@ -871,6 +892,12 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
             let mut hidden = accounts.iter().map(encode::address);
             let hides = hidden.any(|account| params[0] == json!(account));
             hides.then(|| (-32_000, "no such blocks".to_owned()))
+        }
+        _ if at.lists_nothing == Some(role)
+            && chain == "nom"
+            && method == "ledger.getUnreceivedBlocksByAddress" =>
+        {
+            Some((-32_000, "no such list".to_owned()))
         }
         _ => refusal,
     };
@@ -888,6 +915,9 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
             head["chainIdentifier"] = json!(nom::CHAIN + 1);
             head
         }),
+        ("more", More::Pads(_) | More::Floods(..), _) => {
+            outcome.map(|answer| unseen::twisted(at.more, method, answer))
+        }
         _ => outcome,
     };
     if outcome.is_ok() && matches!(method, "sendrawtransaction" | "submitpackage") {
@@ -995,6 +1025,8 @@ struct Process {
     /// What the runtime said when it was done, and when that was.
     finished: Option<Summary>,
     finished_at: i64,
+    /// Whether it said that it has lost.
+    lost: bool,
     /// What it relied on then although a branch could still take it away.
     not_final: Option<&'static str>,
     /// What the last round came to.
@@ -1078,6 +1110,7 @@ impl Run {
             more: More::Fine,
             asked: 0,
             hides: None,
+            lists_nothing: None,
             shown_late: false,
             witness: None,
             unlocked_by_other: false,
@@ -1102,6 +1135,7 @@ impl Run {
                 next: start + 1_000 * index,
                 finished: None,
                 finished_at: 0,
+                lost: false,
                 not_final: None,
                 last: String::new(),
                 notes: Vec::new(),
@@ -1198,6 +1232,7 @@ impl Run {
                     world.tell(|| format!("{role:?} is done: {}", progress.summary));
                     process.finished = Some(progress.summary);
                     process.finished_at = world.now();
+                    process.lost = progress.loss;
                     process.not_final = world.not_final(role);
                     return;
                 }

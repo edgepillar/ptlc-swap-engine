@@ -19,7 +19,7 @@
 //! for each PTLC contract receive the scenario caused; see
 //! [`contract_rules_hold`].
 //!
-//! Five scenarios keep nodes apart and join them again; see [`Split`]. They use
+//! Six scenarios keep nodes apart and join them again; see [`Split`]. They use
 //! `docker`, and expect the containers of the upstream devnet. Two fill the
 //! momentums; see [`Flood`]. The price of plasma that they leave falls by a
 //! twentieth with each momentum.
@@ -1471,6 +1471,84 @@ fn a_second_node_gets_the_blocks_to_the_pillars() {
     let peers = ask(NODES[3], "stats.networkInfo")["numPeers"].take();
     assert_eq!(peers, 1, "their node found a pillar again");
     drop(split);
+    assert!(contract_rules_hold(contract_from) >= 2);
+}
+
+/// Bob's node is cut off from all others right after he has told Alice of his
+/// entry. She unlocks it with a node of her own, and he does not see that. He
+/// takes `t` from a second node, which he does not trust, and gives his own
+/// Unlock to it. It is confirmed while his node still knows nothing of all this.
+#[test]
+#[ignore = "splits a local go-zenon devnet; see the module documentation"]
+fn a_second_node_shows_bob_the_unlock() {
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
+    let contract_from = contract_height();
+    let mut swap = propose_with(Windows {
+        short_after: 720,
+        long_after_short: 600,
+        ..Windows::default()
+    });
+    let mut bob = fund_both(&mut swap);
+    let elsewhere = Forward::to(NODES[0]);
+    let second = Forward::to(NODES[4]);
+    let node = |forward: &Forward| NomClient::new(&forward.url, spread::LIMITS).unwrap();
+    // The old runtime holds the session until it is gone.
+    drop(swap.alice);
+    swap.alice = Runtime::new(
+        SessionJournal::open(&swap.alice_directory).unwrap(),
+        Keystore::open(&swap.alice_directory).unwrap(),
+        node(&elsewhere),
+        None,
+        Mailbox::open(&swap.mailbox, Role::Alice).unwrap(),
+        unix_now(),
+    )
+    .unwrap();
+    bob.also_send_to(vec![node(&second)]).unwrap();
+    assert_eq!(bob.take_notes(), Vec::<String>::new());
+
+    let split = Split::between(vec![(0, 3), (1, 3), (2, 3), (3, 4)]);
+    let latest = swap.agreement.long.expiry - 60;
+    let mut alice = None;
+    while !alice.is_some_and(|progress: Progress| progress.finished()) {
+        assert!(unix_now() < latest, "Alice did not finish in time");
+        alice = attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    let shown = "bob: further NoM node 1 has shown the peer's Unlock";
+    while noted(shown).is_none() || noted("bob: prepared UnlockLong").is_none() {
+        assert!(
+            unix_now() < latest,
+            "Bob did not learn of the Unlock in time"
+        );
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    // The others have it in a momentum, and his node does not know.
+    let own = swap.agreement.bob.account;
+    let confirmed = |client: &NomClient| {
+        let top = client.frontier_account_block(&own).unwrap().unwrap();
+        top.confirmation.map(|_| top.height)
+    };
+    let before = confirmed(&client());
+    assert_eq!(before, None, "his node confirmed the Unlock by itself");
+    let others = node(&second);
+    while confirmed(&others).is_none() {
+        assert!(
+            unix_now() < latest,
+            "Bob's Unlock was not confirmed in time"
+        );
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    assert_eq!(confirmed(&client()), None);
+    drop(split);
+
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert!(!alice.loss && !bob.loss);
     assert!(contract_rules_hold(contract_from) >= 2);
 }
 

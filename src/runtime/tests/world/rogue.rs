@@ -1283,6 +1283,8 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
     };
     let what = if run.noted(role, unseen::NOTE) {
         "reads of an Unlock that it did not miss"
+    } else if process.lost != (end == LegEnd::Redeemed && !got) {
+        "is wrong about a loss"
     } else if end == LegEnd::Redeemed && !got {
         "paid and got nothing"
     } else if end == LegEnd::Open {
