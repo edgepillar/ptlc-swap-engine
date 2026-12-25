@@ -5,6 +5,7 @@ use std::{
 };
 
 use super::*;
+use crate::session::tests::Rng;
 
 /// Yields its input in small pieces to exercise incremental parsing.
 struct Trickle<'a>(&'a [u8], usize);
@@ -215,6 +216,85 @@ fn enforces_the_body_limit_in_every_framing() {
         parse_ok(b"HTTP/1.1 200 OK\r\n\r\nhell", 4),
         ok(200, b"hell")
     );
+}
+
+/// A node that is trusted with nothing (`--also-rpc`) can answer with any
+/// bytes. They give a response within the limit or an error, the same in one
+/// piece as in many ([`parse`]), and never stop the program.
+#[test]
+fn any_bytes_give_a_response_or_an_error() {
+    const LIMIT: usize = 64;
+    let lines: &[&[u8]] = &[
+        b"HTTP/1.1 200 OK",
+        b"HTTP/1.1 200",
+        b"HTTP/1.0 500 ",
+        b"HTTP/1.1 100 Continue",
+        b"HTTP/1.1 204 No Content",
+        b"HTTP/1.1 2000",
+        b"Content-Length: 5",
+        b"content-length:\t64 ",
+        b"Content-Length: 65",
+        b"Content-Length: 99999999999999999999",
+        b"Content-Length: 18446744073709551615",
+        b"Content-Length: +5",
+        b"Transfer-Encoding: chunked",
+        b"transfer-encoding: CHUNKED",
+        b"Transfer-Encoding: gzip",
+        b"A: b",
+        b": b",
+        b"no colon",
+        b"5",
+        b"5;a=b",
+        b"40",
+        b"41",
+        b"0",
+        b"00000000",
+        b"ffffffff",
+        b"fffffffff",
+        b"hello",
+        b"\xff\xfe",
+        b"",
+        b"",
+    ];
+    let whole: [&[u8]; 4] = [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nA: b\r\n\r\nhello",
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+    ];
+    let breaks: &[&[u8]] = &[
+        b"\r\n", b"\r\n", b"\r\n", b"\r\n", b"\r\n", b"\n", b"\r", b"",
+    ];
+    let (mut read, mut refused) = (0, 0);
+    for seed in 1..=20_000 {
+        let mut rng = Rng::new(seed);
+        let mut pick = |of: usize| (rng.next() % of as u64) as usize;
+        // A sound response half of the time, before one of its bytes changes.
+        let mut raw = match pick(8) {
+            0 => Vec::new(),
+            1..4 => [lines[pick(5)], b"\r\n"].concat(),
+            other => whole[other - 4].to_vec(),
+        };
+        if pick(2) == 0 {
+            for _ in 0..pick(9) {
+                raw.extend(lines[pick(lines.len())]);
+                raw.extend(breaks[pick(breaks.len())]);
+            }
+        }
+        if pick(2) == 0 && !raw.is_empty() {
+            let at = pick(raw.len());
+            raw[at] = pick(256) as u8;
+        }
+        match parse(&raw, LIMIT) {
+            Ok(response) => {
+                assert!(response.body.len() <= LIMIT, "seed {seed}");
+                assert!((0..1_000).contains(&response.status), "seed {seed}");
+                read += 1;
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(read > 1_000 && refused > 1_000, "{read} {refused}");
 }
 
 #[test]

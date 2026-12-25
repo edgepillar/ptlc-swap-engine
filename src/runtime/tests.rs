@@ -1990,7 +1990,7 @@ mod fake_node {
     mod climb;
     mod compared;
     pub(super) mod core;
-    mod damaged;
+    pub(super) mod damaged;
     mod dropped;
     mod funding;
     mod outage;
