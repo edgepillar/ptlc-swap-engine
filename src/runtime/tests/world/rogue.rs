@@ -4,7 +4,8 @@
 //! It sees every block and message as soon as a node has it, pays any price,
 //! and keeps to no deadline. It funds what was not agreed, says what is not
 //! so, unlocks in the last second, takes back what it paid with, and pays its
-//! peer with coins that nobody asked for. What it does follows from the seed.
+//! peer with coins that nobody asked for. It may make some of the momentums and
+//! blocks, and write the terms (`offer`). What it does follows from the seed.
 //! The other party runs the engine, and has all the troubles of the world
 //! besides. However the swap ends, that party must not have paid for nothing.
 
@@ -44,7 +45,8 @@ enum BadEntry {
 enum BadWord {
     /// Another entry, or another output of the funding.
     Entry,
-    /// A pre-signature with one bit changed, or for another entry.
+    /// A pre-signature with one bit changed, or for another entry, or
+    /// everything for another funding of the same output.
     Signature,
     Elsewhere,
     /// Another funding, or another claim.
@@ -63,6 +65,15 @@ enum BadFunding {
     Spent,
 }
 
+/// What a claim pays with its child, if not far more than any block asks.
+#[derive(Clone, Copy, Debug)]
+enum BadFee {
+    /// The agreed fee, and no child.
+    Agreed,
+    /// Much, for a child so large that it is little for each byte.
+    Heavy,
+}
+
 /// What the rogue does other than agreed. The rest is in its times.
 #[derive(Debug)]
 struct Ways {
@@ -77,6 +88,8 @@ struct Ways {
     /// as a branch that lost has taken the funding with it.
     takes_back: Option<i64>,
     pounces: bool,
+    /// What it spends the coin for then is the same output once more.
+    again: bool,
     /// It gives up out loud, so many seconds after the beginning.
     aborts: Option<i64>,
     /// Someone else sends its Unlock.
@@ -94,6 +107,31 @@ struct Ways {
     gifts: usize,
     /// It unlocks and claims nothing, and takes nothing back.
     leaves: bool,
+    /// It is the first pillar, and leaves out what the peer sends.
+    pillar: bool,
+    /// Only that pillar gets its Unlock, so nobody sees it before a momentum has
+    /// it.
+    hides: bool,
+    /// One block in so many is its own, and leaves out what the peer sends.
+    mines: Option<u64>,
+    /// So many seconds after the beginning, every block begins to say that it is
+    /// two hours later.
+    ahead: Option<i64>,
+    /// As v1b's Bob, it claims for a price that keeps the claim waiting.
+    cheap: Option<BadFee>,
+    /// It has written the terms, and unlocks when they leave its peer the least
+    /// time.
+    wrote: bool,
+    /// Its pillar takes blocks that the peer has replaced, builds beside
+    /// momentums that have one, or makes none.
+    hoards: bool,
+    forks: bool,
+    idles: bool,
+    /// One block of its own in so many takes the place of one that has something
+    /// of the peer.
+    undoes: Option<u64>,
+    /// As v1b's Alice, she sends an Unlock that gets in before Bob's Create.
+    early: bool,
 }
 
 pub(super) struct Rogue {
@@ -121,6 +159,7 @@ pub(super) struct Rogue {
     given: usize,
     copied: bool,
     decoyed: bool,
+    was_early: bool,
 }
 
 fn maybe<T>(rng: &mut Rng, one_in: u64, some: impl FnOnce(&mut Rng) -> T) -> Option<T> {
@@ -128,7 +167,7 @@ fn maybe<T>(rng: &mut Rng, one_in: u64, some: impl FnOnce(&mut Rng) -> T) -> Opt
 }
 
 impl Ways {
-    fn new(rng: &mut Rng) -> Self {
+    fn new(rng: &mut Rng, wrote: bool) -> Self {
         Self {
             entry: maybe(rng, 5, |rng| match rng.range(0, 5) {
                 0 => BadEntry::Amount([-1, 1][rng.range(0, 1) as usize]),
@@ -163,6 +202,24 @@ impl Ways {
             decoys: rng.one_in(6),
             gifts: maybe(rng, 6, |rng| rng.range(1, 4) as usize).unwrap_or(0),
             leaves: rng.one_in(12),
+            again: rng.one_in(2),
+            pillar: rng.one_in(3),
+            hides: rng.one_in(2),
+            mines: maybe(rng, 3, |rng| rng.range(3, 6) as u64),
+            ahead: match wrote {
+                true => Some(rng.range(0, 3_600)),
+                false => maybe(rng, 3, |rng| rng.range(0, 24 * 3_600)),
+            },
+            wrote,
+            cheap: maybe(rng, 4, |rng| match rng.one_in(2) {
+                true => BadFee::Agreed,
+                false => BadFee::Heavy,
+            }),
+            hoards: rng.one_in(2),
+            forks: rng.one_in(3),
+            idles: rng.one_in(8),
+            undoes: maybe(rng, 3, |rng| rng.range(2, 6) as u64),
+            early: rng.one_in(4),
         }
     }
 
@@ -173,13 +230,53 @@ impl Ways {
 }
 
 impl Rogue {
-    pub(super) fn new(world: &mut World, role: Role, seed: u64) -> Self {
+    /// `wrote` says that the terms are its own.
+    pub(super) fn new(world: &mut World, role: Role, seed: u64, wrote: bool) -> Self {
         let mut rng = Rng::new(seed ^ 0x0bad);
         let keys = Keystore::open(&world.party(role).folder).unwrap();
         let alice = Keystore::open(&world.party(Role::Alice).folder).unwrap();
         world.nom.fused.insert(keys.account().address(), 10_000_000);
-        let ways = Ways::new(&mut rng);
+        let ways = Ways::new(&mut rng, wrote);
         world.tell(|| format!("{role:?} is a rogue: {ways:?}"));
+        let clocks = world.plan.ahead;
+        let (terms, near) = (world.plan.terms.clone(), world.plan.near);
+        world.tell(|| match &terms {
+            Terms::V1a(agreement) => format!(
+                "{} confirmations, {:?}, {} s to answer; clocks {clocks:?} s ahead, near {near:?}",
+                agreement.confirmations,
+                agreement.timing,
+                agreement.long.expiry - agreement.short.expiry
+            ),
+            Terms::V1b(agreement) => format!(
+                "{} confirmations, {:?}; clocks {clocks:?} s ahead, near {near:?}",
+                agreement.confirmations, agreement.timing
+            ),
+        });
+        if ways.pillar {
+            world.nom.shuns = Some(world.party(role.peer()).account);
+            world.nom.hoards = ways.hoards;
+            world.nom.forks = ways.forks && world.plan.pillars > 2;
+            world.nom.idles = ways.idles && world.plan.pillars > 2;
+            // No party can swap through a pillar of the peer alone.
+            if world.pillars_near(role.peer()) == [0] {
+                world.plan.near[role.peer() as usize] = 2;
+                world.link();
+            }
+        }
+        if let (Terms::V1b(agreement), Some(bitcoin)) = (&world.plan.terms, &mut world.bitcoin) {
+            let leg = &agreement.bitcoin;
+            let funding = v1b::funding(agreement).output[0].script_pubkey.clone();
+            let peers = match role.peer() {
+                Role::Alice => vec![p2tr(&leg.alice_output_key), funding],
+                Role::Bob => vec![p2tr(&leg.bob_output_key)],
+            };
+            bitcoin.shuns = ways.mines.map(|one_in| (one_in, peers));
+            if leg.confirmations > 1 {
+                bitcoin.undoes = ways.undoes.unwrap_or(NEVER);
+            }
+            bitcoin.odd_times = ways.undoes.is_none() && ways.mines.is_some();
+            bitcoin.ahead_from = ways.ahead.map_or(i64::MAX, |after| START + after);
+        }
         Self {
             role,
             secret: alice.adaptor_secret().unwrap(),
@@ -199,6 +296,7 @@ impl Rogue {
             given: 0,
             copied: false,
             decoyed: false,
+            was_early: false,
         }
     }
 
@@ -214,6 +312,9 @@ impl Rogue {
             match step {
                 "tell" if waits => return until + rng.range(-240, -5),
                 "unlock" if waits => return until + rng.range(-60, -5),
+                "unlock" if self.ways.wrote && !rng.one_in(3) => {
+                    return until + rng.range(-25, -1);
+                }
                 _ => {}
             }
             match rng.range(0, 9) {
@@ -453,6 +554,16 @@ impl Rogue {
             false => abi::unlock(entry, point_type, &witness),
         };
         world.tell(|| format!("the rogue unlocks {}", encode_short(entry)));
+        if self.ways.pillar && self.ways.hides {
+            let user = if proxy {
+                &stranger
+            } else {
+                self.keys.account()
+            };
+            world.nom.hands(0, user, &data.unwrap(), 1);
+            world.happened("only the rogue's pillar got an Unlock");
+            return;
+        }
         self.call(world, proxy, (ZNN, 0), data.unwrap());
     }
 
@@ -519,6 +630,31 @@ impl Rogue {
         // From now on her Unlock is due, and someone else sends it.
         self.ways.by_proxy = true;
         self.due.insert("unlock", 0);
+    }
+
+    /// v1b: an Unlock that gets in no later than the Create of Bob's entry. The
+    /// contract refuses it, and Bob can read `t` in it.
+    fn unlock_early(&mut self, world: &mut World) {
+        if !self.ways.early || self.was_early || self.ways.decoys {
+            return;
+        }
+        let account = world.party(Role::Bob).account;
+        let is_his =
+            |block: &nom::Block| block.account == account && block.data.starts_with(&abi::CREATE);
+        let Some(create) = world.nom.finds_a_call(is_his) else {
+            return;
+        };
+        self.was_early = true;
+        let point_type = PointType::Secp256k1Point;
+        let to = self.keys.account().address();
+        let proxy = self.ways.by_proxy;
+        let data = match proxy {
+            true => abi::proxy_unlock(&create.hash, &to, point_type, &self.scalar),
+            false => abi::unlock(&create.hash, point_type, &self.scalar),
+        };
+        if self.call(world, proxy, (ZNN, 0), data.unwrap()).is_some() {
+            world.happened("an Unlock went out as early as the Create");
+        }
     }
 
     /// Pay the peer something that nobody asked for: an entry for them that
@@ -614,6 +750,7 @@ impl Rogue {
             (Terms::V1a(agreement), role) => self.nom_turn(world, &agreement, role),
             (Terms::V1b(agreement), Role::Alice) => {
                 self.show_decoys(world);
+                self.unlock_early(world);
                 self.alice_turn(world, &agreement);
             }
             (Terms::V1b(agreement), Role::Bob) => self.bob_turn(world, &agreement),
@@ -743,7 +880,12 @@ impl Rogue {
                 let claim = self.sign_claim(agreement, &funding, &template, &pre);
                 self.spend = Some(claim);
             }
-            self.pay(world, &agreement.bitcoin.bob_output_key);
+            self.pay(world, &agreement.bitcoin.bob_output_key, self.ways.cheap);
+            let bitcoin = world.bitcoin.as_ref().unwrap();
+            let waits = !bitcoin.mined(&self.spend.as_ref().unwrap().compute_txid());
+            if waits && bitcoin.is_over(locktime) {
+                world.happened("a claim still waited when the refund opened");
+            }
         }
         self.reclaim(world, agreement.nom.expiry);
     }
@@ -768,13 +910,11 @@ impl Rogue {
         deserialize(&claim.unwrap()).unwrap()
     }
 
-    /// Hand its claim or refund to the miner, with a child that pays well.
-    fn pay(&self, world: &mut World, key: &[u8; 32]) {
+    /// Hand its claim or refund to the miner, with a child that pays `how`.
+    fn pay(&self, world: &mut World, key: &[u8; 32], how: Option<BadFee>) {
         let spend = self.spend.as_ref().unwrap();
         let value = spend.output[0].value.to_sat();
-        let mut script = vec![0x51, 32];
-        script.extend(key);
-        let child = Transaction {
+        let mut child = Transaction {
             version: spend.version,
             lock_time: ::bitcoin::absolute::LockTime::ZERO,
             input: vec![TxIn {
@@ -785,11 +925,18 @@ impl Rogue {
             }],
             output: vec![TxOut {
                 value: Amount::from_sat(value - 90_000),
-                script_pubkey: ScriptBuf::from_bytes(script),
+                script_pubkey: p2tr(key),
             }],
         };
+        if matches!(how, Some(BadFee::Heavy)) {
+            child.output.push(TxOut {
+                value: Amount::ZERO,
+                script_pubkey: ScriptBuf::from_bytes(vec![0x6a; 20_000]),
+            });
+        }
+        let child = (!matches!(how, Some(BadFee::Agreed))).then_some(&child);
         let bitcoin = world.bitcoin.as_mut().unwrap();
-        bitcoin.hand_in(spend, Some(&child));
+        bitcoin.hand_in(spend, child);
     }
 
     /// v1b: Alice, who funds bitcoin and unlocks tokens.
@@ -837,11 +984,10 @@ impl Rogue {
         }
         let bitcoin = world.bitcoin.as_mut().unwrap();
         if self.took_back {
-            let mut other = funding.clone();
-            other.output = vec![TxOut {
-                value: Amount::from_sat(agreement.bitcoin.amount_sat - 60_000),
-                script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
-            }];
+            let mut other = v1b::other_funding(agreement);
+            if !self.ways.again {
+                other.output[0].script_pubkey = ScriptBuf::from_bytes(vec![0x51]);
+            }
             bitcoin.hand_in(&other, None);
         } else if is_due {
             bitcoin.hand_in(&funding, None);
@@ -854,7 +1000,13 @@ impl Rogue {
             let mut body = (serialize(&funding), vout, template, pre_signature);
             match bad {
                 Some(BadWord::Entry) => body.1 = 1,
-                Some(BadWord::Signature | BadWord::Elsewhere) => body.3[64] ^= 1,
+                Some(BadWord::Signature) => body.3[64] ^= 1,
+                Some(BadWord::Elsewhere) => {
+                    let other = serialize(&v1b::other_funding(agreement));
+                    let signed = bitcoin_pair::pre_sign_claim(agreement, &other, key, &[0xaa; 32]);
+                    let (vout, template, pre_signature) = signed.unwrap();
+                    body = (other, vout, template, pre_signature);
+                }
                 Some(BadWord::Funding) => {
                     let last = body.0.len() - 5;
                     body.0[last] ^= 1;
@@ -881,7 +1033,15 @@ impl Rogue {
             let witness = |rogue: &Self| rogue.scalar.to_vec();
             self.unlock(world, &entry, PointType::Secp256k1Point, witness);
         }
-        if now > i64::from(agreement.bitcoin.locktime) {
+        let bitcoin = world.bitcoin.as_ref().unwrap();
+        if bitcoin.is_over(agreement.bitcoin.locktime.into()) {
+            let other = v1b::other_funding(agreement);
+            if bitcoin.mined(&other.compute_txid()) {
+                self.funding = Some(other);
+            }
+            if now < agreement.bitcoin.locktime.into() {
+                world.happened("a refund opened before its time");
+            }
             if self.spend.is_none() {
                 let funding = serialize(self.funding.as_ref().unwrap());
                 let secret = self.keys.bitcoin_secret();
@@ -890,7 +1050,7 @@ impl Rogue {
                 self.spend = refund.map(|refund| deserialize(&refund).unwrap());
             }
             if self.spend.is_some() {
-                self.pay(world, &agreement.bitcoin.alice_output_key);
+                self.pay(world, &agreement.bitcoin.alice_output_key, None);
             }
         }
     }
@@ -946,9 +1106,8 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
             (end, tokens)
         }
         (Terms::V1b(agreement), Some(bitcoin), Role::Bob) => {
-            let mut script = vec![0x51, 32];
-            script.extend(agreement.bitcoin.bob_output_key);
-            (entry, bitcoin.paid_to(&script) > 0)
+            let script = p2tr(&agreement.bitcoin.bob_output_key);
+            (entry, bitcoin.paid_to(script.as_bytes()) > 0)
         }
         _ => (entry, tokens),
     };
@@ -980,6 +1139,37 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
         }
         _ => true,
     };
+    // Each token that it paid is in a leg that ended, and each that it got came
+    // from one. Gifts are more.
+    let (gives, gets) = match (&world.plan.terms, role) {
+        (Terms::V1a(a), Role::Alice) => (Some(&a.long), Some(&a.short)),
+        (Terms::V1a(a), Role::Bob) => (Some(&a.short), Some(&a.long)),
+        _ => (None, None),
+    };
+    let has_its_tokens = !world.gifts.is_empty()
+        || match (gives, gets, &world.plan.terms) {
+            (Some(gives), Some(gets), _) => {
+                let paid = if end == LegEnd::Redeemed {
+                    gives.amount as i128
+                } else {
+                    0
+                };
+                let won = if got { gets.amount as i128 } else { 0 };
+                world.nom.change(&account, gives.token) == -paid
+                    && world.nom.change(&account, gets.token) >= won
+            }
+            (_, _, Terms::V1b(agreement)) => {
+                let amount = agreement.nom.amount as i128;
+                let should = match role {
+                    Role::Alice if tokens => amount,
+                    Role::Bob if entry == LegEnd::Redeemed => -amount,
+                    _ => 0,
+                };
+                let change = world.nom.change(&account, agreement.nom.token);
+                change == should || role == Role::Alice && change > should
+            }
+            _ => true,
+        };
     let what = if end == LegEnd::Redeemed && !got {
         "paid and got nothing"
     } else if end == LegEnd::Open {
@@ -988,8 +1178,11 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
         "is not done"
     } else if leaves_a_payout {
         "left a payout"
-    } else if told != Some(end) || says_it_got != got && !copied {
+    } else if told != Some(end) || says_it_got && !got || got && !says_it_got && !copied {
+        // The copy excuses only that it takes a leg that it got for reclaimed.
         "tells it wrong"
+    } else if !has_its_tokens {
+        "has other tokens than it should"
     } else if !is_valid {
         "took a spend that no node takes"
     } else if world.late_unlock(role) > 0 {
@@ -1028,11 +1221,25 @@ fn hits(trouble: &mut Trouble, role: Role) {
     }
 }
 
+/// Draws the terms that both parties have in mind.
+type Draw = fn(&mut Rng, [&Keystore; 2]) -> Terms;
+/// Makes the plan of a swap with the terms, for the network that both had in
+/// mind.
+type PlanFor = fn(&mut Rng, &Terms, &Terms) -> Plan;
+
 /// Run the swap of `seed` between the engine and a rogue.
-fn swap(seed: u64, story: bool, plan: fn(&mut Rng, [&Keystore; 2]) -> Plan) -> Outcome {
+fn swap(seed: u64, story: bool, terms: Draw, plan: PlanFor) -> Outcome {
     let role = PARTIES[(seed % 2) as usize];
+    let (mut refused, mut twisted) = (Vec::new(), false);
     let mut run = Run::new(seed, story, |rng, keys| {
-        let mut plan = plan(rng, keys);
+        let asked = terms(rng, keys);
+        let mut offered = asked.clone();
+        let mut own = Rng::new(seed ^ 0x0ffe);
+        if role == Role::Alice && own.one_in(2) {
+            (offered, refused) = offer::haggle(&mut own, &asked);
+            twisted = offered != asked;
+        }
+        let mut plan = plan(rng, &offered, &asked);
         // The rogue is always there. The other one is, too, when it has to be.
         if plan.careless[role.peer() as usize] {
             plan.away[role.peer() as usize] = None;
@@ -1047,7 +1254,13 @@ fn swap(seed: u64, story: bool, plan: fn(&mut Rng, [&Keystore; 2]) -> Plan) -> O
         plan
     });
     let confirmations = run.world.borrow().plan.terms.confirmations();
-    let rogue = Rogue::new(&mut run.world.borrow_mut(), role, seed);
+    if twisted {
+        refused.push("Bob took terms that suit a rogue".into());
+    }
+    for what in refused {
+        run.world.borrow_mut().happened(&what);
+    }
+    let rogue = Rogue::new(&mut run.world.borrow_mut(), role, seed, twisted);
     let is_honest = rogue.ways.is_honest();
     run.rogue = Some(rogue);
     run.go();
@@ -1057,20 +1270,45 @@ fn swap(seed: u64, story: bool, plan: fn(&mut Rng, [&Keystore; 2]) -> Plan) -> O
     let summary = run.processes[role.peer() as usize].finished;
     let redeemed = |end| end == LegEnd::Redeemed;
     let settled = summary.is_some_and(|summary| redeemed(summary.long) && redeemed(summary.short));
+    let mut world = run.world.borrow_mut();
     if settled && is_honest {
-        run.world
-            .borrow_mut()
-            .happened("a rogue kept to the agreement");
+        world.happened("a rogue kept to the agreement");
     }
+    if settled && twisted {
+        world.happened("a swap with terms that suit a rogue settled");
+    }
+    if world.nom.old_ones > 0 {
+        world.happened("a rogue's momentum took a block that the peer had replaced");
+    }
+    if world.nom.forked > 0 {
+        world.happened("a rogue's momentum took the place of one with a block of the peer");
+    }
+    if world.bitcoin.as_ref().is_some_and(|chain| chain.undone > 0) {
+        world.happened("a rogue's block took the place of one with something of the peer");
+    }
+    if world.nom.left_out > 0 {
+        world.happened("a rogue's momentum left out a block of the peer");
+    }
+    if let (Terms::V1b(agreement), Some(chain)) = (&world.plan.terms, &world.bitcoin) {
+        let other = v1b::other_funding(agreement).compute_txid();
+        let (left_out, replaced) = (chain.left_out > 0, chain.mined(&other));
+        if left_out {
+            world.happened("a rogue's block left out a transaction of the peer");
+        }
+        if replaced {
+            world.happened("another funding of the same output got in");
+        }
+    }
+    drop(world);
     run.outcome(settled, wrong)
 }
 
 fn token_swap(seed: u64, story: bool) -> Outcome {
-    swap(seed, story, v1a::plan)
+    swap(seed, story, v1a::terms, v1a::plan_for)
 }
 
 fn bitcoin_swap(seed: u64, story: bool) -> Outcome {
-    swap(seed, story, v1b::plan)
+    swap(seed, story, v1b::terms, v1b::plan_for)
 }
 
 /// The engine swaps with a party that does what it likes. `PTLC_WORLD_ROGUE_RUNS`
@@ -1098,6 +1336,12 @@ fn tell_one_swap_with_a_rogue() {
 fn tell_one_bitcoin_swap_with_a_rogue() {
     let outcome = bitcoin_swap(number("PTLC_WORLD_SEED", 0), true);
     println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
+}
+
+fn p2tr(key: &[u8; 32]) -> ScriptBuf {
+    let mut script = vec![0x51, 32];
+    script.extend(key);
+    ScriptBuf::from_bytes(script)
 }
 
 /// Someone who sends calls for a rogue.

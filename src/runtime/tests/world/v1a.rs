@@ -153,11 +153,24 @@ pub(super) fn lonely(
         .then_some((1_000 * from, 1_000 * until, fault))
 }
 
-pub(super) fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
-    let agreement = agreement(rng, keys);
+pub(super) fn terms(rng: &mut Rng, keys: [&Keystore; 2]) -> Terms {
+    Terms::V1a(agreement(rng, keys))
+}
+
+fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
+    let terms = terms(rng, keys);
+    plan_for(rng, &terms, &terms)
+}
+
+/// A plan for a swap with these `terms`, where the chain is as `asked`
+/// expects.
+pub(super) fn plan_for(rng: &mut Rng, terms: &Terms, asked: &Terms) -> Plan {
+    let Terms::V1a(agreement) = terms else {
+        unreachable!("a v1a swap")
+    };
     let (short, long) = (agreement.short.expiry, agreement.long.expiry);
     let end = long + 3_600;
-    let confirmations = agreement.confirmations as i64;
+    let confirmations = asked.confirmations() as i64;
     let deadline = agreement.alice_unlock_deadline();
     let mut careless = [false; 2];
     let away = PARTIES.map(|role| {
@@ -196,7 +209,8 @@ pub(super) fn plan(rng: &mut Rng, keys: [&Keystore; 2]) -> Plan {
     let pillars = rng.range(2, 4) as usize;
     let lonely = lonely(rng, short, end, away[0]);
     Plan {
-        terms: Terms::V1a(agreement),
+        terms: terms.clone(),
+        depth: asked.confirmations(),
         bitcoin: None,
         pillars,
         near: [0, 1].map(|_| rng.range(1, pillars as i64) as usize),
@@ -443,6 +457,7 @@ pub(super) fn quiet(confirmations: u64, alice_s: u64) -> Run {
         Plan {
             end: agreement.long.expiry + 3_600,
             terms: Terms::V1a(agreement),
+            depth: confirmations,
             bitcoin: None,
             pillars: 3,
             near: [3, 3],

@@ -569,6 +569,25 @@ pub(super) struct Nom {
     pub(super) deepest: usize,
     /// No branch that loses gets longer than this.
     pub(super) longest_loser: usize,
+    /// Whose blocks the first pillar leaves out of its momentums.
+    pub(super) shuns: Option<Address>,
+    /// How many of its momentums it left some out of.
+    pub(super) left_out: u32,
+    /// It keeps every block of theirs that it ever had, and takes the oldest one
+    /// that still fits and that they have replaced.
+    pub(super) hoards: bool,
+    hoard: Vec<Rc<Block>>,
+    pub(super) old_ones: u32,
+    /// It builds beside a momentum that has a block of theirs. If the next slot
+    /// is its own too, its branch is the longer one.
+    pub(super) forks: bool,
+    pub(super) forked: u32,
+    /// It makes no momentum in its own slots.
+    pub(super) idles: bool,
+    /// Whose the next slots are, the last one first.
+    pub(super) turns: Vec<usize>,
+    /// When the last message from one node to another arrives.
+    arrives: HashMap<(usize, usize), i64>,
     /// While messages are late: the side of each node. What a node sends to the
     /// other side arrives once this is over. The connections stay.
     pub(super) late: Option<Vec<bool>>,
@@ -616,6 +635,16 @@ impl Nom {
             traffic: Traffic::default(),
             deepest: 0,
             longest_loser: usize::MAX,
+            shuns: None,
+            left_out: 0,
+            hoards: false,
+            hoard: Vec::new(),
+            old_ones: 0,
+            forks: false,
+            forked: 0,
+            idles: false,
+            turns: Vec::new(),
+            arrives: HashMap::new(),
             late: None,
             held: Vec::new(),
             no_loose: None,
@@ -647,9 +676,15 @@ impl Nom {
         }
     }
 
-    /// Send something to another node.
+    /// Send something to another node. Nothing overtakes what went the same way
+    /// before: two nodes talk over one connection.
     fn send(&mut self, event: Event) {
-        let at = self.now + self.rng.range(self.latency.0, self.latency.1);
+        let mut at = self.now + self.rng.range(self.latency.0, self.latency.1);
+        if let Event::Blocks { to, from, .. } | Event::Momentum { to, from, .. } = &event {
+            let last = self.arrives.entry((*from, *to)).or_default();
+            at = at.max(*last);
+            *last = at;
+        }
         self.schedule(at, event);
     }
 
@@ -821,7 +856,7 @@ impl Nom {
         let amount = amount_from_u128(amount);
         let block = Template::send(position, PTLC_CONTRACT, amount, token, data);
         let mut publish = |node, block: Template| {
-            // Both pay the same for their size, so the first one stays.
+            // Both pay the same for their size, so the lower hash wins where they meet.
             let base = base_plasma(block.block_type, &block.to_address, &block.data);
             let block = user.sign(block.with_fused_plasma(200 * base)).unwrap();
             let json = json!([block.rpc_json()]);
@@ -904,10 +939,70 @@ impl Nom {
 
     fn slot(&mut self, at: i64) {
         let pillar = self.rng.range(0, self.pillars as i64 - 1) as usize;
+        let pillar = self.turns.pop().unwrap_or(pillar);
         let up = self.nodes[pillar].up && !self.rng.one_in(self.missed);
+        if pillar == 0 && self.idles {
+            return;
+        }
+        if pillar == 0 && up {
+            self.fork();
+        }
         if up && !self.makes_a_loser_too_long(pillar) {
             self.produce(pillar, at / 1_000);
         }
+    }
+
+    /// The first pillar gives up the newest momentum if another one made it and
+    /// it has a block of the peer.
+    fn fork(&mut self) {
+        let head = Rc::clone(self.nodes[0].head());
+        let Some(shunned) = self.shuns.filter(|_| self.forks) else {
+            return;
+        };
+        let theirs = head.blocks.iter().any(|block| block.account == shunned);
+        // Nobody else may have a longer branch, or this one is for nothing.
+        let newest = self.longest().height == head.height;
+        if head.by == 0 || head.height < 3 || !theirs || !newest || self.longest_loser == 0 {
+            return;
+        }
+        self.nodes[0].give_up();
+        self.forked += 1;
+    }
+
+    /// The oldest block of the shunned account that the first pillar has kept,
+    /// that its owner has replaced, and that fits on its chain now.
+    fn oldest_kept(&self) -> Option<Rc<Block>> {
+        let node = &self.nodes[0];
+        let (ledger, head) = (node.ledger(), node.head());
+        let fits = |block: &&Rc<Block>| {
+            let chain = ledger.chain(&block.account);
+            let previous = chain.last().map_or([0; 32], |last| last.hash);
+            let acknowledged = node.momentum_at(block.momentum.1).map(|m| m.hash);
+            let fused = self.fused.get(&block.account).copied().unwrap_or(0);
+            let taken: u64 = chain
+                .iter()
+                .filter(|b| ledger.confirmed[&b.hash] > block.momentum.1)
+                .map(|b| b.fused)
+                .sum();
+            let received = block.receives()
+                && (ledger.received.contains_key(&block.from)
+                    || ledger
+                        .confirmed
+                        .get(&block.from)
+                        .is_none_or(|at| *at > block.momentum.1));
+            let current = node.waiting(&block.account).first();
+            block.height == chain.len() as u64 + 1
+                && block.previous == previous
+                && acknowledged == Some(block.momentum.0)
+                && chain
+                    .last()
+                    .is_none_or(|b| b.momentum.1 <= block.momentum.1)
+                && block.fused + taken <= fused
+                && !received
+                && head.prices.paid_by(block, SCALE)
+                && current.is_none_or(|current| current.hash != block.hash)
+        };
+        self.hoard.iter().find(fits).cloned()
     }
 
     /// Whether one more momentum of `pillar` leaves two branches, both of which
@@ -987,7 +1082,15 @@ impl Nom {
 
     /// `pillar` makes a momentum at `time`, and then the contract's receives.
     fn produce(&mut self, pillar: usize, time: i64) {
-        let momentum = self.make(pillar, time);
+        let shunned = self.shuns.filter(|_| pillar == 0);
+        let waits = |account| !self.nodes[pillar].waiting(&account).is_empty();
+        self.left_out += u32::from(shunned.is_some_and(waits));
+        let old = match pillar == 0 && self.hoards {
+            true => self.oldest_kept(),
+            false => None,
+        };
+        self.old_ones += u32::from(old.is_some());
+        let momentum = self.make(pillar, time, old);
         self.momentums.insert(momentum.hash, Rc::clone(&momentum));
         self.nodes[pillar].follow(momentum);
         self.announce(pillar, None);
@@ -999,7 +1102,7 @@ impl Nom {
     }
 
     /// The momentum that `pillar` makes on its newest one.
-    fn make(&self, pillar: usize, time: i64) -> Rc<Momentum> {
+    fn make(&self, pillar: usize, time: i64, old: Option<Rc<Block>>) -> Rc<Momentum> {
         let node = &self.nodes[pillar];
         let (head, prices) = (node.head(), node.head().prices);
         let mut blocks = node.waiting(&PTLC_CONTRACT).to_vec();
@@ -1007,10 +1110,16 @@ impl Nom {
             .pool
             .iter()
             .filter(|(account, _)| **account != PTLC_CONTRACT)
+            .filter(|(account, _)| pillar > 0 || self.shuns != Some(**account))
             .map(|(_, waiting)| waiting.as_slice())
             .collect();
         let others = self.traffic;
         let (mut used, mut fused, mut work) = (0, 0, 0);
+        if let Some(old) = old {
+            used += old.base;
+            fused += old.base;
+            blocks.push(old);
+        }
         let mut others_came = false;
         let come = |used: &mut u64, fused: &mut u64, work: &mut u64| {
             let room = ROOM - *used;
@@ -1280,6 +1389,9 @@ impl Nom {
         let waiting = self.nodes[node].pool.entry(block.account).or_default();
         waiting.truncate(place);
         waiting.push(Rc::clone(block));
+        if node == 0 && self.hoards && self.shuns == Some(block.account) {
+            self.hoard.push(Rc::clone(block));
+        }
         Ok(())
     }
 
