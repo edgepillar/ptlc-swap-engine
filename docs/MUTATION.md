@@ -26,7 +26,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 
 | List | Area | Mutants | Caught at first | Caught now | Left | Tests added in |
 | --- | --- | --- | --- | --- | --- | --- |
-| `session` | Funding, unlock and refund conditions of both session machines; when an Unlock is too late for good, until when Bob answers, and which one tells how an entry ended; the agreement's rules; an Unlock that Bob's node does not show | 68 | 59 | 68 | 0 | #127, #185, #186, #189, #193 |
+| `session` | Funding, unlock and refund conditions of both session machines; when an Unlock is too late for good, until when Bob answers, and which one tells how an entry ended; the agreement's rules; an Unlock that Bob's node does not show | 69 | 59 | 69 | 0 | #127, #185, #186, #189, #193 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
 | `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped or no momentum took, the funding lookup, the sends that the contract's receives are shown with, one of two searches for an Unlock that fails | 131 | 104 | 130 | 1 | #130, #180, #185, #188, #193 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
@@ -54,7 +54,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 20 | 19 | 20 | 0 | #181 |
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer or refuses; how what a node or a peer's card says is shown | 20 | 20 | 20 | 0 | #182, #192 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
-| `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, room for the Unlock that counts, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, a refund that takes the place of a claim that waits, a climb that waits for blocks, or a reading of pre-signatures that no garbled one ends | 25 | 17 | 25 | 0 | #186, #187, #190, #192 |
+| `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, a refund that takes the place of a claim that waits, a climb that waits for blocks, or a reading of pre-signatures that no garbled one ends | 24 | 17 | 24 | 0 | #186, #187, #190, #192 |
 | `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what counts of what they say, what he reads and until when, and whether a party has lost | 21 | 21 | 21 | 0 | #193, #194 |
 | | | 871 | 667 | 858 | 13 | |
 
@@ -97,6 +97,11 @@ Some tests did not reach the check they named:
 - The FIFO in the passphrase test had mode 0644, so the permission check refused it before the file-type check.
 - Two HTTP framing cases lacked a body. Without the rule they named, each still failed, for the missing body.
 - The test of a node that is behind let one momentum come before each round. No bid may count them, but one would not have been enough for a bid either.
+
+Some mutants were caught by nothing but the host. The fake nodes of the runtime's tests used to open a connection for each question, and in a fast build a whole run used up the ports: over a hundred tests failed at once, and the mutant counted as caught. The tests also left their folders behind, until a disk was full. Since #196 and #197 they need no ports and leave no folders, and every list ran again. Of the mutants that had counted as caught, four were not:
+- `outbid` OB60 and OB62: whether a search for proof of work ended early depended on how fast the machine was, and a later change had taken away the case that one test was named after. Both tests make their case themselves now, one of them with the clock and the hash rate of the simulated world.
+- `session` A29: a later change had made the tests' way to this rule too short to notice it. The rule has a test of its own now.
+- `rogue` RP19: random swaps noticed it because Bob never ended. He ends now once the bitcoin has gone for good, so the fault does no harm there any more. A test of the session notices it, and it is on that list, as B26.
 
 Two loops in the tests of dropped sends had no limit. Under mutant RG68, which leaves the node's taking of an Unlock out of the journal, one of them never ended. The script stopped waiting after half an hour, but the test ran on. Both loops now have a limit, and the script stops a test that hangs.
 

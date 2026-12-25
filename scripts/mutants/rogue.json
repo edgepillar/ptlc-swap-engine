@@ -112,12 +112,6 @@
    "new": "            && !self.unlock_closed\n            && !self.reclaim_open\n            && !reclaimed\n"
   },
   {
-   "id": "RP19 a list of Unlocks without room for the one that counts",
-   "file": "src/session/v1a.rs",
-   "old": "            || confirmed_at.is_some_and(|timestamp| timestamp < expiry) && !self.in_time(expiry)\n",
-   "new": ""
-  },
-  {
    "id": "RP20 an end before the payout that someone else got is deep",
    "file": "src/runtime.rs",
    "old": "            true => self.unsettled_receive()?,\n",

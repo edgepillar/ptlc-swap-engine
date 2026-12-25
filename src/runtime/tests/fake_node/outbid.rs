@@ -1,6 +1,8 @@
 //! A send that waits in the pool while the momentums pass it over, because
 //! other blocks pay more.
 
+use std::rc::Rc;
+
 use super::{
     dropped::{
         account, alice_may_unlock, assert_in_place_of, built_on, chain_of, forget_sends, hash_of,
@@ -113,6 +115,12 @@ fn work(party: &Runtime<Mailbox>, block: &Value) -> ([u8; 8], Hash) {
 fn meets(party: &Runtime<Mailbox>, block: &Value) -> bool {
     let (nonce, data) = work(party, block);
     pow::meets(&nonce, &data, difficulty(block))
+}
+
+/// What the nonce of `block`, sent by `party`, is worth. The block names less.
+fn worth(party: &Runtime<Mailbox>, block: &Value) -> u64 {
+    let (nonce, data) = work(party, block);
+    pow::Work::on(nonce, &data).difficulty
 }
 
 /// Each block that three full momentums pass over is replaced by one that pays
@@ -913,19 +921,31 @@ fn bob_s_unlock_does_not_wait_for_its_proof_of_work() {
     }
 }
 
-/// His account lacks one unit of plasma for the price, and a search does not
-/// find what twice the price asks for. The most work that it found is enough.
+/// His account lacks one unit of plasma for the price. The first Unlock pays
+/// that with a little work, and a search for twice the price ends before it has
+/// found that. The most work that it found is enough for a better Unlock. The
+/// clock and the hash rate are those of a simulated world, so that no fast
+/// machine finds it all.
 #[test]
 fn bob_s_unlock_pays_with_the_most_work_that_a_search_found() {
-    let mut answer = Answer::unlocks(600_000, 599_999);
-    answer.bob.work_budget = Duration::from_secs(2);
-    let (pool, notes) = answer.momentum(answer.reclaims - 10);
-    let [unlock] = &pool[..] else {
-        panic!("{notes}")
-    };
-    assert_eq!(fused(unlock), 599_999);
-    assert!(difficulty(unlock) >= 1_500, "{notes}");
-    assert!(meets(&answer.bob, unlock), "{notes}");
+    let (mut better, mut all) = (0, 0);
+    for seed in 1..=10 {
+        let _world = simulated::enter(seed, Rc::new(|host, _| panic!("{host}")));
+        simulated::hash_rate(150_000);
+        let mut answer = Answer::unlocks(1_000, 999);
+        answer.bob.work_budget = Duration::from_secs(2);
+        let (pool, notes) = answer.momentum(answer.reclaims - 10);
+        let [unlock] = &pool[..] else {
+            panic!("{notes}")
+        };
+        assert_eq!(fused(unlock), 999);
+        assert!(difficulty(unlock) >= 1_500, "{notes}");
+        assert!(meets(&answer.bob, unlock), "{notes}");
+        // A twentieth more is worth another block, and twice as much was asked.
+        better += i32::from(difficulty(unlock) >= 50 * 1_500);
+        all += i32::from(difficulty(unlock) >= 1_001 * 1_500);
+    }
+    assert!(better >= 8 && all <= 4, "{better} {all}");
 }
 
 /// While an Unlock pays less than twice the price, each round searches on for
@@ -1314,8 +1334,9 @@ fn an_unlock_has_the_plasma_of_a_reclaim_that_waits() {
     assert!(meets(&answer.bob, &pool[0]), "{notes}");
 }
 
-/// His node drops an Unlock whose work was enough for twice the price, and
-/// the price has doubled. That work still pays for one at the same place.
+/// His node drops an Unlock whose work was enough for twice the price, and the
+/// price has gone up. That work is not enough for twice the new one, and still
+/// pays for an Unlock at the same place.
 #[test]
 fn a_dropped_unlock_s_work_pays_although_it_asks_for_more() {
     let mut answer = Answer::unlocks(1_000, 1_999);
@@ -1333,7 +1354,12 @@ fn a_dropped_unlock_s_work_pays_although_it_asks_for_more() {
         let mut node = node.lock().unwrap();
         node.pool.clear();
         node.frontiers.insert(bob, below.unwrap());
-        node.prices = Some((2_000, 2_000));
+        // What the nonce is worth is a matter of luck. The price takes nearly all
+        // of it and of the fused plasma.
+        let units = worth(&answer.bob, first) / 1_500 + 1_999;
+        let price = units / 1_000 * 1_000;
+        assert!(price >= 2_000 && 2 * price > units, "{units}");
+        node.prices = Some((price, price));
     }
     answer.bob.work_budget = Duration::ZERO;
     let (pool, notes) = answer.momentum(start + 1);
