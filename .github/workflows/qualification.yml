@@ -20,10 +20,16 @@ env:
 
 jobs:
   rust:
-    name: Rust regressions
+    name: Rust regressions (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    # It took 10 to 15 minutes in December 2026, as fast as the runner was.
+    # In one job, all of it took up to 26 minutes in December 2026. Side by
+    # side, each part took about six.
     timeout-minutes: 30
+    strategy:
+      # One part that fails says nothing of the others.
+      fail-fast: false
+      matrix:
+        part: [default, tls, random]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,14 +66,17 @@ jobs:
           printf 'Source commit: `%s`\n' "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf 'Crypto core commit: `%s`\n' "$core_sha" >> "$GITHUB_STEP_SUMMARY"
       - name: Check formatting
+        if: ${{ matrix.part == 'default' }}
         working-directory: ptlc-swap-engine
         run: cargo +1.100.0 fmt --check
       - name: Check lints
+        if: ${{ matrix.part == 'default' }}
         working-directory: ptlc-swap-engine
         run: |
           cargo +1.100.0 clippy --locked --offline --all-targets -- -D warnings
           cargo +1.100.0 clippy --locked --offline --all-targets --features tls -- -D warnings
       - name: Build with the oldest Rust that Cargo.toml allows
+        if: ${{ matrix.part == 'default' }}
         # Clippy holds the standard library's functions against that
         # version, but not the language's features.
         working-directory: ptlc-swap-engine
@@ -77,14 +86,19 @@ jobs:
           rustup toolchain install "$oldest" --profile minimal
           cargo "+$oldest" check --locked --offline --all-features --target-dir target/oldest
       - name: Check that the recorded mutants still apply
+        if: ${{ matrix.part == 'default' }}
         working-directory: ptlc-swap-engine
         run: python3 -I scripts/mutants.py --check
       - name: Run offline regressions
+        if: ${{ matrix.part == 'default' }}
         working-directory: ptlc-swap-engine
-        run: |
-          cargo +1.100.0 test --locked --offline
-          cargo +1.100.0 test --locked --offline --features tls
+        run: cargo +1.100.0 test --locked --offline
+      - name: Run offline regressions with the feature tls
+        if: ${{ matrix.part == 'tls' }}
+        working-directory: ptlc-swap-engine
+        run: cargo +1.100.0 test --locked --offline --features tls
       - name: Run more random schedules
+        if: ${{ matrix.part == 'random' }}
         # The regressions run 40 to 60 of each model, and few damaged answers
         # and messages. Some faults show only in an order of events that is
         # rarer than that. Each record of a journal is synced to its disk, so
@@ -99,7 +113,7 @@ jobs:
             whole_swaps_keep_to_the_rules whole_bitcoin_swaps_keep_to_the_rules \
             with_a_rogue_lose_nothing
       - name: Retain the resolved Cargo lockfile
-        if: ${{ always() && hashFiles('ptlc-swap-engine/Cargo.lock') != '' }}
+        if: ${{ always() && matrix.part == 'default' && hashFiles('ptlc-swap-engine/Cargo.lock') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cargo-lock-${{ env.SOURCE_SHA }}
