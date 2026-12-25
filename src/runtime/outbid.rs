@@ -30,8 +30,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{
-    Loose, Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, nodes, short,
-    trial, wire_form,
+    Loose, Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, short, trial,
+    wire_form,
 };
 use crate::{
     nom::{
@@ -44,7 +44,11 @@ use crate::{
         pow,
     },
     rpc::as_hex,
-    session::{Action, Intent, Publish, Role, agreement::Terms, journal::PreparedSend},
+    session::{
+        Action, Intent, Publish, Role,
+        agreement::{COUNTS_FOR, Terms},
+        journal::PreparedSend,
+    },
 };
 
 /// How many momentums may pass over a block that the node holds before the
@@ -505,8 +509,10 @@ impl<T: Transport> Runtime<T> {
 
     /// Since when a block waits that the node has held since `held_at`, or
     /// that it was not seen to hold before, and how many momentums have passed
-    /// it over. A node that is behind may not know the momentum that has it, so
-    /// its momentums do not count.
+    /// it over. A node that is far behind may not know the momentum that has it,
+    /// so its momentums do not count. A block that is signed again too early
+    /// costs little, and one that is never signed again can cost the leg. So
+    /// this is no question of the agreement's margins ([`COUNTS_FOR`]).
     fn passed_over(
         &self,
         held_at: Option<u64>,
@@ -514,7 +520,7 @@ impl<T: Transport> Runtime<T> {
         now: i64,
     ) -> (Option<u64>, u64) {
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-        if !nodes::follows(&self.terms, chain_time, later(now, self.round_started)) {
+        if later(now, self.round_started).saturating_sub(chain_time) > COUNTS_FOR {
             return (None, 0);
         }
         let since = held_at.unwrap_or(head.height).min(head.height);

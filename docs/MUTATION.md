@@ -44,7 +44,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
-| `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 109 | 104 | 109 | 0 | #156, #161 |
+| `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 110 | 105 | 110 | 0 | #156, #161, #187 |
 | `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, and whether a process holds the session | 24 | 21 | 24 | 0 | #168 |
 | `relay` | Whether a party's Bitcoin claim or refund could enter its node's mempool, asked before the party commits: the node's floor and minimum, what a bump can lift and pay, and each way to a commitment | 20 | 19 | 20 | 0 | #171 |
 | `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
@@ -55,7 +55,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, and one that is slow, does not answer or refuses | 13 | 13 | 13 | 0 | #182 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
 | `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, room for the Unlock that counts, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, or a refund that takes the place of a claim that waits | 23 | 17 | 23 | 0 | #186, #187 |
-| | | 822 | 620 | 809 | 13 | |
+| | | 823 | 621 | 810 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs:
 

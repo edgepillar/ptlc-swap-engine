@@ -34,6 +34,11 @@ const MOST_LAG: u64 = 5 * 60;
 /// any, and a clock that is off by more than a minute is no reason to trust a
 /// node that is behind.
 const MOST_SKEW: u64 = 60;
+/// How old a node's newest momentum may be while the momentums still count that
+/// pass a block over. That is a matter between a party and its own node. So it
+/// does not go by the margins of the agreement, which the other party may have
+/// written: the least of them would leave no second for a clock that is ahead.
+pub(crate) const COUNTS_FOR: i64 = (MOST_LAG + MOST_SKEW) as i64;
 /// Seconds from one momentum to the next.
 pub(crate) const MOMENTUM: u64 = 10;
 
