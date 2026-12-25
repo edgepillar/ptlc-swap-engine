@@ -3,9 +3,10 @@
 //! `Core` keeps real blocks and transactions. It has a mempool with a
 //! minimum, replacement by fee, packages of a parent and a child, and the fee
 //! ceiling of `sendrawtransaction`, as Bitcoin Core 28.0 to 32.1 apply them
-//! (`src/node/transaction.cpp`, `src/rpc/mempool.cpp`). The other fake node
-//! gives fixed answers. This one is for what follows from a party's own
-//! transactions.
+//! (`src/validation.cpp`, `src/policy/rbf.cpp`, `src/node/transaction.cpp`,
+//! `src/rpc/mempool.cpp`). `compared.rs` holds it against the real one. The
+//! other fake node gives fixed answers. This one is for what follows from a
+//! party's own transactions.
 
 use std::{
     cell::RefCell,
@@ -34,6 +35,95 @@ pub(crate) type Refusal = (i64, String);
 /// Bitcoin Core's `DEFAULT_MAX_RAW_TX_FEE_RATE`: 0.10 BTC/kvB.
 const CEILING: u64 = 10_000_000;
 
+/// The first version whose mempool goes by clusters. It compares what miners
+/// earn before and after a replacement, and a package can lift a transaction
+/// over the relay floor.
+const CLUSTERS: u64 = 310_000;
+
+/// Why the mempool does not take a transaction.
+enum No {
+    Never(Refusal),
+    /// It pays too little by itself. In a package it may do.
+    Alone(Refusal),
+}
+
+impl From<No> for Refusal {
+    fn from(no: No) -> Self {
+        let (No::Never(refusal) | No::Alone(refusal)) = no;
+        refusal
+    }
+}
+
+/// What a transaction, or some that belong together, pays, and its vbytes.
+type Price = (u64, u64);
+
+/// `a` and `b` as one.
+fn both(a: Price, b: Price) -> Price {
+    (a.0 + b.0, a.1 + b.1)
+}
+
+/// What it pays for a thousand vbytes, in whole satoshis. A node before
+/// [`CLUSTERS`] compares feerates like that (`CFeeRate`).
+fn rate((fee, vsize): Price) -> u64 {
+    fee * 1_000 / vsize
+}
+
+/// Whether `a` pays more for each vbyte than `b`.
+fn dearer(a: Price, b: Price) -> bool {
+    a.0 * b.1 > b.0 * a.1
+}
+
+/// What miners can take one after the other of transactions in a line, each of
+/// which spends the one before: a cheap one goes with a dear one behind it.
+fn chunks(line: &[Price]) -> Vec<Price> {
+    let mut out: Vec<Price> = Vec::new();
+    for price in line {
+        let mut last = *price;
+        while let Some(before) = out.pop_if(|before| dearer(last, *before)) {
+            last = both(before, last);
+        }
+        out.push(last);
+    }
+    out
+}
+
+/// What the first `size` vbytes of a block earn, in shares of a satoshi of
+/// `size` (`BuildDiagramFromChunks`): the dearest come first.
+fn earned(chunks: &[Price], size: u64) -> f64 {
+    let (mut fees, mut left) = (0.0, size);
+    for (fee, vsize) in chunks {
+        let taken = left.min(*vsize);
+        fees += *fee as f64 * taken as f64 / *vsize as f64;
+        left -= taken;
+    }
+    fees
+}
+
+/// Whether miners earn nowhere less with `new` than with `old`, and somewhere
+/// more, however large a block is (`CompareChunks`).
+fn improves(new: &[Price], old: &[Price]) -> bool {
+    let sorted = |chunks: &[Price]| {
+        let mut chunks = chunks.to_vec();
+        chunks.sort_by(|a, b| (b.0 * a.1).cmp(&(a.0 * b.1)));
+        chunks
+    };
+    let (new, old) = (sorted(new), sorted(old));
+    let ends = [&new, &old].map(|chunks| {
+        let sizes = chunks.iter().scan(0, |at, (_, vsize)| {
+            *at += vsize;
+            Some(*at)
+        });
+        sizes.collect::<Vec<_>>()
+    });
+    // Between two ends both go straight.
+    let more = ends.concat().into_iter().map(|at| {
+        let more = earned(&new, at) - earned(&old, at);
+        if more.abs() < 1e-6 { 0.0 } else { more }
+    });
+    let more: Vec<_> = more.collect();
+    more.iter().all(|more| *more >= 0.0) && more.iter().any(|more| *more > 0.0)
+}
+
 pub(crate) struct Core {
     pub(crate) chain: &'static str,
     pub(crate) genesis: String,
@@ -44,9 +134,11 @@ pub(crate) struct Core {
     /// When a transaction entered the mempool last, and at which height.
     pub(crate) entered: BTreeMap<Txid, (i64, usize)>,
     pub(crate) now: i64,
-    /// In sat/kvB.
+    /// In sat/kvB: the relay floor, what a mempool that is full asks for, and
+    /// what a transaction pays for its own way in the place of others.
     pub(crate) floor: u64,
     pub(crate) minimum: u64,
+    pub(crate) incremental: u64,
     /// From which feerate on the next block takes a transaction, in sat/vB.
     pub(crate) market: u64,
     pub(crate) down: bool,
@@ -118,6 +210,7 @@ impl Core {
             now: at,
             floor: 1_000,
             minimum: 1_000,
+            incremental: 100,
             market: 1,
             down: false,
             silent: None,
@@ -271,49 +364,162 @@ impl Core {
         out
     }
 
+    /// Take a transaction as `sendrawtransaction` does.
     pub(crate) fn accept(&mut self, tx: &Transaction, ceiling: Option<u64>) -> Result<(), Refusal> {
-        let refuse = |code, reason: &str| Err((code, reason.to_owned()));
+        if self.mempool.contains_key(&tx.compute_txid()) {
+            return Ok(());
+        }
+        let gone = self.judge(tx, true)?;
+        let (fee, vsize) = self.price(tx).unwrap();
+        if ceiling.is_some_and(|ceiling| fee > ceiling * vsize / 1_000) {
+            let reason = "Fee exceeds maximum configured by user (e.g. -maxtxfee, maxfeerate)";
+            return Err((-25, reason.to_owned()));
+        }
+        self.replace(&gone, &[tx]);
+        Ok(())
+    }
+
+    /// What `tx` pays. `None` if an input of it is missing.
+    fn price(&self, tx: &Transaction) -> Option<Price> {
+        Some((self.fee(tx)?, tx.vsize() as u64))
+    }
+
+    /// The transactions that the mempool gives up for `tx`, which it takes by
+    /// itself. One from a block that lost its place need not pay the floor or
+    /// the minimum: it does not come from the network (`asks`).
+    fn judge(&self, tx: &Transaction, asks: bool) -> Result<Vec<Txid>, No> {
+        let never = |code, reason: &str| Err(No::Never((code, reason.to_owned())));
+        let alone = |reason: &str| Err(No::Alone((-26, reason.to_owned())));
         let txid = tx.compute_txid();
         if self.mined(&txid).is_some()
             && !(0..tx.output.len() as u32)
                 .all(|vout| self.spent_in_a_block(OutPoint::new(txid, vout)))
         {
-            return refuse(-27, "Transaction outputs already in utxo set");
+            return never(-27, "Transaction outputs already in utxo set");
         }
-        if self.mempool.contains_key(&txid) {
-            return Ok(());
+        if !self.is_final(tx) {
+            return never(-26, "non-final");
         }
-        let Some(fee) = self.fee(tx) else {
-            return refuse(-25, "bad-txns-inputs-missingorspent");
+        let Some((fee, vsize)) = self.price(tx) else {
+            return never(-25, "bad-txns-inputs-missingorspent");
         };
-        if i64::from(tx.lock_time.to_consensus_u32()) >= self.median()
-            && tx.lock_time != LockTime::ZERO
-        {
-            return refuse(-26, "non-final");
+        if asks && fee * 1_000 < self.floor * vsize {
+            let reason = "min relay fee not met";
+            return match self.version < CLUSTERS {
+                true => never(-26, reason),
+                false => alone(reason),
+            };
         }
-        let vsize = tx.vsize() as u64;
-        if fee * 1_000 < self.floor.max(self.minimum) * vsize {
-            return refuse(-26, "mempool min fee not met");
+        if asks && fee * 1_000 < self.minimum * vsize {
+            return alone("mempool min fee not met");
         }
         let gone = self.conflicts(tx);
-        let paid: u64 = gone
-            .iter()
-            .map(|txid| self.fee(&self.mempool[txid]).unwrap())
-            .sum();
-        if !gone.is_empty() && fee < paid + vsize.div_ceil(10) {
-            return refuse(-26, "insufficient fee, rejecting replacement");
+        if gone.is_empty() {
+            return Ok(gone);
         }
-        if ceiling.is_some_and(|ceiling| fee > ceiling * vsize / 1_000) {
-            return refuse(
-                -25,
-                "Fee exceeds maximum configured by user (e.g. -maxtxfee, maxfeerate)",
-            );
+        let old = self.held(&gone);
+        if self.version < CLUSTERS {
+            let spends = |txid: &&Txid| {
+                let mut coins = tx.input.iter().map(|input| input.previous_output);
+                let other = &self.mempool[*txid];
+                coins.any(|coin| {
+                    other
+                        .input
+                        .iter()
+                        .any(|input| input.previous_output == coin)
+                })
+            };
+            let mut direct = gone.iter().filter(spends).map(|txid| self.held(&[*txid]));
+            if direct.any(|other| rate((fee, vsize)) <= rate(other)) {
+                return alone("insufficient fee, rejecting replacement: feerate");
+            }
         }
+        if !self.pays_its_way((fee, vsize), old) {
+            return alone("insufficient fee, rejecting replacement");
+        }
+        if self.version >= CLUSTERS && !self.helps_miners(&gone, &[(tx, (fee, vsize))]) {
+            return alone("replacement-failed");
+        }
+        Ok(gone)
+    }
+
+    /// What some of the mempool's transactions pay together.
+    fn held(&self, txids: &[Txid]) -> Price {
+        let prices = txids.iter().map(|txid| self.price(&self.mempool[txid]));
+        prices.fold((0, 0), |sum, price| both(sum, price.unwrap()))
+    }
+
+    /// `PaysForRBF`.
+    fn pays_its_way(&self, new: Price, old: Price) -> bool {
+        new.0 >= old.0 + (self.incremental * new.1).div_ceil(1_000)
+    }
+
+    /// Whether miners earn more with `new`, transactions in a line, in the
+    /// place of the mempool's transactions `gone` (`ImprovesFeerateDiagram`).
+    /// It looks at everything that hangs together with one of them.
+    fn helps_miners(&self, gone: &[Txid], new: &[(&Transaction, Price)]) -> bool {
+        let parent = |tx: &Transaction| {
+            let mut parents = tx.input.iter().map(|input| input.previous_output.txid);
+            parents.find(|txid| self.mempool.contains_key(txid))
+        };
+        // Up from each to the first of its line, and down to the last.
+        let line = |from: Txid| {
+            let mut first = from;
+            while let Some(above) = parent(&self.mempool[&first]) {
+                first = above;
+            }
+            let mut line = vec![first];
+            while let Some(next) = self.child_of(line.last().unwrap()) {
+                line.push(next);
+            }
+            line
+        };
+        let above = parent(new[0].0);
+        let mut lines: Vec<Vec<Txid>> = gone.iter().chain(&above).map(|txid| line(*txid)).collect();
+        lines.sort();
+        lines.dedup();
+        let price = |txid: &Txid| self.price(&self.mempool[txid]).unwrap();
+        let old = lines.iter().flat_map(|line| {
+            let prices: Vec<_> = line.iter().map(price).collect();
+            chunks(&prices)
+        });
+        let old: Vec<_> = old.collect();
+        let mut own = new.iter().map(|(_, price)| *price).collect::<Vec<_>>();
+        let mut left = Vec::new();
+        for line in &lines {
+            let kept = line.iter().filter(|txid| !gone.contains(txid));
+            let kept: Vec<_> = kept.map(price).collect();
+            if above.is_some_and(|above| line.contains(&above)) {
+                own = [kept, own].concat();
+            } else {
+                left.extend(chunks(&kept));
+            }
+        }
+        left.extend(chunks(&own));
+        improves(&left, &old)
+    }
+
+    /// What spends an output of `txid` in the mempool. There is one at most.
+    fn child_of(&self, txid: &Txid) -> Option<Txid> {
+        let outputs = self.mempool[txid].output.len() as u32;
+        let mut spenders = (0..outputs).filter_map(|vout| self.spender(OutPoint::new(*txid, vout)));
+        let child = spenders.next();
+        assert!(spenders.next().is_none(), "the model knows lines only");
+        child
+    }
+
+    fn is_final(&self, tx: &Transaction) -> bool {
+        tx.lock_time == LockTime::ZERO || i64::from(tx.lock_time.to_consensus_u32()) < self.median()
+    }
+
+    /// `new` enters in the place of `gone`.
+    fn replace(&mut self, gone: &[Txid], new: &[&Transaction]) {
         for txid in gone {
-            self.mempool.remove(&txid);
+            self.mempool.remove(txid);
         }
-        self.enter(tx);
-        Ok(())
+        for tx in new {
+            self.enter(tx);
+        }
     }
 
     fn enter(&mut self, tx: &Transaction) {
@@ -327,58 +533,77 @@ impl Core {
     }
 
     pub(crate) fn package(&mut self, parent: &Transaction, child: &Transaction) -> Value {
-        let ids = [parent, child].map(|tx| tx.compute_wtxid().to_string());
-        let alone = self.accept(parent, None);
-        let outcome = match alone {
-            Ok(()) => self.accept(child, None),
-            // A package of a parent and a child takes the place of what they
-            // conflict with if it pays more in all (`PackageRBFChecks`).
-            Err((-26, reason)) if reason.contains("insufficient fee") => {
-                let gone = self.conflicts(parent);
-                let conflicting = gone
-                    .iter()
-                    .map(|txid| self.fee(&self.mempool[txid]).unwrap());
-                let conflicting: u64 = conflicting.sum();
-                let paid = self.fee(parent).unwrap() + parent.output[0].value.to_sat()
-                    - child.output[0].value.to_sat();
-                let vsize = (parent.vsize() + child.vsize()) as u64;
-                if paid >= conflicting + vsize.div_ceil(10) {
-                    gone.iter().for_each(|txid| {
-                        self.mempool.remove(txid);
-                    });
-                    self.enter(parent);
-                    self.enter(child);
-                    Ok(())
-                } else {
-                    Err((
-                        -26,
-                        "package RBF failed: insufficient anti-DoS fees".to_owned(),
-                    ))
-                }
+        // Each has its chance by itself first. What fails for its price alone
+        // is looked at once more, with the other one if that failed too.
+        let mut failed = Vec::new();
+        for tx in [parent, child] {
+            if self.mempool.contains_key(&tx.compute_txid()) {
+                continue;
             }
-            Err((-26, reason)) if reason.contains("min fee") => {
-                let fee = self.fee(parent).unwrap();
-                let kept = child.output[0].value.to_sat();
-                let paid = parent.output[0].value.to_sat() - kept;
-                let vsize = (parent.vsize() + child.vsize()) as u64;
-                if (fee + paid) * 1_000 >= self.minimum * vsize {
-                    self.enter(parent);
-                    self.enter(child);
-                    Ok(())
-                } else {
-                    Err((-26, reason))
-                }
+            match self.judge(tx, true) {
+                Ok(gone) => self.replace(&gone, &[tx]),
+                Err(no) => failed.push(no),
             }
-            Err(error) => Err(error),
+        }
+        // Without its parent, the child has no input.
+        let outcome = match failed.as_slice() {
+            [No::Alone(_), No::Never((-25, _))] => self.take_both(parent, child),
+            [] => Ok(()),
+            _ => Err(Refusal::from(failed.remove(0)).1),
         };
         match outcome {
             Ok(()) => json!({"package_msg": "success", "tx-results": {}}),
-            Err((_, reason)) => {
+            Err(reason) => {
                 self.refused.push(format!("package: {reason}"));
+                let error = json!({"error": reason});
+                let ids = [parent, child].map(|tx| tx.compute_wtxid().to_string());
                 json!({"package_msg": "transaction failed",
-                    "tx-results": {ids[0].clone(): {"error": reason.clone()}, ids[1].clone(): {"error": reason}}})
+                    "tx-results": {ids[0].clone(): error, ids[1].clone(): error}})
             }
         }
+    }
+
+    /// Take a parent and its child, neither of which the mempool takes by
+    /// itself (`AcceptMultipleTransactions`, `PackageRBFChecks`).
+    fn take_both(&mut self, parent: &Transaction, child: &Transaction) -> Result<(), String> {
+        let sum = |tx: &Transaction| -> u64 {
+            let values = tx.output.iter().map(|output| output.value.to_sat());
+            values.sum()
+        };
+        let own = self.price(parent).unwrap();
+        let spent = parent.output[child.input[0].previous_output.vout as usize].value;
+        let above = (spent.to_sat() - sum(child), child.vsize() as u64);
+        let whole = both(own, above);
+        let pays = |(fee, vsize): Price, rate: u64| fee * 1_000 >= rate * vsize;
+        if self.version < CLUSTERS && !pays(above, self.floor) {
+            return Err("min relay fee not met".to_owned());
+        }
+        if !pays(whole, self.floor.max(self.minimum)) {
+            return Err("mempool min fee not met".to_owned());
+        }
+        let gone = self.conflicts(parent);
+        if !gone.is_empty() {
+            let failed = |reason: &str| Err(format!("package RBF failed: {reason}"));
+            // `CheckConflictTopology`: what goes has one transaction beside it.
+            if self.version < CLUSTERS && gone.len() > 2 {
+                return failed("exceeding cluster limit of 2");
+            }
+            if !self.pays_its_way(whole, self.held(&gone)) {
+                return failed("insufficient anti-DoS fees");
+            }
+            let lifts = match self.version < CLUSTERS {
+                true => rate(whole) > rate(own),
+                false => dearer(whole, own),
+            };
+            if !lifts {
+                return failed("package feerate is less than or equal to parent feerate");
+            }
+            if !self.helps_miners(&gone, &[(parent, own), (child, above)]) {
+                return failed("insufficient feerate: does not improve feerate diagram");
+            }
+        }
+        self.replace(&gone, &[parent, child]);
+        Ok(())
     }
 
     /// A block at `time` takes what pays the market, alone or with a child.
@@ -446,13 +671,41 @@ impl Core {
         above.map_or(0, |above| above + 1)
     }
 
-    /// What a block spends, or what spends an output that is gone, leaves the
-    /// mempool.
+    /// Take over another chain. The transactions of the blocks that the node
+    /// gives up go back to its mempool, whatever they pay
+    /// (`MaybeUpdateMempoolForReorg`).
+    pub(crate) fn follow(&mut self, chain: &[Block]) {
+        let hash = |blocks: &[Block], index: usize| blocks.get(index).map(Block::block_hash);
+        let kept = (0..self.blocks.len())
+            .take_while(|index| hash(&self.blocks, *index) == hash(chain, *index))
+            .count();
+        let given_up = self.blocks.split_off(kept);
+        self.blocks.extend_from_slice(&chain[kept..]);
+        let mut waits = std::mem::take(&mut self.mempool);
+        for (height, block) in (kept + 1..).zip(given_up) {
+            for tx in &block.txdata[1..] {
+                if self.judge(tx, false).is_ok_and(|gone| gone.is_empty()) {
+                    self.enter(tx);
+                }
+            }
+            self.stale.insert(block.block_hash(), (height, block));
+        }
+        // What was in the mempool already stays, unless its input is gone.
+        waits.retain(|_, tx| {
+            let coins = tx.input.iter().map(|input| input.previous_output);
+            !coins.into_iter().any(|coin| self.spender(coin).is_some())
+        });
+        self.mempool.append(&mut waits);
+        self.prune();
+    }
+
+    /// What a block spends, what spends an output that is gone, and what is
+    /// locked again leaves the mempool.
     pub(crate) fn prune(&mut self) {
         while let Some(txid) = self
             .mempool
             .iter()
-            .find(|(_, tx)| self.fee(tx).is_none())
+            .find(|(_, tx)| self.fee(tx).is_none() || !self.is_final(tx))
             .map(|(txid, _)| *txid)
         {
             self.mempool.remove(&txid);

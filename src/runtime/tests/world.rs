@@ -41,7 +41,7 @@ use super::super::{
     spread,
 };
 use crate::{
-    btc::BitcoinClient,
+    btc::{BitcoinClient, MIN_VERSION},
     http::{HttpError, Limits, Response},
     nom::{
         Address, Hash,
@@ -162,6 +162,9 @@ struct BitcoinPlan {
     branches: u64,
     /// How each party bumps its claim or refund.
     bumps: [Option<Bump>; 2],
+    /// Which nodes, of Alice, Bob and the miners, are Bitcoin Core 28.0. The
+    /// others are 32.1.
+    old: [bool; 3],
 }
 
 /// How a run goes: everything that its seed decides beforehand.

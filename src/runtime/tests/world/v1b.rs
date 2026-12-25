@@ -120,7 +120,11 @@ pub(super) fn network(plan: &Plan, now: i64, rng: Rng) -> Option<Bitcoin> {
     }
     let funding = funding(agreement);
     let coin = agreement.bitcoin.amount_sat + FUNDING_FEE;
-    for node in &mut network.nodes {
+    for (node, old) in network.nodes.iter_mut().zip(bitcoin.old) {
+        node.version = [320_100, MIN_VERSION][usize::from(old)];
+        // The defaults of the two.
+        node.floor = [100, 1_000][usize::from(old)];
+        node.incremental = node.floor;
         node.coins.insert(funding.input[0].previous_output, coin);
         node.coins.insert(other_coin(), 2 * FUNDING_FEE);
     }
@@ -266,6 +270,7 @@ pub(super) fn plan_for(rng: &mut Rng, terms: &Terms, asked: &Terms) -> Plan {
             prices: (1, dearest),
             branches: [NEVER, 6][rng.range(0, 1) as usize],
             bumps,
+            old: [0; 3].map(|_| rng.one_in(3)),
         }),
         pillars,
         near: [0, 1].map(|_| rng.range(1, pillars as i64) as usize),
@@ -333,12 +338,13 @@ impl Run {
     }
 }
 
-/// Whether a claim or a refund and its child paid far more in all than a block
-/// ever asked. Each step doubles what has failed, so less than twice that is
-/// enough, or the first step. Where branches lose, the miner forgets some
-/// transactions, and a step then doubles for no reason. A Bob who comes back
-/// shortly before the refund offers more at once: he is careless.
-fn too_dear(world: &World) -> bool {
+/// Whether the claim or refund of `role` and its child paid far more in all than
+/// a block ever asked, or the child more than the party allows. Each step doubles what has failed, so less than twice that is
+/// enough, or the first step. Each block that passed the spend over for no such
+/// reason, `for_nothing`, makes it twice as much. Where branches lose, the miner
+/// forgets some transactions, and a step then doubles for no reason. A Bob who
+/// comes back shortly before the refund offers more at once: he is careless.
+pub(super) fn too_dear(world: &World, role: Role, for_nothing: u32) -> bool {
     let (Terms::V1b(agreement), Some(plan)) = (&world.plan.terms, &world.plan.bitcoin) else {
         unreachable!("a v1b swap")
     };
@@ -350,10 +356,15 @@ fn too_dear(world: &World) -> bool {
         return false;
     };
     let left = spend.output[0].value - child.output[0].value;
+    let most = plan.bumps[role as usize].map_or(0, |bump| bump.max_fee_sat);
+    if left.to_sat() > most {
+        return true;
+    }
     let paid = left.to_sat() + agreement.bitcoin.fee_sat;
     let firsts = plan.bumps.iter().flatten().map(|bump| bump.feerate);
     let asked = firsts.max().unwrap_or(0).max(plan.prices.1 as u64);
-    plan.branches == NEVER && paid > 4 * asked * (spend.vsize() + child.vsize()) as u64
+    let fair = 4 * asked * (spend.vsize() + child.vsize()) as u64;
+    plan.branches == NEVER && paid > fair.saturating_mul(1 << for_nothing.min(32))
 }
 
 /// What is wrong with how the run ended for a party, if anything is. One that
@@ -409,7 +420,7 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
     } else if (own != LegEnd::Redeemed && role == Role::Alice
         || peer == LegEnd::Redeemed && role == Role::Bob)
         && !careless
-        && too_dear(&run.world.borrow())
+        && too_dear(&run.world.borrow(), role, 0)
     {
         "paid far too much for its spend"
     } else {
@@ -479,6 +490,7 @@ pub(super) fn quiet_with(price: i64, confirmations: u64) -> Run {
                 prices: (price, price),
                 branches: NEVER,
                 bumps: [Some(bump); 2],
+                old: [false; 3],
             }),
             terms: Terms::V1b(agreement),
             pillars: 3,
