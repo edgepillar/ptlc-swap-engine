@@ -116,6 +116,8 @@ fn a_journaled_funding_that_never_left_is_asked_about() {
                 json!({"confirmations": 1, "blockhash": "ab".repeat(32)}),
             );
             swap.answer("getblockheader", json!({"confirmations": 1, "height": 200}));
+            // Who spends it is another question.
+            swap.bitcoin_fails(Some("getblock"));
         }
         let mut alice = swap.start(Role::Alice).unwrap();
         let held = holds(&mut alice, "FundBitcoin", at + 1);

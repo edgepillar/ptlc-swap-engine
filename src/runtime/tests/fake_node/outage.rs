@@ -154,14 +154,10 @@ impl Swap {
             .unwrap();
     }
 
-    /// Stop both nodes and remove the folders. A test with many swaps would
-    /// run out of threads.
+    /// Stop both nodes and remove the folders.
     pub(super) fn end(self) {
-        self.node.lock().unwrap().stopped = true;
-        self.answer("stopped", json!(true));
         for url in [&self.url, &self.bitcoin_url] {
-            // The node looks at the flag when a call comes in.
-            let _ = TcpStream::connect(url.strip_prefix("http://").unwrap());
+            simulated::stop(url);
         }
         let cookie = self.cookie.parent().unwrap();
         let [alice, bob] = &self.folders;

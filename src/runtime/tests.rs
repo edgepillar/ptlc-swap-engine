@@ -2033,8 +2033,7 @@ mod fake_node {
 
     use std::{
         collections::HashMap,
-        io::{BufRead, BufReader, Read, Write},
-        net::{TcpListener, TcpStream},
+        io::Write,
         sync::{Arc, Mutex},
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -2059,6 +2058,7 @@ mod fake_node {
             journal::SessionJournal,
             tests::directory,
         },
+        simulated,
     };
 
     const GENESIS: [u8; 32] = [0x47; 32];
@@ -2141,8 +2141,6 @@ mod fake_node {
         deaf: bool,
         /// Which answers arrive damaged, and how.
         damage: Option<damaged::Damage>,
-        /// The next call ends the node.
-        stopped: bool,
     }
 
     impl Node {
@@ -2427,60 +2425,34 @@ mod fake_node {
     }
 
     fn serve(node: Arc<Mutex<Node>>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                if node.lock().unwrap().stopped {
-                    break;
-                }
-                let mut stream = stream.unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                let method = request["method"].as_str().unwrap();
-                let pause = {
-                    let mut node = node.lock().unwrap();
-                    let slow = node.slow.take_if(|(slow, _)| *slow == method);
-                    node.stall.take().or(slow.map(|(_, pause)| pause))
-                };
-                if let Some(pause) = pause {
-                    thread::sleep(pause);
-                }
-                let outcome = {
-                    let mut node = node.lock().unwrap();
-                    if node.deaf && method == "ledger.publishRawTransaction" {
-                        continue;
-                    }
-                    let outcome = node.handle(method, &request["params"]);
-                    node.last_method = method.to_owned();
-                    if node.mute && method == "ledger.publishRawTransaction" {
-                        continue;
-                    }
-                    outcome
-                };
-                let response = match outcome {
-                    Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
-                    Err(message) => json!({"jsonrpc": "2.0", "id": request["id"],
-                                           "error": {"code": -32000, "message": message}}),
-                };
-                let damage = &mut node.lock().unwrap().damage;
-                let _ = stream.write_all(&answer_with(&response, damage));
+        simulated::serve(move |body| {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let method = request["method"].as_str().unwrap();
+            let pause = {
+                let mut node = node.lock().unwrap();
+                let slow = node.slow.take_if(|(slow, _)| *slow == method);
+                node.stall.take().or(slow.map(|(_, pause)| pause))
+            };
+            if let Some(pause) = pause {
+                thread::sleep(pause);
             }
-        });
-        url
+            let mut node = node.lock().unwrap();
+            let publishes = method == "ledger.publishRawTransaction";
+            if node.deaf && publishes {
+                return None;
+            }
+            let outcome = node.handle(method, &request["params"]);
+            node.last_method = method.to_owned();
+            if node.mute && publishes {
+                return None;
+            }
+            let response = match outcome {
+                Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+                Err(message) => json!({"jsonrpc": "2.0", "id": request["id"],
+                                       "error": {"code": -32000, "message": message}}),
+            };
+            Some(answer_with(&response, &mut node.damage))
+        })
     }
 
     /// An HTTP answer that carries `response`, damaged if it is to be.
@@ -3176,66 +3148,43 @@ mod fake_node {
         answers: Arc<Mutex<HashMap<&'static str, Value>>>,
         damage: Arc<Mutex<Option<damaged::Damage>>>,
     ) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                if answers.lock().unwrap().contains_key("stopped") {
-                    break;
+        simulated::serve(move |body| {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let method = request["method"].as_str().unwrap();
+            let (result, error) = {
+                let mut answers = answers.lock().unwrap();
+                let failing = answers.get("failing").and_then(Value::as_str);
+                if failing.is_some_and(|calls| {
+                    calls == "all" || calls.split(' ').any(|call| call == method)
+                }) {
+                    (Value::Null, json!({"code": -28, "message": "Loading"}))
+                } else if method == "getrawtransaction"
+                    && let Some(only) = answers.get("only transaction")
+                    && request["params"][0] != *only
+                {
+                    (Value::Null, json!({"code": -5, "message": "unknown"}))
+                } else {
+                    if method == "sendrawtransaction" {
+                        answers.insert("sent", request["params"][0].clone());
+                    }
+                    if method == "submitpackage" {
+                        answers.insert("package", request["params"][0].clone());
+                    }
+                    match answers.get(method) {
+                        Some(answer) => (answer.clone(), Value::Null),
+                        None if method == "signrawtransactionwithwallet" => {
+                            (wallet_signed(&request["params"][0]), Value::Null)
+                        }
+                        None if damage.lock().unwrap().is_some() => {
+                            (Value::Null, json!({"code": -5, "message": "nothing"}))
+                        }
+                        None => panic!("no answer for {method}"),
+                    }
                 }
-                let mut stream = stream.unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" || line.is_empty() {
-                        break;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                let method = request["method"].as_str().unwrap();
-                let (result, error) = {
-                    let mut answers = answers.lock().unwrap();
-                    let failing = answers.get("failing").and_then(Value::as_str);
-                    if failing.is_some_and(|calls| {
-                        calls == "all" || calls.split(' ').any(|call| call == method)
-                    }) {
-                        (Value::Null, json!({"code": -28, "message": "Loading"}))
-                    } else if method == "getrawtransaction"
-                        && let Some(only) = answers.get("only transaction")
-                        && request["params"][0] != *only
-                    {
-                        (Value::Null, json!({"code": -5, "message": "unknown"}))
-                    } else {
-                        if method == "sendrawtransaction" {
-                            answers.insert("sent", request["params"][0].clone());
-                        }
-                        if method == "submitpackage" {
-                            answers.insert("package", request["params"][0].clone());
-                        }
-                        match answers.get(method) {
-                            Some(answer) => (answer.clone(), Value::Null),
-                            None if method == "signrawtransactionwithwallet" => {
-                                (wallet_signed(&request["params"][0]), Value::Null)
-                            }
-                            None if damage.lock().unwrap().is_some() => {
-                                (Value::Null, json!({"code": -5, "message": "nothing"}))
-                            }
-                            None => panic!("no answer for {method}"),
-                        }
-                    }
-                };
-                let response = json!({"result": result, "error": error, "id": request["id"]});
-                let _ = stream.write_all(&answer_with(&response, &mut damage.lock().unwrap()));
-            }
-        });
-        url
+            };
+            let response = json!({"result": result, "error": error, "id": request["id"]});
+            Some(answer_with(&response, &mut damage.lock().unwrap()))
+        })
     }
 
     /// The wallet's answer: the transaction with a signature of the right
