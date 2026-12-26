@@ -143,6 +143,40 @@ fn a_funding_that_fails_gives_its_coins_back() {
     assert_eq!((core.mempool.len(), core.reserved.len()), (1, 1));
 }
 
+/// The answer to the lock is lost, and then it is too late for another funding.
+/// Her wallet has its coin back all the same.
+#[test]
+fn a_lock_without_an_answer_is_undone_after_the_deadline_too() {
+    let mut alice = Funder::new(|_| ());
+    let last = alice.swap.agreement.alice_fund_deadline() - 1 - alice.at;
+    alice.core().mute = Some("lockunspent");
+    alice.round(last).unwrap_err();
+    alice.core().mute = None;
+    let _ = alice.round(last + 1);
+    let core = alice.core();
+    assert_eq!((core.mempool.len(), core.reserved.len()), (0, 0));
+}
+
+/// Something else locks the coin between her wallet's choice and hers. Her
+/// funding does not go out, and the lock of the other stays.
+#[test]
+fn a_funding_leaves_a_coin_that_something_else_has_locked() {
+    let mut alice = Funder::new(|_| ());
+    alice.core().others_lock = true;
+    let error = alice.round(0).unwrap_err();
+    assert!(error.contains("already locked"), "{error}");
+    alice.core().others_lock = false;
+    let error = alice.round(1).unwrap_err();
+    assert!(error.contains("Insufficient funds"), "{error}");
+    {
+        let mut core = alice.core();
+        assert_eq!((core.mempool.len(), core.reserved.len()), (0, 1));
+        core.reserved.clear();
+    }
+    alice.round(2).unwrap();
+    assert_eq!(alice.core().mempool.len(), 1);
+}
+
 /// Alice's last moment to fund passes while her wallet still chooses coins.
 /// Nothing goes out, and the coins are free again.
 #[test]
@@ -280,8 +314,12 @@ fn a_funding_that_was_replaced_by_none_locks_nothing() {
 /// Only one that the node has counts. Here Alice bumps her funding twice.
 #[test]
 fn a_funding_that_was_bumped_twice_is_named_right() {
-    let mut before = 0;
-    for run in 0..8 {
+    // Which of the two the wallet lists first is a matter of luck.
+    let mut orders = [false; 2];
+    for run in 0..64 {
+        if orders == [true; 2] {
+            break;
+        }
         let mut alice = Funder::new(|_| ());
         alice.round(0).unwrap();
         let less =
@@ -289,7 +327,7 @@ fn a_funding_that_was_bumped_twice_is_named_right() {
         let first = alice.replace(less(2_000 + run));
         let second = alice.replace(less(5_000));
         // The wallet lists the two by their txids.
-        before += i32::from(first < second);
+        orders[usize::from(first < second)] = true;
         let at = alice.at + 200;
         for confirmed in [false, true] {
             if confirmed {
@@ -302,7 +340,7 @@ fn a_funding_that_was_bumped_twice_is_named_right() {
         alice.pass_the_locktime();
         alice.refund(Some(second), None).unwrap();
     }
-    assert!(before > 0 && before < 8, "{before}");
+    assert_eq!(orders, [true; 2]);
 }
 
 /// Before the swap, the wallet gave up a payment (`abandontransaction`), and

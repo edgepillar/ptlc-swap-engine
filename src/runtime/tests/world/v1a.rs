@@ -367,7 +367,12 @@ impl Run {
 
 /// Run the swap of `seed`.
 fn swap(seed: u64, story: bool) -> Outcome {
-    let mut run = Run::new(seed, story, plan);
+    swap_with(seed, story, |plan| plan)
+}
+
+/// The same with another plan.
+pub(super) fn swap_with(seed: u64, story: bool, change: fn(Plan) -> Plan) -> Outcome {
+    let mut run = Run::new(seed, story, |rng, keys| change(plan(rng, keys)));
     let confirmations = run.world.borrow().plan.terms.confirmations();
     run.go();
     let wrong = PARTIES

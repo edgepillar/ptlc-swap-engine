@@ -49,14 +49,15 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `relay` | Whether a party's Bitcoin claim or refund could enter its node's mempool, asked before the party commits: the node's floor and minimum, what a bump can lift and pay, and each way to a commitment | 20 | 19 | 20 | 0 | #171 |
 | `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
 | `climb` | When a bump takes its next step and how large that is, also after a restart, with few blocks left and for an offer that the node refuses; how many blocks are left before a refund; what the wallet has to be able to do | 51 | 50 | 51 | 0 | #175, #177 |
-| `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 25 | 23 | 25 | 0 | #176, #177 |
+| `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 36 | 34 | 36 | 0 | #176, #177, #199 |
 | `receive` | The receive of a payout: when it is signed again and what it pays then, until when the process stays for it or for a list of what waits, and what does not wait for it | 17 | 16 | 17 | 0 | #179, #181, #186, #188, #194 |
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 20 | 19 | 20 | 0 | #181 |
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer or refuses; how what a node or a peer's card says is shown | 20 | 20 | 20 | 0 | #182, #192 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
 | `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, a refund that takes the place of a claim that waits, a climb that waits for blocks, or a reading of pre-signatures that no garbled one ends | 24 | 17 | 24 | 0 | #186, #187, #190, #192 |
 | `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what counts of what they say, what he reads and until when, and whether a party has lost | 21 | 21 | 21 | 0 | #193, #194 |
-| | | 871 | 667 | 858 | 13 | |
+| `hang` | A node that takes every call and answers none: when one counts as such, for how long, and what it costs | 16 | 15 | 16 | 0 | #199 |
+| | | 898 | 693 | 885 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs:
 
@@ -102,6 +103,8 @@ Some mutants were caught by nothing but the host. The fake nodes of the runtime'
 - `outbid` OB60 and OB62: whether a search for proof of work ended early depended on how fast the machine was, and a later change had taken away the case that one test was named after. Both tests make their case themselves now, one of them with the clock and the hash rate of the simulated world.
 - `session` A29: a later change had made the tests' way to this rule too short to notice it. The rule has a test of its own now.
 - `rogue` RP19: random swaps noticed it because Bob never ended. He ends now once the bitcoin has gone for good, so the fault does no harm there any more. A test of the session notices it, and it is on that list, as B26.
+
+A nonce can be lucky as well. In the first run of `hang`, a test of what an Unlock pays caught HG4, which has nothing to do with that. It took for granted that a search of a tenth of a second finds no work of difficulty 750 million, and about one in a thousand does. That test and two more like it search in the simulated world now, and HG4 has a test of its own. To find others, the whole library ran a hundred times. Two more failed now and then, one of them written just before for the fault OB60. They leave no room for luck now, and another 150 runs were clean.
 
 Two loops in the tests of dropped sends had no limit. Under mutant RG68, which leaves the node's taking of an Unlock out of the journal, one of them never ended. The script stopped waiting after half an hour, but the test ran on. Both loops now have a limit, and the script stops a test that hangs.
 

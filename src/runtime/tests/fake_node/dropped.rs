@@ -1,6 +1,8 @@
 //! A send, mostly Alice's Unlock, that a reorganization drops before it has
 //! the agreement's confirmations.
 
+use std::rc::Rc;
+
 use super::{
     outage::{Swap, V1a, noted},
     *,
@@ -15,6 +17,16 @@ use crate::{
 };
 
 pub(super) const ENTRY: [u8; 32] = [0x77; 32];
+
+/// From here on, this thread has the clock and the random numbers of a simulated
+/// world, and tries so many hashes a second, however fast the machine is. What a
+/// search finds is still a matter of luck: a block has the time of the real
+/// clock, and its hash is new in each run.
+pub(super) fn searches(seed: u64, hashes: u64) -> simulated::Stay {
+    let stay = simulated::enter(seed, Rc::new(|host, _, _| panic!("{host}")));
+    simulated::hash_rate(hashes);
+    stay
+}
 
 /// A v1b swap whose NoM sends need two confirmations.
 pub(super) fn swap() -> Swap {
@@ -701,11 +713,13 @@ fn a_refused_block_whose_answer_was_lost_may_be_out() {
 /// search, even in a round that has no time left for one.
 #[test]
 fn a_replacement_reuses_the_work_of_the_dropped_block() {
+    // So much work that the nonce is worth nothing at another height.
+    let _world = searches(1, 10_000_000);
     let swap = swap();
     alice_may_unlock(&swap);
     {
         let mut node = swap.node.lock().unwrap();
-        (node.base, node.fused) = (Some(4), Some(0));
+        (node.base, node.fused) = (Some(4_000), Some(0));
     }
     let deadline = swap.agreement.alice_unlock_deadline();
     let mut alice = swap.start(Role::Alice).unwrap();

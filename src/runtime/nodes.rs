@@ -27,14 +27,36 @@ pub(super) struct Nodes {
 }
 
 impl Nodes {
-    /// Nodes that have not been checked yet.
-    pub(super) fn new(nom: NomClient, bitcoin: Option<BitcoinClient>) -> Self {
+    /// Nodes that have not been checked yet. One that hangs costs a round a
+    /// single call's time ([`Hang`](crate::http::Hang)).
+    pub(super) fn new(mut nom: NomClient, mut bitcoin: Option<BitcoinClient>) -> Self {
+        nom.hang.watch();
+        if let Some(bitcoin) = &mut bitcoin {
+            bitcoin.hang.watch();
+        }
         Self {
             nom,
             bitcoin,
             nom_checked: false,
             bitcoin_on_chain: false,
             bitcoin_checked: false,
+        }
+    }
+
+    /// A new round asks a node again that hung in the last one.
+    pub(super) fn begin_round(&self) {
+        self.nom.hang.ask_again();
+        if let Some(bitcoin) = &self.bitcoin {
+            bitcoin.hang.ask_again();
+        }
+    }
+
+    /// Free the coins that the wallet may still have locked for a funding that
+    /// failed. There may be no other funding, before which that would happen too.
+    /// If the node does not answer, the next round tries again.
+    pub(super) fn free_coins(&self) {
+        if let Some(bitcoin) = &self.bitcoin {
+            let _ = bitcoin.free_coins();
         }
     }
 

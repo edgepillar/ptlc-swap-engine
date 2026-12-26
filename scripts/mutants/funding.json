@@ -17,24 +17,6 @@
    "new": ".any(|input| !input.witness.is_empty())"
   },
   {
-   "id": "FU4 the coins of a refused funding kept",
-   "file": "src/runtime/funding.rs",
-   "old": "                node.release_coins(&funding)?;\n",
-   "new": ""
-  },
-  {
-   "id": "FU5 the coins of an unsigned funding kept",
-   "file": "src/btc.rs",
-   "old": "        if signed.is_err() {\n            self.release_coins(&unsigned)?;\n        }\n",
-   "new": ""
-  },
-  {
-   "id": "FU6 the coins of a late funding kept",
-   "file": "src/runtime.rs",
-   "old": "if let Err(error) = self.nodes.bitcoin()?.release_coins(&transaction) {",
-   "new": "if let Err(error) = Ok::<(), RuntimeError>(()) {"
-  },
-  {
    "id": "FU7 a replaced funding sent again",
    "file": "src/runtime.rs",
    "old": "(self.funding_was_replaced(&send.hash) || !self.may_lock(intent, now)?)",
@@ -153,6 +135,90 @@
    "file": "src/runtime/funding.rs",
    "old": "let larger = unspent.is_none_or(|(_, most)| most < value);",
    "new": "let larger = unspent.is_none();"
+  },
+  {
+   "id": "FU5 coins that may be locked forgotten",
+   "file": "src/btc.rs",
+   "old": "            Err(_) => maybe.extend(coins.iter().map(|coin| (*coin, None))),\n",
+   "new": "            Err(_) => (),\n"
+  },
+  {
+   "id": "FU6 the coins of a late funding kept",
+   "file": "src/runtime.rs",
+   "old": "                self.release_funding(&coins)?;\n",
+   "new": ""
+  },
+  {
+   "id": "FU27 the coins locked before they are named",
+   "file": "src/btc.rs",
+   "old": "let options = json!({\"changePosition\": 1, \"replaceable\": false});\n        let funded",
+   "new": "let options = json!({\"changePosition\": 1, \"lockUnspents\": true, \"replaceable\": false});\n        let funded"
+  },
+  {
+   "id": "FU28 coins freed that something else has locked",
+   "file": "src/btc.rs",
+   "old": "            Err(BitcoinRpcError::Rpc { .. }) => (),\n            Err(_) =>",
+   "new": "            Err(_) =>"
+  },
+  {
+   "id": "FU29 the coins of a funding never locked",
+   "file": "src/runtime.rs",
+   "old": "            self.lock_funding(&coins)?;\n",
+   "new": ""
+  },
+  {
+   "id": "FU30 coins that may be locked freed only before another funding",
+   "file": "src/runtime.rs",
+   "old": "        self.nodes.free_coins();\n",
+   "new": ""
+  },
+  {
+   "id": "FU31 coins that may be locked forgotten when the node does not answer",
+   "file": "src/btc.rs",
+   "old": "                    failed = Err(error);\n                    true\n",
+   "new": "                    failed = Err(error);\n                    false\n"
+  },
+  {
+   "id": "FU32 any refusal taken for a coin that is free",
+   "file": "src/btc.rs",
+   "old": "                Err(BitcoinRpcError::Rpc { code, .. }) if code == NOT_AS_ASKED => {\n                    since",
+   "new": "                Err(BitcoinRpcError::Rpc { .. }) => {\n                    since"
+  },
+  {
+   "id": "FU33 a funding whose coin something else has locked",
+   "file": "src/runtime/funding.rs",
+   "old": "        Ok(locked?)\n",
+   "new": "        Ok(())\n"
+  },
+  {
+   "id": "FU34 a coin that may stay locked not told",
+   "file": "src/runtime/funding.rs",
+   "old": "        if !matches!(locked, Ok(()) | Err(BitcoinRpcError::Rpc { .. })) {\n            self.notes",
+   "new": "        if false {\n            self.notes"
+  },
+  {
+   "id": "FU35 a coin given up once the wallet says that it is not locked",
+   "file": "src/btc.rs",
+   "old": "                    since(*says_free.get_or_insert_with(clock)) < LATE_LOCK\n",
+   "new": "                    let _ = says_free.get_or_insert_with(clock);\n                    false\n"
+  },
+  {
+   "id": "FU36 a funding while the node does not free the coins of the last",
+   "file": "src/btc.rs",
+   "old": "        self.free_coins()?;\n        let outputs",
+   "new": "        let outputs"
+  },
+  {
+   "id": "FU37 a coin freed that a later funding has locked",
+   "file": "src/btc.rs",
+   "old": "            Ok(()) => maybe.retain(|(coin, _)| !coins.contains(coin)),\n",
+   "new": "            Ok(()) => (),\n"
+  },
+  {
+   "id": "FU38 a coin that the wallet does not lock freed for good",
+   "file": "src/btc.rs",
+   "old": "                    since(*says_free.get_or_insert_with(clock)) < LATE_LOCK\n",
+   "new": "                    let _ = says_free.get_or_insert_with(clock);\n                    true\n"
   }
  ]
 }

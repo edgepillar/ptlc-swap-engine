@@ -1,0 +1,104 @@
+{
+ "stages": [
+  "--lib -- hang busy_wallet world::hung",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "HG1 a NoM node that hangs is asked everything",
+   "file": "src/runtime/nodes.rs",
+   "old": "        nom.hang.watch();\n",
+   "new": "        let _ = &mut nom;\n"
+  },
+  {
+   "id": "HG2 a Bitcoin node that hangs is asked everything",
+   "file": "src/runtime/nodes.rs",
+   "old": "            bitcoin.hang.watch();\n",
+   "new": "            let _ = bitcoin;\n"
+  },
+  {
+   "id": "HG3 a NoM node that hung is asked nothing more",
+   "file": "src/runtime/nodes.rs",
+   "old": "        self.nom.hang.ask_again();\n",
+   "new": ""
+  },
+  {
+   "id": "HG4 a Bitcoin node that hung is asked nothing more",
+   "file": "src/runtime/nodes.rs",
+   "old": "            bitcoin.hang.ask_again();\n",
+   "new": "            let _ = bitcoin;\n"
+  },
+  {
+   "id": "HG5 one slow answer makes a node one that hangs",
+   "file": "src/http.rs",
+   "old": "            let hangs = ran_out_of_time(&simple);\n",
+   "new": "            let hangs = ran_out_of_time(&simple) || is_unknown;\n"
+  },
+  {
+   "id": "HG6 a node that hangs is not remembered",
+   "file": "src/http.rs",
+   "old": "            self.hangs.store(hangs, Ordering::Relaxed);\n",
+   "new": ""
+  },
+  {
+   "id": "HG7 a slow node gets no more time",
+   "file": "src/http.rs",
+   "old": "                self.patience.store(next, Ordering::Relaxed);\n",
+   "new": "                let _ = next;\n"
+  },
+  {
+   "id": "HG8 the simple question may take as long as any",
+   "file": "src/http.rs",
+   "old": "(2 * seconds).min(PATIENCE.1)",
+   "new": "2 * seconds"
+  },
+  {
+   "id": "HG9 the simple question gets all the time",
+   "file": "src/http.rs",
+   "old": "                io_timeout: patience.min(limits.io_timeout),\n",
+   "new": "                io_timeout: limits.io_timeout,\n"
+  },
+  {
+   "id": "HG10 `WouldBlock` is no lack of time",
+   "file": "src/http.rs",
+   "old": "        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock\n",
+   "new": "        io::ErrorKind::TimedOut\n"
+  },
+  {
+   "id": "HG11 `TimedOut` is no lack of time",
+   "file": "src/http.rs",
+   "old": "        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock\n",
+   "new": "        io::ErrorKind::WouldBlock\n"
+  },
+  {
+   "id": "HG12 a refusal is a lack of time",
+   "file": "src/http.rs",
+   "old": "        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock\n",
+   "new": "        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionRefused\n"
+  },
+  {
+   "id": "HG13 a host that is off is no node that hangs",
+   "file": "src/http.rs",
+   "old": "HttpError::Io(error) | HttpError::Connect(error) | HttpError::Tls(error)",
+   "new": "HttpError::Io(error) | HttpError::Tls(error)"
+  },
+  {
+   "id": "HG14 a client that nobody watches gives up",
+   "file": "src/http.rs",
+   "old": "self.is_watched && !self.answers.load(Ordering::Relaxed)",
+   "new": "!self.answers.load(Ordering::Relaxed)"
+  },
+  {
+   "id": "HG15 a slow node is asked the simple question each time",
+   "file": "src/http.rs",
+   "old": "            self.answers.store(!hangs, Ordering::Relaxed);\n",
+   "new": ""
+  },
+  {
+   "id": "HG16 a node that answered once never counts as one that hangs",
+   "file": "src/http.rs",
+   "old": "        self.answers.store(false, Ordering::Relaxed);\n",
+   "new": ""
+  }
+ ]
+}

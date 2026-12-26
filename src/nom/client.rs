@@ -18,7 +18,7 @@ use super::{
     plasma::{self, Payment, Prices, Rival},
 };
 use crate::{
-    http::{self, Endpoint, HttpError, Limits},
+    http::{self, Endpoint, Hang, HttpError, Limits},
     rpc::{as_amount, as_bech32, as_hex, decode64},
     text::one_line,
 };
@@ -223,6 +223,7 @@ pub struct NomClient {
     endpoint: Endpoint,
     limits: Limits,
     next_id: AtomicU64,
+    pub(crate) hang: Hang,
 }
 
 #[derive(Deserialize)]
@@ -375,6 +376,7 @@ impl NomClient {
             endpoint: Endpoint::parse(url)?,
             limits,
             next_id: AtomicU64::new(1),
+            hang: Hang::default(),
         })
     }
 
@@ -390,7 +392,15 @@ impl NomClient {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let body = serde_json::to_vec(&request).map_err(|_| NomError::Response)?;
-        let response = http::post_json(&self.endpoint, &[], &body, &self.limits)?;
+        let post =
+            |body: &[u8], limits: &Limits| http::post_json(&self.endpoint, &[], body, limits);
+        let simple =
+            br#"{"jsonrpc":"2.0","id":0,"method":"ledger.getFrontierMomentum","params":[]}"#;
+        let response = self.hang.guard(
+            &self.limits,
+            |limits| post(&body, limits),
+            |limits| post(simple, limits),
+        )?;
         if response.status != 200 {
             return Err(NomError::Status(response.status));
         }

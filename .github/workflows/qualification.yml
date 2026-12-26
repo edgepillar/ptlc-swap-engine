@@ -108,10 +108,11 @@ jobs:
           cargo +1.100.0 test --release --locked --offline --lib --no-run
           TMPDIR=/dev/shm PTLC_SIM_RUNS=20000 PTLC_DAMAGE_RUNS=100 \
             PTLC_WORLD_RUNS=4000 PTLC_WORLD_BITCOIN_RUNS=2000 PTLC_WORLD_ROGUE_RUNS=2000 \
+            PTLC_WORLD_HUNG_RUNS=1000 \
             cargo +1.100.0 test --release --locked --offline --lib -- \
             schedules_keep_the_swap_atomic fake_node::damaged \
             whole_swaps_keep_to_the_rules whole_bitcoin_swaps_keep_to_the_rules \
-            with_a_rogue_lose_nothing
+            with_a_rogue_lose_nothing whole_swaps_with_nodes_that_hang
       - name: Retain the resolved Cargo lockfile
         if: ${{ always() && matrix.part == 'default' && hashFiles('ptlc-swap-engine/Cargo.lock') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

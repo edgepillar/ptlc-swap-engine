@@ -16,6 +16,7 @@ use std::{
     fmt,
     io::{self, Read, Write},
     net::{IpAddr, TcpStream},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -194,6 +195,102 @@ impl Default for Limits {
     }
 }
 
+/// Whether a node hangs: it takes every call and answers none.
+///
+/// A node that is down refuses a call at once. For each call to one that hangs,
+/// a party would wait the whole [`Limits`], and a round of the runtime makes many
+/// calls, also to the node of the other chain. So once a call has run out of time
+/// and the node does not answer a simple question either, the others fail at once
+/// until [`Hang::ask_again`]. A node that only takes too long for one question
+/// answers the simple one, and is asked all the others.
+///
+/// A node that hangs may still carry out what it was sent, once it is back.
+#[derive(Debug)]
+pub(crate) struct Hang {
+    is_watched: bool,
+    hangs: AtomicBool,
+    /// It has answered the simple question. A slow node is not asked that again
+    /// for every other one.
+    answers: AtomicBool,
+    /// How many seconds the node gets for the simple question. It gets twice as
+    /// many each time that it was not enough: one that needs some seconds for
+    /// every answer would otherwise count as one that hangs, round after round.
+    patience: AtomicU64,
+}
+
+/// The first and the most seconds of [`Hang::patience`].
+const PATIENCE: (u64, u64) = (2, 16);
+
+impl Default for Hang {
+    fn default() -> Self {
+        Self {
+            is_watched: false,
+            hangs: AtomicBool::new(false),
+            answers: AtomicBool::new(false),
+            patience: AtomicU64::new(PATIENCE.0),
+        }
+    }
+}
+
+impl Hang {
+    /// From now on, look whether the node hangs. Whoever does has to say when to
+    /// ask it again.
+    pub(crate) fn watch(&mut self) {
+        self.is_watched = true;
+    }
+
+    pub(crate) fn ask_again(&self) {
+        self.hangs.store(false, Ordering::Relaxed);
+        self.answers.store(false, Ordering::Relaxed);
+    }
+
+    /// The answer to a `question`, or an error at once from a node that hangs.
+    pub(crate) fn guard(
+        &self,
+        limits: &Limits,
+        question: impl FnOnce(&Limits) -> Result<Response, HttpError>,
+        simple: impl FnOnce(&Limits) -> Result<Response, HttpError>,
+    ) -> Result<Response, HttpError> {
+        if self.hangs.load(Ordering::Relaxed) {
+            let again = "it did not answer a moment ago, and is asked again in the next round";
+            let error = io::Error::new(io::ErrorKind::TimedOut, again);
+            return Err(HttpError::Io(error));
+        }
+        let answer = question(limits);
+        let is_unknown = self.is_watched && !self.answers.load(Ordering::Relaxed);
+        if is_unknown && ran_out_of_time(&answer) {
+            let seconds = self.patience.load(Ordering::Relaxed);
+            let patience = Duration::from_secs(seconds);
+            let simple = simple(&Limits {
+                connect_timeout: patience.min(limits.connect_timeout),
+                io_timeout: patience.min(limits.io_timeout),
+                request_timeout: patience.min(limits.request_timeout),
+                ..*limits
+            });
+            let hangs = ran_out_of_time(&simple);
+            self.hangs.store(hangs, Ordering::Relaxed);
+            self.answers.store(!hangs, Ordering::Relaxed);
+            if hangs {
+                let next = (2 * seconds).min(PATIENCE.1);
+                self.patience.store(next, Ordering::Relaxed);
+            }
+        }
+        answer
+    }
+}
+
+/// A read that runs out of time is `WouldBlock` on some systems.
+fn ran_out_of_time(answer: &Result<Response, HttpError>) -> bool {
+    let Err(HttpError::Io(error) | HttpError::Connect(error) | HttpError::Tls(error)) = answer
+    else {
+        return false;
+    };
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
 /// A stream whose calls each wait at most `io_timeout`, and whose calls
 /// together end by `deadline`. A per-call timeout alone would let a server
 /// that sends one byte at a time hold a request open indefinitely.
@@ -272,7 +369,7 @@ pub fn post_json(
         return Err(HttpError::Pin);
     }
     #[cfg(test)]
-    if let Some(answer) = crate::simulated::answer(&endpoint.host, body) {
+    if let Some(answer) = crate::simulated::answer(&endpoint.host, body, limits) {
         return answer;
     }
     #[cfg(test)]
