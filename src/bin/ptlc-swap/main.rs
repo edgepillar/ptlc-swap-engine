@@ -79,7 +79,7 @@ use ptlc_swap_engine::{
     http::Limits,
     nom::{
         PLASMA_CONTRACT, QSR, TokenStandard, abi, amount_from_u128,
-        block::{Account, Template, USER_SEND},
+        block::{Account, Position, Template, USER_SEND},
         client::NomClient,
     },
     peer::envelope::{Envelope, EnvelopeError},
@@ -1202,9 +1202,9 @@ fn devnet_seed(options: &Options) -> Result<(), Failure> {
 }
 
 /// Fuse QSR from a sponsor account for another account that lacks plasma,
-/// then wait until the plasma is available. On a devnet that has just
-/// started, it first waits for the momentum after genesis, also when the
-/// account already has enough plasma.
+/// then wait until the plasma is available, and send the block again if the
+/// node drops it. On a devnet that has just started, it first waits for the
+/// momentum after genesis, also when the account already has enough plasma.
 fn devnet_fuse(options: &Options) -> Result<(), Failure> {
     let seed = |name: &str| -> Result<Zeroizing<[u8; 32]>, Failure> {
         read_seed(&options.path(name)?).map_err(|error| fail(name, error))
@@ -1239,31 +1239,44 @@ fn devnet_fuse(options: &Options) -> Result<(), Failure> {
     if enough(&client)? {
         return Ok(());
     }
-    let data = abi::fuse(&beneficiary);
-    let position = client
-        .next_position(chain_id, &sponsor.address())
-        .map_err(|error| fail("position", error))?;
-    let quote = client
-        .plasma_quote(&sponsor.address(), USER_SEND, &PLASMA_CONTRACT, &data)
-        .map_err(|error| fail("plasma", error))?;
-    let template = Template::send(
-        position,
-        PLASMA_CONTRACT,
-        amount_from_u128(qsr * 100_000_000),
-        QSR,
-        data,
-    );
-    let block = sponsor
-        .sign(template.with_fused_plasma(quote.fused_with_margin().unwrap_or(quote.required_fused)))
-        .map_err(|error| fail("sign", error))?;
-    client
-        .publish(&block)
-        .map_err(|error| fail("publish", error))?;
-    for _ in 0..90 {
+    let next = || {
+        client
+            .next_position(chain_id, &sponsor.address())
+            .map_err(|error| fail("position", error))
+    };
+    let publish = |position: Position| -> Result<(), Failure> {
+        let data = abi::fuse(&beneficiary);
+        let quote = client
+            .plasma_quote(&sponsor.address(), USER_SEND, &PLASMA_CONTRACT, &data)
+            .map_err(|error| fail("plasma", error))?;
+        let fused = quote.fused_with_margin().unwrap_or(quote.required_fused);
+        let amount = amount_from_u128(qsr * 100_000_000);
+        let template = Template::send(position, PLASMA_CONTRACT, amount, QSR, data);
+        let block = sponsor
+            .sign(template.with_fused_plasma(fused))
+            .map_err(|error| fail("sign", error))?;
+        client
+            .publish(&block)
+            .map_err(|error| fail("publish", error))
+    };
+    let position = next()?;
+    publish(position)?;
+    for second in 1..=90 {
         if enough(&client)? {
             return Ok(());
         }
         sleep(Duration::from_secs(1));
+        // The pillars of a new devnet each start a branch of their own
+        // before they find each other. A node that then changes to another
+        // branch drops a block that acknowledges a momentum of the old one.
+        // The new block takes the place of the dropped one, so no more than
+        // one of them fuses.
+        if second % 15 == 0 {
+            let again = next()?;
+            if again.height == position.height {
+                publish(again)?;
+            }
+        }
     }
     Err("the fused plasma did not arrive".into())
 }
