@@ -4,6 +4,8 @@
 
 Only the Bitcoin leg is on a public network. No public Zenon test network had the PTLC contract on 2026-12-22, so the NoM leg stays on a devnet of its own. Signet coins have no value. Use no key, account, wallet or machine that has anything to do with real funds.
 
+The three runs below were rehearsed on 2026-12-26 with these commands, on a signet of its own with no link to any other node: two Bitcoin Core 32.1 nodes that were each other's only peer, a go-zenon devnet, a block every five seconds and shorter times. All three ended as this page says. The bump was not needed, and a miner with a clock two hours ahead opened the refund early. So the commands are right, and nothing is known yet about real blocks, fees and waits.
+
 ## What it needs
 
 - **Two Bitcoin Core nodes on signet,** 28.0 or later, one for each party: `bitcoind -signet -txindex=1`, fully synced, each with a wallet of its own. `getindexinfo` has to say that `txindex` is synced. One node with two wallets works too, but then it does not show how a transaction gets from one party to the other.
@@ -34,9 +36,9 @@ Do them in this order, each with fresh session directories. Stop if one ends in 
 
 1. **Settle.** Both parties run until they finish. Each `run` ends without an error, and `status` says that both legs are redeemed.
 2. **Settle with a bump.** The same with `--fee-sat 170`, which hardly pays for the relay, and `--bump-after 600`. Bob's `run` says that it bumped the claim. If blocks have room, they take the claim as it is, and there is nothing to bump. Note that instead.
-3. **Refund.** Bob stops after his Accept and never funds. Alice's `run` takes her bitcoin back once the median time past exceeds `L`.
+3. **Refund.** Bob never funds. His `accept` only starts his session, and his `run` is what sends the Accept. So start it, and stop it as soon as it says `sent Accept`, for example with `--for 5`. If it runs any longer, he may fund. If it does not run at all, Alice never locks her bitcoin, and the run shows nothing: she sends an Abort at her deadline and ends. After the Accept, her `run` takes her bitcoin back once the median time past exceeds `L`.
 
-After each run, `ptlc-swap recheck` compares the journal with both nodes.
+After each run, `ptlc-swap recheck`, with the same nodes as `run`, compares the journal with both chains.
 
 If something goes wrong with bitcoin locked, keep the session directory. `ptlc-swap refund` takes the bitcoin back by hand from `L` on (`docs/DEVNET_SWAP.md`).
 
