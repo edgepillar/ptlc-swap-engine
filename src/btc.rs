@@ -622,8 +622,8 @@ impl BitcoinClient {
         self.free_coins()
     }
 
-    /// Free the coins of fundings that failed. Only that the wallet has freed one
-    /// settles it. If it says that one is not locked, the call to lock it may
+    /// Free the coins of fundings that failed. That the wallet has freed one is taken
+    /// to settle it. If it says that one is not locked, the call to lock it may
     /// still come: a node that hung takes up the calls that waited in any order,
     /// and a call to lock can wait longer than a later one to free, for the wallets
     /// to follow a new block. So this has to be called again and again, and gives a
