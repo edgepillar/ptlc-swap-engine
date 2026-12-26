@@ -31,20 +31,20 @@
   {
    "id": "WY5 a block that vouches for good",
    "file": "src/runtime/trial.rs",
-   "old": "        let most = if journaled { FRESH } else { FRESH.min(ran) };\n",
-   "new": "        let most = if journaled { i64::MAX } else { ran };\n"
+   "old": "Ok((hurries || is_ours) && chain_time.saturating_sub(taken.momentum_timestamp) <= FRESH)",
+   "new": "Ok((hurries || is_ours) && chain_time.saturating_sub(taken.momentum_timestamp) <= i64::MAX)"
   },
   {
    "id": "WY6 a block from before the start that vouches for a new step",
    "file": "src/runtime/trial.rs",
-   "old": "        let most = if journaled { FRESH } else { FRESH.min(ran) };\n",
-   "new": "        let most = FRESH;\n"
+   "old": "Ok((hurries || is_ours) && chain_time",
+   "new": "Ok((hurries || is_ours || true) && chain_time"
   },
   {
    "id": "WY7 a journaled Unlock that waits for a trial of this process",
    "file": "src/runtime/trial.rs",
-   "old": "        let most = if journaled { FRESH } else { FRESH.min(ran) };\n",
-   "new": "        let most = FRESH.min(ran);\n"
+   "old": "Ok((hurries || is_ours) && chain_time",
+   "new": "Ok((hurries && false || is_ours) && chain_time"
   },
   {
    "id": "WY8 a trial on top of a block that waits",
@@ -73,8 +73,8 @@
   {
    "id": "WY12 a trial that moves something",
    "file": "src/runtime/trial.rs",
-   "old": "    Template::send(position, own, [0; 32], ZNN, Vec::new())\n",
-   "new": "    Template::send(position, own, crate::nom::amount_from_u128(1), ZNN, Vec::new())\n"
+   "old": "    Template::send(position, own, [0; 32], ZNN, tag.to_vec())\n",
+   "new": "    Template::send(position, own, crate::nom::amount_from_u128(1), ZNN, tag.to_vec())\n"
   },
   {
    "id": "WY13 no word of the peers",
@@ -123,6 +123,30 @@
    "file": "src/runtime.rs",
    "old": "                    let first = self.attempt(intent, hash).first.take();\n                    self.note_wait(first, taken);\n",
    "new": "                    let _ = taken;\n                    self.attempt(intent, hash).first = None;\n"
+  },
+  {
+   "id": "WY21 a send that an earlier process journaled vouches",
+   "file": "src/runtime/trial.rs",
+   "old": "            let is_new = !self.way.inherited.contains(&hash);\n",
+   "new": "            let is_new = !self.way.inherited.contains(&[0; 32]);\n"
+  },
+  {
+   "id": "WY22 a trial that is the same block for each process",
+   "file": "src/runtime/trial.rs",
+   "old": "        way.tag.copy_from_slice(&random()?[..8]);\n",
+   "new": "        way.tag.copy_from_slice(&[0; 8]);\n"
+  },
+  {
+   "id": "WY23 a journaled Unlock that waits for no trial although there is time",
+   "file": "src/runtime/trial.rs",
+   "old": "            && now >= deadline.saturating_sub_unsigned(no_time);\n",
+   "new": "            && now <= deadline.saturating_add_unsigned(no_time);\n"
+  },
+  {
+   "id": "WY24 a trial that takes the time that is left",
+   "file": "src/runtime/trial.rs",
+   "old": "        let no_time = self.terms.confirm().clamp(NO_TIME.0, NO_TIME.1);\n",
+   "new": "        let no_time = NO_TIME.0;\n"
   }
  ]
 }

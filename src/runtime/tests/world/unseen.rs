@@ -279,11 +279,13 @@ fn bob_reads_that_his_node_may_hide_an_unlock() {
 }
 
 /// Someone copies Alice's Unlock while hers waits, and theirs gets in first. Her
-/// session takes the entry for reclaimed, and she has its tokens all the same.
+/// session takes the entry for reclaimed, and she has its tokens all the same. She
+/// sees that also from a node that shows no send with its receive.
 #[test]
 fn a_leg_that_someone_else_took_for_her_is_no_loss() {
-    for v1b in [false, true] {
+    for (v1b, is_unpaired) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut run = quiet(v1b);
+        run.world.borrow_mut().unpaired = is_unpaired.then_some(Role::Alice);
         let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
         assert!(run.until(|run| run.noted(Role::Bob, told)));
         lose_the_pillars(&run, Role::Alice, 5 * MINUTE);

@@ -339,6 +339,8 @@ impl<T: Transport> Runtime<T> {
 
     /// Whether the contract has paid this party for an Unlock of the peer's
     /// entry. A node that does not show how the entry was made is no judge.
+    /// The session has seen the entry go as deep as agreed, and the block that
+    /// paid is the one that took it.
     fn was_paid(&self) -> Result<bool, RuntimeError> {
         let node = self.nodes.nom()?;
         let Some(id) = self.session().peers_entry() else {
@@ -348,18 +350,30 @@ impl<T: Transport> Runtime<T> {
         let own = crate::nom::encode::address(&self.keys.account().address());
         loop {
             let blocks = node.account_blocks_by_height(&PTLC_CONTRACT, next, SCAN_PAGE)?;
-            let paid = blocks.iter().any(|block| {
-                let send = block.paired();
-                let unlocks = |send| unlock_event(LegId::Short, &id, &send, u64::MAX).is_some();
-                send.is_some_and(unlocks)
-                    && super::json(block).is_some_and(|receive| {
-                        let paid = receive["descendantBlocks"].as_array();
-                        let own = |payout: &serde_json::Value| payout["toAddress"] == own.as_str();
-                        paid.is_some_and(|paid| paid.iter().any(own))
-                    })
-            });
-            if paid || (blocks.len() as u64) < SCAN_PAGE {
-                return Ok(paid);
+            for block in &blocks {
+                let Some(receive) = super::json(block) else {
+                    continue;
+                };
+                let is_own = |payout: &serde_json::Value| payout["toAddress"] == own.as_str();
+                let payouts = receive["descendantBlocks"].as_array();
+                if !payouts.is_some_and(|payouts| payouts.iter().any(is_own)) {
+                    continue;
+                }
+                // Most nodes show the send with its receive.
+                let from = receive["fromBlockHash"].as_str();
+                let from = from.and_then(|hash| crate::rpc::as_hex::<32>(hash).ok());
+                let send = match (block.paired(), from) {
+                    (None, Some(from)) => node.account_block(&from)?,
+                    (shown, _) => shown,
+                };
+                if send
+                    .is_some_and(|send| unlock_event(LegId::Short, &id, &send, u64::MAX).is_some())
+                {
+                    return Ok(true);
+                }
+            }
+            if (blocks.len() as u64) < SCAN_PAGE {
+                return Ok(false);
             }
             next = next.saturating_add(SCAN_PAGE);
         }

@@ -131,6 +131,9 @@ const DEAL: &[&str] = &[
     "start-within",
     "confirm",
     "btc-confirm",
+    "confirmations",
+    "bitcoin-confirmations",
+    "bitcoin-network",
     "fee-sat",
 ];
 /// The options that name the Bitcoin node and wallet.
@@ -244,6 +247,18 @@ impl Options {
 
     fn path(&self, name: &str) -> Result<PathBuf, Failure> {
         self.get(name).map(PathBuf::from)
+    }
+
+    /// The number of confirmations in `--{name}`, or `default`.
+    fn depth(&self, name: &str, default: u32, most: u32) -> Result<u32, Failure> {
+        match self.0.get(name) {
+            Some(value) => value
+                .parse()
+                .ok()
+                .filter(|depth| (1..=most).contains(depth))
+                .ok_or_else(|| format!("--{name} needs a number from 1 to {most}")),
+            None => Ok(default),
+        }
     }
 
     fn seconds(&self, name: &str, default: u64) -> Result<u64, Failure> {
@@ -665,7 +680,14 @@ fn accept(options: &Options) -> Result<(), Failure> {
 
 /// What the party gives and gets, and how long each step may take. A token
 /// other than ZNN and QSR has the decimals that the NoM node knows.
-fn deal(options: &Options, network: BitcoinNetwork) -> Result<((Sum, Sum), Pace, u64), Failure> {
+///
+/// How long a Bitcoin transaction takes depends on the network. Without one,
+/// nothing is assumed: with regtest's thirty seconds, Bob's limits would leave
+/// him a minute and a half on signet.
+fn deal(
+    options: &Options,
+    network: Option<BitcoinNetwork>,
+) -> Result<((Sum, Sum), Pace, u64), Failure> {
     let decimals = |token: &TokenStandard| {
         if !options.0.contains_key("rpc") {
             return Err("a token given as zts1... needs --rpc, for its decimals".to_owned());
@@ -678,15 +700,31 @@ fn deal(options: &Options, network: BitcoinNetwork) -> Result<((Sum, Sum), Pace,
             .ok_or_else(|| "the NoM node knows no such token".to_owned())
     };
     let side = |name| sum(options.get(name)?, decimals);
+    let sums = (side("give")?, side("get")?);
+    let momentums = options.depth("confirmations", 1, 1_000)?;
+    let blocks = options.depth("bitcoin-confirmations", 2, 100)?;
     // Signet has a block every ten minutes on average.
-    let btc_confirm = match network {
-        BitcoinNetwork::Regtest => 30,
-        BitcoinNetwork::Signet => 7_200,
+    let block = match network {
+        Some(BitcoinNetwork::Signet) => 3_600,
+        Some(BitcoinNetwork::Regtest) => 15,
+        None => {
+            let on_bitcoin = matches!(sums, (Sum::Bitcoin(_), _) | (_, Sum::Bitcoin(_)));
+            if on_bitcoin && !options.0.contains_key("btc-confirm") {
+                return Err(
+                    "a swap for bitcoin needs the network, for how long its blocks take: \
+                     --bitcoin-network regtest or signet, or --bitcoin-rpc and --bitcoin-cookie. \
+                     Or it needs --btc-confirm"
+                        .into(),
+                );
+            }
+            15
+        }
     };
     let pace = Pace {
         start: options.seconds("start-within", 600)?,
-        confirm: options.seconds("confirm", 40)?,
-        btc_confirm: options.seconds("btc-confirm", btc_confirm)?,
+        confirm: options.seconds("confirm", 20 * (u64::from(momentums) + 1))?,
+        btc_confirm: options.seconds("btc-confirm", block * u64::from(blocks))?,
+        depth: (momentums.into(), blocks),
     };
     let fee_sat = match options.0.get("fee-sat") {
         Some(fee) => fee
@@ -696,7 +734,29 @@ fn deal(options: &Options, network: BitcoinNetwork) -> Result<((Sum, Sum), Pace,
             .ok_or("--fee-sat needs a number of satoshis")?,
         None => 1_000,
     };
-    Ok(((side("give")?, side("get")?), pace.check()?, fee_sat))
+    Ok((sums, pace.check()?, fee_sat))
+}
+
+/// The Bitcoin network that `--bitcoin-network` names, or else the one of the
+/// node.
+fn network_of(
+    options: &Options,
+    node: Option<BitcoinNetwork>,
+) -> Result<Option<BitcoinNetwork>, Failure> {
+    let Some(name) = options.0.get("bitcoin-network") else {
+        return Ok(node);
+    };
+    let named = BitcoinNetwork::ALL
+        .into_iter()
+        .find(|network| network.chain() == name)
+        .ok_or("--bitcoin-network takes regtest or signet")?;
+    match node {
+        Some(node) if node != named => Err(format!(
+            "the Bitcoin node is on {}, and --bitcoin-network says {name}",
+            node.chain()
+        )),
+        _ => Ok(Some(named)),
+    }
 }
 
 /// The network and genesis of the Bitcoin node, if the options name one.
@@ -718,7 +778,7 @@ fn bitcoin_chain(options: &Options) -> Result<Option<BitcoinChain>, Failure> {
 /// Print Alice's terms, or Bob's limits, for the deal that the options name.
 fn write_deal(options: &Options, role: Role) -> Result<(), Failure> {
     let bitcoin = bitcoin_chain(options)?;
-    let network = bitcoin.map_or(BitcoinNetwork::Regtest, |(network, _)| network);
+    let network = network_of(options, bitcoin.map(|(network, _)| network))?;
     let (sums, pace, fee_sat) = deal(options, network)?;
     let file = match role {
         Role::Alice => {
@@ -1416,6 +1476,63 @@ mod tests {
         fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// Without a network, nobody can say how long a Bitcoin transaction takes. With
+    /// regtest's time, Bob's limits would leave him a minute and a half on signet.
+    #[test]
+    fn a_swap_for_bitcoin_needs_its_network() {
+        use BitcoinNetwork::{Regtest, Signet};
+
+        let words = |more: &[&'static str]| {
+            let mut words = vec!["--give", "25 QSR", "--get", "0.002 BTC"];
+            words.extend(more);
+            options(&words)
+        };
+        let paces = |more: &[&'static str], node| {
+            let options = words(more);
+            let network = network_of(&options, node)?;
+            let (_, pace, _) = deal(&options, network)?;
+            Ok((pace.confirm, pace.btc_confirm, pace.depth))
+        };
+        let refused = |more: &[&'static str], node| -> Failure {
+            let paces: Result<_, Failure> = paces(more, node);
+            paces.unwrap_err()
+        };
+        let limits = |more: &[&'static str]| write_deal(&words(more), Role::Bob);
+        let needs = refused(&[], None);
+        assert!(needs.contains("--bitcoin-network"), "{needs}");
+        assert_eq!(limits(&[]).unwrap_err(), needs);
+        limits(&["--bitcoin-network", "signet"]).unwrap();
+        limits(&["--btc-confirm", "30"]).unwrap();
+        // One for tokens needs none.
+        let tokens = options(&["--give", "25 QSR", "--get", "2 ZNN"]);
+        write_deal(&tokens, Role::Bob).unwrap();
+
+        let on = |name: &'static str| ["--bitcoin-network", name];
+        assert_eq!(paces(&on("regtest"), None), Ok((40, 30, (1, 2))));
+        assert_eq!(paces(&on("signet"), None), Ok((40, 7_200, (1, 2))));
+        assert_eq!(paces(&[], Some(Signet)), Ok((40, 7_200, (1, 2))));
+        assert_eq!(paces(&on("signet"), Some(Signet)), Ok((40, 7_200, (1, 2))));
+        let other = refused(&on("signet"), Some(Regtest));
+        assert!(other.contains("is on regtest"), "{other}");
+        assert!(refused(&on("main"), None).contains("regtest or signet"));
+
+        // More confirmations take longer.
+        let deep = ["--confirmations", "6", "--bitcoin-confirmations", "3"];
+        let on_signet = [&on("signet")[..], &deep].concat();
+        assert_eq!(paces(&on_signet, None), Ok((140, 10_800, (6, 3))));
+        let quick = [&on_signet[..], &["--confirm", "59"]].concat();
+        assert!(refused(&quick, None).contains("--confirm needs"));
+        for (name, refused_values) in [
+            ("--confirmations", ["0", "1001", "six"]),
+            ("--bitcoin-confirmations", ["0", "101", "-1"]),
+        ] {
+            for value in refused_values {
+                let error = refused(&[&on("signet")[..], &[name, value]].concat(), None);
+                assert!(error.starts_with(name), "{error}");
+            }
+        }
+    }
+
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
@@ -1971,16 +2088,17 @@ mod tests {
         let nom = (69, [0xab; 32]);
         let token = |amount| Sum::Token(ptlc_swap_engine::nom::QSR, amount);
         for network in [Regtest, Signet] {
-            for (start, confirm, btc_confirm) in [
-                (1, 20, 1),
-                (130, 40, 30),
-                (600, 40, 7_200),
-                (3_600, 1_800, 90),
+            for (start, confirm, btc_confirm, depth) in [
+                (1, 20, 1, (1, 2)),
+                (130, 40, 30, (1, 2)),
+                (600, 90, 21_600, (6, 6)),
+                (3_600, 1_800, 90, (12, 1)),
             ] {
                 let pace = Pace {
                     start,
                     confirm,
                     btc_confirm,
+                    depth,
                 };
                 let bitcoin = Some((network, [0xcd; 32]));
                 for give in [

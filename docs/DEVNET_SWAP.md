@@ -82,10 +82,11 @@ ptlc-swap accept --dir bob --peer alice.card --expect bob.limits --mailbox mail
 ptlc-swap run   --dir bob   --rpc http://127.0.0.1:35997 --mailbox mail
 ```
 
-- `terms` and `limits` take any other token as `zts1...`, and ask the node of `--rpc` for its decimals. Every time in both files follows from three numbers:
+- `terms` and `limits` take any other token as `zts1...`, and ask the node of `--rpc` for its decimals. Every time in both files follows from these numbers:
   - `--start-within` (600 seconds) is how long Alice has, from now, until she has to fund. Bob has to accept before that.
   - `--confirm` (40) is how long a NoM send may take to be confirmed. Forty seconds suit a devnet. Where a peer could hold an Unlock back, half an hour or more leaves far fewer who can (`docs/SAFETY.md`, Known limitations).
   - `--btc-confirm` is the same for a Bitcoin transaction in v1b: 30 by default on regtest, and 7,200 on signet.
+  - `--confirmations` (1) and `--bitcoin-confirmations` (2) say how many momentums or blocks confirm a send. The defaults of the two times above go by them: twenty seconds for each further momentum, since a branch that loses can take as many with it, and an hour for each block on signet. A public network can lose more of its newest blocks than a devnet, so choose more there.
 - Both parties have to use the same numbers. Bob's limits then admit Alice's terms until she has to fund, and no others that cost him more or give him less time.
 - `offer` validates the agreement and starts Alice's journal. Alice's `run` signs the Offer and delivers it to the directory mailbox.
 - `accept` waits for an Offer that names exactly Bob's keys and the keys on Alice's card. It refuses an Offer outside Bob's limits and says which limit it breaks. Otherwise it starts Bob's journal.
@@ -226,10 +227,10 @@ v1b also needs Bitcoin Core 28.0 or later on regtest or signet with `-txindex=1`
    ```sh
    ptlc-swap terms  --give "0.002 BTC" --get "25 QSR" --rpc http://127.0.0.1:35997 \
                     --bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie <datadir>/regtest/.cookie > terms.json
-   ptlc-swap limits --give "25 QSR" --get "0.002 BTC" > bob.limits
+   ptlc-swap limits --give "25 QSR" --get "0.002 BTC" --bitcoin-network regtest > bob.limits
    ```
 
-   On signet, Bob names his node to `limits` too, or gives `--btc-confirm 7200`. By hand, the terms name the v1b profile:
+   How long a Bitcoin transaction takes depends on the network, so Bob's `limits` needs `--bitcoin-network regtest` or `signet`, his Bitcoin node, or `--btc-confirm`. It refuses to guess: with regtest's times, he would have a minute and a half to answer on signet. By hand, the terms name the v1b profile:
 
    ```json
    {"profile": "v1b", "chain_id": 69, "genesis": "<genesis momentum hash>", "confirmations": 1,

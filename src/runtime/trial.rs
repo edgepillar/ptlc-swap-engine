@@ -15,24 +15,29 @@
 //! while ago. In v1a that is mostly her Create. Otherwise she sends a block
 //! that moves nothing, a trial, and waits for that.
 //!
-//! What her node shows of the account says so, not this process's memory. A
-//! branch that loses takes such a block back, and a process that has started
-//! since finds it there.
+//! What her node shows of the account says so, not this process's memory: a
+//! branch that loses takes such a block back. But it has to be a block of this
+//! process, since an earlier one may have used another node.
 //!
 //! A block can get into the chain although the way is closed: a node hands its
 //! whole pool to a new peer, also the blocks that it got from others. So one
 //! that had to wait for long says nothing of the next one.
 
 use super::{
-    Loose, REPLACE_AFTER, Runtime, RuntimeError, Transport, outbid::Waiting, short, since,
+    Loose, REPLACE_AFTER, Runtime, RuntimeError, Transport, keystore::random, outbid::Waiting,
+    short,
 };
 use crate::{
     nom::{
-        Address, ZNN,
+        Address, Hash, ZNN,
         block::{Position, Template},
         client::{Confirmation, PlasmaQuote},
     },
-    session::{Intent, Publish, agreement::MOMENTUM},
+    session::{
+        Intent, Publish,
+        agreement::{MOMENTUM, Terms},
+        journal::PreparedSend,
+    },
 };
 
 /// For how many seconds a block that got into the chain vouches for the next
@@ -41,6 +46,9 @@ const FRESH: i64 = 600;
 /// A block that waited for longer than so many seconds does not, or for longer
 /// than `confirm` if that is more.
 const SLOW: u64 = 300;
+/// For so many seconds before Alice's last moment to unlock there may be too little
+/// time left for a trial: `confirm`, within these bounds.
+const NO_TIME: (u64, u64) = (60, 300);
 /// What a party has to know whose blocks no momentum takes.
 pub(super) const PEERS: &str = "a node hands a block only to the peers that it is connected to, \
                                 so a pillar has to be one of them";
@@ -53,14 +61,41 @@ pub(super) struct Way {
     /// The height of the last momentum that took a block which had waited for
     /// too long.
     slow: Option<u64>,
+    /// What each trial of this process carries. Two processes that sign the same
+    /// send at the same place make the same block, so nothing else would tell
+    /// whose it is.
+    pub(super) tag: [u8; 8],
+    /// The blocks that were journaled when this process started.
+    inherited: Vec<Hash>,
     /// Tests of something else do without trials.
     #[cfg(test)]
     pub(super) assumed: bool,
 }
 
-/// A send that moves nothing, from an account to itself.
-pub(super) fn template(position: Position, own: Address) -> Template {
-    Template::send(position, own, [0; 32], ZNN, Vec::new())
+/// The blocks of `sends`, with those that they replaced.
+fn blocks_of(sends: &[PreparedSend]) -> impl Iterator<Item = Hash> {
+    sends.iter().flat_map(|send| {
+        let earlier = send.earlier.iter().map(|(hash, _)| *hash);
+        earlier.chain([send.hash])
+    })
+}
+
+impl Way {
+    /// For a process that starts with these `sends` in its journal.
+    pub(super) fn new(sends: &[PreparedSend]) -> std::io::Result<Self> {
+        let mut way = Self {
+            inherited: blocks_of(sends).collect(),
+            ..Self::default()
+        };
+        way.tag.copy_from_slice(&random()?[..8]);
+        Ok(way)
+    }
+}
+
+/// A send that moves nothing, from an account to itself, with the `tag` of its
+/// process.
+pub(super) fn template(position: Position, own: Address, tag: [u8; 8]) -> Template {
+    Template::send(position, own, [0; 32], ZNN, tag.to_vec())
 }
 
 impl<T: Transport> Runtime<T> {
@@ -93,7 +128,7 @@ impl<T: Transport> Runtime<T> {
             self.way.trial = None;
             self.note_wait(trial.first, taken);
         }
-        if self.vouches(&waiting, step)? {
+        if self.vouches(&waiting, step, now)? {
             self.way.trial = None;
             return Ok(true);
         }
@@ -115,24 +150,40 @@ impl<T: Transport> Runtime<T> {
 
     /// Whether a momentum took a block of the account in the last ten minutes.
     ///
-    /// An earlier process may have used another node, so that a block from
-    /// before this one says nothing of its own node. But a `step` that is
-    /// journaled may be out, and time counts for an Unlock that a branch then
-    /// dropped. It goes by any such block.
-    fn vouches(&self, waiting: &Waiting, step: Intent) -> Result<bool, RuntimeError> {
+    /// An earlier process may have used another node, and a momentum may take what
+    /// it sent there after this one has started. So only a trial with this process's
+    /// tag, or a send that it has journaled itself, says something of its own node.
+    /// No clock can tell that.
+    ///
+    /// But an Unlock that is journaled may be out, and a branch may have dropped it
+    /// since. If a process comes back to that shortly before the deadline, a trial
+    /// could take the time that is left, so any such block is enough then. If the
+    /// Unlock never left, and this node has no way into the chain, Alice shows `t`
+    /// for nothing.
+    fn vouches(&self, waiting: &Waiting, step: Intent, now: i64) -> Result<bool, RuntimeError> {
         let Some(taken) = waiting.taken() else {
             return Ok(false);
         };
         if self.way.slow == Some(taken.momentum_height) {
             return Ok(false);
         }
-        let journaled = self.journal.prepared_sends().iter();
-        let journaled = journaled.map(|send| send.intent).any(|send| send == step);
-        let ran = i64::try_from(since(self.started).as_secs()).unwrap_or(i64::MAX);
-        let most = if journaled { FRESH } else { FRESH.min(ran) };
+        let mut journaled = self.journal.prepared_sends().iter();
+        let deadline = match &self.terms {
+            Terms::V1a(agreement) => agreement.alice_unlock_deadline(),
+            Terms::V1b(agreement) => agreement.alice_unlock_deadline(),
+        };
+        let no_time = self.terms.confirm().clamp(NO_TIME.0, NO_TIME.1);
+        let hurries = journaled.any(|send| send.intent == step)
+            && self.way.trial.is_none()
+            && now >= deadline.saturating_sub_unsigned(no_time);
+        let is_ours = waiting.newest_taken().is_some_and(|(hash, data)| {
+            let is_new = !self.way.inherited.contains(&hash);
+            let mut sent = blocks_of(self.journal.prepared_sends());
+            data == self.way.tag || is_new && sent.any(|block| block == hash)
+        });
         let head = self.nodes.nom()?.frontier_momentum()?;
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-        Ok(chain_time.saturating_sub(taken.momentum_timestamp) <= most)
+        Ok((hurries || is_ours) && chain_time.saturating_sub(taken.momentum_timestamp) <= FRESH)
     }
 
     /// Send a trial, unless a block of the account waits already: that one says
@@ -158,8 +209,8 @@ impl<T: Transport> Runtime<T> {
             }
         }
         let own = self.keys.account().address();
-        let pay = PlasmaQuote::with_margin;
-        let block = self.sign(|position| template(position, own), pay, None)?;
+        let (pay, tag) = (PlasmaQuote::with_margin, self.way.tag);
+        let block = self.sign(|position| template(position, own, tag), pay, None)?;
         // Before the node answers: if it refuses this one, the next waits.
         self.way.trial = Some(Loose::new(block.hash()));
         self.notes.push(format!(

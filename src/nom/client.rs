@@ -361,6 +361,12 @@ fn observed(raw: Box<RawValue>) -> Result<ObservedBlock, NomError> {
 }
 
 impl ObservedBlock {
+    /// What the block carries, if the node shows it.
+    pub(crate) fn data(&self) -> Option<Vec<u8>> {
+        let shown: serde_json::Value = serde_json::from_str(self.json.get()).ok()?;
+        STANDARD.decode(shown["data"].as_str()?).ok()
+    }
+
     /// The other half of this block, as the node shows it with this one: the
     /// send of a receive, or the receive of a send. `None` if it shows none that
     /// can be read.
