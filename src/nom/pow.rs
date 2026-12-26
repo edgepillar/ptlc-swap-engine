@@ -289,4 +289,17 @@ mod tests {
         assert!(search(3).difficulty >= CLOCK_EVERY / 16);
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
+
+    /// A search that finds nothing in time has the best of what it tried, not
+    /// the last. One thread looks at the clock after so many nonces.
+    #[test]
+    fn a_search_that_ends_early_has_its_best_nonce() {
+        for tag in 0..20 {
+            let (data, start) = ([tag; 32], u64::MAX - 100);
+            let found = solve(&data, NODE_LIMIT, start, 1, Instant::now());
+            let tried = (0..CLOCK_EVERY).map(|count| start.wrapping_add(count).to_le_bytes());
+            let best = tried.map(|nonce| Work::on(nonce, &data)).max().unwrap();
+            assert_eq!(found, best);
+        }
+    }
 }

@@ -1250,3 +1250,30 @@ fn bob_s_unlock_is_confirmed_before_the_long_entry_goes() {
 fn confirmed_event(intent: Intent) -> Event {
     confirmed(intent, T0)
 }
+
+/// An entry of his own that is gone was taken by the peer if no Reclaim of his
+/// took it. As long as the contract's verdict on his Reclaim is not known, it is
+/// not known who did.
+#[test]
+fn a_gone_entry_was_taken_only_if_no_own_reclaim_took_it() {
+    use crate::session::v1a::{Funded, Presence};
+
+    let gone = |reclaims: bool, reclaim_executed| {
+        let mut funded = Funded {
+            presence: Presence::Gone,
+            reclaim_executed,
+            ..Funded::default()
+        };
+        if reclaims {
+            funded.reclaim.prepare([7; 32]).unwrap();
+        }
+        funded.taken()
+    };
+    assert!(gone(false, None) && gone(true, Some(false)));
+    assert!(!gone(true, None) && !gone(true, Some(true)));
+    let live = Funded {
+        presence: Presence::Live,
+        ..Funded::default()
+    };
+    assert!(!live.taken());
+}

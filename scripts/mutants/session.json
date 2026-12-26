@@ -412,6 +412,12 @@
    "file": "src/session/v1a.rs",
    "old": "            && (self.reclaim.hash.is_none() || self.reclaim_executed == Some(false))\n",
    "new": ""
+  },
+  {
+   "id": "B26 a list of Unlocks without room for the one that counts",
+   "file": "src/session/v1a.rs",
+   "old": "            || confirmed_at.is_some_and(|timestamp| timestamp < expiry) && !self.in_time(expiry)\n",
+   "new": ""
   }
  ]
 }
