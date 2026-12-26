@@ -275,7 +275,7 @@ What the two parties do:
   - `run` notes which transaction took the funding's place, as far as the node has it in a block or in its mempool. After `L`, stop `run` and take the bitcoin back: `ptlc-swap refund --dir ALICE --funding TXID` with the Bitcoin node's options. That works for whatever amount the transaction locks in the swap. If it locks more than one output, the largest comes first; run the command again once that refund is in a block. `--fee-sat` sets another fee than the agreement's, also to replace a refund that waits.
   - Keep the session directory until the bitcoin is back or `run` says that none is locked. Only its keys can take it back.
   - The engine funds from segwit coins only, since anybody could change the txid of a transaction that spends a legacy one. If the wallet would choose such a coin, `run` says so and waits: move the coin to a segwit address, or lock it with `lockunspent`.
-  - The wallet keeps the coins of the funding locked while it is out. One that fails before it is out gives them back.
+  - The wallet keeps the coins of the funding locked while it is out. One that fails before it is out gives them back. If the node does not answer to that and `run` ends, they stay locked until a restart of the node, or until `lockunspent` frees them; `run` says so.
 
 Every Bitcoin transaction is built, reviewed against the agreement and journaled before it is broadcast. A bump's child is the exception: the wallet signs it, and the runtime checks that the signature changed neither its inputs nor its outputs and is a single key-path signature. It is not journaled, since a restart builds a new one from the journaled claim or refund.
 

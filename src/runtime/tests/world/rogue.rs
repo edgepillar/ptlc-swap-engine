@@ -69,6 +69,9 @@ enum BadFunding {
     Spent,
 }
 
+/// What the rogue's child pays, which is far more than any block asks.
+const HEAVY_SAT: u64 = 90_000;
+
 /// What a claim pays with its child, if not far more than any block asks.
 #[derive(Clone, Copy, Debug)]
 enum BadFee {
@@ -1020,7 +1023,7 @@ impl Rogue {
                 witness: Witness::from_slice(&[[0x01; 64]]),
             }],
             output: vec![TxOut {
-                value: Amount::from_sat(value - 90_000),
+                value: Amount::from_sat(value - HEAVY_SAT),
                 script_pubkey: p2tr(key),
             }],
         };
@@ -1277,7 +1280,18 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
                 Role::Alice => end == LegEnd::Reclaimed,
                 Role::Bob => got && time.is_some_and(|time| time < early),
             };
-            own && v1b::too_dear(&world, role, chain.left_out + chain.undone)
+            // A claim that waits with a large child pays little for each byte and
+            // much in all. A refund that takes its place has to pay more than
+            // that, and an offer can be twice as much as one that was too little.
+            let outbids = role == Role::Alice
+                && run.rogue.as_ref().is_some_and(|rogue| {
+                    rogue.spend.is_some() && matches!(rogue.ways.cheap, Some(BadFee::Heavy))
+                });
+            let against = match outbids {
+                true => HEAVY_SAT + agreement.bitcoin.fee_sat,
+                false => 0,
+            };
+            own && v1b::too_dear(&world, role, chain.left_out + chain.undone, against)
         }
         _ => false,
     };
@@ -1323,6 +1337,8 @@ fn hits(trouble: &mut Trouble, role: Role) {
         match fault {
             Fault::Kill { role: whose, .. }
             | Fault::NodeStops(whose)
+            | Fault::NodeHangs(whose)
+            | Fault::BitcoinHangs(whose)
             | Fault::NodeCutOff(whose)
             | Fault::NoPillar(whose)
             | Fault::Slow(whose, _)

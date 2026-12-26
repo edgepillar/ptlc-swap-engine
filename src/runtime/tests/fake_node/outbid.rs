@@ -1,12 +1,10 @@
 //! A send that waits in the pool while the momentums pass it over, because
 //! other blocks pay more.
 
-use std::rc::Rc;
-
 use super::{
     dropped::{
         account, alice_may_unlock, assert_in_place_of, built_on, chain_of, forget_sends, hash_of,
-        on_top, round, swap,
+        on_top, round, searches, swap,
     },
     outage::{Swap, V1a, noted},
     *,
@@ -923,15 +921,14 @@ fn bob_s_unlock_does_not_wait_for_its_proof_of_work() {
 
 /// His account lacks one unit of plasma for the price. The first Unlock pays
 /// that with a little work, and a search for twice the price ends before it has
-/// found that. The most work that it found is enough for a better Unlock. The
-/// clock and the hash rate are those of a simulated world, so that no fast
-/// machine finds it all.
+/// found that. The most work that it found is enough for a better Unlock.
+///
+/// A search is a matter of luck: of 40, about 39 find a twentieth, and 7 all.
 #[test]
 fn bob_s_unlock_pays_with_the_most_work_that_a_search_found() {
     let (mut better, mut all) = (0, 0);
-    for seed in 1..=10 {
-        let _world = simulated::enter(seed, Rc::new(|host, _| panic!("{host}")));
-        simulated::hash_rate(150_000);
+    for seed in 1..=40 {
+        let _world = searches(seed, 150_000);
         let mut answer = Answer::unlocks(1_000, 999);
         answer.bob.work_budget = Duration::from_secs(2);
         let (pool, notes) = answer.momentum(answer.reclaims - 10);
@@ -945,7 +942,7 @@ fn bob_s_unlock_pays_with_the_most_work_that_a_search_found() {
         better += i32::from(difficulty(unlock) >= 50 * 1_500);
         all += i32::from(difficulty(unlock) >= 1_001 * 1_500);
     }
-    assert!(better >= 8 && all <= 4, "{better} {all}");
+    assert!(better >= 30 && all <= 24, "{better} {all}");
 }
 
 /// While an Unlock pays less than twice the price, each round searches on for
@@ -991,6 +988,7 @@ fn a_search_goes_on_while_an_unlock_pays_less_than_twice_the_price() {
 /// found sooner.
 #[test]
 fn an_unlock_that_pays_too_little_asks_for_twice_the_price() {
+    let _world = searches(1, 20_000);
     let mut answer = Answer::unlocks(1_000_000, 1_500_000);
     answer.bob.work_budget = Duration::from_millis(100);
     let (pool, notes) = answer.momentum(answer.reclaims - 50);
@@ -1274,6 +1272,7 @@ fn a_block_names_no_less_work_than_was_asked_for() {
 /// long as there is time.
 #[test]
 fn an_unlock_searches_for_as_much_work_as_it_needs() {
+    let _world = searches(1, 20_000);
     let mut answer = Answer::unlocks(1_000_000, 0);
     answer.bob.work_budget = Duration::from_millis(200);
     let (pool, notes) = answer.momentum(answer.reclaims - 50);

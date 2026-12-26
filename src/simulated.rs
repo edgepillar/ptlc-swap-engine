@@ -24,12 +24,12 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    http::{HttpError, Response},
+    http::{HttpError, Limits, Response},
     nom::{Hash, pow::Work},
 };
 
 /// Answers a request to a host of the world.
-type Network = Rc<dyn Fn(&str, &[u8]) -> Result<Response, HttpError>>;
+type Network = Rc<dyn Fn(&str, &[u8], &Limits) -> Result<Response, HttpError>>;
 
 /// The hosts of a world end in this.
 pub(crate) const DOMAIN: &str = ".model";
@@ -79,10 +79,14 @@ pub(crate) fn random() -> Option<Hash> {
 }
 
 /// The answer of the world's network, if `host` is one of its hosts.
-pub(crate) fn answer(host: &str, body: &[u8]) -> Option<Result<Response, HttpError>> {
+pub(crate) fn answer(
+    host: &str,
+    body: &[u8],
+    limits: &Limits,
+) -> Option<Result<Response, HttpError>> {
     // The call can unwind, so nothing stays borrowed for it.
     let network = NETWORK.with_borrow(Clone::clone)?;
-    host.ends_with(DOMAIN).then(|| network(host, body))
+    host.ends_with(DOMAIN).then(|| network(host, body, limits))
 }
 
 /// A fake node: the bytes of the HTTP answer that it gives to the body of a

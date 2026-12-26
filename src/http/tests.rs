@@ -218,6 +218,113 @@ fn enforces_the_body_limit_in_every_framing() {
     );
 }
 
+fn late(kind: io::ErrorKind) -> Result<Response, HttpError> {
+    Err(HttpError::Io(kind.into()))
+}
+
+/// What a watched node was asked for a question that comes to `answer`, and how
+/// many seconds it had for the simple one, which comes to `simple`.
+fn asked(
+    hang: &Hang,
+    answer: Result<Response, HttpError>,
+    simple: Result<Response, HttpError>,
+) -> (bool, Option<u64>) {
+    let (mut was_asked, mut had) = (false, None);
+    let limits = Limits::default();
+    let _ = hang.guard(
+        &limits,
+        |given| {
+            assert_eq!(given.io_timeout, limits.io_timeout);
+            was_asked = true;
+            answer
+        },
+        |given| {
+            assert_eq!(given.io_timeout, given.request_timeout);
+            had = Some(given.io_timeout.as_secs());
+            simple
+        },
+    );
+    (was_asked, had)
+}
+
+/// Once a node has answered neither a question nor a simple one in time, it is
+/// asked nothing more until somebody says so.
+#[test]
+fn a_node_that_hangs_is_asked_once() {
+    use io::ErrorKind::{ConnectionRefused, TimedOut, WouldBlock};
+
+    let mut hang = Hang::default();
+    // Nobody would say when to ask again.
+    assert_eq!(asked(&hang, late(TimedOut), late(TimedOut)), (true, None));
+    hang.watch();
+    assert_eq!(asked(&hang, Ok(ok(200, b"")), late(TimedOut)), (true, None));
+    let refused = late(ConnectionRefused);
+    assert_eq!(asked(&hang, refused, late(TimedOut)), (true, None));
+    // One question can take too long by itself.
+    let found = asked(&hang, late(WouldBlock), Ok(ok(500, b"")));
+    assert_eq!(found, (true, Some(2)));
+    // It has answered the simple one, and is asked that no more in this round.
+    let again = asked(&hang, late(TimedOut), late(TimedOut));
+    assert_eq!(again, (true, None));
+    hang.ask_again();
+    let found = asked(&hang, late(TimedOut), late(ConnectionRefused));
+    assert_eq!(found, (true, Some(2)));
+    hang.ask_again();
+    // A host that is off lets a connection run out of time.
+    let off = Err(HttpError::Connect(TimedOut.into()));
+    assert_eq!(asked(&hang, off, Ok(ok(200, b""))), (true, Some(2)));
+    hang.ask_again();
+    // A slow node gets more time for the simple question each time.
+    for seconds in [2, 4, 8, 16, 16] {
+        let found = asked(&hang, late(WouldBlock), late(WouldBlock));
+        assert_eq!(found, (true, Some(seconds)));
+        let found = asked(&hang, Ok(ok(200, b"")), Ok(ok(200, b"")));
+        assert_eq!(found, (false, None));
+        hang.ask_again();
+    }
+    assert_eq!(asked(&hang, Ok(ok(200, b"")), late(TimedOut)), (true, None));
+    let found = asked(&hang, late(TimedOut), Ok(ok(200, b"")));
+    assert_eq!(found, (true, Some(16)));
+    assert_eq!(asked(&hang, Ok(ok(200, b"")), late(TimedOut)), (true, None));
+}
+
+/// The same with a real one, whose silence the system reports in its own way.
+#[test]
+fn a_real_node_that_hangs_is_asked_once() {
+    use crate::nom::client::{NomClient, NomError};
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // It keeps every connection open and says nothing.
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let takes = Arc::clone(&taken);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            takes.lock().unwrap().push(stream);
+        }
+    });
+    let wait = Duration::from_millis(200);
+    for (io_timeout, request_timeout) in [(wait, 5 * wait), (5 * wait, wait)] {
+        let limits = Limits {
+            io_timeout,
+            request_timeout,
+            ..Limits::default()
+        };
+        let mut client = NomClient::new(&url, limits).unwrap();
+        client.hang.watch();
+        taken.lock().unwrap().clear();
+        for _ in 0..5 {
+            let answer = client.frontier_momentum();
+            assert!(matches!(answer, Err(NomError::Http(HttpError::Io(_)))));
+        }
+        assert_eq!(taken.lock().unwrap().len(), 2);
+        client.hang.ask_again();
+        assert!(client.frontier_momentum().is_err());
+        assert_eq!(taken.lock().unwrap().len(), 4);
+    }
+}
+
 /// A node that is trusted with nothing (`--also-rpc`) can answer with any
 /// bytes. They give a response within the limit or an error, the same in one
 /// piece as in many ([`parse`]), and never stop the program.

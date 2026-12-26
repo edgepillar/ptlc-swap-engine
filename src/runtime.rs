@@ -871,6 +871,7 @@ impl<T: Transport> Runtime<T> {
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
         self.round_started = clock();
+        self.nodes.begin_round();
         self.work_left = self.work_budget;
         self.record(Event::Tick, now)?;
         // A node error, or a block without plasma, fails one action. The
@@ -899,6 +900,7 @@ impl<T: Transport> Runtime<T> {
             }
             Err(error) => return Err(error),
         };
+        self.nodes.free_coins();
         let mut progress = Progress {
             summary: self.session().summary(),
             payouts_pending,
@@ -2452,6 +2454,14 @@ impl<T: Transport> Runtime<T> {
             .map_err(|_| RuntimeError::BitcoinTransaction(BitcoinError::Review))?;
         let txid = bitcoin::hashes::Hash::to_byte_array(parsed.compute_txid());
         let intent = publish.intent();
+        let coins: Vec<_> = parsed
+            .input
+            .iter()
+            .map(|coin| coin.previous_output)
+            .collect();
+        if intent == Intent::FundBitcoin {
+            self.lock_funding(&coins)?;
+        }
         // The node and wallet calls before this can take a while, and a
         // funding has a deadline. A claim or refund has none that it would
         // help to keep.
@@ -2468,12 +2478,7 @@ impl<T: Transport> Runtime<T> {
             at,
         ) {
             Err(RuntimeError::Fault(Fault::Unrequested)) if intent == Intent::FundBitcoin => {
-                if let Err(error) = self.nodes.bitcoin()?.release_coins(&transaction) {
-                    self.notes.push(format!(
-                        "the wallet keeps the coins of the dropped funding locked until its node \
-                         restarts or lockunspent frees them: {error}"
-                    ));
-                }
+                self.release_funding(&coins)?;
                 return Ok(self.dropped(intent, at));
             }
             recorded => recorded?,
@@ -3901,14 +3906,14 @@ fn later(now: i64, started: Instant) -> i64 {
 }
 
 /// The monotonic clock, or that of a test's simulated world.
-fn clock() -> Instant {
+pub(crate) fn clock() -> Instant {
     #[cfg(test)]
     return crate::simulated::now();
     #[cfg(not(test))]
     Instant::now()
 }
 
-fn since(started: Instant) -> Duration {
+pub(crate) fn since(started: Instant) -> Duration {
     clock().saturating_duration_since(started)
 }
 

@@ -14,6 +14,7 @@
 mod bitcoin;
 mod contract;
 mod further;
+mod hung;
 mod margins;
 mod nom;
 mod offer;
@@ -89,6 +90,10 @@ enum Fault {
     },
     /// The party's node stops, and loses its pool.
     NodeStops(Role),
+    /// The party's node takes every call and gives no answer. Once it is back, it
+    /// carries out what it was sent, in any order. Or its Bitcoin node does.
+    NodeHangs(Role),
+    BitcoinHangs(Role),
     /// The party's node loses every peer.
     NodeCutOff(Role),
     /// The party's node loses every peer that is a pillar. It still follows the
@@ -275,7 +280,18 @@ struct Party {
     calls_take: (i64, i64),
     /// One call in so many is lost, or its answer is.
     loses: u64,
+    /// Whether its NoM node hangs, and its Bitcoin node, the calls that wait
+    /// there, and what came of the last one once the node was back.
+    hangs: [bool; 2],
+    waiting: [Vec<(String, Value)>; 2],
+    late: [Option<Outcome>; 2],
+    /// Calls to lock a coin that its wallet carries out only from then on, or
+    /// just before it chooses coins again.
+    laggards: Vec<(Option<i64>, Value)>,
 }
+
+/// The result of a node's call, or its error.
+type Outcome = Result<Value, (i64, String)>;
 
 struct World {
     /// When the world began by the thread's own clock.
@@ -296,6 +312,8 @@ struct World {
     more_at: usize,
     more: More,
     asked: u32,
+    /// The call at which Alice's Bitcoin node begins to hang, and for how long.
+    hangs_at: Option<(&'static str, i64)>,
     /// Whose own node does not list the blocks of these accounts. It still gives
     /// one at a time.
     hides: Option<(Role, Vec<Address>)>,
@@ -498,6 +516,8 @@ impl World {
                 let nodes = 0..self.plan.pillars + PARTIES.len() + 1;
                 self.nom.late = Some(nodes.map(|node| self.side(node, alice, bob)).collect());
             }
+            Fault::NodeHangs(role) => self.party(role).hangs[0] = true,
+            Fault::BitcoinHangs(role) => self.party(role).hangs[1] = true,
             Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
             Fault::Slow(role, most) => self.party(role).calls_take = (1, most * 1_000),
             Fault::Lossy(role, one_in) => self.party(role).loses = one_in,
@@ -529,6 +549,8 @@ impl World {
                 self.nom.start(node);
             }
             Fault::Late { .. } => self.nom.catch_up(),
+            Fault::NodeHangs(role) => self.comes_back(role, "nom"),
+            Fault::BitcoinHangs(role) => self.comes_back(role, "btc"),
             Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
             Fault::Slow(role, _) => self.party(role).calls_take = QUICK,
             Fault::Lossy(role, _) => self.party(role).loses = NEVER,
@@ -537,6 +559,67 @@ impl World {
             Fault::NoMail => self.no_mail = false,
             Fault::BitcoinStops(role) | Fault::BitcoinCutOff(role) => {
                 self.set_bitcoin(role, true, true);
+            }
+        }
+    }
+
+    /// A node that hung carries out what waited, in any order. A lock can take
+    /// longer than what is sent after it: Bitcoin Core lets it wait until the
+    /// wallets have followed a new block.
+    fn comes_back(&mut self, role: Role, chain: &str) {
+        let index = usize::from(chain == "btc");
+        self.party(role).hangs[index] = false;
+        let calls = std::mem::take(&mut self.party(role).waiting[index]);
+        let node = self.party(role).node;
+        let mut waiting: Vec<_> = (0..calls.len()).collect();
+        while !waiting.is_empty() {
+            let next = self.rng.range(0, waiting.len() as i64 - 1) as usize;
+            let next = waiting.swap_remove(next);
+            let (method, params) = &calls[next];
+            let is_last = next + 1 == calls.len();
+            if method == "lockunspent" && params[0] == json!(false) && !is_last {
+                let from = self.now() + self.rng.range(0, 90_000);
+                let from = self.rng.one_in(2).then_some(from);
+                self.party(role).laggards.push((from, params.clone()));
+                continue;
+            }
+            let outcome = self.carry_out(role, chain, node, method, params);
+            if is_last {
+                self.party(role).late[index] = Some(outcome);
+            }
+        }
+    }
+
+    /// What the node does for a call. The world takes note of what goes out.
+    fn carry_out(
+        &mut self,
+        role: Role,
+        chain: &str,
+        node: usize,
+        method: &str,
+        params: &Value,
+    ) -> Outcome {
+        let outcome = match &mut self.bitcoin {
+            Some(bitcoin) if chain == "btc" => bitcoin.call(role as usize, method, params),
+            _ => {
+                let outcome = self.nom.call(node, method, params);
+                outcome.map_err(|why| (-32_000, why.to_owned()))
+            }
+        };
+        self.takes_note(role, method, params, &outcome);
+        outcome
+    }
+
+    fn takes_note(&mut self, role: Role, method: &str, params: &Value, outcome: &Outcome) {
+        if outcome.is_ok() && matches!(method, "sendrawtransaction" | "submitpackage") {
+            // Of a package, the first one: a bump adds a child to it.
+            let sent = params[0].as_str().or(params[0][0].as_str()).unwrap();
+            self.spent(role, sent);
+        }
+        if method == "ledger.publishRawTransaction" {
+            match outcome {
+                Ok(_) => self.published(role, &params[0]),
+                Err((_, why)) => self.tell(|| format!("{role:?}'s node refuses a block: {why}")),
             }
         }
     }
@@ -818,7 +901,12 @@ impl World {
 
 /// Answer a request of a party to one of its nodes. `more` is the NoM node that
 /// only gets its blocks.
-fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpError> {
+fn request(
+    world: &Shared,
+    host: &str,
+    body: &[u8],
+    limits: &Limits,
+) -> Result<Response, HttpError> {
     let (party, chain) = host.trim_end_matches(DOMAIN).split_once('-').unwrap();
     let role = match party {
         "alice" => Role::Alice,
@@ -829,9 +917,29 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
     let kill = || resume_unwind(Box::new(Killed));
 
     let mut at = world.borrow_mut();
+    if chain == "btc" {
+        let now = at.now();
+        let (due, later) = std::mem::take(&mut at.party(role).laggards)
+            .into_iter()
+            .partition(|(from, _)| match from {
+                Some(from) => *from <= now,
+                None => method == "fundrawtransaction",
+            });
+        at.party(role).laggards = later;
+        let due: Vec<(Option<i64>, Value)> = due;
+        for (_, params) in due {
+            let node = at.party(role).node;
+            let _ = at.carry_out(role, chain, node, "lockunspent", &params);
+        }
+    }
     let (least, most) = at.party(role).calls_take;
-    let takes = at.rng.range(least, most);
-    at.pass(takes);
+    // How long the client waits. The nodes of `--also-rpc` have a rule of their own.
+    let waits = match chain {
+        "more" => i64::MAX,
+        _ => limits.io_timeout.as_millis() as i64,
+    };
+    let there = at.rng.range(least, most).min(waits);
+    at.pass(there);
     if at.killed(role, false) {
         drop(at);
         kill();
@@ -842,6 +950,36 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         at.pass(waits);
         Err(HttpError::Io(io::ErrorKind::TimedOut.into()))
     };
+    if let Some((_, lasts)) = at.hangs_at.filter(|(call, _)| *call == method)
+        && (chain, role) == ("btc", Role::Alice)
+    {
+        at.hangs_at = None;
+        let now = at.now();
+        let fault = Fault::BitcoinHangs(role);
+        at.faults.push((now, now + lasts, fault, false));
+        at.catch_up();
+    }
+    let index = usize::from(chain == "btc");
+    if chain != "more" && at.party(role).hangs[index] {
+        let call = (method.to_owned(), request["params"].clone());
+        at.party(role).waiting[index].push(call);
+        at.party(role).late[index] = None;
+        let mut left = waits - there;
+        while at.party(role).hangs[index] && left > 0 {
+            let step = left.min(1_000);
+            at.pass(step);
+            left -= step;
+        }
+        if at.killed(role, true) {
+            drop(at);
+            kill();
+        }
+        // The node is back in time for the client, or it is not.
+        return match at.party(role).late[index].take() {
+            Some(outcome) => Ok(answer(chain, &request["id"], outcome)),
+            None => Err(HttpError::Io(io::ErrorKind::WouldBlock.into())),
+        };
+    }
     let (own, loses) = (at.party(role).node, at.party(role).loses);
     let node = match chain {
         "more" => at.more_at,
@@ -901,14 +1039,14 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         }
         _ => refusal,
     };
-    let outcome = match (refusal, &mut at.bitcoin) {
+    let outcome = match refusal {
         // It does not take the block and say otherwise.
-        (Some(refusal), _) => Err(refusal),
-        (_, Some(bitcoin)) if chain == "btc" => bitcoin.call(role as usize, method, params),
-        _ => {
-            let outcome = at.nom.call(node, method, params);
-            outcome.map_err(|why| (-32_000, why.to_owned()))
+        Some(refusal) => {
+            let refused = Err(refusal);
+            at.takes_note(role, method, params, &refused);
+            refused
         }
+        None => at.carry_out(role, chain, node, method, params),
     };
     let outcome = match (chain, at.more, method) {
         ("more", More::Elsewhere, "ledger.getFrontierMomentum") => outcome.map(|mut head| {
@@ -920,17 +1058,6 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
         }
         _ => outcome,
     };
-    if outcome.is_ok() && matches!(method, "sendrawtransaction" | "submitpackage") {
-        // Of a package, the first one: a bump adds a child to it.
-        let sent = params[0].as_str().or(params[0][0].as_str()).unwrap();
-        at.spent(role, sent);
-    }
-    if method == "ledger.publishRawTransaction" {
-        match &outcome {
-            Ok(_) => at.published(role, &params[0]),
-            Err((_, why)) => at.tell(|| format!("{role:?}'s node refuses a block: {why}")),
-        }
-    }
     if at.killed(role, true) {
         drop(at);
         kill();
@@ -939,19 +1066,27 @@ fn request(world: &Shared, host: &str, body: &[u8]) -> Result<Response, HttpErro
     if at.rng.one_in(loses) || muted {
         return lost(&mut at);
     }
-    let takes = at.rng.range(least, most);
-    at.pass(takes);
-    let id = &request["id"];
+    let back = at.rng.range(least, most);
+    if back > waits - there {
+        at.pass(waits - there);
+        return Err(HttpError::Io(io::ErrorKind::WouldBlock.into()));
+    }
+    at.pass(back);
+    Ok(answer(chain, &request["id"], outcome))
+}
+
+/// How a node writes what came of a call.
+fn answer(chain: &str, id: &Value, outcome: Outcome) -> Response {
     let answer = match (outcome, chain) {
         (Ok(result), "btc") => json!({"id": id, "result": result, "error": null}),
         (Ok(result), _) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         (Err((code, message)), _) => json!({"jsonrpc": "2.0", "id": id, "result": null,
             "error": {"code": code, "message": message}}),
     };
-    Ok(Response {
+    Response {
         status: 200,
         body: answer.to_string().into_bytes(),
-    })
+    }
 }
 
 /// The messages between the parties.
@@ -1052,9 +1187,9 @@ impl Run {
         let network = Rc::clone(&shared);
         let stay = simulated::enter(
             seed,
-            Rc::new(move |host, body| {
+            Rc::new(move |host, body, limits| {
                 let world = network.borrow().clone().unwrap();
-                request(&world, host, body)
+                request(&world, host, body, limits)
             }),
         );
         let folders = [directory(), directory()];
@@ -1093,6 +1228,10 @@ impl Run {
                 published_at: start,
                 calls_take: QUICK,
                 loses: NEVER,
+                hangs: [false; 2],
+                waiting: Default::default(),
+                late: [None, None],
+                laggards: Vec::new(),
             }
         });
         let bitcoin = v1b::network(&plan, start, Rng::new(rng.next()));
@@ -1109,6 +1248,7 @@ impl Run {
             more_at: nodes - 1,
             more: More::Fine,
             asked: 0,
+            hangs_at: None,
             hides: None,
             lists_nothing: None,
             shown_late: false,

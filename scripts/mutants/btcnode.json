@@ -133,8 +133,8 @@
   {
    "id": "Q22 an incomplete funding signature",
    "file": "src/btc.rs",
-   "old": "json!([funded[\"hex\"]]))\n            .and_then(|signed| match signed[\"complete\"] == json!(true) {",
-   "new": "json!([funded[\"hex\"]]))\n            .and_then(|signed| match true {"
+   "old": "        match signed[\"complete\"] == json!(true) {\n            true => hex_bytes(&signed[\"hex\"]),\n            false => Err(BitcoinRpcError::Response),\n        }\n    }\n\n    /// Lock the coins",
+   "new": "        match true {\n            true => hex_bytes(&signed[\"hex\"]),\n            false => Err(BitcoinRpcError::Response),\n        }\n    }\n\n    /// Lock the coins"
   },
   {
    "id": "Q23 an incomplete wallet signature",

@@ -165,6 +165,8 @@ pub(crate) struct Core {
     /// What the wallet funds with, and how long it takes for that.
     pub(crate) wallet_funding: Option<Vec<u8>>,
     pub(crate) wallet_takes: Duration,
+    /// Something else locks each coin right after the wallet has chosen it.
+    pub(crate) others_lock: bool,
     /// The wallet's coins, from before this chain begins.
     pub(crate) coins: BTreeMap<OutPoint, u64>,
     /// Those that the wallet does not choose by itself.
@@ -226,6 +228,7 @@ impl Core {
             refused: Vec::new(),
             wallet_funding: None,
             wallet_takes: Duration::ZERO,
+            others_lock: false,
             coins: BTreeMap::new(),
             reserved: Vec::new(),
             wallet_transactions: BTreeMap::new(),
@@ -911,22 +914,31 @@ impl Core {
                     if self.reserved.contains(&input.previous_output) {
                         return Err((-4, "Insufficient funds".to_owned()));
                     }
-                    self.reserved.push(input.previous_output);
+                    if params[1]["lockUnspents"] == json!(true) || self.others_lock {
+                        self.reserved.push(input.previous_output);
+                    }
                 }
                 json!({"hex": encode::hex(&funding), "fee": 0.0001, "changepos": 1})
             }
             "lockunspent" => {
-                assert_eq!(params[0], json!(true));
+                let frees = params[0].as_bool().unwrap();
                 for coin in params[1].as_array().unwrap() {
                     let coin = OutPoint::new(
                         coin["txid"].as_str().unwrap().parse().unwrap(),
                         coin["vout"].as_u64().unwrap() as u32,
                     );
-                    let Some(at) = self.reserved.iter().position(|other| *other == coin) else {
-                        let reason = "Invalid parameter, expected locked output";
-                        return Err((-8, reason.to_owned()));
-                    };
-                    self.reserved.remove(at);
+                    match self.reserved.iter().position(|other| *other == coin) {
+                        Some(at) if frees => drop(self.reserved.remove(at)),
+                        None if !frees => self.reserved.push(coin),
+                        Some(_) => {
+                            let reason = "Invalid parameter, output already locked";
+                            return Err((-8, reason.to_owned()));
+                        }
+                        None => {
+                            let reason = "Invalid parameter, expected locked output";
+                            return Err((-8, reason.to_owned()));
+                        }
+                    }
                 }
                 json!(true)
             }

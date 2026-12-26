@@ -14,16 +14,18 @@ use std::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use bitcoin::{Txid, hashes::Hash as _};
+use bitcoin::{OutPoint, Txid, hashes::Hash as _};
 use serde_json::{Value, json};
 
 use crate::{
     bitcoin::spend_capture::MAX_BLOCK_BYTES,
-    http::{self, Endpoint, HttpError, Limits},
+    http::{self, Endpoint, Hang, HttpError, Limits},
     nom::Hash,
+    runtime::{clock, since},
     session::wire::hex,
     text::one_line,
 };
@@ -83,6 +85,12 @@ const NO_SUCH_TRANSACTION: i64 = -5;
 const ALREADY_KNOWN: [i64; 1] = [-27];
 /// The code for a wallet that the node has not loaded.
 const WALLET_NOT_LOADED: i64 = -18;
+/// For how long a call to lock a coin may come after the wallet has said that the
+/// coin is not locked.
+const LATE_LOCK: Duration = Duration::from_secs(600);
+/// `lockunspent` of a coin that is not locked, or that is already. Also of one
+/// that is spent.
+const NOT_AS_ASKED: i64 = -8;
 
 #[derive(Debug)]
 pub enum BitcoinRpcError {
@@ -167,6 +175,10 @@ pub struct BitcoinClient {
     authorization: Mutex<String>,
     limits: Limits,
     next_id: AtomicU64,
+    pub(crate) hang: Hang,
+    /// Coins of fundings that will not go out, which the wallet may have locked or
+    /// may lock yet, and since when it says that they are not.
+    may_be_locked: Mutex<Vec<(OutPoint, Option<Instant>)>>,
 }
 
 /// The `Authorization` header for the private cookie file at `path`.
@@ -251,6 +263,8 @@ impl BitcoinClient {
             authorization: Mutex::new(authorization),
             limits: Limits::default(),
             next_id: AtomicU64::new(1),
+            hang: Hang::default(),
+            may_be_locked: Mutex::default(),
         })
     }
 
@@ -292,11 +306,12 @@ impl BitcoinClient {
                 }
                 last.clone()
             };
-            let response = http::post_json(
-                endpoint,
-                &[("Authorization", authorization.as_str())],
-                &body,
+            let header = [("Authorization", authorization.as_str())];
+            let simple = br#"{"jsonrpc":"1.0","id":0,"method":"getblockcount","params":[]}"#;
+            let response = self.hang.guard(
                 &self.limits,
+                |limits| http::post_json(endpoint, &header, &body, limits),
+                |limits| http::post_json(&self.endpoint, &header, simple, limits),
             )?;
             if response.status != 401 {
                 break response;
@@ -551,46 +566,102 @@ impl BitcoinClient {
     }
 
     /// Have the wallet build and sign a transaction that pays `amount_sat` to
-    /// `address` as its first output, with change after it. The wallet keeps
-    /// the coins that it spends locked, until [`release_coins`] or a restart
-    /// of the node. If it cannot sign, it gets them back at once.
+    /// `address` as its first output, with change after it. It does not lock the
+    /// coins that this spends: if it did when it chooses them, a lost answer would
+    /// leave coins locked that nobody can name. [`lock_coins`] does.
+    ///
+    /// Coins that the wallet may have locked for an earlier funding are freed
+    /// first, or there may be none left to choose.
     ///
     /// Before 30.0, a wallet's `bumpfee` replaces only a transaction that says
     /// it can be replaced. This one does not say so.
     ///
-    /// [`release_coins`]: Self::release_coins
+    /// [`lock_coins`]: Self::lock_coins
     pub fn fund_address(&self, address: &str, amount_sat: u64) -> Result<Vec<u8>, BitcoinRpcError> {
+        self.free_coins()?;
         let outputs = json!([{ address: btc_text(amount_sat) }]);
         let raw = self.wallet_call("createrawtransaction", json!([[], outputs]))?;
-        let options = json!({"changePosition": 1, "lockUnspents": true, "replaceable": false});
+        let options = json!({"changePosition": 1, "replaceable": false});
         let funded = self.wallet_call("fundrawtransaction", json!([raw, options]))?;
-        let unsigned = hex_bytes(&funded["hex"])?;
-        let signed = self
-            .wallet_call("signrawtransactionwithwallet", json!([funded["hex"]]))
-            .and_then(|signed| match signed["complete"] == json!(true) {
-                true => hex_bytes(&signed["hex"]),
-                false => Err(BitcoinRpcError::Response),
-            });
-        if signed.is_err() {
-            self.release_coins(&unsigned)?;
+        let signed = self.wallet_call("signrawtransactionwithwallet", json!([funded["hex"]]))?;
+        match signed["complete"] == json!(true) {
+            true => hex_bytes(&signed["hex"]),
+            false => Err(BitcoinRpcError::Response),
         }
-        signed
     }
 
-    /// Let the wallet spend the coins of `transaction` again, which will not
-    /// go out.
-    pub fn release_coins(&self, transaction: &[u8]) -> Result<(), BitcoinRpcError> {
-        let transaction: bitcoin::Transaction =
-            bitcoin::consensus::deserialize(transaction).map_err(|_| BitcoinRpcError::Response)?;
-        let coins: Vec<Value> = transaction
-            .input
+    /// Lock the coins of a funding in the wallet, so that nothing else spends
+    /// them, until [`release_coins`] or a restart of the node.
+    ///
+    /// An RPC error means that none is locked by this: one may be locked for
+    /// something else, or spent. After any other error the wallet may have
+    /// locked them, or do so later, once a node that hangs is back. Then
+    /// [`free_coins`] frees them.
+    ///
+    /// [`release_coins`]: Self::release_coins
+    /// [`free_coins`]: Self::free_coins
+    pub fn lock_coins(&self, coins: &[OutPoint]) -> Result<(), BitcoinRpcError> {
+        let locked = self.set_locked(true, coins);
+        let maybe = self.may_be_locked.lock();
+        let mut maybe = maybe.map_err(|_| BitcoinRpcError::Response)?;
+        match &locked {
+            // They are locked for this funding now, not for one that failed.
+            Ok(()) => maybe.retain(|(coin, _)| !coins.contains(coin)),
+            Err(BitcoinRpcError::Rpc { .. }) => (),
+            Err(_) => maybe.extend(coins.iter().map(|coin| (*coin, None))),
+        }
+        locked
+    }
+
+    /// Let the wallet spend the coins of a funding again, which will not go out.
+    pub fn release_coins(&self, coins: &[OutPoint]) -> Result<(), BitcoinRpcError> {
+        let maybe = self.may_be_locked.lock();
+        let mut maybe = maybe.map_err(|_| BitcoinRpcError::Response)?;
+        maybe.extend(coins.iter().map(|coin| (*coin, None)));
+        drop(maybe);
+        self.free_coins()
+    }
+
+    /// Free the coins of fundings that failed. Only that the wallet has freed one
+    /// settles it. If it says that one is not locked, the call to lock it may
+    /// still come: a node that hung takes up the calls that waited in any order,
+    /// and a call to lock can wait longer than a later one to free, for the wallets
+    /// to follow a new block. So this has to be called again and again, and gives a
+    /// coin up only [`LATE_LOCK`] after the wallet first said so.
+    ///
+    /// Each coin is freed alone: the wallet frees none of several if one is not
+    /// locked. It cannot tell for whom one is locked, so if something else has
+    /// locked it since, this frees it.
+    pub fn free_coins(&self) -> Result<(), BitcoinRpcError> {
+        let maybe = self.may_be_locked.lock();
+        let mut maybe = maybe.map_err(|_| BitcoinRpcError::Response)?;
+        let mut failed = Ok(());
+        maybe.retain_mut(|(coin, says_free)| {
+            if failed.is_err() {
+                return true;
+            }
+            match self.set_locked(false, &[*coin]) {
+                Ok(()) => false,
+                Err(BitcoinRpcError::Rpc { code, .. }) if code == NOT_AS_ASKED => {
+                    since(*says_free.get_or_insert_with(clock)) < LATE_LOCK
+                }
+                Err(error) => {
+                    failed = Err(error);
+                    true
+                }
+            }
+        });
+        failed
+    }
+
+    /// Bitcoin Core locks or frees all of `coins`, or answers with an error and
+    /// changes nothing.
+    fn set_locked(&self, locked: bool, coins: &[OutPoint]) -> Result<(), BitcoinRpcError> {
+        let coins: Vec<Value> = coins
             .iter()
-            .map(|input| {
-                let coin = input.previous_output;
-                json!({"txid": coin.txid.to_string(), "vout": coin.vout})
-            })
+            .map(|coin| json!({"txid": coin.txid.to_string(), "vout": coin.vout}))
             .collect();
-        self.wallet_call("lockunspent", json!([true, coins]))?;
+        self.wallet_call("lockunspent", json!([!locked, coins]))?;
         Ok(())
     }
 
@@ -1282,6 +1353,49 @@ mod tests {
         ));
     }
 
+    /// A watched client of a node that takes every call and answers only
+    /// `getblockcount`, and the calls that the node got.
+    fn silent() -> (BitcoinClient, std::sync::Arc<Mutex<Vec<String>>>) {
+        let cookie = directory().join(".cookie");
+        write_cookie(&cookie, "__cookie__:node");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let asks = std::sync::Arc::clone(&asked);
+        thread::spawn(move || {
+            let mut waiting = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (_, call) = read_call(&stream);
+                let method = call["method"].as_str().unwrap().to_owned();
+                asks.lock().unwrap().push(method.clone());
+                if method == "getblockcount" {
+                    let body = r#"{"result":1,"error":null,"id":0}"#;
+                    let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ";
+                    write!(stream, "{head}{}\r\n\r\n{body}", body.len()).unwrap();
+                } else {
+                    waiting.push(stream);
+                }
+            }
+        });
+        let mut client = BitcoinClient::new(&url, &cookie, Some("alice")).unwrap();
+        client.limits.io_timeout = Duration::from_millis(300);
+        client.hang.watch();
+        (client, asked)
+    }
+
+    /// A wallet can be busy for long while its node answers. Only a node that
+    /// does not answer either is left alone.
+    #[test]
+    fn a_busy_wallet_is_no_node_that_hangs() {
+        let (client, asked) = silent();
+        for _ in 0..2 {
+            assert!(client.fund_address("bcrt1qaddress", 1_000).is_err());
+        }
+        let (create, count) = ("createrawtransaction", "getblockcount");
+        assert_eq!(*asked.lock().unwrap(), [create, count, create]);
+    }
+
     /// The authorization header and the decoded body of one call.
     fn read_call(stream: &TcpStream) -> (String, Value) {
         let mut reader = BufReader::new(stream);
@@ -1754,52 +1868,104 @@ mod tests {
         }))
     }
 
-    /// The wallet locks the coins that it funds with. If it does not sign,
-    /// they are free again at once.
+    /// The wallet chooses and signs, and locks nothing by itself.
     #[test]
-    fn a_funding_that_is_not_signed_frees_its_coins() {
+    fn choosing_coins_locks_none() {
         let ok = |value: Value| ("200 OK", result(value));
-        let funded = || {
-            [
-                ok(json!("00")),
-                ok(json!({"hex": two_coins(), "fee": 0.0001, "changepos": 1})),
-            ]
-        };
-        let mut answers = Vec::from(funded());
-        answers.extend([rpc_error(-13), ok(json!(true))]);
-        answers.extend(funded());
-        answers.extend([
-            ok(json!({"hex": two_coins(), "complete": false})),
-            ok(json!(true)),
+        let funded = || ok(json!({"hex": two_coins(), "fee": 0.0001, "changepos": 1}));
+        let signed = |complete: bool| ok(json!({"hex": two_coins(), "complete": complete}));
+        let (url, node) = scripted(vec![
+            ok(json!("00")),
+            funded(),
+            rpc_error(-13),
+            ok(json!("00")),
+            funded(),
+            signed(true),
         ]);
-        answers.extend(funded());
-        answers.push(ok(json!({"hex": two_coins(), "complete": true})));
-        let (url, node) = scripted(answers);
         let client = client(&url);
         let fund = || client.fund_address("bcrt1qaddress", 1);
         assert_eq!(code(fund()), Some(-13));
-        assert!(matches!(fund(), Err(BitcoinRpcError::Response)));
         assert_eq!(fund().unwrap(), hex::decode(&two_coins()).unwrap());
-
         let requests = node.join().unwrap();
-        let (create, fund, sign, free) = (
+        let calls = [
             "createrawtransaction",
             "fundrawtransaction",
             "signrawtransactionwithwallet",
-            "lockunspent",
-        );
-        assert_eq!(
-            methods(&requests),
-            [
-                create, fund, sign, free, create, fund, sign, free, create, fund, sign
-            ]
-        );
-        assert_eq!(
-            requests[1]["params"][1],
-            json!({"changePosition": 1, "lockUnspents": true, "replaceable": false})
-        );
-        let coin = |vout| json!({"txid": txid_text(&[9; 32]), "vout": vout});
-        assert_eq!(requests[3]["params"], json!([true, [coin(0), coin(5)]]));
+        ];
+        assert_eq!(methods(&requests), calls.repeat(2));
+        let options = json!({"changePosition": 1, "replaceable": false});
+        assert_eq!(requests[1]["params"][1], options);
+    }
+
+    /// The wallet locks all coins of a funding at once, and frees each alone, until
+    /// it has. If it refuses to lock them, none is freed: something else has locked
+    /// one. While it says that one is not locked, a late call may still lock it, so
+    /// it is freed again and again for ten minutes, or until another funding has
+    /// locked it.
+    #[test]
+    fn coins_that_may_be_locked_are_freed_until_the_wallet_has() {
+        let _world = crate::simulated::enter(1, std::rc::Rc::new(|host, _, _| panic!("{host}")));
+        let ok = || ("200 OK", result(json!(true)));
+        let lost = || ("502 Bad Gateway", json!(null));
+        let coins = [0, 5].map(|vout| OutPoint::new(Txid::from_byte_array([9; 32]), vout));
+        let txid = txid_text(&[9; 32]);
+        let [first, second] = [0, 5].map(|vout| json!({"txid": txid, "vout": vout}));
+        let lock = || json!([false, [first, second]]);
+        let free = |coin: &Value| json!([true, [coin]]);
+        // What the node is asked, and what it says.
+        let (asked, says): (Vec<_>, Vec<_>) = [
+            (lock(), ok()),
+            (lock(), rpc_error(-8)),
+            // Nobody knows whether these are locked.
+            (lock(), lost()),
+            (free(&first), lost()),
+            (free(&first), lost()),
+            (free(&first), rpc_error(-28)),
+            (free(&first), ok()),
+            (free(&second), rpc_error(-8)),
+            // The call to lock it came late.
+            (free(&second), ok()),
+            // Another funding locks them, and then this fails too.
+            (lock(), lost()),
+            (free(&first), rpc_error(-8)),
+            (free(&second), rpc_error(-8)),
+            (lock(), ok()),
+            (free(&first), rpc_error(-8)),
+            (free(&second), rpc_error(-8)),
+            (free(&first), rpc_error(-8)),
+            (free(&second), rpc_error(-8)),
+            (free(&first), rpc_error(-8)),
+            (free(&second), rpc_error(-8)),
+        ]
+        .into_iter()
+        .unzip();
+        let (url, node) = scripted(says);
+        let client = client(&url);
+        let free = || client.free_coins();
+        client.lock_coins(&coins).unwrap();
+        assert_eq!(code(client.lock_coins(&coins)), Some(-8));
+        free().unwrap();
+        assert!(client.lock_coins(&coins).is_err());
+        assert!(matches!(free(), Err(BitcoinRpcError::Response)));
+        assert!(client.fund_address("bcrt1qaddress", 1).is_err());
+        assert_eq!(code(free()), Some(-28));
+        free().unwrap();
+        free().unwrap();
+        free().unwrap();
+        assert!(client.lock_coins(&coins).is_err());
+        free().unwrap();
+        client.lock_coins(&coins).unwrap();
+        free().unwrap();
+        client.release_coins(&coins).unwrap();
+        crate::simulated::advance(LATE_LOCK - Duration::from_millis(1));
+        free().unwrap();
+        crate::simulated::advance(Duration::from_millis(1));
+        free().unwrap();
+        free().unwrap();
+
+        let requests = node.join().unwrap();
+        let sent: Vec<_> = requests.iter().map(|call| call["params"].clone()).collect();
+        assert_eq!(sent, asked);
     }
 
     /// What took the place of a transaction is named in up to three ways, and
@@ -1899,32 +2065,28 @@ mod tests {
 
     #[test]
     fn only_a_complete_wallet_signature_is_taken() {
-        let ok = "200 OK";
-        let signed = |complete: bool| (ok, result(json!({"hex": "00", "complete": complete})));
+        let ok = |value: Value| ("200 OK", result(value));
+        let signed = |complete: bool| ok(json!({"hex": two_coins(), "complete": complete}));
+        let funded = || ok(json!({"hex": two_coins(), "fee": 0.0001, "changepos": 1}));
         let (url, node) = scripted(vec![
-            (ok, result(json!("00"))),
-            (
-                ok,
-                result(json!({"hex": "00", "fee": 0.0001, "changepos": 1})),
-            ),
+            ok(json!("00")),
+            funded(),
             signed(true),
-            (ok, result(json!("00"))),
-            (
-                ok,
-                result(json!({"hex": "00", "fee": 0.0001, "changepos": 1})),
-            ),
+            ok(json!("00")),
+            funded(),
             signed(false),
             signed(true),
             signed(false),
         ]);
         let client = client(&url);
-        assert_eq!(client.fund_address("bcrt1qaddress", 1).unwrap(), [0]);
+        let bytes = hex::decode(&two_coins()).unwrap();
+        assert_eq!(client.fund_address("bcrt1qaddress", 1).unwrap(), bytes);
         assert!(matches!(
             client.fund_address("bcrt1qaddress", 1),
             Err(BitcoinRpcError::Response)
         ));
         let spent = [([7; 32], 0, &[0x51][..], 1_000)];
-        assert_eq!(client.sign_with_wallet(&[0xab], &spent).unwrap(), [0]);
+        assert_eq!(client.sign_with_wallet(&[0xab], &spent).unwrap(), bytes);
         assert!(matches!(
             client.sign_with_wallet(&[0xab], &spent),
             Err(BitcoinRpcError::Response)

@@ -188,9 +188,13 @@ pub fn refund_by_hand(
     Ok(refund.compute_txid().to_byte_array())
 }
 
+/// What Alice reads when her wallet may keep coins locked for nothing.
+const MAY_BE_LOCKED: &str = "the wallet may have locked the coins of a funding that will not go \
+     out. This process frees them once the node answers. If it ends before that, lockunspent or \
+     a restart of the node does";
+
 impl<T: Transport> Runtime<T> {
-    /// Have the wallet build and sign Alice's funding. Its coins stay locked
-    /// in the wallet, so that nothing else spends them, unless this fails.
+    /// Have the wallet build and sign Alice's funding.
     pub(super) fn build_funding(
         &self,
         agreement: &BitcoinAgreement,
@@ -203,13 +207,28 @@ impl<T: Transport> Runtime<T> {
         .map_err(|_| RuntimeError::Network)?;
         let node = self.nodes.bitcoin()?;
         let funding = node.fund_address(&address.to_string(), agreement.bitcoin.amount_sat)?;
-        match self.review_funding(agreement, &funding) {
-            Ok(()) => Ok(funding),
-            Err(error) => {
-                node.release_coins(&funding)?;
-                Err(error)
-            }
+        self.review_funding(agreement, &funding)?;
+        Ok(funding)
+    }
+
+    /// Have the wallet lock the `coins` of a funding that is about to be
+    /// journaled, so that nothing else spends them. If nobody knows whether it
+    /// has, the funding does not go out, and each round tells the wallet to free
+    /// them until it answers.
+    pub(super) fn lock_funding(&mut self, coins: &[OutPoint]) -> Result<(), RuntimeError> {
+        let locked = self.nodes.bitcoin()?.lock_coins(coins);
+        if !matches!(locked, Ok(()) | Err(BitcoinRpcError::Rpc { .. })) {
+            self.notes.push(MAY_BE_LOCKED.to_owned());
         }
+        Ok(locked?)
+    }
+
+    /// The same for one that comes too late.
+    pub(super) fn release_funding(&mut self, coins: &[OutPoint]) -> Result<(), RuntimeError> {
+        if self.nodes.bitcoin()?.release_coins(coins).is_err() {
+            self.notes.push(MAY_BE_LOCKED.to_owned());
+        }
+        Ok(())
     }
 
     /// Whether the rest of the swap can be built on `funding`. All of it is

@@ -343,7 +343,8 @@ impl Run {
 /// reason, `for_nothing`, makes it twice as much. Where branches lose, the miner
 /// forgets some transactions, and a step then doubles for no reason. A Bob who
 /// comes back shortly before the refund offers more at once: he is careless.
-pub(super) fn too_dear(world: &World, role: Role, for_nothing: u32) -> bool {
+/// To take the place of a spend that pays `against` in all, more than that is due.
+pub(super) fn too_dear(world: &World, role: Role, for_nothing: u32, against: u64) -> bool {
     let (Terms::V1b(agreement), Some(plan)) = (&world.plan.terms, &world.plan.bitcoin) else {
         unreachable!("a v1b swap")
     };
@@ -363,7 +364,8 @@ pub(super) fn too_dear(world: &World, role: Role, for_nothing: u32) -> bool {
     let firsts = plan.bumps.iter().flatten().map(|bump| bump.feerate);
     let asked = firsts.max().unwrap_or(0).max(plan.prices.1 as u64);
     let fair = 4 * asked * (spend.vsize() + child.vsize()) as u64;
-    plan.branches == NEVER && paid > fair.saturating_mul(1 << for_nothing.min(32))
+    let fair = fair.saturating_mul(1 << for_nothing.min(32));
+    plan.branches == NEVER && paid > fair + 2 * against
 }
 
 /// What is wrong with how the run ended for a party, if anything is. One that
@@ -425,7 +427,7 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
     } else if (own != LegEnd::Redeemed && role == Role::Alice
         || peer == LegEnd::Redeemed && role == Role::Bob)
         && !careless
-        && too_dear(&run.world.borrow(), role, 0)
+        && too_dear(&run.world.borrow(), role, 0, 0)
     {
         "paid far too much for its spend"
     } else {
@@ -436,7 +438,12 @@ pub(super) fn wrong(run: &Run, role: Role) -> Option<String> {
 
 /// Run the swap of `seed`.
 fn swap(seed: u64, story: bool) -> Outcome {
-    let mut run = Run::new(seed, story, plan);
+    swap_with(seed, story, |plan| plan)
+}
+
+/// The same with another plan.
+pub(super) fn swap_with(seed: u64, story: bool, change: fn(Plan) -> Plan) -> Outcome {
+    let mut run = Run::new(seed, story, |rng, keys| change(plan(rng, keys)));
     let confirmations = run.world.borrow().plan.terms.confirmations();
     run.go();
     let wrong = PARTIES
