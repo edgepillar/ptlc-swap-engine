@@ -60,7 +60,9 @@ None of this replaces an independent review.
 | --- | --- |
 | `docs/DEVNET_SWAP.md` | How to run a swap: each command, the timing rules, restarts, remote nodes and the live tests |
 | `docs/SAFETY.md` | What the engine guarantees, what that assumes, and the known limitations |
+| `docs/REVIEW_GUIDE.md` | Where to look first in a review, and what to ask |
 | `docs/TESTNET_PLAN.md` | What a public test network still needs, with the open decisions |
+| `docs/SIGNET_RUNBOOK.md` | How to do a first swap on public signet, which waits for the owner's decision |
 | `docs/MVP_PLAN.md` | The design: both protocols, the timing rules and the decisions behind them |
 | `docs/MUTATION.md` | The mutation sweeps and what they found |
 | `docs/HISTORY.md` | The milestones, and what changed after them |
