@@ -319,6 +319,8 @@ struct World {
     hides: Option<(Role, Vec<Address>)>,
     /// Whose own node cannot list what waits for an account.
     lists_nothing: Option<Role>,
+    /// Whose own node lists blocks without the other half of each.
+    unpaired: Option<Role>,
     /// Whether Alice's first Unlock went out less than `confirm` before the
     /// expiry.
     shown_late: bool,
@@ -1053,6 +1055,14 @@ fn request(
             head["chainIdentifier"] = json!(nom::CHAIN + 1);
             head
         }),
+        ("nom", _, "ledger.getAccountBlocksByHeight") if at.unpaired == Some(role) => {
+            outcome.map(|mut answer| {
+                for block in answer["list"].as_array_mut().into_iter().flatten() {
+                    block["pairedAccountBlock"] = Value::Null;
+                }
+                answer
+            })
+        }
         ("more", More::Pads(_) | More::Floods(..), _) => {
             outcome.map(|answer| unseen::twisted(at.more, method, answer))
         }
@@ -1251,6 +1261,7 @@ impl Run {
             hangs_at: None,
             hides: None,
             lists_nothing: None,
+            unpaired: None,
             shown_late: false,
             witness: None,
             unlocked_by_other: false,

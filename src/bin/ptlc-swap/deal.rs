@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 use super::{Failure, hex};
 
+/// A momentum comes about every ten seconds.
+const MOMENTUM: u64 = 10;
 /// How far a party's clock may be from the chain's, in seconds.
 const SKEW: u64 = 10;
 /// The longest that a step may take: thirty days.
@@ -86,6 +88,9 @@ pub struct Pace {
     pub confirm: u64,
     /// Until a Bitcoin transaction is confirmed, in v1b.
     pub btc_confirm: u64,
+    /// How many momentums confirm a NoM send, and how many blocks a Bitcoin
+    /// transaction.
+    pub depth: (u64, u32),
 }
 
 impl Pace {
@@ -94,6 +99,12 @@ impl Pace {
     pub fn check(self) -> Result<Self, Failure> {
         if self.confirm < 2 * SKEW {
             return Err(format!("--confirm needs at least {} seconds", 2 * SKEW));
+        }
+        let (momentums, _) = self.depth;
+        if self.confirm < MOMENTUM.saturating_mul(momentums) {
+            return Err(format!(
+                "--confirm needs at least {MOMENTUM} seconds for each of the --confirmations"
+            ));
         }
         if self.start == 0 || self.btc_confirm == 0 {
             return Err("--start-within and --btc-confirm need at least a second".into());
@@ -168,7 +179,7 @@ pub fn terms(
     let mut terms = json!({
         "chain_id": chain_id,
         "genesis": hex(&genesis),
-        "confirmations": 1,
+        "confirmations": pace.depth.0,
         "timing": {
             "confirm": pace.confirm,
             "skew": SKEW,
@@ -195,7 +206,7 @@ pub fn terms(
                 "amount_sat": amount_sat,
                 "locktime": expiry.saturating_add_unsigned(spare + lead),
                 "fee_sat": fee_sat,
-                "confirmations": 2,
+                "confirmations": pace.depth.1,
             });
             terms["timing"]["btc_confirm"] = pace.btc_confirm.into();
             terms["timing"]["btc_window"] = pace.btc_window().into();
@@ -214,7 +225,7 @@ pub fn limits((give, get): (Sum, Sum), pace: Pace, fee_sat: u64) -> Result<Value
         "pay": {"token": hex(&token), "amount": amount.to_string()},
         "lock_at_most": pace.first_expiry(on_bitcoin) + SKEW,
         "answer_at_least": pace.answer(on_bitcoin),
-        "confirmations_at_least": 1,
+        "confirmations_at_least": pace.depth.0,
     });
     match get {
         Sum::Token(token, amount) => {
@@ -233,7 +244,7 @@ pub fn limits((give, get): (Sum, Sum), pace: Pace, fee_sat: u64) -> Result<Value
             limits["receive_sat"] = receive.into();
             limits["fee_sat_at_least"] = fee_sat.min(v1b::CLAIM_VSIZE).into();
             limits["fee_sat_at_most"] = most.into();
-            limits["bitcoin_confirmations_at_least"] = 2.into();
+            limits["bitcoin_confirmations_at_least"] = pace.depth.1.into();
         }
     }
     Ok(limits)
@@ -296,6 +307,7 @@ mod tests {
                 start,
                 confirm,
                 btc_confirm,
+                depth: (2, 2),
             }
             .check()
         };
@@ -311,6 +323,19 @@ mod tests {
         ] {
             assert!(refused.is_err());
         }
+        // The agreement needs ten seconds for each momentum.
+        let deep = |confirm, momentums| {
+            Pace {
+                start: 1,
+                confirm,
+                btc_confirm: 1,
+                depth: (momentums, 100),
+            }
+            .check()
+        };
+        assert!(deep(60, 6).is_ok());
+        assert!(deep(59, 6).is_err());
+        assert!(deep(60, u64::MAX).is_err());
     }
 
     #[test]
@@ -320,6 +345,7 @@ mod tests {
             start: 600,
             confirm: 40,
             btc_confirm: 30,
+            depth: (1, 2),
         };
         let nom = (69, [7; 32]);
         let btc = Some((BitcoinNetwork::Regtest, [8; 32]));

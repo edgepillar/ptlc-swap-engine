@@ -305,6 +305,11 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
+    /// Whether a momentum of this chain has the block.
+    pub(super) fn is_confirmed(&self, hash: &Hash) -> bool {
+        self.confirmed.contains_key(hash)
+    }
+
     pub(super) fn chain(&self, account: &Address) -> &[Rc<Block>] {
         self.chains.get(account).map_or(&[], Vec::as_slice)
     }
@@ -681,6 +686,13 @@ impl Nom {
             let node = &mut self.nodes[node];
             node.peers.remove(&peer);
             node.known.retain(|(known, _)| *known != peer);
+        }
+    }
+
+    /// From now on, only the pillars have what waits of `account`.
+    pub(super) fn only_pillars_hold(&mut self, account: &Address) {
+        for node in &mut self.nodes[self.pillars..] {
+            node.pool.remove(account);
         }
     }
 

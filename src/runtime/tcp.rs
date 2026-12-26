@@ -43,7 +43,7 @@
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream},
     time::{Duration, Instant},
 };
 
@@ -75,8 +75,6 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(15);
 /// Envelopes taken in one `receive` call, of those that the party waits for.
 /// A session has fewer than ten messages.
 pub const MAX_ENVELOPES: usize = 64;
-/// How long a looked-up peer address is used before it is looked up again.
-const RESOLVED_FOR: Duration = Duration::from_secs(60);
 
 /// A stream whose reads and writes all end by `deadline`. A plain socket
 /// timeout bounds each call, not their sum, so a peer that sends or accepts
@@ -122,8 +120,6 @@ pub struct TcpTransport {
     outbox: VecDeque<Vec<u8>>,
     /// When set, the only addresses whose connections are read.
     allowed: Option<Vec<IpAddr>>,
-    /// The peer's addresses, and when they were looked up.
-    resolved: Option<(Vec<SocketAddr>, Instant)>,
     /// No delivery is tried before this, after a failed one.
     retry_at: Option<Instant>,
     /// How long deliveries wait after a failed one; [`RETRY_AFTER`] unless
@@ -154,7 +150,6 @@ impl TcpTransport {
             peer: peer.to_owned(),
             outbox: VecDeque::new(),
             allowed: None,
-            resolved: None,
             retry_at: None,
             retry_after: RETRY_AFTER,
             problems: Vec::new(),
@@ -178,22 +173,6 @@ impl TcpTransport {
         self
     }
 
-    /// The peer's addresses, looked up again after [`RESOLVED_FOR`]. A
-    /// literal address needs no lookup.
-    fn peer_addresses(&mut self, deadline: Instant) -> io::Result<Vec<SocketAddr>> {
-        if let Ok(address) = self.peer.parse::<SocketAddr>() {
-            return Ok(vec![address]);
-        }
-        if let Some((addresses, at)) = &self.resolved
-            && at.elapsed() < RESOLVED_FOR
-        {
-            return Ok(addresses.clone());
-        }
-        let addresses = dial::look_up(self.peer.clone(), deadline)?;
-        self.resolved = Some((addresses.clone(), Instant::now()));
-        Ok(addresses)
-    }
-
     /// Try to deliver every queued envelope, trying each of the peer's
     /// addresses, within [`TIMEOUT`]. Keep them all on any failure, note it,
     /// and wait [`RETRY_AFTER`] before the next try.
@@ -207,7 +186,7 @@ impl TcpTransport {
         }
         let deadline = Instant::now() + TIMEOUT;
         let delivered = (|| -> io::Result<()> {
-            let stream = dial::connect(&self.peer_addresses(deadline)?, deadline)?;
+            let stream = dial::connect_to(&self.peer, deadline)?;
             let mut stream = Bounded { stream, deadline };
             for line in &self.outbox {
                 stream.write_all(line)?;

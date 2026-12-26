@@ -6,9 +6,10 @@
 //! hold it open.
 
 use std::{
+    collections::BTreeMap,
     io,
     net::{SocketAddr, TcpStream, ToSocketAddrs},
-    sync::mpsc,
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -21,31 +22,124 @@ fn left(deadline: Instant) -> io::Result<Duration> {
     Ok(left)
 }
 
-/// The addresses of `name`, looked up on another thread, so a slow resolver
-/// costs at most the time left before `deadline`. The thread ends when the
-/// resolver gives up.
-pub(crate) fn look_up<N>(name: N, deadline: Instant) -> io::Result<Vec<SocketAddr>>
-where
-    N: ToSocketAddrs + Send + 'static,
-{
-    let (sender, receiver) = mpsc::channel();
-    thread::Builder::new().spawn(move || {
-        let _ = sender.send(name.to_socket_addrs().map(Iterator::collect::<Vec<_>>));
-    })?;
-    let addresses = receiver
-        .recv_timeout(left(deadline)?)
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "looking up the host"))??;
-    if addresses.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no address for host",
-        ));
+/// For how long the addresses of a name are used before it is looked up again.
+const RESOLVED_FOR: Duration = Duration::from_secs(60);
+/// How long a call waits for a lookup of a name whose last addresses it has.
+const WAITS_FOR_NEW: Duration = Duration::from_secs(1);
+
+/// What the resolver last said of a name.
+#[derive(Default)]
+struct Known {
+    addresses: Vec<SocketAddr>,
+    asked: Option<Instant>,
+    /// A lookup of it still runs.
+    is_asked: bool,
+}
+
+/// The addresses of the names that this process connects to.
+///
+/// A resolver that does not answer keeps a lookup, and the thread that it takes,
+/// for up to a minute. So there is one for each name at a time. While the
+/// resolver fails, the last addresses are used on: a node can be reached although
+/// its name cannot be looked up. A name that is gone looks the same.
+#[derive(Default)]
+struct Names(Mutex<BTreeMap<String, Known>>);
+
+static NAMES: LazyLock<Names> = LazyLock::new(Names::default);
+
+/// Connect to `host`, a `name:port` or an address with its port, by `deadline`. If
+/// none of its addresses takes the connection, it may have moved, and the next call
+/// looks it up again.
+pub(crate) fn connect_to(host: &str, deadline: Instant) -> io::Result<TcpStream> {
+    let stream = connect(&addresses(host, deadline)?, deadline);
+    if stream.is_err() {
+        NAMES.look_again(host);
     }
-    Ok(addresses)
+    stream
+}
+
+/// The addresses of `host`. One that is an address needs no lookup.
+fn addresses(host: &str, deadline: Instant) -> io::Result<Vec<SocketAddr>> {
+    if let Ok(address) = host.parse::<SocketAddr>() {
+        return Ok(vec![address]);
+    }
+    let look_up = |name: &str| Ok(name.to_socket_addrs()?.collect());
+    NAMES.find(host, deadline, look_up)
+}
+
+impl Names {
+    fn known(&self) -> MutexGuard<'_, BTreeMap<String, Known>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn look_again(&self, name: &str) {
+        if let Some(known) = self.known().get_mut(name) {
+            known.asked = None;
+        }
+    }
+
+    /// The addresses of `name`. It is looked up on another thread, so a slow
+    /// resolver costs at most the time left before `deadline`. The thread ends
+    /// when the resolver gives up, and what it finds late is there for the next
+    /// call.
+    fn find(
+        &'static self,
+        name: &str,
+        deadline: Instant,
+        look_up: impl FnOnce(&str) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    ) -> io::Result<Vec<SocketAddr>> {
+        let late = || io::Error::new(io::ErrorKind::TimedOut, "looking up the host");
+        let last = {
+            let mut names = self.known();
+            let known = names.entry(name.to_owned()).or_default();
+            let is_new = known.asked.is_some_and(|at| at.elapsed() < RESOLVED_FOR);
+            if !known.addresses.is_empty() && (is_new || known.is_asked) {
+                return Ok(known.addresses.clone());
+            }
+            if known.is_asked {
+                return Err(late());
+            }
+            (known.asked, known.is_asked) = (Some(Instant::now()), true);
+            known.addresses.clone()
+        };
+        let (sender, receiver) = mpsc::channel();
+        let asked = name.to_owned();
+        let thread = thread::Builder::new().spawn(move || {
+            let found = look_up(&asked);
+            let mut names = self.known();
+            let known = names.entry(asked).or_default();
+            known.is_asked = false;
+            if let Ok(found) = &found
+                && !found.is_empty()
+            {
+                known.addresses.clone_from(found);
+            }
+            drop(names);
+            let _ = sender.send(found);
+        });
+        if let Err(error) = thread {
+            self.known().entry(name.to_owned()).or_default().is_asked = false;
+            return Err(error);
+        }
+        let most = match last.is_empty() {
+            true => Duration::MAX,
+            false => WAITS_FOR_NEW,
+        };
+        match receiver.recv_timeout(left(deadline)?.min(most)) {
+            Ok(Ok(found)) if !found.is_empty() => Ok(found),
+            _ if !last.is_empty() => Ok(last),
+            Ok(Ok(_)) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no address for host",
+            )),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(late()),
+        }
+    }
 }
 
 /// Connect to the first of `addresses` that answers, by `deadline`.
-pub(crate) fn connect(addresses: &[SocketAddr], deadline: Instant) -> io::Result<TcpStream> {
+fn connect(addresses: &[SocketAddr], deadline: Instant) -> io::Result<TcpStream> {
     first_answer(addresses, deadline, TcpStream::connect_timeout)
 }
 
@@ -70,47 +164,114 @@ fn first_answer<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::vec;
-
     use super::*;
-
-    /// A name whose lookup takes a while.
-    struct Slow(Duration);
-
-    impl ToSocketAddrs for Slow {
-        type Iter = vec::IntoIter<SocketAddr>;
-
-        fn to_socket_addrs(&self) -> io::Result<Self::Iter> {
-            thread::sleep(self.0);
-            Ok(vec![address(1)].into_iter())
-        }
-    }
 
     fn address(port: u16) -> SocketAddr {
         ([127, 0, 0, 1], port).into()
     }
 
+    fn names() -> &'static Names {
+        Box::leak(Box::default())
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(20)
+    }
+
+    /// Make the last lookup of `name` older than [`RESOLVED_FOR`].
+    fn age(names: &Names, name: &str) {
+        let long_ago = Instant::now().checked_sub(RESOLVED_FOR);
+        names.known().get_mut(name).unwrap().asked = long_ago;
+    }
+
+    fn is_asked(names: &Names, name: &str) -> bool {
+        names.known()[name].is_asked
+    }
+
     #[test]
     fn a_slow_lookup_ends_at_the_deadline() {
+        let names = names();
+        let (go, goes) = mpsc::channel::<()>();
         let start = Instant::now();
-        let error = look_up(
-            Slow(Duration::from_secs(20)),
-            start + Duration::from_millis(100),
-        )
-        .unwrap_err();
+        let slow = move |_: &str| {
+            let _ = goes.recv();
+            Ok(vec![address(1)])
+        };
+        let error = names
+            .find("a:1", start + Duration::from_millis(100), slow)
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(10));
-
-        // One that answers in time is used.
-        let found = look_up(Slow(Duration::ZERO), start + Duration::from_secs(20)).unwrap();
-        assert_eq!(found, [address(1)]);
+        // While that one runs, there is no other, and nobody waits for it.
+        let start = Instant::now();
+        let none = |_: &str| -> io::Result<Vec<SocketAddr>> { panic!("a second lookup") };
+        let error = names.find("a:1", soon(), none).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        // What it finds late is there for the next call.
+        go.send(()).unwrap();
+        while is_asked(names, "a:1") {
+            thread::yield_now();
+        }
+        assert_eq!(names.find("a:1", soon(), none).unwrap(), [address(1)]);
     }
 
     #[test]
     fn a_name_without_an_address_is_not_found() {
-        let none: &'static [SocketAddr] = &[];
-        let error = look_up(none, Instant::now() + Duration::from_secs(20)).unwrap_err();
+        let error = names().find("a:1", soon(), |_| Ok(vec![])).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(addresses("127.0.0.1:1", soon()).unwrap(), [address(1)]);
+    }
+
+    /// A name is looked up once a minute. While that fails, or takes long, the
+    /// last addresses are used on.
+    #[test]
+    fn the_last_addresses_are_used_while_the_resolver_fails() {
+        let names = names();
+        let find = |answer: io::Result<Vec<SocketAddr>>| {
+            let found = names.find("a:1", soon(), move |name| {
+                assert_eq!(name, "a:1");
+                answer
+            });
+            found.map_err(|error| error.kind())
+        };
+        let refused = || Err(io::ErrorKind::ConnectionRefused.into());
+        assert_eq!(find(refused()), Err(io::ErrorKind::ConnectionRefused));
+        // It knows no address, so it asks again at once.
+        assert_eq!(find(Ok(vec![address(1)])), Ok(vec![address(1)]));
+        assert_eq!(find(Ok(vec![address(2)])), Ok(vec![address(1)]));
+        for answer in [refused(), Ok(vec![])] {
+            age(names, "a:1");
+            assert_eq!(find(answer), Ok(vec![address(1)]));
+            // That counts as asked, so the next call does not wait for it.
+            assert_eq!(find(Ok(vec![address(2)])), Ok(vec![address(1)]));
+        }
+        age(names, "a:1");
+        assert_eq!(find(Ok(vec![address(2)])), Ok(vec![address(2)]));
+        // Nothing answered there, so it may have moved.
+        names.look_again("a:1");
+        assert_eq!(find(refused()), Ok(vec![address(2)]));
+        names.look_again("a:1");
+        assert_eq!(find(Ok(vec![address(2)])), Ok(vec![address(2)]));
+
+        // One that takes long costs a call a second, and the others nothing.
+        age(names, "a:1");
+        let (go, goes) = mpsc::channel::<()>();
+        let start = Instant::now();
+        let slow = names.find("a:1", start + Duration::from_secs(60), move |_| {
+            let _ = goes.recv();
+            Ok(vec![address(3)])
+        });
+        assert_eq!(slow.unwrap(), [address(2)]);
+        assert!(start.elapsed() < Duration::from_secs(30));
+        age(names, "a:1");
+        assert_eq!(find(Ok(vec![address(4)])), Ok(vec![address(2)]));
+        go.send(()).unwrap();
+        while is_asked(names, "a:1") {
+            thread::yield_now();
+        }
+        age(names, "a:1");
+        assert_eq!(find(refused()), Ok(vec![address(3)]));
     }
 
     #[test]

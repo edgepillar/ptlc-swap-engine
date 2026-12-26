@@ -170,6 +170,24 @@
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "    match loss {\n",
    "new": "    match false && loss {\n"
+  },
+  {
+   "id": "C29 limits for bitcoin without a network",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "if on_bitcoin && !options.0.contains_key(\"btc-confirm\") {",
+   "new": "if false {"
+  },
+  {
+   "id": "C30 a network that is not the node's",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        Some(node) if node != named => Err(format!(",
+   "new": "        Some(node) if false && node != named => Err(format!("
+  },
+  {
+   "id": "C31 a pace that ignores the confirmations",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "options.seconds(\"btc-confirm\", block * u64::from(blocks))?",
+   "new": "options.seconds(\"btc-confirm\", block * 2)?"
   }
  ]
 }

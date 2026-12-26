@@ -301,14 +301,8 @@
   {
    "id": "CL50 a newest header whose clock is late",
    "file": "src/runtime/bump.rs",
-   "old": "    if over > 0 && missing == 1 {\n        return 1;\n    }\n",
-   "new": ""
-  },
-  {
-   "id": "CL51 a young chain taken for one at its last block",
-   "file": "src/runtime/bump.rs",
-   "old": "if over > 0 && missing == 1 {",
-   "new": "if missing == 1 {"
+   "old": "times.iter().copied().max()",
+   "new": "times.first().copied()"
   }
  ]
 }

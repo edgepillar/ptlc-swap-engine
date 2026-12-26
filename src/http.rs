@@ -15,7 +15,7 @@
 use std::{
     fmt,
     io::{self, Read, Write},
-    net::{IpAddr, TcpStream},
+    net::TcpStream,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -406,15 +406,10 @@ fn send(stream: &mut impl Write, request: &[u8], body: &[u8]) -> Result<(), Http
         .map_err(HttpError::Io)
 }
 
-/// Connect to the endpoint's host. A literal address needs no lookup.
+/// Connect to the endpoint's host.
 fn connect(endpoint: &Endpoint, limits: &Limits) -> Result<TcpStream, HttpError> {
     let deadline = Instant::now() + limits.connect_timeout;
-    let addresses = match endpoint.host.parse::<IpAddr>() {
-        Ok(address) => vec![(address, endpoint.port).into()],
-        Err(_) => dial::look_up((endpoint.host.clone(), endpoint.port), deadline)
-            .map_err(HttpError::Connect)?,
-    };
-    dial::connect(&addresses, deadline).map_err(HttpError::Connect)
+    dial::connect_to(&endpoint.authority(), deadline).map_err(HttpError::Connect)
 }
 
 enum Framing {

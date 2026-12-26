@@ -207,6 +207,7 @@ fn paid(block: &ObservedBlock) -> Option<Paid> {
 pub(super) struct Waiting {
     /// The account's newest confirmed block and its height, if it has one.
     below: Option<(Hash, u64)>,
+    data_below: Vec<u8>,
     /// The momentum that has that one.
     taken: Option<Confirmation>,
     /// The lowest first.
@@ -227,10 +228,15 @@ impl Waiting {
         let confirmed = page.iter().rposition(|block| block.confirmation.is_some());
         let blocks = page.split_off(confirmed.map_or(0, |index| index + 1));
         let below = page.last().map(|block| (block.hash, block.height));
+        let data_below = page
+            .last()
+            .and_then(ObservedBlock::data)
+            .unwrap_or_default();
         let whole = below.is_some() || blocks.first().is_none_or(|block| block.height == 1);
         let taken = page.last().and_then(|block| block.confirmation);
         whole.then_some(Self {
             below,
+            data_below,
             taken,
             blocks,
         })
@@ -239,6 +245,12 @@ impl Waiting {
     /// The momentum that has the account's newest confirmed block.
     pub(super) fn taken(&self) -> Option<Confirmation> {
         self.taken
+    }
+
+    /// The account's newest confirmed block, and the data that it carries.
+    pub(super) fn newest_taken(&self) -> Option<(Hash, &[u8])> {
+        let (hash, _) = self.below?;
+        Some((hash, &self.data_below))
     }
 
     /// The lowest first.
@@ -571,7 +583,7 @@ impl<T: Transport> Runtime<T> {
         let position = client::position_on(self.terms.chain_id(), &head, waiting.below)?;
         let unpaid = match from {
             Some(payout) => Template::receive(position, payout),
-            None => trial::template(position, address),
+            None => trial::template(position, address, self.way.tag),
         };
         let quote = self.nodes.nom()?.plasma_quote(
             &address,

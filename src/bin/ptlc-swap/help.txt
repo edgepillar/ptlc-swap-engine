@@ -58,6 +58,12 @@ PACE, for terms and limits: how long a step may take
   --confirm S              Until a NoM send is confirmed (40, for a devnet).
   --btc-confirm S          v1b: until a Bitcoin transaction is confirmed (30 on
                            regtest, 7200 on signet).
+  --confirmations N        How many momentums confirm a NoM send (1). Each one
+                           more adds 20 s to the default of --confirm.
+  --bitcoin-confirmations N
+                           v1b: how many blocks confirm a transaction (2). The
+                           default of --btc-confirm goes by it.
+  --bitcoin-network NET    v1b: regtest or signet, for limits without a node.
   --fee-sat N              v1b: what the claim or refund pays (1000).
 
 TRANSPORT, one of

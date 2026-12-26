@@ -750,6 +750,7 @@ impl<T: Transport> Runtime<T> {
             }
             loaded => (loaded?, false),
         };
+        let way = trial::Way::new(journal.prepared_sends())?;
         let mut runtime = Self {
             journal,
             terms,
@@ -765,7 +766,7 @@ impl<T: Transport> Runtime<T> {
             receiving: None,
             unlisted: None,
             search: seek::Search::default(),
-            way: trial::Way::default(),
+            way,
             further: Vec::new(),
             bump_output: None,
             climb: None,

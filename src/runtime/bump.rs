@@ -166,18 +166,16 @@ fn doublings(from: u64, to: u64) -> u64 {
 ///
 /// The other spend can be in the block after the one that takes the median of
 /// these times over the locktime. So many blocks have to come with a later
-/// time, and before them those until the locktime itself.
+/// time, and before them those until the locktime itself. These count from the
+/// latest of the times: a block can say that it is up to two hours later than it
+/// is, and the next one can too, whatever the newest says. Its miner's clock may
+/// be late.
 pub fn blocks_left(times: &[i64], locktime: i64, spacing: i64) -> u64 {
     let times = &times[..times.len().min(MEDIAN_OF)];
     let over = times.iter().filter(|time| **time > locktime).count();
     let missing = (times.len() / 2 + 1).saturating_sub(over).max(1);
-    // With others over the locktime, the next block takes the median there,
-    // whatever the newest says: its miner's clock may be late.
-    if over > 0 && missing == 1 {
-        return 1;
-    }
-    let newest = times.first().copied().unwrap_or(i64::MAX);
-    let before = locktime.saturating_sub(newest).max(0) / spacing.max(1);
+    let latest = times.iter().copied().max().unwrap_or(i64::MAX);
+    let before = locktime.saturating_sub(latest).max(0) / spacing.max(1);
     missing as u64 + u64::try_from(before).unwrap_or(0)
 }
 
@@ -689,6 +687,17 @@ mod tests {
             350, 1_400, 1_260, 1_200, 1_090, 1_030, 300, -300, -900, -1_500, -2_100,
         ];
         assert_eq!(blocks_left(&late, 1_000, BLOCK), 1);
+        // Four are over it, two hours ahead of the honest clocks. Two more like
+        // them are enough, although the newest is ten blocks away from it.
+        let ahead = [
+            3_600, 10_200, 10_200, 10_200, 10_200, 2_400, 1_800, 1_200, 600, 0, -600,
+        ];
+        assert_eq!(blocks_left(&ahead, 10_000, BLOCK), 2);
+        // The newest is late, and none is over it.
+        let behind = [
+            2_000, 6_000, 5_400, 4_800, 4_200, 3_600, 3_000, 2_400, 1_800, 1_200, 600,
+        ];
+        assert_eq!(blocks_left(&behind, 6_600, BLOCK), 7);
         // Two seconds apart, as on regtest, and with a chain that is young.
         assert_eq!(blocks_left(&times, 6_100, 2), 56);
         assert_eq!(blocks_left(&[6_000, 5_400, 4_800], 5_000, BLOCK), 1);
