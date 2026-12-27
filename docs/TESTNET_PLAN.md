@@ -7,14 +7,15 @@ The engine runs on a local go-zenon devnet and Bitcoin Core regtest with synthet
 
 Decisions that are still open are marked **Unresolved**.
 
-Nothing here authorizes running on a public network. Enabling one is item 1, and it waits for the owner's decision.
+Nothing here authorizes running on a public network. That is item 1, and each run waits for the owner's decision. The owner approved three swaps on public signet, which are done.
 
 ## 1. Network enablement
 
 **State.**
 - `BitcoinNetwork` has two variants, `regtest` and `signet`. The runtime checks the chain name and genesis that `bitcoind` reports, and a party with nothing at stake yet refuses a signet node in its initial block download.
 - Each party's card names the network of its Bitcoin address, and an Offer is made and taken only if both match the terms.
-- `make demo-v1b` with `DEMO_BITCOIN=signet` settles a swap on a private signet that connects to no other node. Nothing has run on a public network.
+- `make demo-v1b` with `DEMO_BITCOIN=signet` settles a swap on a private signet that connects to no other node.
+- Three swaps have run with the Bitcoin leg on public signet and the NoM leg on a local devnet: one settled, one settled with a bumped claim, and one was refunded. `docs/SIGNET_RUNBOOK.md` has the results.
 - The NoM side refuses chain identifier 1 (mainnet) and any genesis other than the agreement's.
 
 **Design.** Each network is a variant with its address encoding, chain name and clock lead. Mainnet stays refused on both chains. A `testnet4` variant comes later, if at all: its blocks may have minimum difficulty when their timestamps run ahead, so its clock is a poorer base for `L`, and its addresses are spelled like signet's.
@@ -26,8 +27,8 @@ Nothing here authorizes running on a public network. Enabling one is item 1, and
 The same was done once, by hand, to a swap on the devnet and a private signet. Bob stopped after his Accept, and `L` was 7,320 seconds after `E`. The six blocks took the median time past beyond `L` 151 seconds after `E`. Alice's refund was confirmed about 7,160 seconds before `L`. So the lead is real, and an agreement without it would let a refund overtake Bob's claim.
 
 **Unresolved.**
-- Whether and when the engine may run on a public test network. Such a run broadcasts transactions that others can see.
-- Which Zenon test network, chain identifier and genesis to accept. On 2026-12-22, go-zenon's `testnet` branch ([590f43c](https://github.com/zenon-network/go-zenon/tree/590f43ca7a24dccd8e883bc8903a0cb02e54528a)) did not have the PTLC contract. `dev` and the release candidates of 0.0.11 have it. So a first run on public networks could use signet for the Bitcoin leg, and only a devnet of its own for the NoM leg.
+- Whether and when the engine may run on a public test network again. Such a run broadcasts transactions that others can see.
+- Which Zenon test network, chain identifier and genesis to accept. On 2026-12-22, go-zenon's `testnet` branch ([590f43c](https://github.com/zenon-network/go-zenon/tree/590f43ca7a24dccd8e883bc8903a0cb02e54528a)) did not have the PTLC contract. `dev` and the release candidates of 0.0.11 have it. So the runs on public signet had only a devnet of their own for the NoM leg.
 
 ## 2. Finality and reorganizations
 
@@ -83,7 +84,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 
 **Decision.**
 - The engine does not rely on the estimate to follow a spike. The estimate can only raise a step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before Alice's refund can become valid.
-- Whether a node on a public network, with its longer history, reacts faster still needs item 1. This measurement covers one Bitcoin Core version, on an artificial market.
+- Whether a node on a public network, with its longer history, reacts faster is still not known. The runs on public signet could not show it: blocks were about 6 % full, and the estimate stood at the floor. This measurement covers one Bitcoin Core version, on an artificial market.
 
 ## 4. Funding message size
 
@@ -172,4 +173,4 @@ The review's smaller points are fixed too:
 
 ## Order
 
-Items 2 to 8 are done, apart from the remaining parts each item lists. Item 1, enabling a public network, is a decision for the owner.
+Items 2 to 8 are done, apart from the remaining parts each item lists. Item 1 has had its first runs on signet. Any further run on a public network is a decision for the owner.
