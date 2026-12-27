@@ -1,6 +1,8 @@
 # A guide for a reviewer
 
-The repository has about 71,000 lines, and more than half of them are tests. What decides over funds is far less. This page says where that is, in the order in which to read it, and what to ask of it. No independent security reviewer has looked at the engine yet.
+The repository has about 73,000 lines, and more than half of them are tests. What decides over funds is far less. This page says where that is, in the order in which to read it, and what to ask of it.
+
+No independent security reviewer has looked at the engine yet. In [issue 1](https://github.com/edgepillar/ptlc-swap-engine/issues/1), one reader checked an earlier prototype, at `1117067`. Almost all of its code has been replaced since. If you review a part, please say there which one, and at which commit.
 
 Read `docs/MVP_PLAN.md` first for both protocols and their timing, or at least its section on v1b, and then the assumptions in `docs/SAFETY.md`.
 
