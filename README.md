@@ -7,7 +7,7 @@ Two parties who do not trust each other swap tokens on Zenon's Network of Moment
 | **v1a** | NoM tokens for NoM tokens |
 | **v1b** | NoM tokens for bitcoin |
 
-> **Local development networks and synthetic keys only.** The engine refuses mainnet on both chains. It accepts Bitcoin signet as well as regtest, but it has run only on private chains, never on a public network. It keeps keys in local files (sealed with a passphrase only on request) and has had no independent review. Application and core use remain **NO-GO**.
+> **Local development networks and synthetic keys only.** The engine refuses mainnet on both chains. It accepts Bitcoin signet as well as regtest. Three swaps have run on public signet, whose coins have no value; everything else ran on private chains. It keeps keys in local files (sealed with a passphrase only on request) and has had no independent review. Application and core use remain **NO-GO**.
 
 ## How a swap works
 
@@ -62,7 +62,7 @@ None of this replaces an independent review.
 | `docs/SAFETY.md` | What the engine guarantees, what that assumes, and the known limitations |
 | `docs/REVIEW_GUIDE.md` | Where to look first in a review, and what to ask |
 | `docs/TESTNET_PLAN.md` | What a public test network still needs, with the open decisions |
-| `docs/SIGNET_RUNBOOK.md` | How to do a first swap on public signet, which waits for the owner's decision |
+| `docs/SIGNET_RUNBOOK.md` | How to do a swap on public signet, and what the first three showed |
 | `docs/MVP_PLAN.md` | The design: both protocols, the timing rules and the decisions behind them |
 | `docs/MUTATION.md` | The mutation sweeps and what they found |
 | `docs/HISTORY.md` | The milestones, and what changed after them |

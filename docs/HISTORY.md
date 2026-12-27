@@ -13,7 +13,7 @@ The engine follows the MVP plan in `docs/MVP_PLAN.md`:
 | M4 | A kill harness that aborts either party at every journal write of a settlement, and after its prepared refund |
 | M5 | TCP transport and `make demo-v1a` / `make demo-v1b` |
 
-Every milestone is accepted against an upstream go-zenon devnet. v1b is also accepted against Bitcoin Core regtest, and its demo runs on a private signet too.
+Every milestone is accepted against an upstream go-zenon devnet. v1b is also accepted against Bitcoin Core regtest, and its demo runs on a private signet too. On 2026-12-26 and 27, three of its swaps ran with the Bitcoin leg on public signet (`docs/SIGNET_RUNBOOK.md`).
 
 After M5:
 - a block pays with proof of work when its account's fused plasma falls short;
