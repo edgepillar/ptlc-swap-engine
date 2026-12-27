@@ -1,6 +1,6 @@
 # Test network readiness plan
 
-The engine runs on a local go-zenon devnet and Bitcoin Core regtest with synthetic keys. This plan lists what a public test network needs: Bitcoin signet or testnet4, and a Zenon test network. For each item it records:
+The engine runs on a local go-zenon devnet with Bitcoin Core regtest or signet, and with synthetic keys. This plan lists what a public test network needs: Bitcoin signet or testnet4, and a Zenon test network. For each item it records:
 - the current state;
 - a selected design, where there is one;
 - how a test would show the design holds.
@@ -28,7 +28,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 
 **Unresolved.**
 - Whether and when the engine may run on a public test network again. Such a run broadcasts transactions that others can see.
-- Which Zenon test network, chain identifier and genesis to accept. On 2026-12-22, go-zenon's `testnet` branch ([590f43c](https://github.com/zenon-network/go-zenon/tree/590f43ca7a24dccd8e883bc8903a0cb02e54528a)) did not have the PTLC contract. `dev` and the release candidates of 0.0.11 have it. So the runs on public signet had only a devnet of their own for the NoM leg.
+- Which Zenon test network, chain identifier and genesis to accept. On 2026-12-27, go-zenon's `testnet` branch ([590f43c](https://github.com/zenon-network/go-zenon/tree/590f43ca7a24dccd8e883bc8903a0cb02e54528a)) did not have the PTLC contract. `dev` and the release candidates of 0.0.11 have it. So the runs on public signet had only a devnet of their own for the NoM leg.
 
 ## 2. Finality and reorganizations
 

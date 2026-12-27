@@ -1,6 +1,6 @@
 # Safety model
 
-This document states what the swap engine guarantees, what those guarantees assume, where the code enforces them, and what it does not handle. It is a reading aid for review and does not replace one. Application and core use remain **NO-GO**. The engine runs on local development networks only.
+This document states what the swap engine guarantees, what those guarantees assume, where the code enforces them, and what it does not handle. It is a reading aid for review and does not replace one. Application and core use remain **NO-GO**. The engine is for local development networks. It refuses mainnet on both chains, and three swaps have run with their Bitcoin leg on public signet (`docs/SIGNET_RUNBOOK.md`).
 
 `docs/MVP_PLAN.md` holds the plan and its decisions. `docs/DEVNET_SWAP.md` explains each command and gives the timing rules of both profiles.
 
