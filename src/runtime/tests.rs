@@ -2648,6 +2648,27 @@ mod fake_node {
         );
     }
 
+    /// Without a journal, no agreement says which chain it has to be. Mainnet
+    /// it is never.
+    #[test]
+    fn nothing_is_taken_back_by_hand_on_mainnet() {
+        use crate::runtime::reclaim::{ReclaimError, reclaim_by_hand};
+
+        for (chain, is_mainnet) in [(1, true), (69, false)] {
+            let node = Arc::new(Mutex::new(Node {
+                now: now() as u64,
+                chain: Some(chain),
+                ..Node::default()
+            }));
+            let client = NomClient::new(&serve(node.clone()), Limits::default()).unwrap();
+            let keys = Keystore::generate(&directory(), Role::Bob, &[3; 32], None).unwrap();
+            let error = reclaim_by_hand(None, &keys, &client, &[7; 32]).unwrap_err();
+            let network = matches!(error, ReclaimError::Runtime(RuntimeError::Network));
+            assert_eq!(network, is_mainnet, "{error}");
+            assert!(node.lock().unwrap().published.is_empty());
+        }
+    }
+
     /// Two processes run from copies of one directory. Each looked for a lock
     /// when it started, and there was none. The one that comes second to lock
     /// looks again, and ends.

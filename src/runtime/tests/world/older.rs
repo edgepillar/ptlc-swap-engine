@@ -6,7 +6,13 @@ use super::{
     trial::{MINUTE, SETTLED, blocks, ended, lose_the_pillars, place},
     *,
 };
-use crate::nom::PTLC_CONTRACT;
+use crate::{
+    nom::{
+        PTLC_CONTRACT, QSR, ZNN, abi,
+        block::{Template, USER_SEND},
+    },
+    runtime::reclaim::{ReclaimError, Step, reclaim_by_hand},
+};
 
 /// What `run` ends with.
 const REFUSED: &str = "this directory is an older copy";
@@ -294,4 +300,200 @@ fn a_message_that_is_built_again_is_the_same() {
             assert_eq!(ended(&run, party), SETTLED, "{role:?} {v1b}");
         }
     }
+}
+
+/// A party that has nothing left but its keys, at its own node.
+struct ByHand {
+    run: Run,
+    keys: Keystore,
+    node: NomClient,
+    entry: Hash,
+    account: Address,
+}
+
+impl ByHand {
+    /// The party has made its entry. From now on neither of them does anything.
+    fn new(v1b: bool, role: Role) -> Self {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| {
+            let mut notes = run.processes[role as usize].notes.iter();
+            notes.any(|note| note.starts_with("Create") && note.ends_with("confirmed"))
+        }));
+        let runtime = run.processes[role as usize].runtime.as_ref().unwrap();
+        let entry = runtime.session().own_entry().unwrap();
+        let keys = Keystore::open(&run.world.borrow_mut().party(role).folder).unwrap();
+        let node = format!("http://{role:?}-nom{DOMAIN}").to_lowercase();
+        let (_, account) = place(&run, role);
+        Self {
+            run,
+            keys,
+            node: NomClient::new(&node, Limits::default()).unwrap(),
+            entry,
+            account,
+        }
+    }
+
+    fn step(&self) -> Result<Step, ReclaimError> {
+        reclaim_by_hand(None, &self.keys, &self.node, &self.entry)
+    }
+
+    /// Let so many seconds pass on the chain.
+    fn pass(&self, seconds: i64) {
+        self.run.world.borrow_mut().pass(1_000 * seconds);
+    }
+
+    fn pass_the_expiry(&self) {
+        let entry = self.node.ptlc_entry(&self.entry).unwrap().unwrap();
+        let now = self.run.world.borrow().now() / 1_000;
+        self.pass(entry.expiration_time - now + 20);
+    }
+
+    /// What each step came to until the account has the tokens, ten seconds
+    /// apart. A node that does not answer is asked again.
+    fn to_the_end(&self) -> Vec<Step> {
+        let mut steps = Vec::new();
+        for _ in 0..60 {
+            match self.step() {
+                Ok(Step::Done) => return steps,
+                Ok(step) => steps.push(step),
+                Err(ReclaimError::Runtime(error)) if error.fails_one_action() => (),
+                Err(error) => panic!("{error} after {steps:?}"),
+            }
+            self.pass(10);
+        }
+        panic!("{steps:?}");
+    }
+
+    /// How much the account has more than at the start, in both tokens.
+    fn change(&self) -> [i128; 2] {
+        let world = self.run.world.borrow();
+        [ZNN, QSR].map(|token| world.nom.change(&self.account, token))
+    }
+}
+
+fn sent(steps: &[Step]) -> (usize, usize) {
+    let count = |is: fn(&&Step) -> bool| steps.iter().filter(is).count();
+    (
+        count(|step| matches!(step, Step::Reclaims(_))),
+        count(|step| matches!(step, Step::Receives(_))),
+    )
+}
+
+const NOM_LOCKS: [(Role, bool); 3] = [(Role::Alice, false), (Role::Bob, false), (Role::Bob, true)];
+
+/// The keys and the entry's id are enough to have the tokens back.
+#[test]
+fn an_entry_is_taken_back_by_hand() {
+    for (role, v1b) in NOM_LOCKS {
+        let party = ByHand::new(v1b, role);
+        assert_ne!(party.change(), [0, 0]);
+        assert!(matches!(party.step(), Err(ReclaimError::TooEarly(..))));
+        party.pass_the_expiry();
+        let steps = party.to_the_end();
+        assert_eq!(sent(&steps), (1, 1), "{role:?} {v1b} {steps:?}");
+        assert_eq!(party.change(), [0, 0]);
+        // Once more changes nothing.
+        let had = blocks(&party.run, role);
+        assert_eq!(party.step().unwrap(), Step::Done);
+        assert_eq!(blocks(&party.run, role), had);
+    }
+}
+
+/// Other software sent a Reclaim before the expiry, which the contract refused.
+/// Another one goes out once it is time.
+#[test]
+fn a_reclaim_that_came_too_early_is_sent_again() {
+    let party = ByHand::new(false, Role::Bob);
+    let head = party.node.frontier_momentum().unwrap();
+    let position = party.node.next_position(head.chain_id, &party.account);
+    let call = abi::reclaim(&party.entry);
+    let early = Template::send(position.unwrap(), PTLC_CONTRACT, [0; 32], ZNN, call);
+    let quote = party
+        .node
+        .plasma_quote(&party.account, USER_SEND, &PTLC_CONTRACT, &early.data)
+        .unwrap();
+    let early = early.with_fused_plasma(quote.fused_with_margin().unwrap());
+    let early = party.keys.account().sign(early).unwrap();
+    party.node.publish(&early).unwrap();
+    party.pass(60);
+    assert!(matches!(party.step(), Err(ReclaimError::TooEarly(..))));
+    party.pass_the_expiry();
+    let steps = party.to_the_end();
+    assert_eq!(sent(&steps), (1, 1), "{steps:?}");
+    assert_eq!(party.change(), [0, 0]);
+}
+
+/// No pillar is a peer of its node, which restarts without its pool right after
+/// it took a block. The block goes out again.
+#[test]
+fn a_reclaim_by_hand_survives_a_node_that_forgets() {
+    for receives in [false, true] {
+        let party = ByHand::new(false, Role::Bob);
+        party.pass_the_expiry();
+        let is_lost = |step: &Step| match receives {
+            true => matches!(step, Step::Receives(_)),
+            false => matches!(step, Step::Reclaims(_)),
+        };
+        let mut steps = Vec::new();
+        for _ in 0..30 {
+            // The Reclaim gets through first.
+            if !receives || party.node.ptlc_entry(&party.entry).unwrap().is_none() {
+                lose_the_pillars(&party.run, Role::Bob, MINUTE);
+            }
+            steps.push(party.step().unwrap());
+            if is_lost(steps.last().unwrap()) {
+                break;
+            }
+            party.pass(10);
+        }
+        assert!(is_lost(steps.last().unwrap()), "{receives} {steps:?}");
+        {
+            let mut world = party.run.world.borrow_mut();
+            let now = world.now();
+            let fault = Fault::NodeStops(Role::Bob);
+            world.faults.push((now, now + 20_000, fault, false));
+            world.catch_up();
+        }
+        steps.extend(party.to_the_end());
+        let expected = if receives { (1, 2) } else { (2, 1) };
+        assert_eq!(sent(&steps), expected, "{steps:?}");
+        assert_eq!(party.change(), [0, 0]);
+    }
+}
+
+/// There is nothing to take back of an entry that the peer has taken, that
+/// another account made, or that the journal knows.
+#[test]
+fn nothing_is_taken_back_by_hand_that_is_not_there() {
+    let party = ByHand::new(true, Role::Bob);
+    let world = Rc::clone(&party.run.world);
+    let folder = world.borrow_mut().party(Role::Alice).folder.clone();
+    let alice = Keystore::open(&folder).unwrap();
+    party.pass_the_expiry();
+    let of = |known, keys, id: &Hash| reclaim_by_hand(known, keys, &party.node, id);
+    let not_hers = of(None, &alice, &party.entry);
+    assert!(matches!(not_hers, Err(ReclaimError::NotOurs)));
+    let never = of(None, &party.keys, &[9; 32]);
+    assert!(matches!(never, Err(ReclaimError::Gone)));
+    let terms = world.borrow().plan.terms.clone();
+    let known = of(Some((&terms, Some(party.entry))), &party.keys, &party.entry);
+    assert!(matches!(known, Err(ReclaimError::Known)));
+    let mut other = terms.clone();
+    if let Terms::V1b(agreement) = &mut other {
+        agreement.genesis = [7; 32];
+    }
+    let elsewhere = of(Some((&other, None)), &party.keys, &party.entry);
+    assert!(matches!(
+        elsewhere,
+        Err(ReclaimError::Runtime(RuntimeError::Network))
+    ));
+    // A journal that knows of no entry is no hindrance.
+    let step = of(Some((&terms, None)), &party.keys, &party.entry);
+    assert!(matches!(step, Ok(Step::Reclaims(_))));
+
+    // Alice has taken his entry.
+    let mut party = ByHand::new(false, Role::Bob);
+    party.run.go();
+    assert_eq!(ended(&party.run, Role::Alice), SETTLED);
+    assert!(matches!(party.step(), Err(ReclaimError::Gone)));
 }
