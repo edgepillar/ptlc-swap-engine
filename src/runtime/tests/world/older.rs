@@ -681,35 +681,83 @@ fn an_adoption_that_comes_too_late_ends() {
     }
 }
 
-/// Alice's computer is off since her Unlock, so nobody has taken the bitcoin back.
-/// Her message is there. He reads it however late he comes, also if he starts
-/// `run` long after the adoption.
+/// Alice's Bitcoin node is down since her Unlock, so nobody has taken the bitcoin
+/// back, and her message goes out each minute. Bob gets it however late he comes:
+/// also if his clock is set right after `run` has started, if he starts it long
+/// after the adoption while his node does not answer yet, and if an earlier `run`
+/// of his has stopped, or given up, while she was away.
 #[test]
 fn her_message_is_read_however_late_he_comes() {
     let taken = |run: &mut Run| {
         assert!(run.until(|run| run.noted(Role::Bob, TOLD[1])));
         bob_is_away(run);
         assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
-        assert!(run.until(|run| {
-            let world = run.world.borrow();
-            world.mail.values().any(|(to, _)| *to == Role::Bob)
-        }));
-        run.processes[0].runtime = None;
-        run.processes[0].next = i64::MAX;
+        from_now_on(run, Fault::BitcoinStops(Role::Alice));
     };
-    for minutes in [0, 90] {
+    // He starts `run` after so many minutes, and what he sent for is lost before.
+    let starts = |run: &mut Run, minutes: i64| {
+        let process = &mut run.processes[1];
+        (process.runtime, process.finished) = (None, None);
+        process.next = run.world.borrow().now() + minutes * MINUTE;
+        let nothing_waits = |run: &Run| {
+            let mut world = run.world.borrow_mut();
+            world.mail.retain(|_, (to, _)| *to != Role::Bob);
+        };
+        assert!(run.until(|run| {
+            nothing_waits(run);
+            run.processes[1].runtime.is_some()
+        }));
+    };
+    let pass = |run: &mut Run, time: i64| {
+        let until = run.world.borrow().now() + time;
+        assert!(run.until(|run| run.world.borrow().now() > until));
+    };
+    for case in ["at once", "clock", "node", "stopped", "gave up"] {
         let mut run = goes_on_from_before_his_lock(true, taken, 1);
         let locktime = match &run.world.borrow().plan.terms {
             Terms::V1b(agreement) => i64::from(agreement.bitcoin.locktime),
             Terms::V1a(_) => unreachable!(),
         };
+        run.world.borrow_mut().plan.end = locktime + 40 * 3_600;
         run.processes[1].next = 1_000 * (locktime + 4 * 3_600);
-        run.world.borrow_mut().plan.end = locktime + 12 * 3_600;
         assert!(run.until(|run| refused(run, Role::Bob)));
         adopts(&mut run, Role::Bob).unwrap();
-        run.processes[1].next = run.world.borrow().now() + minutes * MINUTE;
+        let now = run.world.borrow().now();
+        match case {
+            "clock" => {
+                run.world.borrow_mut().plan.ahead[1] = -24 * 3_600;
+                starts(&mut run, 1);
+                pass(&mut run, MINUTE / 4);
+                run.world.borrow_mut().plan.ahead[1] = 0;
+            }
+            "node" => {
+                let start = now + 90 * MINUTE;
+                let stops = (start - MINUTE, start + MINUTE / 4);
+                let fault = (stops.0, stops.1, Fault::NodeStops(Role::Bob), false);
+                run.world.borrow_mut().faults.push(fault);
+                starts(&mut run, 90);
+            }
+            "stopped" | "gave up" => {
+                run.processes[0].runtime = None;
+                run.processes[0].next = now + 150 * MINUTE;
+                starts(&mut run, 1);
+                if case == "stopped" {
+                    pass(&mut run, 5 * MINUTE);
+                } else {
+                    assert!(run.until(|run| run.processes[1].finished.is_some()));
+                    assert!(run.processes[1].lost);
+                    assert!(run.noted(Role::Bob, "Alice's message about her leg has not come"));
+                    let took = run.world.borrow().now() - now;
+                    assert!((60 * MINUTE..70 * MINUTE).contains(&took), "{took}");
+                }
+                run.processes[1].runtime = None;
+                let away = now + 160 * MINUTE - run.world.borrow().now();
+                starts(&mut run, away / MINUTE);
+            }
+            _ => starts(&mut run, 1),
+        }
         assert!(run.until(|run| run.processes[1].finished.is_some()));
-        assert_eq!(ended(&run, Role::Bob), SETTLED, "{minutes}");
+        assert_eq!(ended(&run, Role::Bob), SETTLED, "{case}");
     }
 }
 
@@ -762,4 +810,25 @@ fn a_create_too_late_or_too_many_is_not_adopted() {
             }
         }
     }
+}
+
+/// Alice is away for longer than a `run` of his listens at least. She has not had
+/// her refund yet, so he goes on listening.
+#[test]
+fn he_listens_until_she_can_have_had_her_refund() {
+    let away = 100 * MINUTE;
+    let taken = |run: &mut Run| {
+        assert!(run.until(|run| run.noted(Role::Bob, TOLD[1])));
+        bob_is_away(run);
+        assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
+        run.processes[0].runtime = None;
+        let mut world = run.world.borrow_mut();
+        run.processes[0].next = world.now() + away;
+        world.mail.clear();
+    };
+    let mut run = goes_on_from_before_his_lock(true, taken, 1);
+    assert!(run.until(|run| refused(run, Role::Bob)));
+    adopts(&mut run, Role::Bob).unwrap();
+    run.go();
+    assert_eq!(ended(&run, Role::Bob), SETTLED);
 }

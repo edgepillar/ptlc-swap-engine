@@ -652,6 +652,9 @@ pub struct Runtime<T: Transport> {
     abort_after: Option<AbortAfter>,
     /// When this process last delivered every journaled message.
     delivered_at: Option<i64>,
+    /// Since when it has listened for the message that a Bob who has adopted his
+    /// Create lacks.
+    listens: Option<Instant>,
     /// Where each watched entry was first seen missing from the contract's
     /// account pool.
     removals: removal::Removals,
@@ -856,6 +859,7 @@ impl<T: Transport> Runtime<T> {
             notes,
             abort_after: None,
             delivered_at: None,
+            listens: None,
             removals: removal::Removals::default(),
             watch,
             unsaved,
@@ -1010,6 +1014,7 @@ impl<T: Transport> Runtime<T> {
             payouts_pending,
             loss: false,
         };
+        progress.summary.done |= self.gives_up(now);
         // A finished session needs no node any more.
         if trouble.is_none() && progress.finished() {
             let looked = self.look_at_the_end(now);
@@ -1096,16 +1101,7 @@ impl<T: Transport> Runtime<T> {
                 let received = self.receive_messages(now)?;
                 // Only after an adoption does he wait for it with funds locked.
                 if !received && self.role() == Role::Bob && self.session().own_entry().is_some() {
-                    let until = match &self.terms {
-                        Terms::V1a(agreement) => agreement.long.expiry,
-                        Terms::V1b(agreement) => agreement.earliest_refund(),
-                    };
-                    let by_when = self.by_when(until, now).unwrap_or_default();
-                    self.notes.push(format!(
-                        "waiting for Alice's message about her leg, which this copy lacks: without \
-                         it, this party cannot answer. She sends it again each minute while her \
-                         `run` goes on, so ask her to keep it going. {by_when}"
-                    ));
+                    self.note_the_wait(now);
                 }
                 Ok(received)
             }

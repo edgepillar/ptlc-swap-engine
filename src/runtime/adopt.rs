@@ -15,20 +15,29 @@
 //! Alice needs none of this: what she has locked comes back by hand, and nobody
 //! waits for her to answer.
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use super::{
-    RuntimeError, create_call, json, keys_match, keystore::Keystore, nodes, reclaim::takes_back,
-    sender,
+    Runtime, RuntimeError, Transport, clock, create_call, json, keys_match, keystore::Keystore,
+    nodes, reclaim::takes_back, sender, since,
 };
 use crate::{
     nom::{Hash, PTLC_CONTRACT, amount_from_u128, client::NomClient, encode},
     session::{
-        Event, Intent, LegId, Role,
+        Action, Event, Intent, LegId, Role, Watch,
         agreement::Terms,
         journal::{JournalError, SessionJournal},
     },
 };
+
+/// How long after `L`, in seconds, a Bob who has adopted his Create still waits
+/// for the message with Alice's funding. An Alice who is there has had the time to
+/// take the bitcoin back by then.
+const NO_MORE_WORD: i64 = 3 * 3_600;
+
+/// Each `run` listens for it at least this long: she may be there, and the bitcoin
+/// unspent.
+const LISTENS_FOR: Duration = Duration::from_secs(3_600);
 
 /// Why this Create is not taken.
 #[derive(Debug)]
@@ -156,5 +165,47 @@ pub fn adopt(
         Ok(_) => Ok(()),
         Err(JournalError::Fault(_)) => Err(AdoptError::HasOne),
         Err(error) => Err(RuntimeError::from(error).into()),
+    }
+}
+
+impl<T: Transport> Runtime<T> {
+    /// Bob has adopted his Create, and lacks Alice's message about her leg.
+    pub(super) fn note_the_wait(&mut self, now: i64) {
+        self.listens.get_or_insert_with(clock);
+        let until = match &self.terms {
+            Terms::V1a(agreement) => agreement.long.expiry,
+            Terms::V1b(agreement) => agreement.earliest_refund(),
+        };
+        let unseen = "without her message we cannot see whether she has";
+        let by_when = self.by_when(until, now, unseen).unwrap_or_default();
+        self.notes.push(format!(
+            "waiting for Alice's message about her leg, which this copy lacks: without it, this \
+             party cannot answer. She sends it again each minute while her `run` goes on, so ask \
+             her to keep it going. {by_when}"
+        ));
+    }
+
+    /// Whether Bob waits for nothing but that message, and it is of no use to wait
+    /// any longer. In v1a, the deadline of his answer ends that. In v1b, he can
+    /// answer for as long as she has not taken the bitcoin back, so it takes both
+    /// [`NO_MORE_WORD`] and [`LISTENS_FOR`]. Nothing of it is journaled: each `run`
+    /// listens anew.
+    pub(super) fn gives_up(&mut self, now: i64) -> bool {
+        let Terms::V1b(agreement) = &self.terms else {
+            return false;
+        };
+        let over = i64::from(agreement.bitcoin.locktime) + NO_MORE_WORD;
+        let gives_up = self.listens.is_some_and(|from| since(from) >= LISTENS_FOR)
+            && self.session().actions() == [Action::Watch(Watch::Peer)]
+            && self.session_time(now) >= over;
+        if gives_up {
+            self.notes.push(
+                "Alice's message about her leg has not come, and she has had the time to take the \
+                 bitcoin back. If her `run` starts again, start this one again too: it listens \
+                 for another hour"
+                    .to_owned(),
+            );
+        }
+        gives_up
     }
 }

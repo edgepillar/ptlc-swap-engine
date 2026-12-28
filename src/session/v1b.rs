@@ -878,15 +878,6 @@ struct ClaimOffer {
     sighash: [u8; 32],
 }
 
-/// How long after `L`, in seconds, a Bob who has adopted his Create still waits
-/// for the message with Alice's funding. An Alice who is there has had the time to
-/// take the bitcoin back by then.
-const NO_MORE_WORD: i64 = 3 * 3_600;
-
-/// He waits at least this long from the first event after the adoption, in
-/// seconds: her message may be there, and the bitcoin unspent.
-const READS_FOR: i64 = 3_600;
-
 /// Bob: checks the Bitcoin output, funds the NoM entry, learns `t` from
 /// Alice's Unlock and claims the bitcoin.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -901,10 +892,6 @@ pub struct Bob {
     reclaim_open: bool,
     /// `now >= E + skew + confirm`.
     reclaim_anyway: bool,
-    /// He has adopted his Create, and Alice's funding will not come any more.
-    gives_up: bool,
-    /// When `run` first went on without her funding.
-    waits_since: Option<i64>,
     offer: Option<ClaimOffer>,
     offer_fault: Option<AbortReason>,
     /// The funding depth, capped at the required confirmations.
@@ -934,8 +921,6 @@ impl Bob {
             fund_closed: false,
             reclaim_open: false,
             reclaim_anyway: false,
-            gives_up: false,
-            waits_since: None,
             offer: None,
             offer_fault: None,
             funding_depth: 0,
@@ -961,12 +946,6 @@ impl Bob {
     }
 
     fn latch(&mut self, now: i64) {
-        // Only an adopted Create is there without her funding.
-        if self.nom.create.hash.is_some() && self.offer.is_none() {
-            let over = i64::from(self.agreement.bitcoin.locktime) + NO_MORE_WORD;
-            let since = *self.waits_since.get_or_insert(now);
-            self.gives_up |= now >= over.max(since + READS_FOR);
-        }
         self.fund_closed |= now >= self.agreement.bob_fund_deadline();
         self.reclaim_open |= now >= self.agreement.reclaim_from();
         self.reclaim_anyway |= now >= self.agreement.bob_reclaims_anyway_from();
@@ -1011,8 +990,6 @@ impl Bob {
                 self.reclaim_open = false;
                 self.reclaim_anyway = false;
                 self.latch(now);
-                // The user starts `run` later.
-                self.waits_since = None;
                 Ok(())
             }
             Event::Restored { intent, hash } => match intent {
@@ -1292,7 +1269,6 @@ impl Bob {
         // Create, her message comes again: she sends it each minute.
         if self.offer.is_none()
             && self.offer_fault.is_none()
-            && !self.gives_up
             && !reclaimed
             && !self.nom.refused(expiry)
         {

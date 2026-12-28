@@ -313,15 +313,16 @@ impl<T: Transport> Runtime<T> {
     }
 
     /// Until when Bob can answer, for a note, or `None` if he cannot any more.
-    pub(super) fn by_when(&self, until: i64, now: i64) -> Option<String> {
+    /// `unseen` says what he knows of a refund that has become possible.
+    pub(super) fn by_when(&self, until: i64, now: i64, unseen: &str) -> Option<String> {
         let time = utc(until);
         Some(match &self.terms {
             // The contract refuses it then.
             Terms::V1a(_) if now >= until => return None,
             Terms::V1a(_) => format!("Our own Unlock has to be confirmed before {time}"),
-            Terms::V1b(_) if now >= until => format!(
-                "The peer can take the bitcoin back since {time}, and we have not seen that yet"
-            ),
+            Terms::V1b(_) if now >= until => {
+                format!("The peer can take the bitcoin back since {time}, and {unseen}")
+            }
             Terms::V1b(_) => format!("The peer can take the bitcoin back from {time} on"),
         })
     }
@@ -335,7 +336,7 @@ impl<T: Transport> Runtime<T> {
                  answer, is behind, or cannot show what the contract received"
             }
         };
-        let Some(by_when) = self.by_when(until, now) else {
+        let Some(by_when) = self.by_when(until, now, "we have not seen that yet") else {
             return;
         };
         self.notes.push(format!(
