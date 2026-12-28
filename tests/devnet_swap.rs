@@ -1143,7 +1143,18 @@ fn a_lock_that_an_older_copy_does_not_know_is_taken_back_by_hand() {
 
     let keys = Keystore::open(&alice_directory).unwrap();
     let step = || reclaim_by_hand(None, &keys, &client(), &entry);
-    assert!(matches!(step(), Err(ReclaimError::TooEarly(..))));
+    // The entry is there before a momentum has what the contract made of the
+    // Create. Until then, a step waits.
+    let settles = unix_now() + 60;
+    loop {
+        match step() {
+            Ok(Step::Waits) => println!("alice: the contract's block waits for a momentum"),
+            Err(ReclaimError::TooEarly(..)) => break,
+            other => panic!("{other:?}"),
+        }
+        assert!(unix_now() < settles);
+        sleep(POLL);
+    }
     let limit = expiry + 300;
     let mut sent = (0, 0);
     loop {
