@@ -65,7 +65,7 @@ mod deal;
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
+    io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -1178,6 +1178,17 @@ fn refund(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The journal in `directory`, if there is one. A damaged one is no missing one.
+fn journal_if_any(directory: &Path) -> Result<Option<SessionJournal>, Failure> {
+    match SessionJournal::open(directory) {
+        Ok(journal) => Ok(Some(journal)),
+        Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "journal: {error}. A copy of the directory with only its keystore will do"
+        )),
+    }
+}
+
 /// How long `reclaim` goes on, and how often it asks.
 const RECLAIM_FOR: Duration = Duration::from_secs(900);
 const RECLAIM_POLL: Duration = Duration::from_secs(5);
@@ -1190,11 +1201,7 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
     let keys = open_keys(options, &directory)?;
     let entry = hex32(options.get("entry")?).map_err(|error| fail("--entry", error))?;
     let node = nom_client(options)?;
-    let journal = match SessionJournal::open(&directory) {
-        Ok(journal) => Some(journal),
-        Err(JournalError::Storage(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(fail("journal", error)),
-    };
+    let journal = journal_if_any(&directory)?;
     let session = journal.as_ref().map(SessionJournal::session);
     let known = session.map(|session| (session.terms(), session.own_entry()));
     let started = Instant::now();
@@ -1224,7 +1231,8 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
         if started.elapsed() > RECLAIM_FOR {
             return Err(
                 "the account does not have the tokens yet. Run this again: it goes on \
-                        from where it is"
+                        from where it is. If one block has waited all the time, no pillar may be \
+                        a peer of the node: try the --rpc of another one"
                     .into(),
             );
         }
@@ -1560,6 +1568,7 @@ mod tests {
         assert!(refused(&["--entry", "ab"]).starts_with("--entry: "));
         let entry = "ab".repeat(32);
         assert!(refused(&["--entry", &entry]).contains("--rpc"));
+        assert!(journal_if_any(&directory).unwrap().is_none());
         // A damaged journal is no missing one.
         let journal = directory.join("session-v1.journal");
         fs::OpenOptions::new()
@@ -1570,7 +1579,8 @@ mod tests {
             .unwrap();
         let node = ["--entry", &entry, "--rpc", "http://127.0.0.1:1"];
         let damaged = refused(&node);
-        assert!(damaged.starts_with("journal: "), "{damaged}");
+        assert!(damaged.starts_with("journal: it is damaged"), "{damaged}");
+        assert!(damaged.ends_with("only its keystore will do"), "{damaged}");
         fs::remove_dir_all(&directory).unwrap();
     }
 

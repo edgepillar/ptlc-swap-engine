@@ -6,18 +6,18 @@
 //! receive what the contract pays back. That takes the account's key and the
 //! entry's id, which is the hash of the Create, and no journal.
 //!
-//! Nothing is kept between two steps. Each reads from the chain how far it is.
-//! So it does not matter where the last one stopped, or whether a node has
-//! dropped a block since. A second Reclaim or receive changes nothing.
+//! Nothing is kept between two steps. Each reads from the chain how far it is,
+//! from the Create on. So it does not matter where the last one stopped,
+//! whether a node has dropped a block since, or who else sent a Reclaim: a
+//! `run` of the newest directory somewhere else, or other software. The
+//! contract pays the first and refuses the others.
 
 use std::fmt;
 
-use super::{
-    RuntimeError, WORK_BUDGET, json, keystore, keystore::Keystore, newest_block, nodes, solve,
-};
+use super::{RuntimeError, WORK_BUDGET, json, keystore, keystore::Keystore, nodes, sender, solve};
 use crate::{
     nom::{
-        Hash, PTLC_CONTRACT, ZNN, abi,
+        Address, Hash, PTLC_CONTRACT, ZNN, abi,
         block::{Position, Template},
         client::{NomClient, ObservedBlock},
         encode, pow,
@@ -51,11 +51,16 @@ pub enum Step {
 pub enum ReclaimError {
     /// The journal knows the entry, so `run` reclaims it.
     Known,
-    /// Another account made the entry.
+    /// The node has no such block.
+    Unknown,
+    /// Another account made it.
     NotOurs,
     /// The expiry, and the chain's time, which has to reach it.
     TooEarly(i64, i64),
-    /// The contract has no such entry, and paid nothing back for it.
+    /// The contract refused a Reclaim from after the expiry.
+    Refused,
+    /// The contract does not have the entry any more, and no Reclaim of this
+    /// account was paid.
     Gone,
     Runtime(RuntimeError),
 }
@@ -66,16 +71,25 @@ impl fmt::Display for ReclaimError {
             Self::Known => {
                 out.write_str("the journal knows this entry: `ptlc-swap run` takes it back")
             }
-            Self::NotOurs => out.write_str("another account made this entry"),
+            Self::Unknown => out.write_str(
+                "the node has no block with this id: the id is wrong, or the node is behind",
+            ),
+            Self::NotOurs => out.write_str("another account made this block"),
             Self::TooEarly(expiry, time) => write!(
                 out,
                 "the entry can be taken back from {} on; the chain is at {}",
                 utc(*expiry),
                 utc(*time)
             ),
-            Self::Gone => out.write_str(
-                "the contract has no such entry, and has paid this account nothing back for it: \
-                 the peer took it, it was taken back before, or it never was",
+            Self::Refused => out.write_str(
+                "the contract keeps the entry although it has expired. It may have a lock of its \
+                 own on taking it back, which this engine never makes",
+            ),
+            Self::Gone => write!(
+                out,
+                "the contract has no such entry any more, and none of the account's last {} \
+                 blocks took it back: the peer took it, or it was taken back long ago",
+                BLOCKS + 1
             ),
             Self::Runtime(error) => error.fmt(out),
         }
@@ -108,85 +122,135 @@ pub fn reclaim_by_hand(
     let account = Account {
         keys,
         node,
+        address: keys.account().address(),
         chain_id: head.chain_id,
+        settled: known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED)),
     };
-    let call = abi::reclaim(id);
-    let reclaim = account.newest(|block| block.data().is_some_and(|data| data == call))?;
-    // A node shows what the contract made of a block once a momentum has both.
-    let judged = match &reclaim {
-        Some(block) => node.account_block(&block.hash)?.filter(is_judged),
-        None => None,
+    let own = account.blocks()?;
+    let Some(create) = node.account_block(id)? else {
+        // `run` names a block that waits for a momentum too.
+        return match own.iter().any(|block| block.hash == *id) {
+            true => Ok(Step::Waits),
+            false => Err(ReclaimError::Unknown),
+        };
     };
-    if let Some(entry) = node.ptlc_entry(id)? {
-        if entry.creator != keys.account().address() {
-            return Err(ReclaimError::NotOurs);
-        }
-        let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-        if time < entry.expiration_time {
-            return Err(ReclaimError::TooEarly(entry.expiration_time, time));
-        }
-        // The contract refused one that came too early, by other software.
-        if reclaim.is_some() && judged.is_none() {
-            return Ok(Step::Waits);
-        }
-        let sent = account
-            .send(|position| Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, call.clone()))?;
-        return Ok(sent.map_or(Step::Waits, Step::Reclaims));
+    if sender(&create) != Some(account.address) {
+        return Err(ReclaimError::NotOurs);
     }
-    if reclaim.is_none() {
-        return Err(ReclaimError::Gone);
-    }
-    let Some(judged) = judged else {
+    if !is_judged(&create) {
         return Ok(Step::Waits);
-    };
-    let payout = paid_back(&judged, keys).ok_or(ReclaimError::Gone)?;
-    let from = encode::hex(&payout);
-    let receive = account.newest(|block| {
-        json(block).is_some_and(|block| block["fromBlockHash"].as_str() == Some(from.as_str()))
-    })?;
-    let Some(receive) = receive else {
-        let sent = account.send(|position| Template::receive(position, payout))?;
-        return Ok(sent.map_or(Step::Waits, Step::Receives));
-    };
-    let enough = known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED));
-    let depth = receive.confirmation.map_or(0, |at| at.confirmations);
-    Ok(if depth >= enough {
-        Step::Done
-    } else {
-        Step::Waits
-    })
+    }
+    // The contract pays a Create back that comes at its expiry or later.
+    if let Some(payout) = account.paid_by(&create) {
+        return account.collect(payout, &own);
+    }
+    let call = abi::reclaim(id);
+    let contract = encode::address(&PTLC_CONTRACT);
+    let reclaims = own.iter().filter(|block| {
+        block.data().is_some_and(|data| data == call)
+            && json(block).is_some_and(|block| block["toAddress"] == contract.as_str())
+    });
+    let (mut waits, mut refused_at) = (false, None);
+    for reclaim in reclaims {
+        // A node shows what the contract made of a block once momentums have
+        // both, and only for the block itself.
+        let Some(judged) = node.account_block(&reclaim.hash)?.filter(is_judged) else {
+            waits = true;
+            continue;
+        };
+        if let Some(payout) = account.paid_by(&judged) {
+            return account.collect(payout, &own);
+        }
+        let taken = judged.confirmation.map(|taken| taken.momentum_timestamp);
+        refused_at = refused_at.max(taken);
+    }
+    if waits {
+        return Ok(Step::Waits);
+    }
+    let entry = node.ptlc_entry(id)?.ok_or(ReclaimError::Gone)?;
+    let (expiry, time) = (
+        entry.expiration_time,
+        i64::try_from(head.timestamp).unwrap_or(i64::MAX),
+    );
+    if time < expiry {
+        return Err(ReclaimError::TooEarly(expiry, time));
+    }
+    // One that came too early says nothing.
+    if refused_at >= Some(expiry) {
+        return Err(ReclaimError::Refused);
+    }
+    let sent = account
+        .send(|position| Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, call.clone()))?;
+    Ok(sent.map_or(Step::Waits, Step::Reclaims))
 }
 
-/// Whether the node shows that the contract has received this block.
+/// Whether the node shows that the other side has received this block.
 fn is_judged(block: &ObservedBlock) -> bool {
     block.paired().is_some()
-}
-
-/// The contract's send to this account that came of its receive of `reclaim`.
-fn paid_back(reclaim: &ObservedBlock, keys: &Keystore) -> Option<Hash> {
-    let own = encode::address(&keys.account().address());
-    let shown = json(reclaim)?;
-    let sends = shown["pairedAccountBlock"]["descendantBlocks"].as_array()?;
-    let payout = sends
-        .iter()
-        .find(|send| send["toAddress"] == own.as_str() && send["amount"] != "0")?;
-    let hash = payout["hash"].as_str()?;
-    as_hex(hash).ok()
 }
 
 /// The account of a keystore at a node.
 struct Account<'a> {
     keys: &'a Keystore,
     node: &'a NomClient,
+    address: Address,
     chain_id: u64,
+    /// How deep the receive has to be.
+    settled: u64,
 }
 
 impl Account<'_> {
-    fn newest(
-        &self,
-        wanted: impl Fn(&ObservedBlock) -> bool,
-    ) -> Result<Option<ObservedBlock>, RuntimeError> {
-        newest_block(self.node, &self.keys.account().address(), BLOCKS, wanted)
+    /// The account's newest block and the [`BLOCKS`] below it, read with the
+    /// pool.
+    fn blocks(&self) -> Result<Vec<ObservedBlock>, RuntimeError> {
+        let Some(top) = self.node.frontier_account_block(&self.address)? else {
+            return Ok(Vec::new());
+        };
+        let start = top.height.saturating_sub(BLOCKS).max(1);
+        let count = top.height - start;
+        let mut blocks = match count {
+            0 => Vec::new(),
+            _ => self
+                .node
+                .account_blocks_by_height(&self.address, start, count)?,
+        };
+        blocks.push(top);
+        Ok(blocks)
+    }
+
+    /// The contract's send to this account that came of its receive of `send`.
+    fn paid_by(&self, send: &ObservedBlock) -> Option<Hash> {
+        let own = encode::address(&self.address);
+        let shown = json(send)?;
+        let made = shown["pairedAccountBlock"]["descendantBlocks"].as_array()?;
+        let payout = made
+            .iter()
+            .find(|made| made["toAddress"] == own.as_str() && made["amount"] != "0")?;
+        as_hex(payout["hash"].as_str()?).ok()
+    }
+
+    /// Receive `payout`, unless one of the account's `own` blocks does.
+    fn collect(&self, payout: Hash, own: &[ObservedBlock]) -> Result<Step, ReclaimError> {
+        let Some(sent) = self.node.account_block(&payout)? else {
+            return Ok(Step::Waits);
+        };
+        if let Some(receive) = sent.paired() {
+            let depth = receive.confirmation.map_or(0, |at| at.confirmations);
+            return Ok(if depth >= self.settled {
+                Step::Done
+            } else {
+                Step::Waits
+            });
+        }
+        let from = encode::hex(&payout);
+        let receives = |block: &ObservedBlock| {
+            json(block).is_some_and(|block| block["fromBlockHash"] == from.as_str())
+        };
+        if own.iter().any(receives) {
+            return Ok(Step::Waits);
+        }
+        let sent = self.send(|position| Template::receive(position, payout))?;
+        Ok(sent.map_or(Step::Waits, Step::Receives))
     }
 
     /// Sign and publish a block on the account's newest one. `None` if the
@@ -195,18 +259,19 @@ impl Account<'_> {
         &self,
         template: impl FnOnce(Position) -> Template,
     ) -> Result<Option<Hash>, RuntimeError> {
-        let account = self.keys.account();
-        let address = account.address();
-        let position = self.node.next_position(self.chain_id, &address)?;
+        let position = self.node.next_position(self.chain_id, &self.address)?;
         let block = template(position);
-        let quote =
-            self.node
-                .plasma_quote(&address, block.block_type, &block.to_address, &block.data)?;
+        let quote = self.node.plasma_quote(
+            &self.address,
+            block.block_type,
+            &block.to_address,
+            &block.data,
+        )?;
         let payment = quote.with_margin().ok_or(RuntimeError::Plasma)?;
         let block = if payment.difficulty == 0 {
             block.with_fused_plasma(payment.fused)
         } else {
-            let data = pow::data_hash(&address, &block.position.previous_hash);
+            let data = pow::data_hash(&self.address, &block.position.previous_hash);
             let mut start = [0; 8];
             start.copy_from_slice(&keystore::random()?[..8]);
             let start = u64::from_le_bytes(start);
@@ -216,7 +281,8 @@ impl Account<'_> {
             }
             block.with_work(payment.fused, payment.difficulty, work.nonce)
         };
-        let block = account.sign(block).map_err(RuntimeError::Block)?;
+        let block = self.keys.account().sign(block);
+        let block = block.map_err(RuntimeError::Block)?;
         self.node.publish(&block)?;
         Ok(Some(block.hash()))
     }

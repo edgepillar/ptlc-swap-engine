@@ -219,7 +219,11 @@ It signs a second block for a step only in place of one that no momentum of its 
 - **A copy with the keys alone** must never be used for a new offer. `t` may be out, and `run` may not notice that the keys were in a swap before.
 - **Go on with the newest directory** if it still exists. The swap then ends as usual.
 - **If it is lost,** the funds are locked until the expiry, and the peer may still take them. After that they come back by hand:
-  - **NoM tokens.** `ptlc-swap reclaim --dir DIR --rpc URL --entry ID` takes an entry back once it has expired, and stays until the account has the tokens. `ID` is the hash of the block that `run` named. The keys are enough, without a journal. The command keeps nothing between two starts, so run it again if it stops. While others fill the momentums, its blocks may wait.
+  - **NoM tokens.** `ptlc-swap reclaim --dir DIR --rpc URL --entry ID` takes an entry back once it has expired, and stays until the account has the tokens. A directory with only the keystore will do.
+    - **The ID** is the hash of the block that made the entry, the account's `Create` call to the PTLC contract. `run` names it. Without a journal `run` does not start: then look at the account's blocks in an explorer, or ask a node with `ledger.getAccountBlocksByHeight`.
+    - **Starting again.** The command keeps nothing between two starts, so run it again if it stops. It also gets what a Reclaim of other software was paid, as long as that is among the account's last 129 blocks.
+    - **A block that waits.** The command pays twice what the node asks for, and no more later. If others fill the momentums, it waits for them. If one block waits for minutes otherwise, no pillar may be a peer of the node: try another `--rpc`.
+    - **The newest directory turns up after all.** Do not start `run` from it once this has begun: it takes the Reclaim for the peer's, and calls it a loss.
   - **Alice's bitcoin.** `ptlc-swap refund --dir ALICE --funding TXID` works from `L` on. It needs an older copy that has its journal, since the agreement is in there.
 - **A copy from after the lock** goes on with the lock that it knows. If another block has taken the place of its Create since, `run` ends as above. It is not safe all the same. In v1a, a Bob whose copy is from before his `ShortFunded` can read `t` only if Alice has not unlocked yet, and loses his leg without a word otherwise. A later copy may name the end of a leg wrongly, or not end by itself, if the leg ended before.
 

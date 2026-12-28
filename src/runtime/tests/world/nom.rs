@@ -734,6 +734,13 @@ impl Nom {
         }
     }
 
+    /// The node has only the chain up to `height`, as one that starts anew.
+    pub(super) fn falls_back(&mut self, node: usize, height: u64) {
+        while self.nodes[node].head().height > height {
+            self.nodes[node].give_up();
+        }
+    }
+
     /// How many blocks `account` has at `node`, with those that wait.
     pub(super) fn blocks(&self, node: usize, account: &Address) -> usize {
         self.nodes[node].chain_of(account).len()

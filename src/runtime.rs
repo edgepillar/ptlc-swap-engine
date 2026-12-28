@@ -3144,7 +3144,22 @@ impl<T: Transport> Runtime<T> {
         wanted: impl Fn(&ObservedBlock) -> bool,
     ) -> Result<Option<ObservedBlock>, RuntimeError> {
         let address = self.keys.account().address();
-        newest_block(self.nodes.nom()?, &address, depth, wanted)
+        let Some(frontier) = self.nodes.nom()?.frontier_account_block(&address)? else {
+            return Ok(None);
+        };
+        if wanted(&frontier) {
+            return Ok(Some(frontier));
+        }
+        let top = frontier.height;
+        if top <= 1 {
+            return Ok(None);
+        }
+        let start = top.saturating_sub(depth).max(1);
+        let blocks = self
+            .nodes
+            .nom()?
+            .account_blocks_by_height(&address, start, top - start)?;
+        Ok(blocks.into_iter().rev().find(|block| wanted(block)))
     }
 
     /// The token and amount of each leg whose entry pays this party.
@@ -3941,29 +3956,6 @@ fn solve(data: &Hash, difficulty: u64, start: u64, limit: Duration) -> pow::Work
     }
     let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
     pow::solve(data, difficulty, start, threads, Instant::now() + limit)
-}
-
-/// The topmost of an account's blocks for which `wanted` holds, among its
-/// newest and the `depth` below that, read with the pool.
-fn newest_block(
-    node: &NomClient,
-    address: &Address,
-    depth: u64,
-    wanted: impl Fn(&ObservedBlock) -> bool,
-) -> Result<Option<ObservedBlock>, RuntimeError> {
-    let Some(frontier) = node.frontier_account_block(address)? else {
-        return Ok(None);
-    };
-    if wanted(&frontier) {
-        return Ok(Some(frontier));
-    }
-    let top = frontier.height;
-    if top <= 1 {
-        return Ok(None);
-    }
-    let start = top.saturating_sub(depth).max(1);
-    let blocks = node.account_blocks_by_height(address, start, top - start)?;
-    Ok(blocks.into_iter().rev().find(|block| wanted(block)))
 }
 
 fn json(block: &ObservedBlock) -> Option<Value> {
