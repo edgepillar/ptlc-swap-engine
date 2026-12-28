@@ -7,32 +7,32 @@
   {
    "id": "J1 a frame with another digest",
    "file": "src/session/journal.rs",
-   "old": "if digest != expected {",
-   "new": "if false {"
+   "old": "    if digest == expected {\n",
+   "new": "    if true {\n"
   },
   {
    "id": "J2 a header of another session",
    "file": "src/session/journal.rs",
-   "old": "if head != header(role, &started.digest()) {",
+   "old": "if head != header(role, &session.digest()) {",
    "new": "if false {"
   },
   {
    "id": "J3 a record that changes nothing",
    "file": "src/session/journal.rs",
-   "old": "if session.apply(&record.event, record.now) != Ok(true) {",
-   "new": "if session.apply(&record.event, record.now).is_err() {"
+   "old": "session.apply(&record.event, record.now) == Ok(true);",
+   "new": "session.apply(&record.event, record.now).is_ok();"
   },
   {
    "id": "J4 a torn frame before a complete one",
    "file": "src/session/journal.rs",
-   "old": "Frame::Torn if holds_a_complete_frame(unread, &tail) =>",
+   "old": "Frame::Torn if holds_a_complete_frame(unread, tail) =>",
    "new": "Frame::Torn if false =>"
   },
   {
    "id": "J5 no zeroed page dropped",
    "file": "src/session/journal.rs",
-   "old": "if zeroed_from_a_page(bytes, start, end) {",
-   "new": "if false {"
+   "old": "    match zeroed_from_a_page(bytes, start, end) {\n",
+   "new": "    match false {\n"
   },
   {
    "id": "J6 a record over the size",

@@ -324,6 +324,43 @@ fn damaged_journals_are_refused() {
     assert!(refused(&overlong));
 }
 
+/// Whatever comes after the agreement may be damaged: the beginning still says
+/// what was agreed, and what happened up to the damage. Without the agreement
+/// there is nothing.
+#[test]
+fn the_beginning_of_a_damaged_journal_can_be_read() {
+    let journaled = journaled();
+    let bytes = fs::read(file(&journaled.directory)).unwrap();
+    let lengths = &journaled.lengths;
+    for (frame, state) in journaled.states.iter().enumerate() {
+        // The byte is in the frame after this state, or in the agreement.
+        let Some(end) = lengths.get(frame + 1) else {
+            break;
+        };
+        let mut damaged = bytes.clone();
+        damaged[(lengths[frame] + end) / 2] ^= 0x01;
+        let folder = copy(&damaged);
+        assert!(matches!(
+            SessionJournal::open(&folder),
+            Err(JournalError::Invalid)
+        ));
+        assert_eq!(&SessionJournal::beginning(&folder).unwrap(), state);
+        assert_eq!(fs::read(file(&folder)).unwrap(), damaged);
+    }
+    for position in [0, HEADER - 33, HEADER - 1, HEADER + 10, lengths[0] - 1] {
+        let mut damaged = bytes.clone();
+        damaged[position] ^= 0x03;
+        let folder = copy(&damaged);
+        assert!(SessionJournal::beginning(&folder).is_err(), "{position}");
+    }
+    // A whole one, and one whose last write was interrupted, read as they open.
+    let last = journaled.states.last().unwrap();
+    assert_eq!(&SessionJournal::beginning(&copy(&bytes)).unwrap(), last);
+    let torn = copy(&bytes[..bytes.len() - 5]);
+    let state = &journaled.states[journaled.states.len() - 2];
+    assert_eq!(&SessionJournal::beginning(&torn).unwrap(), state);
+}
+
 /// A view reads what opening would, also while a process holds the session.
 /// It leaves an interrupted write out, and in its place.
 #[test]

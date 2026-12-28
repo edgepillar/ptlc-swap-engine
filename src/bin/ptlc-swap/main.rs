@@ -98,7 +98,7 @@ use ptlc_swap_engine::{
         tcp::TcpTransport,
     },
     session::{
-        Intent, Role,
+        Intent, Role, Session,
         agreement::{
             Agreement, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, Leg, NomLeg,
             Party, Terms, Timing, VERSION,
@@ -1200,8 +1200,14 @@ fn refund(options: &Options) -> Result<(), Failure> {
             .map_err(|_| "--fee-sat needs a number of satoshis".to_owned())
     });
     let (funding, fee_sat) = (funding.transpose()?, fee_sat.transpose()?);
-    let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
-    let refund = refund_by_hand(&journal, &keys, &node, funding, fee_sat)
+    let kept = kept(&directory).map_err(|error| match error {
+        JournalError::Invalid => format!(
+            "journal: {error}. Not even its beginning can be read, which has the agreement: an \
+             older copy of the directory will do"
+        ),
+        error => fail("journal", error),
+    })?;
+    let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
         .map_err(|error| error.to_string())?;
     println!(
         "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
@@ -1210,10 +1216,43 @@ fn refund(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The journal in `directory`, if there is one. A damaged one is no missing one.
-fn journal_if_any(directory: &Path) -> Result<Option<SessionJournal>, Failure> {
+/// What a directory has of its session, for a step by hand.
+enum Kept {
+    /// The journal, which `run` cannot open meanwhile.
+    Whole(Box<SessionJournal>),
+    /// The beginning of a damaged one. `run` cannot open that at all.
+    Beginning(Box<Session>),
+}
+
+impl Kept {
+    fn session(&self) -> &Session {
+        match self {
+            Self::Whole(journal) => journal.session(),
+            Self::Beginning(session) => session,
+        }
+    }
+}
+
+fn kept(directory: &Path) -> Result<Kept, JournalError> {
     match SessionJournal::open(directory) {
-        Ok(journal) => Ok(Some(journal)),
+        Ok(journal) => Ok(Kept::Whole(Box::new(journal))),
+        Err(JournalError::Invalid) => {
+            let session = SessionJournal::beginning(directory)?;
+            show(
+                &mut std::io::stdout(),
+                "the journal is damaged. Its beginning has the agreement, so this goes on from that",
+            );
+            Ok(Kept::Beginning(Box::new(session)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The same, if there is a journal. One of which nothing can be read is no
+/// missing one.
+fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
+    match kept(directory) {
+        Ok(kept) => Ok(Some(kept)),
         Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(JournalError::Busy) => Err("`run` holds this session. If its journal knows the \
                                         entry, it takes it back by itself"
@@ -1236,9 +1275,13 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
     let keys = open_keys(options, &directory)?;
     let entry = hex32(options.get("entry")?).map_err(|error| fail("--entry", error))?;
     let node = nom_client(options)?;
-    let journal = journal_if_any(&directory)?;
-    let session = journal.as_ref().map(SessionJournal::session);
-    let known = session.map(|session| (session.terms(), session.own_entry()));
+    let kept = journal_if_any(&directory)?;
+    // `run` takes back what a whole journal knows.
+    let known = kept.as_ref().map(|kept| {
+        let session = kept.session();
+        let own = matches!(kept, Kept::Whole(_)).then(|| session.own_entry());
+        (session.terms(), own.flatten())
+    });
     let started = Instant::now();
     let mut last = String::new();
     loop {
@@ -1618,6 +1661,26 @@ mod tests {
         // The options are fine, and there is no session.
         let session = with(["--fee-sat", "2000"]);
         assert!(session.starts_with("journal: "), "{session}");
+        // One of which nothing can be read does not help.
+        let journal = directory.join("session-v1.journal");
+        private_file(&journal, "damaged");
+        let nothing = with(["--fee-sat", "2000"]);
+        assert!(nothing.contains("Not even its beginning"), "{nothing}");
+        // The rest of this one is damaged, and it still says what was agreed.
+        let older = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/journals/01-v1b-alice.journal"
+        );
+        let mut bytes = fs::read(older).unwrap();
+        let end = bytes.len() - 100;
+        bytes[end] ^= 1;
+        fs::write(&journal, bytes).unwrap();
+        assert!(matches!(
+            SessionJournal::open(&directory),
+            Err(JournalError::Invalid)
+        ));
+        let node = with(["--fee-sat", "2000"]);
+        assert!(!node.contains("journal"), "{node}");
         fs::remove_dir_all(&directory).unwrap();
     }
 

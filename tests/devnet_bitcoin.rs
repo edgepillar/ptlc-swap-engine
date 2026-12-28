@@ -927,7 +927,7 @@ fn alice_takes_back_a_funding_that_her_wallet_replaced() {
     drop((alice, bob));
     let by_hand = || {
         refund_by_hand(
-            &SessionJournal::open(&alice_directory).unwrap(),
+            SessionJournal::open(&alice_directory).unwrap().session(),
             &Keystore::open(&alice_directory).unwrap(),
             &wallet,
             Some(new.to_byte_array()),

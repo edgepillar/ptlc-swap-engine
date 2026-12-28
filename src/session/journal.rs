@@ -208,7 +208,16 @@ pub(in crate::session) struct Replayed {
 /// that makes complete frames read as torn, is refused, as are a frame that
 /// changes nothing and a header that does not match the agreement.
 pub(in crate::session) fn replay(bytes: &[u8]) -> Result<Replayed, JournalError> {
-    let (head, mut unread) = bytes
+    match read_on(bytes)? {
+        (replayed, None) => Ok(replayed),
+        (_, Some(damage)) => Err(damage),
+    }
+}
+
+/// The same up to the first damage, which is returned with what comes before it.
+/// Without the agreement at the beginning, there is nothing.
+fn read_on(bytes: &[u8]) -> Result<(Replayed, Option<JournalError>), JournalError> {
+    let (head, first) = bytes
         .split_at_checked(HEADER)
         .ok_or(JournalError::Invalid)?;
     let role = match head.strip_prefix(MAGIC) {
@@ -216,67 +225,77 @@ pub(in crate::session) fn replay(bytes: &[u8]) -> Result<Replayed, JournalError>
         Some([2, ..]) => Role::Bob,
         _ => return Err(JournalError::Invalid),
     };
-    let mut tail: Hash = Sha256::digest(head).into();
-    let mut session: Option<Session> = None;
-    let mut effects = Effects::default();
-    loop {
-        if unread.is_empty() {
-            break;
-        }
-        let (payload, digest, rest) = match read_frame(unread)? {
-            Frame::Complete {
-                payload,
-                digest,
-                rest,
-            } => (payload, digest, rest),
-            Frame::Torn if holds_a_complete_frame(unread, &tail) => {
-                return Err(JournalError::Invalid);
-            }
-            Frame::Torn => break,
-        };
-        let length = (payload.len() as u32).to_be_bytes();
-        let expected = link(&tail, &length, payload);
-        if digest != expected {
-            // A power loss can keep a write's length but not all of its
-            // pages, which then read as zeros. Such a last frame was never
-            // synced, so nothing acted on it: it is an interrupted write.
-            let start = bytes.len() - unread.len();
-            let end = bytes.len() - rest.len();
-            if zeroed_from_a_page(bytes, start, end) {
-                break;
-            }
-            return Err(JournalError::Invalid);
-        }
-        match &mut session {
-            None => {
-                let terms: Terms =
-                    serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
-                let started = Session::new(role, terms).map_err(JournalError::Agreement)?;
-                if head != header(role, &started.digest()) {
-                    return Err(JournalError::Invalid);
-                }
-                session = Some(started);
-            }
-            Some(session) => {
-                let record: Record =
-                    serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
-                // Only events that changed the session were journaled.
-                if session.apply(&record.event, record.now) != Ok(true) {
-                    return Err(JournalError::Invalid);
-                }
-                effects.note(&record.event, record.now);
-            }
-        }
-        tail = expected;
-        unread = rest;
+    let start: Hash = Sha256::digest(head).into();
+    let (payload, tail, rest) = next_frame(bytes, first, &start)?.ok_or(JournalError::Invalid)?;
+    let terms: Terms = serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
+    let session = Session::new(role, terms).map_err(JournalError::Agreement)?;
+    if head != header(role, &session.digest()) {
+        return Err(JournalError::Invalid);
     }
-    let session = session.ok_or(JournalError::Invalid)?;
-    Ok(Replayed {
+    let mut replayed = Replayed {
         session,
-        effects,
+        effects: Effects::default(),
         tail,
-        length: bytes.len() - unread.len(),
-    })
+        length: bytes.len() - rest.len(),
+    };
+    let damage = loop {
+        let unread = &bytes[replayed.length..];
+        if unread.is_empty() {
+            break None;
+        }
+        match next_frame(bytes, unread, &replayed.tail) {
+            Ok(None) => break None,
+            Err(damage) => break Some(damage),
+            Ok(Some((payload, tail, rest))) => {
+                let mut session = replayed.session.clone();
+                let record = serde_json::from_slice::<Record>(payload).ok();
+                // Only events that changed the session were journaled.
+                let changed =
+                    |record: &Record| session.apply(&record.event, record.now) == Ok(true);
+                let Some(record) = record.filter(changed) else {
+                    break Some(JournalError::Invalid);
+                };
+                replayed.session = session;
+                replayed.effects.note(&record.event, record.now);
+                (replayed.tail, replayed.length) = (tail, bytes.len() - rest.len());
+            }
+        }
+    };
+    Ok((replayed, damage))
+}
+
+/// The payload of the first frame in `unread`, the end of `bytes`, if it follows
+/// `tail`: with the digest that links it, and what comes after it. `None` for an
+/// interrupted write.
+#[allow(clippy::type_complexity)]
+fn next_frame<'a>(
+    bytes: &[u8],
+    unread: &'a [u8],
+    tail: &Hash,
+) -> Result<Option<(&'a [u8], Hash, &'a [u8])>, JournalError> {
+    let (payload, digest, rest) = match read_frame(unread)? {
+        Frame::Complete {
+            payload,
+            digest,
+            rest,
+        } => (payload, digest, rest),
+        Frame::Torn if holds_a_complete_frame(unread, tail) => return Err(JournalError::Invalid),
+        Frame::Torn => return Ok(None),
+    };
+    let length = (payload.len() as u32).to_be_bytes();
+    let expected = link(tail, &length, payload);
+    if digest == expected {
+        return Ok(Some((payload, expected, rest)));
+    }
+    // A power loss can keep a write's length but not all of its pages, which
+    // then read as zeros. Such a last frame was never synced, so nothing acted
+    // on it: it is an interrupted write.
+    let start = bytes.len() - unread.len();
+    let end = bytes.len() - rest.len();
+    match zeroed_from_a_page(bytes, start, end) {
+        true => Ok(None),
+        false => Err(JournalError::Invalid),
+    }
 }
 
 /// The journal of one session, open for writing, and the replayed session.
@@ -544,6 +563,17 @@ impl SessionJournal {
             prepared_sends: effects.prepared,
             held,
         })
+    }
+
+    /// The session as the undamaged beginning of a damaged journal has it. What
+    /// came later is unknown, so nothing may go on from it: it says what was
+    /// agreed, for a step by hand that can do no harm. An error if not even
+    /// that is there, or if the file is not private.
+    pub fn beginning(directory: &Path) -> Result<Session, JournalError> {
+        let (_, _, file) = existing(directory, &private_file_options())?;
+        let mut bytes = Vec::new();
+        file.take(MAX_JOURNAL as u64).read_to_end(&mut bytes)?;
+        read_on(&bytes).map(|(replayed, _)| replayed.session)
     }
 
     /// The session directory that holds this journal.
