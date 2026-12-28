@@ -920,7 +920,7 @@ impl<T: Transport> Runtime<T> {
 
     /// Whether this party journaled a send, so that funds of its own may be
     /// locked.
-    fn at_stake(&self) -> bool {
+    pub fn at_stake(&self) -> bool {
         !self.journal.prepared_sends().is_empty()
     }
 

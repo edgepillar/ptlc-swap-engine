@@ -1020,6 +1020,22 @@ impl Log {
     }
 }
 
+/// What `run` says first. Whoever closes its window may not have read more.
+const KEEP: &str = "keep this running until it says `done`, or funds can be lost. It ends with its \
+                    terminal, and a computer that sleeps does nothing";
+
+/// Why `run` ends before the swap does. Funds may be locked if the party has
+/// journaled a send.
+fn stopped(why: &str, at_stake: bool) -> Failure {
+    match at_stake {
+        true => format!(
+            "{why}. Funds may be locked, so start `run` again soon: `status` says what is left to \
+             do, and until when"
+        ),
+        false => why.to_owned(),
+    }
+}
+
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
@@ -1106,6 +1122,9 @@ fn run(options: &Options) -> Result<(), Failure> {
     }
     let mut log = Log::new(role);
     let mut last = String::new();
+    if !runtime.session().summary().done {
+        log.say(KEEP);
+    }
     loop {
         match runtime.round(unix_now()) {
             Ok(progress) => {
@@ -1130,7 +1149,9 @@ fn run(options: &Options) -> Result<(), Failure> {
                     log.say(&note);
                 }
                 if !runtime.goes_on_after(&error) {
-                    return Err(error.to_string());
+                    // That one says itself what to do, and it is not this.
+                    let goes_on = !matches!(error, RuntimeError::OlderCopy(_));
+                    return Err(stopped(&error.to_string(), goes_on && runtime.at_stake()));
                 }
                 log.say(&match error.is_of_the_disk() {
                     true => format!("{error}. What has to be journaled first waits for the disk"),
@@ -1139,7 +1160,8 @@ fn run(options: &Options) -> Result<(), Failure> {
             }
         }
         if limit.is_some_and(|limit| Instant::now() > limit) {
-            return Err("the session did not finish in time".into());
+            let why = "the session did not finish in time";
+            return Err(stopped(why, runtime.at_stake()));
         }
         sleep(poll);
     }
@@ -1539,6 +1561,17 @@ mod tests {
             "2027-01-15 08:00:00 UTC bob: sent Accept"
         );
         assert_eq!(log.printed.len(), 1);
+    }
+
+    /// Whoever stops `run`, or finds it stopped, reads whether that can cost
+    /// something.
+    #[test]
+    fn an_early_end_says_whether_funds_may_be_locked() {
+        assert_eq!(stopped("the node is too old", false), "the node is too old");
+        let locked = stopped("the node is too old", true);
+        assert!(locked.starts_with("the node is too old. Funds may be locked"));
+        assert!(locked.contains("start `run` again"));
+        assert!(KEEP.contains("`done`") && KEEP.contains("terminal"));
     }
 
     /// A line that cannot be printed ends nothing.
