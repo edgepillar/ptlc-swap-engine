@@ -100,11 +100,12 @@ fn an_older_copy_locks_nothing_again() {
 }
 
 /// Past the deadline, the party would lock nothing more, and end as if it had
-/// never locked anything. A node that is behind shows its lock all the same.
+/// never locked anything. A node that is behind shows its lock all the same. If
+/// another process locked after this one had looked, it reads of it at the end.
 #[test]
 fn an_older_copy_does_not_end_as_if_nothing_were_locked() {
     for (role, v1b, first, lock) in LOCKS {
-        for is_behind in [false, true] {
+        for (is_behind, has_looked) in [(false, false), (true, false), (false, true)] {
             let mut run = swap(v1b);
             assert!(run.until(|run| run.noted(role, first)));
             let older = copy(&run, role);
@@ -115,7 +116,13 @@ fn an_older_copy_does_not_end_as_if_nothing_were_locked() {
             }
             both_away_until(&mut run, end - 10 * MINUTE);
             go_on_from(&mut run, role, &older);
-            let context = format!("{role:?} {v1b} {is_behind}");
+            if has_looked {
+                let started = |run: &Run| run.processes[role as usize].runtime.is_some();
+                assert!(run.until(started));
+                let runtime = &mut run.processes[role as usize].runtime;
+                runtime.as_mut().unwrap().look.done = true;
+            }
+            let context = format!("{role:?} {v1b} {is_behind} {has_looked}");
             assert!(run.until(|run| refused(run, role)), "{context}");
             run.go();
             let process = &run.processes[role as usize];

@@ -78,12 +78,18 @@ impl<T: Transport> Runtime<T> {
     /// Look before `run` ends. Nodes that can show nothing keep it from that
     /// for [`UNLISTED_FOR`] only. The party reads then that nobody looked.
     pub(super) fn look_at_the_end(&mut self, now: i64) -> Result<(), RuntimeError> {
+        let from = match self.look.last {
+            Some(from) => from,
+            // Another process can have locked since this one looked.
+            None => {
+                self.look.done = false;
+                *self.look.last.insert(clock())
+            }
+        };
         match self.look(now) {
             Ok(()) => Ok(()),
             Err(error @ RuntimeError::OlderCopy(_)) => Err(error),
-            Err(error) if since(*self.look.last.get_or_insert_with(clock)) < UNLISTED_FOR => {
-                Err(error)
-            }
+            Err(error) if since(from) < UNLISTED_FOR => Err(error),
             Err(error) => {
                 self.notes.push(format!(
                     "nobody could see whether the keys of this session have locked anything: \
