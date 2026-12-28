@@ -250,3 +250,28 @@ fn a_node_that_is_cut_off_keeps_no_refunded_alice() {
     let summary = run.processes[0].finished.unwrap();
     assert_eq!(summary.long, LegEnd::Reclaimed);
 }
+
+/// Alice's clock is a day ahead when she says that she has funded, and that
+/// message is lost. Once the clock is right, it goes out again within a minute, and
+/// not only when the clock has caught up.
+#[test]
+fn a_clock_that_was_ahead_holds_back_no_message() {
+    for (v1b, funds, says) in [
+        (false, "prepared CreateLong", "sent LongFunded"),
+        (true, "prepared FundBitcoin", "sent BtcFunded"),
+    ] {
+        let mut run = match v1b {
+            true => v1b::quiet(1),
+            false => v1a::quiet(2, 2_000),
+        };
+        assert!(run.until(|run| run.noted(Role::Alice, funds)));
+        set_clock(&run, Role::Alice, 24 * HOUR);
+        run.world.borrow_mut().no_mail = true;
+        assert!(run.until(|run| run.noted(Role::Alice, says)));
+        pass(&mut run, 2 * MINUTE);
+        set_clock(&run, Role::Alice, 0);
+        run.world.borrow_mut().no_mail = false;
+        run.go();
+        assert!(both_settled(&run), "{v1b}");
+    }
+}

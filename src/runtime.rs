@@ -3506,6 +3506,8 @@ pub(crate) const REDELIVER_AFTER: i64 = 60;
 /// Whether to deliver every journaled message again at `now`, given when
 /// this process last did. `Runtime::new` has just delivered them, so the
 /// first call only starts the interval. A finished session sends nothing.
+/// After a clock that was ahead and is set back, they go out at once, and not
+/// only when it has caught up.
 pub(crate) fn redelivery_due(delivered_at: &mut Option<i64>, now: i64, done: bool) -> bool {
     match *delivered_at {
         _ if done => false,
@@ -3513,7 +3515,7 @@ pub(crate) fn redelivery_due(delivered_at: &mut Option<i64>, now: i64, done: boo
             *delivered_at = Some(now);
             false
         }
-        Some(at) if now - at >= REDELIVER_AFTER => {
+        Some(at) if !(0..REDELIVER_AFTER).contains(&(now - at)) => {
             *delivered_at = Some(now);
             true
         }

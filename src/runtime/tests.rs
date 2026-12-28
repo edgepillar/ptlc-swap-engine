@@ -1538,6 +1538,9 @@ mod redelivery {
         assert!(!redelivery_due(&mut at, 1_000 + REDELIVER_AFTER + 1, false));
         assert!(redelivery_due(&mut at, 1_000 + 2 * REDELIVER_AFTER, false));
         assert!(!redelivery_due(&mut at, 1_000 + 9 * REDELIVER_AFTER, true));
+        // The clock was set back.
+        assert!(redelivery_due(&mut at, 500, false));
+        assert!(!redelivery_due(&mut at, 501, false));
     }
 }
 
