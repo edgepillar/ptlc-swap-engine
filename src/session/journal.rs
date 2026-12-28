@@ -295,6 +295,8 @@ pub struct SessionJournal {
 /// Messages and signed sends that journaled events carry.
 #[derive(Default)]
 struct Effects {
+    /// The time of the last event.
+    last: i64,
     sent: Vec<Body>,
     prepared: Vec<PreparedSend>,
 }
@@ -316,6 +318,7 @@ pub struct PreparedSend {
 
 impl Effects {
     fn note(&mut self, event: &Event, now: i64) {
+        self.last = now;
         match event {
             Event::Sent { body } => self.sent.push(body.clone()),
             Event::Prepared {
@@ -540,6 +543,11 @@ impl SessionJournal {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// When the last event was journaled, or 0 if there is none.
+    pub(crate) fn last_time(&self) -> i64 {
+        self.effects.last
     }
 
     /// Every message this role journaled as sent, in order.

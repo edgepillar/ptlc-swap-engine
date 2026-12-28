@@ -8,7 +8,7 @@ const CONFIRMATIONS: u64 = 2;
 
 /// A quiet v1a swap. Bob's clock is so many seconds ahead, and so are the ones
 /// that he has to answer. `least` says that Alice left no margin in the terms.
-fn swap(seed: u64, least: bool, ahead: i64) -> Run {
+pub(super) fn swap(seed: u64, least: bool, ahead: i64) -> Run {
     Run::new(seed, false, |rng, keys| {
         let Terms::V1a(mut agreement) = v1a::terms(rng, keys) else {
             unreachable!("a v1a swap")

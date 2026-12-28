@@ -787,7 +787,11 @@ impl Alice {
                 }
             }
             Some(id) => match (self.presence, self.unlock.hash, self.unlock.confirmed) {
-                (Presence::Unseen, _, _) if !self.unlock_closed => {
+                // With her bitcoin back, she has no use for an entry that her
+                // node has never shown, and which has expired by then.
+                (Presence::Unseen, _, _)
+                    if !self.unlock_closed && settled != Some(Settled::Ours) =>
+                {
                     out.push(Action::Watch(Watch::Entry {
                         leg: LegId::Short,
                         id,

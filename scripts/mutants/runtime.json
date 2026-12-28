@@ -441,20 +441,20 @@
   {
    "id": "RG73 a first Unlock given to a node that is behind",
    "file": "src/runtime.rs",
-   "old": "            && !nodes::follows(&self.terms, chain_time, at);\n",
-   "new": "            && false;\n"
+   "old": "        (!nodes::follows(&self.terms, chain_time, at)).then(|| {\n",
+   "new": "        false.then(|| {\n"
   },
   {
    "id": "RG74 an Unlock that is out kept from a node that is behind",
    "file": "src/runtime.rs",
-   "old": "            && !self.session().revealed()\n            && !nodes::follows(",
-   "new": "            && !nodes::follows("
+   "old": "        if publish.intent() != Intent::UnlockShort || self.session().revealed() {\n",
+   "new": "        if publish.intent() != Intent::UnlockShort {\n"
   },
   {
    "id": "RG75 Bob's claim kept from a node that is behind",
    "file": "src/runtime.rs",
-   "old": "        let waits = intent == Intent::UnlockShort\n",
-   "new": "        let waits = matches!(intent, Intent::UnlockShort | Intent::UnlockLong)\n"
+   "old": "        if publish.intent() != Intent::UnlockShort || self.session().revealed() {\n",
+   "new": "        if !matches!(publish.intent(), Intent::UnlockShort | Intent::UnlockLong)\n            || self.session().revealed()\n        {\n"
   },
   {
    "id": "RG76 funds committed on a node that is behind",
@@ -483,8 +483,8 @@
   {
    "id": "RG80 a slow round not counted in the age of the momentum behind an Unlock",
    "file": "src/runtime.rs",
-   "old": "        let at = later(now, self.round_started);\n        let waits =",
-   "new": "        let at = now;\n        let waits ="
+   "old": "        let at = later(now, self.round_started);\n        if !self.chain_lets(",
+   "new": "        let at = now;\n        if !self.chain_lets("
   },
   {
    "id": "RG81 a slow round not counted in the age of the momentum behind funds",
@@ -495,14 +495,14 @@
   {
    "id": "RG82 the momentum's age not read again once an Unlock is built",
    "file": "src/runtime.rs",
-   "old": "            return Ok(self.keeps_t_back(publish.intent(), chain_time, now));\n",
+   "old": "            return Ok(self.keeps_t_back(publish, chain_time, now));\n",
    "new": "            return Ok(None);\n"
   },
   {
    "id": "RG83 a first v1a Unlock given to a node that is behind",
    "file": "src/runtime.rs",
-   "old": "        let waits = intent == Intent::UnlockShort\n",
-   "new": "        let waits = intent == Intent::UnlockShort\n            && matches!(self.terms, Terms::V1b(_))\n"
+   "old": "        (!nodes::follows(&self.terms, chain_time, at)).then(|| {\n",
+   "new": "        let is_v1b = matches!(self.terms, Terms::V1b(_));\n        (is_v1b && !nodes::follows(&self.terms, chain_time, at)).then(|| {\n"
   },
   {
    "id": "RG84 v1a funds committed on a node that is behind",
