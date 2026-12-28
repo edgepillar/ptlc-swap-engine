@@ -563,9 +563,8 @@ pub struct Runtime<T: Transport> {
     search: seek::Search,
     /// Whether blocks get from this party's node into the chain.
     way: trial::Way,
-    /// Whether this process has looked for a lock that the journal does not
-    /// know.
-    looked: bool,
+    /// The search for a lock that the journal does not know.
+    look: older::Look,
     /// More NoM nodes that get this party's blocks.
     further: Vec<spread::Further>,
     /// The wallet's change output that this run's bump children pay.
@@ -782,7 +781,7 @@ impl<T: Transport> Runtime<T> {
             unlisted: None,
             search: seek::Search::default(),
             way,
-            looked: false,
+            look: older::Look::default(),
             further: Vec::new(),
             bump_output: None,
             climb: None,
@@ -891,7 +890,7 @@ impl<T: Transport> Runtime<T> {
         self.nodes.begin_round();
         self.work_left = self.work_budget;
         self.record(Event::Tick, now)?;
-        self.look_for_a_lock(now)?;
+        self.look_at_the_start(now)?;
         // A node error, or a block without plasma, fails one action. The
         // round still tries the others and reports the first such error at
         // its end.
@@ -926,7 +925,8 @@ impl<T: Transport> Runtime<T> {
         };
         // A finished session needs no node any more.
         if trouble.is_none() && progress.finished() {
-            match self.lost(&progress.summary) {
+            let looked = self.look_at_the_end(now);
+            match looked.and_then(|()| self.lost(&progress.summary)) {
                 Ok(loss) => {
                     progress.loss = loss;
                     return Ok(progress);
@@ -2231,7 +2231,7 @@ impl<T: Transport> Runtime<T> {
         if !ready || !self.ready_to_prepare(Some(intent))? {
             return Ok(false);
         }
-        if commits {
+        if matches!(publish, Publish::Create { .. }) {
             self.no_other_lock()?;
         }
         let (block, signed) = self.build_block(publish)?;

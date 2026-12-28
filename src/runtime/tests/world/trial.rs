@@ -45,7 +45,7 @@ pub(super) fn ended(run: &Run, role: Role) -> (LegEnd, LegEnd) {
 }
 
 /// When Bob's entry expires, in seconds.
-fn expiry(world: &World) -> i64 {
+pub(super) fn expiry(world: &World) -> i64 {
     match &world.plan.terms {
         Terms::V1a(agreement) => agreement.short.expiry,
         Terms::V1b(agreement) => agreement.nom.expiry,

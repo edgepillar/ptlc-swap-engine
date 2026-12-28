@@ -2661,7 +2661,7 @@ mod fake_node {
         let url = serve(node.clone());
         let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
         assert!(alice_rt.round(now()).is_ok());
-        assert!(alice_rt.looked);
+        assert!(alice_rt.look.done);
         let create = Publish::Create { leg: LegId::Long };
         let (block, signed) = alice_rt.build_block(create).unwrap();
         alice_rt.republish(&signed);

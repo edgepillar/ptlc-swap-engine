@@ -959,6 +959,10 @@ impl Core {
             // One entry for each output, the last block's last.
             "listtransactions" => {
                 let network: bitcoin::Network = self.chain.parse().unwrap();
+                let spent = |coin: &OutPoint| {
+                    let mut mined = self.blocks.iter().flat_map(|block| &block.txdata);
+                    mined.any(|tx| tx.input.iter().any(|input| input.previous_output == *coin))
+                };
                 let depth = |tx: &Transaction| {
                     let txid = tx.compute_txid();
                     let at = self.blocks.iter().rposition(|block| {
@@ -969,8 +973,10 @@ impl Core {
                     });
                     match at {
                         Some(at) => (height - at) as i64,
-                        None if self.mempool.contains_key(&txid) => 0,
-                        None => -1,
+                        // A block has another transaction in its place.
+                        None if tx.input.iter().any(|input| spent(&input.previous_output)) => -1,
+                        // It waits in the mempool, or is in neither.
+                        None => 0,
                     }
                 };
                 let mut own: Vec<_> = self.wallet_transactions.values().collect();

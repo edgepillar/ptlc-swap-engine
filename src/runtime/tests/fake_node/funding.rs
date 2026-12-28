@@ -479,11 +479,20 @@ fn a_refund_by_hand_works_from_an_older_copy() {
     let journal = alice.swap.folders[Role::Alice as usize].join("session-v1.journal");
     let older = std::fs::read(&journal).unwrap();
     alice.round(0).unwrap();
-    let at = alice.at;
-    alice.core().mine(at + 60);
     alice.alice = None;
     std::fs::write(&journal, older).unwrap();
     let funding = Txid::from_byte_array(alice.swap.txid);
+    // Her node has dropped it from its mempool, and another may still have it.
+    let dropped = std::mem::take(&mut alice.core().mempool);
+    let error = alice.round(10).unwrap_err();
+    assert!(
+        error.starts_with(&format!("transaction {funding} was made")),
+        "{error}"
+    );
+    alice.core().mempool = dropped;
+    let at = alice.at;
+    alice.core().mine(at + 60);
+    alice.alice = None;
     let error = alice.round(70).unwrap_err();
     assert!(
         error.starts_with(&format!("transaction {funding} was made")),
