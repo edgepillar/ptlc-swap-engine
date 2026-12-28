@@ -215,6 +215,8 @@ A first start needs both nodes. Once this party has journaled a send, `run` also
 
 `run` has to go on until the swap has ended. It ends with its terminal, and nothing starts it again after a reboot. So start it with `nohup` or in `tmux`, for example, or from a service that starts it again, and keep the computer awake.
 
+**A newer engine.** To change to a newer version in the middle of a swap, stop `run`, replace the program, and start it again with the same arguments. It goes on from the journal of the older one. Do not go back to an older version after that: it may not know what the newer one has written.
+
 It signs a second block for a step only in place of one that no momentum of its node holds, and at most one block of a step can execute.
 
 **One directory, one process, one swap.** What a party has locked is in its journal and nowhere else. So never go on from an older copy of the session directory, such as a backup, never run two copies of it, and make new keys with `keygen` for each swap.

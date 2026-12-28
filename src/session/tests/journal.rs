@@ -687,3 +687,45 @@ fn bytes_appended_by_another_writer_stop_the_next_record() {
     ));
     assert_eq!(fs::metadata(&path).unwrap().len(), length);
 }
+
+/// Journals that the engine of commit 946b04a wrote in its simulated world, with
+/// synthetic keys, and how each swap ended. They are the ones of 5,983 that
+/// differ most in their events, and in when these came.
+const OLDER: [(&str, &str); 16] = [
+    ("01-v1b-alice", "long reclaimed, short not funded"),
+    ("02-v1b-bob", "long redeemed, short redeemed"),
+    ("03-v1a-alice", "long reclaimed, short not funded"),
+    ("04-v1a-bob", "long redeemed, short redeemed"),
+    ("05-v1b-bob", "long redeemed, short reclaimed"),
+    ("06-v1b-alice", "long redeemed, short redeemed"),
+    ("07-v1a-bob", "long left open, short reclaimed"),
+    ("08-v1a-alice", "long redeemed, short redeemed"),
+    ("09-v1b-bob", "long left open, short reclaimed"),
+    ("10-v1a-bob", "long redeemed, short reclaimed"),
+    ("11-v1a-bob", "long not funded, short not funded"),
+    ("12-v1a-bob", "long redeemed, short redeemed"),
+    ("13-v1b-bob", "long left open, short not funded"),
+    ("14-v1b-bob", "long redeemed, short redeemed"),
+    ("15-v1a-alice", "long redeemed, short redeemed"),
+    ("16-v1b-bob", "long redeemed, short redeemed"),
+];
+
+/// Whoever changes to a newer engine in the middle of a swap goes on from the
+/// journal of the older one. The newer one replays it by its own rules, and
+/// refuses it if one of these would not have let an event happen, or not have
+/// changed anything by it: a deadline that comes a minute sooner or later is
+/// enough. The party's funds would stay locked. So a change that fails here
+/// needs a way to read what was written before it.
+#[test]
+fn a_journal_of_an_older_engine_still_opens() {
+    let journals = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/journals");
+    for (name, end) in OLDER {
+        let bytes = fs::read(journals.join(format!("{name}.journal"))).unwrap();
+        let opened = SessionJournal::open(&copy(&bytes));
+        let journal = opened.unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(journal.discarded_bytes(), 0, "{name}");
+        let summary = journal.session().summary().to_string();
+        assert_eq!(summary, format!("{end}, done"), "{name}");
+    }
+    assert_eq!(fs::read_dir(journals).unwrap().count(), OLDER.len());
+}
