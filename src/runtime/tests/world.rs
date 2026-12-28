@@ -12,6 +12,7 @@
 //! after.
 
 mod bitcoin;
+mod by_hand;
 mod contract;
 mod further;
 mod hung;

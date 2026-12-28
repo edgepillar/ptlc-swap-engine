@@ -64,7 +64,7 @@ The card holds only the public half. The parties exchange cards before the offer
 **Sealed keystore.** With `--passphrase-file P`, `keygen` writes `keys-sealed-v1.json` instead:
 - **The passphrase.** It is the first line of `P`, at least 12 bytes. `P` must be a regular file only its owner can read.
 - **Encryption.** A key derived with Argon2id (64 MiB, three passes, four lanes) encrypts the keystore with XChaCha20-Poly1305. The role, the costs and the salt are authenticated with it. A keystore that names other costs is refused before any work.
-- **Opening it.** `card`, `offer`, `accept` and `run` then need the same `--passphrase-file`. Without it they stop and say the keystore is sealed.
+- **Opening it.** `card`, `offer`, `accept`, `run`, `refund` and `reclaim` then need the same `--passphrase-file`. Without it they stop and say the keystore is sealed.
 
 ## 3. Offer and accept
 
@@ -218,7 +218,13 @@ It signs a second block for a step only in place of one that no momentum of its 
 - **What `run` finds** is a lock of this agreement. Of an earlier swap with the same keys it finds a Create that names the same lock key or point, and an Unlock that shows `t`, but not Alice's funding in v1b. It looks at the account's last 129 blocks and the wallet's last 1,000 entries, as far as its own nodes and wallet show them. If the NoM node is behind, or the Bitcoin node or wallet does not answer, `run` waits ten minutes before it ends, and then says that nobody could look. A NoM node that does not answer at all keeps it going until it does.
 - **A copy with the keys alone** must never be used for a new offer. `t` may be out, and `run` may not notice that the keys were in a swap before.
 - **Go on with the newest directory** if it still exists. The swap then ends as usual.
-- **If it is lost,** the funds are locked until the expiry, and the peer may still take them. Alice takes her bitcoin back from `L` on with `ptlc-swap refund --dir ALICE --funding TXID`, which also works from an older copy that has its journal. For NoM the engine has no such command. The account that made the lock can take it back with other software, by a Reclaim of that entry after its expiry.
+- **If it is lost,** the funds are locked until the expiry, and the peer may still take them. After that they come back by hand:
+  - **NoM tokens.** `ptlc-swap reclaim --dir DIR --rpc URL --entry ID` takes an entry back once it has expired, and stays until the account has the tokens. A directory with only the keystore will do.
+    - **The ID** is the hash of the block that made the entry, the account's `Create` call to the PTLC contract. `run` names it. Without a journal `run` does not start: then look at the account's blocks in an explorer, or ask a node with `ledger.getAccountBlocksByHeight`.
+    - **Starting again.** The command keeps nothing between two starts, so run it again if it stops. It also gets what a Reclaim of other software was paid, as long as that is among the account's last 129 blocks.
+    - **A block that waits.** The command pays twice what the node asks for, and no more later. If others fill the momentums, it waits for them. If one block waits for minutes otherwise, no pillar may be a peer of the node: try another `--rpc`.
+    - **The newest directory turns up after all.** Once `reclaim` has said that the account has the tokens, do not start `run` from it: it takes that Reclaim for the peer's, and calls it a loss. If `reclaim` says that the entry is gone, start `run` at once. The peer may have taken it, and `run` can still get the other leg in time.
+  - **Alice's bitcoin.** `ptlc-swap refund --dir ALICE --funding TXID` works from `L` on. It needs an older copy that has its journal, since the agreement is in there.
 - **A copy from after the lock** goes on with the lock that it knows. If another block has taken the place of its Create since, `run` ends as above. It is not safe all the same. In v1a, a Bob whose copy is from before his `ShortFunded` can read `t` only if Alice has not unlocked yet, and loses his leg without a word otherwise. A later copy may name the end of a leg wrongly, or not end by itself, if the leg ended before.
 
 `run` ends with a failure if the peer took what the party had locked and the party did not take the peer's leg. That happens to a party that was away for too long, for example. `status` then has a line that begins with `loss:`. If `run` says that Bob may have missed the peer's Unlock, stop it at once, and start it with the `--rpc` of another node. It names the time until which he can answer. With `--also-rpc`, `run` looks for the Unlock on those nodes by itself.

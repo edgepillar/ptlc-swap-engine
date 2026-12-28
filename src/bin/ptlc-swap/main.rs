@@ -31,8 +31,8 @@
 //! node does not show it.
 //!
 //! With `--passphrase-file P`, `keygen` seals the keystore with the first
-//! line of P, and `card`, `offer`, `accept` and `run` open it with that
-//! line. P must be a regular file only its owner can read.
+//! line of P, and every other command that opens it takes that line too.
+//! P must be a regular file only its owner can read.
 //!
 //! The account seed file F holds the seed as 64 hexadecimal digits, and
 //! must also be a regular file only its owner can read. Sealing protects
@@ -65,7 +65,7 @@ mod deal;
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
+    io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -93,6 +93,7 @@ use ptlc_swap_engine::{
             read_seed,
         },
         mailbox::{Mailbox, Transport},
+        reclaim::{ReclaimError, Step, reclaim_by_hand},
         spread,
         tcp::TcpTransport,
     },
@@ -103,7 +104,7 @@ use ptlc_swap_engine::{
             Party, Terms, Timing, VERSION,
         },
         expectation::Expectation,
-        journal::SessionJournal,
+        journal::{JournalError, SessionJournal},
         message::Body,
         status::{LOSS, report, utc},
     },
@@ -187,6 +188,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             &["dir", "funding", "fee-sat", "passphrase-file"],
             BITCOIN_NODE,
         ],
+        "reclaim" => &[&["dir", "entry", "passphrase-file"], NOM_NODE],
         "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
         "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
         _ => return None,
@@ -1176,6 +1178,71 @@ fn refund(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The journal in `directory`, if there is one. A damaged one is no missing one.
+fn journal_if_any(directory: &Path) -> Result<Option<SessionJournal>, Failure> {
+    match SessionJournal::open(directory) {
+        Ok(journal) => Ok(Some(journal)),
+        Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(JournalError::Busy) => Err("`run` holds this session. If its journal knows the \
+                                        entry, it takes it back by itself"
+            .into()),
+        Err(error) => Err(format!(
+            "journal: {error}. A copy of the directory with only its keystore will do"
+        )),
+    }
+}
+
+/// How long `reclaim` goes on, and how often it asks.
+const RECLAIM_FOR: Duration = Duration::from_secs(900);
+const RECLAIM_POLL: Duration = Duration::from_secs(5);
+
+/// Take the tokens of an entry back by hand that this session does not know,
+/// and stay until the account has them. The keys are enough, without a
+/// journal. One that is there is kept from `run` meanwhile.
+fn reclaim(options: &Options) -> Result<(), Failure> {
+    let directory = options.path("dir")?;
+    let keys = open_keys(options, &directory)?;
+    let entry = hex32(options.get("entry")?).map_err(|error| fail("--entry", error))?;
+    let node = nom_client(options)?;
+    let journal = journal_if_any(&directory)?;
+    let session = journal.as_ref().map(SessionJournal::session);
+    let known = session.map(|session| (session.terms(), session.own_entry()));
+    let started = Instant::now();
+    let mut last = String::new();
+    loop {
+        let known = known.as_ref().map(|(terms, entry)| (terms, *entry));
+        let says = match reclaim_by_hand(known, &keys, &node, &entry) {
+            Ok(Step::Reclaims(block)) => format!("sent the Reclaim, block {}", hex(&block)),
+            Ok(Step::Receives(block)) => {
+                format!(
+                    "receiving what the contract paid back, in block {}",
+                    hex(&block)
+                )
+            }
+            Ok(Step::Waits) => "waiting for the next momentums".to_owned(),
+            Ok(Step::Done) => {
+                println!("the account has the tokens of the entry back");
+                return Ok(());
+            }
+            Err(ReclaimError::Runtime(error)) if error.fails_one_action() => error.to_string(),
+            Err(error) => return Err(error.to_string()),
+        };
+        if says != last {
+            println!("{says}");
+            last = says;
+        }
+        if started.elapsed() > RECLAIM_FOR {
+            return Err(
+                "the account does not have the tokens yet. Run this again: it goes on \
+                        from where it is. If one block has waited all the time, no pillar may be \
+                        a peer of the node: try the --rpc of another one"
+                    .into(),
+            );
+        }
+        sleep(RECLAIM_POLL);
+    }
+}
+
 /// Derive a devnet test account's seed from the devnet mnemonic and write
 /// it, in hexadecimal, to a new private file.
 fn devnet_seed(options: &Options) -> Result<(), Failure> {
@@ -1358,6 +1425,7 @@ fn main() -> ExitCode {
             "status" => status(&options),
             "recheck" => recheck(&options),
             "refund" => refund(&options),
+            "reclaim" => reclaim(&options),
             "devnet-seed" => devnet_seed(&options),
             "devnet-fuse" => devnet_fuse(&options),
             _ => Err(USAGE.into()),
@@ -1489,6 +1557,36 @@ mod tests {
         fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// `reclaim` does the same, and needs no session.
+    #[test]
+    fn a_reclaim_by_hand_reads_its_options_first() {
+        let directory = fresh_directory("reclaim");
+        drop(Keystore::generate(&directory, Role::Bob, &[2; 32], None).unwrap());
+        let refused = |more: &[&str]| {
+            let mut arguments = vec!["--dir", directory.to_str().unwrap()];
+            arguments.extend(more);
+            reclaim(&options(&arguments)).unwrap_err()
+        };
+        assert!(refused(&[]).contains("--entry"));
+        assert!(refused(&["--entry", "ab"]).starts_with("--entry: "));
+        let entry = "ab".repeat(32);
+        assert!(refused(&["--entry", &entry]).contains("--rpc"));
+        assert!(journal_if_any(&directory).unwrap().is_none());
+        // A damaged journal is no missing one.
+        let journal = directory.join("session-v1.journal");
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&journal)
+            .unwrap();
+        let node = ["--entry", &entry, "--rpc", "http://127.0.0.1:1"];
+        let damaged = refused(&node);
+        assert!(damaged.starts_with("journal: it is damaged"), "{damaged}");
+        assert!(damaged.ends_with("only its keystore will do"), "{damaged}");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
     /// Without a network, nobody can say how long a Bitcoin transaction takes. With
     /// regtest's time, Bob's limits would leave him a minute and a half on signet.
     #[test]
@@ -1549,7 +1647,7 @@ mod tests {
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 12] = [
+        const COMMANDS: [&str; 13] = [
             "keygen",
             "card",
             "terms",
@@ -1560,6 +1658,7 @@ mod tests {
             "status",
             "recheck",
             "refund",
+            "reclaim",
             "devnet-seed",
             "devnet-fuse",
         ];
@@ -2051,6 +2150,9 @@ mod tests {
 
         offer(&alice_signet, &bob_signet, &signet).unwrap();
         let journal = SessionJournal::open(Path::new(&alice_signet)).unwrap();
+        // Nobody else takes it meanwhile, and `reclaim` says who has it.
+        let busy = journal_if_any(Path::new(&alice_signet)).err().unwrap();
+        assert!(busy.starts_with("`run` holds this session"), "{busy}");
         let Terms::V1b(agreement) = journal.session().terms() else {
             panic!("a v1b offer");
         };

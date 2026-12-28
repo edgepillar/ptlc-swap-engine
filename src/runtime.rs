@@ -41,6 +41,7 @@ pub mod mailbox;
 mod nodes;
 mod older;
 mod outbid;
+pub mod reclaim;
 mod relay;
 mod removal;
 mod seek;

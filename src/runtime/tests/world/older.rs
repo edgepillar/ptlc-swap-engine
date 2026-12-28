@@ -21,7 +21,7 @@ const LOCKS: [(Role, bool, &str, &str); 4] = [
 ];
 
 /// A fault that stays.
-fn from_now_on(run: &Run, fault: Fault) {
+pub(super) fn from_now_on(run: &Run, fault: Fault) {
     let mut world = run.world.borrow_mut();
     let (now, end) = (world.now(), world.plan.end * 1_000);
     world.faults.push((now, end, fault, false));
@@ -53,7 +53,7 @@ fn refused(run: &Run, role: Role) -> bool {
     run.processes[role as usize].last.contains(REFUSED)
 }
 
-fn swap(v1b: bool) -> Run {
+pub(super) fn swap(v1b: bool) -> Run {
     match v1b {
         true => v1b::quiet(1),
         false => v1a::quiet(2, 2_000),

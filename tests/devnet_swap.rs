@@ -52,10 +52,12 @@ use ptlc_swap_engine::{
     },
     peer::envelope::Envelope,
     runtime::{
-        Progress, Runtime,
+        Progress, Runtime, RuntimeError,
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
-        recheck, spread,
+        recheck,
+        reclaim::{ReclaimError, Step, reclaim_by_hand},
+        spread,
     },
     session::{
         Action, Intent, LegEnd, LegId, Publish, Role, Witness,
@@ -1082,6 +1084,86 @@ fn alice_reclaims_when_bob_never_funds() {
     let progress = round("bob", &mut bob);
     assert!(progress.finished());
     assert_eq!(progress.summary.short, LegEnd::NotFunded);
+}
+
+/// Alice loses her disk after her Create, and has a copy of her session from
+/// before it. `run` does not go on from that, and names her entry. With her
+/// keys and that name, she takes it back by hand.
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn a_lock_that_an_older_copy_does_not_know_is_taken_back_by_hand() {
+    let _devnet = lock(&DEVNET);
+    let from = contract_height();
+    let mut swap = propose();
+    let expiry = swap.agreement.long.expiry;
+    let journal = swap.alice_directory.join("session-v1.journal");
+    round("alice", &mut swap.alice);
+    let older = std::fs::read(&journal).unwrap();
+    // Bob accepts, and does nothing after that.
+    let limit = Instant::now() + Duration::from_secs(150);
+    let mut bob = None;
+    let entry = loop {
+        assert!(Instant::now() < limit, "Alice did not fund");
+        if bob.is_none() {
+            bob = accept(&swap, |mailbox| mailbox);
+            if let Some(bob) = &mut bob {
+                round("bob", bob);
+            }
+        }
+        round("alice", &mut swap.alice);
+        let entry = swap.alice.session().own_entry();
+        if let Some(entry) = entry.filter(|id| client().ptlc_entry(id).unwrap().is_some()) {
+            break entry;
+        }
+        sleep(POLL);
+    };
+    let Swap {
+        alice,
+        alice_directory,
+        mailbox,
+        ..
+    } = swap;
+    drop(alice);
+    std::fs::write(&journal, older).unwrap();
+    let mut alice = Runtime::new(
+        SessionJournal::open(&alice_directory).unwrap(),
+        Keystore::open(&alice_directory).unwrap(),
+        client(),
+        None,
+        Mailbox::open(&mailbox, Role::Alice).unwrap(),
+        unix_now(),
+    )
+    .unwrap();
+    let refused = alice.round(unix_now()).unwrap_err();
+    println!("alice: {refused}");
+    let block = format!("block {}", entry.to_lower_hex_string());
+    assert!(matches!(&refused, RuntimeError::OlderCopy(named) if *named == block));
+    drop(alice);
+    std::fs::remove_file(&journal).unwrap();
+
+    let keys = Keystore::open(&alice_directory).unwrap();
+    let step = || reclaim_by_hand(None, &keys, &client(), &entry);
+    assert!(matches!(step(), Err(ReclaimError::TooEarly(..))));
+    let limit = expiry + 300;
+    let mut sent = (0, 0);
+    loop {
+        assert!(unix_now() < limit, "{sent:?}");
+        match step() {
+            Ok(Step::Done) => break,
+            Ok(step) => {
+                println!("alice: {step:?}");
+                sent.0 += u32::from(matches!(step, Step::Reclaims(_)));
+                sent.1 += u32::from(matches!(step, Step::Receives(_)));
+            }
+            Err(ReclaimError::TooEarly(..)) => assert_eq!(sent, (0, 0)),
+            Err(error) => panic!("{error}"),
+        }
+        sleep(POLL);
+    }
+    assert_eq!(sent, (1, 1));
+    assert!(client().ptlc_entry(&entry).unwrap().is_none());
+    assert_eq!(step().unwrap(), Step::Done);
+    assert!(contract_rules_hold(from) >= 2);
 }
 
 #[test]
