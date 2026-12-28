@@ -1118,3 +1118,117 @@ fn no_create_goes_out_after_a_deeper_reorganization() {
         assert_eq!(bob.session().summary().short, LegEnd::NotFunded);
     }
 }
+
+/// Rounds of Alice, a second apart, until her node holds a call of hers or the
+/// time is over.
+fn goes_out(swap: &Swap, alice: &mut Runtime<Mailbox>, from: i64, to: i64) -> bool {
+    (from..to).any(|now| {
+        {
+            let mut node = swap.node.lock().unwrap();
+            node.now = now as u64;
+            node.momentum += 1;
+        }
+        let _ = alice.round(now);
+        on_top(swap, Role::Alice).is_some()
+    })
+}
+
+/// `t` is out, and her disk is full. Her node starts again and has lost her
+/// Unlock. The one in its place cannot be journaled, so the old one goes out.
+#[test]
+fn an_unlock_goes_out_again_from_a_full_disk() {
+    let swap = swap();
+    alice_may_unlock(&swap);
+    let deadline = swap.agreement.alice_unlock_deadline();
+    let mut alice = swap.start(Role::Alice).unwrap();
+    round(&swap, &mut alice, deadline - 30);
+    let unlock = on_top(&swap, Role::Alice).unwrap();
+    crate::simulated::fill_the_disk(true);
+    assert_eq!(forget(&swap), 1);
+    assert!(goes_out(&swap, &mut alice, deadline - 29, deadline - 25));
+    let again = on_top(&swap, Role::Alice).unwrap();
+    assert_eq!(again["hash"], unlock["hash"]);
+}
+
+/// Her node takes the Unlock, and the disk is full before that is journaled. The
+/// node loses the block, and her deadline passes. `t` is out all the same, so
+/// another one goes out once there is room.
+#[test]
+fn an_unlock_that_is_out_counts_as_such_after_a_failed_write() {
+    for is_full in [false, true] {
+        let swap = swap();
+        alice_may_unlock(&swap);
+        let deadline = swap.agreement.alice_unlock_deadline();
+        let mut alice = swap.start(Role::Alice).unwrap();
+        {
+            let mut node = swap.node.lock().unwrap();
+            node.now = deadline as u64 - 5;
+            node.momentum += 1;
+            node.fills_the_disk = is_full;
+        }
+        assert_eq!(alice.round(deadline - 5).is_err(), is_full);
+        assert_eq!(alice.session().revealed(), !is_full);
+        assert_eq!(forget(&swap), 1);
+        swap.node.lock().unwrap().fills_the_disk = false;
+        crate::simulated::fill_the_disk(false);
+        let expiry = swap.agreement.nom.expiry;
+        assert!(goes_out(&swap, &mut alice, deadline, expiry), "{is_full}");
+    }
+}
+
+/// The disk is full from her Unlock on, and stays so past her deadline. Her node
+/// loses the block. `t` is out, although the journal cannot say so, and the block
+/// goes out again until the expiry.
+#[test]
+fn an_unlock_that_is_out_needs_no_write_to_go_out_again() {
+    let swap = swap();
+    alice_may_unlock(&swap);
+    let deadline = swap.agreement.alice_unlock_deadline();
+    let mut alice = swap.start(Role::Alice).unwrap();
+    // What there is to note of the chains is noted before the disk is full.
+    alice.withhold(Intent::UnlockShort);
+    round(&swap, &mut alice, deadline - 45);
+    round(&swap, &mut alice, deadline - 44);
+    alice.withheld.clear();
+    {
+        let mut node = swap.node.lock().unwrap();
+        node.now = deadline as u64 - 40;
+        node.momentum += 1;
+        // No momentum takes it, so there is nothing to note of the chain.
+        node.pool_only = true;
+        node.fills_the_disk = true;
+    }
+    assert!(alice.round(deadline - 40).is_err());
+    assert!(!alice.session().revealed());
+    for from in [deadline - 39, deadline + 1] {
+        assert_eq!(forget(&swap), 1);
+        assert!(goes_out(&swap, &mut alice, from, from + 5), "{from}");
+    }
+}
+
+/// The node dropped her Unlock, and one round found the disk full. The old block
+/// goes out again, and may wait in this node alone. It holds up the one in its
+/// place by no more than a momentum or two.
+#[test]
+fn a_failed_write_holds_up_no_replacement() {
+    let swap = swap();
+    alice_may_unlock(&swap);
+    swap.node.lock().unwrap().pool_only = true;
+    let from = swap.agreement.alice_unlock_deadline() - 60;
+    let mut alice = swap.start(Role::Alice).unwrap();
+    round(&swap, &mut alice, from);
+    let hash = |alice: &Runtime<Mailbox>| alice.journal.prepared_sends().last().unwrap().hash;
+    let first = hash(&alice);
+    assert_eq!(forget(&swap), 1);
+    let replaced = (1..20).find(|second| {
+        crate::simulated::fill_the_disk(*second == 1);
+        {
+            let mut node = swap.node.lock().unwrap();
+            node.now = (from + second) as u64;
+            node.momentum += 1;
+        }
+        let _ = alice.round(from + second);
+        hash(&alice) != first
+    });
+    assert!(matches!(replaced, Some(2 | 3)), "{replaced:?}");
+}

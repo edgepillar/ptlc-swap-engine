@@ -102,7 +102,7 @@ impl<T: Transport> Runtime<T> {
     /// Whether `publish` may go out as far as `t` is concerned: Alice's first
     /// Unlock shows it, and may only if her blocks get into the chain.
     pub(super) fn may_show_t(&mut self, publish: Publish, now: i64) -> Result<bool, RuntimeError> {
-        let shows = publish.intent() == Intent::UnlockShort && !self.session().revealed();
+        let shows = publish.intent() == Intent::UnlockShort && !self.t_is_out();
         Ok(!shows || self.gets_into_the_chain(Intent::UnlockShort, now)?)
     }
 

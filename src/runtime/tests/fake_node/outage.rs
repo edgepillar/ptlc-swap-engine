@@ -11,7 +11,7 @@ use bitcoin::{
 use super::{damaged::Damage, *};
 use crate::{
     nom::{abi, amount_from_u128},
-    runtime::{Placement, keystore::BitcoinOutput, nodes::Nodes},
+    runtime::{ChainWatch, Placement, keystore::BitcoinOutput, nodes::Nodes},
     session::{
         EntryView, Event,
         agreement::BitcoinAgreement,
@@ -1281,4 +1281,75 @@ fn a_finished_session_ends_while_a_node_is_down() {
     assert!(matches!(bob.round(late + 1), Err(RuntimeError::Bitcoin(_))));
     swap.confirm(&encode::hex(&hash), late);
     assert!(bob.round(late + 2).unwrap().finished());
+}
+
+/// The chain has proved less final than agreed, and the disk is full. The party
+/// holds back what commits funds all the same, and nothing is journaled before
+/// a later process would hold it back too.
+#[test]
+fn a_hold_that_could_not_be_written_comes_before_the_next_event() {
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.alice_funds();
+    let mut alice = swap.start(Role::Alice).unwrap();
+    let noted = || ChainWatch::load(&swap.folders[Role::Alice as usize]).unwrap();
+    crate::simulated::fill_the_disk(true);
+    let held = alice.reorganized("a momentum moved".to_owned());
+    assert!(matches!(held, Err(RuntimeError::ChainWatchFile(_))));
+    assert!(alice.goes_on_after(&held.unwrap_err()));
+    assert!(alice.watch.reorganized.is_some() && noted().reorganized.is_none());
+    let late = swap.agreement.alice_unlock_deadline();
+    let ticked = alice.record(Event::Tick, at);
+    assert!(matches!(ticked, Err(RuntimeError::ChainWatchFile(_))));
+    crate::simulated::fill_the_disk(false);
+    let _ = alice.record(Event::Tick, late).unwrap();
+    assert!(noted().reorganized.is_some());
+}
+
+/// The notes on the chains are damaged, so the party has to hold back what
+/// commits funds. The disk is full when it starts, and full again when it stops:
+/// it holds that all the same, and so does the next start.
+#[test]
+fn damaged_notes_are_not_forgotten_on_a_full_disk() {
+    let swap = Swap::new(bitcoin_agreement());
+    swap.alice_funds();
+    let folder = &swap.folders[Role::Alice as usize];
+    let path = folder.join("chain-watch-v1.json");
+    std::fs::write(&path, b"{").unwrap();
+    let owner_only = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&path, owner_only).unwrap();
+    for is_full in [true, true, false] {
+        crate::simulated::fill_the_disk(is_full);
+        let alice = swap.start(Role::Alice).unwrap();
+        assert!(alice.watch.reorganized.is_some());
+        assert_eq!(alice.unsaved, is_full);
+    }
+    let noted = ChainWatch::load(folder).unwrap();
+    assert!(noted.reorganized.is_some());
+}
+
+/// The transport brings a message once. One that comes while the disk is full is
+/// read again when it has room.
+#[test]
+fn a_message_that_could_not_be_journaled_is_read_again() {
+    let V1a {
+        mut alice,
+        mut bob,
+        at,
+        ..
+    } = V1a::entry_is_live();
+    bob.round(at).unwrap();
+    let waits = |alice: &Runtime<Mailbox>| {
+        let actions = alice.session().actions();
+        actions.contains(&crate::session::Action::Watch(crate::session::Watch::Peer))
+    };
+    assert!(waits(&alice));
+    crate::simulated::fill_the_disk(true);
+    for second in 1..4 {
+        let full = alice.round(at + second).unwrap_err();
+        assert!(alice.goes_on_after(&full), "{full}");
+    }
+    assert!(waits(&alice));
+    crate::simulated::fill_the_disk(false);
+    let _ = alice.round(at + 4);
+    assert!(!waits(&alice), "{:?}", alice.take_notes());
 }

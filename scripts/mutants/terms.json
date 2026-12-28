@@ -37,8 +37,8 @@
   {
    "id": "TR6 a run that goes on without its journal",
    "file": "src/runtime.rs",
-   "old": "            Self::Journal(_)\n                | Self::Transport(_)",
-   "new": "            Self::Transport(_)"
+   "old": "            Self::Journal(_) => !self.is_of_the_disk(),\n",
+   "new": "            Self::Journal(_) => false,\n"
   },
   {
    "id": "TR7 a caller that gives up too early",

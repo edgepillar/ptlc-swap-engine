@@ -67,7 +67,7 @@
   {
    "id": "J11 a write after an unknown outcome",
    "file": "src/session/journal.rs",
-   "old": "        if self.poisoned {\n            return Err(JournalError::WriteOutcomeUnknown);",
+   "old": "        if self.end == End::Unknown {\n            return Err(JournalError::WriteOutcomeUnknown);",
    "new": "        if false {\n            return Err(JournalError::WriteOutcomeUnknown);"
   },
   {
@@ -91,7 +91,7 @@
   {
    "id": "J15 a journal of another length",
    "file": "src/session/journal.rs",
-   "old": " || file.len() != self.length as u64",
+   "old": " || file.len() != length as u64",
    "new": ""
   }
  ]

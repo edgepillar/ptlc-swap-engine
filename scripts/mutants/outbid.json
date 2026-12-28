@@ -325,19 +325,19 @@
   {
    "id": "OB54 Bob's Unlock waiting for its proof of work",
    "file": "src/runtime/outbid.rs",
-   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())",
-   "new": "must_not_wait(intent) && self.session().revealed()"
+   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.t_is_out())",
+   "new": "must_not_wait(intent) && self.t_is_out()"
   },
   {
    "id": "OB55 a dropped Unlock waiting for its proof of work",
    "file": "src/runtime/outbid.rs",
-   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())",
+   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.t_is_out())",
    "new": "must_not_wait(intent) && self.role() == Role::Bob"
   },
   {
    "id": "OB56 a first Unlock not waiting for its proof of work",
    "file": "src/runtime/outbid.rs",
-   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())",
+   "old": "must_not_wait(intent) && (self.role() == Role::Bob || self.t_is_out())",
    "new": "must_not_wait(intent)"
   },
   {

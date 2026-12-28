@@ -293,7 +293,12 @@ impl<T: Transport> Runtime<T> {
             for event in events {
                 // One that does not fit the agreement changes nothing, and is not
                 // journaled.
-                self.record(event, now)?;
+                if let Err(error) = self.record(event, now) {
+                    // Ask again in the next round, and from the beginning.
+                    self.further[index].sought = None;
+                    self.search.asked = None;
+                    return Err(error);
+                }
                 if self.session().awaits_unlock(self.search.missing).is_none() {
                     self.notes.push(format!(
                         "further NoM node {} has shown the peer's Unlock, which our own does not \

@@ -40,6 +40,7 @@ thread_local! {
     static NETWORK: RefCell<Option<Network>> = const { RefCell::new(None) };
     /// Hashes a second.
     static HASH_RATE: Cell<u64> = const { Cell::new(1) };
+    static DISK_IS_FULL: Cell<bool> = const { Cell::new(false) };
 }
 
 /// This thread is in a world until this is dropped.
@@ -50,6 +51,7 @@ impl Drop for Stay {
         CLOCK.set(None);
         RANDOM.take();
         NETWORK.take();
+        DISK_IS_FULL.set(false);
     }
 }
 
@@ -131,6 +133,20 @@ pub(crate) fn served(host: &str, body: &[u8]) -> Option<Result<Vec<u8>, HttpErro
 /// How many hashes a second this party finds from now on.
 pub(crate) fn hash_rate(hashes: u64) {
     HASH_RATE.set(hashes.max(1));
+}
+
+/// Whether the disk of this party is full from now on.
+pub(crate) fn fill_the_disk(is_full: bool) {
+    DISK_IS_FULL.set(is_full);
+}
+
+/// How much of `bytes` a full disk takes before something fails: nothing, all,
+/// or something between. `None` if it has room.
+pub(crate) fn written_of(bytes: &[u8]) -> Option<&[u8]> {
+    let share = usize::from(Sha256::digest(bytes)[0] % 5);
+    DISK_IS_FULL
+        .get()
+        .then(|| &bytes[..bytes.len() * share / 4])
 }
 
 /// What takes the place of a digest's first bytes in proof of work. The

@@ -19,7 +19,7 @@
   {
    "id": "WY3 a trial once t is out",
    "file": "src/runtime/trial.rs",
-   "old": " && !self.session().revealed();\n",
+   "old": " && !self.t_is_out();\n",
    "new": ";\n"
   },
   {

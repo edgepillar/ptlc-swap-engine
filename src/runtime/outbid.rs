@@ -53,7 +53,7 @@ use crate::{
 
 /// How many momentums may pass over a block that the node holds before the
 /// party pays more. The first of them can be older than the block.
-const OUTBID_AFTER: u64 = 3;
+pub(super) const OUTBID_AFTER: u64 = 3;
 
 /// How the block of a send waits, as far as a bid for it depends on that.
 #[derive(Clone, Copy, Debug)]
@@ -814,7 +814,7 @@ impl<T: Transport> Runtime<T> {
 
     /// The same for a send of `intent`.
     pub(super) fn hurries_for(&self, intent: Intent) -> bool {
-        must_not_wait(intent) && (self.role() == Role::Bob || self.session().revealed())
+        must_not_wait(intent) && (self.role() == Role::Bob || self.t_is_out())
     }
 
     /// [`patience`], for the entry that `publish` unlocks.
