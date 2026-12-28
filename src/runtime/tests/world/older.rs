@@ -832,3 +832,32 @@ fn he_listens_until_she_can_have_had_her_refund() {
     run.go();
     assert_eq!(ended(&run, Role::Bob), SETTLED);
 }
+
+/// The copy is from before his very first message, as one is that he made right
+/// after `accept`. What he sends has the same numbers as what the lost copy sent.
+#[test]
+fn he_numbers_his_messages_as_the_lost_copy_did() {
+    let sent = |run: &Run| {
+        let runtime = run.processes[1].runtime.as_ref().unwrap();
+        runtime.journal.sent().to_vec()
+    };
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        let older = copy(&run, Role::Bob);
+        assert!(run.until(|run| run.noted(Role::Bob, TOLD[usize::from(v1b)])));
+        let lost = sent(&run);
+        assert_eq!(lost.len(), 2);
+        bob_is_away(&mut run);
+        go_on_from(&mut run, Role::Bob, &older);
+        run.processes[1].notes.clear();
+        run.processes[1].next = run.world.borrow().now() + MINUTE;
+        assert!(run.until(|run| refused(run, Role::Bob)));
+        adopts(&mut run, Role::Bob).unwrap();
+        let told = |run: &Run| run.noted(Role::Bob, TOLD[usize::from(v1b)]);
+        assert!(run.until(|run| told(run) || run.noted(Role::Bob, "prepared ClaimBitcoin")));
+        let now = sent(&run);
+        assert_eq!(now, lost[..now.len()]);
+        run.go();
+        assert_eq!(ended(&run, Role::Bob), SETTLED);
+    }
+}
