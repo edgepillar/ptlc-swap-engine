@@ -60,8 +60,8 @@ pub enum JournalError {
     Invalid,
     /// The journal is full.
     Full,
-    /// An earlier write may or may not have reached the file. Reopen the
-    /// journal to learn which.
+    /// The file was not as this process had left it when it last wrote to it.
+    /// Reopen the journal to learn what it has.
     WriteOutcomeUnknown,
     Agreement(AgreementError),
     /// The session refused the event; nothing was written.
@@ -288,8 +288,18 @@ pub struct SessionJournal {
     tail: Hash,
     session: Session,
     effects: Effects,
-    poisoned: bool,
+    end: End,
     discarded: usize,
+}
+
+/// What follows the last event in the file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum End {
+    Clean,
+    /// At most so many bytes of a frame that could not be written.
+    Torn(usize),
+    /// What this process did not write, or cannot name.
+    Unknown,
 }
 
 /// Messages and signed sends that journaled events carry.
@@ -465,7 +475,7 @@ impl SessionJournal {
             tail: Sha256::digest(&header).into(),
             session,
             effects: Effects::default(),
-            poisoned: true,
+            end: End::Unknown,
             discarded: 0,
         };
         journal.file.write_all(&header)?;
@@ -474,7 +484,7 @@ impl SessionJournal {
             serde_json::to_vec(&journal.session.terms()).map_err(|_| JournalError::Invalid)?;
         journal.append(&agreement)?;
         journal.directory.sync_all()?;
-        journal.poisoned = false;
+        journal.end = End::Clean;
         Ok(journal)
     }
 
@@ -506,10 +516,10 @@ impl SessionJournal {
             tail,
             session,
             effects,
-            poisoned: false,
+            end: End::Clean,
             discarded,
         };
-        journal.check_length()?;
+        journal.check_length(length)?;
         Ok(journal)
     }
 
@@ -577,8 +587,12 @@ impl SessionJournal {
     /// Journal an event that changes the session, then apply it. An event
     /// that changes nothing is applied without a write. Returns whether the
     /// session changed.
+    ///
+    /// On a disk that is full, or fails, the event has not happened: what has
+    /// reached the file is taken back, now or before the next event, and the
+    /// caller may try again.
     pub fn record(&mut self, event: &Event, now: i64) -> Result<bool, JournalError> {
-        if self.poisoned {
+        if self.end == End::Unknown {
             return Err(JournalError::WriteOutcomeUnknown);
         }
         let mut next = self.session.clone();
@@ -596,22 +610,56 @@ impl SessionJournal {
         if self.length + FRAME_OVERHEAD + payload.len() > MAX_JOURNAL {
             return Err(JournalError::Full);
         }
-        self.poisoned = true;
-        self.append(&payload)?;
-        self.poisoned = false;
+        self.take_back()?;
+        self.end = End::Unknown;
+        if let Err(error) = self.append(&payload) {
+            if matches!(error, JournalError::Storage(_)) {
+                self.end = End::Torn(FRAME_OVERHEAD + payload.len());
+                let _ = self.take_back();
+            }
+            return Err(error);
+        }
+        self.end = End::Clean;
         self.session = next;
         self.effects.note(event, now);
         Ok(true)
     }
 
+    /// Remove what a failed write has left. Nothing has followed from it: an
+    /// event counts only once it is synced. A later process must not find it
+    /// either, since a failed sync leaves bytes that can be read, and that a
+    /// second sync takes for written.
+    fn take_back(&mut self) -> Result<(), JournalError> {
+        let End::Torn(most) = self.end else {
+            return Ok(());
+        };
+        let length = self.file.metadata()?.len();
+        if !(self.length..=self.length + most).contains(&(length as usize)) {
+            self.end = End::Unknown;
+            return Err(JournalError::Invalid);
+        }
+        self.file.set_len(self.length as u64)?;
+        self.file.sync_all()?;
+        self.end = End::Clean;
+        Ok(())
+    }
+
+    /// Write a frame, and move on only once the file is seen to have it.
     fn append(&mut self, payload: &[u8]) -> Result<(), JournalError> {
-        self.check_length()?;
+        self.check_length(self.length)?;
         let length = (payload.len() as u32).to_be_bytes();
         let digest = link(&self.tail, &length, payload);
         let mut frame = Vec::with_capacity(FRAME_OVERHEAD + payload.len());
         frame.extend(length);
         frame.extend(payload);
         frame.extend(digest);
+        #[cfg(test)]
+        let part = crate::simulated::written_of(&frame);
+        #[cfg(test)]
+        if let Some(part) = part.filter(|part| part.len() < frame.len()) {
+            self.file.write_all(part)?;
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
         self.file.write_all(&frame)?;
         self.file.sync_all()?;
         let mut written = vec![0; frame.len()];
@@ -619,16 +667,21 @@ impl SessionJournal {
         if written != frame {
             return Err(JournalError::Invalid);
         }
+        self.check_length(self.length + frame.len())?;
+        #[cfg(test)]
+        if part.is_some() {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
         self.length += frame.len();
         self.tail = digest;
-        self.check_length()
+        Ok(())
     }
 
-    fn check_length(&self) -> Result<(), JournalError> {
+    /// Whether the file is still ours, and as long as this.
+    fn check_length(&self, length: usize) -> Result<(), JournalError> {
         let path = fs::symlink_metadata(&self.path)?;
         let file = self.file.metadata()?;
-        if !private_regular(&path) || !same_inode(&path, &file) || file.len() != self.length as u64
-        {
+        if !private_regular(&path) || !same_inode(&path, &file) || file.len() != length as u64 {
             return Err(JournalError::Invalid);
         }
         Ok(())

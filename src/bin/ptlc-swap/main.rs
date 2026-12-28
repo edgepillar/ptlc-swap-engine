@@ -970,6 +970,13 @@ fn least_unlock_price(options: &Options, unlocks: bool) -> Result<u64, Failure> 
     }
 }
 
+/// Print a line, if that is possible. `println` would end the program otherwise,
+/// and the swap with it: the output may go to a file on a disk that is full, or
+/// to a program that has ended.
+fn show(out: &mut impl Write, line: &str) {
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
+
 /// What `run` prints. A round comes every few seconds, and what holds a step
 /// up is noted in each, so a line that was printed less than a minute ago is
 /// left out.
@@ -1001,7 +1008,7 @@ impl Log {
 
     fn say(&mut self, what: &str) {
         if let Some(line) = self.line(what, unix_now()) {
-            println!("{line}");
+            show(&mut std::io::stdout(), &line);
         }
     }
 
@@ -1125,7 +1132,10 @@ fn run(options: &Options) -> Result<(), Failure> {
                 if !runtime.goes_on_after(&error) {
                     return Err(error.to_string());
                 }
-                log.say(&error.to_string());
+                log.say(&match error.is_of_the_disk() {
+                    true => format!("{error}. What has to be journaled first waits for the disk"),
+                    false => error.to_string(),
+                });
             }
         }
         if limit.is_some_and(|limit| Instant::now() > limit) {
@@ -1221,14 +1231,17 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
             }
             Ok(Step::Waits) => "waiting for the next momentums".to_owned(),
             Ok(Step::Done) => {
-                println!("the account has the tokens of the entry back");
+                show(
+                    &mut std::io::stdout(),
+                    "the account has the tokens of the entry back",
+                );
                 return Ok(());
             }
             Err(ReclaimError::Runtime(error)) if error.fails_one_action() => error.to_string(),
             Err(error) => return Err(error.to_string()),
         };
         if says != last {
-            println!("{says}");
+            show(&mut std::io::stdout(), &says);
             last = says;
         }
         if started.elapsed() > RECLAIM_FOR {
@@ -1526,6 +1539,24 @@ mod tests {
             "2027-01-15 08:00:00 UTC bob: sent Accept"
         );
         assert_eq!(log.printed.len(), 1);
+    }
+
+    /// A line that cannot be printed ends nothing.
+    #[test]
+    fn an_output_that_is_gone_ends_nothing() {
+        struct Gone;
+        impl Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(ErrorKind::StorageFull.into())
+            }
+        }
+        show(&mut Gone, "sent Accept");
+        let mut out = Vec::new();
+        show(&mut out, "sent Accept");
+        assert_eq!(out, b"sent Accept\n");
     }
 
     /// `refund` reads its options before it opens the session or asks a node.

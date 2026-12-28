@@ -635,6 +635,38 @@ fn a_write_of_unknown_outcome_stops_the_journal() {
     ));
 }
 
+/// A full disk takes none of a frame, a part of it, or all of it without a
+/// sync. The event has not happened, and nothing of it stays: not for this
+/// process, which goes on once there is room, nor for the next one.
+#[test]
+fn a_full_disk_leaves_nothing_in_the_journal() {
+    let journaled = journaled();
+    let path = file(&journaled.directory);
+    let mut journal = SessionJournal::open(&journaled.directory).unwrap();
+    let hash = |journal: &SessionJournal| {
+        let mut sends = journal.prepared_sends().iter();
+        let unlock = sends.find(|send| send.intent == Intent::UnlockShort);
+        unlock.unwrap().hash
+    };
+    let (before, old) = (fs::read(&path).unwrap(), hash(&journal));
+    // How much of a frame is written depends on the frame.
+    for number in 0..40 {
+        crate::simulated::fill_the_disk(true);
+        assert!(matches!(
+            journal.record(&replaced(old, numbered(number), 8), T0),
+            Err(JournalError::Storage(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(hash(&journal), old);
+    }
+    crate::simulated::fill_the_disk(false);
+    assert!(journal.record(&replaced(old, numbered(7), 8), T0).unwrap());
+    drop(journal);
+    let reopened = SessionJournal::open(&journaled.directory).unwrap();
+    assert_eq!(reopened.discarded_bytes(), 0);
+    assert_eq!(hash(&reopened), numbered(7));
+}
+
 /// Bytes another writer appended are found before the next record is
 /// written after them.
 #[test]

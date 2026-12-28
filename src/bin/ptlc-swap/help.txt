@@ -26,7 +26,8 @@ session directory.
       Bob: wait up to S seconds (120) for Alice's offer, and start a session
       if it is within his own limits, the JSON file LIMITS.
   run NODES TRANSPORT [OPTIONS]
-      Carry the swap out until it is finished. After a stop, go on with it.
+      Carry the swap out until it is finished. After a stop, go on with it. It
+      ends with its terminal: nohup or tmux keeps it going.
   status
       Say where the session stands, what comes next and until when. This also
       works while run goes on.

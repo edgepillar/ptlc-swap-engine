@@ -264,6 +264,8 @@ pub enum RuntimeError {
     /// The chain watch file beside the journal is not private or not
     /// well formed.
     ChainWatch,
+    /// That file could not be written.
+    ChainWatchFile(std::io::Error),
     /// The Bitcoin node is older than [`crate::btc::MIN_VERSION`]; its
     /// release number is given.
     BitcoinVersion(u64),
@@ -312,6 +314,9 @@ impl fmt::Display for RuntimeError {
                 "the notes on the chains beside the journal are damaged, or not private to the \
                  user who runs this",
             ),
+            Self::ChainWatchFile(error) => {
+                write!(out, "the notes on the chains beside the journal: {error}")
+            }
             Self::BitcoinVersion(version) => write!(
                 out,
                 "the Bitcoin node is release {version}; the runtime needs Bitcoin Core 28.0 or \
@@ -364,19 +369,25 @@ impl RuntimeError {
         self.is_transient() || matches!(self, Self::Plasma | Self::Work)
     }
 
-    /// An error after which a party cannot go on even with funds at stake:
-    /// what it does next could not be journaled, a node is not one that it
-    /// may use, or the journal is not the newest.
-    fn ends_the_run(&self) -> bool {
+    /// The disk is full, or fails for a while. Nothing that has to be journaled
+    /// first goes out then.
+    pub fn is_of_the_disk(&self) -> bool {
         matches!(
             self,
-            Self::Journal(_)
-                | Self::Transport(_)
-                | Self::ChainWatch
-                | Self::Network
-                | Self::BitcoinVersion(_)
-                | Self::OlderCopy(_)
+            Self::Journal(JournalError::Storage(_)) | Self::ChainWatchFile(_)
         )
+    }
+
+    /// An error after which a party cannot go on even with funds at stake:
+    /// its journal is damaged, full or not the newest, or a node is not one
+    /// that it may use. One [of the disk](Self::is_of_the_disk) is none: what has
+    /// to be journaled first waits, and the rest goes on.
+    fn ends_the_run(&self) -> bool {
+        match self {
+            Self::Journal(_) => !self.is_of_the_disk(),
+            Self::ChainWatch | Self::Network | Self::BitcoinVersion(_) | Self::OlderCopy(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -618,6 +629,13 @@ pub struct Runtime<T: Transport> {
     /// Where deep transactions and Creates were seen, and whether a deeper
     /// reorganization showed. Kept beside the journal across restarts.
     watch: ChainWatch,
+    /// Whether the last write of that failed.
+    unsaved: bool,
+    /// The node has taken Alice's Unlock from this process, so `t` is out. The
+    /// journal may not know it yet.
+    showed_t: bool,
+    /// Messages that the transport has brought and that could not be journaled.
+    unread: Vec<Envelope>,
     /// Events journaled by this process.
     written: usize,
     /// How this party bumps its own claim or refund while it waits
@@ -753,6 +771,7 @@ impl<T: Transport> Runtime<T> {
         }
         // A watch file that cannot be read may have held sends. Hold them
         // again, and keep the protective sends going.
+        let mut unsaved = false;
         let (watch, unreadable) = match ChainWatch::load(journal.directory()) {
             Err(RuntimeError::ChainWatch) => {
                 // Keep the file aside for a look, and write the hold at
@@ -761,12 +780,14 @@ impl<T: Transport> Runtime<T> {
                 let seconds = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs());
-                let _ = std::fs::rename(
-                    &path,
-                    path.with_extension(format!("json.unreadable-{seconds}")),
-                );
+                let aside = path.with_extension(format!("json.unreadable-{seconds}"));
+                let _ = std::fs::rename(&path, &aside);
                 let watch = ChainWatch::unreadable();
-                watch.save(journal.directory())?;
+                if watch.save(journal.directory()).is_err() {
+                    // Without either file, the next start would hold nothing.
+                    let _ = std::fs::rename(&aside, &path);
+                    unsaved = true;
+                }
                 (watch, true)
             }
             loaded => (loaded?, false),
@@ -808,6 +829,9 @@ impl<T: Transport> Runtime<T> {
             delivered_at: None,
             removals: removal::Removals::default(),
             watch,
+            unsaved,
+            showed_t: false,
+            unread: Vec::new(),
             written: 0,
             bump: None,
         };
@@ -860,7 +884,19 @@ impl<T: Transport> Runtime<T> {
         self.abort_after = Some(point);
     }
 
+    /// Keep what this process has noted of the chains. It must be in the file
+    /// before any event that comes after it.
+    fn save_the_watch(&mut self) -> Result<(), RuntimeError> {
+        self.unsaved = true;
+        self.watch.save(self.journal.directory())?;
+        self.unsaved = false;
+        Ok(())
+    }
+
     fn record(&mut self, event: Event, now: i64) -> Result<bool, RuntimeError> {
+        if self.unsaved {
+            self.save_the_watch()?;
+        }
         let now = self.session_time(now);
         let changed = self.journal.record(&event, now)?;
         if changed {
@@ -901,12 +937,22 @@ impl<T: Transport> Runtime<T> {
         self.nodes.begin_round();
         self.work_left = self.work_budget;
         self.read_the_chain_s_time(now);
-        self.record(Event::Tick, now)?;
-        self.look_at_the_start(now)?;
         // A node error, or a block without plasma, fails one action. The
         // round still tries the others and reports the first such error at
-        // its end.
+        // its end. So does a disk that is full: a claim that is journaled has to
+        // go out all the same.
         let mut trouble = None;
+        let begun = self.record(Event::Tick, now).and_then(|_| {
+            match self.showed_t && !self.session().revealed() {
+                true => self.record(Event::Revealed, now),
+                false => Ok(false),
+            }
+        });
+        match begun {
+            Err(error) if self.goes_on_after(&error) => trouble = Some(error),
+            begun => _ = begun?,
+        }
+        self.look_at_the_start(now)?;
         for _ in 0..32 {
             let (actions, at_stake) = (self.session().actions(), self.at_stake());
             let execute = |action| self.execute(action, now);
@@ -949,7 +995,10 @@ impl<T: Transport> Runtime<T> {
         }
         // Only now, so that a node that does not answer has held up no action
         // on the other chain.
-        self.seek_an_unlock(now)?;
+        match self.seek_an_unlock(now) {
+            Err(error) if self.goes_on_after(&error) => keep(&mut trouble, error),
+            sought => sought?,
+        }
         self.spread();
         match self.nodes.check(&self.terms) {
             Err(error) if error.is_transient() => match &trouble {
@@ -1164,7 +1213,7 @@ impl<T: Transport> Runtime<T> {
                     (Some(noted), _) => self.check_block(SPEND_RELATION, &noted)?,
                     (None, Some(block)) => {
                         self.watch.spend = Some(block);
-                        self.watch.save(self.journal.directory())?;
+                        self.save_the_watch()?;
                     }
                     (None, None) => {}
                 }
@@ -1238,7 +1287,7 @@ impl<T: Transport> Runtime<T> {
                 txid: *txid,
                 block: block.clone(),
             });
-            self.watch.save(self.journal.directory())?;
+            self.save_the_watch()?;
         }
         Ok(())
     }
@@ -1274,7 +1323,7 @@ impl<T: Transport> Runtime<T> {
                 momentum: confirmation.momentum_hash,
                 height: confirmation.momentum_height,
             });
-            self.watch.save(self.journal.directory())?;
+            self.save_the_watch()?;
         }
         Ok(())
     }
@@ -1300,7 +1349,7 @@ impl<T: Transport> Runtime<T> {
         }
         self.notes.push(reason.clone());
         self.watch.reorganized = Some(reason);
-        self.watch.save(self.journal.directory())
+        self.save_the_watch()
     }
 
     /// Which transaction spends the funding output on the chain that ends
@@ -1722,7 +1771,10 @@ impl<T: Transport> Runtime<T> {
         // A transport that cannot receive, for example while a flood of
         // connections exhausts file descriptors, brings no message this
         // round. Chain actions must not wait for it.
-        let received = self.transport.receive();
+        let received = match self.unread.is_empty() {
+            true => self.transport.receive(),
+            false => Ok(std::mem::take(&mut self.unread)),
+        };
         let problems = self.transport.take_problems();
         self.notes.extend(problems);
         let envelopes = match received {
@@ -1736,7 +1788,8 @@ impl<T: Transport> Runtime<T> {
         let mut changed = false;
         // Anyone can send messages; one note covers those ignored in a call.
         let (mut ignored, mut first) = (0, None);
-        for envelope in envelopes {
+        let mut left = envelopes.into_iter();
+        while let Some(envelope) = left.next() {
             let body = match envelope.open(&self.terms, self.role().peer()) {
                 // The Offer started this session already.
                 Ok(Body::Offer { .. }) => continue,
@@ -1754,7 +1807,11 @@ impl<T: Transport> Runtime<T> {
                     ignored += 1;
                     first.get_or_insert_with(|| format!("{fault:?}"));
                 }
-                Err(error) => return Err(error),
+                // The transport does not bring it again.
+                Err(error) => {
+                    self.unread = [envelope].into_iter().chain(left).collect();
+                    return Err(error);
+                }
             }
         }
         if let Some(first) = first {
@@ -2128,7 +2185,7 @@ impl<T: Transport> Runtime<T> {
     /// restart or a long wait.
     fn reorganization_holds(&mut self, publish: Publish) -> Result<bool, RuntimeError> {
         let intent = publish.intent();
-        let revealed = intent == Intent::UnlockShort && self.session().revealed();
+        let revealed = intent == Intent::UnlockShort && self.t_is_out();
         if revealed || !holds_after_reorganization(publish, self.role()) {
             return Ok(false);
         }
@@ -2213,6 +2270,13 @@ impl<T: Transport> Runtime<T> {
         {
             return Ok(false);
         }
+        // The session does not know yet that `t` is out, and past her deadline it
+        // would refuse another block. This one needs no write.
+        let unknown = self.showed_t && !self.session().revealed();
+        if held.is_none() && intent == Intent::UnlockShort && unknown {
+            self.submit(intent, &send.signed, now)?;
+            return Ok(false);
+        }
         let refused = self.attempt(intent, old).refused;
         if held.is_some() || refused > 0 {
             let delivery = self.submit(intent, &send.signed, now)?;
@@ -2287,7 +2351,25 @@ impl<T: Transport> Runtime<T> {
         }
         let lost = self.attempt(intent, old).lost;
         let why = if refused > 0 { "refused" } else { "dropped" };
-        let changed = self.replace(intent, old, (hash, signed), why, now)?;
+        let changed = match self.replace(intent, old, (hash, signed), why, now) {
+            // The replacement waits for the disk. A node that has started again
+            // since hands the old one to its peers anew.
+            Err(error)
+                if error.is_of_the_disk()
+                    && self.journal.prepared(intent) == Some(&send.signed[..])
+                    && self.held(send)?.is_none() =>
+            {
+                let _ = self.submit(intent, &send.signed, now);
+                // Another node would not hand it on. So this counts as one that
+                // momentums have passed over, and is replaced as soon as the
+                // disk has room.
+                let height = self.nodes.nom()?.frontier_momentum()?.height;
+                self.attempt(intent, old).held_at =
+                    Some(height.saturating_sub(outbid::OUTBID_AFTER));
+                return Err(error);
+            }
+            replaced => replaced?,
+        };
         let attempt = self.attempt(intent, hash);
         if refused > 0 {
             attempt.lost = lost;
@@ -2509,9 +2591,12 @@ impl<T: Transport> Runtime<T> {
             },
             at,
         ) {
-            Err(RuntimeError::Fault(Fault::Unrequested)) if intent == Intent::FundBitcoin => {
+            Err(error) if intent == Intent::FundBitcoin => {
                 self.release_funding(&coins)?;
-                return Ok(self.dropped(intent, at));
+                return match error {
+                    RuntimeError::Fault(Fault::Unrequested) => Ok(self.dropped(intent, at)),
+                    error => Err(error),
+                };
             }
             recorded => recorded?,
         };
@@ -2654,9 +2739,14 @@ impl<T: Transport> Runtime<T> {
         Ok(node.received_create(&create.hash)? && node.ptlc_entry(&create.hash)?.is_none())
     }
 
+    /// Whether Alice's `t` is out, also if that could not be journaled yet.
+    fn t_is_out(&self) -> bool {
+        self.showed_t || self.session().revealed()
+    }
+
     /// [`chain_lets`], for this session.
     fn chain_lets(&self, publish: Publish, chain_time: i64) -> bool {
-        let revealed = self.session().revealed();
+        let revealed = self.t_is_out();
         chain_lets(&self.terms, self.role(), revealed, publish, chain_time)
     }
 
@@ -2687,7 +2777,7 @@ impl<T: Transport> Runtime<T> {
     /// ([`Runtime::session_time`]). Once `t` is out, nothing is left to keep
     /// back. A slow round counts: the momentum has aged in it.
     fn keeps_t_back(&self, publish: Publish, chain_time: i64, now: i64) -> Option<String> {
-        if publish.intent() != Intent::UnlockShort || self.session().revealed() {
+        if publish.intent() != Intent::UnlockShort || self.t_is_out() {
             return None;
         }
         let at = later(now, self.round_started);
@@ -2760,6 +2850,7 @@ impl<T: Transport> Runtime<T> {
     ) -> Result<Delivery, RuntimeError> {
         let delivery = self.republish(signed);
         if delivery == Delivery::Accepted && intent == Intent::UnlockShort {
+            self.showed_t = true;
             self.record(Event::Revealed, now)?;
         }
         Ok(delivery)
@@ -3854,14 +3945,20 @@ impl ChainWatch {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&temporary)
-            .map_err(RuntimeError::Transport)?;
-        file.write_all(&bytes).map_err(RuntimeError::Transport)?;
-        file.sync_all().map_err(RuntimeError::Transport)?;
+            .map_err(RuntimeError::ChainWatchFile)?;
+        #[cfg(test)]
+        if crate::simulated::written_of(&bytes).is_some() {
+            let full = std::io::ErrorKind::StorageFull;
+            return Err(RuntimeError::ChainWatchFile(full.into()));
+        }
+        file.write_all(&bytes)
+            .map_err(RuntimeError::ChainWatchFile)?;
+        file.sync_all().map_err(RuntimeError::ChainWatchFile)?;
         std::fs::rename(&temporary, directory.join(CHAIN_WATCH))
-            .map_err(RuntimeError::Transport)?;
+            .map_err(RuntimeError::ChainWatchFile)?;
         crate::files::open_directory(directory)
             .and_then(|directory| directory.sync_all())
-            .map_err(RuntimeError::Transport)
+            .map_err(RuntimeError::ChainWatchFile)
     }
 }
 

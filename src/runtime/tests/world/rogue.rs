@@ -1344,7 +1344,8 @@ fn hits(trouble: &mut Trouble, role: Role) {
             | Fault::Slow(whose, _)
             | Fault::Lossy(whose, _)
             | Fault::BitcoinStops(whose)
-            | Fault::BitcoinCutOff(whose) => *whose = role,
+            | Fault::BitcoinCutOff(whose)
+            | Fault::DiskFull(whose) => *whose = role,
             Fault::Split { .. }
             | Fault::Late { .. }
             | Fault::Quiet

@@ -1026,8 +1026,8 @@ mod rounds {
 
     /// A step that cannot be built ends a run with nothing at stake. Later
     /// it must not keep the party from the step that takes its funds back.
-    /// What a party cannot journal, and a node that it may not use, end every
-    /// run.
+    /// A journal that it cannot go on with, and a node that it may not use, end
+    /// every run.
     #[test]
     fn any_other_error_stops_a_party_with_nothing_at_stake() {
         let mut trouble = None;
@@ -1052,7 +1052,7 @@ mod rounds {
         type Failure = fn() -> RuntimeError;
         let ends: [Failure; 5] = [
             || RuntimeError::Journal(JournalError::Full),
-            || RuntimeError::Transport(std::io::ErrorKind::StorageFull.into()),
+            || RuntimeError::Journal(JournalError::Invalid),
             || RuntimeError::ChainWatch,
             || RuntimeError::Network,
             || RuntimeError::BitcoinVersion(270_000),
@@ -1065,6 +1065,27 @@ mod rounds {
             });
             assert!(result.is_err());
             assert_eq!(calls, 1);
+        }
+        // A full disk holds up what has to be written first. It ends a party that
+        // has nothing at stake, and no other.
+        fn full() -> std::io::Error {
+            std::io::ErrorKind::StorageFull.into()
+        }
+        let passes: [Failure; 2] = [
+            || RuntimeError::Journal(JournalError::Storage(full())),
+            || RuntimeError::ChainWatchFile(full()),
+        ];
+        for error in passes {
+            for at_stake in [false, true] {
+                let mut trouble = None;
+                let mut calls = 0;
+                let result = attempt(actions(), at_stake, &mut trouble, |_| {
+                    calls += 1;
+                    Err(error())
+                });
+                assert_eq!(result.is_ok(), at_stake);
+                assert_eq!(calls, if at_stake { 3 } else { 1 });
+            }
         }
         assert!(!RuntimeError::Keys.is_transient());
         assert!(RuntimeError::Chain(NomError::Response).is_transient());
@@ -2132,6 +2153,8 @@ mod fake_node {
         asked: Vec<String>,
         /// Whether the node answers every call with an error.
         down: bool,
+        /// Whether the party's disk is full once the node has a block of it.
+        fills_the_disk: bool,
         /// Whether the node takes each published block and loses it at once,
         /// as in a reorganization before anyone reads it back.
         loses: bool,
@@ -2210,6 +2233,9 @@ mod fake_node {
         fn handle(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
             if self.down {
                 return Err("down");
+            }
+            if self.fills_the_disk && method == "ledger.publishRawTransaction" {
+                crate::simulated::fill_the_disk(true);
             }
             match self.after_calls.take() {
                 Some((0, then)) => then(self),

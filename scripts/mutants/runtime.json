@@ -315,8 +315,8 @@
   {
    "id": "RG52 a funding ready too late stops the runtime",
    "file": "src/runtime.rs",
-   "old": "            Err(RuntimeError::Fault(Fault::Unrequested)) if intent == Intent::FundBitcoin => {",
-   "new": "            Err(RuntimeError::Fault(Fault::Unrequested)) if false => {"
+   "old": "                    RuntimeError::Fault(Fault::Unrequested) => Ok(self.dropped(intent, at)),\n",
+   "new": ""
   },
   {
    "id": "RG53 a session ends while a payout is owed",
@@ -447,14 +447,14 @@
   {
    "id": "RG74 an Unlock that is out kept from a node that is behind",
    "file": "src/runtime.rs",
-   "old": "        if publish.intent() != Intent::UnlockShort || self.session().revealed() {\n",
+   "old": "        if publish.intent() != Intent::UnlockShort || self.t_is_out() {\n",
    "new": "        if publish.intent() != Intent::UnlockShort {\n"
   },
   {
    "id": "RG75 Bob's claim kept from a node that is behind",
    "file": "src/runtime.rs",
-   "old": "        if publish.intent() != Intent::UnlockShort || self.session().revealed() {\n",
-   "new": "        if !matches!(publish.intent(), Intent::UnlockShort | Intent::UnlockLong)\n            || self.session().revealed()\n        {\n"
+   "old": "        if publish.intent() != Intent::UnlockShort || self.t_is_out() {\n",
+   "new": "        if !matches!(publish.intent(), Intent::UnlockShort | Intent::UnlockLong)\n            || self.t_is_out()\n        {\n"
   },
   {
    "id": "RG76 funds committed on a node that is behind",

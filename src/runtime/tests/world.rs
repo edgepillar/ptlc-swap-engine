@@ -15,6 +15,7 @@ mod bitcoin;
 mod by_hand;
 mod clocks;
 mod contract;
+mod disk;
 mod further;
 mod hung;
 mod margins;
@@ -62,7 +63,7 @@ use crate::{
     session::{
         Action, Intent, Role, Summary,
         agreement::{BitcoinNetwork, Terms},
-        journal::SessionJournal,
+        journal::{JournalError, SessionJournal},
         tests::{Rng, bitcoin_swap::x_only, directory},
     },
     simulated::{self, DOMAIN},
@@ -128,6 +129,8 @@ enum Fault {
     /// The party's Bitcoin node stops, or loses its peers.
     BitcoinStops(Role),
     BitcoinCutOff(Role),
+    /// The disk with the party's session directory is full.
+    DiskFull(Role),
 }
 
 /// When something begins to go wrong.
@@ -291,6 +294,8 @@ struct Party {
     /// Calls to lock a coin that its wallet carries out only from then on, or
     /// just before it chooses coins again.
     laggards: Vec<(Option<i64>, Value)>,
+    /// Whether its disk is full.
+    is_full: bool,
 }
 
 /// The result of a node's call, or its error.
@@ -303,6 +308,8 @@ struct World {
     nom: Nom,
     bitcoin: Option<Bitcoin>,
     parties: [Party; 2],
+    /// Whose turn it is, or was last.
+    acts: Role,
     /// Messages on their way, by when they arrive.
     mail: BTreeMap<(i64, u64), (Role, Envelope)>,
     posted: u64,
@@ -537,7 +544,14 @@ impl World {
             Fault::NoMail => self.no_mail = true,
             Fault::BitcoinStops(role) => self.set_bitcoin(role, false, true),
             Fault::BitcoinCutOff(role) => self.set_bitcoin(role, true, false),
+            Fault::DiskFull(role) => self.fill_the_disk(role, true),
         }
+    }
+
+    fn fill_the_disk(&mut self, role: Role, is_full: bool) {
+        self.party(role).is_full = is_full;
+        // The party whose turn it is may be in the middle of it.
+        simulated::fill_the_disk(self.parties[self.acts as usize].is_full);
     }
 
     fn set_bitcoin(&mut self, role: Role, up: bool, linked: bool) {
@@ -565,6 +579,7 @@ impl World {
             Fault::BitcoinStops(role) | Fault::BitcoinCutOff(role) => {
                 self.set_bitcoin(role, true, true);
             }
+            Fault::DiskFull(role) => self.fill_the_disk(role, false),
         }
     }
 
@@ -1245,6 +1260,7 @@ impl Run {
                 waiting: Default::default(),
                 late: [None, None],
                 laggards: Vec::new(),
+                is_full: false,
             }
         });
         let bitcoin = v1b::network(&plan, start, Rng::new(rng.next()));
@@ -1254,6 +1270,7 @@ impl Run {
             nom,
             bitcoin,
             parties,
+            acts: Role::Alice,
             mail: BTreeMap::new(),
             posted: 0,
             mail_takes: (50, 3_000),
@@ -1313,6 +1330,8 @@ impl Run {
         let (folder, now, poll) = {
             let mut world = world.borrow_mut();
             simulated::hash_rate(world.plan.hashes[index]);
+            world.acts = role;
+            simulated::fill_the_disk(world.party(role).is_full);
             let now = world.now().div_euclid(1_000) + world.plan.ahead[index];
             let poll = world.plan.poll[index] * 1_000;
             (world.party(role).folder.clone(), now, poll)
@@ -1392,8 +1411,10 @@ impl Run {
                 }
             }
             Ok(Err(error)) => {
+                let of_the_disk = matches!(error, RuntimeError::Journal(JournalError::Storage(_)));
                 assert!(
-                    !matches!(error, RuntimeError::Journal(_) | RuntimeError::Fault(_)),
+                    of_the_disk
+                        || !matches!(error, RuntimeError::Journal(_) | RuntimeError::Fault(_)),
                     "{role:?}: {error}"
                 );
                 let goes_on = |runtime: &Runtime<Post>| runtime.goes_on_after(&error);

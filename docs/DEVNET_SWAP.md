@@ -211,6 +211,10 @@ A first start needs both nodes. Once this party has journaled a send, `run` also
 - **Waits for both nodes:** a Create and Alice's funding, which commit funds, and Bob's message that his entry is there, since Alice then unlocks it and he must be able to claim. This also holds for one journaled before the stop, and while a signet node is still downloading the chain. If the node comes back too late, Bob reclaims his entry. In v1a, whose only node is the NoM node, the same message waits for that one. A held message that was journaled goes out about a minute after the node is back and has caught up, at the latest. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
 - **Stops `run`:** a node on a wrong chain, or a Bitcoin Core that is too old. Correct it before the deadline.
 
+**A file that cannot be written,** as on a full disk, holds back what has to be journaled first. Once this party has journaled a send, `run` says so each minute, goes on with the rest, and writes again as soon as there is room. What is journaled already still goes out, such as a claim or an Unlock that the node has lost. Make room: no deadline waits for that. If the disk itself was away, such as an external one, start `run` again once it is back. Before the first send, `run` ends with the error, and so it does at any time if the journal is damaged or has reached its largest size.
+
+`run` has to go on until the swap has ended. It ends with its terminal, and nothing starts it again after a reboot. So start it with `nohup` or in `tmux`, for example, or from a service that starts it again, and keep the computer awake.
+
 It signs a second block for a step only in place of one that no momentum of its node holds, and at most one block of a step can execute.
 
 **One directory, one process, one swap.** What a party has locked is in its journal and nowhere else. So never go on from an older copy of the session directory, such as a backup, never run two copies of it, and make new keys with `keygen` for each swap.
