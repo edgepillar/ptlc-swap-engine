@@ -50,6 +50,9 @@ pub(super) struct Search {
     /// In how many rounds running he could have missed an Unlock, and since
     /// when.
     blind: Option<(u32, Instant)>,
+    /// In how many rounds running his node answered, and showed that his entry
+    /// is gone and no Unlock of it.
+    hidden: u32,
     /// Whether his search in Alice's account has to go back, and whether it
     /// did.
     pub(super) back: Option<bool>,
@@ -227,8 +230,13 @@ impl<T: Transport> Runtime<T> {
     pub(super) fn seek_an_unlock(&mut self, now: i64) -> Result<(), RuntimeError> {
         let complete = std::mem::take(&mut self.search.complete);
         let Some(awaited) = self.session().awaits_unlock(self.search.missing) else {
-            self.search.blind = None;
+            (self.search.blind, self.search.hidden) = (None, 0);
             return Ok(());
+        };
+        // A node that does not answer shows no Unlock either. That says little.
+        self.search.hidden = match awaited.gone && self.follows_the_chain(now) {
+            true => self.search.hidden + 1,
+            false => 0,
         };
         if !awaited.gone && complete && self.follows_the_chain(now) {
             self.search.blind = None;
@@ -243,8 +251,9 @@ impl<T: Transport> Runtime<T> {
         if self.ask_for_the_unlock(awaited.gone, now)? {
             return Ok(());
         }
-        if awaited.gone || since(from) >= PATIENCE {
-            self.note_a_missed_unlock(awaited, now);
+        let gone = self.search.hidden >= ROUNDS;
+        if gone || since(from) >= PATIENCE {
+            self.note_a_missed_unlock(Awaited { gone, ..awaited }, now);
         }
         Ok(())
     }
