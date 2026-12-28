@@ -1021,6 +1021,16 @@ impl Log {
     }
 }
 
+/// Why a journal does not open, and what helps.
+fn unreadable(error: JournalError) -> Failure {
+    match error {
+        JournalError::Invalid => {
+            format!("journal: {error}. `ptlc-swap repair` lets `run` go on from what is left of it")
+        }
+        error => fail("journal", error),
+    }
+}
+
 /// What `run` says first. Whoever closes its window may not have read more.
 const KEEP: &str = "keep this running until it says `done`, or funds can be lost. It ends with its \
                     terminal, and a computer that sleeps does nothing";
@@ -1039,12 +1049,7 @@ fn stopped(why: &str, at_stake: bool) -> Failure {
 
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
-    let journal = SessionJournal::open(&directory).map_err(|error| match error {
-        JournalError::Invalid => {
-            format!("journal: {error}. `ptlc-swap repair` lets this go on from what is left of it")
-        }
-        error => fail("journal", error),
-    })?;
+    let journal = SessionJournal::open(&directory).map_err(unreadable)?;
     let keys = open_keys(options, &directory)?;
     let role = journal.session().role();
     let client = nom_client(options)?;
@@ -1183,8 +1188,7 @@ fn ended(loss: bool) -> Result<(), Failure> {
 }
 
 fn status(options: &Options) -> Result<(), Failure> {
-    let view =
-        SessionJournal::view(&options.path("dir")?).map_err(|error| fail("journal", error))?;
+    let view = SessionJournal::view(&options.path("dir")?).map_err(unreadable)?;
     // One write: a reader such as `grep -q` may leave after the first line.
     print!("{}", report(&view, unix_now()));
     Ok(())
@@ -1720,8 +1724,9 @@ mod tests {
         ));
         let node = with(["--fee-sat", "2000"]);
         assert!(!node.contains("journal"), "{node}");
-        // Without the damaged end, it opens again.
         let words = ["--dir", directory.to_str().unwrap()];
+        assert!(status(&options(&words)).unwrap_err().contains("repair"));
+        // Without the damaged end, it opens again.
         repair(&options(&words)).unwrap();
         SessionJournal::open(&directory).unwrap();
         repair(&options(&words)).unwrap();
