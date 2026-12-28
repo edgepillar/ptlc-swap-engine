@@ -25,6 +25,8 @@ use crate::{
 
 /// go-zenon reports a missing PTLC entry with this error message.
 const MISSING_DATA: &str = "data non existent";
+/// How many bytes of a contract call name its method.
+const SELECTOR: usize = 4;
 
 #[derive(Debug)]
 pub enum NomError {
@@ -608,7 +610,9 @@ impl NomClient {
         Ok(Some(answer.decimals))
     }
 
-    /// The node's plasma quote for a block of `block_type` to `to_address`.
+    /// The node's plasma quote for a block of `block_type` to `to_address`. A
+    /// node prices `data` by the method that it calls and by its length, so it
+    /// gets nothing else: what an Unlock shows is not out before the block is.
     pub fn plasma_quote(
         &self,
         address: &Address,
@@ -616,13 +620,16 @@ impl NomClient {
         to_address: &Address,
         data: &[u8],
     ) -> Result<PlasmaQuote, NomError> {
+        let mut asked = vec![0; data.len()];
+        let method = data.len().min(SELECTOR);
+        asked[..method].copy_from_slice(&data[..method]);
         let raw = self.call_some(
             "embedded.plasma.getRequiredPoWForAccountBlock",
             json!([{
                 "address": encode::address(address),
                 "blockType": block_type,
                 "toAddress": encode::address(to_address),
-                "data": STANDARD.encode(data),
+                "data": STANDARD.encode(asked),
             }]),
         )?;
         let quote: QuoteJson = parse(&raw)?;

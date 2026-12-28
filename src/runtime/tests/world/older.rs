@@ -155,3 +155,33 @@ fn an_older_copy_does_not_replace_a_create_that_was_replaced() {
     run.go();
     assert_eq!(ended(&run, Role::Alice), SETTLED);
 }
+
+/// The copy is from between the lock and the message that names it, which the
+/// party builds again. The peer keeps the first. In v1a, Bob takes `t` from
+/// the pre-signature that Alice completes, and from no other for his entry.
+#[test]
+fn a_message_that_is_built_again_is_the_same() {
+    let messages = |run: &Run, role: Role| match &run.processes[role as usize].runtime {
+        Some(runtime) => runtime.journal.sent().to_vec(),
+        None => Vec::new(),
+    };
+    for (role, v1b, lock, sent) in [
+        (Role::Alice, false, "prepared CreateLong", "sent LongFunded"),
+        (Role::Bob, false, "prepared CreateShort", "sent ShortFunded"),
+        (Role::Alice, true, "prepared FundBitcoin", "sent BtcFunded"),
+        (Role::Bob, true, "CreateShort confirmed", "sent NomFunded"),
+    ] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(role, lock)));
+        let older = copy(&run, role);
+        assert!(run.until(|run| run.noted(role, sent)));
+        let first = messages(&run, role);
+        go_on_from(&mut run, role, &older);
+        assert!(run.until(|run| messages(run, role).len() == first.len()));
+        assert_eq!(messages(&run, role), first, "{role:?} {v1b}");
+        run.go();
+        for party in [Role::Alice, Role::Bob] {
+            assert_eq!(ended(&run, party), SETTLED, "{role:?} {v1b}");
+        }
+    }
+}

@@ -1596,17 +1596,17 @@ impl<T: Transport> Runtime<T> {
         Ok(())
     }
 
+    /// A message of this party. One that is built again is the same, down to
+    /// its pre-signature, although the journal may have lost the first: the
+    /// peer keeps that one, and in v1a Bob takes `t` from no other. The nonce
+    /// depends on the key, the point and the message too, so an auxiliary
+    /// input that never changes repeats none.
     fn build(&self, draft: Draft) -> Result<Body, RuntimeError> {
+        let auxiliary = self.terms.digest();
         let funded = |leg, entry_id: Hash| {
             let agreement = self.session().nom_pair().ok_or(RuntimeError::Keys)?;
-            v1a::pre_sign(
-                agreement,
-                leg,
-                &entry_id,
-                self.keys.lock(),
-                &keystore::random()?,
-            )
-            .map_err(RuntimeError::Sign)
+            v1a::pre_sign(agreement, leg, &entry_id, self.keys.lock(), &auxiliary)
+                .map_err(RuntimeError::Sign)
         };
         Ok(match draft {
             Draft::Offer => Body::Offer {
@@ -1619,13 +1619,9 @@ impl<T: Transport> Runtime<T> {
                     .bitcoin_funding()
                     .ok_or(RuntimeError::Keys)?
                     .to_vec();
-                let (vout, template, pre_signature) = v1b::pre_sign_claim(
-                    agreement,
-                    &funding,
-                    self.keys.bitcoin(),
-                    &keystore::random()?,
-                )
-                .map_err(RuntimeError::BitcoinTransaction)?;
+                let (vout, template, pre_signature) =
+                    v1b::pre_sign_claim(agreement, &funding, self.keys.bitcoin(), &auxiliary)
+                        .map_err(RuntimeError::BitcoinTransaction)?;
                 Body::BtcFunded {
                     funding,
                     vout,

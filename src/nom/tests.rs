@@ -662,13 +662,15 @@ fn client_reads_blocks_entries_and_plasma_quotes() {
         json!([encode::address(&creator), 0, 10])
     );
     assert_eq!(requests[3]["method"], "embedded.ptlc.getById");
+    // The method and the length, and nothing of what the call says.
+    let asked = [&abi::RECLAIM[..], &[0; 32]].concat();
     assert_eq!(
         requests[6]["params"],
         json!([{
             "address": encode::address(&creator),
             "blockType": 2,
             "toAddress": encode::address(&PTLC_CONTRACT),
-            "data": STANDARD.encode(&data)
+            "data": STANDARD.encode(asked)
         }])
     );
 }
