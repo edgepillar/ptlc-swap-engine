@@ -53,6 +53,7 @@ use ptlc_swap_engine::{
     peer::envelope::Envelope,
     runtime::{
         Progress, Runtime, RuntimeError,
+        adopt::{AdoptError, adopt},
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
         recheck,
@@ -1175,6 +1176,61 @@ fn a_lock_that_an_older_copy_does_not_know_is_taken_back_by_hand() {
     assert!(client().ptlc_entry(&entry).unwrap().is_none());
     assert_eq!(step().unwrap(), Step::Done);
     assert!(contract_rules_hold(from) >= 2);
+}
+
+/// Bob loses his disk after his Create, and before he has told Alice of it. His
+/// copy is from before his first message. `run` ends with it and names his entry.
+/// He adopts that one, tells her, and answers her Unlock.
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn bob_answers_after_he_has_adopted_his_lock() {
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
+    let mut swap = propose();
+    let journal = swap.bob_directory.join("session-v1.journal");
+    attempt("alice", &mut swap.alice);
+    let mut bob = accept(&swap, |mailbox| mailbox).expect("the offer is sent");
+    let older = std::fs::read(&journal).unwrap();
+    let entry = loop {
+        assert!(unix_now() < swap.agreement.bob_fund_deadline());
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        if let Some(entry) = bob.session().own_entry() {
+            break entry;
+        }
+        sleep(POLL);
+    };
+    assert_eq!(noted("bob: sent ShortFunded"), None);
+    drop(bob);
+    std::fs::write(&journal, older).unwrap();
+    let start = || {
+        let journal = SessionJournal::open(&swap.bob_directory).unwrap();
+        let keys = Keystore::open(&swap.bob_directory).unwrap();
+        let mailbox = Mailbox::open(&swap.mailbox, Role::Bob).unwrap();
+        Runtime::new(journal, keys, client(), None, mailbox, unix_now()).unwrap()
+    };
+    let refused = start().round(unix_now()).unwrap_err();
+    println!("bob: {refused}");
+    let block = format!("block {}", entry.to_lower_hex_string());
+    assert!(matches!(&refused, RuntimeError::OlderCopy(named) if *named == block));
+
+    let keys = Keystore::open(&swap.bob_directory).unwrap();
+    loop {
+        let mut journal = SessionJournal::open(&swap.bob_directory).unwrap();
+        match adopt(&mut journal, &keys, &client(), &entry, unix_now()) {
+            Err(error @ (AdoptError::Unknown | AdoptError::TooFresh(..))) => {
+                println!("bob: {error}");
+            }
+            adopted => break adopted.unwrap(),
+        }
+        assert!(unix_now() < swap.agreement.alice_unlock_deadline());
+        sleep(POLL);
+    }
+    let mut bob = start();
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert!(noted("bob: sent ShortFunded").is_some());
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
 }
 
 #[test]

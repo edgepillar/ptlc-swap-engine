@@ -71,8 +71,9 @@ impl fmt::Display for AdoptError {
             ),
             Self::Known => out.write_str("the journal knows this one: start `run`"),
             Self::Unknown => out.write_str(
-                "no momentum of the node has a block with this id: the id is wrong, or the node \
-                 is behind",
+                "no momentum of the node has a block with this id. If `run` has just named it, it \
+                 may still wait for one: try again in a moment. Otherwise the id is wrong, or the \
+                 node is behind",
             ),
             Self::AnotherOne => out.write_str(
                 "this is not what the session would have locked: another account made it, or it \

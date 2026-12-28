@@ -1312,8 +1312,9 @@ fn repair(options: &Options) -> Result<(), Failure> {
          The damaged journal is kept as {}.\n\
          Start `run` at once: what is left to do can have a deadline. It goes on from here, as from \
          an older copy. If it finds something locked that is not in this copy, it ends and names it. \
-         From its expiry on, `reclaim` or `refund` takes that back, unless the peer has taken it by \
-         then. At the end, `run` may name a leg wrongly: look at the account.",
+         Bob then uses `adopt` at once, since he may still have to answer Alice. She takes hers back \
+         from its expiry on, with `reclaim` or `refund`, unless Bob has taken it by then. At the \
+         end, `run` may name a leg wrongly: look at the account.",
         repaired.left_out,
         match repaired.last {
             0 => "No event is left, only the agreement.".to_owned(),
