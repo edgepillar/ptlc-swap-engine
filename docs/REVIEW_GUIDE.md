@@ -1,6 +1,6 @@
 # A guide for a reviewer
 
-The repository has about 73,000 lines, and more than half of them are tests. What decides over funds is far less. This page says where that is, in the order in which to read it, and what to ask of it.
+The repository has about 77,000 lines, and more than half of them are tests. What decides over funds is far less. This page says where that is, in the order in which to read it, and what to ask of it.
 
 No independent security reviewer has looked at the engine yet. In [issue 1](https://github.com/edgepillar/ptlc-swap-engine/issues/1), one reader checked an earlier prototype, at `1117067`. Almost all of its code has been replaced since. If you review a part, please say there which one, and at which commit.
 
@@ -15,6 +15,7 @@ Read `docs/MVP_PLAN.md` first for both protocols and their timing, or at least i
 | 3 | `src/bitcoin.rs`, `src/bitcoin/`, and the functions at the top of `src/session/v1b.rs` | The funding output, its claim and its refund. Can the peer take the output in another way than agreed? Does Alice sign anything but the one claim (`pre_sign_claim`)? |
 | 4 | `src/runtime.rs`: `round`, `execute`, `publish`, `publish_bitcoin`, `chain_objects`, `keeps_t_back`, and `src/runtime/time.rs`, which says what time it is for the session | The step from a decision to a send. Is each send journaled before it goes out? What does a wrong or lost answer of a node lead to? |
 | 5 | `src/session/journal.rs`, `src/peer/envelope.rs`, `src/runtime/keystore.rs` | Can a crash lose a decision that is already out? Does a signature cover all that the receiver relies on? Can a nonce or a key be used twice? |
+| 6 | `src/runtime/older.rs`, `adopt.rs`, `reclaim.rs`, `refund_by_hand` in `funding.rs`, and `repair` in `src/session/journal.rs` | What a party does with a directory that is old, damaged or lost. Can `run` go on from an old one without noticing? Can `adopt` take a Create that is not the session's, or have Alice unlock an entry when Bob cannot answer? Can one of these commands lose what another would have got back? |
 
 After these come the modules that get a send confirmed in time: `src/runtime/outbid.rs`, `trial.rs`, `bump.rs`, `relay.rs`, `funding.rs`, `spread.rs` and `seek.rs`. A fault there costs time, and time is what the deadlines in part 1 leave a party. Everything else is transport, commands and test aids.
 
