@@ -295,3 +295,80 @@ fn a_message_that_is_built_again_is_the_same() {
         }
     }
 }
+
+/// The end of a party's journal is damaged, and it goes on from what is left. If
+/// that lacks its lock, it ends and names it. Otherwise the swap settles, also
+/// for a Bob who has to answer: with a journal that nobody could open, he would
+/// lose his leg.
+#[test]
+fn a_repaired_journal_goes_on_with_the_swap() {
+    let mut without = 0;
+    for (role, v1b, moment) in [
+        (Role::Alice, false, "prepared CreateLong"),
+        (Role::Alice, false, "sent LongFunded"),
+        (Role::Alice, false, "prepared UnlockShort"),
+        (Role::Bob, false, "prepared CreateShort"),
+        (Role::Bob, false, "sent ShortFunded"),
+        (Role::Bob, false, "prepared UnlockLong"),
+        (Role::Alice, true, "prepared FundBitcoin"),
+        (Role::Alice, true, "sent BtcFunded"),
+        (Role::Alice, true, "prepared UnlockShort"),
+        (Role::Bob, true, "sent NomFunded"),
+        (Role::Bob, true, "prepared ClaimBitcoin"),
+    ] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(role, moment)));
+        let (journal, mut bytes) = copy(&run, role);
+        let damaged = bytes.len() - 40;
+        bytes[damaged] ^= 1;
+        go_on_from(&mut run, role, &(journal.clone(), bytes));
+        let folder = journal.parent().unwrap();
+        assert!(SessionJournal::open(folder).is_err());
+        assert!(SessionJournal::repair(folder).unwrap().is_some());
+        // The lock can be the last event, or there is another one after it.
+        let left = SessionJournal::open(folder).unwrap();
+        let lacks_the_lock = left.prepared_sends().is_empty();
+        drop(left);
+        without += usize::from(lacks_the_lock);
+        let context = format!("{role:?} {v1b} {moment}");
+        if lacks_the_lock {
+            assert!(run.until(|run| refused(run, role)), "{context}");
+            assert_eq!(locks(&run, role), 1, "{context}");
+            continue;
+        }
+        run.go();
+        for party in PARTIES {
+            assert_eq!(ended(&run, party), SETTLED, "{context}");
+        }
+        assert_eq!(locks(&run, role), 1, "{context}");
+    }
+    assert_eq!(without, 2);
+}
+
+/// Bob told Alice of his entry, and she took it. The copy that he goes on from is
+/// older than that message, and has never seen the entry. He builds the message
+/// again, which is the same, and reads `t` from her Unlock. Before, he waited for
+/// an entry that was gone, and lost his leg without a word.
+#[test]
+fn a_bob_whose_copy_never_saw_his_entry_still_answers() {
+    for moment in ["prepared CreateShort", "CreateShort confirmed"] {
+        for minutes in [0, 3, 8] {
+            let mut run = swap(false);
+            assert!(run.until(|run| run.noted(Role::Bob, moment)));
+            let older = copy(&run, Role::Bob);
+            assert!(run.until(|run| run.noted(Role::Bob, "sent ShortFunded")));
+            // He is away from here on.
+            run.processes[1].runtime = None;
+            run.processes[1].next = i64::MAX;
+            assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
+            let back = run.world.borrow().now() + minutes * MINUTE;
+            go_on_from(&mut run, Role::Bob, &older);
+            run.processes[1].next = back;
+            run.go();
+            for party in PARTIES {
+                assert_eq!(ended(&run, party), SETTLED, "{moment} {minutes}");
+            }
+            assert_eq!(locks(&run, Role::Bob), 1);
+        }
+    }
+}

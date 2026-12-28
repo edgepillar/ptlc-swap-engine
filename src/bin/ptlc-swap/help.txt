@@ -43,6 +43,9 @@ session directory.
       until the account has them. For an entry that this session does not
       know. ID is the hash of the block that made it, which run names. The
       keys are enough, without a journal.
+  repair
+      Take the damaged end off a journal that run refuses, and keep the damaged
+      one beside it. run then goes on from what is left, as from an older copy.
   devnet-seed --mnemonic-file M --index N --out F
       Write the seed of devnet test account N to the new file F.
   devnet-fuse --rpc URL --sponsor-seed-file F --for-seed-file G --qsr N

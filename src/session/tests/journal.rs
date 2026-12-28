@@ -126,6 +126,10 @@ fn invalid(result: Result<SessionJournal, JournalError>) -> bool {
     matches!(result, Err(JournalError::Invalid))
 }
 
+fn not_private(result: Result<SessionJournal, JournalError>) -> bool {
+    matches!(result, Err(JournalError::NotPrivate))
+}
+
 /// Whether a journal of these bytes is refused, and so is a view of it.
 fn refused(bytes: &[u8]) -> bool {
     let directory = copy(bytes);
@@ -293,7 +297,10 @@ fn damaged_journals_are_refused() {
     extended.extend((payload.len() as u32).to_be_bytes());
     extended.extend(&payload);
     extended.extend(link(&tail, &payload));
-    assert!(refused(&extended));
+    assert!(matches!(
+        SessionJournal::open(&copy(&extended)),
+        Err(JournalError::OtherVersion)
+    ));
 
     // A header that names another agreement is refused, even with every
     // frame linked from it.
@@ -359,6 +366,93 @@ fn the_beginning_of_a_damaged_journal_can_be_read() {
     let torn = copy(&bytes[..bytes.len() - 5]);
     let state = &journaled.states[journaled.states.len() - 2];
     assert_eq!(&SessionJournal::beginning(&torn).unwrap(), state);
+}
+
+/// Whatever is damaged, the events before it are left, and the damaged journal is
+/// kept as it was. One that is whole stays as it is, and so does one of which
+/// nothing can be read.
+#[test]
+fn a_repair_leaves_the_events_before_the_damage() {
+    let journaled = journaled();
+    let bytes = fs::read(file(&journaled.directory)).unwrap();
+    let lengths = &journaled.lengths;
+    for frame in 0..lengths.len() - 1 {
+        let mut damaged = bytes.clone();
+        damaged[(lengths[frame] + lengths[frame + 1]) / 2] ^= 0x01;
+        let folder = copy(&damaged);
+        let repaired = SessionJournal::repair(&folder).unwrap().unwrap();
+        assert_eq!(repaired.left_out, bytes.len() - lengths[frame]);
+        assert_eq!(repaired.last, if frame == 0 { 0 } else { T0 });
+        assert_eq!(fs::read(&repaired.aside).unwrap(), damaged);
+        assert_eq!(fs::read(file(&folder)).unwrap(), bytes[..lengths[frame]]);
+        let journal = SessionJournal::open(&folder).unwrap();
+        assert_eq!(journal.session(), &journaled.states[frame]);
+        drop(journal);
+        assert!(SessionJournal::repair(&folder).unwrap().is_none());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    }
+    // One that is whole, and one whose last write was interrupted.
+    for whole in [&bytes[..], &bytes[..bytes.len() - 5]] {
+        let folder = copy(whole);
+        assert!(SessionJournal::repair(&folder).unwrap().is_none());
+        assert_eq!(fs::read(file(&folder)).unwrap(), whole);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+    let mut nothing = bytes.clone();
+    nothing[HEADER + 10] ^= 0x01;
+    let folder = copy(&nothing);
+    assert!(matches!(
+        SessionJournal::repair(&folder),
+        Err(JournalError::Invalid)
+    ));
+    assert_eq!(fs::read(file(&folder)).unwrap(), nothing);
+    // Another version has written an event that is whole and unknown here. That
+    // is no damage, and nothing is cut.
+    let mut newer = bytes.clone();
+    let payload = br#"{"now":40000,"event":{"event":"later"}}"#;
+    let start: Hash = Sha256::digest(&bytes[..HEADER]).into();
+    let (mut tail, mut position) = (start, HEADER);
+    while position < bytes.len() {
+        let size = u32::from_be_bytes(bytes[position..position + 4].try_into().unwrap()) as usize;
+        tail = link(&tail, &bytes[position + 4..position + 4 + size]);
+        position += 4 + size + 32;
+    }
+    newer.extend((payload.len() as u32).to_be_bytes());
+    newer.extend(payload);
+    newer.extend(link(&tail, payload));
+    let folder = copy(&newer);
+    for refused in [
+        SessionJournal::open(&folder).err(),
+        SessionJournal::repair(&folder).err(),
+    ] {
+        assert!(matches!(refused, Some(JournalError::OtherVersion)));
+    }
+    assert_eq!(fs::read(file(&folder)).unwrap(), newer);
+    // All of one that is too long is kept beside it.
+    let mut long = bytes.clone();
+    long.resize(MAX_JOURNAL + 5_000, 7);
+    let folder = copy(&long);
+    let repaired = SessionJournal::repair(&folder).unwrap().unwrap();
+    assert_eq!(fs::read(&repaired.aside).unwrap(), long);
+    let last = journaled.states.last().unwrap();
+    assert_eq!(SessionJournal::open(&folder).unwrap().session(), last);
+    // One that others may read is whole. It only has to be private again.
+    let folder = copy(&bytes);
+    fs::set_permissions(file(&folder), Permissions::from_mode(0o644)).unwrap();
+    for refused in [
+        SessionJournal::open(&folder).err(),
+        SessionJournal::repair(&folder).err(),
+    ] {
+        assert!(matches!(refused, Some(JournalError::NotPrivate)));
+    }
+    // Nobody repairs one that a process holds.
+    let folder = copy(&bytes);
+    let held = SessionJournal::open(&folder).unwrap();
+    assert!(matches!(
+        SessionJournal::repair(&folder),
+        Err(JournalError::Busy)
+    ));
+    drop(held);
 }
 
 /// A view reads what opening would, also while a process holds the session.
@@ -434,19 +528,19 @@ fn the_journal_is_private_and_exclusive() {
     fs::set_permissions(&shared, Permissions::from_mode(0o750)).unwrap();
     assert!(matches!(
         SessionJournal::create(&shared, Role::Alice, terms()),
-        Err(JournalError::Invalid)
+        Err(JournalError::NotPrivate)
     ));
     fs::copy(file(&journaled.directory), file(&shared)).unwrap();
     let hidden = |directory: &Path| {
         let view = SessionJournal::view(directory);
-        matches!(view, Err(JournalError::Invalid))
+        matches!(view, Err(JournalError::NotPrivate))
     };
     assert!(hidden(&shared));
 
     let readable = journaled.directory.clone();
     fs::set_permissions(file(&readable), Permissions::from_mode(0o640)).unwrap();
     assert!(hidden(&readable));
-    assert!(invalid(SessionJournal::open(&readable)));
+    assert!(not_private(SessionJournal::open(&readable)));
     // It is refused before anything is read or changed: an interrupted
     // write at its end stays.
     let interrupted = fs::metadata(file(&readable)).unwrap().len() + 3;
@@ -456,7 +550,7 @@ fn the_journal_is_private_and_exclusive() {
         .unwrap()
         .write_all(&[0, 0, 1])
         .unwrap();
-    assert!(invalid(SessionJournal::open(&readable)));
+    assert!(not_private(SessionJournal::open(&readable)));
     assert_eq!(fs::metadata(file(&readable)).unwrap().len(), interrupted);
     fs::set_permissions(file(&readable), Permissions::from_mode(0o600)).unwrap();
     SessionJournal::open(&readable).unwrap();
@@ -663,7 +757,7 @@ fn a_write_of_unknown_outcome_stops_the_journal() {
     fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
     assert!(matches!(
         journal.record(&replaced([0x61; 32], numbered(1), 8), T0),
-        Err(JournalError::Invalid)
+        Err(JournalError::NotPrivate)
     ));
     fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     assert!(matches!(

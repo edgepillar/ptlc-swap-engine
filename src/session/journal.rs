@@ -56,8 +56,13 @@ const LOCK_PAUSE: Duration = Duration::from_millis(10);
 pub enum JournalError {
     /// Another process holds the session.
     Busy,
-    /// The directory or file is not private, or the journal is damaged.
+    /// The journal is damaged.
     Invalid,
+    /// An event in it is whole, and this engine does not know it or would not
+    /// have let it happen: another version wrote it.
+    OtherVersion,
+    /// The directory or the file is a link, or not private.
+    NotPrivate,
     /// The journal is full.
     Full,
     /// The file was not as this process had left it when it last wrote to it.
@@ -73,8 +78,15 @@ impl fmt::Display for JournalError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => out.write_str("another process holds this session"),
-            Self::Invalid => out.write_str(
-                "it is damaged, or it or its directory is not private to the user who runs this",
+            Self::Invalid => out.write_str("it is damaged"),
+            Self::OtherVersion => out.write_str(
+                "it is whole, and it has an event that this version of the engine does not know, \
+                 or would not have let happen. Use the version that wrote it, or a newer one",
+            ),
+            Self::NotPrivate => out.write_str(
+                "it or its directory is a link, has a second name, or can be read by others. Name \
+                 the directory itself, with `chmod 700` and `chmod 600` for its files, or make a \
+                 copy of it, which has no other names",
             ),
             Self::Full => out.write_str("it is full"),
             Self::WriteOutcomeUnknown => {
@@ -227,7 +239,7 @@ fn read_on(bytes: &[u8]) -> Result<(Replayed, Option<JournalError>), JournalErro
     };
     let start: Hash = Sha256::digest(head).into();
     let (payload, tail, rest) = next_frame(bytes, first, &start)?.ok_or(JournalError::Invalid)?;
-    let terms: Terms = serde_json::from_slice(payload).map_err(|_| JournalError::Invalid)?;
+    let terms: Terms = serde_json::from_slice(payload).map_err(|_| JournalError::OtherVersion)?;
     let session = Session::new(role, terms).map_err(JournalError::Agreement)?;
     if head != header(role, &session.digest()) {
         return Err(JournalError::Invalid);
@@ -253,7 +265,7 @@ fn read_on(bytes: &[u8]) -> Result<(Replayed, Option<JournalError>), JournalErro
                 let changed =
                     |record: &Record| session.apply(&record.event, record.now) == Ok(true);
                 let Some(record) = record.filter(changed) else {
-                    break Some(JournalError::Invalid);
+                    break Some(JournalError::OtherVersion);
                 };
                 replayed.session = session;
                 replayed.effects.note(&record.event, record.now);
@@ -401,7 +413,7 @@ fn private_directory(path: &Path) -> Result<(PathBuf, File), JournalError> {
     let path: PathBuf = path.components().collect();
     let info = fs::symlink_metadata(&path)?;
     if !info.is_dir() || info.mode() & 0o077 != 0 {
-        return Err(JournalError::Invalid);
+        return Err(JournalError::NotPrivate);
     }
     let directory = open_directory(&path)?;
     if !same_inode(&info, &directory.metadata()?) {
@@ -438,13 +450,26 @@ fn existing(
     let (directory_path, directory) = private_directory(directory)?;
     let path = directory_path.join(NAME);
     if !private_regular(&fs::symlink_metadata(&path)?) {
-        return Err(JournalError::Invalid);
+        return Err(JournalError::NotPrivate);
     }
     let file = options.open(&path)?;
     if !same_inode(&fs::symlink_metadata(&path)?, &file.metadata()?) {
         return Err(JournalError::Invalid);
     }
     Ok((path, directory, file))
+}
+
+/// Write a private file that is not there yet, or leave none.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), JournalError> {
+    let mut file = private_file_options()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    Ok(written?)
 }
 
 /// A journal's bytes, if they are no more than it may hold.
@@ -455,6 +480,17 @@ fn read(file: &File) -> Result<Vec<u8>, JournalError> {
         return Err(JournalError::Invalid);
     }
     Ok(bytes)
+}
+
+/// What [`SessionJournal::repair`] did.
+#[derive(Debug)]
+pub struct Repaired {
+    /// Where the damaged journal is now.
+    pub aside: PathBuf,
+    /// How many bytes at its end are left out.
+    pub left_out: usize,
+    /// When the last event that is left was journaled, or 0 if none is.
+    pub last: i64,
 }
 
 /// What a session's journal says, read by a process that does not hold it.
@@ -574,6 +610,46 @@ impl SessionJournal {
         let mut bytes = Vec::new();
         file.take(MAX_JOURNAL as u64).read_to_end(&mut bytes)?;
         read_on(&bytes).map(|(replayed, _)| replayed.session)
+    }
+
+    /// Take everything from the first damage on off the journal in `directory`,
+    /// so that it opens again, and keep the damaged one beside it. `None` if it
+    /// is not damaged. One that another version wrote is not, and is an error.
+    ///
+    /// What is left is an older copy of the session. The runtime can go on from
+    /// one, and sees to it that it locks nothing twice (`runtime::older`).
+    pub fn repair(directory: &Path) -> Result<Option<Repaired>, JournalError> {
+        let (path, folder, file) = existing(directory, private_file_options().append(true))?;
+        // Nobody goes on from it meanwhile.
+        let file = lock(file)?;
+        // Another repair may have put one in its place just before.
+        if !same_inode(&fs::symlink_metadata(&path)?, &file.metadata()?) {
+            return Err(JournalError::Busy);
+        }
+        let mut bytes = Vec::new();
+        (&*file).read_to_end(&mut bytes)?;
+        let (replayed, damage) = read_on(&bytes[..bytes.len().min(MAX_JOURNAL)])?;
+        match damage {
+            None if bytes.len() <= MAX_JOURNAL => return Ok(None),
+            Some(JournalError::OtherVersion) => return Err(JournalError::OtherVersion),
+            _ => {}
+        }
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let aside = path.with_extension(format!("journal.damaged-{seconds}"));
+        write_new(&aside, &bytes)?;
+        let whole = path.with_extension("journal.repaired");
+        let _ = fs::remove_file(&whole);
+        write_new(&whole, &bytes[..replayed.length])?;
+        // Until here, the damaged one is in its place.
+        fs::rename(&whole, &path)?;
+        folder.sync_all()?;
+        Ok(Some(Repaired {
+            aside,
+            left_out: bytes.len() - replayed.length,
+            last: replayed.effects.last,
+        }))
     }
 
     /// The session directory that holds this journal.
@@ -711,7 +787,10 @@ impl SessionJournal {
     fn check_length(&self, length: usize) -> Result<(), JournalError> {
         let path = fs::symlink_metadata(&self.path)?;
         let file = self.file.metadata()?;
-        if !private_regular(&path) || !same_inode(&path, &file) || file.len() != length as u64 {
+        if !private_regular(&path) {
+            return Err(JournalError::NotPrivate);
+        }
+        if !same_inode(&path, &file) || file.len() != length as u64 {
             return Err(JournalError::Invalid);
         }
         Ok(())

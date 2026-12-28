@@ -189,6 +189,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             BITCOIN_NODE,
         ],
         "reclaim" => &[&["dir", "entry", "passphrase-file"], NOM_NODE],
+        "repair" => &[&["dir"]],
         "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
         "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
         _ => return None,
@@ -1020,6 +1021,16 @@ impl Log {
     }
 }
 
+/// Why a journal does not open, and what helps.
+fn unreadable(error: JournalError) -> Failure {
+    match error {
+        JournalError::Invalid => {
+            format!("journal: {error}. `ptlc-swap repair` lets `run` go on from what is left of it")
+        }
+        error => fail("journal", error),
+    }
+}
+
 /// What `run` says first. Whoever closes its window may not have read more.
 const KEEP: &str = "keep this running until it says `done`, or funds can be lost. It ends with its \
                     terminal, and a computer that sleeps does nothing";
@@ -1038,7 +1049,7 @@ fn stopped(why: &str, at_stake: bool) -> Failure {
 
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
-    let journal = SessionJournal::open(&directory).map_err(|error| fail("journal", error))?;
+    let journal = SessionJournal::open(&directory).map_err(unreadable)?;
     let keys = open_keys(options, &directory)?;
     let role = journal.session().role();
     let client = nom_client(options)?;
@@ -1177,8 +1188,7 @@ fn ended(loss: bool) -> Result<(), Failure> {
 }
 
 fn status(options: &Options) -> Result<(), Failure> {
-    let view =
-        SessionJournal::view(&options.path("dir")?).map_err(|error| fail("journal", error))?;
+    let view = SessionJournal::view(&options.path("dir")?).map_err(unreadable)?;
     // One write: a reader such as `grep -q` may leave after the first line.
     print!("{}", report(&view, unix_now()));
     Ok(())
@@ -1236,11 +1246,12 @@ impl Kept {
 fn kept(directory: &Path) -> Result<Kept, JournalError> {
     match SessionJournal::open(directory) {
         Ok(journal) => Ok(Kept::Whole(Box::new(journal))),
-        Err(JournalError::Invalid) => {
+        Err(error @ (JournalError::Invalid | JournalError::OtherVersion)) => {
             let session = SessionJournal::beginning(directory)?;
+            let why = "Its beginning has the agreement, so this goes on from that";
             show(
                 &mut std::io::stdout(),
-                "the journal is damaged. Its beginning has the agreement, so this goes on from that",
+                &format!("the journal: {error}. {why}"),
             );
             Ok(Kept::Beginning(Box::new(session)))
         }
@@ -1261,6 +1272,37 @@ fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
             "journal: {error}. A copy of the directory with only its keystore will do"
         )),
     }
+}
+
+/// Take the damaged end off a journal, so that `run` can go on from the rest.
+fn repair(options: &Options) -> Result<(), Failure> {
+    let directory = options.path("dir")?;
+    let repaired = SessionJournal::repair(&directory).map_err(|error| match error {
+        JournalError::Invalid => format!(
+            "journal: {error}. Not even its beginning can be read, which has the agreement: only \
+             an older copy of the directory helps"
+        ),
+        error => fail("journal", error),
+    })?;
+    let Some(repaired) = repaired else {
+        println!("the journal is not damaged");
+        return Ok(());
+    };
+    println!(
+        "The last {} bytes of the journal are left out: from the first damage on. {}\n\
+         The damaged journal is kept as {}.\n\
+         Start `run` at once: what is left to do can have a deadline. It goes on from here, as from \
+         an older copy. If it finds something locked that is not in this copy, it ends and names it. \
+         From its expiry on, `reclaim` or `refund` takes that back, unless the peer has taken it by \
+         then. At the end, `run` may name a leg wrongly: look at the account.",
+        repaired.left_out,
+        match repaired.last {
+            0 => "No event is left, only the agreement.".to_owned(),
+            last => format!("The last event that is left is from {}.", utc(last)),
+        },
+        repaired.aside.display()
+    );
+    Ok(())
 }
 
 /// How long `reclaim` goes on, and how often it asks.
@@ -1504,6 +1546,7 @@ fn main() -> ExitCode {
             "recheck" => recheck(&options),
             "refund" => refund(&options),
             "reclaim" => reclaim(&options),
+            "repair" => repair(&options),
             "devnet-seed" => devnet_seed(&options),
             "devnet-fuse" => devnet_fuse(&options),
             _ => Err(USAGE.into()),
@@ -1681,6 +1724,12 @@ mod tests {
         ));
         let node = with(["--fee-sat", "2000"]);
         assert!(!node.contains("journal"), "{node}");
+        let words = ["--dir", directory.to_str().unwrap()];
+        assert!(status(&options(&words)).unwrap_err().contains("repair"));
+        // Without the damaged end, it opens again.
+        repair(&options(&words)).unwrap();
+        SessionJournal::open(&directory).unwrap();
+        repair(&options(&words)).unwrap();
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -1774,7 +1823,7 @@ mod tests {
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 13] = [
+        const COMMANDS: [&str; 14] = [
             "keygen",
             "card",
             "terms",
@@ -1786,6 +1835,7 @@ mod tests {
             "recheck",
             "refund",
             "reclaim",
+            "repair",
             "devnet-seed",
             "devnet-fuse",
         ];
