@@ -72,7 +72,8 @@ impl fmt::Display for ReclaimError {
                 out.write_str("the journal knows this entry: `ptlc-swap run` takes it back")
             }
             Self::Unknown => out.write_str(
-                "the node has no block with this id: the id is wrong, or the node is behind",
+                "no momentum of the node has a block with this id: the id is wrong, the node is \
+                 behind, or the block never got into the chain and has locked nothing",
             ),
             Self::NotOurs => out.write_str("another account made this block"),
             Self::TooEarly(expiry, time) => write!(
@@ -88,7 +89,8 @@ impl fmt::Display for ReclaimError {
             Self::Gone => write!(
                 out,
                 "the contract has no such entry any more, and none of the account's last {} \
-                 blocks took it back: the peer took it, or it was taken back long ago",
+                 blocks took it back: the peer took it, or it was taken back long ago. If the peer \
+                 did, `ptlc-swap run` from the newest directory may still get the other leg",
                 BLOCKS + 1
             ),
             Self::Runtime(error) => error.fmt(out),
@@ -126,6 +128,9 @@ pub fn reclaim_by_hand(
         chain_id: head.chain_id,
         settled: known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED)),
     };
+    // Before the account's blocks: if somebody else's Reclaim has taken the
+    // entry by now, a momentum has that one, and they show it.
+    let entry = node.ptlc_entry(id)?;
     let own = account.blocks()?;
     let Some(create) = node.account_block(id)? else {
         // `run` names a block that waits for a momentum too.
@@ -167,7 +172,11 @@ pub fn reclaim_by_hand(
     if waits {
         return Ok(Step::Waits);
     }
-    let entry = node.ptlc_entry(id)?.ok_or(ReclaimError::Gone)?;
+    let entry = match entry {
+        Some(entry) => entry,
+        // The contract may have made it since.
+        None => node.ptlc_entry(id)?.ok_or(ReclaimError::Gone)?,
+    };
     let (expiry, time) = (
         entry.expiration_time,
         i64::try_from(head.timestamp).unwrap_or(i64::MAX),

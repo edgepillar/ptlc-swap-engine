@@ -1183,6 +1183,9 @@ fn journal_if_any(directory: &Path) -> Result<Option<SessionJournal>, Failure> {
     match SessionJournal::open(directory) {
         Ok(journal) => Ok(Some(journal)),
         Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(JournalError::Busy) => Err("`run` holds this session. If its journal knows the \
+                                        entry, it takes it back by itself"
+            .into()),
         Err(error) => Err(format!(
             "journal: {error}. A copy of the directory with only its keystore will do"
         )),
@@ -2147,6 +2150,9 @@ mod tests {
 
         offer(&alice_signet, &bob_signet, &signet).unwrap();
         let journal = SessionJournal::open(Path::new(&alice_signet)).unwrap();
+        // Nobody else takes it meanwhile, and `reclaim` says who has it.
+        let busy = journal_if_any(Path::new(&alice_signet)).err().unwrap();
+        assert!(busy.starts_with("`run` holds this session"), "{busy}");
         let Terms::V1b(agreement) = journal.session().terms() else {
             panic!("a v1b offer");
         };

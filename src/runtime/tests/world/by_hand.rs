@@ -201,6 +201,45 @@ fn a_reclaim_by_hand_survives_a_node_that_forgets() {
     }
 }
 
+/// A step takes a while, and the chain goes on meanwhile. Whatever comes
+/// between two of its calls, it does not take the entry for gone.
+#[test]
+fn what_comes_during_a_step_does_not_read_as_gone() {
+    let node = |name: &str| {
+        let url = format!("http://{name}-nom{DOMAIN}");
+        NomClient::new(&url, Limits::default()).unwrap()
+    };
+    let after = |party: &ByHand, wait: i64, calls_take: (i64, i64)| {
+        let mut world = party.run.world.borrow_mut();
+        world.pass(wait);
+        world.party(Role::Bob).calls_take = calls_take;
+    };
+    for start in 0..60 {
+        // A `run` at another node reclaims the entry. This one hears of that
+        // only once a momentum has it, and the entry is gone by then.
+        let mut party = ByHand::new(false, Role::Bob);
+        party.pass_the_expiry();
+        party.node = node("alice");
+        party.other(PTLC_CONTRACT, 0, abi::reclaim(&party.entry));
+        party.node = node("bob");
+        after(&party, 300 * start, (900, 1_100));
+        let step = party.step();
+        assert!(step.is_ok(), "{start} {step:?}");
+
+        // The contract makes the entry. That takes two momentums to be seen.
+        let party = ByHand::new(false, Role::Bob);
+        party.run.world.borrow_mut().pass(300 * start);
+        let expiry = party.run.world.borrow().now() / 1_000 + 600;
+        let (kind, point) = (PointType::Bip340, party.keys.lock().verification_key());
+        let call = abi::create(expiry, kind, &point.to_bytes(), &party.account).unwrap();
+        let entry = party.other(PTLC_CONTRACT, 5, call);
+        after(&party, 0, (1_800, 2_200));
+        let step = reclaim_by_hand(None, &party.keys, &party.node, &entry);
+        let is_there = matches!(step, Ok(Step::Waits) | Err(ReclaimError::TooEarly(..)));
+        assert!(is_there, "{start} {step:?}");
+    }
+}
+
 /// The receive has to be six momentums deep, or as deep as the agreement says.
 #[test]
 fn the_tokens_are_back_once_no_branch_can_take_them() {
