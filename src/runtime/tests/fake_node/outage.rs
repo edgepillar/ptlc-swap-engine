@@ -97,6 +97,8 @@ impl Swap {
             // A wallet that is not encrypted.
             ("getwalletinfo", json!({"walletname": "test"})),
             ("lockunspent", json!(true)),
+            // It has paid nobody yet.
+            ("listtransactions", json!([])),
             // Nothing took the place of the wallet's funding.
             (
                 "gettransaction",

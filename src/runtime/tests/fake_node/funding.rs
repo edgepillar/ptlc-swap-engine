@@ -471,6 +471,31 @@ fn a_refund_by_hand_takes_the_session_s_own_funding() {
     assert_eq!(sent, [by_hand]);
 }
 
+/// Alice has nothing left but a copy of her directory from before the
+/// funding. `run` ends with its name, and by hand she takes it back with that.
+#[test]
+fn a_refund_by_hand_works_from_an_older_copy() {
+    let mut alice = Funder::new(|_| ());
+    let journal = alice.swap.folders[Role::Alice as usize].join("session-v1.journal");
+    let older = std::fs::read(&journal).unwrap();
+    alice.round(0).unwrap();
+    let at = alice.at;
+    alice.core().mine(at + 60);
+    alice.alice = None;
+    std::fs::write(&journal, older).unwrap();
+    let funding = Txid::from_byte_array(alice.swap.txid);
+    let error = alice.round(70).unwrap_err();
+    assert!(
+        error.starts_with(&format!("transaction {funding} was made")),
+        "{error}"
+    );
+    alice.pass_the_locktime();
+    let refund = alice.refund(Some(funding), None).unwrap();
+    let core = alice.core();
+    let spent = core.mempool[&refund].input[0].previous_output;
+    assert_eq!(spent.txid, funding);
+}
+
 #[test]
 fn a_refund_by_hand_is_refused_where_none_can_be() {
     let mut alice = Funder::new(|_| ());

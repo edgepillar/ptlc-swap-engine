@@ -39,6 +39,7 @@ pub mod funding;
 pub mod keystore;
 pub mod mailbox;
 mod nodes;
+mod older;
 mod outbid;
 mod relay;
 mod removal;
@@ -276,6 +277,9 @@ pub enum RuntimeError {
     /// This node has not answered the checks against the agreement yet, so
     /// nothing is read from it or sent to it.
     Unchecked,
+    /// This send locked funds with this session's keys, or showed `t`, and
+    /// the journal does not know it ([`older`]).
+    OlderCopy(String),
 }
 
 impl fmt::Display for RuntimeError {
@@ -322,6 +326,13 @@ impl fmt::Display for RuntimeError {
                  the chain stands still, or the local clock is wrong",
             ),
             Self::Unchecked => out.write_str("the node has not passed its checks yet"),
+            Self::OlderCopy(send) => write!(
+                out,
+                "{send} was made with the keys of this session, and its journal does not know of \
+                 it: this directory is an older copy, or its keys were in a swap before. It must \
+                 not go on. Use the newest copy; section 5 of docs/DEVNET_SWAP.md says what else \
+                 there is to do"
+            ),
         }
     }
 }
@@ -352,8 +363,8 @@ impl RuntimeError {
     }
 
     /// An error after which a party cannot go on even with funds at stake:
-    /// what it does next could not be journaled, or a node is not one that
-    /// it may use.
+    /// what it does next could not be journaled, a node is not one that it
+    /// may use, or the journal is not the newest.
     fn ends_the_run(&self) -> bool {
         matches!(
             self,
@@ -362,6 +373,7 @@ impl RuntimeError {
                 | Self::ChainWatch
                 | Self::Network
                 | Self::BitcoinVersion(_)
+                | Self::OlderCopy(_)
         )
     }
 }
@@ -551,6 +563,9 @@ pub struct Runtime<T: Transport> {
     search: seek::Search,
     /// Whether blocks get from this party's node into the chain.
     way: trial::Way,
+    /// Whether this process has looked for a lock that the journal does not
+    /// know.
+    looked: bool,
     /// More NoM nodes that get this party's blocks.
     further: Vec<spread::Further>,
     /// The wallet's change output that this run's bump children pay.
@@ -767,6 +782,7 @@ impl<T: Transport> Runtime<T> {
             unlisted: None,
             search: seek::Search::default(),
             way,
+            looked: false,
             further: Vec::new(),
             bump_output: None,
             climb: None,
@@ -875,6 +891,7 @@ impl<T: Transport> Runtime<T> {
         self.nodes.begin_round();
         self.work_left = self.work_budget;
         self.record(Event::Tick, now)?;
+        self.look_for_a_lock(now)?;
         // A node error, or a block without plasma, fails one action. The
         // round still tries the others and reports the first such error at
         // its end.
@@ -2056,6 +2073,9 @@ impl<T: Transport> Runtime<T> {
         if commits && !self.may_lock(intent, now)? {
             return Ok(false);
         }
+        if commits {
+            self.no_other_lock()?;
+        }
         if on_bitcoin(intent) {
             return self.publish_bitcoin(publish, now);
         }
@@ -2214,6 +2234,9 @@ impl<T: Transport> Runtime<T> {
         let ready = attempt.missed >= attempt.replace_after();
         if !ready || !self.ready_to_prepare(Some(intent))? {
             return Ok(false);
+        }
+        if commits {
+            self.no_other_lock()?;
         }
         let (block, signed) = self.build_block(publish)?;
         let known =
@@ -3113,6 +3136,16 @@ impl<T: Transport> Runtime<T> {
         &self,
         wanted: impl Fn(&ObservedBlock) -> bool,
     ) -> Result<Option<ObservedBlock>, RuntimeError> {
+        self.own_block(POOL_DEPTH as u64, wanted)
+    }
+
+    /// The topmost of this account's blocks for which `wanted` holds, among
+    /// its newest and the `depth` below that.
+    fn own_block(
+        &self,
+        depth: u64,
+        wanted: impl Fn(&ObservedBlock) -> bool,
+    ) -> Result<Option<ObservedBlock>, RuntimeError> {
         let address = self.keys.account().address();
         let Some(frontier) = self.nodes.nom()?.frontier_account_block(&address)? else {
             return Ok(None);
@@ -3124,7 +3157,7 @@ impl<T: Transport> Runtime<T> {
         if top <= 1 {
             return Ok(None);
         }
-        let start = top.saturating_sub(POOL_DEPTH as u64).max(1);
+        let start = top.saturating_sub(depth).max(1);
         let blocks = self
             .nodes
             .nom()?

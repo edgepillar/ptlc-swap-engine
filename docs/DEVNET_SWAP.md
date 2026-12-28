@@ -213,6 +213,12 @@ A first start needs both nodes. Once this party has journaled a send, `run` also
 
 It signs a second block for a step only in place of one that no momentum of its node holds, and at most one block of a step can execute.
 
+**One directory, one process, one swap.** What a party has locked is in its journal and nowhere else. So never go on from an older copy of the session directory, such as a backup, never run two copies of it, and make new keys with `keygen` for each swap.
+- **A copy from before the lock** would lock the funds a second time, or end as if nothing had ever been locked. The peer could then take the first lock without this party's noticing. `run` therefore looks for a lock of these keys on the chains when it starts and again before it locks. If it finds one that the journal does not know, it ends with an error that names the block or transaction. It finds only what its own nodes and wallet show: a lock among the account's last 129 blocks, or among the wallet's last 1,000 entries.
+- **Go on with the newest directory** if it still exists. The swap then ends as usual.
+- **If it is lost,** the funds are locked until the expiry, and the peer may still take them. Alice takes her bitcoin back from `L` on with `ptlc-swap refund --dir ALICE --funding TXID`, which also works from the older copy. For NoM the engine has no such command. The account that made the lock can take it back with other software, by a Reclaim of that entry after its expiry.
+- **A copy from after the lock** knows what to follow, and goes on with it. It may name the end of a leg wrongly, or not end by itself, if the leg ended before.
+
 `run` ends with a failure if the peer took what the party had locked and the party did not take the peer's leg. That happens to a party that was away for too long, for example. `status` then has a line that begins with `loss:`. If `run` says that Bob may have missed the peer's Unlock, stop it at once, and start it with the `--rpc` of another node. It names the time until which he can answer. With `--also-rpc`, `run` looks for the Unlock on those nodes by itself.
 
 Once a session has ended, `ptlc-swap recheck --dir <dir> --rpc <url>`, plus the Bitcoin node options for v1b, checks that the blocks and momentums its runtime noted at the agreement's depth are still there. Run it once the session's `run` has stopped, since it opens the journal. It checks the nodes as `run` does, reads the chains, changes nothing, and fails if a deeper reorganization moved any of them or a node cannot tell.

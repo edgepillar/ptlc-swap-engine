@@ -85,6 +85,8 @@ const NO_SUCH_TRANSACTION: i64 = -5;
 const ALREADY_KNOWN: [i64; 1] = [-27];
 /// The code for a wallet that the node has not loaded.
 const WALLET_NOT_LOADED: i64 = -18;
+/// How many entries of the wallet are searched for a payment.
+const PAYMENTS: u32 = 1_000;
 /// For how long a call to lock a coin may come after the wallet has said that the
 /// coin is not locked.
 const LATE_LOCK: Duration = Duration::from_secs(600);
@@ -672,6 +674,26 @@ impl BitcoinClient {
             Err(BitcoinRpcError::Rpc { code, .. }) if code == NO_SUCH_TRANSACTION => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// The newest of the wallet's own payments to `address`, among its last
+    /// [`PAYMENTS`] entries. One that it gave up, or that a block excludes,
+    /// pays nothing.
+    pub fn wallet_payment(&self, address: &str) -> Result<Option<Hash>, BitcoinRpcError> {
+        let entries = self.wallet_call("listtransactions", json!(["*", PAYMENTS]))?;
+        let entries = entries.as_array().ok_or(BitcoinRpcError::Response)?;
+        let pays = |entry: &&Value| {
+            entry["category"] == "send"
+                && entry["address"] == address
+                && entry["confirmations"].as_i64() >= Some(0)
+                && entry["abandoned"] != true
+        };
+        let Some(payment) = entries.iter().rev().find(pays) else {
+            return Ok(None);
+        };
+        let txid = payment["txid"].as_str().and_then(|txid| txid.parse().ok());
+        let txid: Txid = txid.ok_or(BitcoinRpcError::Response)?;
+        Ok(Some(txid.to_byte_array()))
     }
 
     /// The transactions that spend the coins of the wallet's transaction
@@ -1966,6 +1988,42 @@ mod tests {
         let requests = node.join().unwrap();
         let sent: Vec<_> = requests.iter().map(|call| call["params"].clone()).collect();
         assert_eq!(sent, asked);
+    }
+
+    /// The wallet lists what it was paid too, and what never came to anything.
+    #[test]
+    fn the_wallet_names_its_newest_payment_to_an_address() {
+        let ok = |value: Value| ("200 OK", result(value));
+        let id = |byte: u8| txid_text(&[byte; 32]);
+        let entry = |byte: u8, confirmations: i64| {
+            json!({"category": "send", "address": "bcrt1p", "txid": id(byte),
+                "confirmations": confirmations, "abandoned": false})
+        };
+        let with = |byte: u8, key: &str, value: Value| {
+            let mut entry = entry(byte, 0);
+            entry[key] = value;
+            entry
+        };
+        let (url, node) = scripted(vec![
+            ok(json!([entry(1, 5), entry(2, 0), entry(3, -1)])),
+            ok(json!([
+                with(4, "category", json!("receive")),
+                with(5, "address", json!("bcrt1q")),
+                with(6, "abandoned", json!(true)),
+                with(7, "confirmations", Value::Null),
+            ])),
+            ok(json!([with(8, "txid", json!("short"))])),
+            ok(Value::Null),
+        ]);
+        let client = client(&url);
+        let payment = || client.wallet_payment("bcrt1p");
+        assert_eq!(payment().unwrap(), Some([2; 32]));
+        assert_eq!(payment().unwrap(), None);
+        for _ in 0..2 {
+            assert!(matches!(payment(), Err(BitcoinRpcError::Response)));
+        }
+        let requests = node.join().unwrap();
+        assert_eq!(requests[0]["params"], json!(["*", 1_000]));
     }
 
     /// What took the place of a transaction is named in up to three ways, and

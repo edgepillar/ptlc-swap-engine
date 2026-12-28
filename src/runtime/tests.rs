@@ -2648,6 +2648,39 @@ mod fake_node {
         );
     }
 
+    /// Two processes run from copies of one directory. Each looked for a lock
+    /// when it started, and there was none. The one that comes second to lock
+    /// looks again, and ends.
+    #[test]
+    fn a_lock_of_another_process_is_seen_before_the_next_one() {
+        let node = Arc::new(Mutex::new(Node {
+            now: now() as u64,
+            pool_only: true,
+            ..Node::default()
+        }));
+        let url = serve(node.clone());
+        let (mut alice_rt, mut bob_rt) = parties(&node, &url, 1);
+        assert!(alice_rt.round(now()).is_ok());
+        assert!(alice_rt.looked);
+        let create = Publish::Create { leg: LegId::Long };
+        let (block, signed) = alice_rt.build_block(create).unwrap();
+        alice_rt.republish(&signed);
+        assert_eq!(creates(&node.lock().unwrap()).len(), 1);
+        for _ in 1..=20 {
+            let at = now();
+            node.lock().unwrap().now = at as u64;
+            let _ = bob_rt.round(at);
+            if let Err(error) = alice_rt.round(at) {
+                assert!(!alice_rt.goes_on_after(&error));
+                let send = format!("block {}", encode::hex(&block.hash()));
+                assert!(matches!(&error, RuntimeError::OlderCopy(other) if *other == send));
+                assert_eq!(creates(&node.lock().unwrap()).len(), 1);
+                return;
+            }
+        }
+        panic!("Alice went on: {:?}", alice_rt.take_notes());
+    }
+
     /// The Creates a fake node was given.
     fn creates(node: &Node) -> Vec<Value> {
         node.published
