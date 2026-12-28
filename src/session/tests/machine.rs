@@ -1277,3 +1277,58 @@ fn a_gone_entry_was_taken_only_if_no_own_reclaim_took_it() {
     };
     assert!(!live.taken());
 }
+
+/// Bob's copy is from before his Create, and maybe from before he knew of Alice's
+/// entry. With the Create from the chain he waits for what he lacks, and then
+/// answers. It takes the place of one of his that no momentum has, and not of one
+/// that is confirmed.
+#[test]
+fn bob_goes_on_with_an_adopted_create() {
+    let adopted = |hash| Event::Adopted {
+        intent: Intent::CreateShort,
+        hash,
+        signed: vec![1],
+    };
+    // Past every deadline of a new Create, too.
+    let late = agreement().bob_fund_deadline() + 1;
+    let mut bob = session(Role::Bob);
+    assert_eq!(bob.apply(&adopted(SHORT_ID), late), Ok(true));
+    assert_eq!(bob.own_entry(), Some(SHORT_ID));
+    assert!(bob.actions().contains(&W(Watch::Peer)));
+    let path = path(Role::Bob);
+    let made = |event: &Event| match event {
+        Event::Prepared { .. } => false,
+        Event::Sent { body } => !matches!(body, Body::Accept),
+        _ => true,
+    };
+    // Her message comes, and the chain shows him the rest.
+    let answers = path
+        .iter()
+        .filter(|(event, _)| made(event))
+        .any(|(event, _)| {
+            let _ = bob.apply(event, late);
+            bob.actions().contains(&P(Publish::Unlock {
+                leg: LegId::Long,
+                entry_id: LONG_ID,
+                witness: Witness::Signature(completed(LegId::Long)),
+            }))
+        });
+    assert!(answers);
+
+    let created = path
+        .iter()
+        .position(|(event, _)| matches!(event, Event::Prepared { .. }))
+        .unwrap();
+    let mut other = advanced(Role::Bob, created + 1);
+    let newer = [0x5c; 32];
+    assert_eq!(other.apply(&adopted(newer), T0), Ok(true));
+    assert_eq!(other.own_entry(), Some(newer));
+    let confirmed = Event::Confirmed {
+        intent: Intent::CreateShort,
+        momentum_timestamp: T0,
+    };
+    other.apply(&confirmed, T0).unwrap();
+    assert_eq!(other.apply(&adopted(SHORT_ID), T0), Err(Fault::Conflict));
+    let mut alice = session(Role::Alice);
+    assert_eq!(alice.apply(&adopted(LONG_ID), T0), Err(Fault::Unexpected));
+}

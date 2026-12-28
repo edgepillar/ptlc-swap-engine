@@ -56,13 +56,13 @@
   {
    "id": "SK9 a time that is over told as one to come",
    "file": "src/runtime/seek.rs",
-   "old": "            Terms::V1b(_) if now >= until => format!(\n",
-   "new": "            Terms::V1b(_) if false => format!(\n"
+   "old": "            Terms::V1b(_) if now >= until => {\n",
+   "new": "            Terms::V1b(_) if false => {\n"
   },
   {
    "id": "SK10 a hopeless search still told",
    "file": "src/runtime/seek.rs",
-   "old": "            Terms::V1a(_) if now >= until => return,\n",
+   "old": "            Terms::V1a(_) if now >= until => return None,\n",
    "new": ""
   },
   {

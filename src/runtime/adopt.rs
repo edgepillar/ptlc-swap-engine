@@ -1,0 +1,211 @@
+//! A lock on the chain that this copy of a session does not know, taken for its
+//! own.
+//!
+//! A Bob whose disk is gone has a copy of his session directory at best, and
+//! mostly one from before the swap. `run` ends with it, since his Create is on
+//! the chain and not in the journal ([`older`](super::older)). His entry comes
+//! back after its expiry. But an honest Alice unlocks it before that, and then
+//! he has to answer. He still has all that he needs: his keys, the agreement, his
+//! Create on the chain, and her message, which she sends each minute.
+//!
+//! So he can take the Create for his own, once he knows that there is no newer
+//! copy. It has to be the very call that this session would have made. What
+//! follows is the same as after any older copy that has the lock.
+//!
+//! Alice needs none of this: what she has locked comes back by hand, and nobody
+//! waits for her to answer.
+
+use std::{fmt, time::Duration};
+
+use super::{
+    Runtime, RuntimeError, Transport, clock, create_call, json, keys_match, keystore::Keystore,
+    nodes, reclaim::takes_back, sender, since,
+};
+use crate::{
+    nom::{Hash, PTLC_CONTRACT, amount_from_u128, client::NomClient, encode},
+    session::{
+        Action, Event, Intent, LegId, Role, Watch,
+        agreement::Terms,
+        journal::{JournalError, SessionJournal},
+    },
+};
+
+/// How long after `L`, in seconds, a Bob who has adopted his Create still waits
+/// for the message with Alice's funding. An Alice who is there has had the time to
+/// take the bitcoin back by then.
+const NO_MORE_WORD: i64 = 3 * 3_600;
+
+/// Each `run` listens for it at least this long: she may be there, and the bitcoin
+/// unspent.
+const LISTENS_FOR: Duration = Duration::from_secs(3_600);
+
+/// Why this Create is not taken.
+#[derive(Debug)]
+pub enum AdoptError {
+    /// Alice has no use for it.
+    NotBob,
+    /// The journal knows this one already.
+    Known,
+    /// No momentum of the node has it.
+    Unknown,
+    /// It is not the Create of this session: another account's, another call,
+    /// or one with another sum.
+    AnotherOne,
+    /// It has so many confirmations, and needs so many.
+    TooFresh(u64, u64),
+    /// It came after its expiry, so the contract has paid it back.
+    PaidBack,
+    /// The lost copy has taken it back, or was about to.
+    TakenBack,
+    /// The journal has a Create of its own that is confirmed.
+    HasOne,
+    Runtime(RuntimeError),
+}
+
+impl fmt::Display for AdoptError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotBob => out.write_str(
+                "only Bob has to answer. What Alice has locked comes back with `reclaim` or \
+                 `refund`",
+            ),
+            Self::Known => out.write_str("the journal knows this one: start `run`"),
+            Self::Unknown => out.write_str(
+                "no momentum of the node has a block with this id: the id is wrong, or the node \
+                 is behind",
+            ),
+            Self::AnotherOne => out.write_str(
+                "this is not what the session would have locked: another account made it, or it \
+                 is another call of the contract, for another agreement or with another sum",
+            ),
+            Self::TooFresh(has, needs) => write!(
+                out,
+                "it has {has} of the {needs} confirmations that it needs: try again in a moment"
+            ),
+            Self::PaidBack => out.write_str(
+                "it came after its expiry, so the contract has paid it back. Nothing is locked, \
+                 and `ptlc-swap reclaim` with the same --entry receives what it paid",
+            ),
+            Self::TakenBack => out.write_str(
+                "this account has sent a Reclaim of it, which was carried out or still waits. \
+                 `ptlc-swap reclaim` with the same --entry goes on with it. If that says that the \
+                 contract has no such entry any more, come back to this command at once",
+            ),
+            Self::HasOne => out.write_str("the journal has another one that is confirmed"),
+            Self::Runtime(error) => error.fmt(out),
+        }
+    }
+}
+
+impl<E: Into<RuntimeError>> From<E> for AdoptError {
+    fn from(error: E) -> Self {
+        Self::Runtime(error.into())
+    }
+}
+
+/// Journal the Create `id`, which another copy of this session made, as Bob's own.
+/// The caller knows that no newer copy exists. `now` is the local clock.
+pub fn adopt(
+    journal: &mut SessionJournal,
+    keys: &Keystore,
+    node: &NomClient,
+    id: &Hash,
+    now: i64,
+) -> Result<(), AdoptError> {
+    let terms = journal.session().terms();
+    if journal.session().role() != Role::Bob {
+        return Err(AdoptError::NotBob);
+    }
+    if !keys_match(keys, &terms, Role::Bob) {
+        return Err(RuntimeError::Keys.into());
+    }
+    nodes::check_nom(&terms, node)?;
+    if journal.session().own_entry() == Some(*id) {
+        return Err(AdoptError::Known);
+    }
+    let head = node.frontier_momentum()?;
+    let block = node.account_block(id)?.ok_or(AdoptError::Unknown)?;
+    let (amount, token, data) = create_call(&terms, LegId::Short)?;
+    let shown = json(&block).ok_or(AdoptError::AnotherOne)?;
+    let is_ours = sender(&block) == Some(keys.account().address())
+        && shown["toAddress"] == encode::address(&PTLC_CONTRACT).as_str()
+        && shown["tokenStandard"] == encode::token(&token).as_str()
+        && shown["amount"]
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .is_some_and(|shown| amount_from_u128(shown) == amount)
+        && block.data() == Some(data);
+    if !is_ours {
+        return Err(AdoptError::AnotherOne);
+    }
+    let taken = block.confirmation.ok_or(AdoptError::Unknown)?;
+    if taken.confirmations < terms.confirmations() {
+        let (has, needs) = (taken.confirmations, terms.confirmations());
+        return Err(AdoptError::TooFresh(has, needs));
+    }
+    let expiry = match &terms {
+        Terms::V1a(agreement) => agreement.short.expiry,
+        Terms::V1b(agreement) => agreement.nom.expiry,
+    };
+    if taken.momentum_timestamp >= expiry {
+        return Err(AdoptError::PaidBack);
+    }
+    if takes_back(keys, node, head.chain_id, id)? {
+        return Err(AdoptError::TakenBack);
+    }
+    let event = Event::Adopted {
+        intent: Intent::CreateShort,
+        hash: *id,
+        signed: block.json.get().as_bytes().to_vec(),
+    };
+    // Either clock may be wrong, and one that is ahead would close what is open
+    // for good.
+    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX).min(now);
+    match journal.record(&event, time) {
+        Ok(_) => Ok(()),
+        Err(JournalError::Fault(_)) => Err(AdoptError::HasOne),
+        Err(error) => Err(RuntimeError::from(error).into()),
+    }
+}
+
+impl<T: Transport> Runtime<T> {
+    /// Bob has adopted his Create, and lacks Alice's message about her leg.
+    pub(super) fn note_the_wait(&mut self, now: i64) {
+        self.listens.get_or_insert_with(clock);
+        let until = match &self.terms {
+            Terms::V1a(agreement) => agreement.long.expiry,
+            Terms::V1b(agreement) => agreement.earliest_refund(),
+        };
+        let unseen = "without her message we cannot see whether she has";
+        let by_when = self.by_when(until, now, unseen).unwrap_or_default();
+        self.notes.push(format!(
+            "waiting for Alice's message about her leg, which this copy lacks: without it, this \
+             party cannot answer. She sends it again each minute while her `run` goes on, so ask \
+             her to keep it going. {by_when}"
+        ));
+    }
+
+    /// Whether Bob waits for nothing but that message, and it is of no use to wait
+    /// any longer. In v1a, the deadline of his answer ends that. In v1b, he can
+    /// answer for as long as she has not taken the bitcoin back, so it takes both
+    /// [`NO_MORE_WORD`] and [`LISTENS_FOR`]. Nothing of it is journaled: each `run`
+    /// listens anew.
+    pub(super) fn gives_up(&mut self, now: i64) -> bool {
+        let Terms::V1b(agreement) = &self.terms else {
+            return false;
+        };
+        let over = i64::from(agreement.bitcoin.locktime) + NO_MORE_WORD;
+        let gives_up = self.listens.is_some_and(|from| since(from) >= LISTENS_FOR)
+            && self.session().actions() == [Action::Watch(Watch::Peer)]
+            && self.session_time(now) >= over;
+        if gives_up {
+            self.notes.push(
+                "Alice's message about her leg has not come, and she has had the time to take the \
+                 bitcoin back. If her `run` starts again, start this one again too: it listens \
+                 for another hour"
+                    .to_owned(),
+            );
+        }
+        gives_up
+    }
+}

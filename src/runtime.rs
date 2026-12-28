@@ -33,6 +33,7 @@
 //! the search took, so the session refuses a block that is ready only after
 //! its deadline.
 
+pub mod adopt;
 pub mod bump;
 pub mod devnet;
 pub mod funding;
@@ -337,8 +338,8 @@ impl fmt::Display for RuntimeError {
                 out,
                 "{send} was made with the keys of this session, and its journal does not know of \
                  it: this directory is an older copy, or its keys were in a swap before. It must \
-                 not go on. Use the newest copy; section 5 of docs/DEVNET_SWAP.md says what else \
-                 there is to do"
+                 not go on. Use the newest copy. If there is none, Bob can still answer after \
+                 `ptlc-swap adopt`; section 5 of docs/DEVNET_SWAP.md says what else there is to do"
             ),
         }
     }
@@ -448,6 +449,34 @@ pub(crate) fn chain_lets(
         Publish::Unlock { leg, .. } if revealed => chain_time < entry_expiry(terms, leg),
         _ => chain_permits(terms, role, publish, chain_time),
     }
+}
+
+/// The amount, token and call data of the Create of `leg`.
+fn create_call(terms: &Terms, leg: LegId) -> Result<ContractCall, RuntimeError> {
+    let (amount, token, data) = match (terms, leg) {
+        (Terms::V1a(agreement), leg) => {
+            let terms = agreement.leg(leg);
+            let recipient = match leg {
+                LegId::Long => &agreement.bob.account,
+                LegId::Short => &agreement.alice.account,
+            };
+            let lock = (PointType::Bip340, &terms.lock_key[..]);
+            let data = abi::create(terms.expiry, lock.0, lock.1, recipient);
+            (terms.amount, terms.token, data)
+        }
+        (Terms::V1b(agreement), LegId::Short) => {
+            let (nom, recipient) = (&agreement.nom, &agreement.alice.account);
+            let point = PointType::Secp256k1Point;
+            let data = abi::create(nom.expiry, point, &agreement.adaptor, recipient);
+            (nom.amount, nom.token, data)
+        }
+        (Terms::V1b(_), LegId::Long) => return Err(RuntimeError::Keys),
+    };
+    Ok((
+        amount_from_u128(amount),
+        token,
+        data.map_err(RuntimeError::Abi)?,
+    ))
 }
 
 /// When the NoM entry of `leg` expires.
@@ -623,6 +652,9 @@ pub struct Runtime<T: Transport> {
     abort_after: Option<AbortAfter>,
     /// When this process last delivered every journaled message.
     delivered_at: Option<i64>,
+    /// Since when it has listened for the message that a Bob who has adopted his
+    /// Create lacks.
+    listens: Option<Instant>,
     /// Where each watched entry was first seen missing from the contract's
     /// account pool.
     removals: removal::Removals,
@@ -827,6 +859,7 @@ impl<T: Transport> Runtime<T> {
             notes,
             abort_after: None,
             delivered_at: None,
+            listens: None,
             removals: removal::Removals::default(),
             watch,
             unsaved,
@@ -981,6 +1014,7 @@ impl<T: Transport> Runtime<T> {
             payouts_pending,
             loss: false,
         };
+        progress.summary.done |= self.gives_up(now);
         // A finished session needs no node any more.
         if trouble.is_none() && progress.finished() {
             let looked = self.look_at_the_end(now);
@@ -1063,7 +1097,14 @@ impl<T: Transport> Runtime<T> {
                 Ok(changed)
             }
             Action::Publish(publish) => self.publish(publish, now),
-            Action::Watch(Watch::Peer) => self.receive_messages(now),
+            Action::Watch(Watch::Peer) => {
+                let received = self.receive_messages(now)?;
+                // Only after an adoption does he wait for it with funds locked.
+                if !received && self.role() == Role::Bob && self.session().own_entry().is_some() {
+                    self.note_the_wait(now);
+                }
+                Ok(received)
+            }
             Action::Watch(Watch::Entry { leg, id }) => {
                 let entry = self.nodes.nom()?.ptlc_entry(&id)?;
                 // A noted Create must keep its momentum whether or not the
@@ -2469,33 +2510,7 @@ impl<T: Transport> Runtime<T> {
     fn nom_call(&self, publish: Publish) -> Result<ContractCall, RuntimeError> {
         let abi = |result: Result<Vec<u8>, AbiError>| result.map_err(RuntimeError::Abi);
         Ok(match (&self.terms, publish) {
-            (Terms::V1a(agreement), Publish::Create { leg }) => {
-                let terms = agreement.leg(leg);
-                let recipient = match leg {
-                    LegId::Long => agreement.bob.account,
-                    LegId::Short => agreement.alice.account,
-                };
-                (
-                    amount_from_u128(terms.amount),
-                    terms.token,
-                    abi(abi::create(
-                        terms.expiry,
-                        PointType::Bip340,
-                        &terms.lock_key,
-                        &recipient,
-                    ))?,
-                )
-            }
-            (Terms::V1b(agreement), Publish::Create { leg: LegId::Short }) => (
-                amount_from_u128(agreement.nom.amount),
-                agreement.nom.token,
-                abi(abi::create(
-                    agreement.nom.expiry,
-                    PointType::Secp256k1Point,
-                    &agreement.adaptor,
-                    &agreement.alice.account,
-                ))?,
-            ),
+            (terms, Publish::Create { leg }) => create_call(terms, leg)?,
             (
                 terms,
                 Publish::Unlock {
@@ -3487,6 +3502,8 @@ pub(crate) const REDELIVER_AFTER: i64 = 60;
 /// Whether to deliver every journaled message again at `now`, given when
 /// this process last did. `Runtime::new` has just delivered them, so the
 /// first call only starts the interval. A finished session sends nothing.
+/// After a clock that was ahead and is set back, they go out at once, and not
+/// only when it has caught up.
 pub(crate) fn redelivery_due(delivered_at: &mut Option<i64>, now: i64, done: bool) -> bool {
     match *delivered_at {
         _ if done => false,
@@ -3494,7 +3511,7 @@ pub(crate) fn redelivery_due(delivered_at: &mut Option<i64>, now: i64, done: boo
             *delivered_at = Some(now);
             false
         }
-        Some(at) if now - at >= REDELIVER_AFTER => {
+        Some(at) if !(0..REDELIVER_AFTER).contains(&(now - at)) => {
             *delivered_at = Some(now);
             true
         }

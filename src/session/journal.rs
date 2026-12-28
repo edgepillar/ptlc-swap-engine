@@ -388,6 +388,25 @@ impl Effects {
                     }
                 }
             }
+            Event::Adopted {
+                intent,
+                hash,
+                signed,
+            } => match self.prepared.iter_mut().find(|send| send.intent == *intent) {
+                Some(send) => {
+                    let bytes = std::mem::replace(&mut send.signed, signed.clone());
+                    let old = std::mem::replace(&mut send.hash, *hash);
+                    send.earlier.push((old, bytes));
+                }
+                None => self.prepared.push(PreparedSend {
+                    intent: *intent,
+                    hash: *hash,
+                    signed: signed.clone(),
+                    confirmed: false,
+                    prepared_at: now,
+                    earlier: Vec::new(),
+                }),
+            },
             Event::Restored { intent, hash } => {
                 for send in &mut self.prepared {
                     if send.intent == *intent

@@ -979,6 +979,19 @@ impl Bob {
                     _ => Err(Fault::Unexpected),
                 }
             }
+            Event::Adopted {
+                intent: Intent::CreateShort,
+                hash,
+                ..
+            } => {
+                self.nom.adopt(*hash)?;
+                // As in v1a: a wrong clock may have closed what is open.
+                self.fund_closed = false;
+                self.reclaim_open = false;
+                self.reclaim_anyway = false;
+                self.latch(now);
+                Ok(())
+            }
             Event::Restored { intent, hash } => match intent {
                 Intent::CreateShort => self.nom.restore_create(*hash),
                 Intent::ReclaimShort => self.nom.reclaim.restore(*hash),
@@ -1037,9 +1050,11 @@ impl Bob {
                 // spend of the bitcoin is final, nothing depends on it any more.
                 let required = self.agreement.bitcoin.confirmations;
                 let over = self.output.settled(required).is_some() && self.is_made_unseen();
+                // Nor can he look for one while he lacks her funding.
+                let blind = self.offer.is_none() && self.is_made_unseen();
                 if self.nom.presence == Presence::Unseen
                     && entry.is_none()
-                    && (self.unlock_in_time() || over)
+                    && (self.unlock_in_time() || over || blind)
                 {
                     self.nom.presence = Presence::Gone;
                 }
@@ -1132,6 +1147,11 @@ impl Bob {
         let Some(id) = self.nom.create.hash else {
             return Err(Fault::Unrequested);
         };
+        // An adopted Create can be older than what he knows of Alice's funding.
+        // He reads the Unlock again once he has her message.
+        if self.offer.is_none() {
+            return Ok(());
+        }
         if self.unlocks.update(hash, confirmed_at)?
             || !self.unlocks.wants(confirmed_at, self.agreement.nom.expiry)
         {
@@ -1172,7 +1192,8 @@ impl Bob {
     /// See [`super::Session::awaits_unlock`].
     pub(super) fn awaits_unlock(&self, is_missing: bool) -> Option<Awaited> {
         let settled = self.output.settled(self.agreement.bitcoin.confirmations);
-        (self.nom.may_be_taken(self.agreement.nom.expiry)
+        (self.offer.is_some()
+            && self.nom.may_be_taken(self.agreement.nom.expiry)
             && self.alice_signature.is_none()
             && settled.is_none())
         .then(|| Awaited {
@@ -1229,7 +1250,9 @@ impl Bob {
         match self.nom.presence {
             Presence::Unseen => self.nom.create_actions(LegId::Short, expiry, id, &mut out),
             Presence::Live => {
-                if !self.nom_funded_sent && !self.nom.fault {
+                // An honest Alice unlocks his entry then, so he must be able to
+                // answer. Another one needs no message to do it.
+                if !self.nom_funded_sent && !self.nom.fault && self.offer.is_some() {
                     out.push(Action::Send(Draft::NomFunded { entry_id: id }));
                 }
                 out.push(Action::Watch(Watch::Entry {
@@ -1242,11 +1265,21 @@ impl Bob {
         let reclaimed = self.nom.reclaim_executed == Some(true);
         let required = self.agreement.bitcoin.confirmations;
         let settled = self.output.settled(required);
+        // He funds only once he has seen her funding. If he has adopted his
+        // Create, her message comes again: she sends it each minute.
+        if self.offer.is_none()
+            && self.offer_fault.is_none()
+            && !reclaimed
+            && !self.nom.refused(expiry)
+        {
+            out.push(Action::Watch(Watch::Peer));
+        }
         // While Alice's refund is not final, `t` can still win the bitcoin.
         // Bob watches from his Create on: Alice can unlock the entry as soon
         // as she sees it on chain, before his watch reports it live and
         // before his NomFunded.
-        let wants_t = self.alice_signature.is_none()
+        let wants_t = self.offer.is_some()
+            && self.alice_signature.is_none()
             && settled.is_none()
             && !reclaimed
             && !self.nom.refused(expiry);

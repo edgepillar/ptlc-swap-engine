@@ -398,7 +398,7 @@
   {
    "id": "B24 an entry never seen that ends with no refund",
    "file": "src/session/v1b.rs",
-   "old": "                    && (self.unlock_in_time() || over)\n",
+   "old": "                    && (self.unlock_in_time() || over || blind)\n",
    "new": "                    && (self.unlock_in_time() || false && over)\n"
   },
   {
