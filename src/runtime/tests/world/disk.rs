@@ -143,3 +143,44 @@ fn whole_swaps_with_disks_that_are_full() {
     sweep(v1a, name, 12);
     sweep(v1b, name, 6);
 }
+
+/// Disks fill up, and again and again a party's clock is off for a while, by
+/// minutes or by a day.
+fn with_wrong_clocks(plan: Plan) -> Plan {
+    let mut plan = with_full_disks(plan);
+    let seed = plan.terms.digest()[..8].try_into().unwrap();
+    let mut rng = Rng::new(u64::from_be_bytes(seed));
+    for role in PARTIES {
+        let mut at = 1_000 * START;
+        loop {
+            at += rng.range(1_000, 30 * MINUTE);
+            let most = [MINUTE / 2, 5 * MINUTE, 20 * MINUTE][rng.range(0, 2) as usize];
+            let ends = at + rng.range(1_000, most);
+            // At the end of the world, the clocks are right.
+            if ends > 1_000 * plan.end - 60 * MINUTE {
+                break;
+            }
+            let off = match rng.range(0, 3) {
+                0 => rng.range(100, 900),
+                1 => rng.range(900, 7_200),
+                2 => rng.range(7_200, 100_000),
+                _ => -rng.range(100, 20_000),
+            };
+            plan.clocks.push((at, ends, role, off));
+            at = ends;
+        }
+    }
+    plan
+}
+
+/// The same, with clocks that are wrong as well: the session takes the time for
+/// each event from both, also for one that could not be written.
+/// `PTLC_WORLD_CLOCK_RUNS` says how many of each profile.
+#[test]
+fn whole_swaps_with_clocks_that_are_wrong() {
+    let name = "PTLC_WORLD_CLOCK_RUNS";
+    let v1a = |seed, story| v1a::swap_with(seed, story, with_wrong_clocks);
+    let v1b = |seed, story| v1b::swap_with(seed, story, with_wrong_clocks);
+    sweep(v1a, name, 40);
+    sweep(v1b, name, 6);
+}
