@@ -752,6 +752,7 @@ impl Core {
             "fundrawtransaction",
             "lockunspent",
             "gettransaction",
+            "listtransactions",
         ];
         if wallet.contains(&method) && !self.loaded {
             let reason = "Requested wallet does not exist or is not loaded";
@@ -954,6 +955,43 @@ impl Core {
                 let others = others.map(|other| other.compute_txid().to_string());
                 let others: Vec<_> = others.filter(|other| *other != text(0)).collect();
                 json!({"hex": serialize_hex(tx), "walletconflicts": others})
+            }
+            // One entry for each output, the last block's last.
+            "listtransactions" => {
+                let network: bitcoin::Network = self.chain.parse().unwrap();
+                let spent = |coin: &OutPoint| {
+                    let mut mined = self.blocks.iter().flat_map(|block| &block.txdata);
+                    mined.any(|tx| tx.input.iter().any(|input| input.previous_output == *coin))
+                };
+                let depth = |tx: &Transaction| {
+                    let txid = tx.compute_txid();
+                    let at = self.blocks.iter().rposition(|block| {
+                        block
+                            .txdata
+                            .iter()
+                            .any(|other| other.compute_txid() == txid)
+                    });
+                    match at {
+                        Some(at) => (height - at) as i64,
+                        // A block has another transaction in its place.
+                        None if tx.input.iter().any(|input| spent(&input.previous_output)) => -1,
+                        // It waits in the mempool, or is in neither.
+                        None => 0,
+                    }
+                };
+                let mut own: Vec<_> = self.wallet_transactions.values().collect();
+                own.sort_by_key(|tx| std::cmp::Reverse(depth(tx).max(0)));
+                let entries = own.into_iter().flat_map(|tx| {
+                    let (txid, confirmations) = (tx.compute_txid().to_string(), depth(tx));
+                    tx.output.iter().map(move |output| {
+                        let script = &output.script_pubkey;
+                        let address = bitcoin::Address::from_script(script, network);
+                        json!({"category": "send", "txid": txid, "abandoned": false,
+                            "address": address.map(|address| address.to_string()).ok(),
+                            "confirmations": confirmations})
+                    })
+                });
+                json!(entries.collect::<Vec<_>>())
             }
             other => panic!("no answer for {other}"),
         })

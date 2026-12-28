@@ -104,6 +104,8 @@ fn a_further_node_that_refuses_a_block_twice_is_noted() {
     let mut run = quiet(false, Role::Alice);
     let world = Rc::clone(&run.world);
     world.borrow_mut().more = More::Refuses(0);
+    // The block waits for long enough to be given twice.
+    lose_the_pillars(&run, Role::Alice, MINUTE);
     assert!(run.until(|_| world.borrow().asked > 2));
     let refused = format!("{NOTE}NoM RPC error -32601: not here");
     assert!(!run.noted(Role::Alice, &refused));

@@ -1438,6 +1438,8 @@ impl Nom {
                 let account = as_bech32(asked["address"].as_str().unwrap(), "z").unwrap();
                 let to = as_bech32(asked["toAddress"].as_str().unwrap(), "z").unwrap();
                 let data = decode64(asked["data"].as_str().unwrap()).unwrap();
+                // What a call says is not out before its block is.
+                assert!(data.iter().skip(4).all(|byte| *byte == 0), "{data:?}");
                 let base = base_plasma(asked["blockType"].as_u64().unwrap(), &to, &data);
                 let fused = self.fused.get(&account).copied().unwrap_or(0);
                 let head = at.head();

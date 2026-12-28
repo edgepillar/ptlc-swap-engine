@@ -8,20 +8,20 @@
   {
    "id": "SK1 an Unlock that the node hides goes unsaid",
    "file": "src/runtime/seek.rs",
-   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
-   "new": "        if !awaited.gone && since(from) >= PATIENCE {\n"
+   "old": "        if gone || since(from) >= PATIENCE {\n",
+   "new": "        if !gone && since(from) >= PATIENCE {\n"
   },
   {
    "id": "SK2 a node that is down for long goes unsaid",
    "file": "src/runtime/seek.rs",
-   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
-   "new": "        if awaited.gone {\n"
+   "old": "        if gone || since(from) >= PATIENCE {\n",
+   "new": "        if gone {\n"
   },
   {
    "id": "SK3 a short stop of the node told at once",
    "file": "src/runtime/seek.rs",
-   "old": "        if awaited.gone || since(from) >= PATIENCE {\n",
-   "new": "        if awaited.gone || since(from) >= Duration::ZERO {\n"
+   "old": "        if gone || since(from) >= PATIENCE {\n",
+   "new": "        if gone || since(from) >= Duration::ZERO {\n"
   },
   {
    "id": "SK4 an entry that Bob never saw goes unsaid",

@@ -30,6 +30,15 @@ use crate::{
     },
 };
 
+/// The address of the output that locks Alice's bitcoin.
+pub(super) fn funding_address(agreement: &BitcoinAgreement) -> Result<String, RuntimeError> {
+    let script = agreement.contract().commitment().script_pubkey();
+    let script = bitcoin::Script::from_bytes(&script);
+    let network = agreement.bitcoin.network.network();
+    let address = bitcoin::Address::from_script(script, network);
+    Ok(address.map_err(|_| RuntimeError::Network)?.to_string())
+}
+
 /// Whether nobody can change the txid of a signed transaction: every input
 /// has its signature in the witness, which the txid does not cover.
 fn keeps_its_txid(transaction: &[u8]) -> bool {
@@ -199,14 +208,9 @@ impl<T: Transport> Runtime<T> {
         &self,
         agreement: &BitcoinAgreement,
     ) -> Result<Vec<u8>, RuntimeError> {
-        let script = agreement.contract().commitment().script_pubkey();
-        let address = bitcoin::Address::from_script(
-            bitcoin::Script::from_bytes(&script),
-            agreement.bitcoin.network.network(),
-        )
-        .map_err(|_| RuntimeError::Network)?;
+        let address = funding_address(agreement)?;
         let node = self.nodes.bitcoin()?;
-        let funding = node.fund_address(&address.to_string(), agreement.bitcoin.amount_sat)?;
+        let funding = node.fund_address(&address, agreement.bitcoin.amount_sat)?;
         self.review_funding(agreement, &funding)?;
         Ok(funding)
     }

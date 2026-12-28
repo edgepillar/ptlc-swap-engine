@@ -278,6 +278,42 @@ fn bob_reads_that_his_node_may_hide_an_unlock() {
     }
 }
 
+/// Bob comes back after Alice has taken his entry. His node shows him that, and
+/// stops before it shows her Unlock. It does once it is back, so he reads of
+/// nothing that it would hide.
+#[test]
+fn a_short_stop_after_the_entry_is_gone_hides_nothing() {
+    for v1b in [false, true] {
+        let mut run = quiet(v1b);
+        let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
+        assert!(run.until(|run| run.noted(Role::Bob, told)));
+        let accounts = places(&run).to_vec();
+        {
+            let mut world = run.world.borrow_mut();
+            world.hides = Some((Role::Bob, accounts));
+            run.processes[1].next = world.now() + 3 * MINUTE;
+        }
+        let missing = |run: &Run| {
+            let bob = run.processes[1].runtime.as_ref();
+            bob.is_some_and(|bob| bob.search.missing)
+        };
+        assert!(run.until(missing));
+        {
+            let mut world = run.world.borrow_mut();
+            let now = world.now();
+            world.hides = None;
+            let fault = Fault::NodeStops(Role::Bob);
+            world.faults.push((now, now + 40_000, fault, false));
+            world.catch_up();
+        }
+        run.go();
+        assert_eq!(ended(&run, Role::Bob), SETTLED, "{v1b}");
+        for note in [NOTE, BEHIND] {
+            assert!(!run.noted(Role::Bob, note), "{v1b} {note}");
+        }
+    }
+}
+
 /// Someone copies Alice's Unlock while hers waits, and theirs gets in first. Her
 /// session takes the entry for reclaimed, and she has its tokens all the same. She
 /// sees that also from a node that shows no send with its receive.

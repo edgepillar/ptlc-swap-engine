@@ -21,7 +21,7 @@ pub(super) const SPLIT: i64 = 150;
 pub(super) const CALM: i64 = 200;
 pub(super) const SKEW: i64 = 20;
 
-fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> Agreement {
+pub(super) fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> Agreement {
     let [alice, bob] = keys.map(Keystore::card);
     let party = |card: &crate::runtime::keystore::Card| crate::session::agreement::Party {
         identity: card.identity,
