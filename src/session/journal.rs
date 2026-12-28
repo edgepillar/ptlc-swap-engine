@@ -392,21 +392,29 @@ impl Effects {
                 intent,
                 hash,
                 signed,
-            } => match self.prepared.iter_mut().find(|send| send.intent == *intent) {
-                Some(send) => {
-                    let bytes = std::mem::replace(&mut send.signed, signed.clone());
-                    let old = std::mem::replace(&mut send.hash, *hash);
-                    send.earlier.push((old, bytes));
+            } => {
+                // Bob locks only once he has accepted. A message's number is its
+                // place among those that were sent, and a mailbox takes no other
+                // one with a number that it has seen.
+                if self.sent.is_empty() {
+                    self.sent.push(Body::Accept);
                 }
-                None => self.prepared.push(PreparedSend {
-                    intent: *intent,
-                    hash: *hash,
-                    signed: signed.clone(),
-                    confirmed: false,
-                    prepared_at: now,
-                    earlier: Vec::new(),
-                }),
-            },
+                match self.prepared.iter_mut().find(|send| send.intent == *intent) {
+                    Some(send) => {
+                        let bytes = std::mem::replace(&mut send.signed, signed.clone());
+                        let old = std::mem::replace(&mut send.hash, *hash);
+                        send.earlier.push((old, bytes));
+                    }
+                    None => self.prepared.push(PreparedSend {
+                        intent: *intent,
+                        hash: *hash,
+                        signed: signed.clone(),
+                        confirmed: false,
+                        prepared_at: now,
+                        earlier: Vec::new(),
+                    }),
+                }
+            }
             Event::Restored { intent, hash } => {
                 for send in &mut self.prepared {
                     if send.intent == *intent
