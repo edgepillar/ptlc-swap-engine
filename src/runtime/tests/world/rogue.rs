@@ -1471,7 +1471,7 @@ fn tell_one_bitcoin_swap_with_a_rogue() {
     println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
 }
 
-fn p2tr(key: &[u8; 32]) -> ScriptBuf {
+pub(super) fn p2tr(key: &[u8; 32]) -> ScriptBuf {
     let mut script = vec![0x51, 32];
     script.extend(key);
     ScriptBuf::from_bytes(script)

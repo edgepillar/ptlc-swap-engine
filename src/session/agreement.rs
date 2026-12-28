@@ -791,6 +791,14 @@ impl Terms {
         }
     }
 
+    /// By how much the local clock and the chain's may differ, in seconds.
+    pub fn skew(&self) -> i64 {
+        seconds(match self {
+            Self::V1a(agreement) => agreement.timing.skew,
+            Self::V1b(agreement) => agreement.timing.skew,
+        })
+    }
+
     /// How far a node's newest momentum can lie behind the local clock while
     /// the node follows its chain: a send is confirmed within `confirm`
     /// seconds, so a momentum comes at least that often, and the two clocks

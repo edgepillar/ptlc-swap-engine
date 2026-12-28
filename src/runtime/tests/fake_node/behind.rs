@@ -56,6 +56,37 @@ fn a_first_unlock_waits_for_a_node_that_follows_the_chain() {
     }
 }
 
+/// Her clock is past her deadline, and the chain's newest momentum is not. The
+/// session goes by the chain then, and would still let her show `t`. The Unlock
+/// could come too late. A journaled one stays back too.
+#[test]
+fn no_first_unlock_goes_out_once_her_own_clock_is_past_the_deadline() {
+    for journaled in [false, true] {
+        let swap = swap();
+        alice_may_unlock(&swap);
+        if journaled {
+            prepared_unlock(&swap);
+        }
+        let terms = Terms::V1b(swap.agreement.clone());
+        let deadline = swap.agreement.alice_unlock_deadline();
+        let age = terms.skew() + 1;
+        assert!(age < terms.momentum_lag());
+        let mut alice = swap.start(Role::Alice).unwrap();
+        behind(&swap.node, deadline, age);
+        alice.round(deadline).unwrap();
+        let why = "holding UnlockShort: it reveals `t`, and the local clock";
+        assert!(noted(&mut alice, why), "{journaled}");
+        assert!(!alice.session().revealed());
+        assert_eq!(forget(&swap), 0);
+
+        // The clock was a second ahead, and has been set right.
+        behind(&swap.node, deadline - 1, age);
+        alice.round(deadline - 1).unwrap();
+        assert!(alice.session().revealed(), "{:?}", alice.take_notes());
+        assert_eq!(forget(&swap), 1);
+    }
+}
+
 /// The momentum ages while the node takes its time to answer. That counts
 /// when the round reads it, and again once the block is built: no first
 /// Unlock goes out over a momentum that is too old by then, and no Create.
@@ -279,6 +310,12 @@ fn a_reclaim_waits_only_for_the_expiry_on_the_node() {
     let age = 10 * bob.terms.momentum_lag();
     let late = swap.agreement.nom.expiry + age;
     behind(&swap.node, late, age + 1);
+    let _ = bob.round(late);
+    assert!(!noted(&mut bob, "ReclaimShort"));
+    assert_eq!(swap.contract_sends(), before);
+    // The session of an earlier version went by the local clock alone, and has
+    // written down that the entry has expired.
+    bob.journal.record(&Event::Tick, late).unwrap();
     let _ = bob.round(late);
     assert!(noted(&mut bob, "holding ReclaimShort"));
     assert_eq!(swap.contract_sends(), before);

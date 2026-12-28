@@ -13,6 +13,7 @@
 
 mod bitcoin;
 mod by_hand;
+mod clocks;
 mod contract;
 mod further;
 mod hung;
@@ -1437,8 +1438,10 @@ impl Run {
             };
             {
                 let mut world = self.world.borrow_mut();
-                let wait = self.processes[role as usize].next - world.now();
-                world.pass(wait);
+                // One that stays away for good is not waited for.
+                let next = self.processes[role as usize].next.min(end + 1);
+                let wait = next - world.now();
+                world.pass(wait.max(0));
                 if world.now() > end {
                     return false;
                 }

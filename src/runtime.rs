@@ -47,6 +47,7 @@ mod removal;
 mod seek;
 pub mod spread;
 pub mod tcp;
+mod time;
 mod trial;
 
 use std::{
@@ -566,6 +567,11 @@ pub struct Runtime<T: Transport> {
     way: trial::Way,
     /// The search for a lock that the journal does not know.
     look: older::Look,
+    /// What the chain says of the time.
+    chain_time: time::ChainTime,
+    /// When this process prepared its claim or refund of bitcoin, by the local
+    /// clock. The journal has the session's time, which can be far behind.
+    spend_prepared: Option<i64>,
     /// More NoM nodes that get this party's blocks.
     further: Vec<spread::Further>,
     /// The wallet's change output that this run's bump children pay.
@@ -766,6 +772,7 @@ impl<T: Transport> Runtime<T> {
             loaded => (loaded?, false),
         };
         let way = trial::Way::new(journal.prepared_sends())?;
+        let chain_time = time::ChainTime::new(journal.last_time());
         let mut runtime = Self {
             journal,
             terms,
@@ -783,6 +790,8 @@ impl<T: Transport> Runtime<T> {
             search: seek::Search::default(),
             way,
             look: older::Look::default(),
+            chain_time,
+            spend_prepared: None,
             further: Vec::new(),
             bump_output: None,
             climb: None,
@@ -852,6 +861,7 @@ impl<T: Transport> Runtime<T> {
     }
 
     fn record(&mut self, event: Event, now: i64) -> Result<bool, RuntimeError> {
+        let now = self.session_time(now);
         let changed = self.journal.record(&event, now)?;
         if changed {
             self.written += 1;
@@ -890,6 +900,7 @@ impl<T: Transport> Runtime<T> {
         self.round_started = clock();
         self.nodes.begin_round();
         self.work_left = self.work_budget;
+        self.read_the_chain_s_time(now);
         self.record(Event::Tick, now)?;
         self.look_at_the_start(now)?;
         // A node error, or a block without plasma, fails one action. The
@@ -1413,7 +1424,7 @@ impl<T: Transport> Runtime<T> {
             .prepared_sends()
             .iter()
             .find(|send| send.intent == intent && send.hash == *txid)
-            .map(|send| send.prepared_at)
+            .map(|send| self.spend_prepared.unwrap_or(send.prepared_at))
         else {
             return Ok(());
         };
@@ -1995,7 +2006,7 @@ impl<T: Transport> Runtime<T> {
                 ));
                 return Ok(false);
             }
-            if let Some(reason) = self.keeps_t_back(intent, chain_time, now) {
+            if let Some(reason) = self.keeps_t_back(publish, chain_time, now) {
                 self.notes.push(format!("holding {intent:?}: {reason}"));
                 return Ok(false);
             }
@@ -2504,6 +2515,9 @@ impl<T: Transport> Runtime<T> {
             }
             recorded => recorded?,
         };
+        if intent != Intent::FundBitcoin {
+            self.spend_prepared = Some(now);
+        }
         self.notes.push(format!(
             "prepared {intent:?} {}",
             <bitcoin::Txid as bitcoin::hashes::Hash>::from_byte_array(txid)
@@ -2659,7 +2673,7 @@ impl<T: Transport> Runtime<T> {
         let head = self.nodes.nom()?.frontier_momentum()?;
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
         if self.chain_lets(publish, chain_time) {
-            return Ok(self.keeps_t_back(publish.intent(), chain_time, now));
+            return Ok(self.keeps_t_back(publish, chain_time, now));
         }
         Ok(Some(
             "the chain passed its deadline while the block was being built".to_owned(),
@@ -2668,14 +2682,19 @@ impl<T: Transport> Runtime<T> {
 
     /// Why Alice's Unlock waits, if it does, with a node whose newest
     /// momentum is from `chain_time`. It reveals `t`, and has to be
-    /// confirmed before the expiry. Once `t` is out, nothing is left to keep
+    /// confirmed before the expiry. So her deadline must not have passed by
+    /// either clock: the session goes by the one that is behind
+    /// ([`Runtime::session_time`]). Once `t` is out, nothing is left to keep
     /// back. A slow round counts: the momentum has aged in it.
-    fn keeps_t_back(&self, intent: Intent, chain_time: i64, now: i64) -> Option<String> {
+    fn keeps_t_back(&self, publish: Publish, chain_time: i64, now: i64) -> Option<String> {
+        if publish.intent() != Intent::UnlockShort || self.session().revealed() {
+            return None;
+        }
         let at = later(now, self.round_started);
-        let waits = intent == Intent::UnlockShort
-            && !self.session().revealed()
-            && !nodes::follows(&self.terms, chain_time, at);
-        waits.then(|| {
+        if !self.chain_lets(publish, at) {
+            return Some("it reveals `t`, and the local clock is past its deadline".to_owned());
+        }
+        (!nodes::follows(&self.terms, chain_time, at)).then(|| {
             format!(
                 "it reveals `t`, and the NoM node may not follow the chain: its newest momentum is {} s old",
                 at.saturating_sub(chain_time)
