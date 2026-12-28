@@ -121,7 +121,8 @@ fn by_hand(
     let journal = SessionJournal::open(folder).unwrap();
     let keys = Keystore::open(folder).unwrap();
     let funding = funding.map(Txid::to_byte_array);
-    refund_by_hand(&journal, &keys, &swap.bitcoin(), funding, fee).map(Txid::from_byte_array)
+    let session = journal.session();
+    refund_by_hand(session, &keys, &swap.bitcoin(), funding, fee).map(Txid::from_byte_array)
 }
 
 /// The wallet locks the coins that it chooses. A funding that fails gives
@@ -469,6 +470,46 @@ fn a_refund_by_hand_takes_the_session_s_own_funding() {
     let _ = alice.round(20_000);
     let sent: Vec<Txid> = alice.core().mempool.keys().copied().collect();
     assert_eq!(sent, [by_hand]);
+}
+
+/// The end of her journal is damaged, so `run` refuses it. Its beginning has the
+/// agreement, and her keys are there: she takes her bitcoin back by hand, out of
+/// the funding that the journal still names or that she names.
+#[test]
+fn a_refund_by_hand_works_from_a_damaged_journal() {
+    for named in [false, true] {
+        let mut alice = Funder::new(|_| ());
+        let folder = alice.swap.folders[Role::Alice as usize].clone();
+        let journal = folder.join("session-v1.journal");
+        let before = std::fs::read(&journal).unwrap().len();
+        alice.round(0).unwrap();
+        let at = alice.at;
+        alice.core().mine(at + 60);
+        alice.pass_the_locktime();
+        let _ = alice.round(20_000);
+        alice.alice = None;
+        alice.core().mempool.clear();
+        // Either the last event is damaged, or the funding itself.
+        let mut bytes = std::fs::read(&journal).unwrap();
+        let position = if named { before + 40 } else { bytes.len() - 1 };
+        bytes[position] ^= 1;
+        std::fs::write(&journal, bytes).unwrap();
+        assert!(SessionJournal::open(&folder).is_err());
+        let session = SessionJournal::beginning(&folder).unwrap();
+        let keys = Keystore::open(&folder).unwrap();
+        let node = alice.swap.bitcoin();
+        let refund = |funding| refund_by_hand(&session, &keys, &node, funding, None);
+        let own = refund(None);
+        if named {
+            assert!(matches!(own, Err(RefundError::NoFunding)));
+            refund(Some(alice.swap.txid)).unwrap();
+        } else {
+            own.unwrap();
+        }
+        let core = alice.core();
+        let spent = core.mempool.values().next().unwrap().input[0].previous_output;
+        assert_eq!(spent.txid, Txid::from_byte_array(alice.swap.txid));
+    }
 }
 
 /// Alice has nothing left but a copy of her directory from before the

@@ -23,8 +23,8 @@ use crate::{
     btc::{BitcoinClient, BitcoinRpcError, FeeLimit, txid_text},
     nom::Hash,
     session::{
+        Session,
         agreement::{BitcoinAgreement, Terms},
-        journal::SessionJournal,
         status::utc,
         v1b::{self, BitcoinError},
     },
@@ -120,20 +120,21 @@ impl<E: Into<RuntimeError>> From<E> for RefundError {
 /// agreement says. Returns its txid. A later call with a higher fee replaces
 /// it while it waits.
 ///
-/// Her session does not learn of it.
+/// Her session does not learn of it. An older one will do, and so does what the
+/// beginning of a damaged journal says: only she can take what is locked there.
 pub fn refund_by_hand(
-    journal: &SessionJournal,
+    session: &Session,
     keys: &Keystore,
     node: &BitcoinClient,
     funding: Option<Hash>,
     fee_sat: Option<u64>,
 ) -> Result<Hash, RefundError> {
     use bitcoin::hashes::Hash as _;
-    let terms = journal.session().terms();
+    let terms = session.terms();
     let Terms::V1b(mut agreement) = terms.clone() else {
         return Err(RefundError::NotAlice);
     };
-    if journal.session().role() != crate::session::Role::Alice {
+    if session.role() != crate::session::Role::Alice {
         return Err(RefundError::NotAlice);
     }
     nodes::check_bitcoin(&terms, Some(node), false)?;
@@ -146,8 +147,7 @@ pub fn refund_by_hand(
                 .flatten()
                 .ok_or(RefundError::Unknown(txid))?,
         },
-        None => journal
-            .session()
+        None => session
             .bitcoin_funding()
             .ok_or(RefundError::NoFunding)?
             .to_vec(),

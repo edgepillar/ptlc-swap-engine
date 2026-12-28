@@ -49,7 +49,7 @@
   {
    "id": "FU12 a refund by hand for Bob",
    "file": "src/runtime/funding.rs",
-   "old": "if journal.session().role() != crate::session::Role::Alice {",
+   "old": "if session.role() != crate::session::Role::Alice {",
    "new": "if false {"
   },
   {
