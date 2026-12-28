@@ -1295,7 +1295,8 @@ fn a_hold_that_could_not_be_written_comes_before_the_next_event() {
     crate::simulated::fill_the_disk(true);
     let held = alice.reorganized("a momentum moved".to_owned());
     assert!(matches!(held, Err(RuntimeError::ChainWatchFile(_))));
-    assert!(alice.goes_on_after(&held.unwrap_err()));
+    let held = held.unwrap_err();
+    assert!(alice.goes_on_after(&held) && held.is_of_the_disk());
     assert!(alice.watch.reorganized.is_some() && noted().reorganized.is_none());
     let late = swap.agreement.alice_unlock_deadline();
     let ticked = alice.record(Event::Tick, at);

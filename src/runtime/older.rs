@@ -122,9 +122,8 @@ impl<T: Transport> Runtime<T> {
             let hash = hex::encode(&block.hash);
             return Err(RuntimeError::OlderCopy(format!("block {hash}")));
         }
-        if let (Terms::V1b(agreement), Role::Alice) = (&self.terms, self.role())
-            && !self.at_stake()
-        {
+        // Nobody looks once the journal has her funding, which this would find.
+        if let (Terms::V1b(agreement), Role::Alice) = (&self.terms, self.role()) {
             let node = self.nodes.bitcoin()?;
             if let Some(txid) = node.wallet_payment(&funding_address(agreement)?)? {
                 let txid = txid_text(&txid);

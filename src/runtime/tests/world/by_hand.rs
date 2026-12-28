@@ -11,6 +11,7 @@ use crate::{
         abi::{self, PointType},
         amount_from_u128,
         block::Template,
+        client::NomError,
     },
     runtime::reclaim::{ReclaimError, Step, reclaim_by_hand},
 };
@@ -47,7 +48,7 @@ impl ByHand {
     }
 
     fn step(&self) -> Result<Step, ReclaimError> {
-        reclaim_by_hand(None, &self.keys, &self.node, &self.entry)
+        self.step_of(&self.entry)
     }
 
     /// Let so many seconds pass on the chain.
@@ -61,15 +62,44 @@ impl ByHand {
         self.pass(entry.expiration_time - now + 20);
     }
 
+    /// The time of the chain.
+    fn time(&self) -> i64 {
+        self.node.frontier_momentum().unwrap().timestamp as i64
+    }
+
+    /// Let the chain get to this time, which is that of a momentum.
+    fn get_to(&self, time: i64) {
+        while self.time() < time {
+            self.pass(1);
+        }
+        assert_eq!(self.time(), time);
+    }
+
+    /// Lock some of the account's tokens until `expiry` with a point whose scalar
+    /// it knows, for `to`. The contract can `keep` the entry from the account too.
+    fn locks(&self, expiry: i64, to: Address, keep: bool) -> Hash {
+        let call = contract::Call::Create {
+            expiry,
+            lock: POINT.lock(),
+            destination: to,
+            reclaim: keep.then(|| contract::Key { kind: 1, ..POINT }.lock()),
+        };
+        self.other(PTLC_CONTRACT, 5, call.data())
+    }
+
+    fn step_of(&self, id: &Hash) -> Result<Step, ReclaimError> {
+        reclaim_by_hand(None, &self.keys, &self.node, id)
+    }
+
     /// What each step came to until the account has the tokens, ten seconds
-    /// apart. A node that does not answer is asked again.
+    /// apart. A node that does not answer is asked again. It refuses nothing.
     fn to_the_end(&self) -> Vec<Step> {
         let mut steps = Vec::new();
         for _ in 0..60 {
             match self.step() {
                 Ok(Step::Done) => return steps,
                 Ok(step) => steps.push(step),
-                Err(ReclaimError::Runtime(error)) if error.fails_one_action() => (),
+                Err(ReclaimError::Runtime(RuntimeError::Chain(NomError::Http(_)))) => (),
                 Err(error) => panic!("{error} after {steps:?}"),
             }
             self.pass(10);
@@ -94,6 +124,11 @@ impl ByHand {
         [ZNN, QSR].map(|token| world.nom.change(&self.account, token))
     }
 }
+
+const POINT: contract::Key = contract::Key {
+    kind: 2,
+    secret: [7; 32],
+};
 
 fn sent(steps: &[Step]) -> (usize, usize) {
     let count = |is: fn(&&Step) -> bool| steps.iter().filter(is).count();
@@ -323,21 +358,72 @@ fn a_node_that_is_behind_does_not_say_that_the_entry_is_gone() {
 #[test]
 fn an_entry_that_the_contract_keeps_is_left_alone() {
     let party = ByHand::new(false, Role::Bob);
-    let expiry = party.run.world.borrow().now() / 1_000 + 60;
-    let (kind, secret) = (1, [7; 32]);
-    let lock = contract::Key { kind, secret }.lock();
-    let call = contract::Call::Create {
-        expiry,
-        lock: lock.clone(),
-        destination: party.account,
-        reclaim: Some(lock),
-    };
-    let entry = party.other(PTLC_CONTRACT, 5, call.data());
+    let entry = party.locks(party.time() + 60, party.account, true);
     party.pass(120);
-    let step = || reclaim_by_hand(None, &party.keys, &party.node, &entry);
-    assert!(matches!(step(), Ok(Step::Reclaims(_))));
+    assert!(matches!(party.step_of(&entry), Ok(Step::Reclaims(_))));
     party.pass(60);
-    assert!(matches!(step(), Err(ReclaimError::Refused)));
+    assert!(matches!(party.step_of(&entry), Err(ReclaimError::Refused)));
+}
+
+/// The contract pays a Reclaim in the momentum whose time is the expiry. So one
+/// goes out from then on, and one that came then was not too early.
+#[test]
+fn an_entry_can_be_taken_back_from_its_very_expiry_on() {
+    let party = ByHand::new(false, Role::Bob);
+    let expiry = party.time() + 60;
+    let entry = party.locks(expiry, party.account, false);
+    party.get_to(expiry - 10);
+    let early = party.step_of(&entry);
+    assert!(matches!(early, Err(ReclaimError::TooEarly(..))));
+    party.get_to(expiry);
+    assert!(matches!(party.step_of(&entry), Ok(Step::Reclaims(_))));
+
+    let party = ByHand::new(false, Role::Bob);
+    let expiry = party.time() + 60;
+    let entry = party.locks(expiry, party.account, true);
+    party.get_to(expiry - 10);
+    let reclaim = party.other(PTLC_CONTRACT, 0, abi::reclaim(&entry));
+    party.get_to(expiry + 20);
+    let taken = party.node.account_block(&reclaim).unwrap().unwrap();
+    assert_eq!(taken.confirmation.unwrap().momentum_timestamp, expiry);
+    assert!(matches!(party.step_of(&entry), Err(ReclaimError::Refused)));
+}
+
+/// The account has two entries, and has taken one back. That says nothing about
+/// the other.
+#[test]
+fn each_entry_is_taken_back_for_itself() {
+    let party = ByHand::new(false, Role::Bob);
+    let had = party.change();
+    let entry = party.locks(party.time() + 60, party.account, false);
+    party.pass_the_expiry();
+    for (id, left) in [(entry, had), (party.entry, [0, 0])] {
+        let mut steps = Vec::new();
+        while steps.last() != Some(&Step::Done) {
+            assert!(steps.len() < 60, "{steps:?}");
+            steps.push(party.step_of(&id).unwrap());
+            party.pass(10);
+        }
+        assert_eq!(sent(&steps), (1, 1), "{steps:?}");
+        assert_eq!(party.change(), left);
+    }
+}
+
+/// The id is that of the account's own ProxyUnlock, which paid somebody else. The
+/// account does not get those tokens, and does not hear that it has.
+#[test]
+fn what_the_contract_paid_somebody_else_is_not_collected() {
+    let party = ByHand::new(false, Role::Bob);
+    let (_, alice) = place(&party.run, Role::Alice);
+    let entry = party.locks(party.time() + 600, alice, false);
+    party.pass(30);
+    let kind = PointType::Secp256k1Point;
+    let call = abi::proxy_unlock(&entry, &alice, kind, &POINT.secret).unwrap();
+    let unlock = party.other(PTLC_CONTRACT, 0, call);
+    party.pass(30);
+    assert!(party.node.ptlc_entry(&entry).unwrap().is_none());
+    let step = party.step_of(&unlock);
+    assert!(matches!(step, Err(ReclaimError::Gone)), "{step:?}");
 }
 
 /// There is nothing to take back of an entry that the peer has taken, that

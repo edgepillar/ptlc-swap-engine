@@ -1,0 +1,543 @@
+{
+ "stages": [
+  "--lib -- world::older world::by_hand journal",
+  "--lib -- world::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "RY1 Alice adopts",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if journal.session().role() != Role::Bob {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY2 the keys of another session",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if !keys_match(keys, &terms, Role::Bob) {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY3 a node on another chain",
+   "file": "src/runtime/adopt.rs",
+   "old": "    nodes::check_nom(&terms, node)?;\n    if journal",
+   "new": "    if journal"
+  },
+  {
+   "id": "RY4 a Create that the journal knows",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if journal.session().own_entry() == Some(*id) {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY5 another account's Create",
+   "file": "src/runtime/adopt.rs",
+   "old": "    let is_ours = sender(&block) == Some(keys.account().address())\n        && shown",
+   "new": "    let is_ours = shown"
+  },
+  {
+   "id": "RY6 a call of something else than the contract",
+   "file": "src/runtime/adopt.rs",
+   "old": "        && shown[\"toAddress\"] == encode::address(&PTLC_CONTRACT).as_str()\n",
+   "new": ""
+  },
+  {
+   "id": "RY7 a Create with another token",
+   "file": "src/runtime/adopt.rs",
+   "old": "        && shown[\"tokenStandard\"] == encode::token(&token).as_str()\n",
+   "new": ""
+  },
+  {
+   "id": "RY8 a Create with another amount",
+   "file": "src/runtime/adopt.rs",
+   "old": "            .is_some_and(|shown| amount_from_u128(shown) == amount)\n",
+   "new": "            .is_some_and(|shown| amount_from_u128(shown) != [0; 32])\n"
+  },
+  {
+   "id": "RY9 a Create for another agreement",
+   "file": "src/runtime/adopt.rs",
+   "old": "        && block.data() == Some(data);\n",
+   "new": "        && block.data().is_some_and(|shown| shown.len() == data.len());\n"
+  },
+  {
+   "id": "RY10 a Create that is not deep yet",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if taken.confirmations < terms.confirmations() {\n",
+   "new": "    if taken.confirmations < 1 {\n"
+  },
+  {
+   "id": "RY11 a Create that has to be one deeper",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if taken.confirmations < terms.confirmations() {\n",
+   "new": "    if taken.confirmations <= terms.confirmations() {\n"
+  },
+  {
+   "id": "RY12 a Create at its expiry",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if taken.momentum_timestamp >= expiry {\n",
+   "new": "    if taken.momentum_timestamp > expiry {\n"
+  },
+  {
+   "id": "RY13 a Create that was paid back",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if taken.momentum_timestamp >= expiry {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY14 the expiry of the other leg",
+   "file": "src/runtime/adopt.rs",
+   "old": "        Terms::V1a(agreement) => agreement.short.expiry,\n",
+   "new": "        Terms::V1a(agreement) => agreement.long.expiry,\n"
+  },
+  {
+   "id": "RY15 an entry that was taken back",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if takes_back(keys, node, head.chain_id, id)? {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY16 the later of two clocks",
+   "file": "src/runtime/adopt.rs",
+   "old": "unwrap_or(i64::MAX).min(now);",
+   "new": "unwrap_or(i64::MAX).max(now);"
+  },
+  {
+   "id": "RY17 the local clock alone",
+   "file": "src/runtime/adopt.rs",
+   "old": "    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX).min(now);\n",
+   "new": "    let time = now;\n"
+  },
+  {
+   "id": "RY18 the wait told with the wrong leg's end",
+   "file": "src/runtime/adopt.rs",
+   "old": "            Terms::V1a(agreement) => agreement.long.expiry,\n",
+   "new": "            Terms::V1a(agreement) => agreement.short.expiry,\n"
+  },
+  {
+   "id": "RY19 a wait that ends at the locktime",
+   "file": "src/runtime/adopt.rs",
+   "old": "i64::from(agreement.bitcoin.locktime) + NO_MORE_WORD;",
+   "new": "i64::from(agreement.bitcoin.locktime);"
+  },
+  {
+   "id": "RY20 a wait that ends without listening",
+   "file": "src/runtime/adopt.rs",
+   "old": "self.listens.is_some_and(|from| since(from) >= LISTENS_FOR)\n            && self",
+   "new": "self.listens.is_some()\n            && self"
+  },
+  {
+   "id": "RY21 a wait that ends with work left",
+   "file": "src/runtime/adopt.rs",
+   "old": "            && self.session().actions() == [Action::Watch(Watch::Peer)]\n",
+   "new": ""
+  },
+  {
+   "id": "RY22 a wait that ends before the locktime",
+   "file": "src/runtime/adopt.rs",
+   "old": "            && self.session_time(now) >= over;",
+   "new": "            && over > 0;"
+  },
+  {
+   "id": "RY23 a wait that never ends",
+   "file": "src/runtime.rs",
+   "old": "        progress.summary.done |= self.gives_up(now);\n",
+   "new": ""
+  },
+  {
+   "id": "RY24 a wait that is not told",
+   "file": "src/runtime.rs",
+   "old": "                    self.note_the_wait(now);\n",
+   "new": ""
+  },
+  {
+   "id": "RY25 messages numbered from nothing",
+   "file": "src/session/journal.rs",
+   "old": "                if self.sent.is_empty() {\n                    self.sent.push(Body::Accept);\n                }\n",
+   "new": ""
+  },
+  {
+   "id": "RY26 a v1a adoption over a confirmed Create",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.presence != Presence::Unseen || self.create.confirmed.is_some() {\n            return Err(Fault::Conflict);\n        }\n        match",
+   "new": "        match"
+  },
+  {
+   "id": "RY27 what a wrong clock has closed stays closed in v1a",
+   "file": "src/session/v1a.rs",
+   "old": "                self.unlock_closed = false;\n                self.unlock_over = false;\n                self.latch(now);\n",
+   "new": "                self.latch(now);\n"
+  },
+  {
+   "id": "RY28 what a wrong clock has opened stays open in v1b",
+   "file": "src/session/v1b.rs",
+   "old": "                self.fund_closed = false;\n                self.reclaim_open = false;\n                self.reclaim_anyway = false;\n                self.latch(now);\n",
+   "new": "                self.latch(now);\n"
+  },
+  {
+   "id": "RY29 an Unlock read before the leg is known",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.long.entry_id.is_none() {\n            return Ok(());\n        }\n        if self.unlocks",
+   "new": "        if self.unlocks"
+  },
+  {
+   "id": "RY30 an Unlock read before the funding is known",
+   "file": "src/session/v1b.rs",
+   "old": "        if self.offer.is_none() {\n            return Ok(());\n        }\n        if self.unlocks",
+   "new": "        if self.unlocks"
+  },
+  {
+   "id": "RY31 a look only without any lock",
+   "file": "src/runtime/older.rs",
+   "old": "        lock.is_none_or(|lock| !lock.confirmed && lock.intent != Intent::FundBitcoin)\n",
+   "new": "        lock.is_none()\n"
+  },
+  {
+   "id": "RY32 Bob's Create is no lock",
+   "file": "src/runtime/older.rs",
+   "old": "[Intent::CreateLong, Intent::CreateShort, Intent::FundBitcoin]",
+   "new": "[Intent::CreateLong, Intent::FundBitcoin]"
+  },
+  {
+   "id": "RY33 Alice's funding is no lock",
+   "file": "src/runtime/older.rs",
+   "old": "[Intent::CreateLong, Intent::CreateShort, Intent::FundBitcoin]",
+   "new": "[Intent::CreateLong, Intent::CreateShort]"
+  },
+  {
+   "id": "RY34 a node that is behind shows that there is none",
+   "file": "src/runtime/older.rs",
+   "old": "        ready?;\n",
+   "new": ""
+  },
+  {
+   "id": "RY35 a lock found at the start does not end the run",
+   "file": "src/runtime/older.rs",
+   "old": "            Err(error @ RuntimeError::OlderCopy(_)) => Err(error),\n            _ => Ok(()),\n",
+   "new": "            _ => Ok(()),\n"
+  },
+  {
+   "id": "RY36 no look at the start",
+   "file": "src/runtime.rs",
+   "old": "        self.look_at_the_start(now)?;\n",
+   "new": ""
+  },
+  {
+   "id": "RY37 no look before a lock",
+   "file": "src/runtime.rs",
+   "old": "        if commits {\n            self.no_other_lock()?;\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RY38 no look before a Create is replaced",
+   "file": "src/runtime.rs",
+   "old": "        if matches!(publish, Publish::Create { .. }) {\n            self.no_other_lock()?;\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RY39 no look at the end",
+   "file": "src/runtime.rs",
+   "old": "            let looked = self.look_at_the_end(now);\n",
+   "new": "            let looked = Ok::<(), RuntimeError>(());\n"
+  },
+  {
+   "id": "RY40 one look for start and end",
+   "file": "src/runtime/older.rs",
+   "old": "                self.look.done = false;\n",
+   "new": ""
+  },
+  {
+   "id": "RY41 a run that ends at once if nobody can look",
+   "file": "src/runtime/older.rs",
+   "old": "            Err(error) if since(from) < UNLISTED_FOR => Err(error),\n",
+   "new": ""
+  },
+  {
+   "id": "RY42 a run that never ends if nobody can look",
+   "file": "src/runtime/older.rs",
+   "old": "            Err(error) if since(from) < UNLISTED_FOR => Err(error),\n",
+   "new": "            Err(error) if since(from) < std::time::Duration::MAX => Err(error),\n"
+  },
+  {
+   "id": "RY43 a lock found at the end does not end the run",
+   "file": "src/runtime/older.rs",
+   "old": "            Err(error @ RuntimeError::OlderCopy(_)) => Err(error),\n            Err(error) if since",
+   "new": "            Err(error) if since"
+  },
+  {
+   "id": "RY44 a lock that names the lock key goes unseen",
+   "file": "src/runtime/older.rs",
+   "old": "        let marks = [Zeroizing::new(lock_key), Zeroizing::new(point)];\n",
+   "new": "        let marks = [Zeroizing::new(point)];\n"
+  },
+  {
+   "id": "RY45 a lock that names the point goes unseen",
+   "file": "src/runtime/older.rs",
+   "old": "        let marks = [Zeroizing::new(lock_key), Zeroizing::new(point)];\n",
+   "new": "        let _ = point;\n        let marks = [Zeroizing::new(lock_key)];\n"
+  },
+  {
+   "id": "RY46 Alice's own `t` goes unseen",
+   "file": "src/runtime/older.rs",
+   "old": "            Some(secret) => secret.to_vec(),\n",
+   "new": "            Some(_) => self.terms.adaptor().to_vec(),\n"
+  },
+  {
+   "id": "RY47 a block that was replaced taken for another lock",
+   "file": "src/runtime/older.rs",
+   "old": "            send.hash == *hash || send.earlier.iter().any(|(earlier, _)| earlier == hash)\n",
+   "new": "            send.hash == *hash\n"
+  },
+  {
+   "id": "RY48 a payment of the wallet goes unseen",
+   "file": "src/runtime/older.rs",
+   "old": "            if let Some(txid) = node.wallet_payment(&funding_address(agreement)?)? {\n",
+   "new": "            if let Some(txid) = node.wallet_payment(&funding_address(agreement)?)?.filter(|_| false) {\n"
+  },
+  {
+   "id": "RY50 a run that goes on after an older copy",
+   "file": "src/runtime.rs",
+   "old": "Self::BitcoinVersion(_) | Self::OlderCopy(_) => true,",
+   "new": "Self::BitcoinVersion(_) => true,"
+  },
+  {
+   "id": "RY51 an entry that the journal knows",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        Some((_, Some(entry))) if entry == *id => return Err(ReclaimError::Known),\n",
+   "new": ""
+  },
+  {
+   "id": "RY52 a node on another chain than the agreement's",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        Some((terms, _)) => nodes::check_nom(terms, node)?,\n",
+   "new": "        Some(_) => {}\n"
+  },
+  {
+   "id": "RY53 mainnet without a journal",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),\n",
+   "new": ""
+  },
+  {
+   "id": "RY54 the agreement's depth left out",
+   "file": "src/runtime/reclaim.rs",
+   "old": "known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED))",
+   "new": "SETTLED"
+  },
+  {
+   "id": "RY55 a depth below the least",
+   "file": "src/runtime/reclaim.rs",
+   "old": "known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED))",
+   "new": "known.map_or(SETTLED, |(terms, _)| terms.confirmations())"
+  },
+  {
+   "id": "RY56 the entry read after the account",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    let entry = node.ptlc_entry(id)?;\n    let own = account.blocks()?;\n",
+   "new": "    let own = account.blocks()?;\n    let entry = node.ptlc_entry(id)?;\n"
+  },
+  {
+   "id": "RY57 a Create that waits taken for unknown",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        return match own.iter().any(|block| block.hash == *id) {\n",
+   "new": "        return match false {\n"
+  },
+  {
+   "id": "RY58 another account's entry",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if sender(&create) != Some(account.address) {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY59 a Create that the contract has not received",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if !is_judged(&create) {\n        return Ok(Step::Waits);\n    }\n",
+   "new": ""
+  },
+  {
+   "id": "RY60 a Create that was paid back is not collected",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if let Some(payout) = account.paid_by(&create) {\n        return account.collect(payout, &own);\n    }\n",
+   "new": ""
+  },
+  {
+   "id": "RY61 a second Reclaim beside one that waits",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            waits = true;\n",
+   "new": ""
+  },
+  {
+   "id": "RY62 a Reclaim that was paid is not collected",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        if let Some(payout) = account.paid_by(&judged) {\n            return account.collect(payout, &own);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RY63 one look at the entry",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        None => node.ptlc_entry(id)?.ok_or(ReclaimError::Gone)?,\n",
+   "new": "        None => return Err(ReclaimError::Gone),\n"
+  },
+  {
+   "id": "RY64 a Reclaim before the expiry",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if time < expiry {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY65 no Reclaim at the expiry",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if time < expiry {\n",
+   "new": "    if time <= expiry {\n"
+  },
+  {
+   "id": "RY66 Reclaims without an end",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if refused_at >= Some(expiry) {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "RY67 a refusal at the expiry says nothing",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if refused_at >= Some(expiry) {\n",
+   "new": "    if refused_at > Some(expiry) {\n"
+  },
+  {
+   "id": "RY68 a refusal from before the expiry ends it",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if refused_at >= Some(expiry) {\n",
+   "new": "    if refused_at.is_some() {\n"
+  },
+  {
+   "id": "RY69 a Reclaim that came too late to take the entry",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        if shown.is_none() && is_gone {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "RY70 a Reclaim that waits and may still take the entry",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        if shown.is_none() && is_gone {\n",
+   "new": "        if shown.is_none() {\n"
+  },
+  {
+   "id": "RY71 a Reclaim that the contract refused",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            .is_none_or(|judged| account.paid_by(&judged).is_some())\n",
+   "new": "            .is_none_or(|_| true)\n"
+  },
+  {
+   "id": "RY72 a Reclaim that the contract has not received",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            .is_none_or(|judged| account.paid_by(&judged).is_some())\n",
+   "new": "            .is_some_and(|judged| account.paid_by(&judged).is_some())\n"
+  },
+  {
+   "id": "RY73 a Reclaim of another entry",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    block.data().is_some_and(|data| data == call)\n",
+   "new": "    block.data().is_some_and(|data| data[..4] == call[..4])\n"
+  },
+  {
+   "id": "RY74 a call of another address",
+   "file": "src/runtime/reclaim.rs",
+   "old": "\n        && json(block).is_some_and(|block| block[\"toAddress\"] == contract.as_str())\n",
+   "new": "\n        && !contract.is_empty()\n"
+  },
+  {
+   "id": "RY75 the newest block left out",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        blocks.push(top);\n",
+   "new": ""
+  },
+  {
+   "id": "RY76 only the newest blocks looked at",
+   "file": "src/runtime/reclaim.rs",
+   "old": "top.height.saturating_sub(BLOCKS).max(1)",
+   "new": "top.height.saturating_sub(2).max(1)"
+  },
+  {
+   "id": "RY77 a payout to somebody else",
+   "file": "src/runtime/reclaim.rs",
+   "old": "let payout = made.iter().find(|made| made[\"toAddress\"] == own.as_str())?;",
+   "new": "let payout = made.iter().find(|_| !own.is_empty())?;"
+  },
+  {
+   "id": "RY79 done before the receive is deep",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            return Ok(if depth >= self.settled {\n",
+   "new": "            return Ok(if depth >= 1 {\n"
+  },
+  {
+   "id": "RY80 done one momentum late",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            return Ok(if depth >= self.settled {\n",
+   "new": "            return Ok(if depth > self.settled {\n"
+  },
+  {
+   "id": "RY81 a second receive beside one that waits",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        if own.iter().any(receives) {\n            return Ok(Step::Waits);\n        }\n",
+   "new": "        let _ = receives;\n        let _ = own;\n"
+  },
+  {
+   "id": "RY82 a block with less work than it says",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            if work.difficulty < payment.difficulty {\n                return Ok(None);\n            }\n",
+   "new": ""
+  },
+  {
+   "id": "RY83 a journal over its limit is not damaged",
+   "file": "src/session/journal.rs",
+   "old": "            None if bytes.len() <= MAX_JOURNAL => return Ok(None),\n",
+   "new": "            None => return Ok(None),\n"
+  },
+  {
+   "id": "RY84 a repair cuts what another version wrote",
+   "file": "src/session/journal.rs",
+   "old": "            Some(JournalError::OtherVersion) => return Err(JournalError::OtherVersion),\n",
+   "new": ""
+  },
+  {
+   "id": "RY85 the damaged journal is not kept",
+   "file": "src/session/journal.rs",
+   "old": "        write_new(&aside, &bytes)?;\n",
+   "new": ""
+  },
+  {
+   "id": "RY86 the damage stays in",
+   "file": "src/session/journal.rs",
+   "old": "        write_new(&whole, &bytes[..replayed.length])?;\n",
+   "new": "        write_new(&whole, &bytes)?;\n"
+  },
+  {
+   "id": "RY87 a repair that was stopped blocks the next",
+   "file": "src/session/journal.rs",
+   "old": "        let _ = fs::remove_file(&whole);\n",
+   "new": ""
+  },
+  {
+   "id": "RY88 a repair while `run` holds the session",
+   "file": "src/session/journal.rs",
+   "old": "        let file = lock(file)?;\n        // Another repair",
+   "new": "        let file = std::mem::ManuallyDrop::new(file);\n        // Another repair"
+  },
+  {
+   "id": "RY89 a repair of a journal that was just replaced",
+   "file": "src/session/journal.rs",
+   "old": "        if !same_inode(&fs::symlink_metadata(&path)?, &file.metadata()?) {\n            return Err(JournalError::Busy);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RY90 another version's event read as damage",
+   "file": "src/session/journal.rs",
+   "old": "                    break Some(JournalError::OtherVersion);\n",
+   "new": "                    break Some(JournalError::Invalid);\n"
+  },
+  {
+   "id": "RY91 the last time of a repair left out",
+   "file": "src/session/journal.rs",
+   "old": "            last: replayed.effects.last,\n",
+   "new": "            last: 0,\n"
+  }
+ ]
+}

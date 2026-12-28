@@ -273,9 +273,7 @@ impl Account<'_> {
         let own = encode::address(&self.address);
         let shown = json(send)?;
         let made = shown["pairedAccountBlock"]["descendantBlocks"].as_array()?;
-        let payout = made
-            .iter()
-            .find(|made| made["toAddress"] == own.as_str() && made["amount"] != "0")?;
+        let payout = made.iter().find(|made| made["toAddress"] == own.as_str())?;
         as_hex(payout["hash"].as_str()?).ok()
     }
 

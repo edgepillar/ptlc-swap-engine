@@ -122,6 +122,12 @@ fn copy(bytes: &[u8]) -> PathBuf {
     directory
 }
 
+fn damaged_at(bytes: &[u8], position: usize) -> Vec<u8> {
+    let mut damaged = bytes.to_vec();
+    damaged[position] ^= 0x01;
+    damaged
+}
+
 fn invalid(result: Result<SessionJournal, JournalError>) -> bool {
     matches!(result, Err(JournalError::Invalid))
 }
@@ -453,6 +459,46 @@ fn a_repair_leaves_the_events_before_the_damage() {
         Err(JournalError::Busy)
     ));
     drop(held);
+    // A repair that was stopped has left what it was writing.
+    let folder = copy(&damaged_at(&bytes, lengths[0] + 5));
+    let begun = file(&folder).with_extension("journal.repaired");
+    fs::write(&begun, b"half").unwrap();
+    assert!(SessionJournal::repair(&folder).unwrap().is_some());
+    assert!(SessionJournal::open(&folder).is_ok() && !begun.exists());
+}
+
+/// Two repairs begin at once. The second has opened the damaged journal and waits
+/// for the first, which puts a whole one in its place. That one stays: the damaged
+/// one holds nothing any more that the second could go by.
+#[test]
+fn a_repair_leaves_the_journal_of_another_repair() {
+    let journaled = journaled();
+    let bytes = fs::read(file(&journaled.directory)).unwrap();
+    let end = journaled.lengths[2];
+    // The second can come too late to find the damaged one.
+    let waited = (0..200).any(|_| {
+        let folder = copy(&damaged_at(&bytes, end + 5));
+        let first = File::open(file(&folder)).unwrap();
+        let first = LockedFile::try_acquire(first, false).unwrap();
+        let second = std::thread::scope(|scope| {
+            let second = scope.spawn(|| SessionJournal::repair(&folder));
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let whole = file(&copy(&bytes[..end]));
+            fs::rename(whole, file(&folder)).unwrap();
+            drop(first);
+            second.join().unwrap()
+        });
+        assert_eq!(fs::read(file(&folder)).unwrap(), bytes[..end]);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        match second {
+            Ok(None) => false,
+            other => {
+                assert!(matches!(other, Err(JournalError::Busy)), "{other:?}");
+                true
+            }
+        }
+    });
+    assert!(waited);
 }
 
 /// A view reads what opening would, also while a process holds the session.
@@ -740,11 +786,21 @@ fn records_and_journals_stay_within_their_limits() {
     assert!(full);
     assert!(fs::metadata(&path).unwrap().len() <= MAX_JOURNAL as u64);
     drop(journal);
-    let reopened = SessionJournal::open(&journaled.directory).unwrap();
-    assert_eq!(
-        reopened.prepared(Intent::UnlockShort),
-        Some(&[0x5a; 30_000][..])
-    );
+    let is_whole = || {
+        let reopened = SessionJournal::open(&journaled.directory).unwrap();
+        let last = reopened.prepared(Intent::UnlockShort);
+        assert_eq!(last, Some(&[0x5a; 30_000][..]));
+    };
+    is_whole();
+    // One more frame goes over the limit. Up to there it looks as if a write had
+    // been interrupted, but nothing opens it before it is repaired.
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    file.write_all(&60_500_u32.to_be_bytes()).unwrap();
+    file.write_all(&[0x5a; 62_000]).unwrap();
+    assert!(invalid(SessionJournal::open(&journaled.directory)));
+    let repaired = SessionJournal::repair(&journaled.directory).unwrap();
+    assert_eq!(repaired.unwrap().left_out, 62_004);
+    is_whole();
 }
 
 /// After a write whose outcome is unknown, the journal takes no more
@@ -796,6 +852,52 @@ fn a_full_disk_leaves_nothing_in_the_journal() {
     let reopened = SessionJournal::open(&journaled.directory).unwrap();
     assert_eq!(reopened.discarded_bytes(), 0);
     assert_eq!(hash(&reopened), numbered(7));
+}
+
+/// The disk does not even let go of what it has taken. That goes before the next
+/// event, once it can. If somebody else has written to the journal by then, it
+/// stays as it is, and takes no more events.
+#[test]
+fn what_a_failed_write_left_goes_before_the_next_event() {
+    for from_elsewhere in [false, true] {
+        let journaled = journaled();
+        let path = file(&journaled.directory);
+        let mut journal = SessionJournal::open(&journaled.directory).unwrap();
+        let before = fs::read(&path).unwrap();
+        // How much of a frame is written depends on the frame.
+        let mut numbers = (0..40).map(numbered);
+        crate::simulated::fill_the_disk(true);
+        crate::simulated::hold_what_is_written(true);
+        let left = numbers.any(|hash| {
+            let failed = journal.record(&replaced([0x61; 32], hash, 8), T0);
+            assert!(matches!(failed, Err(JournalError::Storage(_))));
+            fs::read(&path).unwrap() != before
+        });
+        assert!(left);
+        crate::simulated::fill_the_disk(false);
+        crate::simulated::hold_what_is_written(false);
+        if from_elsewhere {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(&[7; 5_000]).unwrap();
+        }
+        let found = fs::read(&path).unwrap();
+        let next = replaced([0x61; 32], numbered(50), 8);
+        if from_elsewhere {
+            for end in [JournalError::Invalid, JournalError::WriteOutcomeUnknown] {
+                let refused = journal.record(&next, T0).unwrap_err();
+                assert_eq!(refused.to_string(), end.to_string());
+            }
+            assert_eq!(fs::read(&path).unwrap(), found);
+            continue;
+        }
+        assert!(journal.record(&next, T0).unwrap());
+        assert_eq!(fs::read(&path).unwrap()[..before.len()], before);
+        drop(journal);
+        let reopened = SessionJournal::open(&journaled.directory).unwrap();
+        assert_eq!(reopened.discarded_bytes(), 0);
+        let mut sends = reopened.prepared_sends().iter();
+        assert!(sends.any(|send| send.hash == numbered(50)));
+    }
 }
 
 /// Bytes another writer appended are found before the next record is

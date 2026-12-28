@@ -94,3 +94,26 @@ impl<T: Transport> Runtime<T> {
         now.min(self.chain_time.latest(self.terms.skew()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::simulated;
+
+    /// No pillar makes a momentum for a while. The node still answers, and is
+    /// asked once a minute, not in every round.
+    #[test]
+    fn a_chain_that_stands_still_counts_as_an_answer() {
+        let _stay = simulated::enter(1, Rc::new(|_, _, _| unreachable!()));
+        let mut chain = ChainTime::new(4_000);
+        for _ in 0..3 {
+            chain.read(5_000);
+            assert_eq!(chain.answered.map(since), Some(Duration::ZERO));
+            simulated::advance(2 * AGAIN);
+        }
+        // What has passed since the momentum counts all the same.
+        assert_eq!(chain.latest(0), 5_000 + 6 * 60);
+    }
+}
