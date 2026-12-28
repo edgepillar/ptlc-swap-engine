@@ -223,6 +223,9 @@ struct Plan {
     hashes: [u64; 2],
     /// How many seconds the parties' clocks are ahead.
     ahead: [i64; 2],
+    /// When a party's clock is off by more, in milliseconds from when until when:
+    /// whose, and by how many seconds.
+    clocks: Vec<(i64, i64, Role, i64)>,
     /// How many seconds pass between two rounds of a party.
     poll: [i64; 2],
     troubles: Vec<Trouble>,
@@ -1332,7 +1335,18 @@ impl Run {
             simulated::hash_rate(world.plan.hashes[index]);
             world.acts = role;
             simulated::fill_the_disk(world.party(role).is_full);
-            let now = world.now().div_euclid(1_000) + world.plan.ahead[index];
+            let at = world.now();
+            let off = |clock: &&(i64, i64, Role, i64)| {
+                clock.2 == role && (clock.0..clock.1).contains(&at)
+            };
+            let off: i64 = world
+                .plan
+                .clocks
+                .iter()
+                .filter(off)
+                .map(|clock| clock.3)
+                .sum();
+            let now = at.div_euclid(1_000) + world.plan.ahead[index] + off;
             let poll = world.plan.poll[index] * 1_000;
             (world.party(role).folder.clone(), now, poll)
         };
