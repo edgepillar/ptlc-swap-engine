@@ -1046,7 +1046,19 @@ impl Bob {
                         Ok(())
                     }
                     LegId::Short if self.short.create.hash == Some(*id) => {
-                        self.short.observe(entry.as_ref(), matches);
+                        let made = self
+                            .short
+                            .create
+                            .confirmed_before(self.agreement.short.expiry);
+                        match self.short.presence {
+                            // It was there, and this journal never saw it: it is
+                            // an older copy, and Alice has got the pre-signature
+                            // from the newest.
+                            Presence::Unseen if made && entry.is_none() => {
+                                self.short.presence = Presence::Gone;
+                            }
+                            _ => self.short.observe(entry.as_ref(), matches),
+                        }
                         Ok(())
                     }
                     _ => Err(Fault::Unrequested),
@@ -1284,7 +1296,14 @@ impl Bob {
                     id: short_id,
                 }));
             }
-            Presence::Gone => self.short.verdict_actions(LegId::Short, &mut out),
+            Presence::Gone => {
+                // He needs his pre-signature to read `t` from her Unlock. It is
+                // the same when it is built again.
+                if self.short_pre_signature.is_none() && self.short.taken() && !self.unlock_closed {
+                    out.push(Action::Send(Draft::ShortFunded { entry_id: short_id }));
+                }
+                self.short.verdict_actions(LegId::Short, &mut out);
+            }
         }
 
         // Alice can reveal `t` only after Bob's pre-signature reached her.
