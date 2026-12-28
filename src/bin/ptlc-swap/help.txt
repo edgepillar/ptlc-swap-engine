@@ -43,6 +43,11 @@ session directory.
       until the account has them. For an entry that this session does not
       know. ID is the hash of the block that made it, which run names. The
       keys are enough, without a journal.
+  adopt --entry ID NODES
+      Bob, with an older copy of his directory and no newer one: take the NoM
+      entry that run names for this session's own, so that run goes on and can
+      still answer Alice. Never while a newer copy exists. If he has taken the
+      entry back since, it says so, and reclaim gets the tokens.
   repair
       Take the damaged end off a journal that run refuses, and keep the damaged
       one beside it. run then goes on from what is left, as from an older copy.

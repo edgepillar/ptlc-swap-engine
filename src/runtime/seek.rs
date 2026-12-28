@@ -312,6 +312,20 @@ impl<T: Transport> Runtime<T> {
         Ok(false)
     }
 
+    /// Until when Bob can answer, for a note, or `None` if he cannot any more.
+    pub(super) fn by_when(&self, until: i64, now: i64) -> Option<String> {
+        let time = utc(until);
+        Some(match &self.terms {
+            // The contract refuses it then.
+            Terms::V1a(_) if now >= until => return None,
+            Terms::V1a(_) => format!("Our own Unlock has to be confirmed before {time}"),
+            Terms::V1b(_) if now >= until => format!(
+                "The peer can take the bitcoin back since {time}, and we have not seen that yet"
+            ),
+            Terms::V1b(_) => format!("The peer can take the bitcoin back from {time} on"),
+        })
+    }
+
     fn note_a_missed_unlock(&mut self, awaited: Awaited, now: i64) {
         let Awaited { gone, until } = awaited;
         let what = match gone {
@@ -321,15 +335,8 @@ impl<T: Transport> Runtime<T> {
                  answer, is behind, or cannot show what the contract received"
             }
         };
-        let time = utc(until);
-        let by_when = match &self.terms {
-            // The contract refuses it then.
-            Terms::V1a(_) if now >= until => return,
-            Terms::V1a(_) => format!("Our own Unlock has to be confirmed before {time}"),
-            Terms::V1b(_) if now >= until => format!(
-                "The peer can take the bitcoin back since {time}, and we have not seen that yet"
-            ),
-            Terms::V1b(_) => format!("The peer can take the bitcoin back from {time} on"),
+        let Some(by_when) = self.by_when(until, now) else {
+            return;
         };
         self.notes.push(format!(
             "{what}. It shows the secret that we need for the peer's leg. Look for it with \

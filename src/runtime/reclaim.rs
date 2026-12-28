@@ -90,7 +90,8 @@ impl fmt::Display for ReclaimError {
                 out,
                 "the contract has no such entry any more, and none of the account's last {} \
                  blocks took it back: the peer took it, or it was taken back long ago. If the peer \
-                 did, `ptlc-swap run` from the newest directory may still get the other leg",
+                 did, `ptlc-swap run` from the newest directory may still get the other leg. If \
+                 only an older copy is left, Bob can use it after `ptlc-swap adopt`",
                 BLOCKS + 1
             ),
             Self::Runtime(error) => error.fmt(out),
@@ -150,13 +151,8 @@ pub fn reclaim_by_hand(
         return account.collect(payout, &own);
     }
     let call = abi::reclaim(id);
-    let contract = encode::address(&PTLC_CONTRACT);
-    let reclaims = own.iter().filter(|block| {
-        block.data().is_some_and(|data| data == call)
-            && json(block).is_some_and(|block| block["toAddress"] == contract.as_str())
-    });
     let (mut waits, mut refused_at) = (false, None);
-    for reclaim in reclaims {
+    for reclaim in own.iter().filter(|block| calls(block, &call)) {
         // A node shows what the contract made of a block once momentums have
         // both, and only for the block itself.
         let Some(judged) = node.account_block(&reclaim.hash)?.filter(is_judged) else {
@@ -191,6 +187,51 @@ pub fn reclaim_by_hand(
     let sent = account
         .send(|position| Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, call.clone()))?;
     Ok(sent.map_or(Step::Waits, Step::Reclaims))
+}
+
+/// Whether the account of `keys` has taken entry `id` back, or may yet: the
+/// contract has carried out a Reclaim of its, or can still do so.
+pub(super) fn takes_back(
+    keys: &Keystore,
+    node: &NomClient,
+    chain_id: u64,
+    id: &Hash,
+) -> Result<bool, RuntimeError> {
+    let account = Account {
+        keys,
+        node,
+        address: keys.account().address(),
+        chain_id,
+        settled: SETTLED,
+    };
+    let call = abi::reclaim(id);
+    // Before the blocks: the contract receives only what a momentum has. So if the
+    // entry is gone by now, a Reclaim that waits after this has not taken it, and
+    // the peer has.
+    let is_gone = node.ptlc_entry(id)?.is_none();
+    for block in account.blocks()? {
+        if !calls(&block, &call) {
+            continue;
+        }
+        let shown = node.account_block(&block.hash)?;
+        if shown.is_none() && is_gone {
+            continue;
+        }
+        if shown
+            .filter(is_judged)
+            .is_none_or(|judged| account.paid_by(&judged).is_some())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the block makes this call of the contract.
+fn calls(block: &ObservedBlock, call: &[u8]) -> bool {
+    let contract = encode::address(&PTLC_CONTRACT);
+    block.data().is_some_and(|data| data == call)
+        && json(block).is_some_and(|block| block["toAddress"] == contract.as_str())
 }
 
 /// Whether the node shows that the other side has received this block.

@@ -85,6 +85,7 @@ use ptlc_swap_engine::{
     peer::envelope::{Envelope, EnvelopeError},
     runtime::{
         self as runtime, AbortAfter, Runtime, RuntimeError,
+        adopt::adopt,
         bump::Bump,
         devnet,
         funding::refund_by_hand,
@@ -189,6 +190,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             BITCOIN_NODE,
         ],
         "reclaim" => &[&["dir", "entry", "passphrase-file"], NOM_NODE],
+        "adopt" => &[&["dir", "entry", "passphrase-file"], NOM_NODE],
         "repair" => &[&["dir"]],
         "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
         "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
@@ -1274,6 +1276,23 @@ fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
     }
 }
 
+/// Take a lock on the chain for this session's own, which a newer copy of it
+/// made that no longer exists.
+fn adopt_lock(options: &Options) -> Result<(), Failure> {
+    let directory = options.path("dir")?;
+    let keys = open_keys(options, &directory)?;
+    let entry = hex32(options.get("entry")?).map_err(|error| fail("--entry", error))?;
+    let node = nom_client(options)?;
+    let mut journal = SessionJournal::open(&directory).map_err(unreadable)?;
+    adopt(&mut journal, &keys, &node, &entry, unix_now()).map_err(|error| error.to_string())?;
+    println!(
+        "The session knows this entry as its own now. Start `run` at once: the peer's Unlock may be \
+         out, and the answer has a deadline. If the newest directory turns up after all, never start \
+         `run` from it again."
+    );
+    Ok(())
+}
+
 /// Take the damaged end off a journal, so that `run` can go on from the rest.
 fn repair(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
@@ -1546,6 +1565,7 @@ fn main() -> ExitCode {
             "recheck" => recheck(&options),
             "refund" => refund(&options),
             "reclaim" => reclaim(&options),
+            "adopt" => adopt_lock(&options),
             "repair" => repair(&options),
             "devnet-seed" => devnet_seed(&options),
             "devnet-fuse" => devnet_fuse(&options),
@@ -1733,6 +1753,37 @@ mod tests {
         fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// `adopt` too, and it needs a session that is Bob's.
+    #[test]
+    fn a_lock_is_adopted_only_into_a_session_of_bob_s() {
+        let directory = fresh_directory("adopt");
+        drop(Keystore::generate(&directory, Role::Bob, &[2; 32], None).unwrap());
+        let refused = |more: &[&str]| {
+            let mut arguments = vec!["--dir", directory.to_str().unwrap()];
+            arguments.extend(more);
+            adopt_lock(&options(&arguments)).unwrap_err()
+        };
+        assert!(refused(&[]).contains("--entry"));
+        let entry = "ab".repeat(32);
+        assert!(refused(&["--entry", &entry]).contains("--rpc"));
+        let node = ["--entry", &entry, "--rpc", "http://127.0.0.1:1"];
+        assert!(refused(&node).starts_with("journal: "));
+        let copied = |name: &str| {
+            let path = directory.join("session-v1.journal");
+            let _ = fs::remove_file(&path);
+            let journals = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/journals/");
+            let bytes = fs::read(format!("{journals}{name}.journal")).unwrap();
+            private_file(&path, "");
+            fs::write(&path, bytes).unwrap();
+        };
+        copied("03-v1a-alice");
+        assert!(refused(&node).contains("only Bob has to answer"));
+        // The keys are of another session.
+        copied("04-v1a-bob");
+        assert!(refused(&node).contains("keys"));
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
     /// `reclaim` does the same, and needs no session.
     #[test]
     fn a_reclaim_by_hand_reads_its_options_first() {
@@ -1823,7 +1874,7 @@ mod tests {
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 14] = [
+        const COMMANDS: [&str; 15] = [
             "keygen",
             "card",
             "terms",
@@ -1835,6 +1886,7 @@ mod tests {
             "recheck",
             "refund",
             "reclaim",
+            "adopt",
             "repair",
             "devnet-seed",
             "devnet-fuse",

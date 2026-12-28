@@ -173,6 +173,17 @@ pub enum Event {
         #[serde(with = "hex")]
         hash: Hash,
     },
+    /// A Create of Bob's that another copy of this session made, and that the
+    /// chain holds. This copy is from before it, and there is no newer one. He
+    /// takes it as his own, in place of one of his that is in no momentum. The
+    /// runtime has seen that it is the call that the agreement asks for.
+    Adopted {
+        intent: Intent,
+        #[serde(with = "hex")]
+        hash: Hash,
+        #[serde(with = "hex")]
+        signed: Vec<u8>,
+    },
     /// A send of ours reached the required confirmations in a momentum with
     /// this timestamp.
     Confirmed {

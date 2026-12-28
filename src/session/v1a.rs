@@ -299,6 +299,17 @@ impl Funded {
         self.create.restore(hash)
     }
 
+    /// Take a Create of another copy of this session for ours.
+    pub(super) fn adopt(&mut self, hash: Hash) -> Result<(), Fault> {
+        if self.presence != Presence::Unseen || self.create.confirmed.is_some() {
+            return Err(Fault::Conflict);
+        }
+        match self.create.hash {
+            None => self.create.prepare(hash),
+            Some(old) => self.create.replace(old, hash),
+        }
+    }
+
     /// The contract refuses a Create confirmed at or after its expiry.
     pub(super) fn refused(&self, expiry: i64) -> bool {
         self.presence == Presence::Unseen && self.create.confirmed_from(expiry)
@@ -716,7 +727,8 @@ impl Alice {
                     _ => Err(Fault::Unrequested),
                 }
             }
-            Event::UnlockSend { .. }
+            Event::Adopted { .. }
+            | Event::UnlockSend { .. }
             | Event::BitcoinTx { .. }
             | Event::Funding { .. }
             | Event::BitcoinTip { .. } => Err(Fault::Unexpected),
@@ -1072,7 +1084,24 @@ impl Bob {
                 data,
                 confirmed_at,
             } => self.unlock_seen(hash, sender, amount, data, *confirmed_at),
-            Event::Revealed
+            Event::Adopted {
+                intent: Intent::CreateShort,
+                hash,
+                ..
+            } => {
+                self.short.adopt(*hash)?;
+                // With nothing at stake, the session went by the local clock. A
+                // wrong one may have closed what is open.
+                self.fund_closed = false;
+                self.reclaim_open = false;
+                self.reclaim_anyway = false;
+                self.unlock_closed = false;
+                self.unlock_over = false;
+                self.latch(now);
+                Ok(())
+            }
+            Event::Adopted { .. }
+            | Event::Revealed
             | Event::UnlockSend { .. }
             | Event::BitcoinTx { .. }
             | Event::Funding { .. }
@@ -1148,6 +1177,11 @@ impl Bob {
         else {
             return Err(Fault::Unrequested);
         };
+        // An adopted Create can be older than what he knows of Alice's entry.
+        // He reads the Unlock again once he has her message.
+        if self.long.entry_id.is_none() {
+            return Ok(());
+        }
         if self.unlocks.update(hash, confirmed_at)? {
             return Ok(());
         }
@@ -1231,6 +1265,7 @@ impl Bob {
     /// once she has his pre-signature.
     pub(super) fn awaits_unlock(&self) -> Option<Awaited> {
         (self.short_pre_signature.is_some()
+            && self.long.entry_id.is_some()
             && self.short.may_be_taken(self.agreement.short.expiry)
             && self.long_signature.is_none()
             && !self.unlock_closed)
@@ -1288,7 +1323,9 @@ impl Bob {
                     .create_actions(LegId::Short, short_expiry, short_id, &mut out);
             }
             Presence::Live => {
-                if self.short_pre_signature.is_none() && !self.short.fault {
+                // This has Alice unlock his entry, so he must be able to answer.
+                let answers = self.long.presence == Presence::Live;
+                if self.short_pre_signature.is_none() && !self.short.fault && answers {
                     out.push(Action::Send(Draft::ShortFunded { entry_id: short_id }));
                 }
                 out.push(Action::Watch(Watch::Entry {
@@ -1306,11 +1343,25 @@ impl Bob {
             }
         }
 
+        // He funds only once he has seen her entry. If he has adopted his Create,
+        // her message comes again: she sends it each minute.
+        let reclaimed = self.short.reclaim_executed == Some(true);
+        if !self.unlock_closed && !reclaimed && self.long.fault.is_none() {
+            match (self.long.entry_id, self.long.presence) {
+                (None, _) => out.push(Action::Watch(Watch::Peer)),
+                (Some(id), Presence::Unseen) => out.push(Action::Watch(Watch::Entry {
+                    leg: LegId::Long,
+                    id,
+                })),
+                _ => {}
+            }
+        }
+
         // Alice can reveal `t` only after Bob's pre-signature reached her.
         // Keep looking for her Unlock until it is found or useless: the long
         // Unlock window closed, or Bob reclaimed the short leg himself.
-        let reclaimed = self.short.reclaim_executed == Some(true);
         if self.short_pre_signature.is_some()
+            && self.long.entry_id.is_some()
             && self.long_signature.is_none()
             && !self.unlock_closed
             && !reclaimed

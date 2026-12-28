@@ -33,6 +33,7 @@
 //! the search took, so the session refuses a block that is ready only after
 //! its deadline.
 
+pub mod adopt;
 pub mod bump;
 pub mod devnet;
 pub mod funding;
@@ -337,8 +338,8 @@ impl fmt::Display for RuntimeError {
                 out,
                 "{send} was made with the keys of this session, and its journal does not know of \
                  it: this directory is an older copy, or its keys were in a swap before. It must \
-                 not go on. Use the newest copy; section 5 of docs/DEVNET_SWAP.md says what else \
-                 there is to do"
+                 not go on. Use the newest copy. If there is none, Bob can still answer after \
+                 `ptlc-swap adopt`; section 5 of docs/DEVNET_SWAP.md says what else there is to do"
             ),
         }
     }
@@ -448,6 +449,34 @@ pub(crate) fn chain_lets(
         Publish::Unlock { leg, .. } if revealed => chain_time < entry_expiry(terms, leg),
         _ => chain_permits(terms, role, publish, chain_time),
     }
+}
+
+/// The amount, token and call data of the Create of `leg`.
+fn create_call(terms: &Terms, leg: LegId) -> Result<ContractCall, RuntimeError> {
+    let (amount, token, data) = match (terms, leg) {
+        (Terms::V1a(agreement), leg) => {
+            let terms = agreement.leg(leg);
+            let recipient = match leg {
+                LegId::Long => &agreement.bob.account,
+                LegId::Short => &agreement.alice.account,
+            };
+            let lock = (PointType::Bip340, &terms.lock_key[..]);
+            let data = abi::create(terms.expiry, lock.0, lock.1, recipient);
+            (terms.amount, terms.token, data)
+        }
+        (Terms::V1b(agreement), LegId::Short) => {
+            let (nom, recipient) = (&agreement.nom, &agreement.alice.account);
+            let point = PointType::Secp256k1Point;
+            let data = abi::create(nom.expiry, point, &agreement.adaptor, recipient);
+            (nom.amount, nom.token, data)
+        }
+        (Terms::V1b(_), LegId::Long) => return Err(RuntimeError::Keys),
+    };
+    Ok((
+        amount_from_u128(amount),
+        token,
+        data.map_err(RuntimeError::Abi)?,
+    ))
 }
 
 /// When the NoM entry of `leg` expires.
@@ -1063,7 +1092,23 @@ impl<T: Transport> Runtime<T> {
                 Ok(changed)
             }
             Action::Publish(publish) => self.publish(publish, now),
-            Action::Watch(Watch::Peer) => self.receive_messages(now),
+            Action::Watch(Watch::Peer) => {
+                let received = self.receive_messages(now)?;
+                // Only after an adoption does he wait for it with funds locked.
+                if !received && self.role() == Role::Bob && self.session().own_entry().is_some() {
+                    let until = match &self.terms {
+                        Terms::V1a(agreement) => agreement.long.expiry,
+                        Terms::V1b(agreement) => agreement.earliest_refund(),
+                    };
+                    let by_when = self.by_when(until, now).unwrap_or_default();
+                    self.notes.push(format!(
+                        "waiting for Alice's message about her leg, which this copy lacks: without \
+                         it, this party cannot answer. She sends it again each minute while her \
+                         `run` goes on, so ask her to keep it going. {by_when}"
+                    ));
+                }
+                Ok(received)
+            }
             Action::Watch(Watch::Entry { leg, id }) => {
                 let entry = self.nodes.nom()?.ptlc_entry(&id)?;
                 // A noted Create must keep its momentum whether or not the
@@ -2469,33 +2514,7 @@ impl<T: Transport> Runtime<T> {
     fn nom_call(&self, publish: Publish) -> Result<ContractCall, RuntimeError> {
         let abi = |result: Result<Vec<u8>, AbiError>| result.map_err(RuntimeError::Abi);
         Ok(match (&self.terms, publish) {
-            (Terms::V1a(agreement), Publish::Create { leg }) => {
-                let terms = agreement.leg(leg);
-                let recipient = match leg {
-                    LegId::Long => agreement.bob.account,
-                    LegId::Short => agreement.alice.account,
-                };
-                (
-                    amount_from_u128(terms.amount),
-                    terms.token,
-                    abi(abi::create(
-                        terms.expiry,
-                        PointType::Bip340,
-                        &terms.lock_key,
-                        &recipient,
-                    ))?,
-                )
-            }
-            (Terms::V1b(agreement), Publish::Create { leg: LegId::Short }) => (
-                amount_from_u128(agreement.nom.amount),
-                agreement.nom.token,
-                abi(abi::create(
-                    agreement.nom.expiry,
-                    PointType::Secp256k1Point,
-                    &agreement.adaptor,
-                    &agreement.alice.account,
-                ))?,
-            ),
+            (terms, Publish::Create { leg }) => create_call(terms, leg)?,
             (
                 terms,
                 Publish::Unlock {

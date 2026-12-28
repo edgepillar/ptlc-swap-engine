@@ -62,7 +62,7 @@
   {
    "id": "SK10 a hopeless search still told",
    "file": "src/runtime/seek.rs",
-   "old": "            Terms::V1a(_) if now >= until => return,\n",
+   "old": "            Terms::V1a(_) if now >= until => return None,\n",
    "new": ""
   },
   {
