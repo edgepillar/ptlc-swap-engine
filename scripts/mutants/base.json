@@ -1,0 +1,255 @@
+{
+ "stages": [
+  "--features tls --test bitcoin_funding --test bitcoin_claim_template",
+  "--features tls --lib -- files:: http dial:: session::tests::journal keystore bitcoin",
+  "--features tls --lib"
+ ],
+ "mutants": [
+  {
+   "id": "BA1 a private file that is none",
+   "file": "src/files.rs",
+   "old": "metadata.is_file() && metadata.nlink() == 1",
+   "new": "metadata.nlink() == 1"
+  },
+  {
+   "id": "BA2 a private file with a second name",
+   "file": "src/files.rs",
+   "old": "metadata.is_file() && metadata.nlink() == 1 && ",
+   "new": "metadata.is_file() && "
+  },
+  {
+   "id": "BA3 a private file that the group reads",
+   "file": "src/files.rs",
+   "old": "metadata.mode() & 0o077 == 0",
+   "new": "metadata.mode() & 0o007 == 0"
+  },
+  {
+   "id": "BA4 a private file that anybody reads",
+   "file": "src/files.rs",
+   "old": "metadata.mode() & 0o077 == 0",
+   "new": "metadata.mode() & 0o070 == 0"
+  },
+  {
+   "id": "BA5 two files of one disk taken for the same",
+   "file": "src/files.rs",
+   "old": "(a.dev(), a.ino()) == (b.dev(), b.ino())",
+   "new": "a.dev() == b.dev()"
+  },
+  {
+   "id": "BA6 a directory behind a link",
+   "file": "src/files.rs",
+   "old": "libc::O_DIRECTORY | libc::O_NOFOLLOW",
+   "new": "libc::O_DIRECTORY"
+  },
+  {
+   "id": "BA7 a private file behind a link",
+   "file": "src/files.rs",
+   "old": "libc::O_NOFOLLOW | libc::O_NONBLOCK",
+   "new": "libc::O_NONBLOCK"
+  },
+  {
+   "id": "BA8 a new private file that others read",
+   "file": "src/files.rs",
+   "old": ".mode(0o600)",
+   "new": ".mode(0o644)"
+  },
+  {
+   "id": "BA9 a writer that lets others write",
+   "file": "src/files.rs",
+   "old": "        if shared {\n",
+   "new": "        if shared || !shared {\n"
+  },
+  {
+   "id": "BA10 a lock that a copy of the file keeps",
+   "file": "src/files.rs",
+   "old": "        let _ = self.0.unlock();\n",
+   "new": ""
+  },
+  {
+   "id": "BA11 any certificate",
+   "file": "src/http/tls.rs",
+   "old": "if Sha256::digest(end_entity.as_ref())[..] == self.pin[..] {",
+   "new": "if self.pin.len() == Sha256::digest(end_entity.as_ref()).len() {"
+  },
+  {
+   "id": "BA12 a server without the certificate's key",
+   "file": "src/http/tls.rs",
+   "old": "        verify_tls13_signature(\n            message,\n            certificate,\n            signature,\n            &self.provider.signature_verification_algorithms,\n        )\n",
+   "new": "        let _ = (message, certificate, signature);\n        Ok(HandshakeSignatureValid::assertion())\n"
+  },
+  {
+   "id": "BA13 a deadline taken for a failed handshake",
+   "file": "src/http/tls.rs",
+   "old": "io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => HttpError::Io(error),",
+   "new": "io::ErrorKind::Other => HttpError::Io(error),"
+  },
+  {
+   "id": "BA14 an endpoint without the pin that it needs",
+   "file": "src/http.rs",
+   "old": "    if endpoint.tls != endpoint.pin.is_some() {\n",
+   "new": "    if !endpoint.tls && endpoint.pin.is_some() {\n"
+  },
+  {
+   "id": "BA15 a name looked up for each call",
+   "file": "src/dial.rs",
+   "old": "let is_new = known.asked.is_some_and(|at| at.elapsed() < RESOLVED_FOR);",
+   "new": "let is_new = false;"
+  },
+  {
+   "id": "BA16 a name never looked up again",
+   "file": "src/dial.rs",
+   "old": "let is_new = known.asked.is_some_and(|at| at.elapsed() < RESOLVED_FOR);",
+   "new": "let is_new = known.asked.is_some();"
+  },
+  {
+   "id": "BA17 addresses that a running lookup holds back",
+   "file": "src/dial.rs",
+   "old": "(is_new || known.is_asked)",
+   "new": "is_new"
+  },
+  {
+   "id": "BA18 a lookup for each call of a silent resolver",
+   "file": "src/dial.rs",
+   "old": "            if known.is_asked {\n                return Err(late());\n            }\n",
+   "new": ""
+  },
+  {
+   "id": "BA19 an address that took no connection stays",
+   "file": "src/dial.rs",
+   "old": "            known.asked = None;\n",
+   "new": ""
+  },
+  {
+   "id": "BA20 a lookup that never counts as over",
+   "file": "src/dial.rs",
+   "old": "            known.is_asked = false;\n            if let",
+   "new": "            if let"
+  },
+  {
+   "id": "BA21 no address in the place of the last ones",
+   "file": "src/dial.rs",
+   "old": "                && !found.is_empty()\n            {",
+   "new": "            {"
+  },
+  {
+   "id": "BA22 the last addresses forgotten",
+   "file": "src/dial.rs",
+   "old": "            _ if !last.is_empty() => Ok(last),\n",
+   "new": ""
+  },
+  {
+   "id": "BA23 a long wait although an address is known",
+   "file": "src/dial.rs",
+   "old": "            false => WAITS_FOR_NEW,",
+   "new": "            false => Duration::MAX,"
+  },
+  {
+   "id": "BA24 a silent address that takes all the time",
+   "file": "src/dial.rs",
+   "old": "let share = left(deadline)? / waiting;",
+   "new": "let share = left(deadline)? / waiting.min(1);"
+  },
+  {
+   "id": "BA25 one key for both",
+   "file": "src/bitcoin.rs",
+   "old": "        if alice == bob {\n            return Err(Error::DuplicateKeys);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "BA26 a refund at any time",
+   "file": "src/bitcoin.rs",
+   "old": "        if refund_locktime == 0 {\n            return Err(Error::RefundLocktime);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "BA27 the first time taken for a height",
+   "file": "src/bitcoin.rs",
+   "old": "refund_locktime < LOCKTIME_THRESHOLD",
+   "new": "refund_locktime <= LOCKTIME_THRESHOLD"
+  },
+  {
+   "id": "BA28 a contract of nothing",
+   "file": "src/bitcoin.rs",
+   "old": "(1..=MAX_MONEY)",
+   "new": "(0..=MAX_MONEY)"
+  },
+  {
+   "id": "BA29 a contract of more than there is",
+   "file": "src/bitcoin.rs",
+   "old": "(1..=MAX_MONEY)",
+   "new": "(1..=u64::MAX)"
+  },
+  {
+   "id": "BA30 an internal key that somebody knows",
+   "file": "src/bitcoin.rs",
+   "old": "0x50, 0x92, 0x9b, 0x74, 0xc1, 0xa0, 0x49, 0x54, 0xb7, 0x8b, 0x4b, 0x60, 0x35, 0xe9, 0x7a, 0x5e,\n    0x07, 0x8a, 0x5a, 0x0f, 0x28, 0xec, 0x96, 0xd5, 0x47, 0xbf, 0xee, 0x9a, 0xce, 0x80, 0x3a, 0xc0,",
+   "new": "0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,\n    0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98,"
+  },
+  {
+   "id": "BA31 Alice's signature in the claim script optional",
+   "file": "src/bitcoin.rs",
+   "old": "&[0xad, 32]",
+   "new": "&[0xac, 32]"
+  },
+  {
+   "id": "BA32 a locktime of 16 pushed as a number",
+   "file": "src/bitcoin.rs",
+   "old": "locktime <= 16",
+   "new": "locktime < 16"
+  },
+  {
+   "id": "BA33 a locktime with its top bit read as negative",
+   "file": "src/bitcoin.rs",
+   "old": "        if number.last().is_some_and(|byte| byte & 0x80 != 0) {\n            number.push(0);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "BA34 a refund script without its locktime",
+   "file": "src/bitcoin.rs",
+   "old": "[0xb1, 0x75, 32]",
+   "new": "[0x61, 0x75, 32]"
+  },
+  {
+   "id": "BA35 a funding output of another amount",
+   "file": "src/bitcoin.rs",
+   "old": "        if output[..8] != self.amount_sat.to_le_bytes() {\n            return Err(Error::OutputAmount);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "BA36 a funding output with another script",
+   "file": "src/bitcoin.rs",
+   "old": "        if output[9..] != self.taproot.script_pubkey() {\n            return Err(Error::OutputScript);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "BA37 a claim leaf with any proof",
+   "file": "src/bitcoin.rs",
+   "old": "script == self.claim.as_slice() && control == claim.as_slice()",
+   "new": "script == self.claim.as_slice() && control.len() == claim.len()"
+  },
+  {
+   "id": "BA38 a refund leaf with any proof",
+   "file": "src/bitcoin.rs",
+   "old": "script == self.refund.as_slice() && control == refund.as_slice()",
+   "new": "script == self.refund.as_slice() && control.len() == refund.len()"
+  },
+  {
+   "id": "BA39 a claim without Alice's signature",
+   "file": "src/bitcoin/claim_witness.rs",
+   "old": "        (funding.alice_xonly, alice, Error::AliceSignature),\n",
+   "new": ""
+  },
+  {
+   "id": "BA40 a claim without Bob's signature",
+   "file": "src/bitcoin/claim_witness.rs",
+   "old": "        (funding.bob_xonly, bob, Error::BobSignature),\n",
+   "new": ""
+  },
+  {
+   "id": "BA41 a claim with another script",
+   "file": "src/bitcoin/claim_witness.rs",
+   "old": "script != funding.claim_script || control",
+   "new": "control"
+  }
+ ]
+}

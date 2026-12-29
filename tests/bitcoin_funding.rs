@@ -146,4 +146,38 @@ fn bitcoin_funding_refuses_different_terms_amounts_scripts_and_control_blocks() 
         contract.match_script_path(script, &claim[..64]),
         Err(Error::ScriptPath)
     );
+    let script = contract.script(ScriptPath::Refund);
+    for control in [claim, {
+        let mut wrong = refund;
+        wrong[64] ^= 1;
+        wrong
+    }] {
+        assert_eq!(
+            contract.match_script_path(script, &control),
+            Err(Error::ScriptPath)
+        );
+    }
+}
+
+/// The refund script begins with its locktime in the shortest form, as every node
+/// asks of a number: up to 16 it has an opcode of its own.
+#[test]
+fn a_refund_script_has_its_locktime_in_the_shortest_form() {
+    let vector = vector();
+    let [alice, bob] = ["alice_xonly", "bob_xonly"].map(|key| bytes(&vector[key]));
+    for (locktime, pushed) in [
+        (1, &[0x51][..]),
+        (16, &[0x60]),
+        (17, &[1, 17]),
+        (127, &[1, 127]),
+        (128, &[2, 128, 0]),
+        (65_535, &[3, 255, 255, 0]),
+        (0x7fff_ffff, &[4, 255, 255, 255, 127]),
+        (u32::MAX, &[5, 255, 255, 255, 255, 0]),
+    ] {
+        let contract = Contract::new(alice, bob, locktime, 1_000).unwrap();
+        let script = contract.script(ScriptPath::Refund);
+        let rest = [&[0xb1, 0x75, 32][..], &alice, &[0xac]].concat();
+        assert_eq!(script, [pushed, &rest].concat(), "{locktime}");
+    }
 }
