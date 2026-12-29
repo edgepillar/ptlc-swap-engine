@@ -1,4 +1,8 @@
 {
+ "env": {
+  "PTLC_WORLD_RUNS": "4000",
+  "PTLC_WORLD_BITCOIN_RUNS": "2000"
+ },
  "stages": [
   "--lib -- whole_"
  ],

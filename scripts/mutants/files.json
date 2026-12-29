@@ -42,6 +42,7 @@
   },
   {
    "id": "K10 sealed role mismatch",
+   "left": true,
    "file": "src/runtime/keystore.rs",
    "old": "    if file.role != sealed.role {",
    "new": "    if false {"
@@ -90,6 +91,7 @@
   },
   {
    "id": "K19 mailbox reads a non-file",
+   "left": true,
    "file": "src/runtime/mailbox.rs",
    "old": "if !file.metadata()?.is_file() {",
    "new": "if false {"

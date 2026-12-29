@@ -42,6 +42,7 @@
   },
   {
    "id": "T7 receive without a time budget",
+   "left": true,
    "file": "src/runtime/tcp.rs",
    "old": "            if now >= budget || envelopes.len() >= MAX_ENVELOPES {",
    "new": "            if envelopes.len() >= MAX_ENVELOPES {"
