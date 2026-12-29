@@ -20,7 +20,7 @@ For each mutant it:
 
 A list's first stage runs the tests nearest the code, and the last runs the whole library. Give mutant ids after the list to run only those.
 
-The script refuses to run in a working tree with changes, so a restore never overwrites work. A mutant whose text no longer occurs exactly once is skipped. `python3 scripts/mutants.py --check` names such mutants without building anything, and offline CI runs it, so a change to the code has to update the lists with it. It was added after #145 and #147 had left two mutants (RG22 and T4) without their text; both were rewritten for the new code and are caught.
+The script refuses to run in a working tree with changes, so a restore never overwrites work. A mutant whose text no longer occurs exactly once is skipped. `python3 scripts/mutants.py --check` names such mutants without building anything, and offline CI runs it, so a change to the code has to update the lists with it. It was added after #145 and #147 had left two mutants (RG22 and T4) without their text; both were rewritten for the new code and are caught. The check does not say whether a test still notices each mutant. Only a new run of the lists does.
 
 ## Results
 
@@ -28,7 +28,7 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | --- | --- | --- | --- | --- | --- | --- |
 | `session` | Funding, unlock and refund conditions of both session machines; when an Unlock is too late for good, until when Bob answers, and which one tells how an entry ended; the agreement's rules; an Unlock that Bob's node does not show | 69 | 59 | 69 | 0 | #127, #185, #186, #189, #193 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped or no momentum took, the funding lookup, the sends that the contract's receives are shown with, one of two searches for an Unlock that fails | 131 | 104 | 130 | 1 | #130, #180, #185, #188, #193 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped or no momentum took, the funding lookup, the sends that the contract's receives are shown with, one of two searches for an Unlock that fails | 131 | 104 | 130 | 1 | #130, #180, #185, #188, #193, #223 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -108,6 +108,8 @@ Some mutants were caught by nothing but the host. The fake nodes of the runtime'
 - `outbid` OB60 and OB62: whether a search for proof of work ended early depended on how fast the machine was, and a later change had taken away the case that one test was named after. Both tests make their case themselves now, one of them with the clock and the hash rate of the simulated world.
 - `session` A29: a later change had made the tests' way to this rule too short to notice it. The rule has a test of its own now.
 - `rogue` RP19: random swaps noticed it because Bob never ended. He ends now once the bitcoin has gone for good, so the fault does no harm there any more. A test of the session notices it, and it is on that list, as B26.
+
+The lists before `recovery` ran once more after #222, since the engine had changed a lot. Two mutants of `runtime` that had been caught no longer were: RG123 and RG127, with which a party takes its Unlock for too late although a momentum before the expiry took it, or took the block that it replaced. The engine was right, but their test had stopped asking. Since #208 the session's time stays close to that of the newest momentum, and the one that the test began with was a second too old for the question to come up. The test starts later now. It also has a case in which the Unlock really is too late, and fails if no round says so (#223).
 
 A nonce can be lucky as well. In the first run of `hang`, a test of what an Unlock pays caught HG4, which has nothing to do with that. It took for granted that a search of a tenth of a second finds no work of difficulty 750 million, and about one in a thousand does. That test and two more like it search in the simulated world now, and HG4 has a test of its own. To find others, the whole library ran a hundred times. Two more failed now and then, one of them written just before for the fault OB60. They leave no room for luck now, and another 150 runs were clean.
 
