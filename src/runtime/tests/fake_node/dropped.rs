@@ -913,14 +913,15 @@ fn a_party_leaves_an_entry_once_its_unlock_is_too_late_for_good() {
 }
 
 /// A momentum before the expiry held Alice's Unlock, or the block that it
-/// replaced. Her node lagged behind, reads the rest of the chain at any point
-/// of her round, and loses the newest two momentums at any later one, so that
-/// the Unlock has fewer confirmations than agreed again. She never takes it
-/// for too late.
+/// replaced. Her node was on a branch without it. It changes to the longer
+/// chain at any point of her round, and loses the newest two momentums at any
+/// later one, so that the Unlock has fewer confirmations than agreed again.
+/// She never takes it for too late. She does if the longer chain has neither,
+/// so these rounds do ask.
 #[test]
 fn an_unlock_in_time_is_not_too_late_while_the_chain_grows_and_shrinks() {
-    for replaced in [false, true] {
-        let mut tried = 0;
+    for taken in ["the Unlock", "the block it replaced", "neither"] {
+        let (mut tried, mut too_late) = (0, 0);
         for (calls, later) in (0..20).flat_map(|calls| (0..8).map(move |later| (calls, later))) {
             let mut agreement = bitcoin_agreement();
             agreement.confirmations = 3;
@@ -931,7 +932,7 @@ fn an_unlock_in_time_is_not_too_late_while_the_chain_grows_and_shrinks() {
             let expiry = swap.agreement.nom.expiry;
             round(&swap, &mut alice, expiry - 150);
             let mut unlock = forget_sends(&swap, Role::Alice).remove(0);
-            if replaced {
+            if taken == "the block it replaced" {
                 round(&swap, &mut alice, expiry - 140);
                 assert_eq!(forget(&swap), 1);
             }
@@ -942,8 +943,9 @@ fn an_unlock_in_time_is_not_too_late_while_the_chain_grows_and_shrinks() {
                 let shrinks: Change = Box::new(move |node| {
                     node.momentum -= 2;
                     node.now -= 20;
-                    let unlock = node.blocks.get_mut(&shorter).unwrap();
-                    unlock["confirmationDetail"]["numConfirmations"] = json!(2);
+                    if let Some(unlock) = node.blocks.get_mut(&shorter) {
+                        unlock["confirmationDetail"]["numConfirmations"] = json!(2);
+                    }
                 });
                 // The momentum above the Unlock's is the newest final one.
                 let grown = hash.clone();
@@ -954,17 +956,25 @@ fn an_unlock_in_time_is_not_too_late_while_the_chain_grows_and_shrinks() {
                         "momentumHeight": node.height() - 3,
                         "momentumHash": node.momentum_hash(),
                         "momentumTimestamp": expiry - 1});
-                    node.blocks.insert(grown, unlock);
+                    if taken != "neither" {
+                        node.blocks.insert(grown, unlock);
+                    }
                     node.after_calls = Some((later, shrinks));
                 });
                 let mut node = swap.node.lock().unwrap();
-                node.now = (expiry - 1) as u64;
+                // From this momentum on, she asks whether it is too late.
+                node.now = expiry as u64;
                 node.after_calls = Some((calls, grows));
             }
             let _ = alice.round(late);
-            let context = format!("replaced: {replaced}, after {calls} and {later} calls");
+            let context = format!("{taken}, after {calls} and {later} calls");
             let notes = alice.take_notes().concat();
-            assert!(!notes.contains("too late for good"), "{context}: {notes}");
+            let told = notes.contains("too late for good");
+            if taken == "neither" {
+                too_late += usize::from(told);
+                continue;
+            }
+            assert!(!told, "{context}: {notes}");
             {
                 let mut node = swap.node.lock().unwrap();
                 if node.after_calls.is_some() {
@@ -979,7 +989,10 @@ fn an_unlock_in_time_is_not_too_late_while_the_chain_grows_and_shrinks() {
             let sends = alice.journal.prepared_sends();
             assert!(sends.last().unwrap().confirmed, "{context}");
         }
-        assert!(tried >= 30, "replaced: {replaced}, {tried} rounds");
+        match taken {
+            "neither" => assert!(too_late > 0),
+            _ => assert!(tried >= 30, "{taken}: {tried} rounds"),
+        }
     }
 }
 
