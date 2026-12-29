@@ -785,6 +785,51 @@ fn bob_claims_after_alice_unlocks_before_his_entry_shows() {
     );
 }
 
+/// As in v1a: once he has adopted his Create with the right time, what a clock far
+/// ahead had opened is not open any more.
+#[test]
+fn a_wrong_clock_before_a_v1b_adoption_leaves_nothing_open() {
+    let mut bob = session(Role::Bob);
+    bob.apply(&Event::Tick, E + 1_000_000).unwrap();
+    let adopted = Event::Adopted {
+        intent: Intent::CreateShort,
+        hash: NOM_ID,
+        signed: vec![1],
+    };
+    let seen = Event::Entry {
+        leg: LegId::Short,
+        id: NOM_ID,
+        entry: Some(nom_entry()),
+    };
+    for event in [adopted, seen] {
+        assert_eq!(bob.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    assert!(!publishes(&bob, Intent::ReclaimShort));
+    assert!(publishes(&tick(&bob, E + 1_000_000), Intent::ReclaimShort));
+}
+
+/// Bob has adopted his Create, and reads her Unlock before her message about the
+/// bitcoin. He cannot claim yet. It counts all the same once he has the message.
+#[test]
+fn an_unlock_that_bob_reads_before_her_funding_still_counts() {
+    let mut bob = session(Role::Bob);
+    let adopted = Event::Adopted {
+        intent: Intent::CreateShort,
+        hash: NOM_ID,
+        signed: vec![1],
+    };
+    assert_eq!(bob.apply(&adopted, T0), Ok(true));
+    let unlock = nom_unlock(Some(T0));
+    assert_eq!(bob.apply(&unlock, T0), Ok(false));
+    let offer = Event::Received {
+        body: claim_offer(),
+    };
+    for event in [offer, unlock] {
+        assert_eq!(bob.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    assert!(publishes(&bob, Intent::ClaimBitcoin), "{:?}", bob.actions());
+}
+
 /// Bob first reads Alice's Unlock unconfirmed, from her own account chain.
 /// He claims at once, and keeps reading Unlocks while his entry was never
 /// seen, until her Unlock's confirmation shows. Then the missing entry

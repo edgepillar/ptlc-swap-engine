@@ -771,6 +771,10 @@ impl SessionJournal {
             self.end = End::Unknown;
             return Err(JournalError::Invalid);
         }
+        #[cfg(test)]
+        if crate::simulated::holds_what_is_written() {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
         self.file.set_len(self.length as u64)?;
         self.file.sync_all()?;
         self.end = End::Clean;

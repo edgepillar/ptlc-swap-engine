@@ -1,0 +1,159 @@
+{
+ "stages": [
+  "--lib -- world::clocks world::disk journal",
+  "--lib -- world::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "TM1 no allowance for the clocks",
+   "file": "src/runtime/time.rs",
+   "old": "        let skew = self.answered.map_or(0, |_| skew);\n",
+   "new": "        let skew = self.answered.map_or(0, |_| skew.min(0));\n"
+  },
+  {
+   "id": "TM2 an allowance for each start",
+   "file": "src/runtime/time.rs",
+   "old": "        let skew = self.answered.map_or(0, |_| skew);\n",
+   "new": ""
+  },
+  {
+   "id": "TM3 a time that stands still",
+   "file": "src/runtime/time.rs",
+   "old": "        self.time.saturating_add(passed).saturating_add(skew)\n",
+   "new": "        let _ = passed;\n        self.time.saturating_add(skew)\n"
+  },
+  {
+   "id": "TM4 an old momentum that says something new",
+   "file": "src/runtime/time.rs",
+   "old": "        if self.answered.is_none() || time > self.time {\n",
+   "new": "        if true {\n"
+  },
+  {
+   "id": "TM5 a first answer that is not taken",
+   "file": "src/runtime/time.rs",
+   "old": "        if self.answered.is_none() || time > self.time {\n",
+   "new": "        if time > self.time {\n"
+  },
+  {
+   "id": "TM6 a node asked in every round",
+   "file": "src/runtime/time.rs",
+   "old": "        self.answered = Some(clock());\n",
+   "new": "        self.answered = Some(self.seen);\n"
+  },
+  {
+   "id": "TM7 no question when the clock is ahead",
+   "file": "src/runtime/time.rs",
+   "old": "        if !self.at_stake() || !is_ahead && self.chain_time.answered.is_some_and(lately) {\n",
+   "new": "        let _ = is_ahead;\n        if !self.at_stake() || self.chain_time.answered.is_some_and(lately) {\n"
+  },
+  {
+   "id": "TM8 a node that is never asked",
+   "file": "src/runtime/time.rs",
+   "old": "            self.chain_time.read(time);\n",
+   "new": "            let _ = time;\n"
+  },
+  {
+   "id": "TM9 the local clock whatever the chain says",
+   "file": "src/runtime/time.rs",
+   "old": "        now.min(self.chain_time.latest(self.terms.skew()))\n",
+   "new": "        now\n"
+  },
+  {
+   "id": "TM10 a party with nothing at stake held to an old time",
+   "file": "src/runtime/time.rs",
+   "old": "        if !self.at_stake() {\n            self.chain_time = ChainTime::new(now);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "TM11 events with the local clock's time",
+   "file": "src/runtime.rs",
+   "old": "        let now = self.session_time(now);\n        let changed",
+   "new": "        let changed"
+  },
+  {
+   "id": "TM12 a start that believes its own clock",
+   "file": "src/runtime.rs",
+   "old": "        let chain_time = time::ChainTime::new(journal.last_time());\n",
+   "new": "        let chain_time = time::ChainTime::new(i64::MAX);\n"
+  },
+  {
+   "id": "TM13 `t` shown past the deadline of the local clock",
+   "file": "src/runtime.rs",
+   "old": "        if !self.chain_lets(publish, at) {\n            return Some(\"it reveals `t`, and the local clock is past its deadline\".to_owned());\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "TM14 messages that wait for a clock that was set back",
+   "file": "src/runtime.rs",
+   "old": "        Some(at) if !(0..REDELIVER_AFTER).contains(&(now - at)) => {\n",
+   "new": "        Some(at) if now - at >= REDELIVER_AFTER => {\n"
+  },
+  {
+   "id": "TM15 messages in every round",
+   "file": "src/runtime.rs",
+   "old": "        Some(at) if !(0..REDELIVER_AFTER).contains(&(now - at)) => {\n",
+   "new": "        Some(_) if true => {\n"
+  },
+  {
+   "id": "TM16 a failed write is not taken back at once",
+   "file": "src/session/journal.rs",
+   "old": "                self.end = End::Torn(FRAME_OVERHEAD + payload.len());\n                let _ = self.take_back();\n",
+   "new": "                self.end = End::Torn(FRAME_OVERHEAD + payload.len());\n"
+  },
+  {
+   "id": "TM17 a failed write stays before the next event",
+   "file": "src/session/journal.rs",
+   "old": "        self.take_back()?;\n        self.end = End::Unknown;\n",
+   "new": "        self.end = End::Unknown;\n"
+  },
+  {
+   "id": "TM18 a failed write is of unknown outcome",
+   "file": "src/session/journal.rs",
+   "old": "                self.end = End::Torn(FRAME_OVERHEAD + payload.len());\n                let _ = self.take_back();\n",
+   "new": ""
+  },
+  {
+   "id": "TM19 what somebody else wrote is taken back",
+   "file": "src/session/journal.rs",
+   "old": "        if !(self.length..=self.length + most).contains(&(length as usize)) {\n            self.end = End::Unknown;\n            return Err(JournalError::Invalid);\n        }\n",
+   "new": "        let _ = (length, most);\n"
+  },
+  {
+   "id": "TM20 a full disk ends the run",
+   "file": "src/runtime.rs",
+   "old": "            Self::Journal(_) => !self.is_of_the_disk(),\n",
+   "new": "            Self::Journal(_) => true,\n"
+  },
+  {
+   "id": "TM21 a damaged journal does not end the run",
+   "file": "src/runtime.rs",
+   "old": "            Self::Journal(_) => !self.is_of_the_disk(),\n",
+   "new": "            Self::Journal(_) => false,\n"
+  },
+  {
+   "id": "TM22 a full disk ends the round",
+   "file": "src/runtime.rs",
+   "old": "            Err(error) if self.goes_on_after(&error) => trouble = Some(error),\n            begun => _ = begun?,\n",
+   "new": "            begun => _ = begun?,\n"
+  },
+  {
+   "id": "TM23 a file of notes that cannot be written is not of the disk",
+   "file": "src/runtime.rs",
+   "old": "            Self::Journal(JournalError::Storage(_)) | Self::ChainWatchFile(_)\n",
+   "new": "            Self::Journal(JournalError::Storage(_))\n"
+  },
+  {
+   "id": "TM24 an event before the notes that it needs",
+   "file": "src/runtime.rs",
+   "old": "        if self.unsaved {\n            self.save_the_watch()?;\n        }\n        let now",
+   "new": "        let now"
+  },
+  {
+   "id": "TM25 notes that count as written",
+   "file": "src/runtime.rs",
+   "old": "        self.unsaved = true;\n        self.watch.save",
+   "new": "        self.watch.save"
+  }
+ ]
+}

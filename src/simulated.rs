@@ -41,6 +41,7 @@ thread_local! {
     /// Hashes a second.
     static HASH_RATE: Cell<u64> = const { Cell::new(1) };
     static DISK_IS_FULL: Cell<bool> = const { Cell::new(false) };
+    static DISK_HOLDS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// This thread is in a world until this is dropped.
@@ -138,6 +139,15 @@ pub(crate) fn hash_rate(hashes: u64) {
 /// Whether the disk of this party is full from now on.
 pub(crate) fn fill_the_disk(is_full: bool) {
     DISK_IS_FULL.set(is_full);
+}
+
+/// Whether the disk of this thread keeps from now on what a failed write has left.
+pub(crate) fn hold_what_is_written(holds: bool) {
+    DISK_HOLDS.set(holds);
+}
+
+pub(crate) fn holds_what_is_written() -> bool {
+    DISK_HOLDS.get()
 }
 
 /// How much of `bytes` a full disk takes before something fails: nothing, all,

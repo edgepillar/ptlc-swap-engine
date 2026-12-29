@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::{
-    nom::{PTLC_CONTRACT, ZNN, abi, block::Template},
+    nom::{PTLC_CONTRACT, QSR, ZNN, abi, block::Template},
     runtime::{
         ContractCall,
         adopt::{AdoptError, adopt},
@@ -168,6 +168,125 @@ fn an_end_that_nobody_could_check_says_so() {
     assert!((10 * MINUTE..12 * MINUTE).contains(&took), "{took}");
 }
 
+/// The party's node has lost its peers and the newest part of its chain, so it does
+/// not show the lock. It does not show either that there is none. The party ends
+/// only after ten minutes, and reads that nobody could tell.
+#[test]
+fn a_node_that_is_behind_does_not_show_that_nothing_is_locked() {
+    for (role, v1b, first, lock) in LOCKS {
+        if (role, v1b) == (Role::Alice, true) {
+            // Her Bitcoin node shows the funding.
+            continue;
+        }
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(role, first)));
+        let older = copy(&run, role);
+        assert!(run.until(|run| run.noted(role, lock)));
+        let start = run.world.borrow().plan.end * 1_000 - 60 * MINUTE;
+        from_now_on(&run, Fault::NodeCutOff(role));
+        let (node, _) = place(&run, role);
+        run.world.borrow_mut().nom.falls_back(node, 1);
+        both_away_until(&mut run, start);
+        go_on_from(&mut run, role, &older);
+        run.go();
+        let process = &run.processes[role as usize];
+        let context = format!("{role:?} {v1b}: {}", process.last);
+        assert!(process.finished.is_some(), "{context}");
+        let says = "nobody could see whether the keys";
+        assert!(run.noted(role, says), "{context}");
+        let took = process.finished_at - start;
+        assert!((10 * MINUTE..12 * MINUTE).contains(&took), "{took}");
+    }
+}
+
+/// The node catches up just when the party would end without it, between the two
+/// looks of its last round. The second one finds the lock, and the party reads of
+/// it, and not that nobody could tell.
+#[test]
+fn a_lock_that_shows_at_the_last_moment_is_not_passed_over() {
+    // Whether the party reads of its lock, and when that or its end is, if its node
+    // gets its peers back then.
+    let ends = |back: Option<i64>| {
+        let mut run = swap(false);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent Accept")));
+        let older = copy(&run, Role::Bob);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent ShortFunded")));
+        let (node, _) = place(&run, Role::Bob);
+        let end = {
+            let mut world = run.world.borrow_mut();
+            let (now, end) = (world.now(), world.plan.end * 1_000);
+            let fault = Fault::NodeCutOff(Role::Bob);
+            let until = back.unwrap_or(end);
+            world.faults.push((now, until, fault, false));
+            world.catch_up();
+            world.nom.falls_back(node, 1);
+            end
+        };
+        both_away_until(&mut run, end - 60 * MINUTE);
+        go_on_from(&mut run, Role::Bob, &older);
+        let shown = run.until(|run| refused(run, Role::Bob));
+        let mut notes = run.processes[1].notes.iter();
+        let nobody = notes.find(|note| note.starts_with("nobody could see whether"));
+        assert_eq!(nobody.is_none(), shown);
+        assert!(nobody.is_none_or(|note| !note.contains("was made with the keys")));
+        let at = match shown {
+            true => run.world.borrow().now(),
+            false => run.processes[1].finished_at,
+        };
+        (shown, at)
+    };
+    let (shown, last) = ends(None);
+    assert!(!shown);
+    let mut in_time = (0..30).map(|early| ends(Some(last - 10 * early)));
+    // It would have ended with this very round.
+    assert!(in_time.any(|(shown, at)| shown && at == last));
+}
+
+/// A momentum takes the first Create of the two after all, while the party's
+/// process is down. The journal has that one too, as a block that was replaced. So
+/// it is no lock of another copy, and the swap goes on.
+#[test]
+fn a_replaced_create_that_comes_back_is_no_other_lock() {
+    for (role, v1b, before) in [
+        (Role::Alice, false, "sent Offer"),
+        (Role::Bob, false, "sent LongFunded"),
+        (Role::Bob, true, "sent BtcFunded"),
+    ] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(Role::Alice, before)));
+        let (_, account) = place(&run, role);
+        {
+            // One pillar makes the momentums, and takes only what was replaced.
+            let nom = &mut run.world.borrow_mut().nom;
+            (nom.shuns, nom.hoards) = (Some(account), true);
+            nom.turns = vec![0; 200];
+        }
+        let context = format!("{role:?} {v1b}");
+        assert!(
+            run.until(|run| {
+                let mut notes = run.processes[role as usize].notes.iter();
+                notes.any(|note| note.starts_with("replaced") && note.contains("Create"))
+            }),
+            "{context}"
+        );
+        let process = &mut run.processes[role as usize];
+        process.runtime = None;
+        process.next = run.world.borrow().now() + MINUTE / 2;
+        assert!(run.until(|run| run.processes[role as usize].runtime.is_some()));
+        {
+            let nom = &mut run.world.borrow_mut().nom;
+            assert!(nom.old_ones > 0, "{context}");
+            (nom.shuns, nom.hoards) = (None, false);
+            nom.turns.clear();
+        }
+        run.go();
+        assert!(run.noted(role, "the node holds the replaced Create"));
+        for party in PARTIES {
+            assert_eq!(ended(&run, party), SETTLED, "{context}");
+        }
+    }
+}
+
 /// The keys were in a swap that is over, and Alice's `t` is out, whichever
 /// profile either swap has. Her first call of the contract says so: in v1a her
 /// Create, which names her lock key, and in v1b her Unlock, which shows `t`.
@@ -262,6 +381,8 @@ fn an_older_copy_does_not_replace_a_create_that_was_replaced() {
             assert!(run.until(|run| refused(run, role)), "{context}");
             let took = run.world.borrow().now() - start;
             assert!(has_looked || took < MINUTE / 2, "{context} {took}");
+            // It ends, and says so once.
+            assert!(run.processes[role as usize].runtime.is_none(), "{context}");
             assert_eq!(blocks(&run, role), had, "{context}");
             go_on_from(&mut run, role, &newest);
             run.go();
@@ -390,33 +511,43 @@ fn adopts(run: &mut Run, role: Role) -> Result<(), AdoptError> {
 }
 
 fn adopts_this(run: &mut Run, role: Role, id: &Hash) -> Result<(), AdoptError> {
+    let folder = run.world.borrow_mut().party(role).folder.clone();
+    run.processes[role as usize].runtime = None;
+    adopts_in(run, role, [&folder, &folder], id)
+}
+
+/// The client of the party's node.
+fn node(role: Role) -> NomClient {
+    let url = format!("http://{role:?}-nom{DOMAIN}").to_lowercase();
+    NomClient::new(&url, Limits::default()).unwrap()
+}
+
+/// The same with the journal of one folder and the keys of another.
+fn adopts_in(run: &Run, role: Role, at: [&PathBuf; 2], id: &Hash) -> Result<(), AdoptError> {
+    run.world.borrow_mut().acts = role;
+    let mut journal = SessionJournal::open(at[0]).unwrap();
+    let keys = Keystore::open(at[1]).unwrap();
+    let now = run.world.borrow().now() / 1_000 + run.world.borrow().plan.ahead[role as usize];
+    adopt(&mut journal, &keys, &node(role), id, now)
+}
+
+/// Other software sends this call of the contract from Bob's account.
+fn sends(run: &Run, call: ContractCall) -> Hash {
+    sends_to(run, Role::Bob, PTLC_CONTRACT, call)
+}
+
+fn sends_to(run: &Run, role: Role, to: Address, (amount, token, data): ContractCall) -> Hash {
     let folder = {
         let mut world = run.world.borrow_mut();
         world.acts = role;
         world.party(role).folder.clone()
     };
-    run.processes[role as usize].runtime = None;
-    let mut journal = SessionJournal::open(&folder).unwrap();
     let keys = Keystore::open(&folder).unwrap();
-    let url = format!("http://{role:?}-nom{DOMAIN}").to_lowercase();
-    let node = NomClient::new(&url, Limits::default()).unwrap();
-    let now = run.world.borrow().now() / 1_000 + run.world.borrow().plan.ahead[role as usize];
-    adopt(&mut journal, &keys, &node, id, now)
-}
-
-/// Other software sends this call of the contract from Bob's account.
-fn sends(run: &Run, (amount, token, data): ContractCall) -> Hash {
-    let folder = {
-        let mut world = run.world.borrow_mut();
-        world.acts = Role::Bob;
-        world.party(Role::Bob).folder.clone()
-    };
-    let keys = Keystore::open(&folder).unwrap();
-    let node = NomClient::new(&format!("http://bob-nom{DOMAIN}"), Limits::default()).unwrap();
+    let node = node(role);
     let own = keys.account().address();
     let chain_id = node.frontier_momentum().unwrap().chain_id;
     let position = node.next_position(chain_id, &own).unwrap();
-    let block = Template::send(position, PTLC_CONTRACT, amount, token, data);
+    let block = Template::send(position, to, amount, token, data);
     let quote = node.plasma_quote(&own, block.block_type, &block.to_address, &block.data);
     let block = block.with_fused_plasma(quote.unwrap().base);
     let block = keys.account().sign(block).unwrap();
@@ -491,12 +622,28 @@ fn no_other_block_is_adopted() {
         go_on_from(&mut run, Role::Bob, &older);
         // A momentum has to hold it, as deep as agreed.
         let world = Rc::clone(&run.world);
+        let depth = || {
+            let block = node(Role::Bob).account_block(&entry).unwrap();
+            let taken = block.and_then(|block| block.confirmation);
+            taken.map_or(0, |taken| taken.confirmations)
+        };
+        let agreed = world.borrow().plan.terms.confirmations();
         let (mut fresh, mut taken) = (0, false);
         for _ in 0..200 {
-            match adopts_this(&mut run, Role::Bob, &entry) {
-                Err(AdoptError::Unknown | AdoptError::TooFresh(..)) => fresh += 1,
+            // A momentum can come meanwhile.
+            let before = depth();
+            let adopted = adopts_this(&mut run, Role::Bob, &entry);
+            let depths = before..=depth();
+            match adopted {
+                Err(AdoptError::Unknown) => assert_eq!(before, 0),
+                Err(AdoptError::TooFresh(has, needs)) => {
+                    assert!(has < needs && depths.contains(&has));
+                    assert_eq!(needs, agreed);
+                    fresh += 1;
+                }
                 done => {
                     done.unwrap();
+                    assert!(depths.contains(&agreed), "{depths:?}");
                     taken = true;
                     break;
                 }
@@ -529,6 +676,98 @@ fn no_other_block_is_adopted() {
         go_on_from(&mut run, Role::Bob, &newest);
         run.go();
         assert_eq!(ended(&run, Role::Bob), SETTLED);
+    }
+}
+
+/// A call that is like his Create in all but one thing is not his lock, and nor is
+/// the very same call from Alice's account. The session would follow an entry that
+/// is not there, or not what was agreed.
+#[test]
+fn a_create_that_differs_in_one_thing_is_not_adopted() {
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent Accept")));
+        bob_is_away(&mut run);
+        let terms = run.world.borrow().plan.terms.clone();
+        let mut later = terms.clone();
+        match &mut later {
+            Terms::V1a(agreement) => agreement.short.expiry += 1,
+            Terms::V1b(agreement) => agreement.nom.expiry += 1,
+        }
+        let call = || create_call(&terms, LegId::Short).unwrap();
+        let (mut more, mut other_token) = (call(), call());
+        more.0[31] ^= 1;
+        other_token.1 = if other_token.1 == ZNN { QSR } else { ZNN };
+        let mut elsewhere = PTLC_CONTRACT;
+        elsewhere[19] ^= 1;
+        let others = [
+            ("amount", sends(&run, more)),
+            ("token", sends(&run, other_token)),
+            (
+                "expiry",
+                sends(&run, create_call(&later, LegId::Short).unwrap()),
+            ),
+            ("address", sends_to(&run, Role::Bob, elsewhere, call())),
+            (
+                "account",
+                sends_to(&run, Role::Alice, PTLC_CONTRACT, call()),
+            ),
+        ];
+        let his = sends(&run, call());
+        run.world.borrow_mut().pass(2 * MINUTE);
+        for (what, other) in others {
+            let refused = adopts_this(&mut run, Role::Bob, &other);
+            assert!(
+                matches!(refused, Err(AdoptError::AnotherOne)),
+                "{v1b} {what}: {refused:?}"
+            );
+        }
+        adopts_this(&mut run, Role::Bob, &his).unwrap();
+    }
+}
+
+/// Bob names a directory whose keys are from another swap, with the same account,
+/// or a node of another chain. He could not answer with such keys, and `run` would
+/// refuse the journal afterwards.
+#[test]
+fn nothing_is_adopted_with_other_keys_or_on_another_chain() {
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent Accept")));
+        let older = copy(&run, Role::Bob);
+        assert!(run.until(|run| run.noted(Role::Bob, "CreateShort confirmed")));
+        let entry = {
+            let runtime = run.processes[1].runtime.as_ref().unwrap();
+            runtime.session().own_entry().unwrap()
+        };
+        go_on_from(&mut run, Role::Bob, &older);
+        let own = run.world.borrow_mut().party(Role::Bob).folder.clone();
+        let [other, elsewhere] = [directory(), directory()];
+        {
+            let document = fs::read(own.join("keys-v1.json")).unwrap();
+            let document: serde_json::Value = serde_json::from_slice(&document).unwrap();
+            let seed = document["account_seed"].as_str().unwrap();
+            let seed = crate::rpc::as_hex(seed).unwrap();
+            let output = Keystore::open(&own).unwrap().bitcoin_output();
+            Keystore::generate(&other, Role::Bob, &seed, output).unwrap();
+        }
+        let mut terms = run.world.borrow().plan.terms.clone();
+        match &mut terms {
+            Terms::V1a(agreement) => agreement.genesis = [7; 32],
+            Terms::V1b(agreement) => agreement.genesis = [7; 32],
+        }
+        drop(SessionJournal::begin(&elsewhere, Role::Bob, terms).unwrap());
+        for (at, why) in [
+            ([&own, &other], RuntimeError::Keys),
+            ([&elsewhere, &own], RuntimeError::Network),
+        ] {
+            let refused = adopts_in(&run, Role::Bob, at, &entry).unwrap_err();
+            assert_eq!(refused.to_string(), why.to_string(), "{v1b}");
+        }
+        adopts_this(&mut run, Role::Bob, &entry).unwrap();
+        for folder in [other, elsewhere] {
+            fs::remove_dir_all(folder).unwrap();
+        }
     }
 }
 
@@ -634,9 +873,7 @@ fn an_entry_that_was_taken_back_is_not_adopted() {
             let last = run.processes[1].last.clone();
             let id: Hash = crate::rpc::as_hex(&last[6..70]).unwrap();
             let folder = run.world.borrow_mut().party(Role::Bob).folder.clone();
-            let keys = Keystore::open(&folder).unwrap();
-            let url = format!("http://bob-nom{DOMAIN}");
-            let node = NomClient::new(&url, Limits::default()).unwrap();
+            let (keys, node) = (Keystore::open(&folder).unwrap(), node(Role::Bob));
             let done = (0..40).any(|_| {
                 run.world.borrow_mut().pass(10_000);
                 matches!(reclaim_by_hand(None, &keys, &node, &id), Ok(Step::Done))
@@ -762,25 +999,35 @@ fn her_message_is_read_however_late_he_comes() {
 }
 
 /// Alice has unlocked the entry, and a Reclaim that the lost copy sent too late
-/// waits for a momentum. It has taken nothing, and does not keep him from
-/// answering.
+/// waits for a momentum, or the contract has refused it. It has taken nothing, and
+/// does not keep him from answering.
 #[test]
-fn a_reclaim_that_waits_after_her_unlock_stops_no_adoption() {
+fn a_reclaim_that_came_after_her_unlock_stops_no_adoption() {
     let taken = |run: &mut Run| {
         assert!(run.until(|run| run.noted(Role::Bob, TOLD[0])));
         bob_is_away(run);
         assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
     };
-    let mut run = goes_on_from_before_his_lock(false, taken, 1);
-    assert!(run.until(|run| refused(run, Role::Bob)));
-    let last = run.processes[1].last.clone();
-    let id: Hash = crate::rpc::as_hex(&last[6..70]).unwrap();
-    from_now_on(&run, Fault::Full(600));
-    run.world.borrow_mut().pass(MINUTE);
-    sends(&run, ([0; 32], ZNN, abi::reclaim(&id)));
-    adopts(&mut run, Role::Bob).unwrap();
-    run.go();
-    assert_eq!(ended(&run, Role::Bob), SETTLED);
+    for waits in [true, false] {
+        let mut run = goes_on_from_before_his_lock(false, taken, 1);
+        assert!(run.until(|run| refused(run, Role::Bob)));
+        let last = run.processes[1].last.clone();
+        let id: Hash = crate::rpc::as_hex(&last[6..70]).unwrap();
+        if waits {
+            from_now_on(&run, Fault::Full(600));
+            run.world.borrow_mut().pass(MINUTE);
+        }
+        let reclaim = sends(&run, ([0; 32], ZNN, abi::reclaim(&id)));
+        if !waits {
+            run.world.borrow_mut().pass(MINUTE);
+        }
+        let shown = node(Role::Bob).account_block(&reclaim).unwrap();
+        let is_judged = shown.is_some_and(|block| block.paired().is_some());
+        assert_eq!(is_judged, !waits);
+        adopts(&mut run, Role::Bob).unwrap();
+        run.go();
+        assert_eq!(ended(&run, Role::Bob), SETTLED, "{waits}");
+    }
 }
 
 /// Two more of the very same call are not it either: one that came after its
@@ -810,6 +1057,100 @@ fn a_create_too_late_or_too_many_is_not_adopted() {
             }
         }
     }
+}
+
+/// The contract pays a Create back that comes in the momentum whose time is the
+/// expiry, and makes no entry of it.
+#[test]
+fn a_create_right_at_its_expiry_is_not_adopted() {
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent Accept")));
+        bob_is_away(&mut run);
+        let time = || node(Role::Bob).frontier_momentum().unwrap().timestamp as i64;
+        let start = time();
+        while time() == start {
+            run.world.borrow_mut().pass(500);
+        }
+        let expiry = start + 20;
+        let mut terms = run.world.borrow().plan.terms.clone();
+        match &mut terms {
+            Terms::V1a(agreement) => agreement.short.expiry = expiry,
+            Terms::V1b(agreement) => agreement.nom.expiry = expiry,
+        }
+        let id = sends(&run, create_call(&terms, LegId::Short).unwrap());
+        run.world.borrow_mut().pass(MINUTE);
+        let taken = node(Role::Bob).account_block(&id).unwrap().unwrap();
+        assert_eq!(taken.confirmation.unwrap().momentum_timestamp, expiry);
+        assert!(node(Role::Bob).ptlc_entry(&id).unwrap().is_none());
+        let own = run.world.borrow_mut().party(Role::Bob).folder.clone();
+        let folder = directory();
+        drop(SessionJournal::begin(&folder, Role::Bob, terms).unwrap());
+        let refused = adopts_in(&run, Role::Bob, [&folder, &own], &id);
+        assert!(matches!(refused, Err(AdoptError::PaidBack)), "{refused:?}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+fn locktime(run: &Run) -> i64 {
+    match &run.world.borrow().plan.terms {
+        Terms::V1b(agreement) => i64::from(agreement.bitcoin.locktime),
+        Terms::V1a(_) => panic!("another profile"),
+    }
+}
+
+/// He comes at the locktime, and Alice more than two hours later. From the
+/// locktime on she can have her refund at any time, and has not had it: her
+/// Bitcoin node is down. So her message still helps him.
+#[test]
+fn he_goes_on_listening_after_the_locktime() {
+    let taken = |run: &mut Run| {
+        assert!(run.until(|run| run.noted(Role::Bob, TOLD[1])));
+        bob_is_away(run);
+        assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
+        from_now_on(run, Fault::BitcoinStops(Role::Alice));
+        let locktime = 1_000 * locktime(run);
+        run.processes[0].runtime = None;
+        run.processes[0].next = locktime + 150 * MINUTE;
+        run.world.borrow_mut().mail.clear();
+    };
+    let mut run = goes_on_from_before_his_lock(true, taken, 0);
+    run.processes[1].next = 1_000 * locktime(&run);
+    assert!(run.until(|run| refused(run, Role::Bob)));
+    adopts(&mut run, Role::Bob).unwrap();
+    assert!(run.until(|run| run.processes[1].finished.is_some()));
+    assert_eq!(ended(&run, Role::Bob), SETTLED);
+}
+
+/// Alice never took his entry, and is away for good. His node is down for longer
+/// than a `run` of his listens at least, so he has not taken it back yet. He does
+/// not end before he has.
+#[test]
+fn he_listens_for_nothing_else_only_once_his_tokens_are_back() {
+    let created = |run: &mut Run| {
+        assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort")));
+        run.processes[0].runtime = None;
+        run.processes[0].next = i64::MAX;
+        run.world.borrow_mut().mail.clear();
+        // The Create gets into the chain.
+        run.world.borrow_mut().pass(MINUTE);
+    };
+    let mut run = goes_on_from_before_his_lock(true, created, 0);
+    run.processes[1].next = 1_000 * (locktime(&run) + 4 * 3_600);
+    assert!(run.until(|run| refused(run, Role::Bob)));
+    adopts(&mut run, Role::Bob).unwrap();
+    {
+        let mut world = run.world.borrow_mut();
+        let now = world.now();
+        let fault = Fault::NodeStops(Role::Bob);
+        world.faults.push((now, now + 90 * MINUTE, fault, false));
+        world.catch_up();
+    }
+    assert!(run.until(|run| run.noted(Role::Bob, "waiting for Alice's message")));
+    assert!(!run.noted(Role::Bob, "prepared ReclaimShort"));
+    run.go();
+    let (_, short) = ended(&run, Role::Bob);
+    assert_eq!(short, crate::session::LegEnd::Reclaimed);
 }
 
 /// Alice is away for longer than a `run` of his listens at least. She has not had

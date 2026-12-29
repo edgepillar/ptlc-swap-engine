@@ -1331,4 +1331,59 @@ fn bob_goes_on_with_an_adopted_create() {
     assert_eq!(other.apply(&adopted(SHORT_ID), T0), Err(Fault::Conflict));
     let mut alice = session(Role::Alice);
     assert_eq!(alice.apply(&adopted(LONG_ID), T0), Err(Fault::Unexpected));
+    // Nor of one whose entry he has seen, also if no momentum shows it yet.
+    let mut third = advanced(Role::Bob, created + 1);
+    third.apply(&seen(LegId::Short), T0).unwrap();
+    assert_eq!(third.apply(&adopted(newer), T0), Err(Fault::Conflict));
+}
+
+/// Before he adopts his Create, his session goes by a clock that is far ahead. With
+/// the right time it does not take the entry back early.
+#[test]
+fn a_wrong_clock_before_an_adoption_leaves_nothing_open() {
+    let mut bob = session(Role::Bob);
+    bob.apply(&Event::Tick, T0 + 1_000_000).unwrap();
+    let adopted = Event::Adopted {
+        intent: Intent::CreateShort,
+        hash: SHORT_ID,
+        signed: vec![1],
+    };
+    for event in [
+        adopted,
+        confirmed(Intent::CreateShort, T0),
+        seen(LegId::Short),
+    ] {
+        assert_eq!(bob.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    assert!(!publishes(&bob, Intent::ReclaimShort));
+    let late = tick(&bob, T0 + 1_000_000);
+    assert!(publishes(&late, Intent::ReclaimShort));
+}
+
+/// Alice took his entry before he adopted it, and he reads her Unlock before her
+/// message about her own entry. He cannot answer yet. It counts all the same once
+/// he has the message.
+#[test]
+fn an_unlock_that_bob_reads_too_early_still_counts() {
+    let mut bob = session(Role::Bob);
+    let adopted = Event::Adopted {
+        intent: Intent::CreateShort,
+        hash: SHORT_ID,
+        signed: vec![1],
+    };
+    for event in [
+        adopted,
+        confirmed(Intent::CreateShort, T0),
+        seen(LegId::Short),
+        gone(LegId::Short),
+        sent(funded(LegId::Short)),
+    ] {
+        assert_eq!(bob.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    let unlock = short_unlock(Some(T0));
+    assert_eq!(bob.apply(&unlock, T0), Ok(false));
+    for event in [received(funded(LegId::Long)), seen(LegId::Long), unlock] {
+        assert_eq!(bob.apply(&event, T0), Ok(true), "{event:?}");
+    }
+    assert!(bob.actions().contains(&P(bob_unlock())));
 }
