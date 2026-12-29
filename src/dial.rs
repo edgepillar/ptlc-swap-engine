@@ -184,8 +184,13 @@ mod tests {
         names.known().get_mut(name).unwrap().asked = long_ago;
     }
 
-    fn is_asked(names: &Names, name: &str) -> bool {
-        names.known()[name].is_asked
+    /// Wait until no lookup of `name` runs any more.
+    fn wait_for_the_lookup(names: &Names, name: &str) {
+        let start = Instant::now();
+        while names.known()[name].is_asked {
+            assert!(start.elapsed() < Duration::from_secs(20), "it never ends");
+            thread::yield_now();
+        }
     }
 
     #[test]
@@ -204,15 +209,13 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(10));
         // While that one runs, there is no other, and nobody waits for it.
         let start = Instant::now();
-        let none = |_: &str| -> io::Result<Vec<SocketAddr>> { panic!("a second lookup") };
+        let none = |_: &str| Ok(vec![address(2)]);
         let error = names.find("a:1", soon(), none).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(10));
         // What it finds late is there for the next call.
         go.send(()).unwrap();
-        while is_asked(names, "a:1") {
-            thread::yield_now();
-        }
+        wait_for_the_lookup(names, "a:1");
         assert_eq!(names.find("a:1", soon(), none).unwrap(), [address(1)]);
     }
 
@@ -252,7 +255,7 @@ mod tests {
         names.look_again("a:1");
         assert_eq!(find(refused()), Ok(vec![address(2)]));
         names.look_again("a:1");
-        assert_eq!(find(Ok(vec![address(2)])), Ok(vec![address(2)]));
+        assert_eq!(find(Ok(vec![address(5)])), Ok(vec![address(5)]));
 
         // One that takes long costs a call a second, and the others nothing.
         age(names, "a:1");
@@ -262,14 +265,12 @@ mod tests {
             let _ = goes.recv();
             Ok(vec![address(3)])
         });
-        assert_eq!(slow.unwrap(), [address(2)]);
+        assert_eq!(slow.unwrap(), [address(5)]);
         assert!(start.elapsed() < Duration::from_secs(30));
         age(names, "a:1");
-        assert_eq!(find(Ok(vec![address(4)])), Ok(vec![address(2)]));
+        assert_eq!(find(Ok(vec![address(4)])), Ok(vec![address(5)]));
         go.send(()).unwrap();
-        while is_asked(names, "a:1") {
-            thread::yield_now();
-        }
+        wait_for_the_lookup(names, "a:1");
         age(names, "a:1");
         assert_eq!(find(refused()), Ok(vec![address(3)]));
     }

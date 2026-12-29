@@ -59,7 +59,8 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `hang` | A node that takes every call and answers none: when one counts as such, for how long, and what it costs | 16 | 15 | 16 | 0 | #199 |
 | `recovery` | What a party does that has lost its newest session directory: the look for a lock that the journal does not know, taking an entry back by hand, adopting a Create, and the repair of a damaged journal | 89 | 59 | 89 | 0 | #221 |
 | `time` | What time the session goes by when the party's clock is wrong, and a disk that is full | 25 | 21 | 25 | 0 | #221 |
-| | | 1019 | 780 | 1006 | 13 | |
+| `base` | What the other checks stand on: which files and directories count as private, the pinned certificate of a node, the addresses of a name, the scripts of the Bitcoin output, and both signatures of a claim | 41 | 33 | 41 | 0 | #222 |
+| | | 1060 | 813 | 1047 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs:
 
@@ -100,6 +101,7 @@ A sweep asks whether a test notices a change, not whether the rule is right. The
 Some tests did not reach the check they named:
 - The FIFO in the passphrase test had mode 0644, so the permission check refused it before the file-type check.
 - Two HTTP framing cases lacked a body. Without the rule they named, each still failed, for the missing body.
+- The test that a silent resolver gets one lookup at a time let a second one panic. That was on a thread of its own, where nobody saw it.
 - The test of a node that is behind let one momentum come before each round. No bid may count them, but one would not have been enough for a bid either.
 
 Some mutants were caught by nothing but the host. The fake nodes of the runtime's tests used to open a connection for each question, and in a fast build a whole run used up the ports: over a hundred tests failed at once, and the mutant counted as caught. The tests also left their folders behind, until a disk was full. Since #196 and #197 they need no ports and leave no folders, and every list ran again. Of the mutants that had counted as caught, four were not:
@@ -109,7 +111,7 @@ Some mutants were caught by nothing but the host. The fake nodes of the runtime'
 
 A nonce can be lucky as well. In the first run of `hang`, a test of what an Unlock pays caught HG4, which has nothing to do with that. It took for granted that a search of a tenth of a second finds no work of difficulty 750 million, and about one in a thousand does. That test and two more like it search in the simulated world now, and HG4 has a test of its own. To find others, the whole library ran a hundred times. Two more failed now and then, one of them written just before for the fault OB60. They leave no room for luck now, and another 150 runs were clean.
 
-Two loops in the tests of dropped sends had no limit. Under mutant RG68, which leaves the node's taking of an Unlock out of the journal, one of them never ended. The script stopped waiting after half an hour, but the test ran on. Both loops now have a limit, and the script stops a test that hangs.
+Two loops in the tests of dropped sends had no limit. Under mutant RG68, which leaves the node's taking of an Unlock out of the journal, one of them never ended. The script stopped waiting after half an hour, but the test ran on. Both loops now have a limit, and so has one in the tests of lookups that BA20 kept going. The script stops a test that hangs.
 
 ## What is left
 
