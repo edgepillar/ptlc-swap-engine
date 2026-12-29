@@ -1,4 +1,7 @@
 {
+ "env": {
+  "PTLC_WORLD_ROGUE_RUNS": "2000"
+ },
  "stages": [
   "--lib -- with_a_rogue"
  ],

@@ -282,6 +282,7 @@
   },
   {
    "id": "A4 a word of 2^63 or more",
+   "left": true,
    "file": "src/nom/abi.rs",
    "old": "if value >> 63 != 0 {",
    "new": "if false {"

@@ -18,9 +18,13 @@ For each mutant it:
 3. restores the file;
 4. prints whether the mutant was caught, and by which tests, or survived.
 
-A list's first stage runs the tests nearest the code, and the last runs the whole library. Give mutant ids after the list to run only those.
+A list's first stage runs the tests nearest the code, and the last runs the whole library. Give mutant ids after the list to run only those. A list can name variables that its tests need, such as the number of random swaps.
 
-The script refuses to run in a working tree with changes, so a restore never overwrites work. A mutant whose text no longer occurs exactly once is skipped. `python3 scripts/mutants.py --check` names such mutants without building anything, and offline CI runs it, so a change to the code has to update the lists with it. It was added after #145 and #147 had left two mutants (RG22 and T4) without their text; both were rewritten for the new code and are caught. The check does not say whether a test still notices each mutant. Only a new run of the lists does.
+The mutants that no test can catch have `left` in their list, and [What is left](#what-is-left) says why. The script fails if any other mutant is not caught, or if one of these is.
+
+The script refuses to run in a working tree with changes, so a restore never overwrites work. A mutant whose text no longer occurs exactly once is skipped. `python3 scripts/mutants.py --check` names such mutants without building anything, and offline CI runs it, so a change to the code has to update the lists with it. It was added after #145 and #147 had left two mutants (RG22 and T4) without their text; both were rewritten for the new code and are caught.
+
+The check does not say whether a test still notices each mutant. Only a new run of the lists does, and all of them take many hours. The workflow `mutants.yml` runs them in 20 parts, weekly if `main` has changed since, and on demand. `python3 scripts/mutants.py --all 3/20` runs the third part.
 
 ## Results
 
@@ -62,19 +66,9 @@ The script refuses to run in a working tree with changes, so a restore never ove
 | `base` | What the other checks stand on: which files and directories count as private, the pinned certificate of a node, the addresses of a name, the scripts of the Bitcoin output, and both signatures of a claim | 41 | 33 | 41 | 0 | #222 |
 | | | 1060 | 813 | 1047 | 13 | |
 
-The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs:
-
-```bash
-PTLC_WORLD_RUNS=4000 PTLC_WORLD_BITCOIN_RUNS=2000 CARGO_TOOLCHAIN=+1.100.0 \
-  python3 scripts/mutants.py scripts/mutants/world.json
-```
+The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs, and asks for them itself.
 
 The list `rogue` works the same way, with the swaps in which one party cheats. Two fields of an entry are not on it: a wrong creator cannot cheat anyone, and a wrong point type changes the length of the lock, which is compared too. Nor is a v1b Bob who asks for no time to answer. 8,000 random swaps gave him no loss: whatever the block times say, Alice's refund cannot be in one of the next six blocks after `L - 7200`, and his bumps get the claim into one of those. The tests of his limits notice him.
-
-```bash
-PTLC_WORLD_ROGUE_RUNS=2000 CARGO_TOOLCHAIN=+1.100.0 \
-  python3 scripts/mutants.py scripts/mutants/rogue.json
-```
 
 ## What the sweeps found
 

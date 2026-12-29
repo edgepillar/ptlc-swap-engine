@@ -60,6 +60,7 @@
   },
   {
    "id": "Q10 a mempool transaction with a block hash",
+   "left": true,
    "file": "src/btc.rs",
    "old": "Ok(Some((depth, block.filter(|_| depth > 0))))",
    "new": "Ok(Some((depth, block)))"

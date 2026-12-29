@@ -36,6 +36,7 @@
   },
   {
    "id": "V4 non-strict signature",
+   "left": true,
    "file": "src/peer/envelope.rs",
    "old": "key.verify_strict(&bytes, &Signature::from_bytes(&self.signature))",
    "new": "key.verify(&bytes, &Signature::from_bytes(&self.signature))"

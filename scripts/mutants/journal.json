@@ -48,6 +48,7 @@
   },
   {
    "id": "J8 a directory swapped while opened",
+   "left": true,
    "file": "src/session/journal.rs",
    "old": "if !same_inode(&info, &directory.metadata()?) {",
    "new": "if false {"
@@ -84,6 +85,7 @@
   },
   {
    "id": "J14 a short write",
+   "left": true,
    "file": "src/session/journal.rs",
    "old": "if written != frame {",
    "new": "if false {"

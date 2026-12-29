@@ -18,6 +18,7 @@
   },
   {
    "id": "W3 an empty amount",
+   "left": true,
    "file": "src/session/wire.rs",
    "old": "let canonical = !text.is_empty()\n            && ",
    "new": "let canonical = "

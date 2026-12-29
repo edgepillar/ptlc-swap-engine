@@ -1,0 +1,94 @@
+name: Mutation sweep
+
+# Break each guard of scripts/mutants/ once and ask whether a test notices;
+# see docs/MUTATION.md. A later change can make a test stop looking at what
+# it was written for, and only a run of the lists shows that. So all of them
+# run weekly if `main` has changed since, on a pull request that changes the
+# script or this workflow, and on demand. A run takes many hours of one
+# machine, so it is cut into parts.
+
+"on":
+  schedule:
+    - cron: '23 6 * * 6'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/mutants.yml
+      - scripts/mutants.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changed:
+    name: Whether there is anything new
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.age.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: age
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          age="$(( $(date +%s) - $(git log -1 --format=%ct) ))"
+          # Eight days: a scheduled run can start late.
+          if [[ "$EVENT" == schedule ]] && (( age > 8 * 24 * 3600 )); then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No change in the last week." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  sweep:
+    name: Part ${{ matrix.part }} of 20
+    needs: changed
+    if: ${{ needs.changed.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      # What one part finds says nothing of the others.
+      fail-fast: false
+      # Leave room for the other workflows.
+      max-parallel: 14
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    env:
+      CARGO_TOOLCHAIN: '+1.100.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/mutants
+      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      # Each record of a journal is synced to its disk, so the journals are
+      # in memory here.
+      TMPDIR: /dev/shm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch build inputs
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 fetch --locked
+      - name: Run the tests without a mutant
+        # On a machine where they fail anyway, every mutant would count as
+        # caught.
+        run: cargo +1.100.0 test -q --locked --offline
+      - name: Run the mutants
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          status=0
+          python3 -I scripts/mutants.py --all "$PART/20" | tee "$RUNNER_TEMP/sweep.log" || status=$?
+          sed -n '/^Not as recorded:/,$p' "$RUNNER_TEMP/sweep.log" >> "$GITHUB_STEP_SUMMARY"
+          tail -n 1 "$RUNNER_TEMP/sweep.log" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

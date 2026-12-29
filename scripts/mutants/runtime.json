@@ -68,6 +68,7 @@
   },
   {
    "id": "RG11 keys_match lets Bob hold an adaptor",
+   "left": true,
    "file": "src/runtime.rs",
    "old": "        Role::Bob => keys.adaptor().is_none(),",
    "new": "        Role::Bob => true,"

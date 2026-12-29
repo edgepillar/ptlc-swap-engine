@@ -138,6 +138,7 @@
   },
   {
    "id": "E11 v1a Unlock for another entry decoded",
+   "left": true,
    "file": "src/session/v1a.rs",
    "old": ".filter(|call| call.id == short_id) else {",
    "new": ".filter(|_| true) else {"

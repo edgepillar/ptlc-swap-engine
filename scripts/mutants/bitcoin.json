@@ -12,6 +12,7 @@
   },
   {
    "id": "P2 non-canonical funding encoding",
+   "left": true,
    "file": "src/bitcoin/funding_proof.rs",
    "old": "if transaction.input.is_empty() || serialize(&transaction) != bytes {",
    "new": "if transaction.input.is_empty() {"
@@ -84,6 +85,7 @@
   },
   {
    "id": "C2 non-canonical template",
+   "left": true,
    "file": "src/bitcoin/claim_template.rs",
    "old": "if serialize(&transaction) != bytes {",
    "new": "if false {"
