@@ -118,15 +118,17 @@ seed() { cat "$WORK/seed$1"; }
 
 # FEATURES, when set, names Cargo features to build the test with. Each
 # test binary's exit status is kept beside its log, so that one failure
-# does not stop the binaries after it and `check` still sees it.
+# does not stop the binaries after it and `check` still sees it. LOG, when
+# set, names the log of a binary of which a suite runs only some tests.
 ignored() {
   name="$1"
+  log="${LOG:-$1}"
   shift
-  say "$name"
+  say "$log"
   status=0
   (cd "$REPO" && cargo test --locked --release ${FEATURES:+--features "$FEATURES"} --test "$name" \
-    -- --ignored --nocapture "$@") 2>&1 | tee "$WORK/logs/$name.log" || status=$?
-  echo "$status" > "$WORK/logs/$name.status"
+    -- --ignored --nocapture "$@") 2>&1 | tee "$WORK/logs/$log.log" || status=$?
+  echo "$status" > "$WORK/logs/$log.status"
 }
 
 nom_tests() {
@@ -139,6 +141,7 @@ nom_tests() {
   )
   swap_seeds
   ignored devnet_swap --test-threads 1
+  ignored devnet_lost --test-threads 1 --skip bitcoin
   model nom-model the_model_tells_a_devnet_s_chain
 }
 
@@ -162,6 +165,10 @@ bitcoin_tests() {
   swap_seeds
   ignored devnet_bitcoin --test-threads 1
   (
+    LOG=devnet_lost_bitcoin
+    ignored devnet_lost --test-threads 1 bitcoin
+  )
+  (
     FEATURES=tls
     ignored devnet_tls
   )
@@ -175,7 +182,8 @@ swap_seeds() {
 live() {
   nom_tests
   bitcoin_tests
-  check devnet_nom devnet_swap nom-model bitcoin-model devnet_bitcoin devnet_tls
+  check devnet_nom devnet_swap devnet_lost nom-model \
+    bitcoin-model devnet_bitcoin devnet_lost_bitcoin devnet_tls
 }
 
 crash() {
@@ -221,8 +229,8 @@ demos_settled() {
 
 case "$SUITE" in
   demos) demos; demos_settled ;;
-  nom) nom_tests; check devnet_nom devnet_swap nom-model ;;
-  bitcoin) bitcoin_tests; check bitcoin-model devnet_bitcoin devnet_tls ;;
+  nom) nom_tests; check devnet_nom devnet_swap devnet_lost nom-model ;;
+  bitcoin) bitcoin_tests; check bitcoin-model devnet_bitcoin devnet_lost_bitcoin devnet_tls ;;
   live) live ;;
   crash) crash ;;
   all) demos; demos_settled; live; crash ;;
