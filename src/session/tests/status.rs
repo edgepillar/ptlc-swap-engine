@@ -7,7 +7,7 @@ use super::{bitcoin_swap, machine, *};
 use crate::session::{
     Event, Intent, LegEnd, OutputSpend, Session,
     journal::{PreparedSend, SessionJournal, SessionView},
-    status::{Bound, Time, distance, report, times, utc},
+    status::{Bound, Time, away, report, times, utc},
     wire::hex,
 };
 
@@ -171,7 +171,7 @@ fn a_status_says_what_comes_next_and_until_when() {
                time: Unlock of the short entry goes out before 1970-01-01 13:51:50 UTC \
                      (in 2 h 45 min), or not at all\n  \
                time: Reclaim of the long entry goes out from 1970-01-02 03:47:10 UTC on \
-                     (in 16 h 40 min), if the entry is still there\n"
+                     (in 16 h 40 min), unless the peer has taken the entry\n"
         )
     );
     // Nobody ran her side since, and by now she can only take it back.
@@ -180,12 +180,59 @@ fn a_status_says_what_comes_next_and_until_when() {
         report(&alice, E_LONG + 30),
         format!(
             "Alice: long open, short not funded (agreement {digest})\n  \
-               run:  no process holds this session: nothing goes on until `run` starts\n  \
+               run:  STOPPED, with funds at stake. Start `run` now: nothing goes on \
+                     until it runs\n  \
                next: publishes the Reclaim of the long entry until it is confirmed\n  \
                next: watches the long entry\n  \
                sent: Create of the long entry {create}, confirmed\n"
         )
     );
+}
+
+/// A `run` that has stopped does no harm until the party has signed its lock.
+/// From then on the status says so, and until when it can still be mended.
+#[test]
+fn a_status_warns_of_a_stopped_run() {
+    let idle = "no process holds this session: nothing goes on until `run` starts";
+    let stopped = "STOPPED, with funds at stake. Start `run` now: ";
+    let both = "the peer can have both legs";
+    let v1b = i64::from(bitcoin_swap::bitcoin_agreement().bitcoin.locktime);
+    for (bitcoin, role, until) in [
+        (false, Role::Alice, E_SHORT),
+        (false, Role::Bob, E_LONG),
+        (true, Role::Alice, bitcoin_swap::E),
+        (true, Role::Bob, v1b),
+    ] {
+        let now = start(bitcoin);
+        let mut told = Vec::new();
+        for mut view in views(bitcoin, role) {
+            view.held = false;
+            let report = report(&view, now);
+            let run = report
+                .lines()
+                .find_map(|line| line.strip_prefix("  run:  "));
+            let Some(run) = run else {
+                assert!(view.session.summary().done, "{report}");
+                continue;
+            };
+            let locks = [Intent::CreateLong, Intent::CreateShort, Intent::FundBitcoin];
+            let mut sends = view.prepared_sends.iter();
+            if !sends.any(|send| locks.contains(&send.intent)) {
+                assert_eq!(run, idle);
+                continue;
+            }
+            told.push(run.strip_prefix(stopped).expect(run).to_owned());
+        }
+        // The peer can take the lock once it has `t` from Alice's Unlock, or
+        // in v1a Bob's signature. In v1b, Alice needs nothing more from him.
+        let last = format!("after {} ({}), {both}", utc(until), away(until, now));
+        let first = match (bitcoin, role) {
+            (true, Role::Bob) => &last,
+            _ => "nothing goes on until it runs",
+        };
+        assert_eq!(told[0], first, "{told:?}");
+        assert!(told.contains(&last), "{told:?}");
+    }
 }
 
 #[test]
@@ -208,7 +255,7 @@ fn a_status_covers_the_bitcoin_leg() {
                time: Bitcoin claim should be confirmed before 2027-01-15 09:00:00 UTC \
                      (in 3 h 46 min): then the peer may refund\n  \
                time: Reclaim of the short entry goes out from 2027-01-15 08:00:30 UTC on \
-                     (in 2 h 47 min), if the entry is still there\n"
+                     (in 2 h 47 min), unless the peer has taken the entry\n"
         )
     );
     // A transaction has the id that a node shows, which is not the order of
@@ -312,7 +359,10 @@ fn every_step_has_its_words() {
     // Too late to fund, so she says so, and once she has there is no more.
     let late = report(&alice[1], 49_280);
     let lines: Vec<&str> = late.lines().skip(2).collect();
-    assert_eq!(lines, ["  next: tells the peer that it gives up (Timing)"]);
+    assert_eq!(
+        lines,
+        ["  next: tells the peer that it gives up: too little time is left for the next step"]
+    );
     let late = report(&alice[0], 49_280);
     assert_eq!(late.lines().count(), 2, "{late}");
     assert!(late.contains("long not funded, short not funded, done"));
@@ -583,8 +633,8 @@ fn a_distance_has_its_two_largest_units() {
         (86_400, "1 d 0 h"),
         (200_000, "2 d 7 h"),
     ] {
-        assert_eq!(distance(1_000 + seconds, 1_000), format!("in {text}"));
-        assert_eq!(distance(1_000, 1_000 + seconds), format!("{text} ago"));
+        assert_eq!(away(1_000 + seconds, 1_000), format!("in {text}"));
+        assert_eq!(away(1_000, 1_000 + seconds), format!("{text} ago"));
     }
-    assert_eq!(distance(1_000, 1_000), "0 s ago");
+    assert_eq!(away(1_000, 1_000), "0 s ago");
 }

@@ -23,6 +23,18 @@ pub enum AbortReason {
     Conflict,
 }
 
+impl std::fmt::Display for AbortReason {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Declined => "this party does not want the offer",
+            Self::Timing => "too little time is left for the next step",
+            Self::InvalidEntry => "an entry on the chain is not what was agreed",
+            Self::InvalidPreSignature => "a signature of the peer does not fit its entry",
+            Self::Conflict => "the peer said two different things about one step",
+        })
+    }
+}
+
 impl AbortReason {
     fn code(self) -> u8 {
         match self {

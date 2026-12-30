@@ -793,6 +793,22 @@ impl Terms {
         }
     }
 
+    /// Until when Alice begins to fund her leg, or never.
+    pub fn alice_fund_deadline(&self) -> i64 {
+        match self {
+            Self::V1a(agreement) => agreement.alice_fund_deadline(),
+            Self::V1b(agreement) => agreement.alice_fund_deadline(),
+        }
+    }
+
+    /// Until when Bob begins to fund his.
+    pub fn bob_fund_deadline(&self) -> i64 {
+        match self {
+            Self::V1a(agreement) => agreement.bob_fund_deadline(),
+            Self::V1b(agreement) => agreement.bob_fund_deadline(),
+        }
+    }
+
     /// Within how many seconds a NoM send has its confirmations.
     pub fn confirm(&self) -> u64 {
         match self {

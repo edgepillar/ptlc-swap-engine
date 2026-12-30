@@ -155,6 +155,24 @@
    "file": "src/session/status.rs",
    "old": "    if summary.is_loss(session.role()) {\n",
    "new": "    if false && summary.is_loss(session.role()) {\n"
+  },
+  {
+   "id": "ST26 a stopped run told as harmless",
+   "file": "src/session/status.rs",
+   "old": "stopped(locked, &times, now)",
+   "new": "stopped(false, &times, now)"
+  },
+  {
+   "id": "ST27 a stopped run told as a danger before any lock",
+   "file": "src/session/status.rs",
+   "old": "stopped(locked, &times, now)",
+   "new": "stopped(true, &times, now)"
+  },
+  {
+   "id": "ST28 a stopped run without the time that is left",
+   "file": "src/session/status.rs",
+   "old": "        Some(time) => format!(\n            \"after",
+   "new": "        Some(time) if false => format!(\n            \"after"
   }
  ]
 }

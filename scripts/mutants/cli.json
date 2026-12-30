@@ -72,8 +72,8 @@
   {
    "id": "C12 an Offer from Bob's keystore",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {",
-   "new": "if false {"
+   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"an offer goes",
+   "new": "if false {\n        return Err(\"an offer goes"
   },
   {
    "id": "C13 a token of more than 20 digits",
@@ -114,8 +114,8 @@
   {
    "id": "C19 a session directory others can read",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "        .mode(0o700)\n        .create(&directory)\n        .map_err(|error| fail(\"session directory\", error))?;",
-   "new": "        .mode(0o755)\n        .create(&directory)\n        .map_err(|error| fail(\"session directory\", error))?;"
+   "old": "        .mode(0o700)\n        .create(&directory)\n        .map_err(|error| match error.kind() {",
+   "new": "        .mode(0o755)\n        .create(&directory)\n        .map_err(|error| match error.kind() {"
   },
   {
    "id": "C20 a least Unlock price for Bob in v1b",
@@ -188,6 +188,66 @@
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "options.seconds(\"btc-confirm\", block * u64::from(blocks))?",
    "new": "options.seconds(\"btc-confirm\", block * 2)?"
+  },
+  {
+   "id": "C32 an acceptance with the peer's keys and card in the wrong places",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"Bob's keystore",
+   "new": "if false {\n        return Err(\"Bob's keystore"
+  },
+  {
+   "id": "C33 an offer after the time to fund",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    if deadline <= unix_now() {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "C34 a second offer of the same keys",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    offer_once(&directory)?;\n",
+   "new": ""
+  },
+  {
+   "id": "C35 limits that take twice the fee",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "limits[\"fee_sat_at_most\"] = fee_sat.into();",
+   "new": "limits[\"fee_sat_at_most\"] = (2 * fee_sat).into();"
+  },
+  {
+   "id": "C36 limits that leave the fee out of what Bob gets",
+   "file": "src/bin/ptlc-swap/deal.rs",
+   "old": "                .checked_sub(fee_sat)\n",
+   "new": "                .checked_sub(2 * fee_sat)\n"
+  },
+  {
+   "id": "C37 an Alice without a wallet to fund from",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "if funds && !options.0.contains_key(\"bitcoin-wallet\") {",
+   "new": "if false {"
+  },
+  {
+   "id": "C38 a refund that looks for a journal although it has the files",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "match options.0.contains_key(\"terms\") {",
+   "new": "match false {"
+  },
+  {
+   "id": "C39 the peer's leg told as one's own",
+   "file": "src/bin/ptlc-swap/words.rs",
+   "old": "(leg(own), leg(peers), swap.reclaim_from(own))",
+   "new": "(leg(own), leg(peers), swap.reclaim_from(peers))"
+  },
+  {
+   "id": "C40 the fee left out of what Bob is told",
+   "file": "src/bin/ptlc-swap/words.rs",
+   "old": "bitcoin(swap.bitcoin.amount_sat.saturating_sub(swap.bitcoin.fee_sat))",
+   "new": "bitcoin(swap.bitcoin.amount_sat)"
+  },
+  {
+   "id": "C41 the time to begin of the other party",
+   "file": "src/bin/ptlc-swap/words.rs",
+   "old": "        Role::Bob => terms.bob_fund_deadline(),",
+   "new": "        Role::Bob => terms.alice_fund_deadline(),"
   }
  ]
 }

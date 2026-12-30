@@ -36,6 +36,15 @@ pub(crate) fn as_bech32<const N: usize>(text: &str, prefix: &str) -> Result<[u8;
     data.try_into().map_err(|_| RpcError::Encoding)
 }
 
+/// `data` as a Bech32 string with human-readable `prefix`. Addresses and token
+/// standards are far below the length at which that fails.
+pub(crate) fn to_bech32(data: &[u8], prefix: &str) -> String {
+    bech32::Hrp::parse(prefix)
+        .ok()
+        .and_then(|hrp| bech32::encode::<bech32::Bech32>(hrp, data).ok())
+        .unwrap_or_default()
+}
+
 pub(crate) fn decode64(text: &str) -> Result<Vec<u8>, RpcError> {
     STANDARD.decode(text).map_err(|_| RpcError::Encoding)
 }
