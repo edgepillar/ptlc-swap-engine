@@ -55,7 +55,7 @@ The script records each test binary's exit status beside its log. A suite passes
 
 ## Live tests
 
-`tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` also needs regtest. See their module documentation for the environment variables they read. Each `devnet_swap.rs` scenario also checks the contract's receive order and confirming-momentum rule; see [the devnet assumptions](MVP_PLAN.md#devnet-assumptions).
+`tests/devnet_nom.rs`, `tests/devnet_swap.rs`, `tests/devnet_lost.rs`, `tests/devnet_crash.rs` and `tests/devnet_bitcoin.rs` are ignored integration tests against such a devnet. `devnet_bitcoin.rs` and half of `devnet_lost.rs` also need regtest. See their module documentation for the environment variables they read. Each `devnet_swap.rs` scenario also checks the contract's receive order and confirming-momentum rule; see [the devnet assumptions](MVP_PLAN.md#devnet-assumptions).
 
 Six `devnet_swap.rs` scenarios keep some of the devnet's five nodes apart and join them again. Each node gets routes that drop its packets to the others, set by a helper container in its network namespace, so the nodes themselves are unchanged. The scenario waits until every connection between them has ended. Three split the devnet in two:
 - **A reorganization drops Alice's Unlock.** Her node keeps one of the three pillars. That pillar confirms the Unlock and is then paused, so the other side gets ahead. Once her deadline has passed, the sides are joined, and her side rolls its momentums back.
@@ -71,6 +71,10 @@ The routes and the pause end with the test, also when it fails. If a run is kill
 Two others have a third account fill the momentums. Its blocks pay three times the price and leave no room for another call of the contract. Each full momentum raises the price of fused plasma by a tenth:
 - **Once both legs are funded.** Alice's Unlock and Bob's are confirmed all the same, since they pay enough from the start.
 - **From the first send on.** The momentums pass over each party's Create, which then pays more.
+
+`tests/devnet_lost.rs` runs the `ptlc-swap` command as the guide has it, and deletes a party's directory while its lock is out. What is left is a copy with the keys alone and the files of the swap:
+- **Bob comes back once his own time to fund is over,** in both profiles. `adopt` finds his lock, his `run` answers Alice, and both legs settle.
+- **Alice is left alone by a Bob who has gone.** `reclaim` finds her tokens and waits for them, and `refund` finds her bitcoin in her wallet.
 
 `tests/devnet_crash.rs` is the kill harness. It starts `run` with one of three test aids:
 - `--abort-after-records N` aborts the process right after its N-th journal write;
