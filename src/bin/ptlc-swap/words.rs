@@ -1,8 +1,6 @@
 //! A swap in words, for the person who has just agreed to it. The agreement
 //! itself has base units and seconds, in which a slip is easy to miss.
 
-use std::path::Path;
-
 use ptlc_swap_engine::{
     nom::{QSR, TokenStandard, ZNN, token_text},
     session::{
@@ -29,7 +27,7 @@ fn decimal(units: u128) -> String {
 
 /// An amount as `terms` and `limits` take it. Only a node knows how many
 /// decimals another token has.
-fn tokens(units: u128, token: &TokenStandard) -> String {
+pub fn tokens(units: u128, token: &TokenStandard) -> String {
     match *token {
         ZNN => format!("{} ZNN", decimal(units)),
         QSR => format!("{} QSR", decimal(units)),
@@ -71,10 +69,8 @@ pub fn begun(session: &Session, now: i64) -> String {
             swap.reclaim_from(),
         ),
     };
-    let begin = match role {
-        Role::Alice => terms.alice_fund_deadline(),
-        Role::Bob => terms.bob_fund_deadline(),
-    };
+    // She gives up then, unless she has his answer, and his `run` sends that.
+    let begin = terms.alice_fund_deadline();
     let time = |at| format!("{} ({})", utc(at), away(at, now));
     format!(
         "\
@@ -84,24 +80,10 @@ This is agreement {}.
 
 1. Copy this directory to another disk now, and keep the copy as secret as this one. It has the \
 keys. If you lose the directory without such a copy, you can lose what you lock.
-2. Then start `run` at once. You have to lock yours before {}, or the swap does not take place.\n",
+2. Then start `run` at once. If it has not started before {}, the swap does not take place.\n",
         time(back),
         hex(&session.digest()),
         time(begin),
-    )
-}
-
-/// What `accept` says to a Bob who has locked `entry` already, and has lost the
-/// directory that knows it.
-pub fn again(directory: &Path, entry: &[u8; 32]) -> String {
-    let (directory, entry) = (directory.display(), hex(entry));
-    format!(
-        "\
-This has locked nothing more, and the directory does not know your lock yet. Do this at once:
-
-1. `ptlc-swap adopt --dir {directory} --entry {entry} --rpc URL`
-2. If that took it, start `run`. If it did not, never start `run` from this directory: it could \
-lock a second time.\n"
     )
 }
 

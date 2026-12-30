@@ -18,11 +18,18 @@
 use std::{fmt, time::Duration};
 
 use super::{
-    Runtime, RuntimeError, Transport, clock, create_call, json, keys_match, keystore::Keystore,
-    nodes, reclaim::takes_back, sender, since,
+    Runtime, RuntimeError, Transport, clock, create_call, json, keys_match,
+    keystore::Keystore,
+    nodes,
+    reclaim::{own_blocks, takes_back},
+    sender, since,
 };
 use crate::{
-    nom::{Hash, PTLC_CONTRACT, amount_from_u128, client::NomClient, encode},
+    nom::{
+        Hash, PTLC_CONTRACT, amount_from_u128,
+        client::{NomClient, ObservedBlock},
+        encode,
+    },
     session::{
         Action, Event, Intent, LegId, Role, Watch,
         agreement::Terms,
@@ -77,7 +84,8 @@ impl fmt::Display for AdoptError {
             ),
             Self::AnotherOne => out.write_str(
                 "this is not what the session would have locked: another account made it, or it \
-                 is another call of the contract, for another agreement or with another sum",
+                 is another call of the contract, for another agreement or with another sum. \
+                 Without --entry, this command looks for the right one itself",
             ),
             Self::TooFresh(has, needs) => write!(
                 out,
@@ -104,6 +112,76 @@ impl<E: Into<RuntimeError>> From<E> for AdoptError {
     }
 }
 
+/// Whether the block is the very Create that a session on `terms` makes for Bob.
+fn is_his_lock(
+    terms: &Terms,
+    keys: &Keystore,
+    block: &ObservedBlock,
+) -> Result<bool, RuntimeError> {
+    let (amount, token, data) = create_call(terms, LegId::Short)?;
+    let Some(shown) = json(block) else {
+        return Ok(false);
+    };
+    let is_ours = sender(block) == Some(keys.account().address())
+        && shown["toAddress"] == encode::address(&PTLC_CONTRACT).as_str()
+        && shown["tokenStandard"] == encode::token(&token).as_str()
+        && shown["amount"]
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .is_some_and(|shown| amount_from_u128(shown) == amount)
+        && block.data() == Some(data);
+    Ok(is_ours)
+}
+
+/// The newest block of Bob's account that is the Create of a session on `terms`,
+/// among its last 129. Nobody has to know its id then.
+pub fn find(terms: &Terms, keys: &Keystore, node: &NomClient) -> Result<Option<Hash>, AdoptError> {
+    if !keys_match(keys, terms, Role::Bob) {
+        return Err(RuntimeError::Keys.into());
+    }
+    nodes::check_nom(terms, node)?;
+    for block in own_blocks(node, &keys.account().address())?.iter().rev() {
+        if is_his_lock(terms, keys, block)? {
+            return Ok(Some(block.hash));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a session on `terms` could take the Create `id` for its own: its
+/// bytes, and the time of the chain.
+pub fn examine(
+    terms: &Terms,
+    keys: &Keystore,
+    node: &NomClient,
+    id: &Hash,
+) -> Result<(Vec<u8>, i64), AdoptError> {
+    let head = node.frontier_momentum()?;
+    let block = node.account_block(id)?.ok_or(AdoptError::Unknown)?;
+    if !is_his_lock(terms, keys, &block)? {
+        return Err(AdoptError::AnotherOne);
+    }
+    let taken = block.confirmation.ok_or(AdoptError::Unknown)?;
+    if taken.confirmations < terms.confirmations() {
+        let (has, needs) = (taken.confirmations, terms.confirmations());
+        return Err(AdoptError::TooFresh(has, needs));
+    }
+    let expiry = match terms {
+        Terms::V1a(agreement) => agreement.short.expiry,
+        Terms::V1b(agreement) => agreement.nom.expiry,
+    };
+    if taken.momentum_timestamp >= expiry {
+        return Err(AdoptError::PaidBack);
+    }
+    if takes_back(keys, node, head.chain_id, id)? {
+        return Err(AdoptError::TakenBack);
+    }
+    Ok((
+        block.json.get().as_bytes().to_vec(),
+        i64::try_from(head.timestamp).unwrap_or(i64::MAX),
+    ))
+}
+
 /// Journal the Create `id`, which another copy of this session made, as Bob's own.
 /// The caller knows that no newer copy exists. `now` is the local clock.
 pub fn adopt(
@@ -124,44 +202,15 @@ pub fn adopt(
     if journal.session().own_entry() == Some(*id) {
         return Err(AdoptError::Known);
     }
-    let head = node.frontier_momentum()?;
-    let block = node.account_block(id)?.ok_or(AdoptError::Unknown)?;
-    let (amount, token, data) = create_call(&terms, LegId::Short)?;
-    let shown = json(&block).ok_or(AdoptError::AnotherOne)?;
-    let is_ours = sender(&block) == Some(keys.account().address())
-        && shown["toAddress"] == encode::address(&PTLC_CONTRACT).as_str()
-        && shown["tokenStandard"] == encode::token(&token).as_str()
-        && shown["amount"]
-            .as_str()
-            .and_then(|text| text.parse().ok())
-            .is_some_and(|shown| amount_from_u128(shown) == amount)
-        && block.data() == Some(data);
-    if !is_ours {
-        return Err(AdoptError::AnotherOne);
-    }
-    let taken = block.confirmation.ok_or(AdoptError::Unknown)?;
-    if taken.confirmations < terms.confirmations() {
-        let (has, needs) = (taken.confirmations, terms.confirmations());
-        return Err(AdoptError::TooFresh(has, needs));
-    }
-    let expiry = match &terms {
-        Terms::V1a(agreement) => agreement.short.expiry,
-        Terms::V1b(agreement) => agreement.nom.expiry,
-    };
-    if taken.momentum_timestamp >= expiry {
-        return Err(AdoptError::PaidBack);
-    }
-    if takes_back(keys, node, head.chain_id, id)? {
-        return Err(AdoptError::TakenBack);
-    }
+    let (signed, chain_time) = examine(&terms, keys, node, id)?;
     let event = Event::Adopted {
         intent: Intent::CreateShort,
         hash: *id,
-        signed: block.json.get().as_bytes().to_vec(),
+        signed,
     };
     // Either clock may be wrong, and one that is ahead would close what is open
     // for good.
-    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX).min(now);
+    let time = chain_time.min(now);
     match journal.record(&event, time) {
         Ok(_) => Ok(()),
         Err(JournalError::Fault(_)) => Err(AdoptError::HasOne),

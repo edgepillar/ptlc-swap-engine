@@ -86,7 +86,7 @@ use ptlc_swap_engine::{
     peer::envelope::{Envelope, EnvelopeError},
     runtime::{
         self as runtime, AbortAfter, Runtime, RuntimeError,
-        adopt::adopt,
+        adopt::{self, AdoptError, adopt},
         bump::Bump,
         devnet,
         funding::refund_by_hand,
@@ -95,7 +95,7 @@ use ptlc_swap_engine::{
             read_seed,
         },
         mailbox::{Mailbox, Transport},
-        reclaim::{ReclaimError, Step, reclaim_by_hand},
+        reclaim::{Open, ReclaimError, Step, open_entries, reclaim_by_hand},
         spread,
         tcp::TcpTransport,
     },
@@ -161,7 +161,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
         "terms" | "limits" => &[DEAL, NOM_NODE, BITCOIN_NODE],
         "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
         "accept" => &[
-            &["dir", "peer", "expect", "wait", "entry", "passphrase-file"],
+            &["dir", "peer", "expect", "wait", "passphrase-file"],
             TRANSPORT,
         ],
         "run" => &[
@@ -198,7 +198,11 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             BITCOIN_NODE,
         ],
         "reclaim" => &[&["dir", "entry", "passphrase-file"], NOM_NODE],
-        "adopt" => &[&["dir", "entry", "passphrase-file"], NOM_NODE],
+        "adopt" => &[
+            &["dir", "entry", "peer", "expect", "wait", "passphrase-file"],
+            NOM_NODE,
+            TRANSPORT,
+        ],
         "repair" => &[&["dir"]],
         "devnet-seed" => &[&["mnemonic-file", "index", "out"]],
         "devnet-fuse" => &[&["rpc", "sponsor-seed-file", "for-seed-file", "qsr"]],
@@ -614,7 +618,7 @@ fn her_terms(options: &Options, keys: &Keystore) -> Result<Terms, Failure> {
     let bob: Card = read_json(&options.path("peer")?)?;
     let file: TermsFile = read_json(&options.path("terms")?)?;
     if alice.role != Role::Alice || bob.role != Role::Bob {
-        return Err("an offer goes from Alice's keystore to Bob's card".into());
+        return Err("--dir has to be Alice's, and --peer Bob's card".into());
     }
     let session = random().map_err(|error| fail("random", error))?;
     agree(file, &alice, &bob, session)
@@ -660,14 +664,8 @@ fn in_full(terms: &Terms) -> String {
     serde_json::to_string_pretty(&agreed).unwrap_or_default()
 }
 
-/// Begin a session, and say to the person at the screen what it means. A Bob
-/// who has lost another copy of it has locked `lost` already.
-fn begin(
-    directory: &Path,
-    role: Role,
-    terms: Terms,
-    lost: Option<[u8; 32]>,
-) -> Result<(), Failure> {
+/// Begin a session, and say to the person at the screen what it means.
+fn begin(directory: &Path, role: Role, terms: Terms) -> Result<(), Failure> {
     let agreement = in_full(&terms);
     let journal = SessionJournal::create(directory, role, terms).map_err(|error| match error {
         JournalError::Storage(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -676,10 +674,7 @@ fn begin(
         error => fail("journal", error),
     })?;
     println!("{agreement}");
-    let words = match lost {
-        None => words::begun(journal.session(), unix_now()),
-        Some(entry) => words::again(directory, &entry),
-    };
+    let words = words::begun(journal.session(), unix_now());
     show(&mut std::io::stderr(), &format!("\n{words}"));
     Ok(())
 }
@@ -699,7 +694,7 @@ fn offer(options: &Options) -> Result<(), Failure> {
         ));
     }
     offer_once(&directory)?;
-    begin(&directory, Role::Alice, terms, None)
+    begin(&directory, Role::Alice, terms)
 }
 
 /// Whether an offer names exactly these two cards.
@@ -740,9 +735,7 @@ fn offers_to(envelope: &Envelope, (alice, bob): &(Card, Card)) -> Result<(), Env
 }
 
 /// Whether Bob takes `terms` at `now`. If he has `locked` already, and lost the
-/// directory that knows it, he took them while he still could. It does no harm
-/// to begin again after that: his session locks nothing any more, and can still
-/// answer Alice.
+/// directory that knows it, he took them while he still could.
 fn takes(limits: &Expectation, terms: &Terms, now: i64, locked: bool) -> Result<(), Mismatch> {
     let at = match locked {
         true => now.min(terms.bob_fund_deadline() - 1),
@@ -754,15 +747,20 @@ fn takes(limits: &Expectation, terms: &Terms, now: i64, locked: bool) -> Result<
 fn accept(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
+    let terms = offered(options, &keys, false)?;
+    begin(&directory, Role::Bob, terms)
+}
+
+/// The terms of Alice's Offer, once it is there, if Bob takes them. He may have
+/// `locked` under them already.
+fn offered(options: &Options, keys: &Keystore, locked: bool) -> Result<Terms, Failure> {
     let bob = keys.card();
     let alice: Card = read_json(&options.path("peer")?)?;
     if alice.role != Role::Alice || bob.role != Role::Bob {
-        return Err("only Bob accepts: --dir has to be his, and --peer Alice's card".into());
+        return Err("only Bob does this: --dir has to be his, and --peer Alice's card".into());
     }
     // Alice writes the agreement; Bob's own limits decide whether he takes it.
     let limits: Expectation = read_json(&options.path("expect")?)?;
-    let lost = options.0.get("entry").map(|entry| hex32(entry));
-    let lost = lost.transpose().map_err(|error| fail("--entry", error))?;
     let mut mailbox = transport(options, Role::Bob)?;
     let cards = (alice.clone(), bob.clone());
     mailbox.only(Box::new(move |envelope| offers_to(envelope, &cards)));
@@ -783,16 +781,16 @@ fn accept(options: &Options) -> Result<(), Failure> {
             terms
                 .validate_new()
                 .map_err(|broken| refused(broken.to_string()))?;
-            takes(&limits, terms, unix_now(), lost.is_some()).map_err(|mismatch| {
+            takes(&limits, terms, unix_now(), locked).map_err(|mismatch| {
                 refused(match mismatch {
                     Mismatch::Late => format!(
                         "{mismatch}. If you had locked yours, and have lost the directory since, \
-                         give your lock with --entry"
+                         use `ptlc-swap adopt`"
                     ),
                     mismatch => mismatch.to_string(),
                 })
             })?;
-            return begin(&directory, Role::Bob, terms.clone(), lost);
+            return Ok(terms.clone());
         }
         if Instant::now() > deadline {
             return Err(format!(
@@ -1173,9 +1171,10 @@ fn unreadable(directory: &Path, error: JournalError) -> Failure {
             let name = directory.display();
             match fs::symlink_metadata(directory) {
                 Ok(_) => format!(
-                    "no swap has begun in {name}: it has no journal. Begin with `offer`, or \
-                     `accept`. If it is a copy from before that, \"A lost directory\" in \
-                     docs/DEVNET_SWAP.md says how to go on"
+                    "no swap has begun in {name}: it has no journal. If it is a copy, and its keys \
+                     were in a swap, never use them for an offer: \"A lost directory\" in \
+                     docs/DEVNET_SWAP.md says how to go on. Otherwise, `offer` or `accept` comes \
+                     first"
                 ),
                 Err(error) => format!("{name}: {error}"),
             }
@@ -1199,16 +1198,18 @@ const KEEP: &str = "keep this running until it says `done`, or funds can be lost
 fn older_copy(role: Role, terms: &Terms) -> &'static str {
     match (role, terms) {
         (Role::Bob, _) => {
-            "If there is none, and this is your lock, use `ptlc-swap adopt` with it as --entry at \
-             once, and then `run`: Alice may take it, and you can still answer her"
+            "If there is none, use `ptlc-swap adopt` at once, and then `run`: Alice may take what \
+             you have locked, and you can still answer her"
         }
         (Role::Alice, Terms::V1a(_)) => {
-            "If there is none, and this is your lock, `ptlc-swap reclaim` with it as --entry takes \
-             the tokens back once it has expired, unless Bob has taken them by then"
+            "If there is none, `ptlc-swap reclaim` takes your tokens back once the entry has \
+             expired, unless Bob has taken them by then"
         }
+        // The block may be her Unlock too, which shows `t`.
         (Role::Alice, Terms::V1b(_)) => {
-            "If there is none, and this is your lock, `ptlc-swap refund` with it as --funding \
-             takes the bitcoin back from the locktime on, unless Bob has taken it by then"
+            "If there is none, `ptlc-swap refund` takes your bitcoin back from the locktime on, \
+             unless Bob has taken it by then. If you had unlocked his tokens, they are on their \
+             way to your account"
         }
     }
 }
@@ -1357,6 +1358,14 @@ fn run(options: &Options) -> Result<(), Failure> {
             }
         }
         let now = unix_now();
+        // Its open files outlive a directory that somebody deletes or moves.
+        if fs::symlink_metadata(directory.join(SessionJournal::NAME)).is_err() {
+            log.say(&format!(
+                "the journal in {} is gone, and without it this can do nothing more. Put the \
+                 directory back, or stop this and see \"A lost directory\" in docs/DEVNET_SWAP.md",
+                directory.display()
+            ));
+        }
         if log.is_silent(now) {
             log.say(&format!(
                 "still going on. {}",
@@ -1373,8 +1382,10 @@ fn run(options: &Options) -> Result<(), Failure> {
 
 /// The times that `status` tells for the session in `directory`, or that it waits.
 fn what_is_next(directory: &Path, now: i64) -> String {
-    let report = SessionJournal::view(directory).map(|view| report(&view, now));
-    let report = report.unwrap_or_default();
+    let report = match SessionJournal::view(directory) {
+        Ok(view) => report(&view, now),
+        Err(error) => return unreadable(directory, error),
+    };
     let times: Vec<&str> = report
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("time: "))
@@ -1418,8 +1429,9 @@ fn refund(options: &Options) -> Result<(), Failure> {
             .map_err(|_| "--fee-sat needs a number of satoshis".to_owned())
     });
     let (funding, fee_sat) = (funding.transpose()?, fee_sat.transpose()?);
+    let by_hand = options.0.contains_key("terms");
     // Without a journal, her terms and his card say which output is hers.
-    let kept = match options.0.contains_key("terms") {
+    let kept = match by_hand {
         true => Session::new(Role::Alice, her_terms(options, &keys)?)
             .map(|session| Kept::Beginning(Box::new(session)))
             .map_err(|error| fail("agreement", error))?,
@@ -1438,13 +1450,21 @@ fn refund(options: &Options) -> Result<(), Failure> {
             }
         })?,
     };
+    let known = funding.is_some() || kept.session().bitcoin_funding().is_some();
+    if !known && !options.0.contains_key("bitcoin-wallet") {
+        return Err(
+            "this copy does not know the funding: name the wallet that paid it with \
+             --bitcoin-wallet, or the transaction with --funding"
+                .into(),
+        );
+    }
     let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
         .map_err(|error| error.to_string())?;
     println!(
         "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
         Txid::from_byte_array(refund)
     );
-    if funding.is_some() {
+    if funding.is_some() || by_hand {
         println!(
             "`status` and `run` do not know of it, and go on as if the bitcoin were locked: look \
              at your wallet, and leave `run` alone once the refund is confirmed"
@@ -1501,22 +1521,107 @@ fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
     }
 }
 
+/// How long `adopt` waits for the confirmations of the lock.
+const ADOPT_FOR: Duration = Duration::from_secs(180);
+const ADOPT_POLL: Duration = Duration::from_secs(2);
+
 /// Take a lock on the chain for this session's own, which a newer copy of it
-/// made that no longer exists.
+/// made that no longer exists. If this one has the keys alone, Bob takes the
+/// same Offer again first: his session locks nothing under it any more, since
+/// it knows the lock from its beginning.
 fn adopt_lock(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
-    let entry = hex32(options.get("entry")?).map_err(|error| fail("--entry", error))?;
+    let named = options.0.get("entry").map(|entry| hex32(entry));
+    let named = named.transpose().map_err(|error| fail("--entry", error))?;
+    if keys.card().role != Role::Bob {
+        return Err(AdoptError::NotBob.to_string());
+    }
     let node = nom_client(options)?;
-    let mut journal =
-        SessionJournal::open(&directory).map_err(|error| unreadable(&directory, error))?;
+    let journal = match SessionJournal::open(&directory) {
+        Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => None,
+        opened => Some(opened.map_err(|error| unreadable(&directory, error))?),
+    };
+    let terms = match &journal {
+        Some(journal) => journal.session().terms(),
+        None if options.0.contains_key("peer") => offered(options, &keys, true)?,
+        None => {
+            return Err(format!(
+                "{} has no journal. If it is a copy with the keys alone, give what `accept` had \
+                 too: --peer, --expect, and --mailbox or --listen and --peer-address",
+                directory.display()
+            ));
+        }
+    };
+    let keys_alone = journal.is_none();
+    let known = journal
+        .as_ref()
+        .and_then(|journal| journal.session().own_entry());
+    let entry = his_lock(&terms, &keys, &node, named, known)?;
+    let mut journal = match journal {
+        Some(journal) => journal,
+        // Only now: without his lock, a session could lock again.
+        None => SessionJournal::create(&directory, Role::Bob, terms.clone())
+            .map_err(|error| fail("journal", error))?,
+    };
     adopt(&mut journal, &keys, &node, &entry, unix_now()).map_err(|error| error.to_string())?;
     println!(
-        "The session knows this entry as its own now. Start `run` at once: the peer's Unlock may be \
-         out, and the answer has a deadline. If the newest directory turns up after all, never start \
-         `run` from it again."
+        "The session knows your lock {} as its own now. Start `run` at once: the peer's Unlock may \
+         be out, and the answer has a deadline. If the newest directory turns up after all, never \
+         start `run` from it again.",
+        hex(&entry)
     );
+    // In v1b, the entry does not say which bitcoin it is for.
+    if keys_alone {
+        println!(
+            "This is agreement {}. If `accept` had printed another number the first time, Alice has \
+             sent another offer since, and `run` may be unable to answer her.",
+            hex(&terms.digest())
+        );
+    }
     Ok(())
+}
+
+/// The lock that Bob made under `terms`: the one he has `named`, or else what
+/// his account shows. It waits until that has its confirmations.
+fn his_lock(
+    terms: &Terms,
+    keys: &Keystore,
+    node: &NomClient,
+    named: Option<[u8; 32]>,
+    known: Option<[u8; 32]>,
+) -> Result<[u8; 32], Failure> {
+    let started = Instant::now();
+    let mut last = String::new();
+    loop {
+        let found = match named {
+            Some(entry) => Some(entry),
+            None => adopt::find(terms, keys, node).map_err(|error| error.to_string())?,
+        };
+        let entry = found.ok_or(
+            "the node shows no lock of yours under this agreement, among the last 129 blocks of \
+             the account. If the node is not behind, you had locked nothing: a copy that has its \
+             journal goes on with `run`. If you are sure that you had, Alice has sent another \
+             offer since: never start `run` then, and take yours back with `ptlc-swap reclaim`",
+        )?;
+        if known == Some(entry) {
+            return Err(AdoptError::Known.to_string());
+        }
+        let why = match adopt::examine(terms, keys, node, &entry) {
+            Ok(_) => return Ok(entry),
+            Err(error @ (AdoptError::Unknown | AdoptError::TooFresh(..)))
+                if started.elapsed() < ADOPT_FOR =>
+            {
+                error.to_string()
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        if why != last {
+            show(&mut std::io::stdout(), &format!("waiting: {why}"));
+            last = why;
+        }
+        sleep(ADOPT_POLL);
+    }
 }
 
 /// Take the damaged end off a journal, so that `run` can go on from the rest.
@@ -1561,19 +1666,30 @@ const RECLAIM_POLL: Duration = Duration::from_secs(5);
 fn reclaim(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
-    let entry = hex32(options.get("entry")?).map_err(|error| fail("--entry", error))?;
+    let named = options.0.get("entry").map(|entry| hex32(entry));
+    let named = named.transpose().map_err(|error| fail("--entry", error))?;
     let node = nom_client(options)?;
-    let kept = journal_if_any(&directory)?;
-    // `run` takes back what a whole journal knows.
-    let known = kept.as_ref().map(|kept| {
-        let session = kept.session();
-        let own = matches!(kept, Kept::Whole(_)).then(|| session.own_entry());
-        (session.terms(), own.flatten())
-    });
+    let entry = match named {
+        Some(entry) => entry,
+        None => the_open_entry(&keys, &node)?,
+    };
+    let is_bob = keys.card().role == Role::Bob;
+    let mut kept = None;
     let mut started = Instant::now();
     let mut last = String::new();
     loop {
+        let journal = match kept.take() {
+            Some(journal) => journal,
+            None => journal_if_any(&directory)?,
+        };
+        // `run` takes back what a whole journal knows.
+        let known = journal.as_ref().map(|kept: &Kept| {
+            let session = kept.session();
+            let own = matches!(kept, Kept::Whole(_)).then(|| session.own_entry());
+            (session.terms(), own.flatten())
+        });
         let known = known.as_ref().map(|(terms, entry)| (terms, *entry));
+        let mut waits = false;
         let says = match reclaim_by_hand(known, &keys, &node, &entry) {
             Ok(Step::Reclaims(block)) => format!("sent the Reclaim, block {}", hex(&block)),
             Ok(Step::Receives(block)) => {
@@ -1586,11 +1702,18 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
             // The contract pays nothing before that.
             Err(ReclaimError::TooEarly(expiry, _)) => {
                 started = Instant::now();
-                format!(
+                waits = true;
+                let mut says = format!(
                     "the entry can be taken back from {} on. This waits until then: keep it going, \
                      or start it again after that",
                     utc(expiry)
-                )
+                );
+                if is_bob {
+                    says += ". Until then, Alice can take it, and this does not answer her: if a \
+                             copy of the directory is left, stop this, and use `ptlc-swap adopt` \
+                             and `run` at once";
+                }
+                says
             }
             Ok(Step::Done) => {
                 show(
@@ -1602,6 +1725,10 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
             Err(ReclaimError::Runtime(error)) if error.fails_one_action() => error.to_string(),
             Err(error) => return Err(error.to_string()),
         };
+        // Until the expiry, `adopt` and `run` can still need the journal.
+        if !waits || matches!(journal, Some(Kept::Beginning(_))) {
+            kept = Some(journal);
+        }
         if says != last {
             show(&mut std::io::stdout(), &says);
             last = says;
@@ -1615,6 +1742,36 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
             );
         }
         sleep(RECLAIM_POLL);
+    }
+}
+
+/// The one entry of the account that is still open, if there is just one.
+fn the_open_entry(keys: &Keystore, node: &NomClient) -> Result<[u8; 32], Failure> {
+    let open = open_entries(keys, node).map_err(|error| error.to_string())?;
+    let line = |entry: &Open| {
+        let made = match entry.made {
+            Some(at) => format!("locked at {}", utc(at)),
+            None => "waiting for a momentum".to_owned(),
+        };
+        let sum = words::tokens(entry.amount, &entry.token);
+        format!("{}: {sum}, {made}", hex(&entry.id))
+    };
+    match &open[..] {
+        [] => Err(
+            "the contract has nothing that one of the account's last 129 blocks locked: the peer \
+             took it, it is back already, or the node is behind. If the peer took it, only `run` \
+             gets the other leg, after `ptlc-swap adopt` if Bob has just an older copy. For \
+             bitcoin, use `ptlc-swap refund`"
+                .into(),
+        ),
+        [entry] => {
+            show(&mut std::io::stdout(), &line(entry));
+            Ok(entry.id)
+        }
+        several => Err(format!(
+            "the account has locked more than once. Name one with --entry:\n{}",
+            several.iter().map(line).collect::<Vec<_>>().join("\n")
+        )),
     }
 }
 
@@ -1784,7 +1941,6 @@ fn main() -> ExitCode {
         if command == "refund" {
             options.requires("terms", "peer")?;
             options.requires("peer", "terms")?;
-            options.requires("terms", "funding")?;
         }
         options.requires("also-rpc-pin", "also-rpc")?;
         if options.0.contains_key("mailbox")
@@ -2090,11 +2246,10 @@ mod tests {
             arguments.extend(more);
             adopt_lock(&options(&arguments)).unwrap_err()
         };
-        assert!(refused(&[]).contains("--entry"));
-        let entry = "ab".repeat(32);
-        assert!(refused(&["--entry", &entry]).contains("--rpc"));
-        let node = ["--entry", &entry, "--rpc", "http://127.0.0.1:1"];
-        assert!(refused(&node).starts_with("no swap has begun in "));
+        assert!(refused(&["--entry", "ab"]).starts_with("--entry: "));
+        assert!(refused(&[]).contains("--rpc"));
+        let node = ["--rpc", "http://127.0.0.1:1"];
+        assert!(refused(&node).contains("has no journal"));
         let copied = |name: &str| {
             let path = directory.join("session-v1.journal");
             let _ = fs::remove_file(&path);
@@ -2103,11 +2258,15 @@ mod tests {
             private_file(&path, "");
             fs::write(&path, bytes).unwrap();
         };
-        copied("03-v1a-alice");
-        assert!(refused(&node).contains("only Bob has to answer"));
         // The keys are of another session.
         copied("04-v1a-bob");
         assert!(refused(&node).contains("keys"));
+        fs::remove_dir_all(&directory).unwrap();
+        let directory = fresh_directory("adopt-alice");
+        drop(Keystore::generate(&directory, Role::Alice, &[2; 32], None).unwrap());
+        let words = ["--dir", directory.to_str().unwrap()];
+        let alice = adopt_lock(&options(&words)).unwrap_err();
+        assert!(alice.contains("only Bob has to answer"), "{alice}");
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -2121,7 +2280,7 @@ mod tests {
             arguments.extend(more);
             reclaim(&options(&arguments)).unwrap_err()
         };
-        assert!(refused(&[]).contains("--entry"));
+        assert!(refused(&[]).contains("--rpc"));
         assert!(refused(&["--entry", "ab"]).starts_with("--entry: "));
         let entry = "ab".repeat(32);
         assert!(refused(&["--entry", &entry]).contains("--rpc"));
@@ -2592,7 +2751,7 @@ mod tests {
             for (dir, peer) in [(&bob_dir, "alice.card"), (&alice_dir, "alice.card")] {
                 let refused = offer_from(dir, peer).unwrap_err();
                 assert!(
-                    refused.contains("from Alice's keystore to Bob's card"),
+                    refused.contains("has to be Alice's, and --peer Bob's card"),
                     "{refused}"
                 );
             }
@@ -2753,7 +2912,7 @@ mod tests {
                 "v1a",
                 Role::Bob,
                 "You give 30 QSR. You get 2 ZNN.",
-                170,
+                130,
                 310,
             ),
             (
@@ -2767,7 +2926,7 @@ mod tests {
                 "v1b",
                 Role::Bob,
                 "You give 25 QSR. You get 0.00149 BTC, which is less the fee of 1000 sat.",
-                170,
+                140,
                 310,
             ),
         ] {
@@ -2955,10 +3114,10 @@ mod tests {
         assert_eq!(rows, 6);
     }
 
-    /// A Bob who has locked and then lost all but his keys accepts the same
-    /// Offer again, also once it is too late to lock. Nobody else does then.
+    /// A Bob who has locked and then lost all but his keys takes the same Offer
+    /// again, also once it is too late to lock. Nobody else does then.
     #[test]
-    fn a_bob_who_has_locked_accepts_again() {
+    fn a_bob_who_has_locked_takes_the_offer_again() {
         let base = fresh_directory("again");
         let text = |name: &str| base.join(name).to_str().unwrap().to_owned();
         let keys = [("alice", Role::Alice, 1), ("bob", Role::Bob, 2)].map(|(name, role, seed)| {
@@ -3005,22 +3164,23 @@ mod tests {
             text("limits"),
             text("mail"),
         );
-        let accepts = |more: &[&str]| {
-            let words = [
-                &["--dir", &dir, "--peer", &card, "--expect", &limits][..],
-                &["--mailbox", &mail],
-                more,
-            ];
-            accept(&options(&words.concat()))
-        };
-        let late = accepts(&[]).unwrap_err();
+        let words = [
+            &["--dir", &dir, "--peer", &card, "--expect", &limits][..],
+            &["--mailbox", &mail],
+        ]
+        .concat();
+        let late = accept(&options(&words)).unwrap_err();
         assert!(late.contains("already passed. If you had locked"), "{late}");
-        let entry = accepts(&["--entry", "ab"]).unwrap_err();
-        assert!(entry.starts_with("--entry: "), "{entry}");
+        // `adopt` takes it, and asks the node for his lock before it writes.
+        let taken = offered(&options(&words), bob, true).unwrap();
+        assert_eq!(taken, terms);
+        let node = ["--rpc", "http://127.0.0.1:1"];
+        let no_node = adopt_lock(&options(&[&words[..], &node].concat())).unwrap_err();
+        assert!(no_node.contains("connection failed"), "{no_node}");
         assert!(!base.join("bob").join(SessionJournal::NAME).exists());
-        accepts(&["--entry", &"ab".repeat(32)]).unwrap();
-        let session = SessionJournal::view(&base.join("bob")).unwrap().session;
-        assert_eq!((session.role(), session.terms()), (Role::Bob, terms));
+        // Without the files, it says what it needs.
+        let alone = adopt_lock(&options(&[&["--dir", &dir][..], &node].concat())).unwrap_err();
+        assert!(alone.contains("--peer, --expect, and --mailbox"), "{alone}");
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -3175,7 +3335,7 @@ mod tests {
             &mail,
         ]));
         let refused = mixed.unwrap_err();
-        assert!(refused.starts_with("only Bob accepts"), "{refused}");
+        assert!(refused.starts_with("only Bob does this"), "{refused}");
         // Alice would find out about her wallet only when she has to lock.
         let on_bitcoin = options(&[
             "--dir",

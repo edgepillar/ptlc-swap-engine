@@ -499,12 +499,12 @@ fn a_refund_by_hand_works_from_a_damaged_journal() {
         let keys = Keystore::open(&folder).unwrap();
         let node = alice.swap.bitcoin();
         let refund = |funding| refund_by_hand(&session, &keys, &node, funding, None);
-        let own = refund(None);
+        // Her journal names it no more in the second case, and her wallet does.
+        assert_eq!(session.bitcoin_funding().is_none(), named);
+        refund(None).unwrap();
         if named {
-            assert!(matches!(own, Err(RefundError::NoFunding)));
+            alice.core().mempool.clear();
             refund(Some(alice.swap.txid)).unwrap();
-        } else {
-            own.unwrap();
         }
         let core = alice.core();
         let spent = core.mempool.values().next().unwrap().input[0].previous_output;
@@ -540,10 +540,14 @@ fn a_refund_by_hand_works_from_an_older_copy() {
         "{error}"
     );
     alice.pass_the_locktime();
-    let refund = alice.refund(Some(funding), None).unwrap();
-    let core = alice.core();
-    let spent = core.mempool[&refund].input[0].previous_output;
-    assert_eq!(spent.txid, funding);
+    // Her wallet knows what it paid, so she need not name it.
+    for named in [Some(funding), None] {
+        alice.core().mempool.clear();
+        let refund = alice.refund(named, None).unwrap();
+        let core = alice.core();
+        let spent = core.mempool[&refund].input[0].previous_output;
+        assert_eq!(spent.txid, funding, "{named:?}");
+    }
 }
 
 #[test]

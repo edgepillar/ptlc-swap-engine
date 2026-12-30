@@ -24,11 +24,9 @@ session directory.
   offer --peer BOB_CARD --terms TERMS
       Alice: start a session with the terms in the JSON file TERMS. Each swap
       needs new keys, so a directory takes one offer.
-  accept --peer ALICE_CARD --expect LIMITS TRANSPORT [--wait S] [--entry ID]
+  accept --peer ALICE_CARD --expect LIMITS TRANSPORT [--wait S]
       Bob: wait up to S seconds (120) for Alice's offer, and start a session
-      if it is within his own limits, the JSON file LIMITS. With --entry, he
-      has locked entry ID already and lost the directory that knows it. The
-      time for him to lock may be over then. adopt comes next, not run.
+      if it is within his own limits, the JSON file LIMITS.
   run NODES TRANSPORT [OPTIONS]
       Carry the swap out until it is finished. After a stop, go on with it. It
       ends with its terminal: nohup or tmux keeps it going.
@@ -38,22 +36,23 @@ session directory.
   recheck NODES
       After a swap: check that what it relied on is still on both chains.
   refund --bitcoin-rpc URL --bitcoin-cookie FILE [--bitcoin-wallet NAME]
-         [--funding TXID [--terms TERMS --peer BOB_CARD]] [--fee-sat N]
-      Alice, v1b: take the bitcoin back by hand once the refund is valid, out
-      of a funding transaction that run does not know. That is so after her
-      wallet replaced the one that run made, for example with bumpfee. run
-      then says which TXID to give. Without --funding, it is run's own one.
-      A directory without a journal needs the two files of the offer as well.
-  reclaim --entry ID --rpc URL
+         [--funding TXID] [--terms TERMS --peer BOB_CARD] [--fee-sat N]
+      Alice, v1b: take the bitcoin back by hand once the refund is valid. It
+      takes run's own funding, or else what the wallet has paid, or TXID. That
+      one is needed after her wallet replaced the funding, for example with
+      bumpfee, and run says which it is. A directory without a journal needs
+      the two files of the offer as well.
+  reclaim --rpc URL [--entry ID]
       Take the tokens of a NoM entry back by hand: wait until it has expired,
-      and stay until the account has them. For an entry that this session does
-      not know. ID is the hash of the block that made it, which run names. The
-      keys are enough, without a journal.
-  adopt --entry ID --rpc URL
-      Bob, with an older copy of his directory and no newer one: take the NoM
-      entry that run names for this session's own, so that run goes on and can
-      still answer Alice. Never while a newer copy exists. If he has taken the
-      entry back since, it says so, and reclaim gets the tokens.
+      and stay until the account has them. It finds what the account has
+      locked. If that is more than one, name one with its ID, the hash of the
+      block that made it. The keys are enough, without a journal.
+  adopt --rpc URL [--entry ID] [--peer ALICE_CARD --expect LIMITS TRANSPORT]
+      Bob, with an older copy of his directory and no newer one: find what he
+      has locked, and take it for this session's own, so that run goes on and
+      can still answer Alice. Never while a newer copy exists. A copy with the
+      keys alone also needs what accept had. If he has taken the entry back
+      since, it says so, and reclaim gets the tokens.
   repair
       Take the damaged end off a journal that run refuses, and keep the damaged
       one beside it. run then goes on from what is left, as from an older copy.

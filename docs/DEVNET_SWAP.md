@@ -123,7 +123,10 @@ It says in words what you give, what you get, and when yours comes back if the o
 ```sh
 cp -Rp alice /path/on/another/disk/alice-copy
 nohup ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --mailbox mail >> alice.log 2>&1 &
+echo $! > alice.pid
 ```
+
+If a sum or a time is wrong, do not start `run`. Begin again at step 3, with a new directory.
 
 Then Bob does the same. `accept` waits for Alice's offer, so her `run` has to be going:
 
@@ -131,12 +134,13 @@ Then Bob does the same. `accept` waits for Alice's offer, so her `run` has to be
 ptlc-swap accept --dir bob --peer alice.card --expect bob.limits --mailbox mail > bob.agreement
 cp -Rp bob /path/on/another/disk/bob-copy
 nohup ptlc-swap run --dir bob --rpc http://127.0.0.1:35997 --mailbox mail >> bob.log 2>&1 &
+echo $! > bob.pid
 ```
 
 **The copy is for one case only:** that you lose the directory.
 
 - **It has to be from after `offer` or `accept`.** One from right after `keygen` has the keys and not the agreement. That costs time when you have none.
-- **Keep the files with it:** `terms.json` or `bob.limits`, both cards and the agreement. Later, also copy the log, once it has a line with `prepared Create` or `prepared FundBitcoin`.
+- **Keep the files with it:** `terms.json` or `bob.limits`, both cards and the agreement.
 - **It is as secret as the directory.** Never start `run` from it while the directory exists.
 
 Start `run` within the time that `offer` or `accept` has named. Alice locks nothing before Bob's has started.
@@ -171,7 +175,7 @@ Bob: long not taken, short open (agreement 6c1c...)
   time: Reclaim of the short entry goes out from 2026-12-23 09:45:10 UTC on (in 4 min 20 s), unless the peer has taken the entry
 ```
 
-- What the other has locked is `not taken` until your own transaction for it is out, and `open` from then on. What you have locked is `open` until one of you has it.
+- `open` and `not taken` are both normal until the end. What has ended is `redeemed` or `reclaimed`.
 - If `run:` says `STOPPED, with funds at stake`, start `run` now, and ask questions later.
 
 A swap in which both are quick takes about a minute, and a few more without fused QSR.
@@ -181,7 +185,7 @@ A swap in which both are quick takes about a minute, and a few more without fuse
 - `run` ends with `long redeemed, short redeemed, done`. Then each has what the other had locked.
 - `reclaimed` in place of `redeemed` means that its owner has it back.
 - If `run` ends with the error `the swap is over, and the peer took what this party had locked`, look at your account: you may have lost that.
-- `ptlc-swap recheck --dir bob --rpc http://127.0.0.1:35997` looks whether the chain still has everything that `run` relied on. Do that an hour later, say. If it names something as `lost`, the chain has been reorganized more deeply than you had agreed to allow for: look at your account, and wait before you count on what you got.
+- `ptlc-swap recheck --dir bob --rpc http://127.0.0.1:35997`, with bitcoin also with `--bitcoin-rpc` and `--bitcoin-cookie`, looks whether the chain still has everything that `run` relied on. Do that an hour later, say. If it names something as `lost`, the chain has been reorganized more deeply than you had agreed to allow for: look at your account, and wait before you count on what you got.
 - Keep the directory until then.
 - **What you got is in the account of this swap.** If that account is only for the swap, its seed is the only key to what you got. Delete the directory, the seed file and `mnemonic` only once you have the seed somewhere else, or have moved the tokens.
 
@@ -207,7 +211,8 @@ while btc generatetoaddress 1 $MINER_ADDRESS > /dev/null; do sleep 2; done &
 
 - **Without `-fallbackfee`,** Alice's wallet cannot pay for her funding on regtest.
 - **Without new blocks,** the swap stands still. The loop ends when the node does.
-- **In another terminal, or after a reboot,** set `SWAP_BTC`, `COOKIE`, `btc` and the miner's address again, and start the node and the loop, before you start `run` again.
+- **In another terminal,** set `SWAP_BTC`, `COOKIE` and `btc` again.
+- **After a reboot,** do that and start the node again. Then `btc loadwallet alice`, `btc loadwallet bob` and `btc loadwallet miner`, set the miner's address again, and start the loop. After that, start `run` again.
 - **At the end,** `btc stop` stops both.
 
 What is different in the steps:
@@ -276,7 +281,7 @@ If it stops again, it says why. What it says about nodes, wallets and files, you
 
 ### You want to call it off
 
-1. **Stop your `run` first.** It could lock while you read on.
+1. **Stop your `run` first:** `kill $(cat alice.pid)`, or `bob.pid`. It could lock while you read on.
 2. **Then ask `status`.** If it says that yours is `not funded`, nothing of yours is locked. Do not start `run` again, and tell the other.
 3. **If it says `STOPPED, with funds at stake`,** it is too late: start `run` again, and keep it going. If the other stops too, it takes yours back by itself.
 
@@ -292,82 +297,59 @@ The disk is gone, or the directory was deleted. **If it still exists somewhere, 
 
 **Alice must never make a new offer from a copy,** to go on or to begin anew. Bob may know `t`, and then the new one is his for nothing.
 
+Copy your copy once more before you begin, and work with one of them.
+
 #### You are Bob
 
 **You may have only minutes.** Alice's side does not know that you are gone, and takes your tokens as agreed. You have to answer before her own lock expires.
 
-1. **Find the number of your lock,** 64 digits: `prepared CreateShort` in the log. Without a log, [ask a node](#the-number-of-an-entry). If you have a copy from after `accept`, you can also start `run` from it: it ends, and names your lock.
-2. **Only if your copy has nothing but the keys,** accept again, with the files and the mailbox or addresses of the first time. Alice's `run` has to be going:
+1. **Take your lock for this copy's own.** The command finds it on the chain:
 
    ```sh
-   ptlc-swap accept --dir bob-copy --peer alice.card --expect bob.limits --mailbox mail --entry THE_64_DIGITS
+   ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997
    ```
 
-3. **Take the lock for this copy's own:**
+   If the copy is from right after `keygen`, it has only the keys. Then the command also needs what `accept` had, and Alice's `run` has to be going:
 
    ```sh
-   ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997 --entry THE_64_DIGITS
+   ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997 --peer alice.card --expect bob.limits --mailbox mail
    ```
 
-   If it says to try again in a moment, do that. If it says that this is not what the session would have locked, Alice has sent another offer: do not start `run`, and go on as [Alice does](#you-are-alice-and-gave-tokens), with `reclaim`.
-4. **Start `run` from the copy** with the options that you had, and keep it going. If it says that it waits for a message from Alice, ask her to keep her `run` going.
-5. **At the end, look at your account.** `run` may name the end wrongly.
+2. **Start `run` from the copy** with the options that you had, and keep it going. If it says that it waits for a message from Alice, ask her to keep her `run` going.
+3. **At the end, look at your account.** `run` may name the end wrongly.
 
-If you had not locked yet, there is no such number. Then start `run` from the copy, if it is from after `accept`: it goes on. With a copy of the keys alone, let the swap go.
+If `adopt` finds no lock, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, let the swap go.
 
 #### You are Alice, and gave tokens
 
 You cannot finish the swap, and Bob cannot take yours unless you have shown `t`. After the expiry, take them back. Any copy will do, also one with only the keys:
 
 ```sh
-ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997 --entry THE_64_DIGITS
+ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997
 ```
 
-- **The 64 digits** are in the log: `prepared CreateLong`. Without a log, [ask a node](#the-number-of-an-entry). Or start `run` from the copy, if that is from after `offer`: it ends, and names them. If it goes on instead, you had locked nothing yet, and the swap goes on with it.
+- **It finds what you have locked,** and says how much that is. If the account has locked more than once, it lists all of them, and you name one with `--entry`.
 - **It waits** for the expiry, and then until the account has the tokens. If it is stopped, start it again, also much later: nothing is lost by that.
-- **If the entry is gone,** Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
+- **If it finds nothing,** and you had locked, Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
 
 #### You are Alice, and gave bitcoin
 
-From `L` on, take it back. You need the id of the transaction that locked it: `prepared FundBitcoin` in the log. Without a log, your wallet has it. This lists what it has sent, the newest last:
+From `L` on, take it back. Your wallet knows the transaction that locked it:
 
 ```sh
-btc -rpcwallet=alice listtransactions "*" 1000 |
-python3 -c '
-import json, sys
-for entry in json.load(sys.stdin):
-    if entry["category"] == "send":
-        print(entry["txid"], entry["amount"])'
-```
-
-```sh
-ptlc-swap refund --dir alice-copy --funding TXID --bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie $COOKIE
+ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie $COOKIE --bitcoin-wallet alice
 ```
 
 - **If the copy has only the keys,** add the files of your offer: `--terms terms.json --peer bob.card`.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
+- **If the bitcoin is spent,** Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
 - **After it,** `status` still says that funds are at stake, since it asks no node. Look at your wallet, and do not start `run` again.
-
-#### The number of an entry
-
-It is the hash of the block that made it. Ask any node for the account's last calls of the PTLC contract. The newest comes first. Take the one with your sum, in base units (2 ZNN are 200000000), from the time of your swap:
-
-```sh
-curl -s -H 'Content-Type: application/json' http://127.0.0.1:35997 \
-     -d '{"jsonrpc":"2.0","id":1,"method":"ledger.getAccountBlocksByPage","params":["YOUR_z1_ADDRESS",0,50]}' |
-python3 -c '
-import json, sys, time
-for block in json.load(sys.stdin)["result"]["list"]:
-    if block["toAddress"] == "z1qxemdeddedxptlcxxxxxxxxxxxxxxxxx6lqady" and block["amount"] != "0":
-        when = (block["confirmationDetail"] or {}).get("momentumTimestamp", 0)
-        print(block["hash"], block["amount"], block["token"]["symbol"], time.ctime(when))'
-```
-
-`ptlc-swap card --dir COPY` shows your address.
 
 #### The directory turns up again
 
-If you have used `adopt` or `reclaim` since, never start `run` from the old one again.
+- **You have not used anything yet, or `reclaim` still waits, or it found nothing:** stop it, and start `run` from the directory, at once.
+- **You have used `adopt`:** go on with the copy, and never start `run` from the old one again.
+- **`reclaim` has sent its Reclaim:** let it finish, and never start `run` again.
 
 ### `run` says that this is an older copy
 
@@ -392,14 +374,14 @@ It takes off what is damaged, and keeps the damaged file. Then start `run` at on
 | It says | Do |
 | --- | --- |
 | `no proof of work for difficulty ...` | Nothing: it goes on searching. Fused QSR avoids it. |
-| `no momentum has taken it yet` | Your node has no pillar among its peers. Connect it to one, or stop `run` and start it again with the `--rpc` of another node. |
+| `no momentum has taken` ... `yet` | Your node has no pillar among its peers. Connect it to one, or stop `run` and start it again with the `--rpc` of another node. |
 | the node's newest momentum is too old | Look whether the node has peers and is synced, and whether your clock is right. |
 | the account cannot pay more | Fuse more QSR for it. |
 | Bob may have missed the peer's Unlock | Stop `run` at once, and start it with the `--rpc` of another node. |
 
 ### The wallet has replaced the funding
 
-After `L`, stop `run`, and use `refund` with the TXID that `run` has named, as [above](#you-are-alice-and-gave-bitcoin).
+After `L`, stop `run`, and use `refund` as [above](#you-are-alice-and-gave-bitcoin), with `--funding` and the id that `run` has named.
 
 ### A new version of the engine
 

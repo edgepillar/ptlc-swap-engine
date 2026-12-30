@@ -17,10 +17,10 @@ use std::fmt;
 use super::{RuntimeError, WORK_BUDGET, json, keystore, keystore::Keystore, nodes, sender, solve};
 use crate::{
     nom::{
-        Address, Hash, PTLC_CONTRACT, ZNN, abi,
+        Address, Hash, PTLC_CONTRACT, TokenStandard, ZNN, abi,
         block::{Position, Template},
         client::{NomClient, ObservedBlock},
-        encode, pow,
+        encode, pow, token_standard,
     },
     rpc::as_hex,
     session::{agreement::Terms, status::utc},
@@ -91,8 +91,7 @@ impl fmt::Display for ReclaimError {
                 "the contract has no such entry any more, and none of the account's last {} \
                  blocks took it back: the peer took it, or it was taken back long ago. If the peer \
                  did, `ptlc-swap run` from the newest directory may still get the other leg. If \
-                 only an older copy is left, Bob can use it after `ptlc-swap adopt`, and one with his \
-                 keys alone after `ptlc-swap accept` with this --entry before that",
+                 only an older copy is left, Bob can use it after `ptlc-swap adopt`",
                 BLOCKS + 1
             ),
             Self::Runtime(error) => error.fmt(out),
@@ -190,6 +189,72 @@ pub fn reclaim_by_hand(
     Ok(sent.map_or(Step::Waits, Step::Reclaims))
 }
 
+/// The newest block of the account at `address` and the [`BLOCKS`] below it, read
+/// with the pool. The newest comes last.
+pub(super) fn own_blocks(
+    node: &NomClient,
+    address: &Address,
+) -> Result<Vec<ObservedBlock>, RuntimeError> {
+    let Some(top) = node.frontier_account_block(address)? else {
+        return Ok(Vec::new());
+    };
+    let start = top.height.saturating_sub(BLOCKS).max(1);
+    let count = top.height - start;
+    let mut blocks = match count {
+        0 => Vec::new(),
+        _ => node.account_blocks_by_height(address, start, count)?,
+    };
+    blocks.push(top);
+    Ok(blocks)
+}
+
+/// An entry of which the account can still get something back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Open {
+    pub id: Hash,
+    /// The sum that the Create sent.
+    pub amount: u128,
+    pub token: TokenStandard,
+    /// When a momentum took the Create, if one has.
+    pub made: Option<i64>,
+}
+
+/// The entries of the account of `keys` that are still open, the newest first, as
+/// far as its last 129 blocks made them. So nobody has to know an id.
+pub fn open_entries(keys: &Keystore, node: &NomClient) -> Result<Vec<Open>, RuntimeError> {
+    let account = Account {
+        keys,
+        node,
+        address: keys.account().address(),
+        chain_id: node.frontier_momentum()?.chain_id,
+        settled: SETTLED,
+    };
+    let contract = encode::address(&PTLC_CONTRACT);
+    let own = account.blocks()?;
+    let mut open = Vec::new();
+    for block in own.iter().rev() {
+        let Some(shown) = json(block) else { continue };
+        let amount = shown["amount"].as_str().and_then(|text| text.parse().ok());
+        let token = shown["tokenStandard"].as_str().and_then(token_standard);
+        let (Some(amount), Some(token)) = (amount, token) else {
+            continue;
+        };
+        // An Unlock and a Reclaim send nothing.
+        if shown["toAddress"] != contract.as_str() || amount == 0 {
+            continue;
+        }
+        if account.is_open(&block.hash, &own)? {
+            open.push(Open {
+                id: block.hash,
+                amount,
+                token,
+                made: block.confirmation.map(|taken| taken.momentum_timestamp),
+            });
+        }
+    }
+    Ok(open)
+}
+
 /// Whether the account of `keys` has taken entry `id` back, or may yet: the
 /// contract has carried out a Reclaim of its, or can still do so.
 pub(super) fn takes_back(
@@ -254,19 +319,29 @@ impl Account<'_> {
     /// The account's newest block and the [`BLOCKS`] below it, read with the
     /// pool.
     fn blocks(&self) -> Result<Vec<ObservedBlock>, RuntimeError> {
-        let Some(top) = self.node.frontier_account_block(&self.address)? else {
-            return Ok(Vec::new());
-        };
-        let start = top.height.saturating_sub(BLOCKS).max(1);
-        let count = top.height - start;
-        let mut blocks = match count {
-            0 => Vec::new(),
-            _ => self
-                .node
-                .account_blocks_by_height(&self.address, start, count)?,
-        };
-        blocks.push(top);
-        Ok(blocks)
+        own_blocks(self.node, &self.address)
+    }
+
+    /// Whether something of the entry that `create` made is still to be had: the
+    /// contract has it, or it was paid back and the account has not received
+    /// that. `own` are the account's last blocks.
+    fn is_open(&self, create: &Hash, own: &[ObservedBlock]) -> Result<bool, RuntimeError> {
+        if self.node.ptlc_entry(create)?.is_some() {
+            return Ok(true);
+        }
+        let call = abi::reclaim(create);
+        let sends = own.iter().filter(|block| calls(block, &call));
+        for hash in sends.map(|block| &block.hash).chain([create]) {
+            let judged = self.node.account_block(hash)?.filter(is_judged);
+            let Some(payout) = judged.and_then(|judged| self.paid_by(&judged)) else {
+                continue;
+            };
+            let sent = self.node.account_block(&payout)?;
+            if sent.is_none_or(|sent| sent.paired().is_none()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The contract's send to this account that came of its receive of `send`.

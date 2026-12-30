@@ -74,9 +74,10 @@ impl fmt::Display for RefundError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAlice => out.write_str("only Alice of a v1b swap can refund bitcoin"),
-            Self::NoFunding => {
-                out.write_str("this session has funded nothing, and --funding names no transaction")
-            }
+            Self::NoFunding => out.write_str(
+                "neither the session nor the last 1,000 entries of the wallet have a funding \
+                     of this swap, and --funding names none",
+            ),
             Self::Unknown(txid) => write!(
                 out,
                 "neither the node nor the wallet knows transaction {}",
@@ -116,7 +117,8 @@ impl<E: Into<RuntimeError>> From<E> for RefundError {
 }
 
 /// Pay the swap's bitcoin back to Alice, out of `funding` or, without one,
-/// out of her session's own funding. If more than one output is locked there,
+/// out of her session's own funding, or that which her wallet has paid if the
+/// session knows none. If more than one output is locked there,
 /// it is the largest that is left. The refund pays `fee_sat`, or what the
 /// agreement says. Returns its txid. A later call with a higher fee replaces
 /// it while it waits.
@@ -148,10 +150,16 @@ pub fn refund_by_hand(
                 .flatten()
                 .ok_or(RefundError::Unknown(txid))?,
         },
-        None => session
-            .bitcoin_funding()
-            .ok_or(RefundError::NoFunding)?
-            .to_vec(),
+        None => match session.bitcoin_funding() {
+            Some(bytes) => bytes.to_vec(),
+            // An older copy does not know it, and the wallet that paid it does.
+            None => {
+                let txid = node.wallet_payment(&funding_address(&agreement)?)?;
+                let txid = txid.ok_or(RefundError::NoFunding)?;
+                let bytes = node.wallet_transaction(&txid)?;
+                bytes.ok_or(RefundError::Unknown(txid))?
+            }
+        },
     };
     let txid = deserialize::<Transaction>(&bytes)
         .map_err(|_| RuntimeError::BitcoinTransaction(BitcoinError::Funding))?

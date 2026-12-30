@@ -72,8 +72,8 @@
   {
    "id": "C12 an Offer from Bob's keystore",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"an offer goes",
-   "new": "if false {\n        return Err(\"an offer goes"
+   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"--dir has",
+   "new": "if false {\n        return Err(\"--dir has"
   },
   {
    "id": "C13 a token of more than 20 digits",
@@ -192,8 +192,8 @@
   {
    "id": "C32 an acceptance with the peer's keys and card in the wrong places",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"only Bob accepts",
-   "new": "if false {\n        return Err(\"only Bob accepts"
+   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"only Bob",
+   "new": "if false {\n        return Err(\"only Bob"
   },
   {
    "id": "C33 an offer after the time to fund",
@@ -228,8 +228,8 @@
   {
    "id": "C38 a refund that looks for a journal although it has the files",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "match options.0.contains_key(\"terms\") {",
-   "new": "match false {"
+   "old": "let kept = match by_hand {",
+   "new": "let kept = match false {"
   },
   {
    "id": "C39 the peer's leg told as one's own",
@@ -244,15 +244,15 @@
    "new": "bitcoin(swap.bitcoin.amount_sat)"
   },
   {
-   "id": "C41 the time to begin of the other party",
+   "id": "C41 Bob told his own time, which is later than hers",
    "file": "src/bin/ptlc-swap/words.rs",
-   "old": "        Role::Bob => terms.bob_fund_deadline(),",
-   "new": "        Role::Bob => terms.alice_fund_deadline(),"
+   "old": "let begin = terms.alice_fund_deadline();",
+   "new": "let begin = terms.bob_fund_deadline();"
   },
   {
    "id": "C42 a late Offer taken without a lock",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "takes(&limits, terms, unix_now(), lost.is_some())",
+   "old": "takes(&limits, terms, unix_now(), locked)",
    "new": "takes(&limits, terms, unix_now(), true)"
   },
   {
@@ -272,6 +272,12 @@
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "        agreement: hex(&terms.digest()),\n        terms,\n",
    "new": "        agreement: String::new(),\n        terms,\n"
+  },
+  {
+   "id": "C46 a lock looked for with the keys of another session",
+   "file": "src/runtime/adopt.rs",
+   "old": "    if !keys_match(keys, terms, Role::Bob) {\n",
+   "new": "    if false {\n"
   }
  ]
 }
