@@ -213,8 +213,10 @@ fn an_account_shows_what_it_can_take_back() {
         // The entry leaves the contract with the Reclaim. It counts until the
         // account has received what that paid.
         party.pass_the_expiry();
-        let mut steps = 0;
+        let (mut steps, mut passes) = (0, 0);
         loop {
+            passes += 1;
+            assert!(passes < 60, "{context}: it never ends");
             let open = party.open();
             let step = party.step().unwrap();
             match step {
@@ -404,7 +406,6 @@ fn a_create_that_came_too_late_is_collected() {
     let late = party.other(PTLC_CONTRACT, 5, call);
     let step = || reclaim_by_hand(None, &party.keys, &party.node, &late);
     assert!(matches!(step(), Ok(Step::Waits)));
-    party.pass(30);
     assert_eq!(party.open(), [late, party.entry]);
     let mut steps = Vec::new();
     while steps.last() != Some(&Step::Done) {
