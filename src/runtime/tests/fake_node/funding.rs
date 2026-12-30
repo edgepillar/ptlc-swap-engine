@@ -540,7 +540,8 @@ fn a_refund_by_hand_works_from_an_older_copy() {
         "{error}"
     );
     alice.pass_the_locktime();
-    // Her wallet knows what it paid, so she need not name it.
+    // Her wallet knows what it paid, so she need not name it. It is the same if
+    // it has paid the address again since, and that one is spent.
     for named in [Some(funding), None] {
         alice.core().mempool.clear();
         let refund = alice.refund(named, None).unwrap();
@@ -548,6 +549,43 @@ fn a_refund_by_hand_works_from_an_older_copy() {
         let spent = core.mempool[&refund].input[0].previous_output;
         assert_eq!(spent.txid, funding, "{named:?}");
     }
+}
+
+/// A copy of her session that did not know of the funding made a second one. Both
+/// come back one after the other, and she need not know either id.
+#[test]
+fn a_refund_by_hand_takes_every_payment_of_her_wallet() {
+    let mut alice = Funder::new(|_| ());
+    let journal = alice.swap.folders[Role::Alice as usize].join("session-v1.journal");
+    let older = std::fs::read(&journal).unwrap();
+    alice.round(0).unwrap();
+    let first = Txid::from_byte_array(alice.swap.txid);
+    let at = alice.at;
+    let second = {
+        let mut core = alice.core();
+        let mut second = core.mempool[&first].clone();
+        // It spends another coin.
+        second.input[0].previous_output.vout += 1;
+        let txid = second.compute_txid();
+        core.wallet_transactions.insert(txid, second.clone());
+        core.mine(at + 60);
+        core.block(at + 120, vec![second]);
+        txid
+    };
+    alice.alice = None;
+    std::fs::write(&journal, older).unwrap();
+    alice.pass_the_locktime();
+    let mut back = Vec::new();
+    for _ in 0..2 {
+        let refund = alice.refund(None, None).unwrap();
+        let mut core = alice.core();
+        back.push(core.mempool[&refund].input[0].previous_output.txid);
+        let median = core.median();
+        core.mine(median + 600);
+    }
+    assert_eq!(back, [second, first]);
+    let nothing = alice.refund(None, None).unwrap_err();
+    assert!(matches!(nothing, RefundError::NotUnspent(_)), "{nothing}");
 }
 
 #[test]

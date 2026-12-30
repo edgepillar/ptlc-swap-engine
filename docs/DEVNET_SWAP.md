@@ -118,15 +118,13 @@ You send each other messages through a directory that both can write to, here `m
 ptlc-swap offer --dir alice --peer bob.card --terms terms.json > alice.agreement
 ```
 
-It says in words what you give, what you get, and when yours comes back if the other stops. **Read that. Nothing is locked until you start `run`.** Then copy the directory to another disk, and start:
+It says in words what you give, what you get, and when yours comes back if the other stops. **Read that. Nothing is locked until you start `run`.** If a sum or a time is wrong, do not start it: begin again at step 3, with a new directory. Otherwise copy the directory to another disk, and start:
 
 ```sh
 cp -Rp alice /path/on/another/disk/alice-copy
 nohup ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --mailbox mail >> alice.log 2>&1 &
 echo $! > alice.pid
 ```
-
-If a sum or a time is wrong, do not start `run`. Begin again at step 3, with a new directory.
 
 Then Bob does the same. `accept` waits for Alice's offer, so her `run` has to be going:
 
@@ -159,7 +157,7 @@ ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7701 --p
 
 - **Keep the computer awake and connected.** If it sleeps, your side stops, and the other's does not.
 - **`run` ends with its terminal,** hence the `nohup` above. `tmux` does as well.
-- **Nothing starts it again after a reboot.** Do that yourself, at once, with the same command.
+- **Nothing starts it again after a reboot.** Do that yourself, at once, with the same command, and write its number into the `.pid` file again.
 - **Leave the directory alone.** If you delete or move it while `run` goes on, `run` can do nothing more. That is [a lost directory](#a-lost-directory), even if the process is still there.
 
 `status` tells you where you are, also while `run` goes on:
@@ -237,8 +235,10 @@ What is different in the steps:
   ```sh
   nohup ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --mailbox mail \
       --bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie $COOKIE --bitcoin-wallet alice >> alice.log 2>&1 &
+  echo $! > alice.pid
   nohup ptlc-swap run --dir bob --rpc http://127.0.0.1:35997 --mailbox mail \
       --bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie $COOKIE >> bob.log 2>&1 &
+  echo $! > bob.pid
   ```
 
 - **On signet,** Bob should also use `--bitcoin-wallet bob --bump-feerate N`: see below.
@@ -282,7 +282,7 @@ If it stops again, it says why. What it says about nodes, wallets and files, you
 ### You want to call it off
 
 1. **Stop your `run` first:** `kill $(cat alice.pid)`, or `bob.pid`. It could lock while you read on.
-2. **Then ask `status`.** If it says that yours is `not funded`, nothing of yours is locked. Do not start `run` again, and tell the other.
+2. **Then ask `status`,** and read the line `run:` first. If a process still holds the session, `run` has not stopped: find it with `ps ax | grep "ptlc-swap run"`, and stop it. If nothing holds it, and yours is `not funded`, nothing of yours is locked. Do not start `run` again, and tell the other.
 3. **If it says `STOPPED, with funds at stake`,** it is too late: start `run` again, and keep it going. If the other stops too, it takes yours back by itself.
 
 What the other has locked already comes back to them after the expiry, if they keep their `run` going.
@@ -315,10 +315,12 @@ Copy your copy once more before you begin, and work with one of them.
    ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997 --peer alice.card --expect bob.limits --mailbox mail
    ```
 
+   It says which agreement this is. If you still have `bob.agreement`, compare the number. If it is another one, Alice has sent a second offer since, and `run` may be unable to answer: use `reclaim`, as [Alice does](#you-are-alice-and-gave-tokens).
+
 2. **Start `run` from the copy** with the options that you had, and keep it going. If it says that it waits for a message from Alice, ask her to keep her `run` going.
 3. **At the end, look at your account.** `run` may name the end wrongly.
 
-If `adopt` finds no lock, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, let the swap go.
+If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, let the swap go.
 
 #### You are Alice, and gave tokens
 
@@ -328,9 +330,9 @@ You cannot finish the swap, and Bob cannot take yours unless you have shown `t`.
 ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997
 ```
 
-- **It finds what you have locked,** and says how much that is. If the account has locked more than once, it lists all of them, and you name one with `--entry`.
+- **It finds what you have locked,** and says how much that is. If it cannot tell which entry is this swap's, it lists them, and you name one with `--entry`. Never name one that another swap still needs.
 - **It waits** for the expiry, and then until the account has the tokens. If it is stopped, start it again, also much later: nothing is lost by that.
-- **If it finds nothing,** and you had locked, Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
+- **If it finds nothing,** and you had locked, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
 
 #### You are Alice, and gave bitcoin
 
@@ -342,13 +344,14 @@ ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin
 
 - **If the copy has only the keys,** add the files of your offer: `--terms terms.json --peer bob.card`.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
-- **If the bitcoin is spent,** Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
+- **If you had unlocked Bob's tokens already,** they are on their way to your account, whatever becomes of the bitcoin. Any wallet with its seed can receive them.
+- **If the bitcoin is spent,** Bob has taken it, or an earlier refund of yours.
 - **After it,** `status` still says that funds are at stake, since it asks no node. Look at your wallet, and do not start `run` again.
 
 #### The directory turns up again
 
 - **You have not used anything yet, or `reclaim` still waits, or it found nothing:** stop it, and start `run` from the directory, at once.
-- **You have used `adopt`:** go on with the copy, and never start `run` from the old one again.
+- **`adopt` has taken your lock:** go on with the copy, and never start `run` from the old one again.
 - **`reclaim` has sent its Reclaim:** let it finish, and never start `run` again.
 
 ### `run` says that this is an older copy

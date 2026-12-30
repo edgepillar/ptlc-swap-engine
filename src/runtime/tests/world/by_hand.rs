@@ -97,7 +97,7 @@ impl ByHand {
 
     /// The entries that the account finds without an id.
     fn open(&self) -> Vec<Hash> {
-        let open = open_entries(&self.keys, &self.node).unwrap();
+        let open = open_entries(&self.keys, &self.node, None).unwrap();
         open.iter().map(|entry| entry.id).collect()
     }
 
@@ -182,7 +182,7 @@ fn an_account_shows_what_it_can_take_back() {
         };
         let (_, token, _) = create_call(&terms, leg).unwrap();
         let [znn, qsr] = party.change();
-        let open = open_entries(&party.keys, &party.node).unwrap();
+        let open = open_entries(&party.keys, &party.node, None).unwrap();
         let [
             Open {
                 id, amount, made, ..
@@ -194,13 +194,22 @@ fn an_account_shows_what_it_can_take_back() {
         assert_eq!((id, open[0].token), (party.entry, token), "{context}");
         assert_eq!(-i128::try_from(amount).unwrap(), znn + qsr, "{context}");
         assert!(made.unwrap() <= party.time(), "{context}");
-        // A second one comes before it, and none of another contract does.
+        assert!(!open[0].agreed, "{context}");
+        // A second one comes before it, and none of another contract does. It
+        // counts from the moment at which the node has it.
         let other = party.locks(party.time() + 6_000, party.account, false);
         let mut elsewhere = PTLC_CONTRACT;
         elsewhere[19] ^= 1;
         party.other(elsewhere, 5, abi::reclaim(&party.entry));
-        party.pass(30);
         assert_eq!(party.open(), [other, party.entry], "{context}");
+        let waits = open_entries(&party.keys, &party.node, Some(&terms)).unwrap();
+        assert_eq!(waits[0].made, None, "{context}");
+        party.pass(30);
+        // The session's own lock is told from any other.
+        let open = open_entries(&party.keys, &party.node, Some(&terms)).unwrap();
+        let agreed: Vec<_> = open.iter().map(|entry| (entry.id, entry.agreed)).collect();
+        let both = [(other, false), (party.entry, true)];
+        assert_eq!(agreed, both, "{context}");
         // The entry leaves the contract with the Reclaim. It counts until the
         // account has received what that paid.
         party.pass_the_expiry();

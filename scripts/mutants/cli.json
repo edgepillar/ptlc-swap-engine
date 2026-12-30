@@ -278,6 +278,18 @@
    "file": "src/runtime/adopt.rs",
    "old": "    if !keys_match(keys, terms, Role::Bob) {\n",
    "new": "    if false {\n"
+  },
+  {
+   "id": "C47 an entry of another swap taken back unasked",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": ".filter(|entry| entry.agreed || !has_terms);",
+   "new": ".filter(|_| true);"
+  },
+  {
+   "id": "C48 the first of several entries taken unasked",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    if let (Some(entry), None) = (fits.next(), fits.next()) {\n",
+   "new": "    if let (Some(entry), _) = (fits.next(), fits.next()) {\n"
   }
  ]
 }

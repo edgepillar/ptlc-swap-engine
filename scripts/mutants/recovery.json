@@ -566,14 +566,38 @@
   {
    "id": "RY96 a funding that only the wallet knows left out",
    "file": "src/runtime/funding.rs",
-   "old": "                let txid = node.wallet_payment(&funding_address(&agreement)?)?;\n",
-   "new": "                let txid: Option<Hash> = None;\n"
+   "old": "    for txid in node.wallet_payments(&funding_address(&agreement)?)? {\n",
+   "new": "    for txid in Vec::<Hash>::new() {\n"
   },
   {
    "id": "RY97 a lock of Bob found under any agreement",
    "file": "src/runtime/adopt.rs",
-   "old": "        if is_his_lock(terms, keys, block)? {\n            return Ok(Some",
+   "old": "        if is_own_lock(terms, keys, block)? {\n            return Ok(Some",
    "new": "        if true {\n            return Ok(Some"
+  },
+  {
+   "id": "RY98 a lock that waits for its momentum shown as nothing",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(true);",
+   "new": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(false);"
+  },
+  {
+   "id": "RY99 no lock found at a node that is behind",
+   "file": "src/runtime/adopt.rs",
+   "old": "        false => Err(RuntimeError::NomBehind.into()),",
+   "new": "        false => Ok(None),"
+  },
+  {
+   "id": "RY100 only the newest of her payments looked at",
+   "file": "src/runtime/funding.rs",
+   "old": "            Err(spent @ RefundError::NotUnspent(_)) => nothing = spent,\n",
+   "new": "            Err(spent @ RefundError::NotUnspent(_)) => return Err(spent),\n"
+  },
+  {
+   "id": "RY101 the lock of another agreement taken for the session's",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                    Some(terms) => adopt::is_own_lock(terms, keys, block)?,",
+   "new": "                    Some(_) => true,"
   }
  ]
 }

@@ -652,10 +652,16 @@ fn a_bob_with_his_keys_alone_can_still_answer() {
 
 /// What Bob's account shows as his lock under `terms`.
 fn finds(run: &Run, terms: &Terms) -> Option<Hash> {
+    finds_at(run, terms, 0).unwrap()
+}
+
+/// The same with a clock that is so many seconds ahead.
+fn finds_at(run: &Run, terms: &Terms, ahead: i64) -> Result<Option<Hash>, AdoptError> {
     run.world.borrow_mut().acts = Role::Bob;
     let folder = run.world.borrow_mut().party(Role::Bob).folder.clone();
     let keys = Keystore::open(&folder).unwrap();
-    find(terms, &keys, &node(Role::Bob)).unwrap()
+    let now = run.world.borrow().now() / 1_000 + ahead;
+    find(terms, &keys, &node(Role::Bob), now)
 }
 
 /// His account shows a lock under the very agreement, and before he has made one,
@@ -668,11 +674,20 @@ fn a_lock_is_found_under_its_own_agreement() {
         let terms = run.world.borrow().plan.terms.clone();
         assert!(run.until(|run| run.noted(Role::Bob, "sent Accept")));
         assert_eq!(finds(&run, &terms), None);
+        // A node that is behind cannot say that there is none.
+        let behind = finds_at(&run, &terms, terms.momentum_lag() + 60);
+        let behind = behind.unwrap_err();
+        assert!(
+            matches!(behind, AdoptError::Runtime(RuntimeError::NomBehind)),
+            "{behind}"
+        );
         assert!(run.until(|run| run.noted(Role::Bob, TOLD[usize::from(v1b)])));
         let runtime = run.processes[1].runtime.as_ref().unwrap();
         let lock = runtime.session().own_entry();
         assert!(lock.is_some());
-        assert_eq!(finds(&run, &terms), lock);
+        for ahead in [0, terms.momentum_lag() + 60] {
+            assert_eq!(finds_at(&run, &terms, ahead).unwrap(), lock);
+        }
         let (mut session, mut sum, mut expiry) = (terms.clone(), terms.clone(), terms.clone());
         match (&mut session, &mut sum, &mut expiry) {
             (Terms::V1a(session), Terms::V1a(sum), Terms::V1a(expiry)) => {

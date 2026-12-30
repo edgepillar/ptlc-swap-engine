@@ -93,12 +93,12 @@ impl fmt::Display for AdoptError {
             ),
             Self::PaidBack => out.write_str(
                 "it came after its expiry, so the contract has paid it back. Nothing is locked, \
-                 and `ptlc-swap reclaim` with the same --entry receives what it paid",
+                 and `ptlc-swap reclaim` receives what it paid",
             ),
             Self::TakenBack => out.write_str(
                 "this account has sent a Reclaim of it, which was carried out or still waits. \
-                 `ptlc-swap reclaim` with the same --entry goes on with it. If that says that the \
-                 contract has no such entry any more, come back to this command at once",
+                 `ptlc-swap reclaim` goes on with it. If that says that the contract has no such \
+                 entry any more, come back to this command at once",
             ),
             Self::HasOne => out.write_str("the journal has another one that is confirmed"),
             Self::Runtime(error) => error.fmt(out),
@@ -112,13 +112,19 @@ impl<E: Into<RuntimeError>> From<E> for AdoptError {
     }
 }
 
-/// Whether the block is the very Create that a session on `terms` makes for Bob.
-fn is_his_lock(
+/// Whether the block is the very Create that a session on `terms` makes for the
+/// party with these keys. An Alice of v1b makes none.
+pub(super) fn is_own_lock(
     terms: &Terms,
     keys: &Keystore,
     block: &ObservedBlock,
 ) -> Result<bool, RuntimeError> {
-    let (amount, token, data) = create_call(terms, LegId::Short)?;
+    let leg = match (terms, keys.role()) {
+        (_, Role::Bob) => LegId::Short,
+        (Terms::V1a(_), Role::Alice) => LegId::Long,
+        (Terms::V1b(_), Role::Alice) => return Ok(false),
+    };
+    let (amount, token, data) = create_call(terms, leg)?;
     let Some(shown) = json(block) else {
         return Ok(false);
     };
@@ -134,18 +140,28 @@ fn is_his_lock(
 }
 
 /// The newest block of Bob's account that is the Create of a session on `terms`,
-/// among its last 129. Nobody has to know its id then.
-pub fn find(terms: &Terms, keys: &Keystore, node: &NomClient) -> Result<Option<Hash>, AdoptError> {
+/// among its last 129. Nobody has to know its id then. `now` is the local clock:
+/// a node that is behind can show a lock, and not that there is none.
+pub fn find(
+    terms: &Terms,
+    keys: &Keystore,
+    node: &NomClient,
+    now: i64,
+) -> Result<Option<Hash>, AdoptError> {
     if !keys_match(keys, terms, Role::Bob) {
         return Err(RuntimeError::Keys.into());
     }
     nodes::check_nom(terms, node)?;
     for block in own_blocks(node, &keys.account().address())?.iter().rev() {
-        if is_his_lock(terms, keys, block)? {
+        if is_own_lock(terms, keys, block)? {
             return Ok(Some(block.hash));
         }
     }
-    Ok(None)
+    let head = i64::try_from(node.frontier_momentum()?.timestamp).unwrap_or(i64::MAX);
+    match nodes::follows(terms, head, now) {
+        true => Ok(None),
+        false => Err(RuntimeError::NomBehind.into()),
+    }
 }
 
 /// Whether a session on `terms` could take the Create `id` for its own: its
@@ -158,7 +174,7 @@ pub fn examine(
 ) -> Result<(Vec<u8>, i64), AdoptError> {
     let head = node.frontier_momentum()?;
     let block = node.account_block(id)?.ok_or(AdoptError::Unknown)?;
-    if !is_his_lock(terms, keys, &block)? {
+    if !is_own_lock(terms, keys, &block)? {
         return Err(AdoptError::AnotherOne);
     }
     let taken = block.confirmation.ok_or(AdoptError::Unknown)?;

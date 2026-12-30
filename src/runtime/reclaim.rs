@@ -14,7 +14,9 @@
 
 use std::fmt;
 
-use super::{RuntimeError, WORK_BUDGET, json, keystore, keystore::Keystore, nodes, sender, solve};
+use super::{
+    RuntimeError, WORK_BUDGET, adopt, json, keystore, keystore::Keystore, nodes, sender, solve,
+};
 use crate::{
     nom::{
         Address, Hash, PTLC_CONTRACT, TokenStandard, ZNN, abi,
@@ -217,11 +219,18 @@ pub struct Open {
     pub token: TokenStandard,
     /// When a momentum took the Create, if one has.
     pub made: Option<i64>,
+    /// Whether it is the lock of the terms that were asked for.
+    pub agreed: bool,
 }
 
 /// The entries of the account of `keys` that are still open, the newest first, as
-/// far as its last 129 blocks made them. So nobody has to know an id.
-pub fn open_entries(keys: &Keystore, node: &NomClient) -> Result<Vec<Open>, RuntimeError> {
+/// far as its last 129 blocks made them. So nobody has to know an id. `terms`
+/// are those of the session, if there is a journal.
+pub fn open_entries(
+    keys: &Keystore,
+    node: &NomClient,
+    terms: Option<&Terms>,
+) -> Result<Vec<Open>, RuntimeError> {
     let account = Account {
         keys,
         node,
@@ -249,6 +258,10 @@ pub fn open_entries(keys: &Keystore, node: &NomClient) -> Result<Vec<Open>, Runt
                 amount,
                 token,
                 made: block.confirmation.map(|taken| taken.momentum_timestamp),
+                agreed: match terms {
+                    Some(terms) => adopt::is_own_lock(terms, keys, block)?,
+                    None => false,
+                },
             });
         }
     }
@@ -327,6 +340,10 @@ impl Account<'_> {
     /// that. `own` are the account's last blocks.
     fn is_open(&self, create: &Hash, own: &[ObservedBlock]) -> Result<bool, RuntimeError> {
         if self.node.ptlc_entry(create)?.is_some() {
+            return Ok(true);
+        }
+        // The contract has not come to it yet, so it may still make the entry.
+        if self.node.account_block(create)?.filter(is_judged).is_none() {
             return Ok(true);
         }
         let call = abi::reclaim(create);

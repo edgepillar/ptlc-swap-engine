@@ -1315,7 +1315,10 @@ fn bob_answers_after_he_has_adopted_his_lock() {
     let keys = Keystore::open(&swap.bob_directory).unwrap();
     // The node shows it among his blocks, so nobody has to know its id.
     let terms = Terms::V1a(swap.agreement.clone());
-    assert_eq!(find(&terms, &keys, &client()).unwrap(), Some(entry));
+    assert_eq!(
+        find(&terms, &keys, &client(), unix_now()).unwrap(),
+        Some(entry)
+    );
     loop {
         let mut journal = SessionJournal::open(&swap.bob_directory).unwrap();
         match adopt(&mut journal, &keys, &client(), &entry, unix_now()) {
