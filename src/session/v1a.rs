@@ -20,13 +20,13 @@
 use ptlc_crypto_core::{
     AdaptorPoint, CompletionSecret, PreSignature, VerificationKey,
     nom_unlock::{FixedUnlock, PTLC_CONTRACT, UnlockCall},
-    signing::SigningKey,
 };
 
 use super::{
     Action, Awaited, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, Publish, Summary,
     Watch, Witness,
     agreement::{Agreement, Terms},
+    lock::{lock, signer},
     message::{AbortReason, Body},
 };
 use crate::nom::{
@@ -75,7 +75,7 @@ impl LegContext {
         Some(Self {
             unlock: FixedUnlock::new(agreement.chain_id, entry_id, recipient(agreement, leg))
                 .ok()?,
-            key: VerificationKey::from_bytes(agreement.leg(leg).lock_key).ok()?,
+            key: VerificationKey::from_bytes(lock(agreement, leg)?).ok()?,
             adaptor: AdaptorPoint::from_bytes(agreement.adaptor).ok()?,
         })
     }
@@ -104,21 +104,19 @@ pub fn verify_pre_signature(
         .is_ok()
 }
 
-/// Pre-sign the recipient's Unlock message of this leg's entry with the
-/// funder's lock key, adapted with `T`. The runtime supplies fresh auxiliary
-/// randomness and journals the result before it sends it.
+/// Pre-sign the recipient's Unlock message of this leg's entry with the key of
+/// its lock, adapted with `T`. `secret` is that of the funder's key in the
+/// agreement. The runtime journals the result before it sends it.
 pub fn pre_sign(
     agreement: &Agreement,
     leg: LegId,
     entry_id: &Hash,
-    lock_key: &SigningKey,
+    secret: &[u8; 32],
     auxiliary: &[u8; 32],
 ) -> Result<[u8; 65], SignError> {
     let context = LegContext::new(agreement, leg, *entry_id).ok_or(SignError::Key)?;
-    if lock_key.verification_key().to_bytes() != agreement.leg(leg).lock_key {
-        return Err(SignError::Key);
-    }
-    let pre = lock_key
+    let signer = signer(agreement, leg, secret).ok_or(SignError::Key)?;
+    let pre = signer
         .pre_sign(&context.adaptor, context.unlock.message(), auxiliary)
         .map_err(|_| SignError::PreSignature)?;
     Ok(pre.to_bytes())
@@ -165,7 +163,7 @@ pub fn entry_matches(agreement: &Agreement, leg: LegId, id: &Hash, entry: &Entry
         && entry.amount == amount_from_u128(terms.amount)
         && entry.expiration_time == terms.expiry
         && entry.point_type == BIP340_POINT_TYPE
-        && entry.point_lock == terms.lock_key
+        && lock(agreement, leg).is_some_and(|lock| entry.point_lock == lock)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

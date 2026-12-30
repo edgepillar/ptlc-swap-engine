@@ -99,9 +99,15 @@ fn every_field_is_covered_by_the_signature() {
 /// of the form, not that the form is right.
 #[test]
 fn the_signed_form_of_version_1_is_pinned() {
+    let mut old = crate::session::tests::agreement();
+    old.version = 1;
     for (agreement, expected) in [
         (
             terms(),
+            "3246f3e44808f7639941f676824973e8db84d12b0b05837f26d5f118755f4d2d42f5f7f1e87691f398f3cdba2886d91936929b6ad99a4d8c5547167f247fae02",
+        ),
+        (
+            Terms::V1a(old),
             "275a6a9c2a661f977b86719f4ce6a0d97008609545e26958967712c53784afc14fe030e714d74bbcd8197780e8e950b525bd585e03697b7fd92cee4dc0e05f08",
         ),
         (

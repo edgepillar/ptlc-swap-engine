@@ -1,0 +1,87 @@
+{
+ "stages": [
+  "--lib -- lock:: twice agreement:: world::older",
+  "--lib -- session:: runtime:: peer::",
+  "--lib"
+ ],
+ "mutants": [
+  {
+   "id": "LO1 the key of the card as the lock",
+   "file": "src/session/lock.rs",
+   "old": "    if agreement.version == 1 {\n",
+   "new": "    if agreement.version <= 2 {\n"
+  },
+  {
+   "id": "LO2 a lock without the agreement",
+   "file": "src/session/lock.rs",
+   "old": "    hash.update(agreement.digest());\n",
+   "new": ""
+  },
+  {
+   "id": "LO3 a lock without the leg",
+   "file": "src/session/lock.rs",
+   "old": "        LegId::Short => 2,\n",
+   "new": "        LegId::Short => 1,\n"
+  },
+  {
+   "id": "LO4 a lock without the key in its hash",
+   "file": "src/session/lock.rs",
+   "old": "    hash.update(agreement.leg(leg).lock_key);\n",
+   "new": ""
+  },
+  {
+   "id": "LO5 a lock with another tag",
+   "file": "src/session/lock.rs",
+   "old": "swap/lock/v2",
+   "new": "swap/lock/v1"
+  },
+  {
+   "id": "LO6 a signature with somebody else's key",
+   "file": "src/session/lock.rs",
+   "old": "    is_named.then_some(signer)\n",
+   "new": "    (is_named || true).then_some(signer)\n"
+  },
+  {
+   "id": "LO7 a new swap with the first version",
+   "file": "src/session/agreement.rs",
+   "old": "        if matches!(self, Self::V1a(agreement) if agreement.version != Agreement::VERSION) {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "LO8 a version from the future",
+   "file": "src/session/agreement.rs",
+   "old": "        if !matches!(self.version, 1 | Self::VERSION) {\n",
+   "new": "        if self.version == 0 {\n"
+  },
+  {
+   "id": "LO9 a session of the first version cut off",
+   "file": "src/session/agreement.rs",
+   "old": "        if !matches!(self.version, 1 | Self::VERSION) {\n",
+   "new": "        if self.version != Self::VERSION {\n"
+  },
+  {
+   "id": "LO10 any version of v1b",
+   "file": "src/session/agreement.rs",
+   "old": "        if self.version != Self::VERSION {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "LO11 an entry made with the key of the card",
+   "file": "src/runtime.rs",
+   "old": "            let lock = lock(agreement, leg).ok_or(RuntimeError::Keys)?;\n",
+   "new": "            let lock = lock(agreement, leg).map(|_| terms.lock_key).ok_or(RuntimeError::Keys)?;\n"
+  },
+  {
+   "id": "LO12 a pre-signature checked with the key of the card",
+   "file": "src/session/v1a.rs",
+   "old": "            key: VerificationKey::from_bytes(lock(agreement, leg)?).ok()?,\n",
+   "new": "            key: VerificationKey::from_bytes(agreement.leg(leg).lock_key).ok()?,\n"
+  },
+  {
+   "id": "LO13 an older copy that does not know its own lock",
+   "file": "src/runtime/older.rs",
+   "old": "        marks.extend(lock.map(|lock| Zeroizing::new(lock.to_vec())));\n",
+   "new": "        let _ = lock;\n"
+  }
+ ]
+}

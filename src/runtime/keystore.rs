@@ -436,6 +436,7 @@ pub struct Keystore {
     account: Account,
     identity: ed25519_dalek::SigningKey,
     lock: SigningKey,
+    lock_secret: Zeroizing<[u8; 32]>,
     adaptor_secret: Option<Zeroizing<[u8; 32]>>,
     bitcoin: SigningKey,
     bitcoin_secret: Zeroizing<[u8; 32]>,
@@ -653,6 +654,7 @@ impl Keystore {
             account: Account::from_seed(&mut file.account_seed.clone()),
             identity: ed25519_dalek::SigningKey::from_bytes(&file.identity_seed),
             lock,
+            lock_secret: Zeroizing::new(file.lock_secret),
             adaptor_secret: file.adaptor_secret.map(Zeroizing::new),
             bitcoin,
             bitcoin_secret: Zeroizing::new(file.bitcoin_secret),
@@ -675,8 +677,14 @@ impl Keystore {
         &self.identity
     }
 
+    /// The key on the card from which the lock of this role's v1a entry is made.
     pub fn lock(&self) -> &SigningKey {
         &self.lock
+    }
+
+    /// The secret of [`Keystore::lock`], for the key of the entry's lock.
+    pub fn lock_secret(&self) -> &[u8; 32] {
+        &self.lock_secret
     }
 
     /// The adaptor secret `t` as a completion witness: Alice only.

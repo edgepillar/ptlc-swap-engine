@@ -85,6 +85,7 @@ use crate::{
         Summary, Watch, Witness,
         agreement::Terms,
         journal::{JournalError, PreparedSend, SessionJournal},
+        lock::lock,
         message::Body,
         v1a::{self, SignError},
         v1b::{self, BitcoinError},
@@ -460,8 +461,8 @@ fn create_call(terms: &Terms, leg: LegId) -> Result<ContractCall, RuntimeError> 
                 LegId::Long => &agreement.bob.account,
                 LegId::Short => &agreement.alice.account,
             };
-            let lock = (PointType::Bip340, &terms.lock_key[..]);
-            let data = abi::create(terms.expiry, lock.0, lock.1, recipient);
+            let lock = lock(agreement, leg).ok_or(RuntimeError::Keys)?;
+            let data = abi::create(terms.expiry, PointType::Bip340, &lock, recipient);
             (terms.amount, terms.token, data)
         }
         (Terms::V1b(agreement), LegId::Short) => {
@@ -1707,8 +1708,14 @@ impl<T: Transport> Runtime<T> {
         let auxiliary = self.terms.digest();
         let funded = |leg, entry_id: Hash| {
             let agreement = self.session().nom_pair().ok_or(RuntimeError::Keys)?;
-            v1a::pre_sign(agreement, leg, &entry_id, self.keys.lock(), &auxiliary)
-                .map_err(RuntimeError::Sign)
+            v1a::pre_sign(
+                agreement,
+                leg,
+                &entry_id,
+                self.keys.lock_secret(),
+                &auxiliary,
+            )
+            .map_err(RuntimeError::Sign)
         };
         Ok(match draft {
             Draft::Offer => Body::Offer {

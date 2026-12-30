@@ -48,7 +48,7 @@ pub(super) fn alice_bitcoin() -> ptlc_crypto_core::signing::SigningKey {
 pub(crate) fn bitcoin_agreement() -> BitcoinAgreement {
     let pair = agreement();
     BitcoinAgreement {
-        version: pair.version,
+        version: BitcoinAgreement::VERSION,
         session: [0x06; 32],
         chain_id: pair.chain_id,
         genesis: pair.genesis,

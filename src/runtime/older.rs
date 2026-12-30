@@ -24,7 +24,7 @@ use super::{
 use crate::{
     btc::txid_text,
     nom::Hash,
-    session::{Intent, Role, agreement::Terms, wire::hex},
+    session::{Intent, LegId, Role, agreement::Terms, lock::lock, wire::hex},
 };
 
 /// How many blocks below the account's newest are looked at. The account is
@@ -104,15 +104,22 @@ impl<T: Transport> Runtime<T> {
     /// locked something, or have shown `t`, in a send that the journal does
     /// not know.
     pub(super) fn no_other_lock(&self) -> Result<(), RuntimeError> {
-        // The keys can also have been in a swap of the other profile. A Create
-        // names the lock key in v1a and `T` in v1b, and Alice's Unlock shows
-        // `t` in v1b.
+        // A Create has a lock of this agreement in v1a, and `T` in v1b. The keys
+        // can also have been in another swap: then `T` is in Bob's Create of
+        // v1b, Alice's Unlock shows `t` there, and a Create of the first version
+        // of v1a names the lock key. A later one cannot be told.
         let lock_key = self.keys.lock().verification_key().to_bytes().to_vec();
+        let lock = match (&self.terms, self.role()) {
+            (Terms::V1a(agreement), Role::Alice) => lock(agreement, LegId::Long),
+            (Terms::V1a(agreement), Role::Bob) => lock(agreement, LegId::Short),
+            (Terms::V1b(_), _) => None,
+        };
         let point = match self.keys.adaptor_scalar() {
             Some(secret) => secret.to_vec(),
             None => self.terms.adaptor().to_vec(),
         };
-        let marks = [Zeroizing::new(lock_key), Zeroizing::new(point)];
+        let mut marks = vec![Zeroizing::new(lock_key), Zeroizing::new(point)];
+        marks.extend(lock.map(|lock| Zeroizing::new(lock.to_vec())));
         let other = self.own_block(BLOCKS, |block| {
             let has = |data: &[u8], mark: &[u8]| data.windows(mark.len()).any(|part| part == mark);
             let marked = |data: Vec<u8>| marks.iter().any(|mark| has(&data, mark));

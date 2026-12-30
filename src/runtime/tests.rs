@@ -387,7 +387,14 @@ fn keystores_round_trip_and_stay_private() {
     let mut agreement = agreement();
     agreement.adaptor = adaptor;
     agreement.long.lock_key = alice.lock().verification_key().to_bytes();
-    let pre = v1a::pre_sign(&agreement, LegId::Long, &LONG_ID, alice.lock(), &[1; 32]).unwrap();
+    let pre = v1a::pre_sign(
+        &agreement,
+        LegId::Long,
+        &LONG_ID,
+        alice.lock_secret(),
+        &[1; 32],
+    )
+    .unwrap();
     v1a::complete(
         &agreement,
         LegId::Long,
@@ -2078,7 +2085,7 @@ mod fake_node {
         runtime::{Runtime, RuntimeError, check_nodes, keystore::Keystore, mailbox::Mailbox},
         session::{
             Intent, LegEnd, LegId, Publish, Role,
-            agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
+            agreement::{Agreement, Leg, Party, Terms, Timing},
             journal::SessionJournal,
             tests::directory,
         },
@@ -2518,8 +2525,8 @@ mod fake_node {
         let bob_keys = Keystore::generate(&bob_dir, Role::Bob, &[0x22; 32], None).unwrap();
         let (alice, bob) = (alice_keys.card(), bob_keys.card());
         let start = now();
-        let terms = Terms::V1a(Agreement {
-            version: VERSION,
+        let agreement = Agreement {
+            version: Agreement::VERSION,
             session: [0x5e; 32],
             chain_id: 69,
             genesis: GENESIS,
@@ -2551,7 +2558,9 @@ mod fake_node {
                 alice_window: 90,
                 bob_window: 40,
             },
-        });
+        };
+        let long_lock = crate::session::lock::lock(&agreement, LegId::Long).unwrap();
+        let terms = Terms::V1a(agreement);
         terms.validate().unwrap();
         let alice_address = encode::address(&alice.account);
         node.lock().unwrap().creates.insert(
@@ -2562,7 +2571,7 @@ mod fake_node {
                 "amount": "100",
                 "expirationTime": start + 7_200,
                 "pointType": 1,
-                "pointLock": STANDARD.encode(alice.lock_key),
+                "pointLock": STANDARD.encode(long_lock),
                 "destination": encode::address(&bob.account),
             }),
         );

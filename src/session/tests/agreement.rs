@@ -21,7 +21,8 @@ fn the_fixture_agreement_is_valid() {
 fn each_rule_refuses_its_violation() {
     use AgreementError as E;
     let cases: &[(Mutation, AgreementError)] = &[
-        (|a| a.version = 2, E::Version),
+        (|a| a.version = 0, E::Version),
+        (|a| a.version = 3, E::Version),
         (|a| a.session = [0; 32], E::Session),
         (|a| a.chain_id = 0, E::Network),
         (|a| a.genesis = [0; 32], E::Network),
@@ -235,6 +236,21 @@ fn new_terms_keep_rules_that_old_ones_need_not() {
         assert_eq!(terms.validate(), Ok(()));
         assert_eq!(terms.validate_new(), Err(AgreementError::Address));
     }
+}
+
+/// A session that began with version 1 is carried to its end, and no new one
+/// begins with it: its entries do not say which swap they are for.
+#[test]
+fn a_new_swap_needs_the_version_whose_locks_name_it() {
+    let mut old = agreement();
+    old.version = 1;
+    let old = Terms::V1a(old);
+    assert_eq!(old.validate(), Ok(()));
+    assert_eq!(old.validate_new(), Err(AgreementError::Version));
+    let mut v1b = bitcoin_swap::bitcoin_agreement();
+    assert_eq!(v1b.version, 1);
+    v1b.version = 2;
+    assert_eq!(v1b.validate(), Err(AgreementError::Version));
 }
 
 const REASONS: [(AbortReason, u8, &str); 5] = [

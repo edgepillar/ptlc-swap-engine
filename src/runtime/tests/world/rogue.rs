@@ -881,7 +881,10 @@ impl Rogue {
             self.create(
                 world,
                 (leg.token, leg.amount, leg.expiry),
-                (PointType::Bip340, &leg.lock_key),
+                (
+                    PointType::Bip340,
+                    &crate::session::lock::lock(agreement, own).unwrap(),
+                ),
                 peer,
             );
         }
@@ -899,9 +902,9 @@ impl Rogue {
                     Some(BadWord::Elsewhere) => [0x5b; 32],
                     _ => entry_id,
                 };
-                let lock = rogue.keys.lock();
+                let secret = rogue.keys.lock_secret();
                 let mut pre_signature =
-                    nom_pair::pre_sign(agreement, own, &of, lock, &[0xaa; 32]).unwrap();
+                    nom_pair::pre_sign(agreement, own, &of, secret, &[0xaa; 32]).unwrap();
                 if matches!(
                     bad,
                     Some(BadWord::Signature | BadWord::Funding | BadWord::Claim)

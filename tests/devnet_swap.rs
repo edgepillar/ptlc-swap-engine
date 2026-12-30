@@ -62,14 +62,17 @@ use ptlc_swap_engine::{
     },
     session::{
         Action, Intent, LegEnd, LegId, Publish, Role, Witness,
-        agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
+        agreement::{Agreement, Leg, Party, Terms, Timing},
         journal::SessionJournal,
         message::Body,
         v1a,
     },
 };
 
-use bitcoin::hex::{DisplayHex, FromHex};
+use bitcoin::{
+    hex::{DisplayHex, FromHex},
+    secp256k1::{PublicKey, Secp256k1, SecretKey},
+};
 use serde_json::Value;
 
 const ONE: u128 = 100_000_000;
@@ -354,7 +357,7 @@ fn propose_to(bob_seed: [u8; 32], windows: Windows) -> Swap {
     let head = client.frontier_momentum().unwrap();
     let short_expiry = unix_now() + windows.short_after;
     let agreement = Agreement {
-        version: VERSION,
+        version: Agreement::VERSION,
         session: random().unwrap(),
         chain_id: head.chain_id,
         genesis: client.genesis_hash().unwrap(),
@@ -1051,6 +1054,101 @@ fn both_parties_settle() {
             Some(format!("{} times the least price", fused / base))
         );
     }
+}
+
+/// Alice is in two swaps with one account of Bob's, and makes one entry. She can
+/// pre-sign for it in both. But its lock is that of the first swap, so Bob's
+/// second session locks nothing. The first swap settles.
+#[test]
+#[ignore = "needs a local go-zenon devnet; see the module documentation"]
+fn one_entry_of_alice_does_not_pay_for_two_swaps() {
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
+    let from = contract_height();
+    let mut swap = propose();
+
+    // The other agreement has the same long leg, and another `T`.
+    let other = directory("bob-other");
+    let seed = seed("PTLC_DEVNET_BOB_SEED");
+    let keys = Keystore::generate(&other, Role::Bob, &seed, None).unwrap();
+    let secret = SecretKey::from_slice(&[9; 32]).unwrap();
+    let mut agreement = swap.agreement.clone();
+    agreement.session = random().unwrap();
+    agreement.adaptor = PublicKey::from_secret_key(&Secp256k1::signing_only(), &secret).serialize();
+    agreement.bob.identity = keys.card().identity;
+    agreement.short.lock_key = keys.card().lock_key;
+    let terms = Terms::V1a(agreement.clone());
+    let mail = directory("mailbox-other");
+    let mut second = Runtime::new(
+        SessionJournal::create(&other, Role::Bob, terms.clone()).unwrap(),
+        keys,
+        client(),
+        None,
+        Mailbox::open(&mail, Role::Bob).unwrap(),
+        unix_now(),
+    )
+    .unwrap();
+
+    let mut bob = None;
+    let entry = loop {
+        assert!(unix_now() < swap.agreement.bob_fund_deadline());
+        attempt("alice", &mut swap.alice);
+        if bob.is_none() {
+            bob = accept(&swap, |mailbox| mailbox);
+        }
+        attempt("bob", bob.as_mut().expect("the offer is sent"));
+        attempt("the other bob", &mut second);
+        if noted("alice: sent LongFunded").is_some() {
+            break swap.alice.session().own_entry().unwrap();
+        }
+        sleep(POLL);
+    };
+    let alice = Keystore::open(&swap.alice_directory).unwrap();
+    let pre = v1a::pre_sign(
+        &agreement,
+        LegId::Long,
+        &entry,
+        alice.lock_secret(),
+        &[7; 32],
+    )
+    .unwrap();
+    assert!(v1a::verify_pre_signature(
+        &agreement,
+        LegId::Long,
+        &entry,
+        &pre
+    ));
+    let message = Body::LongFunded {
+        entry_id: entry,
+        pre_signature: pre,
+    };
+    let message = Envelope::seal(alice.identity(), &terms, Role::Alice, 1, message).unwrap();
+    let mut letters = Mailbox::open(&mail, Role::Alice).unwrap();
+    letters.send(&message).unwrap();
+
+    let mut bob = bob.unwrap();
+    let limit = agreement.long.expiry + 300;
+    loop {
+        assert!(unix_now() < limit, "the swaps did not end in time");
+        let ended = [
+            attempt("alice", &mut swap.alice),
+            attempt("bob", &mut bob),
+            attempt("the other bob", &mut second),
+        ];
+        assert_eq!(second.session().own_entry(), None);
+        if let [Some(alice), Some(bob), Some(other)] = ended
+            && [alice, bob, other].iter().all(Progress::finished)
+        {
+            assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+            assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+            assert_eq!(other.summary.short, LegEnd::NotFunded);
+            break;
+        }
+        sleep(POLL);
+    }
+    assert!(noted("the other bob: sent Abort").is_some());
+    // Two entries, and an Unlock of each.
+    assert_eq!(contract_rules_hold(from), 4);
 }
 
 #[test]

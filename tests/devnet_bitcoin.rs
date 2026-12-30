@@ -55,7 +55,6 @@ use ptlc_swap_engine::{
         Action, Intent, LegEnd, LegId, Publish, Role, Watch, Witness,
         agreement::{
             BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, NomLeg, Party, Terms,
-            VERSION,
         },
         journal::SessionJournal,
         message::Body,
@@ -268,7 +267,7 @@ fn propose_paying(lead: i64, amount_sat: u64, fee_sat: u64) -> Swap {
     let client = nom();
     let expiry = unix_now() + lead;
     let agreement = BitcoinAgreement {
-        version: VERSION,
+        version: BitcoinAgreement::VERSION,
         session: random().unwrap(),
         chain_id: client.frontier_momentum().unwrap().chain_id,
         genesis: client.genesis_hash().unwrap(),

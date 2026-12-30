@@ -102,7 +102,7 @@ use ptlc_swap_engine::{
         Intent, Role, Session,
         agreement::{
             Agreement, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, Leg, NomLeg,
-            Party, Terms, Timing, VERSION,
+            Party, Terms, Timing,
         },
         expectation::Expectation,
         journal::{JournalError, SessionJournal},
@@ -523,7 +523,7 @@ fn agree(file: TermsFile, alice: &Card, bob: &Card, session: [u8; 32]) -> Result
             short,
             timing,
         } => Terms::V1a(Agreement {
-            version: VERSION,
+            version: Agreement::VERSION,
             session,
             chain_id,
             genesis: hex32(&genesis)?,
@@ -545,7 +545,7 @@ fn agree(file: TermsFile, alice: &Card, bob: &Card, session: [u8; 32]) -> Result
         } => {
             let nom = leg(&nom, [0; 32])?;
             Terms::V1b(BitcoinAgreement {
-                version: VERSION,
+                version: BitcoinAgreement::VERSION,
                 session,
                 chain_id,
                 genesis: hex32(&genesis)?,

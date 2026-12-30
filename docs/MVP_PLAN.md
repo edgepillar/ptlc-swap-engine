@@ -49,7 +49,7 @@ The MVP implements the two profiles already exercised on the RC3 devnet and regt
 **v1a, NoM to NoM:**
 - Alice knows the scalar `t` and publishes `T = tG`.
 - Alice funds the long leg to Bob with expiry `E_long`. Bob funds the short leg to Alice with expiry `E_short < E_long`.
-- Both legs use `PointTypeBIP340` (1), each with a distinct lock key held by its funder.
+- Both legs use `PointTypeBIP340` (1). Each entry's lock is the funder's lock key plus a hash of the whole agreement times `G` (`src/session/lock.rs`), so an entry fits one swap only.
 - Each funder gives the recipient a pre-signature over that entry's fixed-recipient Unlock message, adapted with `T`.
 - A direct Unlock pays its sender, so Alice sends the short Unlock and Bob sends the long Unlock.
 
