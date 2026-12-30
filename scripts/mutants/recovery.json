@@ -152,7 +152,7 @@
   {
    "id": "RY25 messages numbered from nothing",
    "file": "src/session/journal.rs",
-   "old": "                if self.sent.is_empty() {\n                    self.sent.push(Body::Accept);\n                }\n",
+   "old": "                if self.sent.is_empty() {\n                    self.sent.push(Body::Accept {});\n                }\n",
    "new": ""
   },
   {

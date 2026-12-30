@@ -46,7 +46,9 @@ fn alice_events() -> Vec<Event> {
                 agreement: Box::new(terms()),
             },
         },
-        Event::Received { body: Body::Accept },
+        Event::Received {
+            body: Body::Accept {},
+        },
         Event::Prepared {
             intent: Intent::CreateLong,
             hash: LONG_ID,

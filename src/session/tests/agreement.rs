@@ -279,7 +279,7 @@ fn message_bodies_have_distinct_canonical_forms() {
         Body::Offer {
             agreement: Box::new(Terms::V1b(bitcoin_swap::bitcoin_agreement())),
         },
-        Body::Accept,
+        Body::Accept {},
         Body::LongFunded {
             entry_id: LONG_ID,
             pre_signature: pre_signature(LegId::Long, &LONG_ID),
@@ -308,6 +308,12 @@ fn message_bodies_have_distinct_canonical_forms() {
             .is_err()
     );
     assert!(serde_json::from_value::<Body>(json!({"kind": "unknown"})).is_err());
+    // The signature covers none of this, so nothing may read it.
+    for body in &bodies {
+        let mut more = serde_json::to_value(body).unwrap();
+        more["x"] = json!(1);
+        assert!(serde_json::from_value::<Body>(more).is_err(), "{body:?}");
+    }
 }
 
 /// The envelope's signature covers a body through its canonical form, so
@@ -415,7 +421,7 @@ fn the_forms_of_version_1_bodies_are_pinned() {
             .collect::<String>()
     };
     let cases = [
-        (Body::Accept, vec![2], json!({"kind": "accept"})),
+        (Body::Accept {}, vec![2], json!({"kind": "accept"})),
         (
             Body::LongFunded {
                 entry_id: LONG_ID,

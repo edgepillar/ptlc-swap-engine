@@ -194,7 +194,13 @@ const STATES: [State; 10] = [
     }),
     ("Bob waits for the funding", |swap| {
         let at = swap.early();
-        swap.journal(Role::Bob, at, [Event::Sent { body: Body::Accept }]);
+        swap.journal(
+            Role::Bob,
+            at,
+            [Event::Sent {
+                body: Body::Accept {},
+            }],
+        );
         (Role::Bob, at)
     }),
     ("Bob creates", |swap| {
@@ -288,7 +294,7 @@ fn messages(swap: &Swap) -> Vec<Body> {
             pre_signature,
         },
         Body::NomFunded { entry_id },
-        Body::Accept,
+        Body::Accept {},
         Body::LongFunded {
             entry_id,
             pre_signature,
@@ -354,7 +360,7 @@ pub(in crate::runtime::tests) fn nonsense(body: &Body, rng: &mut Rng) -> Body {
             false => garble(pre_signature, rng),
         },
         Body::NomFunded { entry_id } => garble(entry_id, rng),
-        Body::Offer { .. } | Body::Accept | Body::Abort { .. } => {}
+        Body::Offer { .. } | Body::Accept {} | Body::Abort { .. } => {}
     }
     body
 }

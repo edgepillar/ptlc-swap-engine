@@ -123,7 +123,7 @@ fn funding() -> (Vec<u8>, Hash, u32) {
     )
 }
 
-fn claim_offer() -> Body {
+pub(super) fn claim_offer() -> Body {
     let agreement = bitcoin_agreement();
     let (funding, _, _) = funding();
     let (vout, template, pre_signature) =
@@ -467,7 +467,9 @@ fn alice_path() -> Vec<(Event, Vec<Action>)> {
             vec![W(Watch::Peer)],
         ),
         (
-            Event::Received { body: Body::Accept },
+            Event::Received {
+                body: Body::Accept {},
+            },
             vec![P(Publish::FundBitcoin)],
         ),
         (
@@ -620,7 +622,12 @@ fn bob_path() -> Vec<(Event, Vec<Action>)> {
         id: NOM_ID,
     });
     vec![
-        (Event::Sent { body: Body::Accept }, vec![W(Watch::Peer)]),
+        (
+            Event::Sent {
+                body: Body::Accept {},
+            },
+            vec![W(Watch::Peer)],
+        ),
         (
             Event::Received {
                 body: claim_offer(),
@@ -1602,7 +1609,9 @@ fn the_largest_funding_transaction_fits_an_envelope_and_the_journals() {
                 agreement: Box::new(terms.clone()),
             },
         },
-        Event::Received { body: Body::Accept },
+        Event::Received {
+            body: Body::Accept {},
+        },
         Event::Prepared {
             intent: Intent::FundBitcoin,
             hash: txid,
@@ -1620,7 +1629,9 @@ fn the_largest_funding_transaction_fits_an_envelope_and_the_journals() {
     }
     let mut bob = SessionJournal::create(&super::directory(), Role::Bob, terms).unwrap();
     for event in [
-        Event::Sent { body: Body::Accept },
+        Event::Sent {
+            body: Body::Accept {},
+        },
         Event::Received { body: offer },
     ] {
         assert!(matches!(bob.record(&event, T0), Ok(true)), "{event:?}");

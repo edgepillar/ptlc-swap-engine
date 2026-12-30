@@ -288,7 +288,9 @@ impl Swap {
                         agreement: Box::new(Terms::V1b(self.agreement.clone())),
                     },
                 },
-                Event::Received { body: Body::Accept },
+                Event::Received {
+                    body: Body::Accept {},
+                },
                 Event::Prepared {
                     intent: Intent::FundBitcoin,
                     hash: self.txid,
@@ -323,7 +325,9 @@ impl Swap {
                 .unwrap();
         let mut bob = self.start(Role::Bob).unwrap();
         for event in [
-            Event::Sent { body: Body::Accept },
+            Event::Sent {
+                body: Body::Accept {},
+            },
             Event::Received {
                 body: Body::BtcFunded {
                     funding: self.funding.clone(),
@@ -440,7 +444,9 @@ impl Swap {
                         agreement: Box::new(Terms::V1b(self.agreement.clone())),
                     },
                 },
-                Event::Received { body: Body::Accept },
+                Event::Received {
+                    body: Body::Accept {},
+                },
             ],
         );
         self.answer("createrawtransaction", json!("00"));

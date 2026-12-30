@@ -46,7 +46,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
 | `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
-| `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 18 | 4 | 18 | 0 | #148 |
+| `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 19 | 4 | 19 | 0 | #148, #226 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
 | `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 110 | 105 | 110 | 0 | #156, #161, #187 |
 | `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, whether a process holds the session, and a loss | 25 | 22 | 25 | 0 | #168, #193 |
@@ -65,7 +65,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `time` | What time the session goes by when the party's clock is wrong, and a disk that is full | 25 | 21 | 25 | 0 | #221 |
 | `base` | What the other checks stand on: which files and directories count as private, the pinned certificate of a node, the addresses of a name, the scripts of the Bitcoin output, and both signatures of a claim | 41 | 33 | 41 | 0 | #222 |
 | `lock` | The lock of a v1a entry: what it is made of, which versions of an agreement begin and end a swap, and that an older copy knows its own | 13 | 13 | 13 | 0 | #225 |
-| | | 1073 | 826 | 1060 | 13 | |
+| | | 1074 | 826 | 1061 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs, and asks for them itself.
 

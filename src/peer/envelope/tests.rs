@@ -31,10 +31,10 @@ fn sealed_messages_open_for_their_session_and_sender() {
     assert_eq!(parsed.open(&agreement, Role::Alice), Ok(&long_funded()));
 
     let bob = identity(Role::Bob);
-    let accept = Envelope::seal(&bob, &agreement, Role::Bob, 0, Body::Accept).unwrap();
-    assert_eq!(accept.open(&agreement, Role::Bob), Ok(&Body::Accept));
+    let accept = Envelope::seal(&bob, &agreement, Role::Bob, 0, Body::Accept {}).unwrap();
+    assert_eq!(accept.open(&agreement, Role::Bob), Ok(&Body::Accept {}));
     assert_eq!(
-        Envelope::seal(&bob, &agreement, Role::Alice, 0, Body::Accept),
+        Envelope::seal(&bob, &agreement, Role::Alice, 0, Body::Accept {}),
         Err(EnvelopeError::Sender)
     );
 }
@@ -96,7 +96,8 @@ fn every_field_is_covered_by_the_signature() {
 /// deterministic, so these pin the domain tag, the order of the signed
 /// fields, the agreement digest of each profile and the body's canonical
 /// encoding. The values come from this implementation: they show a change
-/// of the form, not that the form is right.
+/// of the form, not that the form is right. For that, a script that
+/// shares no code with the engine checks `fixtures/peer_v1.json`.
 #[test]
 fn the_signed_form_of_version_1_is_pinned() {
     let mut old = crate::session::tests::agreement();
@@ -115,8 +116,14 @@ fn the_signed_form_of_version_1_is_pinned() {
             "f748432a9d021a9e016d861f4fd4e48e3eb482bac646e6eb94692ed06d9b8667a7ba88f418eac74394fae7c85e26b177c9b0151e1f3c42cefb20d321992de706",
         ),
     ] {
-        let accept =
-            Envelope::seal(&identity(Role::Bob), &agreement, Role::Bob, 7, Body::Accept).unwrap();
+        let accept = Envelope::seal(
+            &identity(Role::Bob),
+            &agreement,
+            Role::Bob,
+            7,
+            Body::Accept {},
+        )
+        .unwrap();
         assert_eq!(crate::nom::encode::hex(&accept.signature), expected);
     }
 }
@@ -152,7 +159,7 @@ fn offers_come_from_alice_and_carry_the_agreement() {
         Err(EnvelopeError::Offer)
     );
 
-    let accept = Envelope::seal(&bob, &agreement, Role::Bob, 0, Body::Accept).unwrap();
+    let accept = Envelope::seal(&bob, &agreement, Role::Bob, 0, Body::Accept {}).unwrap();
     assert_eq!(accept.open_offer(), Err(EnvelopeError::Offer));
 
     let mut invalid = crate::session::tests::agreement();
@@ -178,8 +185,14 @@ fn encodings_are_bounded_and_strict() {
         Err(EnvelopeError::Size)
     );
     assert_eq!(Envelope::from_json(b"{}"), Err(EnvelopeError::Encoding));
-    let envelope =
-        Envelope::seal(&identity(Role::Bob), &terms(), Role::Bob, 0, Body::Accept).unwrap();
+    let envelope = Envelope::seal(
+        &identity(Role::Bob),
+        &terms(),
+        Role::Bob,
+        0,
+        Body::Accept {},
+    )
+    .unwrap();
     let mut value: serde_json::Value =
         serde_json::from_slice(&envelope.to_json().unwrap()).unwrap();
     value["extra"] = serde_json::json!(true);

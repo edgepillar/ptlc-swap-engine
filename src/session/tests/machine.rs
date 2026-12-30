@@ -140,7 +140,7 @@ fn alice_path() -> Vec<(Event, Vec<Action>)> {
             }),
             vec![W(Watch::Peer)],
         ),
-        (received(Body::Accept), vec![create(Long)]),
+        (received(Body::Accept {}), vec![create(Long)]),
         (
             prepared(Intent::CreateLong, LONG_ID),
             vec![
@@ -198,7 +198,7 @@ fn alice_path() -> Vec<(Event, Vec<Action>)> {
 fn bob_path() -> Vec<(Event, Vec<Action>)> {
     use LegId::{Long, Short};
     vec![
-        (sent(Body::Accept), vec![W(Watch::Peer)]),
+        (sent(Body::Accept {}), vec![W(Watch::Peer)]),
         (received(funded(Long)), vec![entry_watch(Long)]),
         (seen(Long), vec![create(Short)]),
         (
@@ -794,7 +794,7 @@ fn runtime_contract_violations_change_nothing() {
         (gone(LegId::Short), Fault::Unrequested),
         (short_unlock(None), Fault::Unexpected),
         (received(funded(LegId::Long)), Fault::Unexpected),
-        (sent(Body::Accept), Fault::Unexpected),
+        (sent(Body::Accept {}), Fault::Unexpected),
         (sent(funded(LegId::Long)), Fault::Unrequested),
     ];
     for (event, fault) in cases {
@@ -822,7 +822,7 @@ fn runtime_contract_violations_change_nothing() {
 
     let bob = advanced(Role::Bob, 6);
     for (event, fault) in [
-        (received(Body::Accept), Fault::Unexpected),
+        (received(Body::Accept {}), Fault::Unexpected),
         (short_unlock(None), Fault::Unrequested),
         (sent(funded(LegId::Long)), Fault::Unexpected),
     ] {
@@ -1298,7 +1298,7 @@ fn bob_goes_on_with_an_adopted_create() {
     let path = path(Role::Bob);
     let made = |event: &Event| match event {
         Event::Prepared { .. } => false,
-        Event::Sent { body } => !matches!(body, Body::Accept),
+        Event::Sent { body } => !matches!(body, Body::Accept {}),
         _ => true,
     };
     // Her message comes, and the chain shows him the rest.

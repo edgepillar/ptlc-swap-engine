@@ -8,6 +8,7 @@ mod hostile;
 mod journal;
 mod lock;
 mod machine;
+mod peer_vectors;
 mod scenarios;
 mod sim;
 pub(crate) use sim::Rng;

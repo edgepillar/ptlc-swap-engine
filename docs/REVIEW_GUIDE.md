@@ -4,7 +4,7 @@ The repository has about 77,000 lines, and more than half of them are tests. Wha
 
 No independent security reviewer has looked at the engine yet. In [issue 1](https://github.com/edgepillar/ptlc-swap-engine/issues/1), one reader checked an earlier prototype, at `1117067`. Almost all of its code has been replaced since. If you review a part, please say there which one, and at which commit.
 
-Read `docs/MVP_PLAN.md` first for both protocols and their timing, or at least its section on v1b, and then the assumptions in `docs/SAFETY.md`.
+Read `docs/PROTOCOL.md` first: what the parties send and publish in both profiles, and by when. `docs/MVP_PLAN.md` has the reasons for the timing. Then read the assumptions in `docs/SAFETY.md`.
 
 ## What decides over funds
 
@@ -12,6 +12,7 @@ Read `docs/MVP_PLAN.md` first for both protocols and their timing, or at least i
 | --- | --- | --- |
 | 1 | `src/session/agreement.rs`, `src/session/expectation.rs` | Does `validate_new` refuse every set of terms in which one party can wait out the other? Do Bob's limits (`check`) cover every number that Alice writes? |
 | 2 | `src/session/v1a.rs`, `src/session/v1b.rs` | These are pure state machines: `apply` takes an event, and `actions` says what is due. Is there an order of events in which a party funds, or shows `t`, before what it relies on is as deep as agreed? One after which it stops watching too early? |
+| | `src/session/lock.rs`, about 70 lines | How the lock of a v1a entry is made from the funder's key and the agreement. Does an entry fit one agreement only, whatever the peer writes? This is newer than the rest, and only its author has looked at it so far. |
 | 3 | `src/bitcoin.rs`, `src/bitcoin/`, and the functions at the top of `src/session/v1b.rs` | The funding output, its claim and its refund. Can the peer take the output in another way than agreed? Does Alice sign anything but the one claim (`pre_sign_claim`)? |
 | 4 | `src/runtime.rs`: `round`, `execute`, `publish`, `publish_bitcoin`, `chain_objects`, `keeps_t_back`, and `src/runtime/time.rs`, which says what time it is for the session | The step from a decision to a send. Is each send journaled before it goes out? What does a wrong or lost answer of a node lead to? |
 | 5 | `src/session/journal.rs`, `src/peer/envelope.rs`, `src/runtime/keystore.rs` | Can a crash lose a decision that is already out? Does a signature cover all that the receiver relies on? Can a nonce or a key be used twice? |

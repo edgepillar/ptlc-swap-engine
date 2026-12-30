@@ -721,7 +721,7 @@ impl Sim {
             Draft::Offer => Body::Offer {
                 agreement: Box::new(Terms::V1a(self.agreement.clone())),
             },
-            Draft::Accept => Body::Accept,
+            Draft::Accept => Body::Accept {},
             Draft::LongFunded { entry_id } => Body::LongFunded {
                 entry_id,
                 pre_signature: v1a::pre_sign(

@@ -41,8 +41,9 @@ impl AbortReason {
 pub enum Body {
     /// Alice proposes the complete agreement.
     Offer { agreement: Box<Terms> },
-    /// Bob accepts the agreement named by the envelope digest.
-    Accept,
+    /// Bob accepts the agreement named by the envelope digest. It has braces
+    /// because serde would take unknown fields in a variant without them.
+    Accept {},
     /// Alice funded the long leg: its entry identifier and her pre-signature
     /// over Bob's fixed-recipient Unlock message, adapted with `T`.
     LongFunded {
@@ -85,7 +86,7 @@ impl Body {
     pub fn kind(&self) -> u8 {
         match self {
             Self::Offer { .. } => 1,
-            Self::Accept => 2,
+            Self::Accept {} => 2,
             Self::LongFunded { .. } => 3,
             Self::ShortFunded { .. } => 4,
             Self::Abort { .. } => 5,
@@ -99,7 +100,7 @@ impl Body {
         let mut bytes = vec![self.kind()];
         match self {
             Self::Offer { agreement } => bytes.extend(agreement.canonical()),
-            Self::Accept => {}
+            Self::Accept {} => {}
             Self::LongFunded {
                 entry_id,
                 pre_signature,

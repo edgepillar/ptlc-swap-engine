@@ -397,7 +397,7 @@ impl Effects {
                 // place among those that were sent, and a mailbox takes no other
                 // one with a number that it has seen.
                 if self.sent.is_empty() {
-                    self.sent.push(Body::Accept);
+                    self.sent.push(Body::Accept {});
                 }
                 match self.prepared.iter_mut().find(|send| send.intent == *intent) {
                     Some(send) => {

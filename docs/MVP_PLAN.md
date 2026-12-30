@@ -150,12 +150,14 @@ Design principles:
 
 ## Peer protocol
 
+`docs/PROTOCOL.md` has the exact forms.
+
 | Message | Profile | Content |
 | --- | --- | --- |
 | `Offer`, `Accept` | both | complete agreement |
 | `LongFunded` | v1a | entry identifier, pre-signature |
 | `ShortFunded` | v1a | entry identifier, pre-signature |
-| `BtcFunded` | v1b | outpoint, claim template, pre-signature |
+| `BtcFunded` | v1b | funding transaction, output index, claim template, pre-signature |
 | `NomFunded` | v1b | entry identifier |
 | `Abort` | both | reason code |
 
