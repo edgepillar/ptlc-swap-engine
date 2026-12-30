@@ -13,7 +13,7 @@ use crate::{
         adopt::{AdoptError, adopt},
         create_call,
     },
-    session::LegId,
+    session::{LegId, agreement::Agreement},
 };
 
 /// What `run` ends with.
@@ -287,9 +287,10 @@ fn a_replaced_create_that_comes_back_is_no_other_lock() {
     }
 }
 
-/// The keys were in a swap that is over, and Alice's `t` is out, whichever
-/// profile either swap has. Her first call of the contract says so: in v1a her
-/// Create, which names her lock key, and in v1b her Unlock, which shows `t`.
+/// The keys were in a swap that is over, and Alice's `t` is out. In v1b her
+/// Unlock says so, which shows `t`. In v1a her Create does, if it is one of the
+/// first version, which names her lock key. A later one names nothing that she
+/// could know again.
 #[test]
 fn keys_that_were_in_a_swap_lock_nothing_in_another() {
     for (first, then) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
@@ -302,7 +303,16 @@ fn keys_that_were_in_a_swap_lock_nothing_in_another() {
                 .map(|folder| Keystore::open(folder).unwrap());
             let mut tokens = v1a::agreement(&mut Rng::new(7), [&keys[0], &keys[1]]);
             tokens.confirmations = 2;
-            [Terms::V1a(tokens), run.world.borrow().plan.terms.clone()]
+            let first = Agreement {
+                version: 1,
+                ..tokens.clone()
+            };
+            [first, tokens].map(Terms::V1a)
+        };
+        let v1b = run.world.borrow().plan.terms.clone();
+        let terms = match first {
+            0 => [terms[0].clone(), v1b],
+            _ => [terms[1].clone(), v1b],
         };
         let begin = |role: Role, terms: &Terms| {
             let folder = &folders[role as usize];

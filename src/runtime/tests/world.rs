@@ -25,6 +25,7 @@ mod older;
 mod replayed;
 mod rogue;
 mod trial;
+mod twice;
 mod unlisted;
 mod unseen;
 mod v1a;

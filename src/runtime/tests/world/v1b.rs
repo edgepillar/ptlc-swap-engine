@@ -20,7 +20,7 @@ use crate::{
     nom::QSR,
     session::{
         LegEnd,
-        agreement::{BitcoinAgreement, BitcoinLeg, BitcoinTiming, NomLeg, Party as Side, VERSION},
+        agreement::{BitcoinAgreement, BitcoinLeg, BitcoinTiming, NomLeg, Party as Side},
         tests::bitcoin_swap::signet_agreement,
     },
 };
@@ -144,7 +144,7 @@ fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> BitcoinAgreement {
     let expiry = START + rng.range(300, 1_200) + btc_confirm + CONFIRM + alice_window;
     let fixture = signet_agreement();
     BitcoinAgreement {
-        version: VERSION,
+        version: BitcoinAgreement::VERSION,
         session: [0x5e; 32],
         chain_id: nom::CHAIN,
         genesis: GENESIS,

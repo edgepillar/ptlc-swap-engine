@@ -33,8 +33,8 @@
   {
    "id": "RP5 a v1a entry with another lock",
    "file": "src/session/v1a.rs",
-   "old": "        && entry.point_lock == terms.lock_key\n}",
-   "new": "\n}"
+   "old": "        && lock(agreement, leg).is_some_and(|lock| entry.point_lock == lock)\n",
+   "new": ""
   },
   {
    "id": "RP6 a v1b entry with another destination",

@@ -49,8 +49,8 @@
   {
    "id": "E8 v1a point lock",
    "file": "src/session/v1a.rs",
-   "old": "        && entry.point_lock == terms.lock_key\n",
-   "new": "\n"
+   "old": "        && lock(agreement, leg).is_some_and(|lock| entry.point_lock == lock)\n",
+   "new": ""
   },
   {
    "id": "E9 v1a own entry fault ignored",

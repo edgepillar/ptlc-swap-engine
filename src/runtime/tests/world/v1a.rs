@@ -8,7 +8,7 @@ use crate::{
     },
     session::{
         Action, LegEnd,
-        agreement::{Agreement, Leg, Timing, VERSION},
+        agreement::{Agreement, Leg, Timing},
     },
 };
 
@@ -31,7 +31,7 @@ pub(super) fn agreement(rng: &mut Rng, keys: [&Keystore; 2]) -> Agreement {
     let bob_window = SKEW + rng.range(60, 900);
     let short = START + rng.range(300, 1_200) + 2 * CONFIRM + alice_window;
     Agreement {
-        version: VERSION,
+        version: Agreement::VERSION,
         session: [0x5e; 32],
         chain_id: nom::CHAIN,
         genesis: GENESIS,
@@ -461,9 +461,16 @@ fn tell_one_swap() {
 /// A swap in which nothing goes wrong by itself, with nodes that are
 /// connected to every pillar. Alice has this much fused plasma.
 pub(super) fn quiet(confirmations: u64, alice_s: u64) -> Run {
+    quiet_until(confirmations, alice_s, 0)
+}
+
+/// The same with entries that expire so many seconds later.
+pub(super) fn quiet_until(confirmations: u64, alice_s: u64, later: i64) -> Run {
     Run::new(1, false, |rng, keys| {
         let mut agreement = agreement(rng, keys);
         agreement.confirmations = confirmations;
+        agreement.short.expiry += later;
+        agreement.long.expiry += later;
         Plan {
             end: agreement.long.expiry + 3_600,
             terms: Terms::V1a(agreement),

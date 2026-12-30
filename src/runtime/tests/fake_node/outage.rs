@@ -780,6 +780,7 @@ impl V1a {
             }
         }
         let id = bob.journal.prepared_sends()[0].hash;
+        let lock = crate::session::lock::lock(&agreement, LegId::Short).unwrap();
         let entry = EntryView {
             id,
             creator: agreement.bob.account,
@@ -787,7 +788,7 @@ impl V1a {
             amount: amount_from_u128(agreement.short.amount),
             expiration_time: agreement.short.expiry,
             point_type: 1,
-            point_lock: agreement.short.lock_key.to_vec(),
+            point_lock: lock.to_vec(),
             destination: agreement.alice.account,
         };
         let live = Event::Entry {
@@ -801,7 +802,7 @@ impl V1a {
             json!({"id": encode::hex(&id), "timeLocked": encode::address(&agreement.bob.account),
                    "tokenStandard": encode::token(&TOKEN), "amount": agreement.short.amount.to_string(),
                    "expirationTime": agreement.short.expiry, "pointType": 1,
-                   "pointLock": STANDARD.encode(agreement.short.lock_key),
+                   "pointLock": STANDARD.encode(lock),
                    "destination": encode::address(&agreement.alice.account)}),
         );
         Self {

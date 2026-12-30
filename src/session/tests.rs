@@ -6,6 +6,7 @@ pub(crate) mod bitcoin_swap;
 mod expectation;
 mod hostile;
 mod journal;
+mod lock;
 mod machine;
 mod scenarios;
 mod sim;
@@ -29,7 +30,8 @@ use ptlc_crypto_core::{CompletionSecret, signing::SigningKey};
 
 use super::{
     EntryView, LegId, Role,
-    agreement::{Agreement, Leg, Party, Terms, Timing, VERSION},
+    agreement::{Agreement, Leg, Party, Terms, Timing},
+    lock::lock,
     v1a,
 };
 use crate::nom::{Address, Hash, QSR, ZNN, amount_from_u128};
@@ -59,12 +61,15 @@ pub(crate) fn identity(role: Role) -> ed25519_dalek::SigningKey {
     })
 }
 
-pub(crate) fn lock_key(role: Role) -> SigningKey {
-    let mut secret = match role {
+pub(crate) fn lock_secret(role: Role) -> [u8; 32] {
+    match role {
         Role::Alice => ALICE_LOCK,
         Role::Bob => BOB_LOCK,
-    };
-    SigningKey::from_mut_bytes(&mut secret).unwrap()
+    }
+}
+
+pub(crate) fn lock_key(role: Role) -> SigningKey {
+    SigningKey::from_mut_bytes(&mut lock_secret(role)).unwrap()
 }
 
 pub(crate) fn secret() -> CompletionSecret {
@@ -78,7 +83,7 @@ fn adaptor() -> [u8; 33] {
 
 pub(crate) fn agreement() -> Agreement {
     Agreement {
-        version: VERSION,
+        version: Agreement::VERSION,
         session: [0x05; 32],
         chain_id: 3,
         genesis: [0x07; 32],
@@ -124,7 +129,14 @@ pub(crate) fn pre_signature(leg: LegId, entry_id: &Hash) -> [u8; 65] {
         LegId::Long => Role::Alice,
         LegId::Short => Role::Bob,
     };
-    v1a::pre_sign(&agreement(), leg, entry_id, &lock_key(funder), &[0xaa; 32]).unwrap()
+    v1a::pre_sign(
+        &agreement(),
+        leg,
+        entry_id,
+        &lock_secret(funder),
+        &[0xaa; 32],
+    )
+    .unwrap()
 }
 
 /// The entry the contract holds for this leg when the funder followed the
@@ -143,7 +155,7 @@ pub(crate) fn entry(leg: LegId, id: Hash) -> EntryView {
         amount: amount_from_u128(terms.amount),
         expiration_time: terms.expiry,
         point_type: 1,
-        point_lock: terms.lock_key.to_vec(),
+        point_lock: lock(&agreement, leg).unwrap().to_vec(),
         destination,
     }
 }

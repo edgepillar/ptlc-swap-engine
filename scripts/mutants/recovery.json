@@ -266,14 +266,14 @@
   {
    "id": "RY44 a lock that names the lock key goes unseen",
    "file": "src/runtime/older.rs",
-   "old": "        let marks = [Zeroizing::new(lock_key), Zeroizing::new(point)];\n",
-   "new": "        let marks = [Zeroizing::new(point)];\n"
+   "old": "        let mut marks = vec![Zeroizing::new(lock_key), Zeroizing::new(point)];\n",
+   "new": "        let mut marks = vec![Zeroizing::new(point)];\n        let _ = lock_key;\n"
   },
   {
    "id": "RY45 a lock that names the point goes unseen",
    "file": "src/runtime/older.rs",
-   "old": "        let marks = [Zeroizing::new(lock_key), Zeroizing::new(point)];\n",
-   "new": "        let _ = point;\n        let marks = [Zeroizing::new(lock_key)];\n"
+   "old": "        let mut marks = vec![Zeroizing::new(lock_key), Zeroizing::new(point)];\n",
+   "new": "        let mut marks = vec![Zeroizing::new(lock_key)];\n        let _ = point;\n"
   },
   {
    "id": "RY46 Alice's own `t` goes unseen",

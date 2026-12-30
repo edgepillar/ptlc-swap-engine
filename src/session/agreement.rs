@@ -15,12 +15,10 @@ use sha2::{Digest, Sha256};
 
 use super::{
     LegId, Role,
+    lock::lock,
     wire::{decimal, hex},
 };
 use crate::nom::{Address, Hash, TokenStandard};
-
-/// The agreement format version.
-pub const VERSION: u8 = 1;
 
 /// The largest expiry accepted, in Unix seconds (about year 36812).
 const MAX_EXPIRY: i64 = 1 << 40;
@@ -62,7 +60,8 @@ pub struct Leg {
     pub token: TokenStandard,
     #[serde(with = "decimal")]
     pub amount: u128,
-    /// The funder's BIP340 x-only lock key for this entry.
+    /// The funder's BIP340 x-only key, from its card. The entry's lock is made
+    /// from it and the whole agreement ([`lock`](super::lock::lock)).
     #[serde(with = "hex")]
     pub lock_key: [u8; 32],
     /// Entry expiry in Unix seconds, compared with momentum timestamps.
@@ -141,7 +140,10 @@ pub enum AgreementError {
 impl fmt::Display for AgreementError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Version => out.write_str("the version is not one this engine knows"),
+            Self::Version => out.write_str(
+                "the version is not one with which this engine begins a swap: both parties need \
+                 the same release",
+            ),
             Self::Session => out.write_str("the session identifier is zero"),
             Self::Network => out.write_str("the NoM chain identifier or genesis is zero"),
             Self::Confirmations => out.write_str("`confirmations` has to be from 1 to 1000"),
@@ -188,7 +190,6 @@ fn valid_identity(identity: &[u8; 32]) -> bool {
 
 /// The fields both profiles share.
 struct Common<'a> {
-    version: u8,
     session: &'a Hash,
     chain_id: u64,
     genesis: &'a Hash,
@@ -200,9 +201,6 @@ struct Common<'a> {
 
 fn check_common(common: Common<'_>) -> Result<(), AgreementError> {
     use AgreementError as E;
-    if common.version != VERSION {
-        return Err(E::Version);
-    }
     if common.session == &[0; 32] {
         return Err(E::Session);
     }
@@ -249,11 +247,18 @@ fn agreement_digest(canonical: &[u8]) -> Hash {
 }
 
 impl Agreement {
+    /// The version of a new agreement. In version 1, an entry's lock did not say
+    /// which swap it was for. A session that began with it is carried to its
+    /// end.
+    pub const VERSION: u8 = 2;
+
     /// Check every rule that does not depend on the current time.
     pub fn validate(&self) -> Result<(), AgreementError> {
         use AgreementError as E;
+        if !matches!(self.version, 1 | Self::VERSION) {
+            return Err(E::Version);
+        }
         check_common(Common {
-            version: self.version,
             session: &self.session,
             chain_id: self.chain_id,
             genesis: &self.genesis,
@@ -266,7 +271,11 @@ impl Agreement {
             VerificationKey::from_bytes(leg.lock_key).map_err(|_| E::LockKey)?;
             check_nom_leg(&leg.token, leg.amount, leg.expiry)?;
         }
-        if self.long.lock_key == self.short.lock_key {
+        if self.long.lock_key == self.short.lock_key
+            || [LegId::Long, LegId::Short]
+                .iter()
+                .any(|leg| lock(self, *leg).is_none())
+        {
             return Err(E::LockKey);
         }
         let Timing {
@@ -539,10 +548,15 @@ const MIN_OUTPUT_SAT: u64 = 330;
 const LOCKTIME_THRESHOLD: u32 = 500_000_000;
 
 impl BitcoinAgreement {
+    /// The version of every agreement of this profile.
+    pub const VERSION: u8 = 1;
+
     pub fn validate(&self) -> Result<(), AgreementError> {
         use AgreementError as E;
+        if self.version != Self::VERSION {
+            return Err(E::Version);
+        }
         check_common(Common {
-            version: self.version,
             session: &self.session,
             chain_id: self.chain_id,
             genesis: &self.genesis,
@@ -721,6 +735,9 @@ impl Terms {
     /// before a rule was made is still carried to its end.
     pub fn validate_new(&self) -> Result<(), AgreementError> {
         self.validate()?;
+        if matches!(self, Self::V1a(agreement) if agreement.version != Agreement::VERSION) {
+            return Err(AgreementError::Version);
+        }
         // An entry counts once its Create has all its confirmations. Bob
         // could otherwise reclaim his only long after his limits say.
         if self.confirm() < MOMENTUM * self.confirmations() {

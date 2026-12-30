@@ -348,7 +348,7 @@ impl Chain {
                 abi::create(
                     terms.expiry,
                     PointType::Bip340,
-                    &terms.lock_key,
+                    &lock(&self.agreement, *leg).unwrap(),
                     &destination,
                 )
                 .unwrap()
@@ -728,7 +728,7 @@ impl Sim {
                     &self.agreement,
                     LegId::Long,
                     &entry_id,
-                    &lock_key(role),
+                    &lock_secret(role),
                     &[0xaa; 32],
                 )
                 .unwrap(),
@@ -739,7 +739,7 @@ impl Sim {
                     &self.agreement,
                     LegId::Short,
                     &entry_id,
-                    &lock_key(role),
+                    &lock_secret(role),
                     &[0xbb; 32],
                 )
                 .unwrap(),
