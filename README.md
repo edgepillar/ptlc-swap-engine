@@ -33,7 +33,7 @@ GO_ZENON=$HOME/go-zenon make demo-v1b    # NoM for bitcoin, on regtest
 
 A demo takes about three minutes, and longer the first time, when it builds the devnet too. You need Rust 1.90 or later, Go, Docker with its `compose` plugin, `python3`, `curl` and, for v1b, Bitcoin Core 28.0 or later. The go-zenon checkout has to be on the `dev` branch: the default branch has neither the devnet nor the PTLC contract.
 
-`docs/DEVNET_SWAP.md` takes you through the same swap command by command, also with the two parties on different hosts.
+`docs/DEVNET_SWAP.md` takes you through the same swap step by step, also with the two parties on different hosts. It says what to do when something goes wrong, too.
 
 ## What the engine does for a party
 
@@ -58,7 +58,9 @@ None of this replaces an independent review.
 
 | Document | What it says |
 | --- | --- |
-| `docs/DEVNET_SWAP.md` | How to run a swap: each command, the timing rules, restarts, remote nodes and the live tests |
+| `docs/DEVNET_SWAP.md` | How to do a swap, step by step: what to choose, and what to do when something goes wrong |
+| `docs/COMMAND_REFERENCE.md` | What the command does in detail: its files, the timing rules, restarts, bumps and remote nodes |
+| `docs/LIVE_TESTS.md` | The demo, the acceptance suites, the live tests and the kill harness |
 | `docs/PROTOCOL.md` | What the two parties send each other and publish, byte for byte, for a second implementation or a review without the code |
 | `docs/SAFETY.md` | What the engine guarantees, what that assumes, and the known limitations |
 | `docs/REVIEW_GUIDE.md` | Where to look first in a review, and what to ask |

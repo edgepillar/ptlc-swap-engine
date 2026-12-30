@@ -1719,6 +1719,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use bitcoin::{Address, Network, ScriptBuf, key::TweakedPublicKey, secp256k1::XOnlyPublicKey};
+    use ptlc_swap_engine::session::LegId;
 
     use super::*;
 
@@ -2757,6 +2758,11 @@ mod tests {
                             let terms = agreed(file.unwrap(), network).unwrap();
                             assert_eq!(bob.check(&terms, now).is_ok(), admitted, "{context}");
                         }
+                        // Not even if Alice makes up for it.
+                        let more = Sum::Bitcoin(150_001);
+                        let file = deal::terms((more, token(30)), pace, 1_001, nom, bitcoin, now);
+                        let terms = agreed(file.unwrap(), network).unwrap();
+                        assert!(bob.check(&terms, now).is_err(), "{context}");
                     }
                     // Alice has as long as she was given.
                     let deadline = match &terms {
@@ -2769,11 +2775,60 @@ mod tests {
         }
     }
 
-    /// The files that the guide shows are read as they stand there, apart
+    /// For how long funds can be locked, as the guide tells it.
+    #[test]
+    fn the_guide_s_times_are_right() {
+        let guide = include_str!("../../../docs/DEVNET_SWAP.md");
+        let now = 1_800_000_000;
+        let seconds = |text: &str| -> i64 {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let each = words.chunks(2).map(|pair| {
+                let number: i64 = pair[0].parse().unwrap();
+                number * if pair[1] == "h" { 3_600 } else { 60 }
+            });
+            each.sum()
+        };
+        let mut rows = 0;
+        let table = guide.split("| Bob's, at most |").nth(1).unwrap();
+        for row in table.lines().skip(2).take_while(|row| row.starts_with('|')) {
+            let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+            let network = match cells[0] {
+                text if text.contains("on regtest") => Some(BitcoinNetwork::Regtest),
+                text if text.contains("on signet") => Some(BitcoinNetwork::Signet),
+                _ => None,
+            };
+            let (give, get) = match network {
+                Some(_) => ("0.002 BTC", "25 QSR"),
+                None => ("2 ZNN", "30 QSR"),
+            };
+            let mut words = vec!["--give", give, "--get", get];
+            if let Some((_, confirm)) = cells[0].split_once("`--confirm ") {
+                words.extend(["--confirm", confirm.trim_end_matches('`')]);
+            }
+            let (sums, pace, fee) = deal(&options(&words), network).unwrap();
+            let bitcoin = network.map(|network| (network, [8; 32]));
+            let file = deal::terms(sums, pace, fee, (69, [7; 32]), bitcoin, now).unwrap();
+            let terms = agreed(file, network.unwrap_or(BitcoinNetwork::Regtest)).unwrap();
+            let (bob, alice) = match &terms {
+                Terms::V1a(swap) => (
+                    swap.reclaim_from(LegId::Short),
+                    swap.reclaim_from(LegId::Long),
+                ),
+                Terms::V1b(swap) => (swap.reclaim_from(), i64::from(swap.bitcoin.locktime)),
+            };
+            for (told, is) in [(cells[1], bob - now), (cells[2], alice - now)] {
+                assert!((seconds(told) - is).abs() < 60, "{row}: {is} s");
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 5);
+    }
+
+    /// The files that the reference shows are read as they stand there, apart
     /// from the hashes that it leaves open.
     #[test]
-    fn the_guide_s_files_are_valid() {
-        let guide = include_str!("../../../docs/DEVNET_SWAP.md");
+    fn the_reference_s_files_are_valid() {
+        let guide = include_str!("../../../docs/COMMAND_REFERENCE.md");
         let (mut terms, mut limits) = (Vec::new(), Vec::new());
         for block in guide.split("```json\n").skip(1) {
             let block = block.split("```").next().unwrap();
@@ -2908,6 +2963,19 @@ mod tests {
             run(&running).unwrap_err(),
             "a v1b session also needs --bitcoin-rpc and --bitcoin-cookie"
         );
+        // The other party's card, and the keys to go with it.
+        let mixed = accept(&options(&[
+            "--dir",
+            &alice,
+            "--peer",
+            &path("bob.card"),
+            "--expect",
+            &path("no.limits"),
+            "--mailbox",
+            &mail,
+        ]));
+        let refused = mixed.unwrap_err();
+        assert!(refused.starts_with("Bob's keystore accepts"), "{refused}");
         // Alice would find out about her wallet only when she has to lock.
         let on_bitcoin = options(&[
             "--dir",

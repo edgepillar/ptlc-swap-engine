@@ -83,7 +83,7 @@ The same was done once, by hand, to a swap on the devnet and a private signet. B
 - It never showed the spike.
 
 **Decision.**
-- The engine does not rely on the estimate to follow a spike. The estimate can only raise a step, and the doubling from `--bump-feerate` is what reaches a spike's level. `DEVNET_SWAP.md` gives the time this takes, so that it can be fitted before Alice's refund can become valid.
+- The engine does not rely on the estimate to follow a spike. The estimate can only raise a step, and the doubling from `--bump-feerate` is what reaches a spike's level. `COMMAND_REFERENCE.md` gives the time this takes, so that it can be fitted before Alice's refund can become valid.
 - Whether a node on a public network, with its longer history, reacts faster is still not known. The runs on public signet could not show it: blocks were about 6 % full, and the estimate stood at the floor. This measurement covers one Bitcoin Core version, on an artificial market.
 
 ## 4. Funding message size

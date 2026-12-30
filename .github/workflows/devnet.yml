@@ -6,7 +6,7 @@ name: Devnet acceptance
 # everything nightly, everything weekly on go-zenon's newest commit, and a
 # chosen suite on demand. The parts of `live` and of `all` run side by side,
 # each on a devnet of its own. Synthetic devnet keys only; see
-# docs/DEVNET_SWAP.md.
+# docs/LIVE_TESTS.md.
 
 "on":
   schedule:

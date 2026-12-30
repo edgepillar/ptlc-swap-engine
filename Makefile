@@ -1,4 +1,4 @@
-# Demos on local development networks. See docs/DEVNET_SWAP.md.
+# Demos on local development networks. See docs/LIVE_TESTS.md.
 # GO_ZENON must name a checkout of go-zenon's dev branch.
 
 .PHONY: demo-v1a demo-v1b
