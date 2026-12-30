@@ -1,6 +1,8 @@
 //! A swap in words, for the person who has just agreed to it. The agreement
 //! itself has base units and seconds, in which a slip is easy to miss.
 
+use std::path::Path;
+
 use ptlc_swap_engine::{
     nom::{QSR, TokenStandard, ZNN, token_text},
     session::{
@@ -86,6 +88,20 @@ keys. If you lose the directory without such a copy, you can lose what you lock.
         time(back),
         hex(&session.digest()),
         time(begin),
+    )
+}
+
+/// What `accept` says to a Bob who has locked `entry` already, and has lost the
+/// directory that knows it.
+pub fn again(directory: &Path, entry: &[u8; 32]) -> String {
+    let (directory, entry) = (directory.display(), hex(entry));
+    format!(
+        "\
+This has locked nothing more, and the directory does not know your lock yet. Do this at once:
+
+1. `ptlc-swap adopt --dir {directory} --entry {entry} --rpc URL`
+2. If that took it, start `run`. If it did not, never start `run` from this directory: it could \
+lock a second time.\n"
     )
 }
 

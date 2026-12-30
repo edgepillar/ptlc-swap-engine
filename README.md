@@ -27,9 +27,11 @@ One command runs a whole swap between two parties on a fresh devnet in Docker:
 
 ```sh
 git clone --branch dev https://github.com/zenon-network/go-zenon $HOME/go-zenon
-GO_ZENON=$HOME/go-zenon make demo-v1a    # NoM for NoM
-GO_ZENON=$HOME/go-zenon make demo-v1b    # NoM for bitcoin, on regtest
+GO_ZENON=$HOME/go-zenon make demo-v1a
+GO_ZENON=$HOME/go-zenon make demo-v1b
 ```
+
+The first swaps NoM for NoM, and the second NoM for bitcoin, on regtest.
 
 A demo takes about three minutes, and longer the first time, when it builds the devnet too. You need Rust 1.90 or later, Go, Docker with its `compose` plugin, `python3`, `curl` and, for v1b, Bitcoin Core 28.0 or later. The go-zenon checkout has to be on the `dev` branch: the default branch has neither the devnet nor the PTLC contract.
 
@@ -50,7 +52,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 - **A simulated world** runs whole swaps of both profiles between two real engines, on a model of the NoM network with its nodes, pillars and contract, and one of a Bitcoin network with a miner and a fee market. Processes are killed, nodes fail or hang, branches lose as deep as the agreement allows and calls get lost, often several at once and when it matters most. Each pull request runs 8,000 swaps there, and 4,000 more in which one party runs no engine and does what it likes: it funds and says what was not agreed, waits until the last second, spends its coins twice and babbles. It may write the terms as far as its peer's limits let it, and have a pillar or some of the miners on its side.
 - **Live tests** run swaps on a go-zenon devnet and Bitcoin Core regtest every night, with nodes that fail, a devnet that splits, and momentums that are full.
 - **A kill harness** kills each party at every journal write of a swap and restarts it.
-- **Mutation sweeps** put 1,087 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left. CI puts them all in again in each week that changed something.
+- **Mutation sweeps** put 1,091 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left. CI puts them all in again in each week that changed something.
 
 None of this replaces an independent review.
 

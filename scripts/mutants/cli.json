@@ -192,8 +192,8 @@
   {
    "id": "C32 an acceptance with the peer's keys and card in the wrong places",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"Bob's keystore",
-   "new": "if false {\n        return Err(\"Bob's keystore"
+   "old": "if alice.role != Role::Alice || bob.role != Role::Bob {\n        return Err(\"only Bob accepts",
+   "new": "if false {\n        return Err(\"only Bob accepts"
   },
   {
    "id": "C33 an offer after the time to fund",
@@ -248,6 +248,30 @@
    "file": "src/bin/ptlc-swap/words.rs",
    "old": "        Role::Bob => terms.bob_fund_deadline(),",
    "new": "        Role::Bob => terms.alice_fund_deadline(),"
+  },
+  {
+   "id": "C42 a late Offer taken without a lock",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "takes(&limits, terms, unix_now(), lost.is_some())",
+   "new": "takes(&limits, terms, unix_now(), true)"
+  },
+  {
+   "id": "C43 a Bob who has locked held to no limit",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    limits.check(terms, at)\n",
+   "new": "    if locked {\n        return Ok(());\n    }\n    limits.check(terms, at)\n"
+  },
+  {
+   "id": "C44 a run that waits in silence",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "!(0..SILENCE).contains(&(now - self.last))",
+   "new": "false && !(0..SILENCE).contains(&(now - self.last))"
+  },
+  {
+   "id": "C45 an agreement kept without its number",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        agreement: hex(&terms.digest()),\n        terms,\n",
+   "new": "        agreement: String::new(),\n        terms,\n"
   }
  ]
 }

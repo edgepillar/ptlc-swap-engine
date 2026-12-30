@@ -171,8 +171,8 @@
   {
    "id": "ST28 a stopped run without the time that is left",
    "file": "src/session/status.rs",
-   "old": "        Some(time) => format!(\n            \"after",
-   "new": "        Some(time) if false => format!(\n            \"after"
+   "old": "match times.iter().find(ends) {",
+   "new": "match times.iter().find(ends).filter(|_| false) {"
   }
  ]
 }

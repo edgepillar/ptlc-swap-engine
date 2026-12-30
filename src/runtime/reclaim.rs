@@ -91,7 +91,8 @@ impl fmt::Display for ReclaimError {
                 "the contract has no such entry any more, and none of the account's last {} \
                  blocks took it back: the peer took it, or it was taken back long ago. If the peer \
                  did, `ptlc-swap run` from the newest directory may still get the other leg. If \
-                 only an older copy is left, Bob can use it after `ptlc-swap adopt`",
+                 only an older copy is left, Bob can use it after `ptlc-swap adopt`, and one with his \
+                 keys alone after `ptlc-swap accept` with this --entry before that",
                 BLOCKS + 1
             ),
             Self::Runtime(error) => error.fmt(out),

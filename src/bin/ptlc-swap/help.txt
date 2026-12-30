@@ -24,9 +24,11 @@ session directory.
   offer --peer BOB_CARD --terms TERMS
       Alice: start a session with the terms in the JSON file TERMS. Each swap
       needs new keys, so a directory takes one offer.
-  accept --peer ALICE_CARD --expect LIMITS TRANSPORT [--wait S]
+  accept --peer ALICE_CARD --expect LIMITS TRANSPORT [--wait S] [--entry ID]
       Bob: wait up to S seconds (120) for Alice's offer, and start a session
-      if it is within his own limits, the JSON file LIMITS.
+      if it is within his own limits, the JSON file LIMITS. With --entry, he
+      has locked entry ID already and lost the directory that knows it. The
+      time for him to lock may be over then. adopt comes next, not run.
   run NODES TRANSPORT [OPTIONS]
       Carry the swap out until it is finished. After a stop, go on with it. It
       ends with its terminal: nohup or tmux keeps it going.
@@ -43,9 +45,9 @@ session directory.
       then says which TXID to give. Without --funding, it is run's own one.
       A directory without a journal needs the two files of the offer as well.
   reclaim --entry ID --rpc URL
-      Take the tokens of a NoM entry back by hand once it has expired, and stay
-      until the account has them. For an entry that this session does not
-      know. ID is the hash of the block that made it, which run names. The
+      Take the tokens of a NoM entry back by hand: wait until it has expired,
+      and stay until the account has them. For an entry that this session does
+      not know. ID is the hash of the block that made it, which run names. The
       keys are enough, without a journal.
   adopt --entry ID --rpc URL
       Bob, with an older copy of his directory and no newer one: take the NoM

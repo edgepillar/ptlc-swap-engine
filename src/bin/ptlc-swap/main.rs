@@ -105,14 +105,14 @@ use ptlc_swap_engine::{
             Agreement, BitcoinAgreement, BitcoinLeg, BitcoinNetwork, BitcoinTiming, Leg, NomLeg,
             Party, Terms, Timing,
         },
-        expectation::Expectation,
+        expectation::{Expectation, Mismatch},
         journal::{JournalError, SessionJournal},
         message::Body,
         status::{LOSS, report, utc},
     },
     text::one_line,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use deal::{BitcoinChain, Pace, Sum, sum};
@@ -161,7 +161,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
         "terms" | "limits" => &[DEAL, NOM_NODE, BITCOIN_NODE],
         "offer" => &[&["dir", "peer", "terms", "passphrase-file"]],
         "accept" => &[
-            &["dir", "peer", "expect", "wait", "passphrase-file"],
+            &["dir", "peer", "expect", "wait", "entry", "passphrase-file"],
             TRANSPORT,
         ],
         "run" => &[
@@ -361,7 +361,7 @@ fn show_card(card: &Card) {
     show(
         &mut std::io::stderr(),
         &format!(
-            "This is the card for the peer. Its NoM account is {}, which needs fused QSR.",
+            "This is the card for the peer. Your NoM account is {}, which needs fused QSR.",
             address_text(&card.account)
         ),
     );
@@ -639,13 +639,36 @@ fn offer_once(directory: &Path) -> Result<(), Failure> {
     }
 }
 
-const ONE_SWAP: &str = "Never use them for another one: the peer of the first could take what you \
-                        lock. Make a new directory with `keygen`. To go on with that swap, start \
-                        `run`";
+const ONE_SWAP: &str = "Never use its keys for another one: the peer of the first could take what \
+                        you lock. Make a new directory with `keygen`. To go on with that swap, \
+                        start `run`, or see \"A lost directory\" in docs/DEVNET_SWAP.md if the \
+                        journal is gone";
 
-/// Begin a session, and say to the person at the screen what it means.
-fn begin(directory: &Path, role: Role, terms: Terms) -> Result<(), Failure> {
-    let agreement = serde_json::to_string_pretty(&terms).unwrap_or_default();
+/// An agreement as a party keeps it, with the number by which it is known.
+#[derive(Serialize)]
+struct Agreed<'a> {
+    agreement: String,
+    #[serde(flatten)]
+    terms: &'a Terms,
+}
+
+fn in_full(terms: &Terms) -> String {
+    let agreed = Agreed {
+        agreement: hex(&terms.digest()),
+        terms,
+    };
+    serde_json::to_string_pretty(&agreed).unwrap_or_default()
+}
+
+/// Begin a session, and say to the person at the screen what it means. A Bob
+/// who has lost another copy of it has locked `lost` already.
+fn begin(
+    directory: &Path,
+    role: Role,
+    terms: Terms,
+    lost: Option<[u8; 32]>,
+) -> Result<(), Failure> {
+    let agreement = in_full(&terms);
     let journal = SessionJournal::create(directory, role, terms).map_err(|error| match error {
         JournalError::Storage(error) if error.kind() == ErrorKind::AlreadyExists => {
             format!("{} has a swap already. {ONE_SWAP}", directory.display())
@@ -653,7 +676,10 @@ fn begin(directory: &Path, role: Role, terms: Terms) -> Result<(), Failure> {
         error => fail("journal", error),
     })?;
     println!("{agreement}");
-    let words = words::begun(journal.session(), unix_now());
+    let words = match lost {
+        None => words::begun(journal.session(), unix_now()),
+        Some(entry) => words::again(directory, &entry),
+    };
     show(&mut std::io::stderr(), &format!("\n{words}"));
     Ok(())
 }
@@ -673,7 +699,7 @@ fn offer(options: &Options) -> Result<(), Failure> {
         ));
     }
     offer_once(&directory)?;
-    begin(&directory, Role::Alice, terms)
+    begin(&directory, Role::Alice, terms, None)
 }
 
 /// Whether an offer names exactly these two cards.
@@ -713,16 +739,30 @@ fn offers_to(envelope: &Envelope, (alice, bob): &(Card, Card)) -> Result<(), Env
     }
 }
 
+/// Whether Bob takes `terms` at `now`. If he has `locked` already, and lost the
+/// directory that knows it, he took them while he still could. It does no harm
+/// to begin again after that: his session locks nothing any more, and can still
+/// answer Alice.
+fn takes(limits: &Expectation, terms: &Terms, now: i64, locked: bool) -> Result<(), Mismatch> {
+    let at = match locked {
+        true => now.min(terms.bob_fund_deadline() - 1),
+        false => now,
+    };
+    limits.check(terms, at)
+}
+
 fn accept(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
     let bob = keys.card();
     let alice: Card = read_json(&options.path("peer")?)?;
     if alice.role != Role::Alice || bob.role != Role::Bob {
-        return Err("Bob's keystore accepts an offer from Alice's card".into());
+        return Err("only Bob accepts: --dir has to be his, and --peer Alice's card".into());
     }
     // Alice writes the agreement; Bob's own limits decide whether he takes it.
     let limits: Expectation = read_json(&options.path("expect")?)?;
+    let lost = options.0.get("entry").map(|entry| hex32(entry));
+    let lost = lost.transpose().map_err(|error| fail("--entry", error))?;
     let mut mailbox = transport(options, Role::Bob)?;
     let cards = (alice.clone(), bob.clone());
     mailbox.only(Box::new(move |envelope| offers_to(envelope, &cards)));
@@ -739,22 +779,26 @@ fn accept(options: &Options) -> Result<(), Failure> {
             if !names_cards(terms, &alice, &bob) {
                 continue;
             }
-            let refused = |why: String| {
-                let terms = serde_json::to_string_pretty(terms).unwrap_or_default();
-                format!("refused the Offer: {why}\n{terms}")
-            };
+            let refused = |why: String| format!("{}\nrefused this Offer: {why}", in_full(terms));
             terms
                 .validate_new()
                 .map_err(|broken| refused(broken.to_string()))?;
-            limits
-                .check(terms, unix_now())
-                .map_err(|mismatch| refused(mismatch.to_string()))?;
-            return begin(&directory, Role::Bob, terms.clone());
+            takes(&limits, terms, unix_now(), lost.is_some()).map_err(|mismatch| {
+                refused(match mismatch {
+                    Mismatch::Late => format!(
+                        "{mismatch}. If you had locked yours, and have lost the directory since, \
+                         give your lock with --entry"
+                    ),
+                    mismatch => mismatch.to_string(),
+                })
+            })?;
+            return begin(&directory, Role::Bob, terms.clone(), lost);
         }
         if Instant::now() > deadline {
             return Err(format!(
                 "no offer for these cards arrived in {wait} s. Alice's `run` has to be going, with \
-                 the same mailbox, or with this address as its --peer-address"
+                 the same mailbox, or with this address as its --peer-address. And both cards have \
+                 to be those of her offer"
             ));
         }
         sleep(Duration::from_secs(1));
@@ -890,6 +934,9 @@ fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failur
         let mailbox =
             Mailbox::open(Path::new(root), role).map_err(|error| fail("mailbox", error))?;
         return Ok(Box::new(mailbox));
+    }
+    if !options.0.contains_key("listen") {
+        return Err("give --mailbox, or --listen and --peer-address".into());
     }
     let mut tcp = TcpTransport::bind(options.get("listen")?, options.get("peer-address")?)
         .map_err(|error| fail("listen", error))?;
@@ -1069,13 +1116,20 @@ struct Log {
     name: String,
     /// When each line of the last minute was printed.
     printed: BTreeMap<String, i64>,
+    /// When a line was printed last.
+    last: i64,
 }
+
+/// After so many seconds without a line, `run` says that it goes on. The peer may
+/// be gone for good, and what is locked comes back only much later.
+const SILENCE: i64 = 300;
 
 impl Log {
     fn new(role: Role) -> Self {
         Self {
             name: format!("{role:?}").to_lowercase(),
             printed: BTreeMap::new(),
+            last: unix_now(),
         }
     }
 
@@ -1088,6 +1142,7 @@ impl Log {
             return None;
         }
         self.printed.insert(what.to_owned(), now);
+        self.last = now;
         Some(format!("{} {}: {what}", utc(now), self.name))
     }
 
@@ -1095,6 +1150,12 @@ impl Log {
         if let Some(line) = self.line(what, unix_now()) {
             show(&mut std::io::stdout(), &line);
         }
+    }
+
+    /// Whether nothing was printed for so long that a person may wonder. Also if
+    /// the clock was set back.
+    fn is_silent(&self, now: i64) -> bool {
+        !(0..SILENCE).contains(&(now - self.last))
     }
 
     /// Print a change, which is news also if it goes back to what was
@@ -1112,12 +1173,17 @@ fn unreadable(directory: &Path, error: JournalError) -> Failure {
             let name = directory.display();
             match fs::symlink_metadata(directory) {
                 Ok(_) => format!(
-                    "no swap has begun in {name}: it has no journal. If it is a copy from before \
-                     that, \"A lost directory\" in docs/DEVNET_SWAP.md says how to go on"
+                    "no swap has begun in {name}: it has no journal. Begin with `offer`, or \
+                     `accept`. If it is a copy from before that, \"A lost directory\" in \
+                     docs/DEVNET_SWAP.md says how to go on"
                 ),
                 Err(error) => format!("{name}: {error}"),
             }
         }
+        JournalError::Busy => format!(
+            "{error}. If that is `run`, leave it: `status` shows where it is. Stop it only if you \
+             have to do something by hand"
+        ),
         JournalError::Invalid => {
             format!("journal: {error}. `ptlc-swap repair` lets `run` go on from what is left of it")
         }
@@ -1290,11 +1356,32 @@ fn run(options: &Options) -> Result<(), Failure> {
                 });
             }
         }
+        let now = unix_now();
+        if log.is_silent(now) {
+            log.say(&format!(
+                "still going on. {}",
+                what_is_next(&directory, now)
+            ));
+        }
         if limit.is_some_and(|limit| Instant::now() > limit) {
             let why = "the time of --for is over, and the swap is not";
             return Err(stopped(why, runtime.at_stake()));
         }
         sleep(poll);
+    }
+}
+
+/// The times that `status` tells for the session in `directory`, or that it waits.
+fn what_is_next(directory: &Path, now: i64) -> String {
+    let report = SessionJournal::view(directory).map(|view| report(&view, now));
+    let report = report.unwrap_or_default();
+    let times: Vec<&str> = report
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("time: "))
+        .collect();
+    match times.is_empty() {
+        true => "It waits for the chain or the peer".to_owned(),
+        false => times.join(". "),
     }
 }
 
@@ -1337,17 +1424,18 @@ fn refund(options: &Options) -> Result<(), Failure> {
             .map(|session| Kept::Beginning(Box::new(session)))
             .map_err(|error| fail("agreement", error))?,
         false => kept(&directory).map_err(|error| {
-            format!(
-                "{}. An older copy of the directory will do, or give the files of the offer, \
-                 --terms and --peer",
-                match error {
-                    JournalError::Invalid => format!(
-                        "journal: {error}. Not even its beginning can be read, which has the \
-                         agreement"
-                    ),
-                    error => unreadable(&directory, error),
+            let files = "An older copy of the directory will do, or give the files of the offer, \
+                         --terms and --peer";
+            match error {
+                JournalError::Invalid => format!(
+                    "journal: {error}. Not even its beginning can be read, which has the \
+                     agreement. {files}"
+                ),
+                JournalError::Storage(_) => {
+                    format!("{}. {files}", unreadable(&directory, error))
                 }
-            )
+                error => unreadable(&directory, error),
+            }
         })?,
     };
     let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
@@ -1356,6 +1444,12 @@ fn refund(options: &Options) -> Result<(), Failure> {
         "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
         Txid::from_byte_array(refund)
     );
+    if funding.is_some() {
+        println!(
+            "`status` and `run` do not know of it, and go on as if the bitcoin were locked: look \
+             at your wallet, and leave `run` alone once the refund is confirmed"
+        );
+    }
     Ok(())
 }
 
@@ -1476,7 +1570,7 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
         let own = matches!(kept, Kept::Whole(_)).then(|| session.own_entry());
         (session.terms(), own.flatten())
     });
-    let started = Instant::now();
+    let mut started = Instant::now();
     let mut last = String::new();
     loop {
         let known = known.as_ref().map(|(terms, entry)| (terms, *entry));
@@ -1489,6 +1583,15 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
                 )
             }
             Ok(Step::Waits) => "waiting for the next momentums".to_owned(),
+            // The contract pays nothing before that.
+            Err(ReclaimError::TooEarly(expiry, _)) => {
+                started = Instant::now();
+                format!(
+                    "the entry can be taken back from {} on. This waits until then: keep it going, \
+                     or start it again after that",
+                    utc(expiry)
+                )
+            }
             Ok(Step::Done) => {
                 show(
                     &mut std::io::stdout(),
@@ -1572,7 +1675,9 @@ fn devnet_fuse(options: &Options) -> Result<(), Failure> {
             .map_err(|error| fail("plasma", error))?;
         Ok(quote.required_difficulty == 0 && quote.available >= 4 * quote.required_fused)
     };
+    let account = address_text(&beneficiary);
     if enough(&client)? {
+        println!("{account} has plasma enough already: nothing was fused");
         return Ok(());
     }
     let next = || {
@@ -1599,6 +1704,7 @@ fn devnet_fuse(options: &Options) -> Result<(), Failure> {
     publish(position)?;
     for second in 1..=90 {
         if enough(&client)? {
+            println!("fused {qsr} QSR for {account}");
             return Ok(());
         }
         sleep(Duration::from_secs(1));
@@ -1803,6 +1909,14 @@ mod tests {
             "2027-01-15 08:00:00 UTC bob: sent Accept"
         );
         assert_eq!(log.printed.len(), 1);
+
+        // Five minutes without a line are long for whoever waits.
+        let silent = |after: i64| {
+            let mut log = Log::new(Role::Bob);
+            log.line("sent Accept", 1_000).unwrap();
+            log.is_silent(1_000 + after)
+        };
+        assert_eq!([0, 299, 300, -1].map(silent), [false, false, true, true]);
     }
 
     /// Whoever stops `run`, or finds it stopped, reads whether that can cost
@@ -1945,10 +2059,16 @@ mod tests {
 
         offer_from(&alice).unwrap();
         let again = offer_from(&alice).unwrap_err();
-        assert!(again.contains("Never use them for another one"), "{again}");
+        assert!(
+            again.contains("Never use its keys for another one"),
+            "{again}"
+        );
         fs::remove_file(&journal).unwrap();
         let again = offer_from(&alice).unwrap_err();
-        assert!(again.contains("Never use them for another one"), "{again}");
+        assert!(
+            again.contains("Never use its keys for another one"),
+            "{again}"
+        );
         assert!(!journal.exists());
 
         // A session of an older engine has a journal and no such mark.
@@ -2664,6 +2784,11 @@ mod tests {
             }
             let terms = agreed(file, BitcoinNetwork::Regtest).unwrap();
             let digest = hex(&terms.digest());
+            // The number that `status` tells is in the file that the party keeps.
+            let mut kept: serde_json::Value = serde_json::from_str(&in_full(&terms)).unwrap();
+            let number = kept.as_object_mut().unwrap().remove("agreement");
+            assert_eq!(number, Some(digest.clone().into()));
+            assert_eq!(kept, serde_json::to_value(&terms).unwrap());
             let session = Session::new(role, terms).unwrap();
             let words = words::begun(&session, now);
             let lines: Vec<&str> = words.lines().collect();
@@ -2732,6 +2857,12 @@ mod tests {
                     }
                     assert!(bob.check(&terms, now - 1).is_err(), "{context}");
                     assert!(bob.check(&terms, now + 50_000).is_err(), "{context}");
+                    // A Bob who has locked is bound by the rest of his limits.
+                    for at in [now, now + 50_000] {
+                        assert_eq!(takes(&bob, &terms, at, true), Ok(()), "{context}");
+                    }
+                    let less = limits(token(29), give, pace);
+                    assert!(takes(&less, &terms, now + 50_000, true).is_err());
 
                     // He pays less, gets more, or needs longer for each step.
                     let more = match give {
@@ -2821,7 +2952,76 @@ mod tests {
             }
             rows += 1;
         }
-        assert_eq!(rows, 5);
+        assert_eq!(rows, 6);
+    }
+
+    /// A Bob who has locked and then lost all but his keys accepts the same
+    /// Offer again, also once it is too late to lock. Nobody else does then.
+    #[test]
+    fn a_bob_who_has_locked_accepts_again() {
+        let base = fresh_directory("again");
+        let text = |name: &str| base.join(name).to_str().unwrap().to_owned();
+        let keys = [("alice", Role::Alice, 1), ("bob", Role::Bob, 2)].map(|(name, role, seed)| {
+            let directory = base.join(name);
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
+            Keystore::generate(&directory, role, &[seed; 32], None).unwrap()
+        });
+        let [alice, bob] = &keys;
+        fs::write(
+            text("alice.card"),
+            serde_json::to_vec(&alice.card()).unwrap(),
+        )
+        .unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(base.join("mail"))
+            .unwrap();
+        let sums = (
+            Sum::Token(ptlc_swap_engine::nom::QSR, 3_000_000_000),
+            Sum::Token(ptlc_swap_engine::nom::ZNN, 200_000_000),
+        );
+        let (_, pace, fee) = deal(&options(&["--give", "30 QSR", "--get", "2 ZNN"]), None).unwrap();
+        let limits = deal::limits(sums, pace, fee).unwrap();
+        fs::write(text("limits"), limits.to_string()).unwrap();
+        // His time to lock was over seventy seconds ago.
+        let mut file: serde_json::Value = serde_json::from_str(&terms_file("v1a")).unwrap();
+        file["short"]["expiry"] = (unix_now() + 60).into();
+        file["long"]["expiry"] = (unix_now() + 180).into();
+        let file = serde_json::from_value(file).unwrap();
+        let terms = agree(file, &alice.card(), &bob.card(), [5; 32]).unwrap();
+        let body = Body::Offer {
+            agreement: Box::new(terms.clone()),
+        };
+        let offer = Envelope::seal(alice.identity(), &terms, Role::Alice, 0, body).unwrap();
+        let mut mail = Mailbox::open(&base.join("mail"), Role::Alice).unwrap();
+        mail.send(&offer).unwrap();
+
+        let (dir, card, limits, mail) = (
+            text("bob"),
+            text("alice.card"),
+            text("limits"),
+            text("mail"),
+        );
+        let accepts = |more: &[&str]| {
+            let words = [
+                &["--dir", &dir, "--peer", &card, "--expect", &limits][..],
+                &["--mailbox", &mail],
+                more,
+            ];
+            accept(&options(&words.concat()))
+        };
+        let late = accepts(&[]).unwrap_err();
+        assert!(late.contains("already passed. If you had locked"), "{late}");
+        let entry = accepts(&["--entry", "ab"]).unwrap_err();
+        assert!(entry.starts_with("--entry: "), "{entry}");
+        assert!(!base.join("bob").join(SessionJournal::NAME).exists());
+        accepts(&["--entry", &"ab".repeat(32)]).unwrap();
+        let session = SessionJournal::view(&base.join("bob")).unwrap().session;
+        assert_eq!((session.role(), session.terms()), (Role::Bob, terms));
+        fs::remove_dir_all(&base).unwrap();
     }
 
     /// The files that the reference shows are read as they stand there, apart
@@ -2975,7 +3175,7 @@ mod tests {
             &mail,
         ]));
         let refused = mixed.unwrap_err();
-        assert!(refused.starts_with("Bob's keystore accepts"), "{refused}");
+        assert!(refused.starts_with("only Bob accepts"), "{refused}");
         // Alice would find out about her wallet only when she has to lock.
         let on_bitcoin = options(&[
             "--dir",
@@ -2994,7 +3194,8 @@ mod tests {
         let _held = SessionJournal::open(Path::new(&alice)).unwrap();
         assert_eq!(
             run(&running).unwrap_err(),
-            "journal: another process holds this session"
+            "another process holds this session. If that is `run`, leave it: `status` shows where \
+             it is. Stop it only if you have to do something by hand"
         );
         fs::remove_dir_all(&base).unwrap();
     }

@@ -84,7 +84,8 @@ impl fmt::Display for RefundError {
             ),
             Self::NotThisSwap(txid) => write!(
                 out,
-                "transaction {} does not pay this swap's output",
+                "transaction {} does not pay this swap's output. If you gave the terms and the card, \
+                 they may be of another swap",
                 txid_text(txid)
             ),
             Self::NotUnspent(txid) => write!(
