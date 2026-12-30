@@ -411,7 +411,12 @@ fn a_create_that_came_too_late_is_collected() {
     while steps.last() != Some(&Step::Done) {
         assert!(steps.len() < 60, "{steps:?}");
         party.pass(10);
+        // It is there to be had until the account receives it.
+        let open = party.open();
         steps.push(step().unwrap());
+        if matches!(steps.last(), Some(Step::Receives(_))) {
+            assert_eq!(open, [late, party.entry], "{steps:?}");
+        }
     }
     assert_eq!(sent(&steps), (0, 1), "{steps:?}");
     assert_eq!(party.change(), had);
