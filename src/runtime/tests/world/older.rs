@@ -10,7 +10,7 @@ use crate::{
     nom::{PTLC_CONTRACT, QSR, ZNN, abi, block::Template},
     runtime::{
         ContractCall,
-        adopt::{AdoptError, adopt},
+        adopt::{AdoptError, adopt, find},
         create_call,
     },
     session::{LegId, agreement::Agreement},
@@ -607,6 +607,106 @@ fn a_bob_with_a_copy_from_before_his_lock_can_still_answer() {
                 assert_eq!(locks(&run, Role::Bob), 1, "{context}");
             }
         }
+    }
+}
+
+/// All that Bob has left are his keys. He takes Alice's Offer again, which makes a
+/// new journal, also once his own time to fund is over. His account shows his
+/// lock, so he need not know its id, and he answers her.
+#[test]
+fn a_bob_with_his_keys_alone_can_still_answer() {
+    for v1b in [false, true] {
+        for late in [false, true] {
+            let mut run = swap(v1b);
+            assert!(run.until(|run| run.noted(Role::Bob, TOLD[usize::from(v1b)])));
+            bob_is_away(&mut run);
+            assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
+            let terms = run.world.borrow().plan.terms.clone();
+            let over = 1_000 * (terms.bob_fund_deadline() + 30);
+            let left = over - run.world.borrow().now();
+            assert!(left > 0);
+            run.world.borrow_mut().pass(if late { left } else { 0 });
+            let now = run.world.borrow().now();
+            let folder = run.world.borrow_mut().party(Role::Bob).folder.clone();
+            for file in fs::read_dir(&folder).unwrap() {
+                let file = file.unwrap();
+                // His Bitcoin node's cookie is here in this world.
+                let name = file.file_name().into_string().unwrap();
+                if name != "keys-v1.json" && !name.contains("cookie") {
+                    fs::remove_file(file.path()).unwrap();
+                }
+            }
+            drop(SessionJournal::begin(&folder, Role::Bob, terms.clone()).unwrap());
+            let lock = finds(&run, &terms).unwrap();
+            adopts_this(&mut run, Role::Bob, &lock).unwrap();
+            run.processes[1].finished = None;
+            run.processes[1].next = now;
+            run.go();
+            for party in PARTIES {
+                assert_eq!(ended(&run, party), SETTLED, "{v1b} {late}");
+            }
+            assert_eq!(locks(&run, Role::Bob), 1, "{v1b} {late}");
+        }
+    }
+}
+
+/// What Bob's account shows as his lock under `terms`.
+fn finds(run: &Run, terms: &Terms) -> Option<Hash> {
+    finds_at(run, terms, 0).unwrap()
+}
+
+/// The same with a clock that is so many seconds ahead.
+fn finds_at(run: &Run, terms: &Terms, ahead: i64) -> Result<Option<Hash>, AdoptError> {
+    run.world.borrow_mut().acts = Role::Bob;
+    let folder = run.world.borrow_mut().party(Role::Bob).folder.clone();
+    let keys = Keystore::open(&folder).unwrap();
+    let now = run.world.borrow().now() / 1_000 + ahead;
+    find(terms, &keys, &node(Role::Bob), now)
+}
+
+/// His account shows a lock under the very agreement, and before he has made one,
+/// none. In v1a, the lock says which agreement it is for. In v1b it does not, but
+/// it has the sum and the expiry.
+#[test]
+fn a_lock_is_found_under_its_own_agreement() {
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        let terms = run.world.borrow().plan.terms.clone();
+        assert!(run.until(|run| run.noted(Role::Bob, "sent Accept")));
+        assert_eq!(finds(&run, &terms), None);
+        // A node that is behind cannot say that there is none.
+        let behind = finds_at(&run, &terms, terms.momentum_lag() + 60);
+        let behind = behind.unwrap_err();
+        assert!(
+            matches!(behind, AdoptError::Runtime(RuntimeError::NomBehind)),
+            "{behind}"
+        );
+        assert!(run.until(|run| run.noted(Role::Bob, TOLD[usize::from(v1b)])));
+        let runtime = run.processes[1].runtime.as_ref().unwrap();
+        let lock = runtime.session().own_entry();
+        assert!(lock.is_some());
+        for ahead in [0, terms.momentum_lag() + 60] {
+            assert_eq!(finds_at(&run, &terms, ahead).unwrap(), lock);
+        }
+        let (mut session, mut sum, mut expiry) = (terms.clone(), terms.clone(), terms.clone());
+        match (&mut session, &mut sum, &mut expiry) {
+            (Terms::V1a(session), Terms::V1a(sum), Terms::V1a(expiry)) => {
+                session.session[0] ^= 1;
+                sum.short.amount -= 1;
+                expiry.short.expiry -= 1;
+            }
+            (Terms::V1b(session), Terms::V1b(sum), Terms::V1b(expiry)) => {
+                session.session[0] ^= 1;
+                sum.nom.amount -= 1;
+                expiry.nom.expiry -= 1;
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(finds(&run, &session), lock.filter(|_| v1b));
+        assert_eq!(finds(&run, &sum), None);
+        assert_eq!(finds(&run, &expiry), None);
+        run.go();
+        assert_eq!(ended(&run, Role::Bob), SETTLED);
     }
 }
 

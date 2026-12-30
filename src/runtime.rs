@@ -339,8 +339,7 @@ impl fmt::Display for RuntimeError {
                 out,
                 "{send} was made with the keys of this session, and its journal does not know of \
                  it: this directory is an older copy, or its keys were in a swap before. It must \
-                 not go on. Use the newest copy. If there is none, Bob can still answer after \
-                 `ptlc-swap adopt`; section 5 of docs/DEVNET_SWAP.md says what else there is to do"
+                 not go on. Use the newest copy"
             ),
         }
     }
@@ -1092,6 +1091,9 @@ impl<T: Transport> Runtime<T> {
                     }
                     Draft::NomFunded { entry_id } => {
                         format!("sent NomFunded {}", short(&entry_id))
+                    }
+                    Draft::Abort { reason } => {
+                        format!("sent Abort: {reason}. The swap does not go on from here")
                     }
                     draft => format!("sent {draft:?}"),
                 });
@@ -2065,7 +2067,8 @@ impl<T: Transport> Runtime<T> {
         self.work_left = self.work_left.saturating_sub(since(started));
         if found.difficulty < difficulty {
             self.notes.push(format!(
-                "no proof of work for difficulty {difficulty} within {:.0} s",
+                "no proof of work for difficulty {difficulty} within {:.0} s: it goes on in the \
+                 next round. More fused QSR makes it unnecessary",
                 limit.as_secs_f64()
             ));
         }
@@ -2107,7 +2110,10 @@ impl<T: Transport> Runtime<T> {
             let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
             if !self.chain_lets(publish, chain_time) {
                 self.notes.push(format!(
-                    "holding {intent:?}: the chain's time {chain_time} disagrees with the local clock {now}"
+                    "holding {intent:?}: by the time of the chain, {}, it is too early or too late for \
+                     it. The local clock says {}",
+                    crate::session::status::utc(chain_time),
+                    crate::session::status::utc(now)
                 ));
                 return Ok(false);
             }
@@ -2220,8 +2226,10 @@ impl<T: Transport> Runtime<T> {
             }
             Err(error) => return Err(error),
         };
-        self.notes
-            .push(format!("prepared {intent:?} {}", short(&block.hash())));
+        self.notes.push(format!(
+            "prepared {intent:?} {}",
+            crate::session::wire::hex::encode(&block.hash())
+        ));
         self.submit_new(intent, block.hash(), &signed, now)?;
         Ok(changed)
     }
@@ -2454,8 +2462,8 @@ impl<T: Transport> Runtime<T> {
         };
         self.notes.push(format!(
             "replaced {why} {intent:?} {} with {}",
-            short(&old),
-            short(&hash)
+            crate::session::wire::hex::encode(&old),
+            crate::session::wire::hex::encode(&hash)
         ));
         self.submit_new(intent, hash, &signed, now)?;
         Ok(changed)
@@ -2508,7 +2516,7 @@ impl<T: Transport> Runtime<T> {
     fn restore(&mut self, intent: Intent, hash: Hash, now: i64) -> Result<bool, RuntimeError> {
         self.notes.push(format!(
             "the node holds the replaced {intent:?} {} after all",
-            short(&hash)
+            crate::session::wire::hex::encode(&hash)
         ));
         self.record(Event::Restored { intent, hash }, now)
     }

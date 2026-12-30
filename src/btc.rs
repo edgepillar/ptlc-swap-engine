@@ -677,9 +677,14 @@ impl BitcoinClient {
     }
 
     /// The newest of the wallet's own payments to `address`, among its last
-    /// [`PAYMENTS`] entries. One that it gave up, or that a block excludes,
-    /// pays nothing.
+    /// [`PAYMENTS`] entries.
     pub fn wallet_payment(&self, address: &str) -> Result<Option<Hash>, BitcoinRpcError> {
+        Ok(self.wallet_payments(address)?.first().copied())
+    }
+
+    /// All of them, the newest first. One that the wallet gave up, or that a
+    /// block excludes, pays nothing.
+    pub fn wallet_payments(&self, address: &str) -> Result<Vec<Hash>, BitcoinRpcError> {
         let entries = self.wallet_call("listtransactions", json!(["*", PAYMENTS]))?;
         let entries = entries.as_array().ok_or(BitcoinRpcError::Response)?;
         let pays = |entry: &&Value| {
@@ -688,12 +693,16 @@ impl BitcoinClient {
                 && entry["confirmations"].as_i64() >= Some(0)
                 && entry["abandoned"] != true
         };
-        let Some(payment) = entries.iter().rev().find(pays) else {
-            return Ok(None);
-        };
-        let txid = payment["txid"].as_str().and_then(|txid| txid.parse().ok());
-        let txid: Txid = txid.ok_or(BitcoinRpcError::Response)?;
-        Ok(Some(txid.to_byte_array()))
+        let mut payments = Vec::new();
+        for payment in entries.iter().rev().filter(pays) {
+            let txid = payment["txid"].as_str().and_then(|txid| txid.parse().ok());
+            let txid: Txid = txid.ok_or(BitcoinRpcError::Response)?;
+            let txid = txid.to_byte_array();
+            if !payments.contains(&txid) {
+                payments.push(txid);
+            }
+        }
+        Ok(payments)
     }
 
     /// The transactions that spend the coins of the wallet's transaction

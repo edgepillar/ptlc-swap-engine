@@ -39,5 +39,15 @@ pub fn token_standard(text: &str) -> Option<TokenStandard> {
     crate::rpc::as_bech32(text, "zts").ok()
 }
 
+/// `token` as a `zts1...` text.
+pub fn token_text(token: &TokenStandard) -> String {
+    crate::rpc::to_bech32(token, "zts")
+}
+
+/// `address` as a `z1...` text, as wallets and explorers show it.
+pub fn address_text(address: &Address) -> String {
+    crate::rpc::to_bech32(address, "z")
+}
+
 #[cfg(test)]
 mod tests;

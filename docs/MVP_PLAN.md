@@ -216,7 +216,7 @@ M0 and the pure parts of M1 do not depend on each other and can proceed in paral
 
 - **Unit:** state machine tables, timing boundaries, envelope verification and block encoding.
 - **Model:** an in-memory NoM and Bitcoin chain that applies the contract rules above, for fast scenario and crash-point tests.
-- **Devnet:** upstream `test/devnet` at a pinned go-zenon commit, started with `up.sh fast` (see `docs/DEVNET_SWAP.md`), with Bitcoin Core regtest. It runs nightly, on demand, and with the demos on pull requests that change the engine. The suite logs and node logs are uploaded as workflow artifacts; the session journals stay on the runner.
+- **Devnet:** upstream `test/devnet` at a pinned go-zenon commit, started with `up.sh fast` (see `docs/LIVE_TESTS.md`), with Bitcoin Core regtest. It runs nightly, on demand, and with the demos on pull requests that change the engine. The suite logs and node logs are uploaded as workflow artifacts; the session journals stay on the runner.
 
 ## Devnet assumptions
 

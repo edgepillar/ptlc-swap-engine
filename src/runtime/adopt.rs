@@ -18,11 +18,18 @@
 use std::{fmt, time::Duration};
 
 use super::{
-    Runtime, RuntimeError, Transport, clock, create_call, json, keys_match, keystore::Keystore,
-    nodes, reclaim::takes_back, sender, since,
+    Runtime, RuntimeError, Transport, clock, create_call, json, keys_match,
+    keystore::Keystore,
+    nodes,
+    reclaim::{own_blocks, takes_back},
+    sender, since,
 };
 use crate::{
-    nom::{Hash, PTLC_CONTRACT, amount_from_u128, client::NomClient, encode},
+    nom::{
+        Hash, PTLC_CONTRACT, amount_from_u128,
+        client::{NomClient, ObservedBlock},
+        encode,
+    },
     session::{
         Action, Event, Intent, LegId, Role, Watch,
         agreement::Terms,
@@ -77,7 +84,8 @@ impl fmt::Display for AdoptError {
             ),
             Self::AnotherOne => out.write_str(
                 "this is not what the session would have locked: another account made it, or it \
-                 is another call of the contract, for another agreement or with another sum",
+                 is another call of the contract, for another agreement or with another sum. \
+                 Without --entry, this command looks for the right one itself",
             ),
             Self::TooFresh(has, needs) => write!(
                 out,
@@ -85,12 +93,12 @@ impl fmt::Display for AdoptError {
             ),
             Self::PaidBack => out.write_str(
                 "it came after its expiry, so the contract has paid it back. Nothing is locked, \
-                 and `ptlc-swap reclaim` with the same --entry receives what it paid",
+                 and `ptlc-swap reclaim` receives what it paid",
             ),
             Self::TakenBack => out.write_str(
                 "this account has sent a Reclaim of it, which was carried out or still waits. \
-                 `ptlc-swap reclaim` with the same --entry goes on with it. If that says that the \
-                 contract has no such entry any more, come back to this command at once",
+                 `ptlc-swap reclaim` goes on with it. If that says that the contract has no such \
+                 entry any more, come back to this command at once",
             ),
             Self::HasOne => out.write_str("the journal has another one that is confirmed"),
             Self::Runtime(error) => error.fmt(out),
@@ -102,6 +110,93 @@ impl<E: Into<RuntimeError>> From<E> for AdoptError {
     fn from(error: E) -> Self {
         Self::Runtime(error.into())
     }
+}
+
+/// Whether the block is the very Create that a session on `terms` makes for the
+/// party with these keys. An Alice of v1b makes none.
+pub(super) fn is_own_lock(
+    terms: &Terms,
+    keys: &Keystore,
+    block: &ObservedBlock,
+) -> Result<bool, RuntimeError> {
+    let leg = match (terms, keys.role()) {
+        (_, Role::Bob) => LegId::Short,
+        (Terms::V1a(_), Role::Alice) => LegId::Long,
+        (Terms::V1b(_), Role::Alice) => return Ok(false),
+    };
+    let (amount, token, data) = create_call(terms, leg)?;
+    let Some(shown) = json(block) else {
+        return Ok(false);
+    };
+    let is_ours = sender(block) == Some(keys.account().address())
+        && shown["toAddress"] == encode::address(&PTLC_CONTRACT).as_str()
+        && shown["tokenStandard"] == encode::token(&token).as_str()
+        && shown["amount"]
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .is_some_and(|shown| amount_from_u128(shown) == amount)
+        && block.data() == Some(data);
+    Ok(is_ours)
+}
+
+/// The newest block of Bob's account that is the Create of a session on `terms`,
+/// among its last 129. Nobody has to know its id then. `now` is the local clock:
+/// a node that is behind can show a lock, and not that there is none.
+pub fn find(
+    terms: &Terms,
+    keys: &Keystore,
+    node: &NomClient,
+    now: i64,
+) -> Result<Option<Hash>, AdoptError> {
+    if !keys_match(keys, terms, Role::Bob) {
+        return Err(RuntimeError::Keys.into());
+    }
+    nodes::check_nom(terms, node)?;
+    // Before the blocks: a node that catches up meanwhile shows old ones.
+    let head = i64::try_from(node.frontier_momentum()?.timestamp).unwrap_or(i64::MAX);
+    for block in own_blocks(node, &keys.account().address())?.iter().rev() {
+        if is_own_lock(terms, keys, block)? {
+            return Ok(Some(block.hash));
+        }
+    }
+    match nodes::follows(terms, head, now) {
+        true => Ok(None),
+        false => Err(RuntimeError::NomBehind.into()),
+    }
+}
+
+/// Whether a session on `terms` could take the Create `id` for its own: its
+/// bytes, and the time of the chain.
+pub fn examine(
+    terms: &Terms,
+    keys: &Keystore,
+    node: &NomClient,
+    id: &Hash,
+) -> Result<(Vec<u8>, i64), AdoptError> {
+    let head = node.frontier_momentum()?;
+    let block = node.account_block(id)?.ok_or(AdoptError::Unknown)?;
+    if !is_own_lock(terms, keys, &block)? {
+        return Err(AdoptError::AnotherOne);
+    }
+    let taken = block.confirmation.ok_or(AdoptError::Unknown)?;
+    if taken.confirmations < terms.confirmations() {
+        let (has, needs) = (taken.confirmations, terms.confirmations());
+        return Err(AdoptError::TooFresh(has, needs));
+    }
+    let expiry = match terms {
+        Terms::V1a(agreement) => agreement.short.expiry,
+        Terms::V1b(agreement) => agreement.nom.expiry,
+    };
+    if taken.momentum_timestamp >= expiry {
+        return Err(AdoptError::PaidBack);
+    }
+    if takes_back(keys, node, head.chain_id, id)? {
+        return Err(AdoptError::TakenBack);
+    }
+    Ok((
+        block.json.get().as_bytes().to_vec(),
+        i64::try_from(head.timestamp).unwrap_or(i64::MAX),
+    ))
 }
 
 /// Journal the Create `id`, which another copy of this session made, as Bob's own.
@@ -124,44 +219,15 @@ pub fn adopt(
     if journal.session().own_entry() == Some(*id) {
         return Err(AdoptError::Known);
     }
-    let head = node.frontier_momentum()?;
-    let block = node.account_block(id)?.ok_or(AdoptError::Unknown)?;
-    let (amount, token, data) = create_call(&terms, LegId::Short)?;
-    let shown = json(&block).ok_or(AdoptError::AnotherOne)?;
-    let is_ours = sender(&block) == Some(keys.account().address())
-        && shown["toAddress"] == encode::address(&PTLC_CONTRACT).as_str()
-        && shown["tokenStandard"] == encode::token(&token).as_str()
-        && shown["amount"]
-            .as_str()
-            .and_then(|text| text.parse().ok())
-            .is_some_and(|shown| amount_from_u128(shown) == amount)
-        && block.data() == Some(data);
-    if !is_ours {
-        return Err(AdoptError::AnotherOne);
-    }
-    let taken = block.confirmation.ok_or(AdoptError::Unknown)?;
-    if taken.confirmations < terms.confirmations() {
-        let (has, needs) = (taken.confirmations, terms.confirmations());
-        return Err(AdoptError::TooFresh(has, needs));
-    }
-    let expiry = match &terms {
-        Terms::V1a(agreement) => agreement.short.expiry,
-        Terms::V1b(agreement) => agreement.nom.expiry,
-    };
-    if taken.momentum_timestamp >= expiry {
-        return Err(AdoptError::PaidBack);
-    }
-    if takes_back(keys, node, head.chain_id, id)? {
-        return Err(AdoptError::TakenBack);
-    }
+    let (signed, chain_time) = examine(&terms, keys, node, id)?;
     let event = Event::Adopted {
         intent: Intent::CreateShort,
         hash: *id,
-        signed: block.json.get().as_bytes().to_vec(),
+        signed,
     };
     // Either clock may be wrong, and one that is ahead would close what is open
     // for good.
-    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX).min(now);
+    let time = chain_time.min(now);
     match journal.record(&event, time) {
         Ok(_) => Ok(()),
         Err(JournalError::Fault(_)) => Err(AdoptError::HasOne),

@@ -39,7 +39,6 @@ use crate::{
     nom::Hash,
 };
 
-const NAME: &str = "session-v1.journal";
 const MAGIC: &[u8] = b"PTLC-SWAP-SESSION-v1\0";
 const HEADER: usize = MAGIC.len() + 1 + 32;
 const FRAME_OVERHEAD: usize = 4 + 32;
@@ -475,7 +474,7 @@ fn existing(
     options: &OpenOptions,
 ) -> Result<(PathBuf, File, File), JournalError> {
     let (directory_path, directory) = private_directory(directory)?;
-    let path = directory_path.join(NAME);
+    let path = directory_path.join(SessionJournal::NAME);
     if !private_regular(&fs::symlink_metadata(&path)?) {
         return Err(JournalError::NotPrivate);
     }
@@ -530,6 +529,9 @@ pub struct SessionView {
 }
 
 impl SessionJournal {
+    /// The journal's file in the session directory.
+    pub const NAME: &str = "session-v1.journal";
+
     /// Start a session and its journal in an empty private directory, if the
     /// terms keep the rules for new ones.
     pub fn create(directory: &Path, role: Role, terms: Terms) -> Result<Self, JournalError> {
@@ -542,7 +544,7 @@ impl SessionJournal {
     pub(crate) fn begin(directory: &Path, role: Role, terms: Terms) -> Result<Self, JournalError> {
         let session = Session::new(role, terms).map_err(JournalError::Agreement)?;
         let (directory_path, directory) = private_directory(directory)?;
-        let path = directory_path.join(NAME);
+        let path = directory_path.join(SessionJournal::NAME);
         let file = private_file_options()
             .append(true)
             .create_new(true)

@@ -610,7 +610,7 @@ fn run_job(job: &Job, pair: (&str, &str), root: &Path) -> usize {
                 party.start(&mailbox_of(party.role));
             } else if matches!(party.outage, Some(Outage::Nom(_)))
                 && status.code() == Some(1)
-                && party.logs().contains("did not finish in time")
+                && party.logs().contains("the time of --for is over")
             {
                 job.check_outage(party, &mailbox);
                 party.outage = None;
@@ -711,7 +711,7 @@ fn profile_jobs(profile: Profile) -> Vec<Job> {
     };
     let refunded = [
         "long reclaimed, short not funded, done",
-        "long left open, short reclaimed, done",
+        "long not taken, short reclaimed, done",
     ];
     let mut jobs: Vec<Job> = Vec::new();
     for role in [Role::Alice, Role::Bob] {

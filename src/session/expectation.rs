@@ -118,11 +118,20 @@ impl std::fmt::Display for Mismatch {
         f.write_str(match self {
             Self::Profile => "the Offer is for the other profile",
             Self::Receive => "Bob would receive another token, or less than his limit",
-            Self::Fee => "the claim fee is outside Bob's range",
+            Self::Fee => {
+                "the claim fee is outside Bob's range, `fee_sat_at_least` to `fee_sat_at_most`"
+            }
             Self::Pay => "Bob would pay another token, or more than his limit",
-            Self::Lock => "Bob's funds could stay locked for longer than his limit",
+            Self::Lock => {
+                "Bob's funds could stay locked for longer than his limit, `lock_at_most`. Both \
+                 parties need the same --start-within and --confirm, and he has to write his \
+                 limits no earlier than she writes the terms"
+            }
             Self::Late => "the time for Bob to fund has already passed",
-            Self::Answer => "Bob could have less time than his limit to answer Alice's Unlock",
+            Self::Answer => {
+                "Bob could have less time than his limit, `answer_at_least`, to answer Alice's \
+                 Unlock. Both parties need the same --confirm"
+            }
             Self::Confirmations => {
                 "the agreement would need fewer NoM confirmations than his limit"
             }

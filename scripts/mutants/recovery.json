@@ -32,7 +32,7 @@
   {
    "id": "RY5 another account's Create",
    "file": "src/runtime/adopt.rs",
-   "old": "    let is_ours = sender(&block) == Some(keys.account().address())\n        && shown",
+   "old": "    let is_ours = sender(block) == Some(keys.account().address())\n        && shown",
    "new": "    let is_ours = shown"
   },
   {
@@ -98,13 +98,13 @@
   {
    "id": "RY16 the later of two clocks",
    "file": "src/runtime/adopt.rs",
-   "old": "unwrap_or(i64::MAX).min(now);",
-   "new": "unwrap_or(i64::MAX).max(now);"
+   "old": "let time = chain_time.min(now);",
+   "new": "let time = chain_time.max(now);"
   },
   {
    "id": "RY17 the local clock alone",
    "file": "src/runtime/adopt.rs",
-   "old": "    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX).min(now);\n",
+   "old": "    let time = chain_time.min(now);\n",
    "new": "    let time = now;\n"
   },
   {
@@ -446,8 +446,8 @@
   {
    "id": "RY75 the newest block left out",
    "file": "src/runtime/reclaim.rs",
-   "old": "        blocks.push(top);\n",
-   "new": ""
+   "old": "    blocks.push(top);\n    Ok(blocks)\n",
+   "new": "    Ok(blocks)\n"
   },
   {
    "id": "RY76 only the newest blocks looked at",
@@ -538,6 +538,66 @@
    "file": "src/session/journal.rs",
    "old": "            last: replayed.effects.last,\n",
    "new": "            last: 0,\n"
+  },
+  {
+   "id": "RY92 a Reclaim shown as something locked",
+   "file": "src/runtime/reclaim.rs",
+   "old": "shown[\"toAddress\"] != contract.as_str() || amount == 0",
+   "new": "shown[\"toAddress\"] != contract.as_str()"
+  },
+  {
+   "id": "RY93 nothing to have once the entry has left the contract",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            if sent.is_none_or(|sent| sent.paired().is_none()) {",
+   "new": "            if sent.is_none() {"
+  },
+  {
+   "id": "RY94 something to have for ever once it was paid back",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            if sent.is_none_or(|sent| sent.paired().is_none()) {",
+   "new": "            if true {"
+  },
+  {
+   "id": "RY95 a Create that was paid back shown as gone",
+   "file": "src/runtime/reclaim.rs",
+   "old": "for hash in sends.map(|block| &block.hash).chain([create]) {",
+   "new": "for hash in sends.map(|block| &block.hash) {"
+  },
+  {
+   "id": "RY96 a funding that only the wallet knows left out",
+   "file": "src/runtime/funding.rs",
+   "old": "    for txid in node.wallet_payments(&funding_address(&agreement)?)? {\n",
+   "new": "    for txid in Vec::<Hash>::new() {\n"
+  },
+  {
+   "id": "RY97 a lock of Bob found under any agreement",
+   "file": "src/runtime/adopt.rs",
+   "old": "        if is_own_lock(terms, keys, block)? {\n            return Ok(Some",
+   "new": "        if true {\n            return Ok(Some"
+  },
+  {
+   "id": "RY98 a lock that waits for its momentum shown as nothing",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(true);",
+   "new": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(false);"
+  },
+  {
+   "id": "RY99 no lock found at a node that is behind",
+   "file": "src/runtime/adopt.rs",
+   "old": "        false => Err(RuntimeError::NomBehind.into()),",
+   "new": "        false => Ok(None),"
+  },
+  {
+   "id": "RY100 only the newest of her payments looked at",
+   "file": "src/runtime/funding.rs",
+   "old": "            Err(spent @ RefundError::NotUnspent(_)) => _ = nothing.get_or_insert(spent),\n",
+   "new": "            Err(spent @ RefundError::NotUnspent(_)) => return Err(spent),\n"
+  },
+  {
+   "id": "RY101 the lock of another agreement taken for the session's",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                    Some(terms) => adopt::is_own_lock(terms, keys, block)?,",
+   "new": "                    Some(_) => true,"
   }
  ]
 }

@@ -13,7 +13,8 @@ session directory.
       its owner may read it. v1b also needs A, a P2TR address of the party's
       Bitcoin wallet.
   card
-      Print the card again.
+      Print the card again. It goes to the standard output, as all JSON does,
+      and what only the party itself needs to know to the standard error.
   terms --give SUM --get SUM NODES [PACE] [--fee-sat N]
       Alice: print the terms of a swap as JSON. A SUM is "2.5 ZNN", "30 QSR",
       "0.001 BTC" or "10 zts1...". In v1b, she gives the bitcoin.
@@ -21,7 +22,8 @@ session directory.
       Bob: print his own limits for the same swap as JSON, from what he gives
       and gets.
   offer --peer BOB_CARD --terms TERMS
-      Alice: start a session with the terms in the JSON file TERMS.
+      Alice: start a session with the terms in the JSON file TERMS. Each swap
+      needs new keys, so a directory takes one offer.
   accept --peer ALICE_CARD --expect LIMITS TRANSPORT [--wait S]
       Bob: wait up to S seconds (120) for Alice's offer, and start a session
       if it is within his own limits, the JSON file LIMITS.
@@ -33,21 +35,25 @@ session directory.
       works while run goes on.
   recheck NODES
       After a swap: check that what it relied on is still on both chains.
-  refund --funding TXID NODES [--fee-sat N]
-      Alice, v1b: take the bitcoin back by hand once the refund is valid, out
-      of a funding transaction that run does not know. That is so after her
-      wallet replaced the one that run made, for example with bumpfee. run
-      then says which TXID to give. Without --funding, it is run's own one.
-  reclaim --entry ID NODES
-      Take the tokens of a NoM entry back by hand once it has expired, and stay
-      until the account has them. For an entry that this session does not
-      know. ID is the hash of the block that made it, which run names. The
-      keys are enough, without a journal.
-  adopt --entry ID NODES
-      Bob, with an older copy of his directory and no newer one: take the NoM
-      entry that run names for this session's own, so that run goes on and can
-      still answer Alice. Never while a newer copy exists. If he has taken the
-      entry back since, it says so, and reclaim gets the tokens.
+  refund --bitcoin-rpc URL --bitcoin-cookie FILE [--bitcoin-wallet NAME]
+         [--funding TXID] [--terms TERMS --peer BOB_CARD] [--fee-sat N]
+      Alice, v1b: take the bitcoin back by hand once the refund is valid. It
+      takes run's own funding, or else what the wallet has paid, or TXID. That
+      one is needed after her wallet replaced the funding, for example with
+      bumpfee, and run says which it is. A directory without a journal needs
+      the two files of the offer as well.
+  reclaim --rpc URL [--entry ID]
+      Take the tokens of a NoM entry back by hand: wait until it has expired,
+      and stay until the account has them. It finds what the account has
+      locked. If that is more than one, name one with its ID, the hash of the
+      block that made it. The keys are enough, without a journal.
+  adopt --rpc URL [--entry ID] [--peer ALICE_CARD --expect LIMITS TRANSPORT]
+      Bob, with an older copy of his directory and no newer one: find what he
+      has locked, and take it for this session's own, so that run goes on and
+      can still answer Alice. Never while a newer copy exists. A copy with the
+      keys alone also needs what accept had. It waits up to --wait S seconds
+      (180) for the node and the lock. If he has taken the entry back since, it
+      says so, and reclaim gets the tokens.
   repair
       Take the damaged end off a journal that run refuses, and keep the damaged
       one beside it. run then goes on from what is left, as from an older copy.
@@ -61,8 +67,8 @@ NODES
   --rpc URL                The NoM node.
   --bitcoin-rpc URL        v1b: the Bitcoin node.
   --bitcoin-cookie FILE    v1b: that node's cookie file.
-  --bitcoin-wallet NAME    v1b: the party's wallet there. Alice funds from it,
-                           and a bump needs it.
+  --bitcoin-wallet NAME    v1b: the party's wallet there. Alice needs it to lock
+                           bitcoin, and both need it for a bump.
   --rpc-pin SHA256         For an https URL, in a build with the tls feature:
   --bitcoin-rpc-pin SHA256 the digest of the node's certificate (DER).
 
@@ -107,8 +113,9 @@ OPTIONS of run
 SEALED KEYS
 
   --passphrase-file P      keygen seals the keys with the first line of P, and
-                           card, offer, accept and run then need P too. Only
-                           its owner may read it.
+                           card, offer, accept, run, refund, reclaim and adopt
+                           then need P too. Only its owner may read it. Whoever
+                           loses P loses what the keys have locked.
 
 FOR TESTS
 

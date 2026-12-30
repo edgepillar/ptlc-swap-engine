@@ -53,7 +53,7 @@ use ptlc_swap_engine::{
     peer::envelope::Envelope,
     runtime::{
         Progress, Runtime, RuntimeError,
-        adopt::{AdoptError, adopt},
+        adopt::{AdoptError, adopt, find},
         keystore::{Keystore, random},
         mailbox::{Mailbox, Transport},
         recheck,
@@ -1313,6 +1313,12 @@ fn bob_answers_after_he_has_adopted_his_lock() {
     assert!(matches!(&refused, RuntimeError::OlderCopy(named) if *named == block));
 
     let keys = Keystore::open(&swap.bob_directory).unwrap();
+    // The node shows it among his blocks, so nobody has to know its id.
+    let terms = Terms::V1a(swap.agreement.clone());
+    assert_eq!(
+        find(&terms, &keys, &client(), unix_now()).unwrap(),
+        Some(entry)
+    );
     loop {
         let mut journal = SessionJournal::open(&swap.bob_directory).unwrap();
         match adopt(&mut journal, &keys, &client(), &entry, unix_now()) {

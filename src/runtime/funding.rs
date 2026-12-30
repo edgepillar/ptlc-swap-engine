@@ -74,9 +74,10 @@ impl fmt::Display for RefundError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAlice => out.write_str("only Alice of a v1b swap can refund bitcoin"),
-            Self::NoFunding => {
-                out.write_str("this session has funded nothing, and --funding names no transaction")
-            }
+            Self::NoFunding => out.write_str(
+                "neither the session nor the last 1,000 entries of the wallet have a funding \
+                     of this swap, and --funding names none",
+            ),
             Self::Unknown(txid) => write!(
                 out,
                 "neither the node nor the wallet knows transaction {}",
@@ -84,12 +85,14 @@ impl fmt::Display for RefundError {
             ),
             Self::NotThisSwap(txid) => write!(
                 out,
-                "transaction {} does not pay this swap's output",
+                "transaction {} does not pay this swap's output. If you gave the terms and the card, \
+                 they may be of another swap",
                 txid_text(txid)
             ),
             Self::NotUnspent(txid) => write!(
                 out,
-                "no block has the output of {} unspent: it is not confirmed yet, or it was spent",
+                "no block has the output of {} unspent: it is not confirmed yet, or it was spent, by \
+                 Bob or by an earlier refund",
                 txid_text(txid)
             ),
             Self::TooEarly(locktime, median) => write!(
@@ -115,7 +118,8 @@ impl<E: Into<RuntimeError>> From<E> for RefundError {
 }
 
 /// Pay the swap's bitcoin back to Alice, out of `funding` or, without one,
-/// out of her session's own funding. If more than one output is locked there,
+/// out of her session's own funding, or that which her wallet has paid if the
+/// session knows none. If more than one output is locked there,
 /// it is the largest that is left. The refund pays `fee_sat`, or what the
 /// agreement says. Returns its txid. A later call with a higher fee replaces
 /// it while it waits.
@@ -129,37 +133,60 @@ pub fn refund_by_hand(
     funding: Option<Hash>,
     fee_sat: Option<u64>,
 ) -> Result<Hash, RefundError> {
-    use bitcoin::hashes::Hash as _;
     let terms = session.terms();
-    let Terms::V1b(mut agreement) = terms.clone() else {
+    let Terms::V1b(agreement) = terms.clone() else {
         return Err(RefundError::NotAlice);
     };
     if session.role() != crate::session::Role::Alice {
         return Err(RefundError::NotAlice);
     }
     nodes::check_bitcoin(&terms, Some(node), false)?;
-    let bytes = match funding {
-        Some(txid) => match node.raw_transaction(&txid)? {
+    let known = match funding {
+        Some(txid) => Some(match node.raw_transaction(&txid)? {
             Some(bytes) => bytes,
             None => node
                 .wallet_transaction(&txid)
                 .ok()
                 .flatten()
                 .ok_or(RefundError::Unknown(txid))?,
-        },
-        None => session
-            .bitcoin_funding()
-            .ok_or(RefundError::NoFunding)?
-            .to_vec(),
+        }),
+        None => session.bitcoin_funding().map(<[u8]>::to_vec),
     };
-    let txid = deserialize::<Transaction>(&bytes)
+    if let Some(bytes) = known {
+        return refund_out_of(&bytes, agreement, keys, node, fee_sat);
+    }
+    // An older copy does not know it, and the wallet that paid it does. That can
+    // have paid more than once, if another copy did not know of the first.
+    let mut nothing = None;
+    for txid in node.wallet_payments(&funding_address(&agreement)?)? {
+        let bytes = node.wallet_transaction(&txid)?;
+        let bytes = bytes.ok_or(RefundError::Unknown(txid))?;
+        match refund_out_of(&bytes, agreement.clone(), keys, node, fee_sat) {
+            Err(spent @ RefundError::NotUnspent(_)) => _ = nothing.get_or_insert(spent),
+            done => return done,
+        }
+    }
+    // The newest, which may only wait for its block.
+    Err(nothing.unwrap_or(RefundError::NoFunding))
+}
+
+/// The same out of the outputs of this one transaction.
+fn refund_out_of(
+    bytes: &[u8],
+    mut agreement: BitcoinAgreement,
+    keys: &Keystore,
+    node: &BitcoinClient,
+    fee_sat: Option<u64>,
+) -> Result<Hash, RefundError> {
+    use bitcoin::hashes::Hash as _;
+    let txid = deserialize::<Transaction>(bytes)
         .map_err(|_| RuntimeError::BitcoinTransaction(BitcoinError::Funding))?
         .compute_txid()
         .to_byte_array();
     // Whatever is locked there is hers: her wallet may have put another
     // amount in the funding's place, or more of its coins than a message to
     // Bob could hold.
-    let outputs = v1b::locked_outputs(&agreement, &bytes);
+    let outputs = v1b::locked_outputs(&agreement, bytes);
     if outputs.is_empty() {
         return Err(RefundError::NotThisSwap(txid));
     }
@@ -185,7 +212,7 @@ pub fn refund_by_hand(
     }
     let refund = v1b::sign_refund_of(
         &agreement,
-        &bytes,
+        bytes,
         &OutPoint::new(Txid::from_byte_array(txid), vout),
         keys.bitcoin_secret(),
         &keystore::random()?,

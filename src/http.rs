@@ -48,7 +48,10 @@ pub enum HttpError {
 impl fmt::Display for HttpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Url => f.write_str("unsupported HTTP endpoint"),
+            Self::Url => f.write_str(
+                "it is no URL of a node: write it as http://HOST:PORT, such as \
+                 http://127.0.0.1:35997",
+            ),
             Self::Header => f.write_str("invalid request header"),
             Self::Connect(error) => write!(f, "connection failed: {error}"),
             Self::Io(error) => write!(f, "transfer failed: {error}"),

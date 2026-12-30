@@ -233,17 +233,17 @@ pub fn limits((give, get): (Sum, Sum), pace: Pace, fee_sat: u64) -> Result<Value
             limits["receive"] = json!({"token": hex(&token), "amount": amount.to_string()});
         }
         Sum::Bitcoin(amount_sat) => {
-            // His claim's fee comes out of the bitcoin. One sat per vbyte
-            // passes every node's default relay floor.
-            let most = fee_sat.saturating_mul(2);
+            // His claim's fee comes out of the bitcoin, so he takes none that
+            // is higher than what he was told. One sat per vbyte passes every
+            // node's default relay floor.
             let receive = amount_sat
-                .checked_sub(most)
+                .checked_sub(fee_sat)
                 .filter(|sat| *sat > 0)
                 .ok_or("the bitcoin does not cover the fee")?;
             limits["profile"] = "v1b".into();
             limits["receive_sat"] = receive.into();
             limits["fee_sat_at_least"] = fee_sat.min(v1b::CLAIM_VSIZE).into();
-            limits["fee_sat_at_most"] = most.into();
+            limits["fee_sat_at_most"] = fee_sat.into();
             limits["bitcoin_confirmations_at_least"] = pace.depth.1.into();
         }
     }
@@ -354,7 +354,7 @@ mod tests {
         assert!(terms((coins, tokens), pace, 1_000, nom, btc, 0).is_ok());
         assert!(limits((coins, tokens), pace, 1_000).is_err());
         assert!(limits((tokens, coins), pace, 1_000).is_ok());
-        assert!(limits((tokens, coins), pace, 50_000).is_err());
-        assert!(limits((tokens, coins), pace, 49_999).is_ok());
+        assert!(limits((tokens, coins), pace, 100_000).is_err());
+        assert!(limits((tokens, coins), pace, 99_999).is_ok());
     }
 }

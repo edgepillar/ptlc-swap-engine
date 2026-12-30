@@ -19,7 +19,7 @@ impl fmt::Display for LegEnd {
         out.write_str(match self {
             Self::NotFunded => "not funded",
             Self::Open => "open",
-            Self::LeftOpen => "left open",
+            Self::LeftOpen => "not taken",
             Self::Redeemed => "redeemed",
             Self::Reclaimed => "reclaimed",
         })
@@ -199,7 +199,7 @@ fn step(action: &Action, actions: &[Action]) -> Option<String> {
                 "tells the peer about the short entry".to_owned()
             }
             Draft::BtcFunded => "tells the peer about the Bitcoin funding".to_owned(),
-            Draft::Abort { reason } => format!("tells the peer that it gives up ({reason:?})"),
+            Draft::Abort { reason } => format!("tells the peer that it gives up: {reason}"),
         },
         Action::Publish(publish) => {
             format!(
@@ -288,7 +288,7 @@ pub fn utc(at: i64) -> String {
 }
 
 /// How far `at` is from `now`, in its two largest units.
-pub(super) fn distance(at: i64, now: i64) -> String {
+pub fn away(at: i64, now: i64) -> String {
     let seconds = at.abs_diff(now);
     let (minutes, hours, days) = (seconds / 60, seconds / 3_600, seconds / 86_400);
     let length = if days > 0 {
@@ -309,7 +309,7 @@ pub(super) fn distance(at: i64, now: i64) -> String {
 
 fn bound(time: &Time, now: i64) -> String {
     let (name, at) = (name(time.intent), utc(time.at));
-    let away = distance(time.at, now);
+    let away = away(time.at, now);
     match time.bound {
         Bound::StartsBefore => format!("{name} goes out before {at} ({away}), or not at all"),
         Bound::ConfirmedBefore => format!("{name} has to be confirmed before {at} ({away})"),
@@ -317,7 +317,7 @@ fn bound(time: &Time, now: i64) -> String {
             format!("{name} should be confirmed before {at} ({away}): then the peer may refund")
         }
         Bound::From => {
-            format!("{name} goes out from {at} on ({away}), if the entry is still there")
+            format!("{name} goes out from {at} on ({away}), unless the peer has taken the entry")
         }
         // The median time follows the blocks, not this clock.
         Bound::FromMedianTime => format!(
@@ -332,6 +332,24 @@ pub const LOSS: &str = "the peer took what this party had locked, and this party
                         peer's leg. If someone else unlocked that for it, the payout is in its \
                         account";
 
+/// What it means that no process runs the session, whose next steps are bound by
+/// `times`. Whoever looks may think that a stopped program does no harm.
+fn stopped(at_stake: bool, times: &[Time], now: i64) -> String {
+    if !at_stake {
+        return "no process holds this session: nothing goes on until `run` starts".to_owned();
+    }
+    let ends = |time: &&Time| matches!(time.bound, Bound::ConfirmedBefore | Bound::BeforeRefund);
+    let why = match times.iter().find(ends) {
+        Some(time) => format!(
+            "after {} ({}), the peer can have both legs",
+            utc(time.at),
+            away(time.at, now)
+        ),
+        None => "nothing goes on until it runs".to_owned(),
+    };
+    format!("STOPPED, with funds at stake. Start `run` now: {why}")
+}
+
 /// The session of `view` at time `now`, one fact per line.
 pub fn report(view: &SessionView, now: i64) -> String {
     // The runtime starts every round with this tick. It is never refused.
@@ -339,6 +357,9 @@ pub fn report(view: &SessionView, now: i64) -> String {
     let _ = session.apply(&Event::Tick, now);
     let (summary, actions) = (session.summary(), session.actions());
     let sends = &view.prepared_sends;
+    let times = times(&session, sends);
+    let locks = [Intent::CreateLong, Intent::CreateShort, Intent::FundBitcoin];
+    let locked = sends.iter().any(|send| locks.contains(&send.intent));
 
     let mut lines = vec![format!(
         "{:?}: {summary} (agreement {})",
@@ -348,10 +369,7 @@ pub fn report(view: &SessionView, now: i64) -> String {
     match (view.held, summary.done) {
         (true, _) => lines.push("  run:  a process holds this session".to_owned()),
         (false, false) => {
-            lines.push(
-                "  run:  no process holds this session: nothing goes on until `run` starts"
-                    .to_owned(),
-            );
+            lines.push(format!("  run:  {}", stopped(locked, &times, now)));
         }
         (false, true) => {}
     }
@@ -362,7 +380,6 @@ pub fn report(view: &SessionView, now: i64) -> String {
     lines.extend(next.map(|step| format!("  next: {step}")));
     let signed = sends.iter().map(|send| sent(send, &summary, &actions));
     lines.extend(signed.map(|send| format!("  sent: {send}")));
-    let times = times(&session, sends);
     lines.extend(
         times
             .iter()

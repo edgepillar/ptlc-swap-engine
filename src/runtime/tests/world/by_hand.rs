@@ -13,7 +13,11 @@ use crate::{
         block::Template,
         client::NomError,
     },
-    runtime::reclaim::{ReclaimError, Step, reclaim_by_hand},
+    runtime::{
+        create_call,
+        reclaim::{Open, ReclaimError, Step, open_entries, reclaim_by_hand},
+    },
+    session::LegId,
 };
 
 /// A party that has nothing left but its keys, at its own node.
@@ -91,6 +95,12 @@ impl ByHand {
         reclaim_by_hand(None, &self.keys, &self.node, id)
     }
 
+    /// The entries that the account finds without an id.
+    fn open(&self) -> Vec<Hash> {
+        let open = open_entries(&self.keys, &self.node, None).unwrap();
+        open.iter().map(|entry| entry.id).collect()
+    }
+
     /// What each step came to until the account has the tokens, ten seconds
     /// apart. A node that does not answer is asked again. It refuses nothing.
     fn to_the_end(&self) -> Vec<Step> {
@@ -155,6 +165,71 @@ fn an_entry_is_taken_back_by_hand() {
         let had = blocks(&party.run, role);
         assert_eq!(party.step().unwrap(), Step::Done);
         assert_eq!(blocks(&party.run, role), had);
+    }
+}
+
+/// Nobody has to know the id. The account shows what it has locked, for as long
+/// as something of it can be had, and nothing else that it has done.
+#[test]
+fn an_account_shows_what_it_can_take_back() {
+    for (role, v1b) in NOM_LOCKS {
+        let party = ByHand::new(v1b, role);
+        let context = format!("{role:?} {v1b}");
+        let terms = party.run.world.borrow().plan.terms.clone();
+        let leg = match role {
+            Role::Alice => LegId::Long,
+            Role::Bob => LegId::Short,
+        };
+        let (_, token, _) = create_call(&terms, leg).unwrap();
+        let [znn, qsr] = party.change();
+        let open = open_entries(&party.keys, &party.node, None).unwrap();
+        let [
+            Open {
+                id, amount, made, ..
+            },
+        ] = open[..]
+        else {
+            panic!("{context}: {open:?}");
+        };
+        assert_eq!((id, open[0].token), (party.entry, token), "{context}");
+        assert_eq!(-i128::try_from(amount).unwrap(), znn + qsr, "{context}");
+        assert!(made.unwrap() <= party.time(), "{context}");
+        assert!(!open[0].agreed, "{context}");
+        // A second one comes before it, and none of another contract does. It
+        // counts from the moment at which the node has it.
+        let other = party.locks(party.time() + 6_000, party.account, false);
+        let mut elsewhere = PTLC_CONTRACT;
+        elsewhere[19] ^= 1;
+        party.other(elsewhere, 5, abi::reclaim(&party.entry));
+        assert_eq!(party.open(), [other, party.entry], "{context}");
+        let waits = open_entries(&party.keys, &party.node, Some(&terms)).unwrap();
+        assert_eq!(waits[0].made, None, "{context}");
+        party.pass(30);
+        // The session's own lock is told from any other.
+        let open = open_entries(&party.keys, &party.node, Some(&terms)).unwrap();
+        let agreed: Vec<_> = open.iter().map(|entry| (entry.id, entry.agreed)).collect();
+        let both = [(other, false), (party.entry, true)];
+        assert_eq!(agreed, both, "{context}");
+        // The entry leaves the contract with the Reclaim. It counts until the
+        // account has received what that paid.
+        party.pass_the_expiry();
+        let (mut steps, mut passes) = (0, 0);
+        loop {
+            passes += 1;
+            assert!(passes < 60, "{context}: it never ends");
+            let open = party.open();
+            let step = party.step().unwrap();
+            match step {
+                Step::Done => break assert_eq!(open, [other], "{context}"),
+                Step::Reclaims(_) | Step::Receives(_) => {
+                    assert_eq!(open, [other, party.entry], "{context} {step:?}");
+                    steps += 1;
+                }
+                Step::Waits => assert!(open.contains(&other), "{context}"),
+            }
+            party.pass(10);
+        }
+        assert_eq!(steps, 2, "{context}");
     }
 }
 
@@ -331,6 +406,7 @@ fn a_create_that_came_too_late_is_collected() {
     let late = party.other(PTLC_CONTRACT, 5, call);
     let step = || reclaim_by_hand(None, &party.keys, &party.node, &late);
     assert!(matches!(step(), Ok(Step::Waits)));
+    assert_eq!(party.open(), [late, party.entry]);
     let mut steps = Vec::new();
     while steps.last() != Some(&Step::Done) {
         assert!(steps.len() < 60, "{steps:?}");
@@ -339,6 +415,7 @@ fn a_create_that_came_too_late_is_collected() {
     }
     assert_eq!(sent(&steps), (0, 1), "{steps:?}");
     assert_eq!(party.change(), had);
+    assert_eq!(party.open(), [party.entry]);
 }
 
 /// A node that is behind has not heard of the Create. That does not mean that
