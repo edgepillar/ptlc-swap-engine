@@ -111,6 +111,12 @@
    "file": "src/session/message.rs",
    "old": "#[serde(tag = \"kind\", rename_all = \"snake_case\", deny_unknown_fields)]",
    "new": "#[serde(tag = \"kind\", rename_all = \"snake_case\")]"
+  },
+  {
+   "id": "M19 an Accept with more in it",
+   "file": "src/session/message.rs",
+   "old": "    Accept {},\n",
+   "new": "    Accept,\n"
   }
  ]
 }

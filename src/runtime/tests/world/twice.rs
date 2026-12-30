@@ -219,7 +219,7 @@ impl Second {
             let (entry_id, pre_signature) = (id, pre);
             match self.role {
                 Role::Alice => {
-                    self.peer_says(0, Body::Accept);
+                    self.peer_says(0, Body::Accept {});
                     self.peer_says(
                         1,
                         Body::ShortFunded {

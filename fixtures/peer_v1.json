@@ -1,0 +1,1587 @@
+{
+  "about": "Examples for docs/PROTOCOL.md. All keys and values are synthetic: the identifiers of entries are not the hashes of any blocks.",
+  "accepted_agreements": [
+    {
+      "changes": {
+        "confirmations": 6
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "confirmations": 1000
+      },
+      "new_only": true,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "long.expiry": 1099511627776
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "long.expiry": 50360
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "timing.confirm": 20
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "timing.skew": 0
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "timing.alice_window": 91
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "timing.alice_window": 31536000
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "timing.bob_window": 31
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "long.amount": "1"
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "long.amount": "340282366920938463463374607431768211455"
+      },
+      "new_only": false,
+      "profile": "v1a"
+    },
+    {
+      "changes": {
+        "bitcoin.amount_sat": 1330
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.amount_sat": 2100000000000000
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.fee_sat": 1
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.fee_sat": 99670
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.locktime": 500000000,
+        "nom.expiry": 1000
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.locktime": 1800001860
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.locktime": 4294967295
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.locktime": 1800009060,
+        "bitcoin.network": "signet"
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.confirmations": 1
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "bitcoin.confirmations": 100
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "timing.btc_window": 31
+      },
+      "new_only": false,
+      "profile": "v1b"
+    },
+    {
+      "changes": {
+        "timing.btc_window": 3540
+      },
+      "new_only": false,
+      "profile": "v1b"
+    }
+  ],
+  "refused_agreements": [
+    {
+      "changes": {
+        "version": 3
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "version"
+    },
+    {
+      "changes": {
+        "version": 1
+      },
+      "new_only": true,
+      "profile": "v1a",
+      "why": "first version"
+    },
+    {
+      "changes": {
+        "version": 0
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "version"
+    },
+    {
+      "changes": {
+        "session": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "session"
+    },
+    {
+      "changes": {
+        "chain_id": 0
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "chain"
+    },
+    {
+      "changes": {
+        "genesis": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "chain"
+    },
+    {
+      "changes": {
+        "confirmations": 0
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "confirmations"
+    },
+    {
+      "changes": {
+        "confirmations": 1001
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "confirmations"
+    },
+    {
+      "changes": {
+        "confirmations": 7
+      },
+      "new_only": true,
+      "profile": "v1a",
+      "why": "confirm"
+    },
+    {
+      "changes": {
+        "timing.confirm": 19
+      },
+      "new_only": true,
+      "profile": "v1a",
+      "why": "confirm"
+    },
+    {
+      "changes": {
+        "alice.account": "0000000000000000000000000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "account"
+    },
+    {
+      "changes": {
+        "alice.account": "0101010101010101010101010101010101010101"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "account"
+    },
+    {
+      "changes": {
+        "bob.account": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "account"
+    },
+    {
+      "changes": {
+        "alice.identity": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "identity"
+    },
+    {
+      "changes": {
+        "alice.identity": "0200000000000000000000000000000000000000000000000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "identity"
+    },
+    {
+      "changes": {
+        "alice.identity": "0100000000000000000000000000000000000000000000000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "identity"
+    },
+    {
+      "changes": {
+        "bob.identity": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "identity"
+    },
+    {
+      "changes": {
+        "adaptor": "04eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "point"
+    },
+    {
+      "changes": {
+        "adaptor": "020000000000000000000000000000000000000000000000000000000000000005"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "point"
+    },
+    {
+      "changes": {
+        "long.lock_key": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "point"
+    },
+    {
+      "changes": {
+        "short.lock_key": "6930f46dd0b16d866d59d1054aa63298b357499cd1862ef16f3f55f1cafceb82"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "lock keys"
+    },
+    {
+      "changes": {
+        "long.token": "00000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "token"
+    },
+    {
+      "changes": {
+        "short.amount": "0"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "amount"
+    },
+    {
+      "changes": {
+        "short.expiry": 0
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "expiry"
+    },
+    {
+      "changes": {
+        "long.expiry": 1099511627777
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "expiry"
+    },
+    {
+      "changes": {
+        "long.expiry": 50359
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "time to answer"
+    },
+    {
+      "changes": {
+        "timing.confirm": 0
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "timing"
+    },
+    {
+      "changes": {
+        "timing.alice_window": 90
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "timing"
+    },
+    {
+      "changes": {
+        "timing.alice_window": 31536001
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "timing"
+    },
+    {
+      "changes": {
+        "timing.bob_window": 30
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "timing"
+    },
+    {
+      "changes": {
+        "long.amount": 150000000
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "long.amount": "0150000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "long.amount": "+150000000"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "long.amount": "340282366920938463463374607431768211456"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "chain_id": 3.0
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "genesis": "0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "genesis": "07070707070707070707070707070707070707070707070707070707070707"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "unknown": 1
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "long.unknown": 1
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "long.token": null
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "timing": null
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "profile": "v1b"
+      },
+      "new_only": false,
+      "profile": "v1a",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "version": 2
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "version"
+    },
+    {
+      "changes": {
+        "nom.amount": "0"
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "amount"
+    },
+    {
+      "changes": {
+        "nom.expiry": 0
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "expiry"
+    },
+    {
+      "changes": {
+        "bitcoin.network": "mainnet"
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "form"
+    },
+    {
+      "changes": {
+        "bitcoin.genesis": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "chain"
+    },
+    {
+      "changes": {
+        "bitcoin.bob_key": "8ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951"
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "signing keys"
+    },
+    {
+      "changes": {
+        "bitcoin.alice_key": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "point"
+    },
+    {
+      "changes": {
+        "bitcoin.bob_output_key": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "point"
+    },
+    {
+      "changes": {
+        "bitcoin.bob_output_key": "16c3addc998c196f2b00d35823f612365f932d438d64cba6a26868899aa18489"
+      },
+      "new_only": true,
+      "profile": "v1b",
+      "why": "own output"
+    },
+    {
+      "changes": {
+        "bitcoin.alice_output_key": "16c3addc998c196f2b00d35823f612365f932d438d64cba6a26868899aa18489"
+      },
+      "new_only": true,
+      "profile": "v1b",
+      "why": "own output"
+    },
+    {
+      "changes": {
+        "bitcoin.amount_sat": 1329
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "fee"
+    },
+    {
+      "changes": {
+        "bitcoin.fee_sat": 0
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "fee"
+    },
+    {
+      "changes": {
+        "bitcoin.fee_sat": 99671
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "fee"
+    },
+    {
+      "changes": {
+        "bitcoin.fee_sat": 100001
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "fee"
+    },
+    {
+      "changes": {
+        "bitcoin.amount_sat": 2100000000000001
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "amount"
+    },
+    {
+      "changes": {
+        "bitcoin.locktime": 499999999,
+        "nom.expiry": 1000
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "locktime"
+    },
+    {
+      "changes": {
+        "bitcoin.confirmations": 0
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "confirmations"
+    },
+    {
+      "changes": {
+        "bitcoin.confirmations": 101
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "confirmations"
+    },
+    {
+      "changes": {
+        "timing.btc_confirm": 0
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "timing"
+    },
+    {
+      "changes": {
+        "timing.btc_confirm": 31536001
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "timing"
+    },
+    {
+      "changes": {
+        "timing.btc_window": 30
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "timing"
+    },
+    {
+      "changes": {
+        "timing.btc_window": 3541
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "time to answer"
+    },
+    {
+      "changes": {
+        "bitcoin.locktime": 1800001859
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "time to answer"
+    },
+    {
+      "changes": {
+        "bitcoin.locktime": 1800009059,
+        "bitcoin.network": "signet"
+      },
+      "new_only": false,
+      "profile": "v1b",
+      "why": "time to answer"
+    }
+  ],
+  "refused_envelopes": [
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "6a217130e48f85b99b3608473417765c504b23a8485a8bc62c8128d676723a5f0184d4bb0936c3eda35f9519bc108d8ea909854f6ddcafbd2471973fbb9ef708",
+        "version": 2
+      },
+      "from": "bob",
+      "why": "another version"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "0606060606060606060606060606060606060606060606060606060606060606",
+        "signature": "b93ca0e3a4196e2a66c96fcb0a6524091d4ab24ff4a541e7ef34e1f2f34ba6a4716e199a055ab8a576024cb5a48c51f3204b90f50b7a6ed3d7efaae64de99c0c",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "another session"
+    },
+    {
+      "envelope": {
+        "agreement": "0606060606060606060606060606060606060606060606060606060606060606",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "d59d730471fce7c9bf173fee5197f8937c1cc55d27e0a377ed134015c822ee515d905aaceb7fb7a5776482a9d2def47c0fddad20b8bca7a54a75d1d5755eb60b",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "another agreement"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "ec3d52636987a973544baa21959a6a96d0293f3af3e99ff2cf04214432eb1d0659e3b7ad16ed1130b1e580246d169d3e9b3b758f757f66af63a49d06df3f1301",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "the receiver's own"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "bc7c55d206475961ff91300c88290ab9ec9f3716b31c977b667114cfdee516a9852e348d3526d46710215a16180c25420dd6e7130cc5bfec76eb8a1fe97e4305",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "someone else's"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "agreement": {
+            "adaptor": "02eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619",
+            "alice": {
+              "account": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "identity": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+            },
+            "bob": {
+              "account": "00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "identity": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+            },
+            "chain_id": 3,
+            "confirmations": 2,
+            "genesis": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+            "long": {
+              "amount": "150000000",
+              "expiry": 100000,
+              "lock_key": "6930f46dd0b16d866d59d1054aa63298b357499cd1862ef16f3f55f1cafceb82",
+              "token": "14e66318c6318c6318c6"
+            },
+            "profile": "v1a",
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "short": {
+              "amount": "2000000000",
+              "expiry": 50000,
+              "lock_key": "90999dbbf43034bffb1dd53eac1eb4c33a4ea1c4f48ba585cfde3830840f0555",
+              "token": "04066318c6318c6318c6"
+            },
+            "timing": {
+              "alice_window": 600,
+              "bob_window": 300,
+              "confirm": 60,
+              "skew": 30
+            },
+            "version": 2
+          },
+          "kind": "offer"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "569aacb3bb6933c2f36fb14474da2cf751b3eabfb6bb2b8a6c46c61f7447e48bba28c4046b7f471db58d3cf2ebcff15050f7b9a0c1b1332d9c28d2a00f05a203",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "an offer from Bob"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "agreement": {
+            "adaptor": "02eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619",
+            "alice": {
+              "account": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "identity": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+            },
+            "bob": {
+              "account": "00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "identity": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+            },
+            "chain_id": 3,
+            "confirmations": 2,
+            "genesis": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+            "long": {
+              "amount": "150000001",
+              "expiry": 100000,
+              "lock_key": "6930f46dd0b16d866d59d1054aa63298b357499cd1862ef16f3f55f1cafceb82",
+              "token": "14e66318c6318c6318c6"
+            },
+            "profile": "v1a",
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "short": {
+              "amount": "2000000000",
+              "expiry": 50000,
+              "lock_key": "90999dbbf43034bffb1dd53eac1eb4c33a4ea1c4f48ba585cfde3830840f0555",
+              "token": "04066318c6318c6318c6"
+            },
+            "timing": {
+              "alice_window": 600,
+              "bob_window": 300,
+              "confirm": 60,
+              "skew": 30
+            },
+            "version": 2
+          },
+          "kind": "offer"
+        },
+        "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "de45e6c685b7b3065a93c173c99069fbc6104b11cadcff472d9c67526a2e0e7f6d0bdccaff64186d923601ad8aa0ed06b9c1ef7d20c4f6b54dae050d75626402",
+        "version": 1
+      },
+      "from": "alice",
+      "why": "an offer of other terms"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "entry_id": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e01",
+          "kind": "long_funded",
+          "pre_signature": "02f4d0ab366308e40946ad0e450d6a08bc36679b27f78ce55bfe29722d02900d44e4fa6ffff6c9d60dbcf6e648d9915ca9aa9bc70aaa7b0d7607b9f1215f5eb9a2"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "66a9a6c0e8c8d4d62f28b2de7702b6a2dd5206f9ad03741c2b7f949cf36efe9f19e14794c3e7f25a6fea05ceb4103c5ade533faa031869a93ae5c3fd91330b08",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "Alice's message from Bob"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "ec3d52636987a973544baa21959a6a96d0293f3af3e99ff2cf04214432eb1d0659e3b7ad16ed1130b1e580246d169d3e9b3b758f757f66af63a49d06df3f1301",
+        "version": 1
+      },
+      "from": "alice",
+      "why": "Bob's message from Alice"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "entry_id": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e01",
+          "kind": "nom_funded"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "8089f2ed07197998272ce428cce16249641fca82f2deb2ac2db1041cf2209a37048a8578940e040e1d97560ccf5a4580f8d1befdbe52cecc4354c02519dc060d",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "a message of the other profile"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 1,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "another sequence number"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "abort",
+          "reason": "timing"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "another message"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f00",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "a changed signature"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331ae375cc5bb775d0ebbfcf5f8b0108c1d10efe4fa5d10df6bd52d5a1dadfe57f15",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "a scalar that is not reduced"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+        "unknown": 1,
+        "version": 1
+      },
+      "from": "bob",
+      "why": "an unknown field"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept",
+          "unknown": 1
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "an unknown field in the message"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "a short session"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135B9D89223013A009C024550868EBDF10FE399A7063547386BE3922DD331AF6A1D6FE9C12BE93E93268E8220EE2BC0EFE4FA5D10DF6BD52D5A1DADFE57F05",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "uppercase digits"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "accept"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "a missing field"
+    },
+    {
+      "envelope": {
+        "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+        "body": {
+          "kind": "greeting"
+        },
+        "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "sequence": 0,
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+        "version": 1
+      },
+      "from": "bob",
+      "why": "an unknown message"
+    }
+  ],
+  "swaps": [
+    {
+      "agreement": {
+        "adaptor": "02eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619",
+        "alice": {
+          "account": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "identity": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+        },
+        "bob": {
+          "account": "00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "identity": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+        },
+        "chain_id": 3,
+        "confirmations": 2,
+        "genesis": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "long": {
+          "amount": "150000000",
+          "expiry": 100000,
+          "lock_key": "6930f46dd0b16d866d59d1054aa63298b357499cd1862ef16f3f55f1cafceb82",
+          "token": "14e66318c6318c6318c6"
+        },
+        "profile": "v1a",
+        "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "short": {
+          "amount": "2000000000",
+          "expiry": 50000,
+          "lock_key": "90999dbbf43034bffb1dd53eac1eb4c33a4ea1c4f48ba585cfde3830840f0555",
+          "token": "04066318c6318c6318c6"
+        },
+        "timing": {
+          "alice_window": 600,
+          "bob_window": 300,
+          "confirm": 60,
+          "skew": 30
+        },
+        "version": 2
+      },
+      "digest": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+      "encoding": "0201000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0000000000000003202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000000000000002d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c977873700a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f000b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b202eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f28368661914e66318c6318c6318c600000000000000000000000008f0d1806930f46dd0b16d866d59d1054aa63298b357499cd1862ef16f3f55f1cafceb8200000000000186a004066318c6318c6318c60000000000000000000000007735940090999dbbf43034bffb1dd53eac1eb4c33a4ea1c4f48ba585cfde3830840f0555000000000000c350000000000000003c000000000000001e0000000000000258000000000000012c",
+      "entries": [
+        {
+          "create": "22cec8ee00000000000000000000000000000000000000000000000000000000000186a00000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b200000000000000000000000000000000000000000000000000000000000000200d802bc25a313cf0452ff24f1d33267944fa495d2dac62855f207dbc9ee15273",
+          "id": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e01",
+          "leg": "long",
+          "lock": "0d802bc25a313cf0452ff24f1d33267944fa495d2dac62855f207dbc9ee15273",
+          "message": "66d424c35890a6e6d02fe9b96cd09b6d9c644a35f5d7d3f73139208b918c25e6",
+          "signature": "f4d0ab366308e40946ad0e450d6a08bc36679b27f78ce55bfe29722d02900d44263bb141380b174efe38278a1ad29dec312e2b653c73ae7b8928d3d5d069b9a2",
+          "unlock": "d33791d3404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e0100000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000040f4d0ab366308e40946ad0e450d6a08bc36679b27f78ce55bfe29722d02900d44263bb141380b174efe38278a1ad29dec312e2b653c73ae7b8928d3d5d069b9a2"
+        },
+        {
+          "create": "22cec8ee000000000000000000000000000000000000000000000000000000000000c3500000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100000000000000000000000000000000000000000000000000000000000000205d5c172b908db0806e7a73d5f183858e72d80a81c772f0e817d86ff34843b952",
+          "id": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e00",
+          "leg": "short",
+          "lock": "5d5c172b908db0806e7a73d5f183858e72d80a81c772f0e817d86ff34843b952",
+          "message": "de8a381451338e21a735e900447a1fc86fa16b38b2669d40a1f91e8bc76944bb",
+          "signature": "1a2ae7a607c57776c142e279f9a928500df257299e213550b182735422a3b72eb2223e24a792454a3559fb3eacb31183c658d1ca33b4b9dcdaa00e83db91ae57",
+          "unlock": "d33791d3606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e00000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000401a2ae7a607c57776c142e279f9a928500df257299e213550b182735422a3b72eb2223e24a792454a3559fb3eacb31183c658d1ca33b4b9dcdaa00e83db91ae57"
+        }
+      ],
+      "messages": [
+        {
+          "encoding": "010201000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0000000000000003202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000000000000002d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c977873700a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f000b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b202eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f28368661914e66318c6318c6318c600000000000000000000000008f0d1806930f46dd0b16d866d59d1054aa63298b357499cd1862ef16f3f55f1cafceb8200000000000186a004066318c6318c6318c60000000000000000000000007735940090999dbbf43034bffb1dd53eac1eb4c33a4ea1c4f48ba585cfde3830840f0555000000000000c350000000000000003c000000000000001e0000000000000258000000000000012c",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "agreement": {
+                "adaptor": "02eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619",
+                "alice": {
+                  "account": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "identity": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+                },
+                "bob": {
+                  "account": "00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+                  "identity": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+                },
+                "chain_id": 3,
+                "confirmations": 2,
+                "genesis": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+                "long": {
+                  "amount": "150000000",
+                  "expiry": 100000,
+                  "lock_key": "6930f46dd0b16d866d59d1054aa63298b357499cd1862ef16f3f55f1cafceb82",
+                  "token": "14e66318c6318c6318c6"
+                },
+                "profile": "v1a",
+                "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "short": {
+                  "amount": "2000000000",
+                  "expiry": 50000,
+                  "lock_key": "90999dbbf43034bffb1dd53eac1eb4c33a4ea1c4f48ba585cfde3830840f0555",
+                  "token": "04066318c6318c6318c6"
+                },
+                "timing": {
+                  "alice_window": 600,
+                  "bob_window": 300,
+                  "confirm": 60,
+                  "skew": 30
+                },
+                "version": 2
+              },
+              "kind": "offer"
+            },
+            "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+            "sequence": 0,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "bf14d30ada05e652358cbeb3b203fa9c74a63632ae524c397b336b7673aa908a47b2a69295cbe9c4f54c34db0f8f6c486a857382061a0d834c4850798ee5b407",
+            "version": 1
+          },
+          "from": "alice"
+        },
+        {
+          "encoding": "02",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "kind": "accept"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 0,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "05135b9d89223013a009c024550868ebdf10fe399a7063547386be3922dd331af6a1d6fe9c12be93e93268e8220ee2bc0efe4fa5d10df6bd52d5a1dadfe57f05",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "03404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e0102f4d0ab366308e40946ad0e450d6a08bc36679b27f78ce55bfe29722d02900d44e4fa6ffff6c9d60dbcf6e648d9915ca9aa9bc70aaa7b0d7607b9f1215f5eb9a2",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "entry_id": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e01",
+              "kind": "long_funded",
+              "pre_signature": "02f4d0ab366308e40946ad0e450d6a08bc36679b27f78ce55bfe29722d02900d44e4fa6ffff6c9d60dbcf6e648d9915ca9aa9bc70aaa7b0d7607b9f1215f5eb9a2"
+            },
+            "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+            "sequence": 1,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "960c91786b392701be902d4b7cbb3565b1a502e29d4e75ed2627231bd055fb14da7998f184b20baa83bb1696ed9e94582186cdb8674f7a583c3a5e8043cb4a07",
+            "version": 1
+          },
+          "from": "alice"
+        },
+        {
+          "encoding": "04606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e00031a2ae7a607c57776c142e279f9a928500df257299e213550b182735422a3b72ef3637f65e8d3868b769b3c7fedf452c5079a130b74f5fb1e1be14fc51cd2ef98",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "entry_id": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e00",
+              "kind": "short_funded",
+              "pre_signature": "031a2ae7a607c57776c142e279f9a928500df257299e213550b182735422a3b72ef3637f65e8d3868b769b3c7fedf452c5079a130b74f5fb1e1be14fc51cd2ef98"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 1,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "38bc1d820e247ae72bfdc9c2b68f9dade560a9c432271e3dbb78e466606f626b333d9fd793ab16af8e1dd1e9c8df9b96611dd6084fbe85ff318751919165cc0d",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0501",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "kind": "abort",
+              "reason": "declined"
+            },
+            "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+            "sequence": 2,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "7b2787fef50db47a3a56eff9f288280951e15c3f610ed7f63e295e7b6398ca3ab32895261f0a0b096fd57986f0a26022da44cd20c08a374fc56fc81fb6217802",
+            "version": 1
+          },
+          "from": "alice"
+        },
+        {
+          "encoding": "0502",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "kind": "abort",
+              "reason": "timing"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 2,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "92259dbd6a0d132ec35dc0f6e777421c6681b93194ed5d1ba091ad45d3aa24b208c1b2e1aa910cc95b994e004e9408e41787cc5f58873928fa2c2641d6562d01",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0503",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "kind": "abort",
+              "reason": "invalid_entry"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 3,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "10e1b71ee25e2667df8c03b88ab9f95d7e3f683d2852a537b99f8c2bbdf74875db8f4bb0fae676cde871880889846913e757eb4ab7e72a93e087a25ff9e36e05",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0504",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "kind": "abort",
+              "reason": "invalid_pre_signature"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 4,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "5ccc18471eecbfc79a3957e2a1cd1e40db8e831a7404177372964c1d4bfec74b498931af7a3843850badad6887c358d4f0e6084462bcbc1dda42002e57517608",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0505",
+          "envelope": {
+            "agreement": "2fa7497042953865094f64595a8af7b7f3beaa664d69554a0233c1557610ddfb",
+            "body": {
+              "kind": "abort",
+              "reason": "conflict"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 5,
+            "session": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "signature": "03bb6675a03eba3c042ceb93adf678f21b1c81d0e0304580c88968651cdaffdd3ee019c20635b8d5497fa45bf47c939a3ba196beecf38a6093bd32e36be13e0c",
+            "version": 1
+          },
+          "from": "bob"
+        }
+      ],
+      "profile": "v1a",
+      "t": "4141414141414141414141414141414141414141414141414141414141414141",
+      "times": {
+        "alice_funds_before": 49280,
+        "alice_shows_t_before": 49910,
+        "alice_takes_back_from": 100030,
+        "bob_funds_before": 49340,
+        "bob_takes_back_from": 50030
+      }
+    },
+    {
+      "agreement": {
+        "adaptor": "02eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619",
+        "alice": {
+          "account": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "identity": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+        },
+        "bitcoin": {
+          "alice_key": "8ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951",
+          "alice_output_key": "740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+          "amount_sat": 100000,
+          "bob_key": "b83130de0d1386592fe7b9f407f5f1ae8f1db91d772e484b3d81df0fa2e88f24",
+          "bob_output_key": "d2dd684ff080264c3185ff87d357d9b4e1f9c9902ba26d998ac8eb54a610fcd2",
+          "confirmations": 2,
+          "fee_sat": 1000,
+          "genesis": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+          "locktime": 1800003600,
+          "network": "regtest"
+        },
+        "bob": {
+          "account": "00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "identity": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+        },
+        "chain_id": 3,
+        "confirmations": 1,
+        "genesis": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "nom": {
+          "amount": "5000000000",
+          "expiry": 1800000000,
+          "token": "04066318c6318c6318c6"
+        },
+        "profile": "v1b",
+        "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+        "timing": {
+          "alice_window": 600,
+          "btc_confirm": 1200,
+          "btc_window": 1800,
+          "confirm": 60,
+          "skew": 30
+        },
+        "version": 1
+      },
+      "bitcoin": {
+        "alice_signature": "3c477537a22315314671d597f4eab1f07f091e68e4f39cdf2092865660ce6f0016a63417dc3a98f39c498da52f3a4116f56d5eb2bf25b9349263e171e478fe31",
+        "claim": "020000000001013175badedf050bedec55a8f755854457a851f83e9f1bb2d01e68b0194b6fb43d0100000000ffffffff01b882010000000000225120d2dd684ff080264c3185ff87d357d9b4e1f9c9902ba26d998ac8eb54a610fcd20440ed45cc38d386cbbef3060b3988b3edb772eb595f084fd3beb25ea50091b9998cf538bd22868ba5d91d32fbc8d021d2c3f2f1c4d178c542b74a4bdb17e9d2d422403c477537a22315314671d597f4eab1f07f091e68e4f39cdf2092865660ce6f0016a63417dc3a98f39c498da52f3a4116f56d5eb2bf25b9349263e171e478fe3144208ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951ad20b83130de0d1386592fe7b9f407f5f1ae8f1db91d772e484b3d81df0fa2e88f24ac41c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0f98fbcd3d66f35e985074876b7d300775d6b89117fc6fc51b7f914b0c2b694bb00000000",
+        "claim_digest": "05cf0b2fea85bcf5d5972a11ec6119e5d4085249eeac4a4c78ca6276de8f70c8",
+        "claim_script": "208ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951ad20b83130de0d1386592fe7b9f407f5f1ae8f1db91d772e484b3d81df0fa2e88f24ac",
+        "funding_txid": "3db46f4b19b0681ed0b21b9f3ef851a857448555f7a855eced0b05dfdeba7531",
+        "output_script": "512016c3addc998c196f2b00d35823f612365f932d438d64cba6a26868899aa18489",
+        "refund": "020000000001013175badedf050bedec55a8f755854457a851f83e9f1bb2d01e68b0194b6fb43d0100000000feffffff01b882010000000000225120740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f4790340fffe060fc17b0d6b24a83ae779f60c94d85bb0f8111e9564203b475367a30eb314d8fe261498e7c866adf4a0be795a5efe488ecf8f33f7e674ab941aa5962688290410e0496bb175208ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951ac41c050929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0aa9e004f0b9394aab360a3a3daab9c7cbf72ee2fec2f28e06bd8aa3d214938fb10e0496b",
+        "refund_script": "0410e0496bb175208ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951ac"
+      },
+      "digest": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+      "encoding": "0102808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f0000000000000003202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000000000000001d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c977873700a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f000b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b202eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f28368661904066318c6318c6318c60000000000000000000000012a05f200000000006b49d20001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf8ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951b83130de0d1386592fe7b9f407f5f1ae8f1db91d772e484b3d81df0fa2e88f2400000000000186a06b49e010d2dd684ff080264c3185ff87d357d9b4e1f9c9902ba26d998ac8eb54a610fcd2740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f47900000000000003e800000002000000000000003c000000000000001e000000000000025800000000000004b00000000000000708",
+      "entries": [
+        {
+          "create": "22cec8ee000000000000000000000000000000000000000000000000000000006b49d2000000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000000000000000000000000000000000000000000000000000000000000002102eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f28368661900000000000000000000000000000000000000000000000000000000000000",
+          "id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+          "leg": "nom",
+          "unlock": "d33791d3c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000204141414141414141414141414141414141414141414141414141414141414141"
+        }
+      ],
+      "messages": [
+        {
+          "encoding": "010102808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f0000000000000003202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000000000000001d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c977873700a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f000b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b202eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f28368661904066318c6318c6318c60000000000000000000000012a05f200000000006b49d20001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf8ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951b83130de0d1386592fe7b9f407f5f1ae8f1db91d772e484b3d81df0fa2e88f2400000000000186a06b49e010d2dd684ff080264c3185ff87d357d9b4e1f9c9902ba26d998ac8eb54a610fcd2740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f47900000000000003e800000002000000000000003c000000000000001e000000000000025800000000000004b00000000000000708",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "agreement": {
+                "adaptor": "02eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619",
+                "alice": {
+                  "account": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "identity": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+                },
+                "bitcoin": {
+                  "alice_key": "8ec4245d6160a3797d84882cc973f20e1cbbaf47b77c46900a5b36afdc245951",
+                  "alice_output_key": "740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                  "amount_sat": 100000,
+                  "bob_key": "b83130de0d1386592fe7b9f407f5f1ae8f1db91d772e484b3d81df0fa2e88f24",
+                  "bob_output_key": "d2dd684ff080264c3185ff87d357d9b4e1f9c9902ba26d998ac8eb54a610fcd2",
+                  "confirmations": 2,
+                  "fee_sat": 1000,
+                  "genesis": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+                  "locktime": 1800003600,
+                  "network": "regtest"
+                },
+                "bob": {
+                  "account": "00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+                  "identity": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+                },
+                "chain_id": 3,
+                "confirmations": 1,
+                "genesis": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+                "nom": {
+                  "amount": "5000000000",
+                  "expiry": 1800000000,
+                  "token": "04066318c6318c6318c6"
+                },
+                "profile": "v1b",
+                "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+                "timing": {
+                  "alice_window": 600,
+                  "btc_confirm": 1200,
+                  "btc_window": 1800,
+                  "confirm": 60,
+                  "skew": 30
+                },
+                "version": 1
+              },
+              "kind": "offer"
+            },
+            "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+            "sequence": 0,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "7d9647e3231205bf2e5e5eee78733bad3b1a704cbb6a0842af01c5f17d247174941e7b090acab39ac41a9ca9db3b6d8d33419e9ed72d7cec8109bfdd735f770b",
+            "version": 1
+          },
+          "from": "alice"
+        },
+        {
+          "encoding": "02",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "kind": "accept"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 0,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "0e0cb72e2cbeba27cb565076a44ed08b6a84b0260b0e8dfe339e18f0bc84db18a57af1486d9767bef6f388895c8d57aa387014db2d181d76e32f2253db47bf0b",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "06000000af0200000000010199999999999999999999999999999999999999999999999999999999999999990300000000ffffffff0288130000000000000451200102a08601000000000022512016c3addc998c196f2b00d35823f612365f932d438d64cba6a26868899aa18489014001010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101000000000000005e02000000013175badedf050bedec55a8f755854457a851f83e9f1bb2d01e68b0194b6fb43d0100000000ffffffff01b882010000000000225120d2dd684ff080264c3185ff87d357d9b4e1f9c9902ba26d998ac8eb54a610fcd20000000000000001033c477537a22315314671d597f4eab1f07f091e68e4f39cdf2092865660ce6f0057e775591d7bda34dd8acee6707b825836ae9ff40066fa75d3a522b325ba3f72",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "funding": "0200000000010199999999999999999999999999999999999999999999999999999999999999990300000000ffffffff0288130000000000000451200102a08601000000000022512016c3addc998c196f2b00d35823f612365f932d438d64cba6a26868899aa1848901400101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010100000000",
+              "kind": "btc_funded",
+              "pre_signature": "033c477537a22315314671d597f4eab1f07f091e68e4f39cdf2092865660ce6f0057e775591d7bda34dd8acee6707b825836ae9ff40066fa75d3a522b325ba3f72",
+              "template": "02000000013175badedf050bedec55a8f755854457a851f83e9f1bb2d01e68b0194b6fb43d0100000000ffffffff01b882010000000000225120d2dd684ff080264c3185ff87d357d9b4e1f9c9902ba26d998ac8eb54a610fcd200000000",
+              "vout": 1
+            },
+            "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+            "sequence": 1,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "a720fd5b519521d884b977482837538e1de3f45c03118a6ace53892b260453a83a43504744bcf3fd11cfedb6f8fc94c2bd97d1e8e62b3d00ed897199d0b73b05",
+            "version": 1
+          },
+          "from": "alice"
+        },
+        {
+          "encoding": "07c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "entry_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+              "kind": "nom_funded"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 1,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "732af01c91cdd077d1542b964163c4de840a351d2b7c68c07dc1a5bfac1d1c743742313699c0c59a259763eab061a89827f862a33194c314b43bb51ed365a90c",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0501",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "kind": "abort",
+              "reason": "declined"
+            },
+            "sender": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+            "sequence": 2,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "b38d450b2c0f8d8660341f44861775a256fb59d591e2d217fb0c74c1766cd4d5053071d4620acb1a8f3bd04ff6b7d2feed2bdbee8b5bcfd214910781b2c4a60c",
+            "version": 1
+          },
+          "from": "alice"
+        },
+        {
+          "encoding": "0502",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "kind": "abort",
+              "reason": "timing"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 2,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "a07b8fe276372103be44e2054d5595080a31b8c698ce7c337ba985e8eb2c17f3cec0a8e336f914619d7978d252c8c822e5010566152dcfbf923cbd2db9091500",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0503",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "kind": "abort",
+              "reason": "invalid_entry"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 3,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "b9e059d7d2d24e5519df55fc8c7824dd9ad37172b2444fbb5b5399ec8834d2681d42e9c28ce1f8bec28eb69dae9aec9037afba156bb978e1e0e8d35e64bcac0d",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0504",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "kind": "abort",
+              "reason": "invalid_pre_signature"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 4,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "73362aae6e06842bd23dbe13e1e13debceeb921979379b9d6561fe6c6330e7911484aa98c6e414a4958bf1b2207fe15fe8b5ab60806851654f6136cedcffdf03",
+            "version": 1
+          },
+          "from": "bob"
+        },
+        {
+          "encoding": "0505",
+          "envelope": {
+            "agreement": "5ce804ca8270e1c23d20307869b5ee7d902b42ca03c48027e9b714678486ff96",
+            "body": {
+              "kind": "abort",
+              "reason": "conflict"
+            },
+            "sender": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+            "sequence": 5,
+            "session": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "signature": "caf2cc8f804a77707365cc9b21004b5dbe63d117f23eaaa5bfc2f2b5333aef9729d9566496f458173b1ed320a7a8e4f2e154b57713dd92d2bbfdc744c2fb5f05",
+            "version": 1
+          },
+          "from": "bob"
+        }
+      ],
+      "profile": "v1b",
+      "t": "4141414141414141414141414141414141414141414141414141414141414141",
+      "times": {
+        "alice_funds_before": 1799998140,
+        "alice_shows_t_before": 1799999910,
+        "bob_funds_before": 1799999340,
+        "bob_takes_back_from": 1800000030
+      }
+    }
+  ]
+}

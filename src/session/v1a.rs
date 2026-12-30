@@ -762,7 +762,7 @@ impl Alice {
                 requests_send(&actions, Draft::Abort { reason: *reason })?;
                 self.abort_sent = true;
             }
-            Body::Accept
+            Body::Accept {}
             | Body::ShortFunded { .. }
             | Body::BtcFunded { .. }
             | Body::NomFunded { .. } => return Err(Fault::Unexpected),
@@ -772,7 +772,7 @@ impl Alice {
 
     fn received(&mut self, body: &Body) -> Result<(), Fault> {
         match body {
-            Body::Accept => self.accepted = true,
+            Body::Accept {} => self.accepted = true,
             Body::ShortFunded {
                 entry_id,
                 pre_signature,
@@ -1110,7 +1110,7 @@ impl Bob {
     fn sent(&mut self, body: &Body) -> Result<(), Fault> {
         let actions = self.actions();
         match body {
-            Body::Accept => {
+            Body::Accept {} => {
                 requests_send(&actions, Draft::Accept)?;
                 self.accept_sent = true;
             }
@@ -1153,7 +1153,7 @@ impl Bob {
                 self.peer_abort.get_or_insert(*reason);
             }
             Body::Offer { .. }
-            | Body::Accept
+            | Body::Accept {}
             | Body::ShortFunded { .. }
             | Body::BtcFunded { .. }
             | Body::NomFunded { .. } => {

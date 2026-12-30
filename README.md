@@ -50,7 +50,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 - **A simulated world** runs whole swaps of both profiles between two real engines, on a model of the NoM network with its nodes, pillars and contract, and one of a Bitcoin network with a miner and a fee market. Processes are killed, nodes fail or hang, branches lose as deep as the agreement allows and calls get lost, often several at once and when it matters most. Each pull request runs 8,000 swaps there, and 4,000 more in which one party runs no engine and does what it likes: it funds and says what was not agreed, waits until the last second, spends its coins twice and babbles. It may write the terms as far as its peer's limits let it, and have a pillar or some of the miners on its side.
 - **Live tests** run swaps on a go-zenon devnet and Bitcoin Core regtest every night, with nodes that fail, a devnet that splits, and momentums that are full.
 - **A kill harness** kills each party at every journal write of a swap and restarts it.
-- **Mutation sweeps** put 1,073 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left. CI puts them all in again in each week that changed something.
+- **Mutation sweeps** put 1,074 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left. CI puts them all in again in each week that changed something.
 
 None of this replaces an independent review.
 
@@ -59,6 +59,7 @@ None of this replaces an independent review.
 | Document | What it says |
 | --- | --- |
 | `docs/DEVNET_SWAP.md` | How to run a swap: each command, the timing rules, restarts, remote nodes and the live tests |
+| `docs/PROTOCOL.md` | What the two parties send each other and publish, byte for byte, for a second implementation or a review without the code |
 | `docs/SAFETY.md` | What the engine guarantees, what that assumes, and the known limitations |
 | `docs/REVIEW_GUIDE.md` | Where to look first in a review, and what to ask |
 | `docs/TESTNET_PLAN.md` | What a public test network still needs, with the open decisions |
@@ -79,7 +80,7 @@ None of this replaces an independent review.
 | `src/http` | Bounded HTTP/1.1 client, with TLS to a pinned certificate under the `tls` feature |
 | `src/bin/ptlc-swap` | The command that runs one side of a swap |
 | `src/bitcoin` | The two-leaf funding output, and the checks of its claim and refund spends |
-| `fixtures/` | Byte-parity vectors and Bitcoin spend vectors used by the tests |
+| `fixtures/` | Examples of the protocol, byte-parity vectors, Bitcoin spend vectors, and journals of older engines |
 
 ## Build and test
 
@@ -91,6 +92,8 @@ cargo test --locked --offline
 cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 ```
+
+`python3 -I scripts/check_protocol.py` checks the examples of `docs/PROTOCOL.md` without the engine.
 
 The tests named `tests/devnet_*.rs` are ignored by default. They run against a local devnet and, for v1b, regtest. Their module documentation lists the environment they need.
 

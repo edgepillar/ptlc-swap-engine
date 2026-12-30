@@ -395,7 +395,7 @@ impl Rogue {
                 template: Vec::new(),
                 pre_signature,
             },
-            _ => Body::Accept,
+            _ => Body::Accept {},
         };
         // What the peer awaits is said elsewhere, right or wrong.
         let is_awaited = matches!(
@@ -872,7 +872,7 @@ impl Rogue {
                 (&agreement.long, agreement.alice_fund_deadline())
             }
             Role::Bob => {
-                self.repeat(world, "to begin", |_| Body::Accept);
+                self.repeat(world, "to begin", |_| Body::Accept {});
                 (&agreement.short, agreement.bob_fund_deadline())
             }
         };
@@ -941,7 +941,7 @@ impl Rogue {
     /// v1b: Bob, who funds tokens and claims bitcoin.
     fn bob_turn(&mut self, world: &mut World, agreement: &BitcoinAgreement) {
         let now = world.now() / 1_000;
-        self.repeat(world, "to begin", |_| Body::Accept);
+        self.repeat(world, "to begin", |_| Body::Accept {});
         let offered = self.heard.iter().find_map(|body| match body {
             Body::BtcFunded {
                 funding,

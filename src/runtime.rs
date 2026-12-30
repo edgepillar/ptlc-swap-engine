@@ -1739,7 +1739,7 @@ impl<T: Transport> Runtime<T> {
                 }
             }
             Draft::NomFunded { entry_id } => Body::NomFunded { entry_id },
-            Draft::Accept => Body::Accept,
+            Draft::Accept => Body::Accept {},
             Draft::LongFunded { entry_id } => Body::LongFunded {
                 entry_id,
                 pre_signature: funded(LegId::Long, entry_id)?,

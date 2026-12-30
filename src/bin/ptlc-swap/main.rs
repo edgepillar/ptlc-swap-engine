@@ -2284,7 +2284,7 @@ mod tests {
             let mut cards = (alice.clone(), bob.clone());
             assert_eq!(offers_to(&offered, &cards), Ok(()));
             let refused = Err(EnvelopeError::Offer);
-            assert_eq!(offers_to(&seal(Body::Accept).unwrap(), &cards), refused);
+            assert_eq!(offers_to(&seal(Body::Accept {}).unwrap(), &cards), refused);
             cards.1.account[19] ^= 1;
             assert_eq!(offers_to(&offered, &cards), refused);
             for (index, change) in common.iter().chain(changes).enumerate() {

@@ -4,7 +4,7 @@ The repository has about 77,000 lines, and more than half of them are tests. Wha
 
 No independent security reviewer has looked at the engine yet. In [issue 1](https://github.com/edgepillar/ptlc-swap-engine/issues/1), one reader checked an earlier prototype, at `1117067`. Almost all of its code has been replaced since. If you review a part, please say there which one, and at which commit.
 
-Read `docs/MVP_PLAN.md` first for both protocols and their timing, or at least its section on v1b, and then the assumptions in `docs/SAFETY.md`.
+Read `docs/PROTOCOL.md` first: what the parties send and publish in both profiles, and by when. `docs/MVP_PLAN.md` has the reasons for the timing. Then read the assumptions in `docs/SAFETY.md`.
 
 ## What decides over funds
 

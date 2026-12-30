@@ -576,7 +576,7 @@ impl V1bSim {
             Draft::Offer => Body::Offer {
                 agreement: Box::new(Terms::V1b(self.agreement.clone())),
             },
-            Draft::Accept => Body::Accept,
+            Draft::Accept => Body::Accept {},
             Draft::BtcFunded => {
                 let funding = self
                     .alice

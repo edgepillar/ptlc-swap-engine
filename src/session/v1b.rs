@@ -699,7 +699,7 @@ impl Alice {
 
     fn received(&mut self, body: &Body) -> Result<(), Fault> {
         match body {
-            Body::Accept => self.accepted = true,
+            Body::Accept {} => self.accepted = true,
             Body::NomFunded { entry_id } => {
                 self.entry_id.get_or_insert(*entry_id);
             }
@@ -1076,7 +1076,7 @@ impl Bob {
     fn sent(&mut self, body: &Body) -> Result<(), Fault> {
         let actions = self.actions();
         match body {
-            Body::Accept => {
+            Body::Accept {} => {
                 requests_send(&actions, Draft::Accept)?;
                 self.accept_sent = true;
             }

@@ -483,7 +483,7 @@ fn a_mailbox_skips_entries_that_are_not_files() {
     let elsewhere = directory().join("message.json");
     fs::write(
         &elsewhere,
-        envelope(Role::Alice, 1, Body::Accept).to_json().unwrap(),
+        envelope(Role::Alice, 1, Body::Accept {}).to_json().unwrap(),
     )
     .unwrap();
     std::os::unix::fs::symlink(&elsewhere, inbox.join("03-message-link.json")).unwrap();
@@ -543,7 +543,7 @@ fn mailboxes_deliver_each_message_once() {
     let inbox = root.join("to-bob");
     fs::write(inbox.join("zz-junk.json"), b"{").unwrap();
     fs::write(inbox.join(".partial.json.tmp"), b"{").unwrap();
-    let accept = envelope(Role::Bob, 0, Body::Accept);
+    let accept = envelope(Role::Bob, 0, Body::Accept {});
     bob.send(&accept).unwrap();
     assert_eq!(alice.receive().unwrap(), [accept]);
     let mut restarted = Mailbox::open(&root, Role::Bob).unwrap();
@@ -624,7 +624,7 @@ mod tcp {
         );
         alice.send(&offer).unwrap();
         assert_eq!(receive_until(&mut bob, 1), [offer]);
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         bob.send(&accept).unwrap();
         assert_eq!(receive_until(&mut alice, 1), [accept]);
         assert_eq!(bob.receive().unwrap(), []);
@@ -639,7 +639,7 @@ mod tcp {
         let mut alice = TcpTransport::new(alice_listener, &bob_address)
             .unwrap()
             .retry_after(Duration::from_millis(200));
-        let first = envelope(Role::Alice, 0, Body::Accept);
+        let first = envelope(Role::Alice, 0, Body::Accept {});
         let second = envelope(
             Role::Alice,
             1,
@@ -679,9 +679,9 @@ mod tcp {
         // Sealing signs and is slow in a debug build on a loaded machine,
         // so the envelopes are made before the clock starts: it times only
         // the transport.
-        let first = envelope(Role::Alice, 0, Body::Accept);
+        let first = envelope(Role::Alice, 0, Body::Accept {});
         let later: Vec<_> = (1..20)
-            .map(|sequence| envelope(Role::Alice, sequence, Body::Accept))
+            .map(|sequence| envelope(Role::Alice, sequence, Body::Accept {}))
             .collect();
         let started = Instant::now();
         alice.send(&first).unwrap();
@@ -710,7 +710,7 @@ mod tcp {
         let _idle: Vec<_> = (0..120)
             .map(|_| TcpStream::connect(&bob_address).unwrap())
             .collect();
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         deliver(&bob_address, &accept);
         thread::sleep(Duration::from_millis(100));
         let (received, took) = timed_receive(&mut bob);
@@ -735,7 +735,7 @@ mod tcp {
         use std::io::Write;
         let (bob_listener, bob_address) = listener();
         let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         let mut stream = std::net::TcpStream::connect(&bob_address).unwrap();
         stream.write_all(b"{not json}\n").unwrap();
         stream.write_all(&accept.to_json().unwrap()).unwrap();
@@ -767,7 +767,7 @@ mod tcp {
         stop.store(true, Ordering::Relaxed);
         trickle.join().unwrap();
 
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         deliver(&bob_address, &accept);
         assert_eq!(receive_until(&mut bob, 1), [accept]);
     }
@@ -786,7 +786,7 @@ mod tcp {
 
         // Once they close, a genuine envelope gets through.
         drop(idle);
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         deliver(&bob_address, &accept);
         assert_eq!(receive_until(&mut bob, 1), [accept]);
     }
@@ -795,7 +795,7 @@ mod tcp {
     /// unread, and one from an allowed address arrives.
     #[test]
     fn only_allowed_addresses_are_read() {
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         let (bob_listener, bob_address) = listener();
         let elsewhere = "192.0.2.1".parse().unwrap();
         let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9")
@@ -831,7 +831,7 @@ mod tcp {
         let mut bob = TcpTransport::new(listener, "127.0.0.1:9")
             .unwrap()
             .accept_only(vec!["127.0.0.1".parse().unwrap()]);
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         deliver(&address, &accept);
         assert!(receive_until(&mut bob, 1).contains(&accept));
     }
@@ -850,7 +850,7 @@ mod tcp {
     /// that many full envelopes: a line it sends past them is not read.
     #[test]
     fn one_connection_gives_a_bounded_number_of_envelopes_and_bytes() {
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         let (bob_listener, bob_address) = listener();
         let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
         deliver_lines(&bob_address, &accept, MAX_LINES + 4);
@@ -894,7 +894,7 @@ mod tcp {
     /// and one it has partial room for gives only that much.
     #[test]
     fn one_receive_takes_at_most_max_envelopes() {
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         let full = MAX_ENVELOPES / MAX_LINES;
         let (bob_listener, bob_address) = listener();
         let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
@@ -929,7 +929,7 @@ mod tcp {
         bob.only(Box::new(move |envelope| {
             envelope.open(&expected, Role::Bob).map(|_| ())
         }));
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         let mut elsewhere = accept.clone();
         elsewhere.session[0] ^= 1;
         let mut forged = accept.clone();
@@ -960,7 +960,7 @@ mod tcp {
         let _idle: Vec<_> = (0..IDLE)
             .map(|_| TcpStream::connect(&bob_address).unwrap())
             .collect();
-        let accept = envelope(Role::Bob, 0, Body::Accept);
+        let accept = envelope(Role::Bob, 0, Body::Accept {});
         deliver(&bob_address, &accept);
         thread::sleep(Duration::from_millis(100));
         let (received, took) = timed_receive(&mut bob);
