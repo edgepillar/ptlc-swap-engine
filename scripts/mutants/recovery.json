@@ -590,7 +590,7 @@
   {
    "id": "RY100 only the newest of her payments looked at",
    "file": "src/runtime/funding.rs",
-   "old": "            Err(spent @ RefundError::NotUnspent(_)) => nothing = spent,\n",
+   "old": "            Err(spent @ RefundError::NotUnspent(_)) => _ = nothing.get_or_insert(spent),\n",
    "new": "            Err(spent @ RefundError::NotUnspent(_)) => return Err(spent),\n"
   },
   {

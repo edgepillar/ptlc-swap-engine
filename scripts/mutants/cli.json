@@ -282,14 +282,26 @@
   {
    "id": "C47 an entry of another swap taken back unasked",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": ".filter(|entry| entry.agreed || !has_terms);",
-   "new": ".filter(|_| true);"
+   "old": "let mut fits = open.iter().filter(|entry| entry.agreed || !has_terms);",
+   "new": "let mut fits = open.iter().filter(|_| true);"
   },
   {
    "id": "C48 the first of several entries taken unasked",
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "    if let (Some(entry), None) = (fits.next(), fits.next()) {\n",
    "new": "    if let (Some(entry), _) = (fits.next(), fits.next()) {\n"
+  },
+  {
+   "id": "C49 the journal held from the start of a reclaim",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        Err(ReclaimError::TooEarly(..)) => false,\n        _ => held,\n",
+   "new": "        _ => true,\n"
+  },
+  {
+   "id": "C50 a person asked for an entry when none is this swap's",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "if open.is_empty() || (has_terms && agreed == 0) {",
+   "new": "if open.is_empty() {"
   }
  ]
 }

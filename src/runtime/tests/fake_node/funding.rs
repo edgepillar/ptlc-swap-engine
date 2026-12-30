@@ -585,7 +585,11 @@ fn a_refund_by_hand_takes_every_payment_of_her_wallet() {
     }
     assert_eq!(back, [second, first]);
     let nothing = alice.refund(None, None).unwrap_err();
-    assert!(matches!(nothing, RefundError::NotUnspent(_)), "{nothing}");
+    let newest = second.to_byte_array();
+    assert!(
+        matches!(nothing, RefundError::NotUnspent(txid) if txid == newest),
+        "{nothing}"
+    );
 }
 
 #[test]

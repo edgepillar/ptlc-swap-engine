@@ -157,16 +157,17 @@ pub fn refund_by_hand(
     }
     // An older copy does not know it, and the wallet that paid it does. That can
     // have paid more than once, if another copy did not know of the first.
-    let mut nothing = RefundError::NoFunding;
+    let mut nothing = None;
     for txid in node.wallet_payments(&funding_address(&agreement)?)? {
         let bytes = node.wallet_transaction(&txid)?;
         let bytes = bytes.ok_or(RefundError::Unknown(txid))?;
         match refund_out_of(&bytes, agreement.clone(), keys, node, fee_sat) {
-            Err(spent @ RefundError::NotUnspent(_)) => nothing = spent,
+            Err(spent @ RefundError::NotUnspent(_)) => _ = nothing.get_or_insert(spent),
             done => return done,
         }
     }
-    Err(nothing)
+    // The newest, which may only wait for its block.
+    Err(nothing.unwrap_or(RefundError::NoFunding))
 }
 
 /// The same out of the outputs of this one transaction.

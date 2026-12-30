@@ -1575,7 +1575,8 @@ fn adopt_lock(options: &Options) -> Result<(), Failure> {
     // In v1b, the entry does not say which bitcoin it is for.
     println!(
         "This is agreement {}. If `accept` had printed another number the first time, Alice has sent \
-         another offer since, and `run` may be unable to answer her.",
+         another offer since, and `run` may be unable to answer her. Start it all the same: it \
+         takes yours back if nobody else does.",
         hex(&terms.digest())
     );
     Ok(())
@@ -1694,6 +1695,13 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
             the_open_entry(&keys, &node, terms.as_ref())?
         }
     };
+    if keys.card().role == Role::Bob {
+        show(
+            &mut std::io::stdout(),
+            "Until the entry has expired, Alice can take it, and this does not answer her: if a \
+             copy of the directory is left, use `ptlc-swap adopt` and `run` at once, and stop this",
+        );
+    }
     let mut kept = None;
     let mut started = Instant::now();
     let mut last = String::new();
@@ -1730,9 +1738,8 @@ struct Reclaims {
     done: bool,
 }
 
-/// One step of `reclaim`. It holds the journal in `kept` from the expiry on. Until
-/// then, `adopt` and `run` can still need that, so nothing of it is open once
-/// this returns.
+/// One step of `reclaim`. What it holds of the journal is in `kept`, and nothing
+/// else of it is open once this returns.
 fn reclaim_step(
     directory: &Path,
     keys: &Keystore,
@@ -1740,6 +1747,7 @@ fn reclaim_step(
     entry: &[u8; 32],
     kept: &mut Option<Option<Kept>>,
 ) -> Result<Reclaims, Failure> {
+    let held = kept.is_some();
     let journal = match kept.take() {
         Some(journal) => journal,
         None => journal_if_any(directory)?,
@@ -1751,8 +1759,10 @@ fn reclaim_step(
         (session.terms(), own.flatten())
     });
     let known = known.as_ref().map(|(terms, entry)| (terms, *entry));
+    let step = reclaim_by_hand(known, keys, node, entry);
+    let holds = holds_journal(&step, held);
     let (mut waits, mut done) = (false, false);
-    let says = match reclaim_by_hand(known, keys, node, entry) {
+    let says = match step {
         Ok(Step::Reclaims(block)) => format!("sent the Reclaim, block {}", hex(&block)),
         Ok(Step::Receives(block)) => {
             format!(
@@ -1764,17 +1774,11 @@ fn reclaim_step(
         // The contract pays nothing before that.
         Err(ReclaimError::TooEarly(expiry, _)) => {
             waits = true;
-            let mut says = format!(
+            format!(
                 "the entry can be taken back from {} on. This waits until then: keep it going, or \
                  start it again after that",
                 utc(expiry)
-            );
-            if keys.card().role == Role::Bob {
-                says += ". Until then, Alice can take it, and this does not answer her: if a copy \
-                         of the directory is left, use `ptlc-swap adopt` and `run` at once, and \
-                         stop this";
-            }
-            says
+            )
         }
         Ok(Step::Done) => {
             done = true;
@@ -1784,10 +1788,21 @@ fn reclaim_step(
         Err(error) => return Err(error.to_string()),
     };
     // The beginning of a damaged one is no open journal, and says so only once.
-    if !waits || matches!(journal, Some(Kept::Beginning(_))) {
+    if holds || matches!(journal, Some(Kept::Beginning(_))) {
         *kept = Some(journal);
     }
     Ok(Reclaims { says, waits, done })
+}
+
+/// Whether `reclaim` holds the journal after this step, if it `held` it before. It
+/// does once it has sent something: a `run` that starts then would take that for
+/// the peer's. Before, `adopt` and `run` may have to answer the peer.
+fn holds_journal(step: &Result<Step, ReclaimError>, held: bool) -> bool {
+    match step {
+        Ok(Step::Reclaims(_) | Step::Receives(_)) => true,
+        Err(ReclaimError::TooEarly(..)) => false,
+        _ => held,
+    }
 }
 
 /// The one entry of the account that is still open: that of the agreement in
@@ -1825,20 +1840,31 @@ fn chosen(open: &[Open], has_terms: bool) -> Result<&Open, Failure> {
     if let (Some(entry), None) = (fits.next(), fits.next()) {
         return Ok(entry);
     }
-    if open.is_empty() {
-        return Err(
-            "the contract has nothing that one of the account's last 129 blocks locked: the peer \
-             took it, it is back already, or the node is behind. If the peer took it, only `run` \
-             gets the other leg, after `ptlc-swap adopt` if Bob has just an older copy. For \
-             bitcoin, use `ptlc-swap refund`"
-                .into(),
-        );
+    let lines = |mut entries: Vec<String>| {
+        entries.insert(0, String::new());
+        entries.join("\n")
+    };
+    let agreed = open.iter().filter(|entry| entry.agreed).count();
+    if open.is_empty() || (has_terms && agreed == 0) {
+        let others = match open.is_empty() {
+            true => String::new(),
+            false => format!(
+                "\nThe account has these of other swaps, which are not to be taken for this one:{}",
+                lines(open.iter().map(line_of).collect())
+            ),
+        };
+        return Err(format!(
+            "the contract has nothing that one of the account's last 129 blocks locked for this \
+             swap: the peer took it, it is back already, or the node is behind. If the peer took \
+             it, only `run` gets the other leg, after `ptlc-swap adopt` if Bob has just an older \
+             copy. For bitcoin, use `ptlc-swap refund`{others}"
+        ));
     }
-    let lines: Vec<String> = open.iter().map(line_of).collect();
+    let asks = open.iter().filter(|entry| entry.agreed || !has_terms);
     Err(format!(
         "the account has locked this, and which of it is this swap's is for you to say, with \
-         --entry. Take none that another swap still needs:\n{}",
-        lines.join("\n")
+         --entry. Take none that another swap still needs:{}",
+        lines(asks.map(line_of).collect())
     ))
 }
 
@@ -2387,9 +2413,7 @@ mod tests {
         assert_eq!(takes(&[(1, false), (2, true), (3, false)], true), Ok(2));
         assert_eq!(takes(&[(1, false)], false), Ok(1));
         for (entries, has_terms) in [
-            // The only one is another swap's.
-            (&[(1, false)][..], true),
-            (&[(1, true), (2, true)], true),
+            (&[(1, true), (2, true)][..], true),
             // The keys alone do not say which.
             (&[(1, false), (2, false)], false),
         ] {
@@ -2400,8 +2424,29 @@ mod tests {
                 assert!(asks.contains(&line), "{asks}");
             }
         }
-        let nothing = takes(&[], true).unwrap_err();
-        assert!(nothing.starts_with("the contract has nothing"), "{nothing}");
+        // What is left is another swap's, and nobody is asked to take it.
+        for entries in [&[][..], &[(1, false)], &[(1, false), (2, false)]] {
+            let nothing = takes(entries, true).unwrap_err();
+            assert!(nothing.starts_with("the contract has nothing"), "{nothing}");
+            assert!(!nothing.contains("--entry"), "{nothing}");
+            for (id, _) in entries {
+                assert!(nothing.contains(&hex(&[*id; 32])), "{nothing}");
+            }
+        }
+    }
+
+    /// Until `reclaim` has sent something, the journal is there for `adopt` and
+    /// `run`, whatever it waits for.
+    #[test]
+    fn a_reclaim_holds_the_journal_once_it_has_sent_something() {
+        let failed = || Err(ReclaimError::Runtime(RuntimeError::NomBehind));
+        for held in [false, true] {
+            assert!(holds_journal(&Ok(Step::Reclaims([1; 32])), held));
+            assert!(holds_journal(&Ok(Step::Receives([1; 32])), held));
+            assert!(!holds_journal(&Err(ReclaimError::TooEarly(2, 1)), held));
+            assert_eq!(holds_journal(&Ok(Step::Waits), held), held);
+            assert_eq!(holds_journal(&failed(), held), held);
+        }
     }
 
     /// Without a network, nobody can say how long a Bitcoin transaction takes. With

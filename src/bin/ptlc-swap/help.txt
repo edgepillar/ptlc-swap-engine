@@ -51,8 +51,9 @@ session directory.
       Bob, with an older copy of his directory and no newer one: find what he
       has locked, and take it for this session's own, so that run goes on and
       can still answer Alice. Never while a newer copy exists. A copy with the
-      keys alone also needs what accept had. If he has taken the entry back
-      since, it says so, and reclaim gets the tokens.
+      keys alone also needs what accept had. It waits up to --wait S seconds
+      (180) for the node and the lock. If he has taken the entry back since, it
+      says so, and reclaim gets the tokens.
   repair
       Take the damaged end off a journal that run refuses, and keep the damaged
       one beside it. run then goes on from what is left, as from an older copy.

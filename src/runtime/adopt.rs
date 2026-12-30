@@ -152,12 +152,13 @@ pub fn find(
         return Err(RuntimeError::Keys.into());
     }
     nodes::check_nom(terms, node)?;
+    // Before the blocks: a node that catches up meanwhile shows old ones.
+    let head = i64::try_from(node.frontier_momentum()?.timestamp).unwrap_or(i64::MAX);
     for block in own_blocks(node, &keys.account().address())?.iter().rev() {
         if is_own_lock(terms, keys, block)? {
             return Ok(Some(block.hash));
         }
     }
-    let head = i64::try_from(node.frontier_momentum()?.timestamp).unwrap_or(i64::MAX);
     match nodes::follows(terms, head, now) {
         true => Ok(None),
         false => Err(RuntimeError::NomBehind.into()),

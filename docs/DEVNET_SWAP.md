@@ -315,12 +315,12 @@ Copy your copy once more before you begin, and work with one of them.
    ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997 --peer alice.card --expect bob.limits --mailbox mail
    ```
 
-   It says which agreement this is. If you still have `bob.agreement`, compare the number. If it is another one, Alice has sent a second offer since, and `run` may be unable to answer: use `reclaim`, as [Alice does](#you-are-alice-and-gave-tokens).
+   It says which agreement this is. If you still have `bob.agreement`, compare the number. If it is another one, Alice has sent a second offer since, and `run` may be unable to answer her. Start it all the same: it takes yours back if she does not.
 
 2. **Start `run` from the copy** with the options that you had, and keep it going. If it says that it waits for a message from Alice, ask her to keep her `run` going.
 3. **At the end, look at your account.** `run` may name the end wrongly.
 
-If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, let the swap go.
+If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, use `reclaim` before you let the swap go, as [Alice does](#you-are-alice-and-gave-tokens): it shows whether the account has anything locked after all.
 
 #### You are Alice, and gave tokens
 
@@ -330,7 +330,7 @@ You cannot finish the swap, and Bob cannot take yours unless you have shown `t`.
 ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997
 ```
 
-- **It finds what you have locked,** and says how much that is. If it cannot tell which entry is this swap's, it lists them, and you name one with `--entry`. Never name one that another swap still needs.
+- **It finds what you have locked,** and says how much that is. If the copy has only the keys and the account has locked more than once, it lists the entries, and you name one with `--entry`. Never name one that another swap still needs.
 - **It waits** for the expiry, and then until the account has the tokens. If it is stopped, start it again, also much later: nothing is lost by that.
 - **If it finds nothing,** and you had locked, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
 
