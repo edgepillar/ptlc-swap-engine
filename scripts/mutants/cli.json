@@ -440,6 +440,12 @@
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "            \"{nothing}. If Alice has taken yours, and you do not know for certain that you have \\\n             been paid, {ANSWER_AGAIN}\"\n",
    "new": "            \"{nothing}\"\n"
+  },
+  {
+   "id": "C74 a wrong file that reads as if she had not paid",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    match is_from_file && not_there {\n",
+   "new": "    match false && not_there {\n"
   }
  ]
 }

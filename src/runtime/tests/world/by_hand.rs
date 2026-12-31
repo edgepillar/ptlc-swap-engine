@@ -322,47 +322,61 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
     }
 }
 
-/// The contract has paid Bob's answer in a branch that then loses. His answer goes with
-/// it, the payment, and his receive of that, and nothing is left to be seen. He is not
-/// told that he has it all.
+/// The contract has paid Bob's answer in a branch that then loses. If he has given it to
+/// that one alone, it goes with the branch, and so do the payment and his receive of it.
+/// Nothing is left to be seen then, and he is not told that he has it all. If the other
+/// branch takes his answer too, the contract pays it again, and all is well.
 #[test]
 fn a_payment_that_a_reorganization_drops_is_not_received() {
-    let mut dropped = 0;
-    for start in 0..20 {
-        let mut run = v1a::quiet(6, 2_000);
-        assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
-        run.processes[1].runtime = None;
-        {
-            let mut world = run.world.borrow_mut();
-            world.pass(15_000 + 1_000 * start);
-            let (now, alice, bob) = (world.now(), false, true);
-            let split = Fault::Split { alice, bob };
-            world.faults.push((now, now + 110_000, split, false));
-            world.catch_up();
-            world.pass(12_000);
-        }
-        run.processes[1].next = run.world.borrow().now();
-        if !run.until(|run| run.noted(Role::Bob, "prepared UnlockLong")) {
-            continue;
-        }
-        let party = has_only_keys(run, Role::Bob);
-        let had = party.change();
-        let mut taken = Vec::new();
-        let is_done = loop {
-            let now = party.run.world.borrow().now() / 1_000;
-            match receive_by_hand(None, &party.keys, &party.node, now, &mut taken) {
-                Ok(Step::Done) => break true,
-                Err(ReclaimError::Dropped) => break false,
-                Ok(_) | Err(ReclaimError::Runtime(_)) => party.pass(5),
-                Err(error) => panic!("{error}"),
+    for has_both in [false, true] {
+        let (mut dropped, mut paid_twice) = (0, 0);
+        for start in 0..20 {
+            let mut run = v1a::quiet(6, 2_000);
+            assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
+            run.processes[1].runtime = None;
+            run.world.borrow_mut().pass(15_000 + 1_000 * start);
+            let splits = |run: &Run| {
+                let mut world = run.world.borrow_mut();
+                let (now, alice, bob) = (world.now(), false, true);
+                let split = Fault::Split { alice, bob };
+                world.faults.push((now, now + 110_000, split, false));
+                world.catch_up();
+            };
+            if !has_both {
+                splits(&run);
+                run.world.borrow_mut().pass(12_000);
             }
-        };
-        if !taken.is_empty() {
-            assert_eq!(party.change() != had, is_done, "{start}");
+            run.processes[1].next = run.world.borrow().now();
+            if !run.until(|run| run.noted(Role::Bob, "prepared UnlockLong")) {
+                continue;
+            }
+            if has_both {
+                splits(&run);
+            }
+            let party = has_only_keys(run, Role::Bob);
+            let had = party.change();
+            let mut taken = Vec::new();
+            let is_done = loop {
+                let now = party.run.world.borrow().now() / 1_000;
+                match receive_by_hand(None, &party.keys, &party.node, now, &mut taken) {
+                    Ok(Step::Done) => break true,
+                    Err(ReclaimError::Dropped) => break false,
+                    Ok(_) | Err(ReclaimError::Runtime(_)) => party.pass(5),
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            if !taken.is_empty() {
+                assert_eq!(party.change() != had, is_done, "{start} {taken:?}");
+                assert_eq!(is_done, has_both, "{start} {taken:?}");
+            }
             dropped += i32::from(!is_done);
+            paid_twice += i32::from(taken.len() == 2);
+        }
+        match has_both {
+            false => assert!(dropped > 5, "{dropped}"),
+            true => assert!(paid_twice > 5, "{paid_twice}"),
         }
     }
-    assert!(dropped > 5, "{dropped}");
 }
 
 /// Without any copy, the seed of the account is enough: with new keys beside it, a

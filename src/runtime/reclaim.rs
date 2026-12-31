@@ -69,8 +69,8 @@ pub enum ReclaimError {
     Gone,
     /// So many sends wait for the account that the node does not list them all.
     Unlisted,
-    /// A payment that was received here is in no branch any more that the node
-    /// follows.
+    /// A payment that was received here is gone from the chain, and so may be the call
+    /// that it was for.
     Dropped,
     Runtime(RuntimeError),
 }
@@ -112,8 +112,8 @@ impl fmt::Display for ReclaimError {
                 UNRECEIVED_PAGE * UNRECEIVED_PAGES
             ),
             Self::Dropped => out.write_str(
-                "a reorganization has dropped a payment of the contract that this had received. If \
-                 the contract has paid it again since, `ptlc-swap balance` shows it",
+                "a reorganization has dropped a payment of the contract that this had received, and \
+                 what it was for may be gone with it",
             ),
             Self::Runtime(error) => error.fmt(out),
         }
@@ -210,6 +210,14 @@ pub fn reclaim_by_hand(
     Ok(sent.map_or(Step::Works, Step::Reclaims))
 }
 
+/// A payment of the contract that [`receive_by_hand`] has received.
+#[derive(Clone, Copy, Debug)]
+pub struct Payment {
+    payout: Hash,
+    /// The account's call that it was for, if that is among its last blocks.
+    call: Option<Hash>,
+}
+
 /// One step on the way of all that the contract has paid to the account of `keys`:
 /// what a party took with its Unlock, or got back. It needs no id and no journal, but
 /// goes by the `terms` of one that is there.
@@ -221,13 +229,13 @@ pub fn reclaim_by_hand(
 ///
 /// `taken` has the payments that earlier steps have received. If a branch that lost had
 /// one of them, the call that it was for may be gone with it, and then nothing is left
-/// to see of either.
+/// to see of either. If the call is still there, the contract pays it again.
 pub fn receive_by_hand(
     terms: Option<&Terms>,
     keys: &Keystore,
     node: &NomClient,
     now: i64,
-    taken: &mut Vec<Hash>,
+    taken: &mut Vec<Payment>,
 ) -> Result<Step, ReclaimError> {
     let head = node.frontier_momentum()?;
     match terms {
@@ -254,11 +262,16 @@ pub fn receive_by_hand(
         .iter()
         .filter(|send| sender(send) == Some(PTLC_CONTRACT));
     let mut due: Vec<Hash> = paid.map(|send| send.hash).collect();
+    let mut calls = Vec::new();
     // Others can send the account so much that the list ends before a payment.
     for call in own.iter().filter(|block| is_for_the_contract(block)) {
         match node.account_block(&call.hash) {
             Ok(shown) => match shown.filter(is_judged) {
-                Some(judged) => due.extend(account.paid_by(&judged)),
+                Some(judged) => {
+                    let payout = account.paid_by(&judged);
+                    due.extend(payout);
+                    calls.push((payout, call.hash));
+                }
                 None => waits = true,
             },
             Err(error) => failed = failed.or(Some(error.into())),
@@ -271,7 +284,9 @@ pub fn receive_by_hand(
         }
         match account.send(|position| Template::receive(position, payout)) {
             Ok(Some(sent)) => {
-                taken.push(payout);
+                let call = calls.iter().find(|(paid, _)| *paid == Some(payout));
+                let call = call.map(|(_, call)| *call);
+                taken.push(Payment { payout, call });
                 return Ok(Step::Receives(sent));
             }
             // The next one would need as much work.
@@ -285,8 +300,12 @@ pub fn receive_by_hand(
         None if !nodes::is_recent(terms, time, now) => Err(RuntimeError::NomBehind.into()),
         None if waits => Ok(Step::Waits),
         None => {
-            for payout in taken.iter() {
-                if node.account_block(payout)?.is_none() {
+            for payment in taken.iter() {
+                let mut shown = node.account_block(&payment.payout)?;
+                if let (None, Some(call)) = (&shown, &payment.call) {
+                    shown = node.account_block(call)?;
+                }
+                if shown.is_none() {
                     return Err(ReclaimError::Dropped);
                 }
             }

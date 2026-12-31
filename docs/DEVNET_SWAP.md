@@ -403,7 +403,7 @@ If it says that no swap has begun there, this copy has only the keys. It will do
    If it says that it waits for a message from Alice, ask her to keep her `run` going.
 3. **At the end, look at your account** with `balance`, as above, and for bitcoin at your wallet: `btc -rpcwallet=bob getbalances`. `run` may name the end wrongly.
 
-**Take the same steps if you had answered already** when you lost the directory. An answer that waits can still be lost, and a reorganization can take back one that was confirmed. Only `run` sends it again, and it takes in what you are paid. If nothing was wrong with your answer, `run` can go on until her lock expires, and then call a loss what is none: look at your account.
+**Take the same steps if you had answered already** when you lost the directory. An answer that waits can still be lost, and a reorganization can take back one that was confirmed. Only `run` sends it again, and it takes in what you are paid. If nothing was wrong with your answer, `run` can go on until her lock expires, and then call a loss what is none: look at your account. If you have only the keys and Alice's `run` has ended, `adopt` cannot get her offer any more. Then use `receive`, as for [Alice](#you-are-alice-and-gave-tokens): it takes in what your answer was paid.
 
 If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, use `reclaim` before you let the swap go, as [Alice does](#you-are-alice-and-gave-tokens): it shows whether the account has anything locked after all.
 

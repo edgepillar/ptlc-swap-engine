@@ -96,7 +96,7 @@ use ptlc_swap_engine::{
         adopt::{self, AdoptError, adopt},
         bump::Bump,
         devnet,
-        funding::refund_by_hand,
+        funding::{RefundError, refund_by_hand},
         holdings::{holdings, left_behind},
         keystore::{
             BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
@@ -1622,7 +1622,7 @@ fn refund(options: &Options) -> Result<(), Failure> {
     // spent, and hers is not.
     show(&mut std::io::stdout(), &says);
     let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| no_refund(&error, options.0.contains_key("terms")))?;
     println!(
         "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
         Txid::from_byte_array(refund)
@@ -1634,6 +1634,19 @@ fn refund(options: &Options) -> Result<(), Failure> {
         );
     }
     Ok(())
+}
+
+/// Why no refund went out. If nothing was paid to the output that a file says, the file
+/// can be the wrong one: whoever sent it may have changed it.
+fn no_refund(error: &RefundError, is_from_file: bool) -> Failure {
+    let not_there = matches!(error, RefundError::NoFunding | RefundError::NotThisSwap(_));
+    match is_from_file && not_there {
+        true => format!(
+            "{error}. If you know that you had paid, the file of --terms is not that of your swap, \
+             or somebody has changed it: ask for the right one, or give the files of your offer"
+        ),
+        false => error.to_string(),
+    }
 }
 
 /// What `refund` goes by.
@@ -1999,16 +2012,17 @@ fn all_received(has_received: bool, role: Role) -> String {
 }
 
 const ANSWER_AGAIN: &str = "use `ptlc-swap adopt` and then `run` at once: they answer her again if \
-                            your answer is gone";
+                            your answer is gone, and do no harm if it is not";
 
 /// What is left to do for a party whose payment a reorganization has dropped.
 fn dropped(role: Role) -> String {
     match role {
-        Role::Bob => format!("If not, {ANSWER_AGAIN}"),
-        Role::Alice => "If not, your Unlock is gone too, and only `ptlc-swap run` from the newest \
-                        directory sends it again. Without that, you get back what you gave once \
-                        it has expired, unless Bob takes it before: with `ptlc-swap reclaim`, or \
-                        with `ptlc-swap refund` if it was bitcoin"
+        // His balance does not tell him: it adds up what he has.
+        Role::Bob => format!("If Alice has taken yours, {ANSWER_AGAIN}"),
+        Role::Alice => "If that was your Unlock, only `ptlc-swap run` from the newest directory \
+                        sends it again. Without that, you get back what you gave once it has \
+                        expired, unless Bob takes it before: with `ptlc-swap reclaim`, or with \
+                        `ptlc-swap refund` if it was bitcoin"
             .to_owned(),
     }
 }
@@ -2763,6 +2777,23 @@ mod tests {
             }
         }
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A file with another output reads as if she had never paid. It is the file that is
+    /// wrong then, and not her memory.
+    #[test]
+    fn a_refund_that_finds_nothing_doubts_the_file() {
+        for (error, doubts) in [
+            (RefundError::NoFunding, true),
+            (RefundError::NotThisSwap([1; 32]), true),
+            (RefundError::NotUnspent([1; 32]), false),
+            (RefundError::TooEarly(2, 1), false),
+        ] {
+            assert_eq!(no_refund(&error, false), error.to_string());
+            let says = no_refund(&error, true);
+            assert!(says.starts_with(&error.to_string()), "{says}");
+            assert_eq!(says.contains("somebody has changed it"), doubts, "{says}");
+        }
     }
 
     /// Keys that were in an offer are in no other one, also once somebody has

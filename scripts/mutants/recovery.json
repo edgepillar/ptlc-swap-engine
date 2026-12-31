@@ -656,8 +656,8 @@
   {
    "id": "RY111 a payment that the node does not list",
    "file": "src/runtime/reclaim.rs",
-   "old": "                Some(judged) => due.extend(account.paid_by(&judged)),\n",
-   "new": "                Some(_) => {}\n"
+   "old": "                    due.extend(payout);\n",
+   "new": ""
   },
   {
    "id": "RY112 all received at a node that did not list all",
@@ -740,8 +740,14 @@
   {
    "id": "RY125 a payment in a branch that lost told as received",
    "file": "src/runtime/reclaim.rs",
-   "old": "                if node.account_block(payout)?.is_none() {\n",
-   "new": "                if false && node.account_block(payout)?.is_none() {\n"
+   "old": "                if shown.is_none() {\n",
+   "new": "                if false {\n"
+  },
+  {
+   "id": "RY126 a payment that was made again told as gone",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                if let (None, Some(call)) = (&shown, &payment.call) {\n",
+   "new": "                if let (None, Some(call), true) = (&shown, &payment.call, false) {\n"
   }
  ]
 }
