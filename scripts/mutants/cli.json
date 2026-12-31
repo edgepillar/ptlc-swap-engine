@@ -324,8 +324,8 @@
   {
    "id": "C54 a backup that follows links",
    "file": "src/bin/ptlc-swap/backup.rs",
-   "old": "        if !entry.file_type()?.is_file() {",
-   "new": "        if entry.path().is_dir() {"
+   "old": "        if is_made || !entry.file_type()?.is_file() {",
+   "new": "        if is_made || entry.path().is_dir() {"
   },
   {
    "id": "C55 a balance of two accounts",
@@ -336,14 +336,68 @@
   {
    "id": "C56 a part of what waits told as all of it",
    "file": "src/bin/ptlc-swap/balance.rs",
-   "old": "let least = if holdings.more { \"at least \" } else { \"\" };",
-   "new": "let least = \"\";"
+   "old": "    let least = if holdings.more { \"at least \" } else { \"\" };",
+   "new": "    let least = \"\";"
   },
   {
    "id": "C57 a lock of another swap that Alice does not hear of",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "    if open.is_empty() {\n        return Err(nothing.into());",
-   "new": "    if open.is_empty() || (has_terms && agreed == 0) {\n        return Err(nothing.into());"
+   "old": "    if open.is_empty() {\n",
+   "new": "    if open.is_empty() || (has_terms && agreed == 0) {\n"
+  },
+  {
+   "id": "C58 a backup in the directory itself",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "        && inside.starts_with(&from)\n",
+   "new": "        && inside == from.join(\"x\")\n"
+  },
+  {
+   "id": "C59 a backup where others can read it",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "    if mode & 0o077 != 0 {",
+   "new": "    if false {"
+  },
+  {
+   "id": "C60 a backup that only the group can read",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "    if mode & 0o077 != 0 {",
+   "new": "    if mode & 0o007 != 0 {"
+  },
+  {
+   "id": "C61 a backup that macOS keeps from a stick",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "        if is_made || !entry",
+   "new": "        if !entry"
+  },
+  {
+   "id": "C62 a backup of sealed keys that does not say so",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "    let sealed = match Keystore::is_sealed(to) {",
+   "new": "    let sealed = match false {"
+  },
+  {
+   "id": "C63 what is back told twice",
+   "file": "src/bin/ptlc-swap/balance.rs",
+   "old": "            if !paid.any(",
+   "new": "            if true || !paid.any("
+  },
+  {
+   "id": "C64 what is back not told while its receive waits",
+   "file": "src/bin/ptlc-swap/balance.rs",
+   "old": "            if !paid.any(",
+   "new": "            if false && !paid.any("
+  },
+  {
+   "id": "C65 not all that waits was counted, and nobody hears it",
+   "file": "src/bin/ptlc-swap/balance.rs",
+   "old": "    if holdings.more {\n        lines.push(",
+   "new": "    if false {\n        lines.push("
+  },
+  {
+   "id": "C66 nothing received told as all received",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    match has_received {\n",
+   "new": "    match has_received || true {\n"
   }
  ]
 }

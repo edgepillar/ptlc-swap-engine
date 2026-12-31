@@ -3278,10 +3278,149 @@ mod fake_node {
             let error = reclaim_by_hand(None, &keys, &client, &[7; 32]).unwrap_err();
             let network = matches!(error, ReclaimError::Runtime(RuntimeError::Network));
             assert_eq!(network, is_mainnet, "{error}");
-            let received = receive_by_hand(&keys, &client);
+            let received = receive_by_hand(None, &keys, &client, now());
             let refused = matches!(received, Err(ReclaimError::Runtime(RuntimeError::Network)));
             assert_eq!(refused, is_mainnet, "{received:?}");
             assert!(node.lock().unwrap().published.is_empty());
+        }
+    }
+
+    /// A node at which so many sends of others, and then of the contract, wait for the
+    /// account. The account has made at most one block, a call of the contract, and
+    /// `shown` is what the node answers when it is asked for that. It does not take a
+    /// receive of what is `refused`. What it took is in the list.
+    fn waiting(
+        [others, paid]: [usize; 2],
+        shown: Option<Result<Value, &'static str>>,
+        refused: Option<usize>,
+    ) -> (NomClient, Arc<Mutex<Vec<usize>>>) {
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let took = Arc::clone(&published);
+        let id = |index: usize| format!("{:064x}", index + 1);
+        let send = move |index: usize| {
+            let from = if index < others {
+                [9; 20]
+            } else {
+                PTLC_CONTRACT
+            };
+            json!({"hash": id(index), "height": 1, "blockType": 4,
+                   "address": encode::address(&from), "amount": "5",
+                   "tokenStandard": encode::token(&TOKEN)})
+        };
+        let call = json!({"hash": "cc".repeat(32), "height": 1, "blockType": 2,
+                          "toAddress": encode::address(&PTLC_CONTRACT)});
+        let url = simulated::serve(move |body| {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let params = &request["params"];
+            let result = match request["method"].as_str().unwrap() {
+                "ledger.getFrontierMomentum" => Ok(json!({"chainIdentifier": 69,
+                    "hash": encode::hex(&[0xaa; 32]), "height": 100, "timestamp": now()})),
+                "ledger.getFrontierAccountBlock" => Ok(match shown {
+                    Some(_) => call.clone(),
+                    None => Value::Null,
+                }),
+                "ledger.getUnreceivedBlocksByAddress" => {
+                    let [page, size] = [1, 2].map(|at| params[at].as_u64().unwrap() as usize);
+                    // go-zenon lists no more than these.
+                    let all = (0..others + paid).take(10_000);
+                    let list: Vec<Value> = all.skip(page * size).take(size).map(send).collect();
+                    Ok(json!({"list": list, "count": others + paid}))
+                }
+                "ledger.getAccountBlockByHash" => {
+                    assert_eq!(params[0], "cc".repeat(32));
+                    shown.clone().unwrap()
+                }
+                "embedded.plasma.getRequiredPoWForAccountBlock" => {
+                    Ok(json!({"availablePlasma": 10_000_000, "basePlasma": 21_000,
+                              "requiredDifficulty": 0, "requiredFusedPlasma": 21_000}))
+                }
+                "ledger.publishRawTransaction" => {
+                    let from = params[0]["fromBlockHash"].as_str().unwrap();
+                    let from = usize::from_str_radix(from, 16).unwrap() - 1;
+                    match refused == Some(from) {
+                        true => Err("no"),
+                        false => {
+                            took.lock().unwrap().push(from);
+                            Ok(Value::Null)
+                        }
+                    }
+                }
+                method => panic!("{method}"),
+            };
+            let mut response = json!({"jsonrpc": "2.0", "id": request["id"]});
+            match result {
+                Ok(result) => response["result"] = result,
+                Err(message) => response["error"] = json!({"code": -32000, "message": message}),
+            }
+            Some(answer_with(&response, &mut None))
+        });
+        (NomClient::new(&url, Limits::default()).unwrap(), published)
+    }
+
+    /// Anyone can send an account as much as they like. A payment of the contract
+    /// behind all that is found, and no person hears that there is none if the node
+    /// did not list everything.
+    #[test]
+    fn what_the_contract_has_paid_is_found_behind_the_sends_of_others() {
+        use crate::runtime::reclaim::{ReclaimError, Step, receive_by_hand};
+
+        let keys = Keystore::generate(&directory(), Role::Alice, &[3; 32], None).unwrap();
+        let own = encode::address(&keys.account().address());
+        // Her Unlock has been paid with this send.
+        let unlock = |payment: usize| {
+            json!({"hash": "cc".repeat(32), "height": 1, "blockType": 2,
+                   "pairedAccountBlock": {"hash": "dd".repeat(32), "height": 1,
+                       "descendantBlocks": [{"hash": format!("{:064x}", payment + 1),
+                                             "toAddress": own}]}})
+        };
+        let step = |waits, shown| {
+            let (node, published) = waiting(waits, shown, None);
+            let step = receive_by_hand(None, &keys, &node, now());
+            (step, published.lock().unwrap().clone())
+        };
+        for others in [0, 999, 1_000, 1_200, 9_999] {
+            let (first, took) = step([others, 1], None);
+            assert!(matches!(first, Ok(Step::Receives(_))), "{others} {first:?}");
+            assert_eq!(took, [others]);
+        }
+        let (all, _) = step([9_999, 0], None);
+        assert!(matches!(all, Ok(Step::Done)), "{all:?}");
+        for waits in [[10_000, 0], [10_000, 1]] {
+            let (unlisted, took) = step(waits, None);
+            assert!(
+                matches!(unlisted, Err(ReclaimError::Unlisted)),
+                "{unlisted:?}"
+            );
+            assert_eq!(took, [0; 0]);
+            // Her own Unlock tells where the payment is.
+            let (first, took) = step(waits, Some(Ok(unlock(10_000))));
+            assert!(matches!(first, Ok(Step::Receives(_))), "{first:?}");
+            assert_eq!(took, [10_000]);
+        }
+    }
+
+    /// What goes wrong with one payment does not keep the others from the account. It
+    /// is told once the others are there, and not that all is.
+    #[test]
+    fn a_payment_that_fails_does_not_hold_up_the_others() {
+        use crate::runtime::reclaim::{Step, receive_by_hand};
+
+        let keys = Keystore::generate(&directory(), Role::Alice, &[3; 32], None).unwrap();
+        for (paid, shown, refused, took) in [
+            (2, None, Some(0), &[1][..]),
+            (2, None, Some(1), &[0]),
+            (1, None, Some(0), &[]),
+            // The node cannot say what became of her last call.
+            (1, Some(Err("no")), None, &[0]),
+            (0, Some(Err("no")), None, &[]),
+        ] {
+            let (node, published) = waiting([0, paid], shown, refused);
+            let step = receive_by_hand(None, &keys, &node, now());
+            assert_eq!(*published.lock().unwrap(), took);
+            match took.is_empty() {
+                true => assert!(step.unwrap_err().to_string().ends_with("no")),
+                false => assert!(matches!(step, Ok(Step::Receives(_))), "{step:?}"),
+            }
         }
     }
 

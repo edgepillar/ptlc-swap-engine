@@ -647,7 +647,13 @@ fn what_waits_for_an_account_is_added_up() {
     let page = |sends: usize| {
         let send = |index: usize| {
             let (token, amount) = [(ZNN, "3"), (QSR, "5"), ([7; 10], "0")][index % 3];
+            // One in six is from the contract.
+            let from = match index % 6 {
+                0 => PTLC_CONTRACT,
+                _ => [9; 20],
+            };
             json!({"hash": encode::hex(&[index as u8; 32]), "height": 1,
+                   "address": encode::address(&from),
                    "tokenStandard": encode::token(&token), "amount": amount})
         };
         result(json!({"list": (0..sends).map(send).collect::<Vec<_>>(), "count": sends}))
@@ -658,7 +664,8 @@ fn what_waits_for_an_account_is_added_up() {
                       "balanceInfoMap": {}}),
         )
     };
-    // Of 50 sends, 17 are of 3 ZNN, and 17 of 5 QSR.
+    // Of 50 sends, 17 are of 3 ZNN, and 17 of 5 QSR. The contract has sent 9 of the
+    // first.
     let mut answers = vec![page(50), page(2), nothing()];
     answers.extend((0..20).map(|_| page(50)));
     answers.push(nothing());
@@ -666,10 +673,12 @@ fn what_waits_for_an_account_is_added_up() {
     let client = NomClient::new(&url, Limits::default()).unwrap();
     let few = holdings(&client, &account).unwrap();
     assert_eq!((few.held.len(), few.more), (0, false));
-    assert_eq!(few.waiting, [(ZNN, 18 * 3), (QSR, 18 * 5)]);
+    assert_eq!(few.paid, [(ZNN, 10 * 3)]);
+    assert_eq!(few.others, [(QSR, 18 * 5), (ZNN, 8 * 3)]);
     // It does not read on for ever, and says so.
     let many = holdings(&client, &account).unwrap();
-    assert_eq!(many.waiting, [(ZNN, 20 * 17 * 3), (QSR, 20 * 17 * 5)]);
+    assert_eq!(many.paid, [(ZNN, 20 * 9 * 3)]);
+    assert_eq!(many.others, [(QSR, 20 * 17 * 5), (ZNN, 20 * 8 * 3)]);
     assert!(many.more);
     let requests = server.join().unwrap();
     let pages: Vec<&Value> = requests[..2].iter().map(|asked| &asked["params"]).collect();

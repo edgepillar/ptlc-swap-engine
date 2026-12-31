@@ -15,8 +15,8 @@
 use std::fmt;
 
 use super::{
-    RuntimeError, WORK_BUDGET, adopt, holdings::unreceived, json, keystore, keystore::Keystore,
-    nodes, sender, solve,
+    RuntimeError, UNRECEIVED_PAGE, UNRECEIVED_PAGES, WORK_BUDGET, adopt, holdings::unreceived,
+    json, keystore, keystore::Keystore, nodes, sender, solve,
 };
 use crate::{
     nom::{
@@ -65,6 +65,8 @@ pub enum ReclaimError {
     /// The contract does not have the entry any more, and no Reclaim of this
     /// account was paid.
     Gone,
+    /// So many sends wait for the account that the node does not list them all.
+    Unlisted,
     Runtime(RuntimeError),
 }
 
@@ -96,6 +98,15 @@ impl fmt::Display for ReclaimError {
                  did, `ptlc-swap run` from the newest directory may still get the other leg. If \
                  only an older copy is left, Bob can use it after `ptlc-swap adopt`",
                 BLOCKS + 1
+            ),
+            Self::Unlisted => write!(
+                out,
+                "what the contract has paid for the account's last {} blocks is received. But more \
+                 than {} sends wait for the account, and the node does not list the others. If the \
+                 contract has paid it for anything else, that can be among them: a wallet may \
+                 receive them all",
+                BLOCKS + 1,
+                UNRECEIVED_PAGE * UNRECEIVED_PAGES
             ),
             Self::Runtime(error) => error.fmt(out),
         }
@@ -193,46 +204,81 @@ pub fn reclaim_by_hand(
 }
 
 /// One step on the way of all that the contract has paid to the account of `keys`:
-/// what a party took with its Unlock, or got back. It needs no id and no journal. A
-/// receive that is not deep yet can still be lost, so it waits for those of the
-/// account's last blocks too.
-pub fn receive_by_hand(keys: &Keystore, node: &NomClient) -> Result<Step, ReclaimError> {
+/// what a party took with its Unlock, or got back. It needs no id and no journal, but
+/// goes by the `terms` of one that is there. `now` is the local clock: a node that is
+/// behind shows no payment that is not there yet.
+///
+/// The account has it all only once the contract has received each of its last calls,
+/// since that pays it, and once no branch can take a receive away again.
+pub fn receive_by_hand(
+    terms: Option<&Terms>,
+    keys: &Keystore,
+    node: &NomClient,
+    now: i64,
+) -> Result<Step, ReclaimError> {
     let head = node.frontier_momentum()?;
-    if head.chain_id == 1 {
-        return Err(RuntimeError::Network.into());
+    match terms {
+        Some(terms) => nodes::check_nom(terms, node)?,
+        None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),
+        None => {}
+    }
+    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+    if !nodes::is_recent(terms, time, now) {
+        return Err(RuntimeError::NomBehind.into());
     }
     let account = Account {
         keys,
         node,
         address: keys.account().address(),
         chain_id: head.chain_id,
-        settled: SETTLED,
+        settled: terms.map_or(SETTLED, |terms| terms.confirmations().max(SETTLED)),
     };
-    let (sends, _) = unreceived(node, &account.address)?;
+    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;
     let own = account.blocks()?;
-    let fresh = own.iter().filter(|block| {
+    let mut waits = own.iter().any(|block| {
         let depth = block.confirmation.map_or(0, |at| at.confirmations);
-        json(block).is_some_and(|shown| shown["blockType"] == USER_RECEIVE) && depth < SETTLED
+        received(block).is_some() && depth < account.settled
     });
-    let mut due: Vec<Hash> = fresh.filter_map(received).collect();
+    // What fails for one payment does not hold up the others.
+    let mut failed = None;
     let paid = sends
         .iter()
         .filter(|send| sender(send) == Some(PTLC_CONTRACT));
-    due.extend(paid.map(|send| send.hash));
-    let mut step = Step::Done;
-    for payout in due {
-        match account.collect(payout, &own)? {
-            Step::Done => {}
-            Step::Waits => step = Step::Waits,
-            sent => return Ok(sent),
+    let mut due: Vec<Hash> = paid.map(|send| send.hash).collect();
+    // Others can send the account so much that the list ends before a payment.
+    for call in own.iter().filter(|block| is_for_the_contract(block)) {
+        match node.account_block(&call.hash) {
+            Ok(shown) => match shown.filter(is_judged) {
+                Some(judged) => due.extend(account.paid_by(&judged)),
+                None => waits = true,
+            },
+            Err(error) => failed = failed.or(Some(error.into())),
         }
     }
-    Ok(step)
+    for payout in due {
+        // A receive comes after the call that was paid, so it is among these too.
+        if own.iter().any(|block| received(block) == Some(payout)) {
+            continue;
+        }
+        match account.send(|position| Template::receive(position, payout)) {
+            Ok(Some(sent)) => return Ok(Step::Receives(sent)),
+            // The next one would need as much work.
+            Ok(None) => return Ok(Step::Waits),
+            Err(error) => failed = failed.or(Some(error)),
+        }
+    }
+    match failed {
+        Some(error) => Err(error.into()),
+        None if waits => Ok(Step::Waits),
+        None if more => Err(ReclaimError::Unlisted),
+        None => Ok(Step::Done),
+    }
 }
 
 /// The send that this block receives.
 fn received(block: &ObservedBlock) -> Option<Hash> {
-    as_hex(json(block)?["fromBlockHash"].as_str()?).ok()
+    let shown = json(block).filter(|shown| shown["blockType"] == USER_RECEIVE)?;
+    as_hex(shown["fromBlockHash"].as_str()?).ok()
 }
 
 /// The newest block of the account at `address` and the [`BLOCKS`] below it, read
@@ -263,6 +309,9 @@ pub struct Open {
     pub token: TokenStandard,
     /// When a momentum took the Create, if one has.
     pub made: Option<i64>,
+    /// The contract does not have it any more: it has paid it back, and the account
+    /// has not received that.
+    pub is_back: bool,
     /// Whether it is the lock of the terms that were asked for.
     pub agreed: bool,
 }
@@ -298,12 +347,13 @@ pub fn open_entries(
         let Some((amount, token)) = locks(block) else {
             continue;
         };
-        if account.is_open(&block.hash, &own)? {
+        if let Some(is_back) = account.is_open(&block.hash, &own)? {
             open.push(Open {
                 id: block.hash,
                 amount,
                 token,
                 made: block.confirmation.map(|taken| taken.momentum_timestamp),
+                is_back,
                 agreed: match terms {
                     Some(terms) => adopt::is_own_lock(terms, keys, block)?,
                     None => false,
@@ -354,9 +404,13 @@ pub(super) fn takes_back(
 
 /// Whether the block makes this call of the contract.
 fn calls(block: &ObservedBlock, call: &[u8]) -> bool {
+    block.data().is_some_and(|data| data == call) && is_for_the_contract(block)
+}
+
+/// Whether the block is a send to the contract.
+fn is_for_the_contract(block: &ObservedBlock) -> bool {
     let contract = encode::address(&PTLC_CONTRACT);
-    block.data().is_some_and(|data| data == call)
-        && json(block).is_some_and(|block| block["toAddress"] == contract.as_str())
+    json(block).is_some_and(|block| block["toAddress"] == contract.as_str())
 }
 
 /// Whether the node shows that the other side has received this block.
@@ -381,30 +435,39 @@ impl Account<'_> {
         own_blocks(self.node, &self.address)
     }
 
-    /// Whether something of the entry that `create` made is still to be had: the
-    /// contract has it, or it was paid back and the account has not received
-    /// that. `own` are the account's last blocks.
-    fn is_open(&self, create: &Hash, own: &[ObservedBlock]) -> Result<bool, RuntimeError> {
+    /// Whether something of the entry that `create` made is still to be had, and if
+    /// so, whether it is back: the contract has it, or it was paid back and the
+    /// account has not received that. `own` are the account's last blocks.
+    fn is_open(&self, create: &Hash, own: &[ObservedBlock]) -> Result<Option<bool>, RuntimeError> {
         if self.node.ptlc_entry(create)?.is_some() {
-            return Ok(true);
+            return Ok(Some(false));
         }
         // The contract has not come to it yet, so it may still make the entry.
         if self.node.account_block(create)?.filter(is_judged).is_none() {
-            return Ok(true);
+            return Ok(Some(false));
         }
         let call = abi::reclaim(create);
         let sends = own.iter().filter(|block| calls(block, &call));
         for hash in sends.map(|block| &block.hash).chain([create]) {
-            let judged = self.node.account_block(hash)?.filter(is_judged);
-            let Some(payout) = judged.and_then(|judged| self.paid_by(&judged)) else {
+            // The contract receives only what a momentum has, so any other Reclaim has
+            // not taken the entry.
+            let Some(shown) = self.node.account_block(hash)? else {
+                continue;
+            };
+            // The contract's receive of this one may have taken it, and has no
+            // momentum yet.
+            if !is_judged(&shown) {
+                return Ok(Some(false));
+            }
+            let Some(payout) = self.paid_by(&shown) else {
                 continue;
             };
             let sent = self.node.account_block(&payout)?;
             if sent.is_none_or(|sent| sent.paired().is_none()) {
-                return Ok(true);
+                return Ok(Some(true));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The contract's send to this account that came of its receive of `send`.

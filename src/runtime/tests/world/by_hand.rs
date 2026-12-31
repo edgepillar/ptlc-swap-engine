@@ -15,9 +15,11 @@ use crate::{
     },
     runtime::{
         create_call,
+        holdings::{left_behind, unreceived},
         reclaim::{Open, ReclaimError, Step, open_entries, receive_by_hand, reclaim_by_hand},
+        sender,
     },
-    session::LegId,
+    session::{LegId, agreement::Agreement},
 };
 
 /// A party that has nothing left but its keys, at its own node.
@@ -64,6 +66,12 @@ impl ByHand {
         let entry = self.node.ptlc_entry(&self.entry).unwrap().unwrap();
         let now = self.run.world.borrow().now() / 1_000;
         self.pass(entry.expiration_time - now + 20);
+    }
+
+    /// What the contract has paid the account, by hand at this node.
+    fn receives(&self) -> Result<Step, ReclaimError> {
+        let now = self.run.world.borrow().now() / 1_000;
+        receive_by_hand(None, &self.keys, &self.node, now)
     }
 
     /// The time of the chain.
@@ -168,27 +176,33 @@ fn an_entry_is_taken_back_by_hand() {
     }
 }
 
-/// Alice has unlocked Bob's entry and has nothing left but her keys. What the
-/// contract paid her comes to her account, once, and she stays until no branch can
-/// take it from her. What somebody else has sent her is left alone.
+/// Alice has just unlocked Bob's entry and has nothing left but her keys.
+fn alice_has_unlocked(v1b: bool) -> ByHand {
+    let mut run = swap(v1b);
+    assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
+    let keys = Keystore::open(&run.world.borrow_mut().party(Role::Alice).folder).unwrap();
+    let (_, account) = place(&run, Role::Alice);
+    let node = NomClient::new(&format!("http://alice-nom{DOMAIN}"), Limits::default());
+    ByHand {
+        run,
+        keys,
+        node: node.unwrap(),
+        entry: [0; 32],
+        account,
+    }
+}
+
+/// What the contract pays Alice's Unlock comes to her account, once, and she stays
+/// until no branch can take it from her. She hears no sooner that she has it all: the
+/// contract may not have come to her Unlock yet. What somebody else has sent her is
+/// left alone.
 #[test]
 fn what_an_unlock_has_paid_is_received_by_hand() {
     for v1b in [false, true] {
-        let mut run = swap(v1b);
-        assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
+        let mut party = alice_has_unlocked(v1b);
         let bob = {
-            let keys = Keystore::open(&run.world.borrow_mut().party(Role::Bob).folder);
-            (keys.unwrap(), place(&run, Role::Bob).1)
-        };
-        let keys = Keystore::open(&run.world.borrow_mut().party(Role::Alice).folder).unwrap();
-        let (_, account) = place(&run, Role::Alice);
-        let node = NomClient::new(&format!("http://alice-nom{DOMAIN}"), Limits::default());
-        let mut party = ByHand {
-            run,
-            keys,
-            node: node.unwrap(),
-            entry: [0; 32],
-            account,
+            let keys = Keystore::open(&party.run.world.borrow_mut().party(Role::Bob).folder);
+            (keys.unwrap(), place(&party.run, Role::Bob).1)
         };
         let before = party.change();
         // Bob sends her something that has nothing to do with it.
@@ -197,19 +211,18 @@ fn what_an_unlock_has_paid_is_received_by_hand() {
         party.other(alice, 5, vec![]);
         (party.keys, party.account) = (hers, alice);
 
-        let (mut receives, mut waited) = (0, 0);
-        for _ in 0..60 {
-            match receive_by_hand(&party.keys, &party.node).unwrap() {
-                Step::Done if receives > 0 => break,
+        let (mut receives, mut waited) = (0, [0, 0]);
+        for _ in 0..600 {
+            match party.receives().unwrap() {
+                Step::Done => break,
                 Step::Receives(_) => receives += 1,
-                Step::Waits if receives > 0 => waited += 1,
-                Step::Waits | Step::Done => {}
+                Step::Waits => waited[receives] += 1,
                 step => panic!("{step:?}"),
             }
-            party.pass(10);
+            party.pass(1);
         }
         assert_eq!(receives, 1);
-        assert!(waited >= 5, "{waited}");
+        assert!(waited[0] > 0 && waited[1] > 40, "{waited:?}");
         let amount = match &party.run.world.borrow().plan.terms {
             Terms::V1a(agreement) => agreement.short.amount,
             Terms::V1b(agreement) => agreement.nom.amount,
@@ -218,10 +231,87 @@ fn what_an_unlock_has_paid_is_received_by_hand() {
         assert_eq!([znn - before[0], qsr - before[1]], [0, amount as i128]);
         // Once more does nothing.
         let had = blocks(&party.run, Role::Alice);
-        let again = receive_by_hand(&party.keys, &party.node).unwrap();
-        assert_eq!(again, Step::Done);
+        assert_eq!(party.receives().unwrap(), Step::Done);
+        // An agreement can ask for more momentums on it.
+        let mut terms = party.run.world.borrow().plan.terms.clone();
+        match &mut terms {
+            Terms::V1a(agreement) => agreement.confirmations = 40,
+            Terms::V1b(agreement) => agreement.confirmations = 40,
+        }
+        let now = party.run.world.borrow().now() / 1_000;
+        let more = receive_by_hand(Some(&terms), &party.keys, &party.node, now);
+        assert_eq!(more.unwrap(), Step::Waits);
         assert_eq!(blocks(&party.run, Role::Alice), had);
     }
+}
+
+/// A node that is behind has not heard of the payment. It says so, and not that
+/// there is none. So does one of another chain, if there is a journal to tell.
+#[test]
+fn a_node_that_is_behind_does_not_say_that_all_is_received() {
+    let mut party = alice_has_unlocked(false);
+    party.pass(60);
+    let (node, _) = place(&party.run, Role::Alice);
+    from_now_on(&party.run, Fault::NodeCutOff(Role::Alice));
+    party.run.world.borrow_mut().nom.falls_back(node, 6);
+    let mut terms = party.run.world.borrow().plan.terms.clone();
+    let mut change = |change: &dyn Fn(&mut Agreement)| {
+        let Terms::V1a(agreement) = &mut terms else {
+            panic!("another profile");
+        };
+        change(agreement);
+        terms.clone()
+    };
+    let terms = change(&|agreement| (agreement.timing.confirm, agreement.timing.skew) = (90, 30));
+    let elsewhere = change(&|agreement| agreement.genesis = [7; 32]);
+    let now = |party: &ByHand| party.run.world.borrow().now() / 1_000;
+    let says = |party: &ByHand, terms: Option<&Terms>| {
+        let step = receive_by_hand(terms, &party.keys, &party.node, now(party));
+        step.map_err(|error| error.to_string())
+    };
+    let behind = RuntimeError::NomBehind.to_string();
+    let time = party.time();
+    // The agreement says how long a momentum may take. Without one, it is six minutes.
+    for (known, longest) in [(Some(&terms), 120), (None, 360)] {
+        party.pass(longest - (now(&party) - time));
+        assert_eq!(left_behind(known, &party.node, now(&party)).unwrap(), None);
+        assert_ne!(says(&party, known), Err(behind.clone()));
+        party.pass(1);
+        let since = left_behind(known, &party.node, now(&party)).unwrap();
+        assert_eq!(since, Some(time));
+        assert_eq!(says(&party, known), Err(behind.clone()));
+    }
+
+    party.node = NomClient::new(&format!("http://bob-nom{DOMAIN}"), Limits::default()).unwrap();
+    assert_eq!(left_behind(None, &party.node, now(&party)).unwrap(), None);
+    let network = RuntimeError::Network.to_string();
+    assert_eq!(says(&party, Some(&elsewhere)), Err(network));
+    assert!(matches!(says(&party, Some(&terms)), Ok(Step::Receives(_))));
+}
+
+/// Without any copy, the seed of the account is enough: with new keys beside it, a
+/// party gets what an Unlock has paid, and what it has locked itself.
+#[test]
+fn the_seed_of_the_account_alone_is_enough() {
+    let with_new_keys = |party: &mut ByHand, role: Role| {
+        let folder = party.run.world.borrow_mut().party(role).folder.clone();
+        let file = std::fs::read(folder.join("keys-v1.json")).unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        let seed = crate::rpc::as_hex(file["account_seed"].as_str().unwrap()).unwrap();
+        party.keys = Keystore::generate(&directory(), role, &seed, None).unwrap();
+        assert_eq!(party.keys.account().address(), party.account);
+    };
+    let mut alice = alice_has_unlocked(false);
+    with_new_keys(&mut alice, Role::Alice);
+    alice.pass(60);
+    assert!(matches!(alice.receives(), Ok(Step::Receives(_))));
+
+    let mut bob = ByHand::new(false, Role::Bob);
+    with_new_keys(&mut bob, Role::Bob);
+    bob.pass_the_expiry();
+    assert_eq!(bob.open(), [bob.entry]);
+    assert_eq!(sent(&bob.to_the_end()), (1, 1));
+    assert_eq!(bob.change(), [0, 0]);
 }
 
 /// Nobody has to know the id. The account shows what it has locked, for as long
@@ -267,23 +357,37 @@ fn an_account_shows_what_it_can_take_back() {
         let both = [(other, false), (party.entry, true)];
         assert_eq!(agreed, both, "{context}");
         // The entry leaves the contract with the Reclaim. It counts until the
-        // account has received what that paid.
+        // account has received what that paid, at every moment. It is back once the
+        // payment waits for the account, and not told twice then.
         party.pass_the_expiry();
         let (mut steps, mut passes) = (0, 0);
         loop {
             passes += 1;
-            assert!(passes < 60, "{context}: it never ends");
-            let open = party.open();
+            assert!(passes < 600, "{context}: it never ends");
+            // The chain goes on between two of these.
+            let paid = || {
+                let (sends, _) = unreceived(&party.node, &party.account, 1).unwrap();
+                sends.iter().any(|send| sender(send) == Some(PTLC_CONTRACT))
+            };
+            let before = paid();
+            let open = open_entries(&party.keys, &party.node, None).unwrap();
+            let is_back = open.iter().find(|entry| entry.id == party.entry);
+            let is_back = is_back.map(|entry| entry.is_back);
+            assert!(!before || is_back != Some(false), "{context}");
+            // The node lists it no more once a receive of it waits for a momentum.
+            let is_listed = steps == 2 || paid();
+            assert!(is_back != Some(true) || is_listed, "{context}");
+            assert_eq!(open[0].id, other, "{context}");
             let step = party.step().unwrap();
             match step {
-                Step::Done => break assert_eq!(open, [other], "{context}"),
-                Step::Reclaims(_) | Step::Receives(_) => {
-                    assert_eq!(open, [other, party.entry], "{context} {step:?}");
-                    steps += 1;
-                }
-                Step::Waits => assert!(open.contains(&other), "{context}"),
+                Step::Done => break assert_eq!(is_back, None, "{context}"),
+                Step::Reclaims(_) => assert_eq!(is_back, Some(false), "{context}"),
+                Step::Receives(_) => assert!(is_back.is_some(), "{context}"),
+                Step::Waits if steps < 2 => assert!(is_back.is_some(), "{context}"),
+                Step::Waits => {}
             }
-            party.pass(10);
+            steps += usize::from(step != Step::Waits);
+            party.pass(1);
         }
         assert_eq!(steps, 2, "{context}");
     }

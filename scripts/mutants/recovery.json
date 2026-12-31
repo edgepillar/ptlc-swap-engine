@@ -314,7 +314,7 @@
   {
    "id": "RY53 mainnet without a journal",
    "file": "src/runtime/reclaim.rs",
-   "old": "        None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),\n",
+   "old": "        // It signs with a real key, so it refuses mainnet as every signer does.\n        None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),\n",
    "new": ""
   },
   {
@@ -434,14 +434,14 @@
   {
    "id": "RY73 a Reclaim of another entry",
    "file": "src/runtime/reclaim.rs",
-   "old": "    block.data().is_some_and(|data| data == call)\n",
-   "new": "    block.data().is_some_and(|data| data[..4] == call[..4])\n"
+   "old": "    block.data().is_some_and(|data| data == call) && is_for_the_contract(block)\n",
+   "new": "    block.data().is_some_and(|data| data[..4] == call[..4]) && is_for_the_contract(block)\n"
   },
   {
    "id": "RY74 a call of another address",
    "file": "src/runtime/reclaim.rs",
-   "old": "\n        && json(block).is_some_and(|block| block[\"toAddress\"] == contract.as_str())\n",
-   "new": "\n        && !contract.is_empty()\n"
+   "old": "    block.data().is_some_and(|data| data == call) && is_for_the_contract(block)\n",
+   "new": "    block.data().is_some_and(|data| data == call)\n"
   },
   {
    "id": "RY75 the newest block left out",
@@ -476,8 +476,8 @@
   {
    "id": "RY81 a second receive beside one that waits",
    "file": "src/runtime/reclaim.rs",
-   "old": "        if own.iter().any(|block| received(block) == Some(payout)) {",
-   "new": "        if false {"
+   "old": "        if own.iter().any(|block| received(block) == Some(payout)) {\n            return Ok(Step::Waits);",
+   "new": "        if false {\n            return Ok(Step::Waits);"
   },
   {
    "id": "RY82 a block with less work than it says",
@@ -578,8 +578,8 @@
   {
    "id": "RY98 a lock that waits for its momentum shown as nothing",
    "file": "src/runtime/reclaim.rs",
-   "old": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(true);",
-   "new": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(false);"
+   "old": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(Some(false));",
+   "new": "        if self.node.account_block(create)?.filter(is_judged).is_none() {\n            return Ok(None);"
   },
   {
    "id": "RY99 no lock found at a node that is behind",
@@ -620,14 +620,98 @@
   {
    "id": "RY105 a receive that a branch can take is no reason to stay",
    "file": "src/runtime/reclaim.rs",
-   "old": " && depth < SETTLED\n",
-   "new": " && depth < 1\n"
+   "old": "received(block).is_some() && depth < account.settled",
+   "new": "received(block).is_some() && depth < 1"
   },
   {
    "id": "RY106 a receive by hand on mainnet",
    "file": "src/runtime/reclaim.rs",
-   "old": "    let head = node.frontier_momentum()?;\n    if head.chain_id == 1 {\n        return Err(RuntimeError::Network.into());\n    }\n",
-   "new": "    let head = node.frontier_momentum()?;\n"
+   "old": "        Some(terms) => nodes::check_nom(terms, node)?,\n        None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),\n",
+   "new": "        Some(terms) => nodes::check_nom(terms, node)?,\n"
+  },
+  {
+   "id": "RY107 a node of another chain that says that all is received",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        Some(terms) => nodes::check_nom(terms, node)?,\n",
+   "new": "        Some(_) => {}\n"
+  },
+  {
+   "id": "RY108 a node that is behind says that all is received",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    if !nodes::is_recent(terms, time, now) {",
+   "new": "    if false {"
+  },
+  {
+   "id": "RY109 all received before the contract has come to an Unlock",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                None => waits = true,\n",
+   "new": "                None => {}\n"
+  },
+  {
+   "id": "RY110 a payment behind many sends of others",
+   "file": "src/runtime/reclaim.rs",
+   "old": "unreceived(node, &account.address, UNRECEIVED_PAGES)?",
+   "new": "unreceived(node, &account.address, 20)?"
+  },
+  {
+   "id": "RY111 a payment that the node does not list",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                Some(judged) => due.extend(account.paid_by(&judged)),\n",
+   "new": "                Some(_) => {}\n"
+  },
+  {
+   "id": "RY112 all received at a node that did not list all",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        None if more => Err(ReclaimError::Unlisted),\n",
+   "new": ""
+  },
+  {
+   "id": "RY113 a payment that fails holds up the others",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            Err(error) => failed = failed.or(Some(error)),\n",
+   "new": "            Err(error) => return Err(error.into()),\n"
+  },
+  {
+   "id": "RY114 a call that fails holds up the payments",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            Err(error) => failed = failed.or(Some(error.into())),\n",
+   "new": "            Err(error) => return Err(error.into()),\n"
+  },
+  {
+   "id": "RY115 all received although a call could not be looked up",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            Err(error) => failed = failed.or(Some(error.into())),\n",
+   "new": "            Err(_) => {}\n"
+  },
+  {
+   "id": "RY116 a second receive by hand beside one that waits",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        if own.iter().any(|block| received(block) == Some(payout)) {\n            continue;",
+   "new": "        if false {\n            continue;"
+  },
+  {
+   "id": "RY117 the agreement's depth left out of a receive by hand",
+   "file": "src/runtime/reclaim.rs",
+   "old": "terms.map_or(SETTLED, |terms| terms.confirmations().max(SETTLED))",
+   "new": "SETTLED"
+  },
+  {
+   "id": "RY118 nothing to have while the contract carries a Reclaim out",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            if !is_judged(&shown) {\n                return Ok(Some(false));\n            }\n",
+   "new": ""
+  },
+  {
+   "id": "RY119 what is back told as locked",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                return Ok(Some(true));\n",
+   "new": "                return Ok(Some(false));\n"
+  },
+  {
+   "id": "RY120 a node that is behind not told",
+   "file": "src/runtime/holdings.rs",
+   "old": "    Ok((!is_recent(terms, time, now)).then_some(time))",
+   "new": "    Ok((time > now).then_some(time))"
   }
  ]
 }

@@ -55,7 +55,8 @@ session directory.
       block that made it. The keys are enough, without a journal.
   receive --rpc URL
       Receive what the contract has paid the party's account, such as what it
-      took with its Unlock before the session was lost. run does this by itself.
+      took with its Unlock before the session was lost. It waits until the
+      contract has come to the account's last calls. run does this by itself.
       The keys are enough, without a journal.
   adopt --rpc URL [--entry ID] [--peer ALICE_CARD --expect LIMITS TRANSPORT]
       Bob, with an older copy of his directory and no newer one: find what he
@@ -127,9 +128,10 @@ OPTIONS of run
 SEALED KEYS
 
   --passphrase-file P      keygen seals the keys with the first line of P, and
-                           card, offer, accept, run, refund, reclaim and adopt
-                           then need P too. Only its owner may read it. Whoever
-                           loses P loses what the keys have locked.
+                           card, offer, accept, run, balance, refund, reclaim,
+                           receive and adopt then need P too. Only its owner may
+                           read it. Whoever loses P loses what the keys have
+                           locked. backup does not copy it.
 
 FOR TESTS
 
