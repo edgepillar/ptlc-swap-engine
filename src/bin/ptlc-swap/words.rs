@@ -109,8 +109,8 @@ You give {give}. You get {get}.
 If the peer stops after you have locked yours, it comes back from {} on, while `run` goes on.
 This is agreement {}, of your account {}.
 
-1. Copy this directory to another disk now, under a new name, and keep the copy as secret as this \
-one. It has the keys. If you lose the directory without such a copy, you can lose what you lock.
+1. Copy this directory to another disk now, with `ptlc-swap backup`, and keep the copy as secret as \
+this one. It has the keys. If you lose the directory without such a copy, you can lose what you lock.
 2. Then start `run` at once. If it has not started before {}, the swap does not take place.\n",
         time(back),
         hex(&session.digest()),

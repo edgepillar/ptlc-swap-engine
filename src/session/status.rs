@@ -336,7 +336,10 @@ pub const LOSS: &str = "the peer took what this party had locked, and this party
 /// `times`. Whoever looks may think that a stopped program does no harm.
 fn stopped(at_stake: bool, times: &[Time], now: i64) -> String {
     if !at_stake {
-        return "no process holds this session: nothing goes on until `run` starts".to_owned();
+        return "no process holds this session: nothing goes on until `run` starts. But a copy \
+                knows only what had happened when it was made: if you have lost the directory, ask \
+                `ptlc-swap balance`, and start nothing yet"
+            .to_owned();
     }
     let ends = |time: &&Time| matches!(time.bound, Bound::ConfirmedBefore | Bound::BeforeRefund);
     let why = match times.iter().find(ends) {

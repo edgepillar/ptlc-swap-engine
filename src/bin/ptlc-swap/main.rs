@@ -353,7 +353,7 @@ fn open_keys(options: &Options, directory: &Path) -> Result<Keystore, Failure> {
             "the keystore is not sealed: leave out --passphrase-file".to_owned()
         }
         KeystoreError::Passphrase => "the passphrase does not open the keystore".to_owned(),
-        error => fail("keystore", error),
+        error => fail(&format!("keystore in {}", directory.display()), error),
     })
 }
 
@@ -376,7 +376,8 @@ fn show_card(card: &Card) {
     show(
         &mut std::io::stderr(),
         &format!(
-            "This is the card for the peer. Your NoM account is {}, which needs fused QSR.",
+            "This is the card for the peer, if you begin a swap with these keys. Your NoM account \
+             is {}. It needs fused QSR, if it has none yet.",
             address_text(&card.account)
         ),
     );
@@ -1228,13 +1229,30 @@ fn older_copy(role: Role, terms: &Terms) -> &'static str {
         }
         (Role::Alice, Terms::V1a(_)) => {
             "If there is none, `ptlc-swap reclaim` takes your tokens back once the entry has \
-             expired, unless Bob has taken them by then"
+             expired. If Bob has taken them by then, `ptlc-swap receive` takes in his, which are \
+             yours since your Unlock"
         }
         // The block may be her Unlock too, which shows `t`.
         (Role::Alice, Terms::V1b(_)) => {
             "If there is none, `ptlc-swap refund` takes your bitcoin back from the locktime on, \
-             unless Bob has taken it by then. If you had unlocked his tokens, they are on their \
-             way to your account"
+             unless Bob has taken it by then. If you had unlocked his tokens, `ptlc-swap receive` \
+             takes them in"
+        }
+    }
+}
+
+/// What is left to do for a party whose lock the peer has taken. Bob can do that only
+/// with `t`, which Alice's Unlock shows.
+fn taken(role: Role) -> &'static str {
+    match role {
+        Role::Alice => {
+            "If Bob took it, you had unlocked his before, and they are yours: `ptlc-swap receive` \
+             takes them in"
+        }
+        Role::Bob => {
+            "If Alice took it, you can still get hers, if you are quick: with `ptlc-swap run` from \
+             the newest directory, or, if only an older copy is left, with `ptlc-swap adopt` and \
+             then `run`"
         }
     }
 }
@@ -1584,9 +1602,10 @@ fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
     match kept(directory) {
         Ok(kept) => Ok(Some(kept)),
         Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(JournalError::Busy) => Err("another process holds this session: `run`, which takes \
-                                        the entry back by itself if its journal knows it, or \
-                                        another `reclaim`, which goes on by itself too"
+        Err(JournalError::Busy) => Err("another process holds this session: `run`, which by \
+                                        itself receives what you are paid and takes back what its \
+                                        journal knows, or another `receive` or `reclaim`, which \
+                                        goes on by itself too. Leave it going"
             .into()),
         Err(error) => Err(format!(
             "journal: {error}. A copy of the directory with only its keystore will do"
@@ -1662,9 +1681,16 @@ fn adopt_lock(options: &Options) -> Result<(), Failure> {
                  takes yours back if nobody else does.",
         }
     );
+    let until = match &terms {
+        Terms::V1a(agreement) => agreement.long.expiry,
+        Terms::V1b(agreement) => agreement.earliest_refund(),
+    };
     println!(
-        "Otherwise start `run` at once: the peer's Unlock may be out, and the answer has a \
-         deadline. If the newest directory turns up after all, never start `run` from it again."
+        "Otherwise start `run` at once: the peer's Unlock may be out, and your answer has to be \
+         confirmed before {} ({}). If the newest directory turns up after all, never start `run` \
+         from it again.",
+        utc(until),
+        away(until, unix_now())
     );
     Ok(())
 }
@@ -1804,8 +1830,8 @@ fn receive(options: &Options) -> Result<(), Failure> {
                 has_received = true;
                 format!("receiving what the contract paid, in block {}", hex(&block))
             }
-            Ok(Step::Waits) => "waiting for the next momentums".to_owned(),
-            Err(ReclaimError::Runtime(error)) if error.fails_one_action() => error.to_string(),
+            Ok(Step::Waits) => WAITS.to_owned(),
+            Err(ReclaimError::Runtime(error)) if error.fails_one_action() => again(&error),
             Err(error) => return Err(error.to_string()),
         };
         if says != last {
@@ -1842,6 +1868,13 @@ fn not_sure(error: &str) -> String {
          where it is. If that one's newest momentum is too old as well, set the clock of this \
          computer"
     )
+}
+
+const WAITS: &str = "waiting for the next momentums, which takes about a minute";
+
+/// What `receive` and `reclaim` say once of an error that may pass.
+fn again(error: &RuntimeError) -> String {
+    format!("{error}. This tries again every few seconds")
 }
 
 const NOT_YET: &str = "the account does not have the tokens for certain yet. Run this again: it \
@@ -1881,13 +1914,16 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
         let Reclaims { says, waits, done } =
             reclaim_step(&directory, &keys, &node, &entry, &mut kept)?;
         if says != last {
-            show(&mut std::io::stdout(), &says);
+            let from = waits.map_or_else(String::new, |from| {
+                format!(". That is {}", away(from, unix_now()))
+            });
+            show(&mut std::io::stdout(), &format!("{says}{from}"));
             last = says;
         }
         if done {
             return Ok(());
         }
-        if waits {
+        if waits.is_some() {
             started = Instant::now();
         }
         if started.elapsed() > RECLAIM_FOR {
@@ -1900,8 +1936,8 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
 /// How far `reclaim` is.
 struct Reclaims {
     says: String,
-    /// The entry has not expired yet.
-    waits: bool,
+    /// When the entry expires, if it has not yet.
+    waits: Option<i64>,
     done: bool,
 }
 
@@ -1928,7 +1964,7 @@ fn reclaim_step(
     let known = known.as_ref().map(|(terms, entry)| (terms, *entry));
     let step = reclaim_by_hand(known, keys, node, entry);
     let holds = holds_journal(&step, held);
-    let (mut waits, mut done) = (false, false);
+    let (mut waits, mut done) = (None, false);
     let says = match step {
         Ok(Step::Reclaims(block)) => format!("sent the Reclaim, block {}", hex(&block)),
         Ok(Step::Receives(block)) => {
@@ -1937,10 +1973,10 @@ fn reclaim_step(
                 hex(&block)
             )
         }
-        Ok(Step::Waits) => "waiting for the next momentums".to_owned(),
+        Ok(Step::Waits) => WAITS.to_owned(),
         // The contract pays nothing before that.
         Err(ReclaimError::TooEarly(expiry, _)) => {
-            waits = true;
+            waits = Some(expiry);
             format!(
                 "the entry can be taken back from {} on. This waits until then: keep it going, or \
                  start it again after that",
@@ -1951,7 +1987,10 @@ fn reclaim_step(
             done = true;
             "the account has the tokens of the entry back".to_owned()
         }
-        Err(ReclaimError::Runtime(error)) if error.fails_one_action() => error.to_string(),
+        Err(ReclaimError::Runtime(error)) if error.fails_one_action() => again(&error),
+        Err(error @ ReclaimError::Gone) => {
+            return Err(format!("{error}. {}", taken(keys.role())));
+        }
         Err(error) => return Err(error.to_string()),
     };
     // The beginning of a damaged one is no open journal, and says so only once.
@@ -1980,7 +2019,7 @@ fn the_open_entry(
     terms: Option<&Terms>,
 ) -> Result<[u8; 32], Failure> {
     let open = open_entries(keys, node, terms).map_err(|error| error.to_string())?;
-    let entry = match chosen(&open, terms.is_some()) {
+    let entry = match chosen(&open, terms.is_some(), keys.role()) {
         Ok(entry) => entry,
         // Such a node may only not have heard of the lock.
         Err(error) => {
@@ -2014,7 +2053,7 @@ fn line_of(entry: &Open) -> String {
 
 /// The entry that `reclaim` takes without being told which. If the session has
 /// an agreement, it is one of that, and never that of another swap.
-fn chosen(open: &[Open], has_terms: bool) -> Result<&Open, Failure> {
+fn chosen(open: &[Open], has_terms: bool, role: Role) -> Result<&Open, Failure> {
     let mut fits = open.iter().filter(|entry| entry.agreed || !has_terms);
     if let (Some(entry), None) = (fits.next(), fits.next()) {
         return Ok(entry);
@@ -2026,10 +2065,14 @@ fn chosen(open: &[Open], has_terms: bool) -> Result<&Open, Failure> {
     let agreed = open.iter().filter(|entry| entry.agreed).count();
     let nothing = "the contract has nothing that one of the account's last 129 blocks locked for \
                    this swap";
-    let because = "the peer took it, it is back already, or the node is behind. If the peer took \
-                   it, only `run` gets the other leg, after `ptlc-swap adopt` if Bob has just an \
-                   older copy. But what an Unlock of yours has paid already, `ptlc-swap receive` \
-                   takes in. For bitcoin, use `ptlc-swap refund`";
+    let bitcoin = match role {
+        Role::Alice => ". For bitcoin, use `ptlc-swap refund`",
+        Role::Bob => "",
+    };
+    let because = format!(
+        "the peer took it, it is back already, or the node is behind. {}{bitcoin}",
+        taken(role)
+    );
     if open.is_empty() {
         // With an account for each swap, that is all there is to see of a wrong copy.
         return Err(format!(
@@ -2752,10 +2795,11 @@ mod tests {
             });
             entries.collect()
         };
-        let takes = |entries: &[(u8, bool)], has_terms| {
+        let of = |role, entries: &[(u8, bool)], has_terms| {
             let open = open(entries);
-            chosen(&open, has_terms).map(|entry| entry.id[0])
+            chosen(&open, has_terms, role).map(|entry| entry.id[0])
         };
+        let takes = |entries: &[(u8, bool)], has_terms| of(Role::Alice, entries, has_terms);
         assert_eq!(takes(&[(1, false), (2, true), (3, false)], true), Ok(2));
         assert_eq!(takes(&[(1, false)], false), Ok(1));
         for (entries, has_terms) in [
@@ -2780,6 +2824,14 @@ mod tests {
                 nothing.contains("this is the copy of another swap"),
                 "{nothing}"
             );
+            // If the peer took it, what is left to do depends on who she is.
+            let bobs = of(Role::Bob, &[], has_terms).unwrap_err();
+            for (says, helps, does_not) in [
+                (&nothing, "ptlc-swap receive", "ptlc-swap adopt"),
+                (&bobs, "ptlc-swap adopt", "ptlc-swap receive"),
+            ] {
+                assert!(says.contains(helps) && !says.contains(does_not), "{says}");
+            }
         }
         for entries in [&[(1, false)][..], &[(1, false), (2, false)]] {
             let others = takes(entries, true).unwrap_err();
