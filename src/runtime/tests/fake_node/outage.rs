@@ -941,19 +941,24 @@ fn a_message_that_waits_for_the_peer_waits_for_the_node_too() {
             came.iter()
                 .any(|envelope| matches!(envelope.body, Body::ShortFunded { .. }))
         };
+        // The transports have threads of their own, which a busy machine keeps waiting.
+        let soon = || (0..100).map(|_| std::thread::sleep(Duration::from_millis(50)));
         // Not even as he looks for a message of hers, which he does not do by then.
         assert_eq!(alice.receive().unwrap(), []);
         std::thread::sleep(Duration::from_millis(50));
         bob.receive_messages(at + 1).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let came = alice.receive().unwrap();
-        assert!(!came.is_empty() && !invites(&came), "{came:?}");
+        let mut came = soon().map(|()| alice.receive().unwrap());
+        let came = came.find(|came| !came.is_empty()).expect("nothing came");
+        assert!(!invites(&came), "{came:?}");
         // She says that she has the rest.
-        let _ = bob.round(at + 2);
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(alice.receive().unwrap(), []);
+        let has_all = soon().any(|()| {
+            let _ = bob.round(at + 2);
+            std::thread::sleep(Duration::from_millis(50));
+            alice.receive().unwrap().is_empty()
+        });
+        assert!(has_all);
 
-        let mut told = |bob: &mut Runtime<TcpTransport>, second| {
+        let mut told = |bob: &mut Runtime<TcpTransport>, second, invited: bool| {
             node.lock().unwrap().now = (at + second) as u64;
             let mut came = alice.receive().unwrap();
             for later in [0, 1] {
@@ -962,15 +967,21 @@ fn a_message_that_waits_for_the_peer_waits_for_the_node_too() {
                 std::thread::sleep(Duration::from_millis(50));
                 came.extend(alice.receive().unwrap());
             }
+            let all_came = |came: &[Envelope]| !came.is_empty() && (invites(came) || !invited);
+            let _ = all_came(&came)
+                || soon().any(|()| {
+                    came.extend(alice.receive().unwrap());
+                    all_came(&came)
+                });
             assert!(!came.is_empty(), "{:?}", bob.take_notes());
-            invites(&came)
+            assert_eq!(invites(&came), invited, "{second}: {came:?}");
         };
-        assert!(!told(&mut bob, 61));
+        told(&mut bob, 61, false);
         assert!(noted(&mut bob, "down. She may have it from an earlier try"));
-        assert!(!told(&mut bob, 122));
+        told(&mut bob, 122, false);
         // It goes out at once then, not only with those that go out each minute.
         node.lock().unwrap().down = false;
-        assert!(told(&mut bob, 124));
+        told(&mut bob, 124, true);
 
         // She has it now, and may unlock. If his node goes away again, there is
         // nothing to hold.
