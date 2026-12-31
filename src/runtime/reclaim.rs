@@ -229,7 +229,8 @@ pub struct Payment {
 ///
 /// `taken` has the payments that earlier steps have received. If a branch that lost had
 /// one of them, the call that it was for may be gone with it, and then nothing is left
-/// to see of either. If the call is still there, the contract pays it again.
+/// to see of either. The branch that won can have the call too. Then the contract pays it
+/// again, unless it came too late there.
 pub fn receive_by_hand(
     terms: Option<&Terms>,
     keys: &Keystore,
@@ -301,11 +302,10 @@ pub fn receive_by_hand(
         None if waits => Ok(Step::Waits),
         None => {
             for payment in taken.iter() {
-                let mut shown = node.account_block(&payment.payout)?;
-                if let (None, Some(call)) = (&shown, &payment.call) {
-                    shown = node.account_block(call)?;
-                }
-                if shown.is_none() {
+                let is_paid_again = calls
+                    .iter()
+                    .any(|(paid, call)| paid.is_some() && Some(*call) == payment.call);
+                if !is_paid_again && node.account_block(&payment.payout)?.is_none() {
                     return Err(ReclaimError::Dropped);
                 }
             }

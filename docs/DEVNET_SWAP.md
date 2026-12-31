@@ -403,7 +403,7 @@ If it says that no swap has begun there, this copy has only the keys. It will do
    If it says that it waits for a message from Alice, ask her to keep her `run` going.
 3. **At the end, look at your account** with `balance`, as above, and for bitcoin at your wallet: `btc -rpcwallet=bob getbalances`. `run` may name the end wrongly.
 
-**Take the same steps if you had answered already** when you lost the directory. An answer that waits can still be lost, and a reorganization can take back one that was confirmed. Only `run` sends it again, and it takes in what you are paid. If nothing was wrong with your answer, `run` can go on until her lock expires, and then call a loss what is none: look at your account. If you have only the keys and Alice's `run` has ended, `adopt` cannot get her offer any more. Then use `receive`, as for [Alice](#you-are-alice-and-gave-tokens): it takes in what your answer was paid.
+**Take the same steps if you had answered already** when you lost the directory. An answer that waits can still be lost, and a reorganization can take back one that was confirmed. Only `run` sends it again, and it takes in what you are paid. If nothing was wrong with your answer, `run` can go on until her lock expires, and then call a loss what is none: look at your account. If you have only the keys, ask Alice about her `run`. If it has only stopped, she has to start it again, and you go on with step 1. If it has ended with `done`, `adopt` cannot get her offer any more. Then use `receive`, as for [Alice](#you-are-alice-and-gave-tokens): it takes in the tokens that your answer was paid.
 
 If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, use `reclaim` before you let the swap go, as [Alice does](#you-are-alice-and-gave-tokens): it shows whether the account has anything locked after all.
 
@@ -438,6 +438,7 @@ ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin
 ```
 
 - **If the copy has only the keys,** add the agreement, which `offer` has printed: `--terms alice.agreement`. If that file is gone too, ask Bob for his `bob.agreement`, which has the same in it. The command takes it only if all that it has of you is from your own keys, and pays the fee of `--fee-sat`, or 1,000 sat. The files of your offer do as well: `--terms terms.json --peer bob.card`.
+- **If your wallet is new or restored,** let it scan the chain first, or name the transaction that paid with `--funding`. Bob's side has seen it too, and he can tell you its id.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
 - **If you had unlocked Bob's tokens already,** they are on their way to your account once a momentum has taken your Unlock, whatever becomes of the bitcoin. `receive` takes them in, as above. Do not wait for them with the refund.
 - **If the bitcoin is spent,** look first at the agreement that the command names. If it is not that of the swap that you have lost, this is the copy of another one, and says nothing about yours. With `terms.json` and Bob's card, go by the sums: these files do not have the number. If it is the right one, Bob has taken it, or an earlier refund of yours.

@@ -740,14 +740,20 @@
   {
    "id": "RY125 a payment in a branch that lost told as received",
    "file": "src/runtime/reclaim.rs",
-   "old": "                if shown.is_none() {\n",
-   "new": "                if false {\n"
+   "old": "                if !is_paid_again && node.account_block(&payment.payout)?.is_none() {\n",
+   "new": "                if false && node.account_block(&payment.payout)?.is_none() {\n"
   },
   {
    "id": "RY126 a payment that was made again told as gone",
    "file": "src/runtime/reclaim.rs",
-   "old": "                if let (None, Some(call)) = (&shown, &payment.call) {\n",
-   "new": "                if let (None, Some(call), true) = (&shown, &payment.call, false) {\n"
+   "old": "                if !is_paid_again && node",
+   "new": "                if node"
+  },
+  {
+   "id": "RY127 a call that was refused there taken for a paid one",
+   "file": "src/runtime/reclaim.rs",
+   "old": ".any(|(paid, call)| paid.is_some() && Some(*call) == payment.call);",
+   "new": ".any(|(_, call)| Some(*call) == payment.call);"
   }
  ]
 }

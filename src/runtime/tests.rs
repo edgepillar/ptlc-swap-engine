@@ -3326,10 +3326,10 @@ mod fake_node {
                     let list: Vec<Value> = all.skip(page * size).take(size).map(send).collect();
                     Ok(json!({"list": list, "count": others + paid}))
                 }
-                "ledger.getAccountBlockByHash" => {
-                    assert_eq!(params[0], "cc".repeat(32));
-                    shown.clone().unwrap()
-                }
+                "ledger.getAccountBlockByHash" => match params[0] == "cc".repeat(32) {
+                    true => shown.clone().unwrap(),
+                    false => Ok(Value::Null),
+                },
                 "embedded.plasma.getRequiredPoWForAccountBlock" => {
                     Ok(json!({"availablePlasma": 10_000_000, "basePlasma": 21_000,
                               "requiredDifficulty": 0, "requiredFusedPlasma": 21_000}))
@@ -3397,6 +3397,39 @@ mod fake_node {
             assert!(matches!(first, Ok(Step::Receives(_))), "{first:?}");
             assert_eq!(took, [10_000]);
         }
+    }
+
+    /// A branch that lost had paid her Unlock, and she had received that. The one that won
+    /// has her Unlock too. If it came in time there, the contract pays it again. If not,
+    /// it paid nothing, and she does not hear that she has it all.
+    #[test]
+    fn a_call_that_is_not_paid_again_leaves_nothing() {
+        use crate::runtime::reclaim::{ReclaimError, Step, receive_by_hand};
+
+        let keys = Keystore::generate(&directory(), Role::Alice, &[3; 32], None).unwrap();
+        let own = encode::address(&keys.account().address());
+        let unlock = |payments: &[usize]| {
+            let paid = payments
+                .iter()
+                .map(|payment| json!({"hash": format!("{:064x}", payment + 1), "toAddress": own}));
+            json!({"hash": "cc".repeat(32), "height": 1, "blockType": 2,
+                   "pairedAccountBlock": {"hash": "dd".repeat(32), "height": 1,
+                       "descendantBlocks": paid.collect::<Vec<_>>()}})
+        };
+        let mut taken = Vec::new();
+        let mut step = |waits, shown| {
+            let (node, published) = waiting(waits, Some(Ok(shown)), None);
+            let step = receive_by_hand(None, &keys, &node, now(), &mut taken);
+            (step, published.lock().unwrap().clone())
+        };
+        let (first, took) = step([0, 1], unlock(&[0]));
+        assert!(matches!(first, Ok(Step::Receives(_))), "{first:?}");
+        assert_eq!(took, [0]);
+        let (refused, _) = step([0, 0], unlock(&[]));
+        assert!(matches!(refused, Err(ReclaimError::Dropped)), "{refused:?}");
+        let (again, took) = step([0, 0], unlock(&[1]));
+        assert!(matches!(again, Ok(Step::Receives(_))), "{again:?}");
+        assert_eq!(took, [1]);
     }
 
     /// What goes wrong with one payment does not keep the others from the account. It

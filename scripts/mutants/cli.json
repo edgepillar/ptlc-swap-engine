@@ -442,10 +442,16 @@
    "new": "            \"{nothing}\"\n"
   },
   {
-   "id": "C74 a wrong file that reads as if she had not paid",
+   "id": "C74 a wallet without its history that she does not hear of",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "    match is_from_file && not_there {\n",
-   "new": "    match false && not_there {\n"
+   "old": "        (RefundError::NoFunding, _) => {\n",
+   "new": "        (RefundError::NoFunding, _) if false => {\n"
+  },
+  {
+   "id": "C75 a wrong file that nobody doubts",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        (RefundError::NotThisSwap(_), true) => {\n",
+   "new": "        (RefundError::NotThisSwap(_), true) if false => {\n"
   }
  ]
 }

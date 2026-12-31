@@ -1636,16 +1636,26 @@ fn refund(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Why no refund went out. If nothing was paid to the output that a file says, the file
-/// can be the wrong one: whoever sent it may have changed it.
+/// Why no refund went out. If no payment to her output was found, the wallet may not be
+/// the one that paid, or have no history. Or the file of the agreement is the wrong one:
+/// whoever sent it may have changed it.
 fn no_refund(error: &RefundError, is_from_file: bool) -> Failure {
-    let not_there = matches!(error, RefundError::NoFunding | RefundError::NotThisSwap(_));
-    match is_from_file && not_there {
-        true => format!(
-            "{error}. If you know that you had paid, the file of --terms is not that of your swap, \
-             or somebody has changed it: ask for the right one, or give the files of your offer"
-        ),
-        false => error.to_string(),
+    let file = "the file of --terms is not that of your swap, or somebody has changed it: ask for \
+                the right one, or give the files of your offer";
+    match (error, is_from_file) {
+        (RefundError::NoFunding, _) => {
+            let wallet = "If you know that you had paid, look whether this is the wallet that \
+                          paid, and whether it has scanned the chain, or name the transaction \
+                          with --funding: Bob knows its id too";
+            match is_from_file {
+                true => format!("{error}. {wallet}. If that does not pay this swap either, {file}"),
+                false => format!("{error}. {wallet}"),
+            }
+        }
+        (RefundError::NotThisSwap(_), true) => {
+            format!("{error}. If it is the transaction that paid, {file}")
+        }
+        _ => error.to_string(),
     }
 }
 
@@ -2779,20 +2789,30 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    /// A file with another output reads as if she had never paid. It is the file that is
-    /// wrong then, and not her memory.
+    /// A wallet without its history, and a file with another output, both read as if she
+    /// had never paid. She hears of the wallet first: the file is right more often.
     #[test]
-    fn a_refund_that_finds_nothing_doubts_the_file() {
-        for (error, doubts) in [
-            (RefundError::NoFunding, true),
-            (RefundError::NotThisSwap([1; 32]), true),
-            (RefundError::NotUnspent([1; 32]), false),
-            (RefundError::TooEarly(2, 1), false),
+    fn a_refund_that_finds_nothing_says_what_can_be_wrong() {
+        let (wallet, file) = ("the wallet that paid", "somebody has changed it");
+        for (error, is_from_file, says) in [
+            (
+                RefundError::NoFunding,
+                true,
+                &[wallet, "--funding", file][..],
+            ),
+            (RefundError::NoFunding, false, &[wallet, "--funding"]),
+            (RefundError::NotThisSwap([1; 32]), true, &[file]),
+            (RefundError::NotThisSwap([1; 32]), false, &[]),
+            (RefundError::NotUnspent([1; 32]), true, &[]),
+            (RefundError::TooEarly(2, 1), true, &[]),
         ] {
-            assert_eq!(no_refund(&error, false), error.to_string());
-            let says = no_refund(&error, true);
-            assert!(says.starts_with(&error.to_string()), "{says}");
-            assert_eq!(says.contains("somebody has changed it"), doubts, "{says}");
+            let told = no_refund(&error, is_from_file);
+            let more = told.strip_prefix(&error.to_string()).unwrap();
+            let found: Vec<_> = says.iter().map(|what| more.find(what)).collect();
+            assert!(found.iter().all(Option::is_some), "{told}");
+            assert!(found.is_sorted(), "{told}");
+            assert_eq!(more.is_empty(), says.is_empty(), "{told}");
+            assert_eq!(more.contains(file), says.contains(&file), "{told}");
         }
     }
 
