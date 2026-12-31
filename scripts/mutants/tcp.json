@@ -177,7 +177,7 @@
    "id": "T29 a call that holds up the round",
    "file": "src/runtime/tcp.rs",
    "old": "            stream.set_nonblocking(true)?;\n            Ok(stream)",
-   "new": "            stream.set_read_timeout(Some(TIMEOUT))?;\n            Ok(stream)"
+   "new": "            stream.set_read_timeout(Some(Duration::from_millis(60)))?;\n            Ok(stream)"
   },
   {
    "id": "T30 a message that stays after its answer",

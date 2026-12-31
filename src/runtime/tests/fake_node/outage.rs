@@ -937,6 +937,22 @@ fn a_message_that_waits_for_the_peer_waits_for_the_node_too() {
             true => TcpTransport::new(None, Some(&his), line).unwrap(),
             false => TcpTransport::new(listen(&hers).0, None, line).unwrap(),
         };
+        let invites = |came: &[Envelope]| {
+            came.iter()
+                .any(|envelope| matches!(envelope.body, Body::ShortFunded { .. }))
+        };
+        // Not even as he looks for a message of hers, which he does not do by then.
+        assert_eq!(alice.receive().unwrap(), []);
+        std::thread::sleep(Duration::from_millis(50));
+        bob.receive_messages(at + 1).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let came = alice.receive().unwrap();
+        assert!(!came.is_empty() && !invites(&came), "{came:?}");
+        // She says that she has the rest.
+        let _ = bob.round(at + 2);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(alice.receive().unwrap(), []);
+
         let mut told = |bob: &mut Runtime<TcpTransport>, second| {
             node.lock().unwrap().now = (at + second) as u64;
             let mut came = alice.receive().unwrap();
@@ -947,8 +963,7 @@ fn a_message_that_waits_for_the_peer_waits_for_the_node_too() {
                 came.extend(alice.receive().unwrap());
             }
             assert!(!came.is_empty(), "{:?}", bob.take_notes());
-            came.iter()
-                .any(|envelope| matches!(envelope.body, Body::ShortFunded { .. }))
+            invites(&came)
         };
         assert!(!told(&mut bob, 61));
         assert!(noted(&mut bob, "down. She may have it from an earlier try"));
