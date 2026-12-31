@@ -1045,7 +1045,7 @@ impl<T: Transport> Runtime<T> {
             Err(error) if self.goes_on_after(&error) => keep(&mut trouble, error),
             sought => sought?,
         }
-        self.spread();
+        self.spread(now);
         match self.nodes.check(&self.terms) {
             Err(error) if error.is_transient() => match &trouble {
                 None | Some(RuntimeError::Unchecked) => trouble = Some(error),

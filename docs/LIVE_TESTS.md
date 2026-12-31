@@ -20,7 +20,7 @@ git clone --branch dev https://github.com/zenon-network/go-zenon $HOME/go-zenon
 A plain clone gives `master`, which has neither the devnet nor the PTLC contract. CI runs the demos on [`e4d3b59`](https://github.com/zenon-network/go-zenon/tree/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254).
 
 `scripts/demo.sh` first says what is missing, if anything is. Then it:
-1. starts the devnet with `test/devnet/up.sh fast`, building the image first if it is missing. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
+1. starts the devnet with `scripts/start-devnet.sh`, building the image first if it is missing. That script runs `test/devnet/up.sh fast` and waits until all five nodes have the same third momentum. A node can start without finding another one and stay where it began, so the script starts everything again if they do not. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
 2. derives devnet test accounts 1 and 3 from the devnet mnemonic in that checkout, with `ptlc-swap devnet-seed`;
 3. fuses plasma for Bob with `ptlc-swap devnet-fuse`;
 4. runs both parties through the steps of the guide, over the directory mailbox. With `DEMO_TRANSPORT=tcp`, the parties talk over TCP on two free loopback ports instead, each with `--accept-from 127.0.0.1`. With `DEMO_TRANSPORT=call`, only Alice listens, and Bob connects to her.
@@ -31,7 +31,7 @@ For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and m
 
 `scripts/acceptance.sh demos|nom|bitcoin|live|crash|all` runs the acceptance suites:
 - `demos` runs three demos on a fresh devnet: v1a over TCP with two addresses, v1b over the mailbox, and v1b again on a private signet, over TCP with one address. So each transport runs end to end.
-- `nom` runs the ignored live tests that need only the devnet. Three of them split it, so this suite needs the `docker` command. Two others fill its momentums. Then it publishes random calls of the PTLC contract, right and wrong ones, and reads the whole chain through the model of go-zenon that the offline tests use (`src/runtime/tests/world/replayed.rs`).
+- `nom` runs the ignored live tests that need only the devnet. Six of them keep its nodes apart, so this suite needs the `docker` command. Two others fill its momentums. Then it publishes random calls of the PTLC contract, right and wrong ones, and reads the whole chain through the model of go-zenon that the offline tests use (`src/runtime/tests/world/replayed.rs`).
 - `bitcoin` runs those that also need Bitcoin. Before that, it holds the model of a Bitcoin node, which the offline tests use, against the `bitcoind` in the path (`src/runtime/tests/fake_node/compared.rs`).
 - `live` runs `nom` and `bitcoin`.
 - `crash` runs the kill harness for both profiles.
@@ -65,6 +65,8 @@ Six `devnet_swap.rs` scenarios keep some of the devnet's five nodes apart and jo
 In the fourth, **no pillar is a peer of Alice's node**. It still follows the chain, through the node that is no pillar. Her trial gets into no momentum, and she keeps `t` until the nodes are joined. In the fifth, both parties give their blocks to that other node too (`--also-rpc`), and settle while their own one still has no pillar.
 
 In the sixth, **Bob's node is cut off** from all others right after he has told Alice of his entry. He takes `t` from a node of `--also-rpc`, and gives his Unlock to it. A momentum has it while his own node still knows nothing of Alice's.
+
+Each of the six first waits until every node has come as far as the first of them, and after two minutes it fails with the name of one that has not. Otherwise a node that stands still lets a scenario fail much later, with its swap open, and the scenarios after it too.
 
 The routes and the pause end with the test, also when it fails. If a run is killed before that, start the devnet again.
 

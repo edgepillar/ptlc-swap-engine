@@ -6,14 +6,14 @@
 #   GO_ZENON=$HOME/go-zenon scripts/demo.sh v1a|v1b
 #
 # GO_ZENON is a checkout of go-zenon's dev branch. With Colima, it must live
-# under the home directory. The script starts the devnet with test/devnet/up.sh
-# fast, building the image first if it is missing; DEMO_REUSE_DEVNET=1 keeps
-# a devnet that is already running. It derives two funded devnet test
-# accounts from the devnet mnemonic in that checkout, and fuses plasma for
-# Bob from Alice's account. For v1b it also starts a private bitcoind on
-# regtest and mines a block every two seconds. DEMO_BITCOIN=signet uses a
-# signet of its own instead: its challenge is OP_TRUE, so this node can make
-# the blocks, and it connects to no other node.
+# under the home directory. The script starts the devnet with
+# scripts/start-devnet.sh, building the image first if it is missing;
+# DEMO_REUSE_DEVNET=1 keeps a devnet that is already running. It derives two
+# funded devnet test accounts from the devnet mnemonic in that checkout, and
+# fuses plasma for Bob from Alice's account. For v1b it also starts a private
+# bitcoind on regtest and mines a block every two seconds. DEMO_BITCOIN=signet
+# uses a signet of its own instead: its challenge is OP_TRUE, so this node can
+# make the blocks, and it connects to no other node.
 #
 # DEMO_TRANSPORT=tcp runs the parties over TCP on two free loopback ports,
 # each accepting connections only from the loopback address, instead of the
@@ -86,10 +86,7 @@ SWAP="$REPO/target/release/ptlc-swap"
 
 if [ "${DEMO_REUSE_DEVNET:-0}" != 1 ]; then
   say "starting the devnet (fast variant)"
-  if ! docker image inspect go-zenon-devnet-fast:latest >/dev/null 2>&1; then
-    (cd "$GO_ZENON" && FAST=1 test/devnet/build-image.sh)
-  fi
-  (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null)
+  "$REPO/scripts/start-devnet.sh"
 fi
 "$REPO/scripts/own-devnet.sh" "$RPC"
 

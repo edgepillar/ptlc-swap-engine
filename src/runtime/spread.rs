@@ -12,6 +12,11 @@
 //! the engine knows of the chain comes from
 //! the party's own node alone. A block goes to them only once that node has it,
 //! and has given it to its own peers, so `t` is out no sooner than without them.
+//!
+//! One that has fallen behind, or has not found the network, takes no block and
+//! shows no Unlock, and would be missed only once it is needed. So each is asked
+//! now and then whether it follows the chain, and the party reads of one that
+//! may not. That holds nothing up.
 
 use std::time::{Duration, Instant};
 
@@ -23,7 +28,7 @@ use crate::{
         block::signed_form,
         client::{NomClient, NomError},
     },
-    session::agreement::Terms,
+    session::{agreement::Terms, status::utc},
 };
 
 /// How long such a node may take for an answer. The round waits for it.
@@ -40,6 +45,8 @@ pub const MOST: usize = 4;
 /// given to one again. It may have lost its pool.
 const AGAIN: Duration = Duration::from_secs(60);
 pub(super) const SLOW: Duration = Duration::from_secs(3);
+/// How often one is asked whether it follows the chain.
+const LOOK: Duration = Duration::from_secs(10 * 60);
 /// How many refused blocks are kept in mind for each. Few wait at a time.
 const REFUSALS: usize = 8;
 
@@ -56,6 +63,8 @@ pub(super) struct Further {
     refused: Vec<Hash>,
     /// How long its answers took since a moment less than a minute ago.
     took: (Instant, Duration),
+    /// When it was last asked whether it follows the chain.
+    looked: Option<Instant>,
     /// Where the last question for an Unlock stopped, if not at the end.
     pub(super) sought: Option<Sought>,
 }
@@ -69,6 +78,7 @@ impl Further {
             taken: Vec::new(),
             refused: Vec::new(),
             took: (clock(), Duration::ZERO),
+            looked: None,
             sought: None,
         }
     }
@@ -89,6 +99,27 @@ impl Further {
     /// Whether it did not take a block lately, or too slowly.
     pub(super) fn is_left_alone(&self) -> bool {
         self.silent.is_some_and(|at| since(at) < AGAIN)
+    }
+
+    /// Once in [`LOOK`], the time of its newest momentum if it may not follow
+    /// the chain at `now`. One that does not answer is not left alone for that:
+    /// a block may be on its way.
+    pub(super) fn behind_since(
+        &mut self,
+        terms: &Terms,
+        now: i64,
+    ) -> Result<Option<i64>, RuntimeError> {
+        let lately = self.looked.is_some_and(|at| since(at) < LOOK);
+        if lately || self.is_left_alone() {
+            return Ok(None);
+        }
+        self.looked = Some(clock());
+        if !self.fits(terms)? {
+            return Ok(None);
+        }
+        let time = self.node.frontier_momentum()?.timestamp;
+        let time = i64::try_from(time).unwrap_or(i64::MAX);
+        Ok((!nodes::follows(terms, time, now)).then_some(time))
     }
 
     /// Give it `block`, unless it has it or is left alone.
@@ -156,12 +187,34 @@ impl<T: Transport> Runtime<T> {
         ));
     }
 
+    /// Note each further node that may not follow the chain.
+    fn look_at_the_further_nodes(&mut self, now: i64) {
+        for index in 0..self.further.len() {
+            match self.further[index].behind_since(&self.terms, now) {
+                Ok(None) => {}
+                Ok(Some(time)) => self.notes.push(format!(
+                    "further NoM node {} may be of no help now: its newest momentum is from {}. \
+                     It is behind or has no peers, the chain stands still, or the local clock is \
+                     wrong",
+                    index + 1,
+                    utc(time)
+                )),
+                Err(error) => self.say(index, &error),
+            }
+        }
+    }
+
     /// Give every block of the account that waits at the party's own node to
     /// the further nodes, the lowest first.
-    pub(super) fn spread(&mut self) {
+    pub(super) fn spread(&mut self, now: i64) {
         if self.further.is_empty() {
             return;
         }
+        self.give_what_waits();
+        self.look_at_the_further_nodes(now);
+    }
+
+    fn give_what_waits(&mut self) {
         // Its own node's errors show elsewhere.
         let Ok(Some(waiting)) = self.waiting() else {
             return;

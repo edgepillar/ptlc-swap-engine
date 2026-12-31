@@ -91,9 +91,10 @@ fn a_slow_further_node_is_left_alone_too() {
     run.go();
     assert_eq!(ended(&run, Role::Alice), SETTLED);
     let minutes = (world.borrow().now() - start) / MINUTE;
-    // The first two calls ask for its chain.
+    // The first two calls ask for its chain, and one asks whether it follows
+    // that.
     let asked = i64::from(world.borrow().asked);
-    assert!((3..=3 + minutes).contains(&asked), "{asked} {minutes}");
+    assert!((4..=4 + minutes).contains(&asked), "{asked} {minutes}");
     assert!(!run.noted(Role::Alice, NOTE));
 }
 
@@ -106,10 +107,10 @@ fn a_further_node_that_refuses_a_block_twice_is_noted() {
     world.borrow_mut().more = More::Refuses(0);
     // The block waits for long enough to be given twice.
     lose_the_pillars(&run, Role::Alice, MINUTE);
-    assert!(run.until(|_| world.borrow().asked > 2));
+    assert!(run.until(|_| world.borrow().asked > 3));
     let refused = format!("{NOTE}NoM RPC error -32601: not here");
     assert!(!run.noted(Role::Alice, &refused));
-    assert!(run.until(|_| world.borrow().asked > 3));
+    assert!(run.until(|_| world.borrow().asked > 4));
     assert!(run.noted(Role::Alice, &refused));
     run.go();
     assert_eq!(ended(&run, Role::Alice), SETTLED);
@@ -135,6 +136,88 @@ fn a_further_node_that_refuses_slowly_is_left_alone() {
         );
         assert!(run.noted(Role::Alice, NOTE));
     }
+}
+
+/// One that has found no other node takes no block and shows none, and says
+/// nothing of that by itself. The party reads of it before it locks anything,
+/// and every ten minutes from then on. It holds up nothing.
+#[test]
+fn a_further_node_that_does_not_follow_the_chain_is_noted() {
+    let behind = "further NoM node 1 may be of no help now: its newest momentum is from \
+                  2026-01-01 00:00:00 UTC. It is behind or has no peers, the chain stands \
+                  still, or the local clock is wrong";
+    for (v1b, role, locks) in [
+        (false, Role::Alice, "prepared CreateLong"),
+        (false, Role::Bob, "prepared CreateShort"),
+        (true, Role::Alice, "prepared FundBitcoin"),
+        (true, Role::Bob, "prepared CreateShort"),
+    ] {
+        let mut run = quiet(v1b, role);
+        let world = Rc::clone(&run.world);
+        world.borrow_mut().more = More::Alone;
+        assert!(run.until(|run| run.noted(role, behind)), "{locks}");
+        assert!(!run.noted(role, locks));
+        run.go();
+        assert_eq!(ended(&run, role), SETTLED, "{locks}");
+
+        // One that follows the chain is not named.
+        let mut run = quiet(v1b, role);
+        run.go();
+        assert_eq!(ended(&run, role), SETTLED, "{locks}");
+        assert!(!run.noted(role, "further NoM node"), "{locks}");
+    }
+
+    // Her own node has no pillar for a peer either, so she waits until it is
+    // too late to begin.
+    let mut run = quiet(true, Role::Alice);
+    let world = Rc::clone(&run.world);
+    world.borrow_mut().more = More::Alone;
+    lose_the_pillars(&run, Role::Alice, 60 * 60 * MINUTE);
+    let start = world.borrow().now();
+    assert!(run.until(|_| world.borrow().now() > start + 9 * MINUTE));
+    assert_eq!(count(&run, behind), 1);
+    assert!(run.until(|_| world.borrow().now() > start + 11 * MINUTE));
+    assert_eq!(count(&run, behind), 2);
+}
+
+/// One that gives no answer to that question is not left alone for it, as it is
+/// if it does not take a block: a block may be on its way.
+#[test]
+fn a_further_node_that_gives_no_time_still_gets_a_block() {
+    let url = format!("http://alice-more{DOMAIN}");
+    let node = NomClient::new(&url, spread::LIMITS);
+    let mut further = spread::Further::new(node.unwrap());
+    let mut run = quiet(false, Role::Alice);
+    assert!(run.until(|run| run.noted(Role::Alice, "prepared CreateLong")));
+    let world = Rc::clone(&run.world);
+    let terms = world.borrow().plan.terms.clone();
+    let runtime = run.processes[0].runtime.as_ref().unwrap();
+    let block = runtime.journal.prepared(Intent::CreateLong);
+    let block = block.unwrap().to_vec();
+    let look = |further: &mut spread::Further| {
+        let now = world.borrow().now() / 1_000;
+        let asked = world.borrow().asked;
+        let behind = further.behind_since(&terms, now).map_err(|_| ());
+        (behind, world.borrow().asked - asked)
+    };
+    // Two calls ask for its chain.
+    assert_eq!(look(&mut further), (Ok(None), 3));
+    world.borrow_mut().more = More::Hangs;
+    assert_eq!(look(&mut further), (Ok(None), 0));
+    world.borrow_mut().pass(10 * MINUTE);
+    assert_eq!(look(&mut further), (Err(()), 1));
+    assert_eq!(look(&mut further), (Ok(None), 0));
+    world.borrow_mut().more = More::Fine;
+    let asked = world.borrow().asked;
+    _ = further.give(&terms, [1; 32], &block);
+    assert_eq!(world.borrow().asked, asked + 1);
+    // One that did not take a block is left alone for this question too.
+    world.borrow_mut().more = More::Hangs;
+    assert!(further.give(&terms, [2; 32], &block).is_err());
+    world.borrow_mut().pass(10 * MINUTE - 5_000);
+    assert!(further.give(&terms, [2; 32], &block).is_err());
+    world.borrow_mut().pass(10_000);
+    assert_eq!(look(&mut further), (Ok(None), 0));
 }
 
 /// Two blocks that wait are refused in turn, and the party reads of both.

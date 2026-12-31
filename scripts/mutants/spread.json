@@ -8,7 +8,7 @@
   {
    "id": "SP1 blocks that go to no further node",
    "file": "src/runtime.rs",
-   "old": "        self.spread();\n        match self.nodes.check(&self.terms) {\n",
+   "old": "        self.spread(now);\n        match self.nodes.check(&self.terms) {\n",
    "new": "        match self.nodes.check(&self.terms) {\n"
   },
   {
@@ -124,6 +124,42 @@
    "file": "src/runtime/spread.rs",
    "old": "            if self.refused.len() > REFUSALS {\n",
    "new": "            if self.refused.len() > 1 {\n"
+  },
+  {
+   "id": "SP21 a further node that is behind goes unnoted",
+   "file": "src/runtime/spread.rs",
+   "old": "        self.look_at_the_further_nodes(now);\n",
+   "new": ""
+  },
+  {
+   "id": "SP22 each further node said to be behind",
+   "file": "src/runtime/spread.rs",
+   "old": "(!nodes::follows(terms, time, now)).then_some(time)",
+   "new": "Some(time)"
+  },
+  {
+   "id": "SP23 one that is behind is asked once for good",
+   "file": "src/runtime/spread.rs",
+   "old": "self.looked.is_some_and(|at| since(at) < LOOK)",
+   "new": "self.looked.is_some()"
+  },
+  {
+   "id": "SP24 one is asked for its time in each round",
+   "file": "src/runtime/spread.rs",
+   "old": "        self.looked = Some(clock());\n",
+   "new": ""
+  },
+  {
+   "id": "SP25 one that is left alone is asked for its time",
+   "file": "src/runtime/spread.rs",
+   "old": "        if lately || self.is_left_alone() {\n",
+   "new": "        if lately {\n"
+  },
+  {
+   "id": "SP26 a further node on another chain is asked for its time",
+   "file": "src/runtime/spread.rs",
+   "old": "        if !self.fits(terms)? {\n            return Ok(None);\n        }\n        let time",
+   "new": "        let time"
   }
  ]
 }

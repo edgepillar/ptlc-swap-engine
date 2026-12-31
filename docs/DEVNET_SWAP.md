@@ -468,6 +468,7 @@ It takes off what is damaged, and keeps the damaged file. Then start `run` at on
 | --- | --- |
 | `NoM RPC transport: ...` or `Bitcoin RPC transport: ...` | Your node is away, or the tunnel to it. Bring it back, and leave `run` going: it goes on by itself. If that takes longer, start `run` again with the `--rpc` of another node. |
 | `no proof of work for difficulty ...` | Nothing: it goes on searching. Fused QSR avoids it. |
+| `further NoM node` ... `may be of no help now` | A node of `--also-rpc` is behind or cut off. If nothing is locked yet, stop `run` and start it again with another one there. Your swap goes on without it as well, but then all depends on your own node. |
 | `no momentum has taken` ... `yet` | Your node has no pillar among its peers. Connect it to one, or stop `run` and start it again with the `--rpc` of another node. |
 | the node's newest momentum is too old | Look whether the node has peers and is synced, and whether your clock is right. |
 | the account cannot pay more | Fuse more QSR for it. |
