@@ -300,8 +300,50 @@
   {
    "id": "C50 a person asked for an entry when none is this swap's",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "if open.is_empty() || (has_terms && agreed == 0) {",
-   "new": "if open.is_empty() {"
+   "old": "    if has_terms && agreed == 0 {",
+   "new": "    if false {"
+  },
+  {
+   "id": "C51 a backup into what is there",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "        .mode(0o700)\n        .create(to)",
+   "new": "        .mode(0o700)\n        .recursive(true)\n        .create(to)"
+  },
+  {
+   "id": "C52 a backup that others can read",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "            .mode(0o600)\n",
+   "new": "            .mode(0o644)\n"
+  },
+  {
+   "id": "C53 a backup folder that others can enter",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "        .mode(0o700)\n        .create(to)",
+   "new": "        .mode(0o755)\n        .create(to)"
+  },
+  {
+   "id": "C54 a backup that follows links",
+   "file": "src/bin/ptlc-swap/backup.rs",
+   "old": "        if !entry.file_type()?.is_file() {",
+   "new": "        if entry.path().is_dir() {"
+  },
+  {
+   "id": "C55 a balance of two accounts",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        Some(_) if options.0.contains_key(\"dir\") => {",
+   "new": "        Some(_) if false => {"
+  },
+  {
+   "id": "C56 a part of what waits told as all of it",
+   "file": "src/bin/ptlc-swap/balance.rs",
+   "old": "let least = if holdings.more { \"at least \" } else { \"\" };",
+   "new": "let least = \"\";"
+  },
+  {
+   "id": "C57 a lock of another swap that Alice does not hear of",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    if open.is_empty() {\n        return Err(nothing.into());",
+   "new": "    if open.is_empty() || (has_terms && agreed == 0) {\n        return Err(nothing.into());"
   }
  ]
 }

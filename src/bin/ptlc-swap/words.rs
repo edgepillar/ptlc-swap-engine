@@ -13,12 +13,18 @@ use ptlc_swap_engine::{
 use super::hex;
 
 /// ZNN, QSR and bitcoin all have eight decimals.
-const DECIMALS: usize = 8;
+const DECIMALS: u8 = 8;
 
 /// `units` of the last of eight places as a decimal number.
 fn decimal(units: u128) -> String {
-    let digits = format!("{units:0>width$}", width = DECIMALS + 1);
-    let (whole, places) = digits.split_at(digits.len() - DECIMALS);
+    decimal_of(units, DECIMALS)
+}
+
+/// `units` of the last of so many `places` as a decimal number.
+fn decimal_of(units: u128, places: u8) -> String {
+    let places = usize::from(places);
+    let digits = format!("{units:0>width$}", width = places + 1);
+    let (whole, places) = digits.split_at(digits.len() - places);
     match places.trim_end_matches('0') {
         "" => whole.to_owned(),
         places => format!("{whole}.{places}"),
@@ -32,6 +38,14 @@ pub fn tokens(units: u128, token: &TokenStandard) -> String {
         ZNN => format!("{} ZNN", decimal(units)),
         QSR => format!("{} QSR", decimal(units)),
         _ => format!("{units} base units of {}", token_text(token)),
+    }
+}
+
+/// The same for an amount of which the node has told the `decimals`.
+pub fn tokens_with(units: u128, token: &TokenStandard, decimals: u8) -> String {
+    match *token {
+        ZNN | QSR => tokens(units, token),
+        _ => format!("{} {}", decimal_of(units, decimals), token_text(token)),
     }
 }
 
@@ -125,5 +139,12 @@ mod tests {
             format!("1050 base units of {}", token_text(&[0; 10]))
         );
         assert_eq!(bitcoin(199_000), "0.00199 BTC");
+        // As many decimals as the node says, and none at all.
+        let other = token_text(&[0; 10]);
+        for (decimals, text) in [(0, "1050"), (2, "10.5"), (6, "0.00105")] {
+            let told = tokens_with(1_050, &[0; 10], decimals);
+            assert_eq!(told, format!("{text} {other}"));
+        }
+        assert_eq!(tokens_with(200_000_000, &ZNN, 2), "2 ZNN");
     }
 }

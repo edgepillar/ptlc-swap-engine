@@ -1,6 +1,7 @@
 //! JSON-RPC client for the go-zenon methods the engine uses.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::atomic::{AtomicU64, Ordering},
     thread::sleep,
@@ -324,6 +325,28 @@ struct TokenJson {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct AccountJson {
+    address: String,
+    balance_info_map: Option<BTreeMap<String, BalanceJson>>,
+}
+
+#[derive(Deserialize)]
+struct BalanceJson {
+    token: TokenJson,
+    balance: String,
+}
+
+/// What an account has of one token.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Holding {
+    pub token: TokenStandard,
+    /// In units of the token's last decimal place.
+    pub amount: u128,
+    pub decimals: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct QuoteJson {
     available_plasma: u64,
     base_plasma: u64,
@@ -549,6 +572,32 @@ impl NomClient {
             .into_iter()
             .map(observed)
             .collect()
+    }
+
+    /// What the account has of each token, without the sends to it that it has
+    /// not received. An account that has never had anything has nothing.
+    pub fn holdings(&self, address: &Address) -> Result<Vec<Holding>, NomError> {
+        let asked = encode::address(address);
+        let Some(raw) = self.call("ledger.getAccountInfoByAddress", json!([asked]))? else {
+            return Ok(Vec::new());
+        };
+        let account: AccountJson = parse(&raw)?;
+        if account.address != asked {
+            return Err(NomError::Response);
+        }
+        let held = account.balance_info_map.unwrap_or_default().into_iter();
+        held.map(|(name, held)| {
+            if held.token.token_standard != name {
+                return Err(NomError::Response);
+            }
+            as_amount(&held.balance)?;
+            Ok(Holding {
+                token: as_bech32(&name, "zts")?,
+                amount: held.balance.parse().map_err(|_| NomError::Response)?,
+                decimals: held.token.decimals,
+            })
+        })
+        .collect()
     }
 
     /// Up to `count` blocks of the account from `height` on, including blocks

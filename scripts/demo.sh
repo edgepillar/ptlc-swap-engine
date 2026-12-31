@@ -184,6 +184,7 @@ esac
 
 say "Alice offers, Bob accepts, both run"
 "$SWAP" offer --dir "$WORK/alice" --peer "$WORK/bob.card" --terms "$WORK/terms.json" >/dev/null
+"$SWAP" backup --dir "$WORK/alice" --to "$WORK/alice-copy"
 # shellcheck disable=SC2086
 "$SWAP" run --dir "$WORK/alice" --rpc "$RPC" $ALICE_LINK --for 900 \
   ${BTC_RUN:-} ${ALICE_BTC:+--bitcoin-wallet alice --bump-feerate 10} &
@@ -192,6 +193,7 @@ PIDS="$PIDS $ALICE"
 # shellcheck disable=SC2086
 "$SWAP" accept --dir "$WORK/bob" --peer "$WORK/alice.card" --expect "$WORK/bob.limits" $BOB_KEYS \
   $BOB_LINK --wait 60 >/dev/null
+"$SWAP" backup --dir "$WORK/bob" --to "$WORK/bob-copy"
 # shellcheck disable=SC2086
 "$SWAP" run --dir "$WORK/bob" --rpc "$RPC" $BOB_LINK --for 900 ${BTC_RUN:-} $BOB_KEYS \
   ${BOB_BTC:+--bitcoin-wallet bob --bump-feerate 10} &
@@ -203,6 +205,8 @@ while kill -0 "$BOB" 2>/dev/null; do
     say "status while both run"
     "$SWAP" status --dir "$WORK/alice"
     "$SWAP" status --dir "$WORK/bob"
+    # shellcheck disable=SC2086
+    "$SWAP" balance --dir "$WORK/bob" --rpc "$RPC" $BOB_KEYS
     break
   fi
   sleep 1
@@ -216,4 +220,8 @@ say "result"
 for party in alice bob; do
   "$SWAP" status --dir "$WORK/$party" | grep -q "long redeemed, short redeemed, done"
 done
+"$SWAP" balance --dir "$WORK/alice" --rpc "$RPC"
+# shellcheck disable=SC2086
+"$SWAP" balance --dir "$WORK/bob" --rpc "$RPC" $BOB_KEYS | tee "$WORK/bob.balance"
+grep -q "has .* ZNN" "$WORK/bob.balance"
 echo "settled"

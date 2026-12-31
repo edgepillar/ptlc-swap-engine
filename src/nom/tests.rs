@@ -18,12 +18,13 @@ use sha3::Sha3_256;
 use super::{
     abi::{self, AbiError, PointType},
     block::{Account, BlockError, Position, Template, USER_RECEIVE, USER_SEND, address_of},
-    client::{NomClient, NomError},
+    client::{Holding, NomClient, NomError},
     *,
 };
 use crate::{
     http::Limits,
     rpc::{as_amount, as_bech32, as_hex},
+    runtime::holdings::holdings,
 };
 
 /// Vectors from go-zenon `e4d3b59`: its ABI packer, block hash, JSON form and
@@ -589,6 +590,91 @@ fn client_derives_the_next_position_and_checks_the_chain() {
     assert_eq!(requests[1]["method"], "ledger.getFrontierAccountBlock");
     assert_eq!(requests[1]["params"], json!([encode::address(&account)]));
     assert!(requests.iter().all(|request| request["jsonrpc"] == "2.0"));
+}
+
+/// What an account has is read as the node names it, and an answer about another
+/// account or another token is refused.
+#[test]
+fn the_holdings_of_an_account_are_read() {
+    let account = Account::from_seed(&mut [4; 32]).address();
+    let held = |token: &str, name: &str, balance: Value| {
+        let mut held = serde_json::Map::new();
+        let token = json!({"name": "a", "tokenStandard": token, "decimals": 8});
+        held.insert(name.to_owned(), json!({"token": token, "balance": balance}));
+        Value::Object(held)
+    };
+    let answer = |address: &Address, held: Value| {
+        result(
+            json!({"address": encode::address(address), "accountHeight": 3,
+                      "balanceInfoMap": held}),
+        )
+    };
+    let (znn, qsr) = (encode::token(&ZNN), encode::token(&QSR));
+    let (url, server) = serve(vec![
+        answer(&account, held(&znn, &znn, json!("250000000"))),
+        answer(&account, json!({})),
+        answer(&account, Value::Null),
+        result(Value::Null),
+        answer(&PLASMA_CONTRACT, held(&znn, &znn, json!("1"))),
+        answer(&account, held(&qsr, &znn, json!("1"))),
+        answer(&account, held(&znn, &znn, json!("-1"))),
+        answer(&account, held(&znn, &znn, json!("9".repeat(40)))),
+        answer(&account, held("zts1", "zts1", json!("1"))),
+    ]);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    let some = Holding {
+        token: ZNN,
+        amount: 250_000_000,
+        decimals: 8,
+    };
+    assert_eq!(client.holdings(&account).unwrap(), [some]);
+    for _ in 0..3 {
+        assert_eq!(client.holdings(&account).unwrap(), []);
+    }
+    for _ in 0..5 {
+        client.holdings(&account).unwrap_err();
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0]["method"], "ledger.getAccountInfoByAddress");
+    assert_eq!(requests[0]["params"], json!([encode::address(&account)]));
+}
+
+/// What waits for an account is added up over the pages of the node, by token. A
+/// call that sends nothing is no payment.
+#[test]
+fn what_waits_for_an_account_is_added_up() {
+    let account = Account::from_seed(&mut [4; 32]).address();
+    let page = |sends: usize| {
+        let send = |index: usize| {
+            let (token, amount) = [(ZNN, "3"), (QSR, "5"), ([7; 10], "0")][index % 3];
+            json!({"hash": encode::hex(&[index as u8; 32]), "height": 1,
+                   "tokenStandard": encode::token(&token), "amount": amount})
+        };
+        result(json!({"list": (0..sends).map(send).collect::<Vec<_>>(), "count": sends}))
+    };
+    let nothing = || {
+        result(
+            json!({"address": encode::address(&account), "accountHeight": 0,
+                      "balanceInfoMap": {}}),
+        )
+    };
+    // Of 50 sends, 17 are of 3 ZNN, and 17 of 5 QSR.
+    let mut answers = vec![page(50), page(2), nothing()];
+    answers.extend((0..20).map(|_| page(50)));
+    answers.push(nothing());
+    let (url, server) = serve(answers);
+    let client = NomClient::new(&url, Limits::default()).unwrap();
+    let few = holdings(&client, &account).unwrap();
+    assert_eq!((few.held.len(), few.more), (0, false));
+    assert_eq!(few.waiting, [(ZNN, 18 * 3), (QSR, 18 * 5)]);
+    // It does not read on for ever, and says so.
+    let many = holdings(&client, &account).unwrap();
+    assert_eq!(many.waiting, [(ZNN, 20 * 17 * 3), (QSR, 20 * 17 * 5)]);
+    assert!(many.more);
+    let requests = server.join().unwrap();
+    let pages: Vec<&Value> = requests[..2].iter().map(|asked| &asked["params"]).collect();
+    let name = encode::address(&account);
+    assert_eq!(pages, [&json!([name, 0, 50]), &json!([name, 1, 50])]);
 }
 
 #[test]

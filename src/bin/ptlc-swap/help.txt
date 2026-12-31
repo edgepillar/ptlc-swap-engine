@@ -33,6 +33,12 @@ session directory.
   status
       Say where the session stands, what comes next and until when. This also
       works while run goes on.
+  backup --to DIR
+      Copy the session directory to the new directory DIR, for the case that it
+      is lost. Do that right after offer or accept, and before run.
+  balance --rpc URL [--address A]
+      Say what the party's account has, what is on its way to it and what it has
+      locked. Or, with A and without --dir, what the account A has.
   recheck NODES
       After a swap: check that what it relied on is still on both chains.
   refund --bitcoin-rpc URL --bitcoin-cookie FILE [--bitcoin-wallet NAME]

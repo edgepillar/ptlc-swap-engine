@@ -61,6 +61,8 @@
 // for two system calls the standard library does not offer.
 #![deny(unsafe_code)]
 
+mod backup;
+mod balance;
 mod deal;
 mod words;
 
@@ -81,7 +83,7 @@ use ptlc_swap_engine::{
     btc::BitcoinClient,
     http::Limits,
     nom::{
-        PLASMA_CONTRACT, QSR, TokenStandard, abi, address_text, amount_from_u128,
+        self, PLASMA_CONTRACT, QSR, TokenStandard, abi, address_text, amount_from_u128,
         block::{Account, Position, Template, USER_SEND},
         client::NomClient,
     },
@@ -95,6 +97,7 @@ use ptlc_swap_engine::{
         bump::Bump,
         devnet,
         funding::refund_by_hand,
+        holdings::holdings,
         keystore::{
             BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
             read_seed,
@@ -190,6 +193,8 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             TRANSPORT,
         ],
         "status" => &[&["dir"]],
+        "backup" => &[&["dir", "to"]],
+        "balance" => &[&["dir", "address", "passphrase-file"], NOM_NODE],
         "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
         "refund" => &[
             &[
@@ -1442,6 +1447,29 @@ fn status(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
+/// What the account of the session has, or any other one that is named. Only the
+/// keys tell what it has locked.
+fn show_balance(options: &Options) -> Result<(), Failure> {
+    let keys = match options.0.get("address") {
+        Some(_) if options.0.contains_key("dir") => {
+            return Err("give --dir or --address, and not both".into());
+        }
+        Some(_) => None,
+        None => Some(open_keys(options, &options.path("dir")?)?),
+    };
+    let account = match &keys {
+        Some(keys) => keys.account().address(),
+        None => nom::address(options.get("address")?).ok_or("--address needs a z1... address")?,
+    };
+    let node = nom_client(options)?;
+    let context = |error: RuntimeError| fail("NoM node", error);
+    let holdings = holdings(&node, &account).map_err(context)?;
+    let locked = keys.map(|keys| open_entries(&keys, &node, None));
+    let locked = locked.transpose().map_err(context)?;
+    println!("{}", balance::told(&account, &holdings, locked.as_deref()));
+    Ok(())
+}
+
 /// Pay Alice's bitcoin back to her by hand, out of a funding transaction that
 /// her session does not know.
 fn refund(options: &Options) -> Result<(), Failure> {
@@ -1541,8 +1569,9 @@ fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
     match kept(directory) {
         Ok(kept) => Ok(Some(kept)),
         Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(JournalError::Busy) => Err("`run` holds this session. If its journal knows the \
-                                        entry, it takes it back by itself"
+        Err(JournalError::Busy) => Err("another process holds this session: `run`, which takes \
+                                        the entry back by itself if its journal knows it, or \
+                                        another `reclaim`, which goes on by itself too"
             .into()),
         Err(error) => Err(format!(
             "journal: {error}. A copy of the directory with only its keystore will do"
@@ -1738,6 +1767,10 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
         None => {
             let journal = journal_if_any(&directory)?;
             let terms = journal.map(|kept| kept.session().terms());
+            if let Some(terms) = &terms {
+                let recalled = words::recalled(terms, keys.role());
+                show(&mut std::io::stdout(), &recalled);
+            }
             the_open_entry(&keys, &node, terms.as_ref())?
         }
     };
@@ -1891,19 +1924,21 @@ fn chosen(open: &[Open], has_terms: bool) -> Result<&Open, Failure> {
         entries.join("\n")
     };
     let agreed = open.iter().filter(|entry| entry.agreed).count();
-    if open.is_empty() || (has_terms && agreed == 0) {
-        let others = match open.is_empty() {
-            true => String::new(),
-            false => format!(
-                "\nThe account has these of other swaps, which are not to be taken for this one:{}",
-                lines(open.iter().map(line_of).collect())
-            ),
-        };
+    let nothing = "the contract has nothing that one of the account's last 129 blocks locked for \
+                   this swap: the peer took it, it is back already, or the node is behind. If the \
+                   peer took it, only `run` gets the other leg, after `ptlc-swap adopt` if Bob has \
+                   just an older copy. For bitcoin, use `ptlc-swap refund`";
+    if open.is_empty() {
+        return Err(nothing.into());
+    }
+    if has_terms && agreed == 0 {
+        // Somebody who has lost the newest swap may hold the copy of another one.
         return Err(format!(
-            "the contract has nothing that one of the account's last 129 blocks locked for this \
-             swap: the peer took it, it is back already, or the node is behind. If the peer took \
-             it, only `run` gets the other leg, after `ptlc-swap adopt` if Bob has just an older \
-             copy. For bitcoin, use `ptlc-swap refund`{others}"
+            "this may be the wrong copy. The account has locked this for another swap:{}\nIf that \
+             is the swap that you have lost, nothing is gone: take its own copy. If you have none, \
+             name the lock here with --entry, unless a `run` still goes on for it.\nFor the swap \
+             of this copy, {nothing}",
+            lines(open.iter().map(line_of).collect())
         ));
     }
     let asks = open.iter().filter(|entry| entry.agreed || !has_terms);
@@ -2099,6 +2134,12 @@ fn main() -> ExitCode {
             "accept" => accept(&options),
             "run" => run(&options),
             "status" => status(&options),
+            "backup" => {
+                let told = backup::backup(&options.path("dir")?, &options.path("to")?)?;
+                println!("{told}");
+                Ok(())
+            }
+            "balance" => show_balance(&options),
             "recheck" => recheck(&options),
             "refund" => refund(&options),
             "reclaim" => reclaim(&options),
@@ -2376,6 +2417,89 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A backup has every file of the directory, can be opened, and nobody else can
+    /// read it. It never touches what is there already, and there is none of a
+    /// directory without a swap.
+    #[test]
+    fn a_backup_is_a_whole_copy_under_a_new_name() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let base = fresh_directory("backup");
+        let (from, to) = (base.join("bob"), base.join("swap-1-bob"));
+        fs::DirBuilder::new().mode(0o700).create(&from).unwrap();
+        private_file(&from.join("keys-v1.json"), "keys");
+        let without = backup::backup(&from, &to).unwrap_err();
+        assert!(without.starts_with("no swap has begun in "), "{without}");
+        assert!(!to.exists());
+
+        let journals = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/journals/");
+        let journal = fs::read(format!("{journals}04-v1a-bob.journal")).unwrap();
+        private_file(&from.join(SessionJournal::NAME), "");
+        fs::write(from.join(SessionJournal::NAME), &journal).unwrap();
+        private_file(&from.join("chain-watch-v1.json"), "{}");
+        symlink("/dev/null", from.join("link")).unwrap();
+        fs::create_dir(from.join("folder")).unwrap();
+        // Not the copy of a journal that nobody can read either.
+        fs::write(from.join(SessionJournal::NAME), &journal[1..]).unwrap();
+        backup::backup(&from, &to).unwrap_err();
+        assert!(!to.exists());
+        fs::write(from.join(SessionJournal::NAME), &journal).unwrap();
+
+        let told = backup::backup(&from, &to).unwrap();
+        let view = SessionJournal::view(&from).unwrap();
+        let recalled = words::recalled(&view.session.terms(), Role::Bob);
+        assert!(told.starts_with(&recalled), "{told}");
+        assert!(told.contains(to.to_str().unwrap()), "{told}");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&to), 0o700);
+        let mut names = Vec::new();
+        for file in fs::read_dir(&to).unwrap() {
+            let file = file.unwrap();
+            let original = from.join(file.file_name());
+            assert_eq!(fs::read(file.path()).unwrap(), fs::read(original).unwrap());
+            assert_eq!(mode(&file.path()), 0o600);
+            names.push(file.file_name().into_string().unwrap());
+        }
+        names.sort();
+        let expected = ["chain-watch-v1.json", "keys-v1.json", SessionJournal::NAME];
+        assert_eq!(names, expected);
+        drop(SessionJournal::open(&to).unwrap());
+
+        // The copy of another swap stays as it is.
+        fs::write(to.join("keys-v1.json"), "others").unwrap();
+        let taken = backup::backup(&from, &to).unwrap_err();
+        assert!(taken.contains("take another name"), "{taken}");
+        assert_eq!(fs::read(to.join("keys-v1.json")).unwrap(), b"others");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 3);
+        // A folder that is not there is no reason to make one.
+        let nowhere = base.join("disk").join("swap-1-bob");
+        let missing = backup::backup(&from, &nowhere).unwrap_err();
+        assert!(missing.starts_with("there is no folder "), "{missing}");
+        assert!(
+            missing.contains(base.join("disk").to_str().unwrap()),
+            "{missing}"
+        );
+        let mistyped = backup::backup(&base.join("bbo"), &nowhere).unwrap_err();
+        assert!(mistyped.contains("No such file"), "{mistyped}");
+        assert!(!base.join("disk").exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// `balance` takes a directory or an address, and not both.
+    #[test]
+    fn a_balance_is_of_one_account() {
+        let refused = |words: &[&str]| show_balance(&options(words)).unwrap_err();
+        let account = address_text(&[1; 20]);
+        let both = refused(&["--dir", "d", "--address", &account]);
+        assert_eq!(both, "give --dir or --address, and not both");
+        assert_eq!(
+            refused(&["--address", "z1"]),
+            "--address needs a z1... address"
+        );
+        assert_eq!(refused(&["--address", &account]), "--rpc is required");
+        assert_eq!(refused(&[]), "--dir is required");
+    }
+
     /// `adopt` too, and it needs a session that is Bob's.
     #[test]
     fn a_lock_is_adopted_only_into_a_session_of_bob_s() {
@@ -2471,13 +2595,20 @@ mod tests {
                 assert!(asks.contains(&line), "{asks}");
             }
         }
-        // What is left is another swap's, and nobody is asked to take it.
-        for entries in [&[][..], &[(1, false)], &[(1, false), (2, false)]] {
-            let nothing = takes(entries, true).unwrap_err();
+        // What is left is another swap's. It is not taken, but Alice may hold the
+        // wrong copy, and must not think that hers is gone.
+        for has_terms in [false, true] {
+            let nothing = takes(&[], has_terms).unwrap_err();
             assert!(nothing.starts_with("the contract has nothing"), "{nothing}");
-            assert!(!nothing.contains("--entry"), "{nothing}");
+            assert!(!nothing.contains("copy: "), "{nothing}");
+        }
+        for entries in [&[(1, false)][..], &[(1, false), (2, false)]] {
+            let others = takes(entries, true).unwrap_err();
+            assert!(others.starts_with("this may be the wrong copy"), "{others}");
+            assert!(others.contains("nothing is gone"), "{others}");
             for (id, _) in entries {
-                assert!(nothing.contains(&hex(&[*id; 32])), "{nothing}");
+                let line = format!("{}: 2 ZNN, locked at 2027-01-15", hex(&[*id; 32]));
+                assert!(others.contains(&line), "{others}");
             }
         }
     }
@@ -2556,7 +2687,7 @@ mod tests {
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 15] = [
+        const COMMANDS: [&str; 17] = [
             "keygen",
             "card",
             "terms",
@@ -2565,6 +2696,8 @@ mod tests {
             "accept",
             "run",
             "status",
+            "backup",
+            "balance",
             "recheck",
             "refund",
             "reclaim",
@@ -3063,7 +3196,10 @@ mod tests {
         let journal = SessionJournal::open(Path::new(&alice_signet)).unwrap();
         // Nobody else takes it meanwhile, and `reclaim` says who has it.
         let busy = journal_if_any(Path::new(&alice_signet)).err().unwrap();
-        assert!(busy.starts_with("`run` holds this session"), "{busy}");
+        assert!(
+            busy.starts_with("another process holds this session"),
+            "{busy}"
+        );
         let Terms::V1b(agreement) = journal.session().terms() else {
             panic!("a v1b offer");
         };
