@@ -5,10 +5,11 @@
 
 use std::fmt;
 
-use bitcoin::{Txid, hashes::Hash as _};
+use bitcoin::{Transaction, Txid, consensus::deserialize, hashes::Hash as _};
 
 use super::{
     Action, Draft, Event, Intent, LegEnd, LegId, Role, Session, Summary, Watch,
+    agreement::Terms,
     journal::{PreparedSend, SessionView},
     wire::hex,
 };
@@ -334,12 +335,22 @@ pub const LOSS: &str = "the peer took what this party had locked, and this party
 
 /// What it means that no process runs the session, whose next steps are bound by
 /// `times`. Whoever looks may think that a stopped program does no harm.
-fn stopped(at_stake: bool, times: &[Time], now: i64) -> String {
+fn stopped(session: &Session, at_stake: bool, times: &[Time], now: i64) -> String {
     if !at_stake {
-        return "no process holds this session: nothing goes on until `run` starts. But a copy \
-                knows only what had happened when it was made: if you have lost the directory, ask \
-                `ptlc-swap balance`, and start nothing yet"
-            .to_owned();
+        // No NoM node knows of her bitcoin.
+        let ask = match (session.terms(), session.role()) {
+            (Terms::V1b(_), Role::Alice) => {
+                "look into your bitcoin wallet for what it has paid, which `ptlc-swap refund` \
+                 takes back with the keys of this copy, from the locktime on and unless Bob has \
+                 taken it,"
+            }
+            _ => "ask `ptlc-swap balance`,",
+        };
+        return format!(
+            "no process holds this session: nothing goes on until `run` starts. But a copy knows \
+             only what had happened when it was made: if you have lost the directory, {ask} and \
+             start nothing yet"
+        );
     }
     let ends = |time: &&Time| matches!(time.bound, Bound::ConfirmedBefore | Bound::BeforeRefund);
     let why = match times.iter().find(ends) {
@@ -372,7 +383,10 @@ pub fn report(view: &SessionView, now: i64) -> String {
     match (view.held, summary.done) {
         (true, _) => lines.push("  run:  a process holds this session".to_owned()),
         (false, false) => {
-            lines.push(format!("  run:  {}", stopped(locked, &times, now)));
+            lines.push(format!(
+                "  run:  {}",
+                stopped(&session, locked, &times, now)
+            ));
         }
         (false, true) => {}
     }
@@ -383,6 +397,14 @@ pub fn report(view: &SessionView, now: i64) -> String {
     lines.extend(next.map(|step| format!("  next: {step}")));
     let signed = sends.iter().map(|send| sent(send, &summary, &actions));
     lines.extend(signed.map(|send| format!("  sent: {send}")));
+    // Alice may have to ask him for it, if her wallet has lost its history.
+    let funding = session.bitcoin_claim().map(|claim| claim.funding);
+    if let Some(funding) = funding.and_then(|bytes| deserialize::<Transaction>(bytes).ok()) {
+        lines.push(format!(
+            "  peer: Bitcoin funding {}",
+            funding.compute_txid()
+        ));
+    }
     lines.extend(
         times
             .iter()

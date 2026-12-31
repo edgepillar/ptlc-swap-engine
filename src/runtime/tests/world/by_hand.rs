@@ -71,7 +71,7 @@ impl ByHand {
     /// What the contract has paid the account, by hand at this node.
     fn receives(&self) -> Result<Step, ReclaimError> {
         let now = self.run.world.borrow().now() / 1_000;
-        receive_by_hand(None, &self.keys, &self.node, now)
+        receive_by_hand(None, &self.keys, &self.node, now, &mut Vec::new())
     }
 
     /// The time of the chain.
@@ -176,13 +176,23 @@ fn an_entry_is_taken_back_by_hand() {
     }
 }
 
-/// Alice has just unlocked Bob's entry and has nothing left but her keys.
-fn alice_has_unlocked(v1b: bool) -> ByHand {
+/// This party has just unlocked the peer's entry and has nothing left but its keys.
+fn has_unlocked(v1b: bool, role: Role) -> ByHand {
     let mut run = swap(v1b);
-    assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
-    let keys = Keystore::open(&run.world.borrow_mut().party(Role::Alice).folder).unwrap();
-    let (_, account) = place(&run, Role::Alice);
-    let node = NomClient::new(&format!("http://alice-nom{DOMAIN}"), Limits::default());
+    let unlock = match role {
+        Role::Alice => "prepared UnlockShort",
+        Role::Bob => "prepared UnlockLong",
+    };
+    assert!(run.until(|run| run.noted(role, unlock)));
+    has_only_keys(run, role)
+}
+
+/// From now on, neither party does anything but this one, by hand.
+fn has_only_keys(run: Run, role: Role) -> ByHand {
+    let keys = Keystore::open(&run.world.borrow_mut().party(role).folder).unwrap();
+    let (_, account) = place(&run, role);
+    let node = format!("http://{role:?}-nom{DOMAIN}").to_lowercase();
+    let node = NomClient::new(&node, Limits::default());
     ByHand {
         run,
         keys,
@@ -192,24 +202,32 @@ fn alice_has_unlocked(v1b: bool) -> ByHand {
     }
 }
 
-/// What the contract pays Alice's Unlock comes to her account, once, and she stays
-/// until no branch can take it from her. She hears no sooner that she has it all: the
-/// contract may not have come to her Unlock yet. What somebody else has sent her is
-/// left alone.
+/// What the contract pays an Unlock comes to the account, once, and the party stays
+/// until no branch can take it away. It hears no sooner that it has it all: the
+/// contract may not have come to the Unlock yet. What somebody else has sent it is
+/// left alone. In v1a, a Bob who has answered needs this as much as Alice.
 #[test]
 fn what_an_unlock_has_paid_is_received_by_hand() {
-    for v1b in [false, true] {
-        let mut party = alice_has_unlocked(v1b);
-        let bob = {
-            let keys = Keystore::open(&party.run.world.borrow_mut().party(Role::Bob).folder);
-            (keys.unwrap(), place(&party.run, Role::Bob).1)
+    for (v1b, role) in [
+        (false, Role::Alice),
+        (true, Role::Alice),
+        (false, Role::Bob),
+    ] {
+        let mut party = has_unlocked(v1b, role);
+        let peer = {
+            let keys = Keystore::open(&party.run.world.borrow_mut().party(role.peer()).folder);
+            (keys.unwrap(), place(&party.run, role.peer()).1)
         };
         let before = party.change();
-        // Bob sends her something that has nothing to do with it.
-        let hers = std::mem::replace(&mut party.keys, bob.0);
-        let alice = std::mem::replace(&mut party.account, bob.1);
-        party.other(alice, 5, vec![]);
-        (party.keys, party.account) = (hers, alice);
+        // The peer sends something that has nothing to do with it.
+        let own = std::mem::replace(&mut party.keys, peer.0);
+        let account = std::mem::replace(&mut party.account, peer.1);
+        party.other(account, 5, vec![]);
+        (party.keys, party.account) = (own, account);
+        // The lock is gone, so that is all that `reclaim` finds.
+        if role == Role::Bob {
+            assert!(party.open().is_empty());
+        }
 
         let (mut receives, mut waited) = (0, [0, 0]);
         for _ in 0..600 {
@@ -223,14 +241,18 @@ fn what_an_unlock_has_paid_is_received_by_hand() {
         }
         assert_eq!(receives, 1);
         assert!(waited[0] > 0 && waited[1] > 40, "{waited:?}");
-        let amount = match &party.run.world.borrow().plan.terms {
-            Terms::V1a(agreement) => agreement.short.amount,
-            Terms::V1b(agreement) => agreement.nom.amount,
+        let paid = match (&party.run.world.borrow().plan.terms, role) {
+            (Terms::V1a(agreement), Role::Alice) => [0, agreement.short.amount],
+            (Terms::V1a(agreement), Role::Bob) => [agreement.long.amount, 0],
+            (Terms::V1b(agreement), _) => [0, agreement.nom.amount],
         };
         let [znn, qsr] = party.change();
-        assert_eq!([znn - before[0], qsr - before[1]], [0, amount as i128]);
+        assert_eq!(
+            [znn - before[0], qsr - before[1]],
+            paid.map(|amount| amount as i128)
+        );
         // Once more does nothing.
-        let had = blocks(&party.run, Role::Alice);
+        let had = blocks(&party.run, role);
         assert_eq!(party.receives().unwrap(), Step::Done);
         // An agreement can ask for more momentums on it.
         let mut terms = party.run.world.borrow().plan.terms.clone();
@@ -239,9 +261,9 @@ fn what_an_unlock_has_paid_is_received_by_hand() {
             Terms::V1b(agreement) => agreement.confirmations = 40,
         }
         let now = party.run.world.borrow().now() / 1_000;
-        let more = receive_by_hand(Some(&terms), &party.keys, &party.node, now);
+        let more = receive_by_hand(Some(&terms), &party.keys, &party.node, now, &mut Vec::new());
         assert_eq!(more.unwrap(), Step::Waits);
-        assert_eq!(blocks(&party.run, Role::Alice), had);
+        assert_eq!(blocks(&party.run, role), had);
     }
 }
 
@@ -249,7 +271,7 @@ fn what_an_unlock_has_paid_is_received_by_hand() {
 /// there is none. So does one of another chain, if there is a journal to tell.
 #[test]
 fn a_node_that_is_behind_does_not_say_that_all_is_received() {
-    let mut party = alice_has_unlocked(false);
+    let mut party = has_unlocked(false, Role::Alice);
     party.pass(60);
     let (node, _) = place(&party.run, Role::Alice);
     from_now_on(&party.run, Fault::NodeCutOff(Role::Alice));
@@ -266,7 +288,7 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
     let elsewhere = change(&|agreement| agreement.genesis = [7; 32]);
     let now = |party: &ByHand| party.run.world.borrow().now() / 1_000;
     let says = |party: &ByHand, terms: Option<&Terms>| {
-        let step = receive_by_hand(terms, &party.keys, &party.node, now(party));
+        let step = receive_by_hand(terms, &party.keys, &party.node, now(party), &mut Vec::new());
         step.map_err(|error| error.to_string())
     };
     let behind = RuntimeError::NomBehind.to_string();
@@ -290,13 +312,72 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
     // the same, and only then it says that there may be more.
     let ahead = |party: &ByHand| {
         let now = now(party) + 10_000;
-        receive_by_hand(Some(&terms), &party.keys, &party.node, now)
+        receive_by_hand(Some(&terms), &party.keys, &party.node, now, &mut Vec::new())
     };
     assert!(matches!(ahead(&party), Ok(Step::Receives(_))));
     for settled in [Step::Waits, Step::Done] {
         assert_eq!(ahead(&party).unwrap_err().to_string(), behind);
         assert_eq!(says(&party, Some(&terms)), Ok(settled));
         party.pass(90);
+    }
+}
+
+/// The contract has paid Bob's answer in a branch that then loses. If he has given it to
+/// that one alone, it goes with the branch, and so do the payment and his receive of it.
+/// Nothing is left to be seen then, and he is not told that he has it all. If the other
+/// branch takes his answer too, the contract pays it again, and all is well.
+#[test]
+fn a_payment_that_a_reorganization_drops_is_not_received() {
+    for has_both in [false, true] {
+        let (mut dropped, mut paid_twice) = (0, 0);
+        for start in 0..20 {
+            let mut run = v1a::quiet(6, 2_000);
+            assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
+            run.processes[1].runtime = None;
+            run.world.borrow_mut().pass(15_000 + 1_000 * start);
+            let splits = |run: &Run| {
+                let mut world = run.world.borrow_mut();
+                let (now, alice, bob) = (world.now(), false, true);
+                let split = Fault::Split { alice, bob };
+                world.faults.push((now, now + 110_000, split, false));
+                world.catch_up();
+            };
+            if !has_both {
+                splits(&run);
+                run.world.borrow_mut().pass(12_000);
+            }
+            run.processes[1].next = run.world.borrow().now();
+            if !run.until(|run| run.noted(Role::Bob, "prepared UnlockLong")) {
+                continue;
+            }
+            if has_both {
+                splits(&run);
+            }
+            let party = has_only_keys(run, Role::Bob);
+            let had = party.change();
+            let (mut taken, mut steps) = (Vec::new(), 0);
+            let is_done = loop {
+                assert!(steps < 100, "{start} {taken:?}");
+                steps += 1;
+                let now = party.run.world.borrow().now() / 1_000;
+                match receive_by_hand(None, &party.keys, &party.node, now, &mut taken) {
+                    Ok(Step::Done) => break true,
+                    Err(ReclaimError::Dropped) => break false,
+                    Ok(_) | Err(ReclaimError::Runtime(_)) => party.pass(5),
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            if !taken.is_empty() {
+                assert_eq!(party.change() != had, is_done, "{start} {taken:?}");
+                assert_eq!(is_done, has_both, "{start} {taken:?}");
+            }
+            dropped += i32::from(!is_done);
+            paid_twice += i32::from(taken.len() == 2);
+        }
+        match has_both {
+            false => assert!(dropped > 5, "{dropped}"),
+            true => assert!(paid_twice > 5, "{paid_twice}"),
+        }
     }
 }
 
@@ -312,7 +393,7 @@ fn the_seed_of_the_account_alone_is_enough() {
         party.keys = Keystore::generate(&directory(), role, &seed, None).unwrap();
         assert_eq!(party.keys.account().address(), party.account);
     };
-    let mut alice = alice_has_unlocked(false);
+    let mut alice = has_unlocked(false, Role::Alice);
     with_new_keys(&mut alice, Role::Alice);
     alice.pass(60);
     assert!(matches!(alice.receives(), Ok(Step::Receives(_))));
@@ -396,6 +477,7 @@ fn an_account_shows_what_it_can_take_back() {
                 Step::Receives(_) => assert!(is_back.is_some(), "{context}"),
                 Step::Waits if steps < 2 => assert!(is_back.is_some(), "{context}"),
                 Step::Waits => {}
+                Step::Works => panic!("{context}: it has plasma"),
             }
             steps += usize::from(step != Step::Waits);
             party.pass(1);
@@ -548,10 +630,11 @@ fn the_tokens_are_back_once_no_branch_can_take_them() {
 }
 
 /// Without fused plasma, both blocks pay with proof of work. A slow machine
-/// needs a few steps for each.
+/// needs a few steps for each, and says that it searches: no block waits then.
 #[test]
 fn an_account_without_plasma_gets_its_tokens_back() {
-    for rate in [20_000, 2_000] {
+    // How many of the two take more than one step.
+    for (rate, slow) in [(20_000, 0), (2_000, 1), (100, 2)] {
         let party = ByHand::new(false, Role::Bob);
         party.run.world.borrow_mut().nom.fused.clear();
         simulated::hash_rate(rate);
@@ -559,7 +642,32 @@ fn an_account_without_plasma_gets_its_tokens_back() {
         let steps = party.to_the_end();
         assert_eq!(sent(&steps), (1, 1), "{rate} {steps:?}");
         assert_eq!(party.change(), [0, 0]);
+        let searches = steps.windows(2).filter(|pair| {
+            let goes_out = matches!(pair[1], Step::Reclaims(_) | Step::Receives(_));
+            goes_out && pair[0] == Step::Works
+        });
+        assert_eq!(searches.count(), slow, "{rate} {steps:?}");
     }
+}
+
+/// The same for what an Unlock has paid.
+#[test]
+fn an_account_without_plasma_receives_by_hand() {
+    let party = has_unlocked(false, Role::Alice);
+    party.pass(60);
+    party.run.world.borrow_mut().nom.fused.clear();
+    simulated::hash_rate(100);
+    let had = blocks(&party.run, Role::Alice);
+    let mut steps = Vec::new();
+    while !matches!(steps.last(), Some(Step::Receives(_))) {
+        assert!(steps.len() < 60, "{steps:?}");
+        steps.push(party.receives().unwrap());
+        party.pass(5);
+    }
+    assert!(steps.len() > 1);
+    let searches = steps.iter().filter(|step| **step == Step::Works);
+    assert_eq!(searches.count(), steps.len() - 1, "{steps:?}");
+    assert_eq!(blocks(&party.run, Role::Alice), had + 1);
 }
 
 /// The contract refuses a Create that comes after its expiry, and pays it back.

@@ -193,9 +193,21 @@ fn a_status_says_what_comes_next_and_until_when() {
 /// From then on the status says so, and until when it can still be mended.
 #[test]
 fn a_status_warns_of_a_stopped_run() {
-    let idle = "no process holds this session: nothing goes on until `run` starts. But a copy \
-                knows only what had happened when it was made: if you have lost the directory, ask \
-                `ptlc-swap balance`, and start nothing yet";
+    let idle = |ask: &str| {
+        format!(
+            "no process holds this session: nothing goes on until `run` starts. But a copy knows \
+             only what had happened when it was made: if you have lost the directory, {ask}, and \
+             start nothing yet"
+        )
+    };
+    // Her bitcoin is in no balance of a NoM node.
+    let idle = [
+        idle("ask `ptlc-swap balance`"),
+        idle(
+            "look into your bitcoin wallet for what it has paid, which `ptlc-swap refund` takes \
+             back with the keys of this copy, from the locktime on and unless Bob has taken it",
+        ),
+    ];
     let stopped = "STOPPED, with funds at stake. Start `run` now: ";
     let both = "the peer can have both legs";
     let v1b = i64::from(bitcoin_swap::bitcoin_agreement().bitcoin.locktime);
@@ -220,7 +232,7 @@ fn a_status_warns_of_a_stopped_run() {
             let locks = [Intent::CreateLong, Intent::CreateShort, Intent::FundBitcoin];
             let mut sends = view.prepared_sends.iter();
             if !sends.any(|send| locks.contains(&send.intent)) {
-                assert_eq!(run, idle);
+                assert_eq!(run, idle[usize::from(bitcoin && role == Role::Alice)]);
                 continue;
             }
             told.push(run.strip_prefix(stopped).expect(run).to_owned());
@@ -243,6 +255,10 @@ fn a_status_covers_the_bitcoin_leg() {
     let digest = hex::encode(&swap.digest());
     let create = "53".repeat(32);
     let claim = "55".repeat(32);
+    // Alice's funding has the id that her own status and a node show.
+    let mut alice = views(true, Role::Alice).pop().unwrap();
+    let funding: Transaction = deserialize(&alice.prepared_sends[0].signed).unwrap();
+    let funding = funding.compute_txid();
     // Bob learned `t` and claims.
     assert_eq!(
         report(&views(true, Role::Bob)[10], bitcoin_swap::T0),
@@ -254,6 +270,7 @@ fn a_status_covers_the_bitcoin_leg() {
                next: watches the Bitcoin output\n  \
                sent: Create of the short entry {create}, confirmed\n  \
                sent: Bitcoin claim {claim}, waiting for confirmations\n  \
+               peer: Bitcoin funding {funding}\n  \
                time: Bitcoin claim should be confirmed before 2027-01-15 09:00:00 UTC \
                      (in 3 h 46 min): then the peer may refund\n  \
                time: Reclaim of the short entry goes out from 2027-01-15 08:00:30 UTC on \
@@ -262,16 +279,14 @@ fn a_status_covers_the_bitcoin_leg() {
     );
     // A transaction has the id that a node shows, which is not the order of
     // its bytes.
-    let mut alice = views(true, Role::Alice).pop().unwrap();
     alice.held = false;
-    let funding: Transaction = deserialize(&alice.prepared_sends[0].signed).unwrap();
     assert_eq!(
         report(&alice, bitcoin_swap::T0),
         format!(
             "Alice: long redeemed, short redeemed, done (agreement {digest})\n  \
                sent: Bitcoin funding {}, confirmed\n  \
                sent: Unlock of the short entry {}, confirmed\n",
-            funding.compute_txid(),
+            funding,
             "54".repeat(32)
         )
     );

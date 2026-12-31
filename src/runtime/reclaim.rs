@@ -42,8 +42,10 @@ pub enum Step {
     Reclaims(Hash),
     /// This receive of what the contract paid back went out.
     Receives(Hash),
-    /// A block of the account or the contract waits for its momentums, or a
-    /// proof of work goes on in the next step.
+    /// The search for a proof of work goes on in the next step. No block waits
+    /// for that.
+    Works,
+    /// A block of the account or the contract waits for its momentums.
     Waits,
     /// The account has the tokens.
     Done,
@@ -67,6 +69,9 @@ pub enum ReclaimError {
     Gone,
     /// So many sends wait for the account that the node does not list them all.
     Unlisted,
+    /// A payment that was received here is gone from the chain, and so may be the call
+    /// that it was for.
+    Dropped,
     Runtime(RuntimeError),
 }
 
@@ -105,6 +110,10 @@ impl fmt::Display for ReclaimError {
                  receive them all",
                 BLOCKS + 1,
                 UNRECEIVED_PAGE * UNRECEIVED_PAGES
+            ),
+            Self::Dropped => out.write_str(
+                "a reorganization has dropped a payment of the contract that this had received, and \
+                 what it was for may be gone with it",
             ),
             Self::Runtime(error) => error.fmt(out),
         }
@@ -198,7 +207,15 @@ pub fn reclaim_by_hand(
     }
     let sent = account
         .send(|position| Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, call.clone()))?;
-    Ok(sent.map_or(Step::Waits, Step::Reclaims))
+    Ok(sent.map_or(Step::Works, Step::Reclaims))
+}
+
+/// A payment of the contract that [`receive_by_hand`] has received.
+#[derive(Clone, Copy, Debug)]
+pub struct Payment {
+    payout: Hash,
+    /// The account's call that it was for, if that is among its last blocks.
+    call: Option<Hash>,
 }
 
 /// One step on the way of all that the contract has paid to the account of `keys`:
@@ -209,11 +226,17 @@ pub fn reclaim_by_hand(
 /// since that pays it, and once no branch can take a receive away again. Nor does a
 /// node know of all that is behind at `now`, the local clock. What it shows is received
 /// all the same: that clock can be wrong.
+///
+/// `taken` has the payments that earlier steps have received. If a branch that lost had
+/// one of them, the call that it was for may be gone with it, and then nothing is left
+/// to see of either. The branch that won can have the call too. Then the contract pays it
+/// again, unless it came too late there.
 pub fn receive_by_hand(
     terms: Option<&Terms>,
     keys: &Keystore,
     node: &NomClient,
     now: i64,
+    taken: &mut Vec<Payment>,
 ) -> Result<Step, ReclaimError> {
     let head = node.frontier_momentum()?;
     match terms {
@@ -240,11 +263,16 @@ pub fn receive_by_hand(
         .iter()
         .filter(|send| sender(send) == Some(PTLC_CONTRACT));
     let mut due: Vec<Hash> = paid.map(|send| send.hash).collect();
+    let mut calls = Vec::new();
     // Others can send the account so much that the list ends before a payment.
     for call in own.iter().filter(|block| is_for_the_contract(block)) {
         match node.account_block(&call.hash) {
             Ok(shown) => match shown.filter(is_judged) {
-                Some(judged) => due.extend(account.paid_by(&judged)),
+                Some(judged) => {
+                    let payout = account.paid_by(&judged);
+                    due.extend(payout);
+                    calls.push((payout, call.hash));
+                }
                 None => waits = true,
             },
             Err(error) => failed = failed.or(Some(error.into())),
@@ -256,9 +284,14 @@ pub fn receive_by_hand(
             continue;
         }
         match account.send(|position| Template::receive(position, payout)) {
-            Ok(Some(sent)) => return Ok(Step::Receives(sent)),
+            Ok(Some(sent)) => {
+                let call = calls.iter().find(|(paid, _)| *paid == Some(payout));
+                let call = call.map(|(_, call)| *call);
+                taken.push(Payment { payout, call });
+                return Ok(Step::Receives(sent));
+            }
             // The next one would need as much work.
-            Ok(None) => return Ok(Step::Waits),
+            Ok(None) => return Ok(Step::Works),
             Err(error) => failed = failed.or(Some(error)),
         }
     }
@@ -267,8 +300,20 @@ pub fn receive_by_hand(
         Some(error) => Err(error.into()),
         None if !nodes::is_recent(terms, time, now) => Err(RuntimeError::NomBehind.into()),
         None if waits => Ok(Step::Waits),
-        None if more => Err(ReclaimError::Unlisted),
-        None => Ok(Step::Done),
+        None => {
+            for payment in taken.iter() {
+                let is_paid_again = calls
+                    .iter()
+                    .any(|(paid, call)| paid.is_some() && Some(*call) == payment.call);
+                if !is_paid_again && node.account_block(&payment.payout)?.is_none() {
+                    return Err(ReclaimError::Dropped);
+                }
+            }
+            match more {
+                true => Err(ReclaimError::Unlisted),
+                false => Ok(Step::Done),
+            }
+        }
     }
 }
 
@@ -493,7 +538,7 @@ impl Account<'_> {
             return Ok(Step::Waits);
         }
         let sent = self.send(|position| Template::receive(position, payout))?;
-        Ok(sent.map_or(Step::Waits, Step::Receives))
+        Ok(sent.map_or(Step::Works, Step::Receives))
     }
 
     /// Sign and publish a block on the account's newest one. `None` if the

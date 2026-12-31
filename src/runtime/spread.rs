@@ -102,8 +102,8 @@ impl Further {
     }
 
     /// Once in [`LOOK`], the time of its newest momentum if it may not follow
-    /// the chain at `now`. One that does not answer is not left alone for that:
-    /// a block may be on its way.
+    /// the chain at `now`. One that has passed the check of its chain is not left
+    /// alone if it does not answer this: a block may be on its way.
     pub(super) fn behind_since(
         &mut self,
         terms: &Terms,
@@ -198,6 +198,10 @@ impl<T: Transport> Runtime<T> {
                      wrong",
                     index + 1,
                     utc(time)
+                )),
+                Err(error) if error.is_transient() => self.notes.push(format!(
+                    "further NoM node {} does not say how far it is: {error}",
+                    index + 1
                 )),
                 Err(error) => self.say(index, &error),
             }

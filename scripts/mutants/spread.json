@@ -110,8 +110,8 @@
   {
    "id": "SP18 a peer's card quoted as it is",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "fail(&context, one_line(&error.to_string()))",
-   "new": "fail(&context, error)"
+   "old": "serde_json::from_slice(&bytes).map_err(|error| fail(&context, one_line(&error.to_string())))",
+   "new": "serde_json::from_slice(&bytes).map_err(|error| fail(&context, error))"
   },
   {
    "id": "SP19 each slow refusal timed on its own",

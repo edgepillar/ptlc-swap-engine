@@ -96,6 +96,17 @@ pub fn recalled(terms: &Terms, role: Role) -> String {
     )
 }
 
+/// The same for terms that come from the files of an offer. They do not have its
+/// number: each offer made of them has another one.
+pub fn described(terms: &Terms, role: Role) -> String {
+    let (give, get, _) = deal(terms, role);
+    let account = address_text(&terms.party(role).account);
+    format!(
+        "This is your account {account}. By these files, you give {give}, and you get {get}. They \
+         do not have the number of the agreement."
+    )
+}
+
 /// What `offer` and `accept` say of the session that they began at `now`.
 pub fn begun(session: &Session, now: i64) -> String {
     let (terms, role) = (session.terms(), session.role());

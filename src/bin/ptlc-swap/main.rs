@@ -96,7 +96,7 @@ use ptlc_swap_engine::{
         adopt::{self, AdoptError, adopt},
         bump::Bump,
         devnet,
-        funding::refund_by_hand,
+        funding::{RefundError, refund_by_hand},
         holdings::{holdings, left_behind},
         keystore::{
             BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
@@ -624,6 +624,9 @@ fn agree(file: TermsFile, alice: &Card, bob: &Card, session: [u8; 32]) -> Result
     })
 }
 
+/// What a claim or a refund of bitcoin pays unless --fee-sat says so.
+const FEE_SAT: u64 = 1_000;
+
 /// Alice's terms for Bob, from her keys, his card and the file of terms.
 fn her_terms(options: &Options, keys: &Keystore) -> Result<Terms, Failure> {
     let alice = keys.card();
@@ -711,31 +714,73 @@ fn offer(options: &Options) -> Result<(), Failure> {
 
 /// Whether an offer names exactly these two cards.
 fn names_cards(terms: &Terms, alice: &Card, bob: &Card) -> bool {
-    let parties = terms.party(Role::Alice).identity == alice.identity
-        && terms.party(Role::Alice).account == alice.account
-        && terms.party(Role::Bob).identity == bob.identity
-        && terms.party(Role::Bob).account == bob.account
-        && Some(*terms.adaptor()) == alice.adaptor;
-    parties
-        && match terms {
-            Terms::V1a(agreement) => {
-                agreement.short.lock_key == bob.lock_key
-                    && agreement.long.lock_key == alice.lock_key
-            }
-            Terms::V1b(agreement) => {
-                let leg = &agreement.bitcoin;
-                let output = |key| {
-                    Some(BitcoinOutput {
-                        network: leg.network,
-                        key,
-                    })
-                };
-                leg.alice_key == alice.bitcoin_key
-                    && leg.bob_key == bob.bitcoin_key
-                    && output(leg.alice_output_key) == alice.bitcoin_output()
-                    && output(leg.bob_output_key) == bob.bitcoin_output()
-            }
+    names_card(terms, Role::Alice, alice) && names_card(terms, Role::Bob, bob)
+}
+
+/// Whether all that these terms have of the party in `role` is from this card.
+fn names_card(terms: &Terms, role: Role, card: &Card) -> bool {
+    let party = terms.party(role);
+    let is_party = party.identity == card.identity && party.account == card.account;
+    let has_point = role == Role::Bob || Some(*terms.adaptor()) == card.adaptor;
+    let has_keys = match terms {
+        Terms::V1a(agreement) => {
+            let leg = match role {
+                Role::Alice => &agreement.long,
+                Role::Bob => &agreement.short,
+            };
+            leg.lock_key == card.lock_key
         }
+        Terms::V1b(agreement) => {
+            let leg = &agreement.bitcoin;
+            let (key, output_key) = match role {
+                Role::Alice => (leg.alice_key, leg.alice_output_key),
+                Role::Bob => (leg.bob_key, leg.bob_output_key),
+            };
+            let output = BitcoinOutput {
+                network: leg.network,
+                key: output_key,
+            };
+            key == card.bitcoin_key && card.bitcoin_output() == Some(output)
+        }
+    };
+    is_party && has_point && has_keys
+}
+
+/// An agreement as [`in_full`] writes it, which either party can keep in a file, or
+/// `None` if `path` has something else.
+fn kept_agreement(path: &Path) -> Result<Option<Terms>, Failure> {
+    let mut file: serde_json::Value = read_json(path)?;
+    let number = file
+        .as_object_mut()
+        .and_then(|file| file.remove("agreement"));
+    let Some(number) = number else {
+        return Ok(None);
+    };
+    let context = path.display().to_string();
+    let terms: Terms = serde_json::from_value(file)
+        .map_err(|error| fail(&context, one_line(&error.to_string())))?;
+    match number == hex(&terms.digest()) {
+        true => Ok(Some(terms)),
+        false => Err(format!(
+            "{context}: the number is not that of the agreement below it, so somebody has changed \
+             one of them"
+        )),
+    }
+}
+
+/// What `refund` goes by without a journal, and whether the file has the agreement with
+/// its number. That file can be from Bob, or from somebody who says so. A refund pays to
+/// the address in it, so all that it has of Alice has to be from her own keys.
+fn her_agreement(options: &Options, keys: &Keystore) -> Result<(Terms, bool), Failure> {
+    let path = options.path("terms")?;
+    match kept_agreement(&path)? {
+        None => Ok((her_terms(options, keys)?, false)),
+        Some(terms) if names_card(&terms, Role::Alice, &keys.card()) => Ok((terms, true)),
+        Some(_) => Err(format!(
+            "{}: this agreement is not one of the keys in --dir",
+            path.display()
+        )),
+    }
 }
 
 /// Whether an envelope holds an Offer between these two cards.
@@ -882,7 +927,7 @@ fn deal(
             .ok()
             .filter(|fee| *fee > 0)
             .ok_or("--fee-sat needs a number of satoshis")?,
-        None => 1_000,
+        None => FEE_SAT,
     };
     Ok((sums, pace.check()?, fee_sat))
 }
@@ -1229,31 +1274,72 @@ fn older_copy(role: Role, terms: &Terms) -> &'static str {
         }
         (Role::Alice, Terms::V1a(_)) => {
             "If there is none, `ptlc-swap reclaim` takes your tokens back once the entry has \
-             expired. If Bob has taken them by then, `ptlc-swap receive` takes in his, which are \
-             yours since your Unlock"
+             expired, unless Bob has taken them by then. If a momentum has taken your Unlock of \
+             his, `ptlc-swap receive` takes them in"
         }
         // The block may be her Unlock too, which shows `t`.
         (Role::Alice, Terms::V1b(_)) => {
             "If there is none, `ptlc-swap refund` takes your bitcoin back from the locktime on, \
-             unless Bob has taken it by then. If you had unlocked his tokens, `ptlc-swap receive` \
-             takes them in"
+             unless Bob has taken it by then. If a momentum has taken your Unlock of his tokens, \
+             `ptlc-swap receive` takes them in"
         }
     }
 }
 
-/// What is left to do for a party whose lock the peer has taken. Bob can do that only
-/// with `t`, which Alice's Unlock shows.
-fn taken(role: Role) -> &'static str {
-    match role {
-        Role::Alice => {
-            "If Bob took it, you had unlocked his before, and they are yours: `ptlc-swap receive` \
-             takes them in"
+/// What is left to do at `now` for a party whose lock the peer has taken. Bob can take
+/// Alice's only with `t`, which her Unlock shows. If he has done that already, his
+/// tokens may still wait for him.
+fn taken(role: Role, terms: Option<&Terms>, now: i64) -> String {
+    let run = "with `ptlc-swap run` from the newest directory, or, if only an older copy is left, \
+               with `ptlc-swap adopt` and then `run`";
+    let paid = "If an answer of yours was confirmed already, `ptlc-swap receive` takes in what it \
+                has paid";
+    match (role, terms) {
+        (Role::Alice, _) => "If Bob took it, you had unlocked his before: `ptlc-swap receive` \
+                             takes them in, if a momentum took your Unlock in time"
+            .to_owned(),
+        (Role::Bob, None) => format!(
+            "If Alice took it, you may still get hers, if you are quick: {run}. {paid}, if she \
+             gave tokens"
+        ),
+        (Role::Bob, Some(terms)) => {
+            let until = answers_until(terms, now);
+            match terms {
+                Terms::V1a(swap) if now >= swap.long.expiry => format!(
+                    "If Alice took it: {until}. If it was, `ptlc-swap receive` takes hers in. If \
+                     the clock of this computer is wrong, or this is not the swap that you have \
+                     lost, you may still be in time: use `ptlc-swap adopt` with the right copy at \
+                     once"
+                ),
+                Terms::V1a(_) => {
+                    format!("If Alice took it, you can still get hers: {run}. {until}. {paid}")
+                }
+                Terms::V1b(_) => {
+                    format!("If Alice took it, you may still get the bitcoin: {run}. {until}")
+                }
+            }
         }
-        Role::Bob => {
-            "If Alice took it, you can still get hers, if you are quick: with `ptlc-swap run` from \
-             the newest directory, or, if only an older copy is left, with `ptlc-swap adopt` and \
-             then `run`"
-        }
+    }
+}
+
+/// Until when Bob's answer counts. The contract refuses it from her expiry on. In v1b
+/// it counts for as long as Alice has not taken the bitcoin back.
+fn answers_until(terms: &Terms, now: i64) -> String {
+    let (until, is_v1a) = match terms {
+        Terms::V1a(agreement) => (agreement.long.expiry, true),
+        Terms::V1b(agreement) => (agreement.earliest_refund(), false),
+    };
+    let at = format!("{} ({})", utc(until), away(until, now));
+    match (is_v1a, now < until) {
+        (true, true) => format!("Your answer has to be confirmed before {at}"),
+        (true, false) => format!("Your answer had to be confirmed before {at}"),
+        (false, true) => format!(
+            "From {at} on, Alice may take the bitcoin back. Until she has, your answer counts"
+        ),
+        (false, false) => format!(
+            "Since {at}, Alice may take the bitcoin back. As long as she has not, your answer \
+             counts"
+        ),
     }
 }
 
@@ -1519,27 +1605,11 @@ fn refund(options: &Options) -> Result<(), Failure> {
             .map_err(|_| "--fee-sat needs a number of satoshis".to_owned())
     });
     let (funding, fee_sat) = (funding.transpose()?, fee_sat.transpose()?);
-    let by_hand = options.0.contains_key("terms");
-    // Without a journal, her terms and his card say which output is hers.
-    let kept = match by_hand {
-        true => Session::new(Role::Alice, her_terms(options, &keys)?)
-            .map(|session| Kept::Beginning(Box::new(session)))
-            .map_err(|error| fail("agreement", error))?,
-        false => kept(&directory).map_err(|error| {
-            let files = "An older copy of the directory will do, or give the files of the offer, \
-                         --terms and --peer";
-            match error {
-                JournalError::Invalid => format!(
-                    "journal: {error}. Not even its beginning can be read, which has the \
-                     agreement. {files}"
-                ),
-                JournalError::Storage(_) => {
-                    format!("{}. {files}", unreadable(&directory, error))
-                }
-                error => unreadable(&directory, error),
-            }
-        })?,
-    };
+    let Hers {
+        kept,
+        says,
+        fee_sat,
+    } = what_is_hers(options, &directory, &keys, fee_sat)?;
     let known = funding.is_some() || kept.session().bitcoin_funding().is_some();
     if !known && !options.0.contains_key("bitcoin-wallet") {
         return Err(
@@ -1548,8 +1618,11 @@ fn refund(options: &Options) -> Result<(), Failure> {
                 .into(),
         );
     }
+    // Also if that fails: with the copy of another swap, the bitcoin of that one is
+    // spent, and hers is not.
+    show(&mut std::io::stdout(), &says);
     let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| no_refund(&error, options.0.contains_key("terms")))?;
     println!(
         "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
         Txid::from_byte_array(refund)
@@ -1561,6 +1634,86 @@ fn refund(options: &Options) -> Result<(), Failure> {
         );
     }
     Ok(())
+}
+
+/// Why no refund went out. If no payment to her output was found, the wallet may not be
+/// the one that paid, or have no history. Or the file of the agreement is the wrong one:
+/// whoever sent it may have changed it.
+fn no_refund(error: &RefundError, is_from_file: bool) -> Failure {
+    let file = "the file of --terms is not that of your swap, or somebody has changed it: ask for \
+                the right one, or give the files of your offer";
+    match (error, is_from_file) {
+        (RefundError::NoFunding, _) => {
+            let wallet = "If you know that you had paid, look whether this is the wallet that \
+                          paid, and whether it has scanned the chain, or name the transaction \
+                          with --funding: Bob's `status` shows its id";
+            match is_from_file {
+                true => format!("{error}. {wallet}. If that does not pay this swap either, {file}"),
+                false => format!("{error}. {wallet}"),
+            }
+        }
+        (RefundError::NotThisSwap(_), true) => {
+            format!("{error}. If it is the transaction that paid, {file}")
+        }
+        _ => error.to_string(),
+    }
+}
+
+/// What `refund` goes by.
+struct Hers {
+    kept: Kept,
+    /// Which swap that is, in words.
+    says: String,
+    /// What the refund pays, if it is not what the agreement says.
+    fee_sat: Option<u64>,
+}
+
+/// Which bitcoin is Alice's: what the directory has of the session, or without a journal
+/// a file of the agreement, or her terms and his card.
+fn what_is_hers(
+    options: &Options,
+    directory: &Path,
+    keys: &Keystore,
+    fee_sat: Option<u64>,
+) -> Result<Hers, Failure> {
+    if !options.0.contains_key("terms") {
+        let kept = kept(directory).map_err(|error| {
+            let files = "An older copy of the directory will do, or the agreement that `offer` or \
+                         `accept` has printed, as --terms, or the files of the offer, --terms and \
+                         --peer";
+            match error {
+                JournalError::Invalid => format!(
+                    "journal: {error}. Not even its beginning can be read, which has the \
+                     agreement. {files}"
+                ),
+                JournalError::Storage(_) => {
+                    format!("{}. {files}", unreadable(directory, error))
+                }
+                error => unreadable(directory, error),
+            }
+        })?;
+        let says = whose(keys, Some(&kept.session().terms()));
+        return Ok(Hers {
+            kept,
+            says,
+            fee_sat,
+        });
+    }
+    let (terms, has_number) = her_agreement(options, keys)?;
+    let says = match has_number {
+        true => whose(keys, Some(&terms)),
+        false => words::described(&terms, Role::Alice),
+    };
+    let session = Session::new(Role::Alice, terms).map_err(|error| fail("agreement", error))?;
+    Ok(Hers {
+        kept: Kept::Beginning(Box::new(session)),
+        says,
+        // Nobody but her says what she pays, and such a file can be from Bob.
+        fee_sat: match has_number {
+            true => fee_sat.or(Some(FEE_SAT)),
+            false => fee_sat,
+        },
+    })
 }
 
 /// What a directory has of its session, for a step by hand.
@@ -1602,11 +1755,14 @@ fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
     match kept(directory) {
         Ok(kept) => Ok(Some(kept)),
         Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(JournalError::Busy) => Err("another process holds this session: `run`, which by \
-                                        itself receives what you are paid and takes back what its \
-                                        journal knows, or another `receive` or `reclaim`, which \
-                                        goes on by itself too. Leave it going"
-            .into()),
+        Err(JournalError::Busy) => {
+            Err("another process holds this session. If it is `run`, leave \
+                                        it going: it receives by itself what you are paid, and \
+                                        takes back what its journal knows. If it is another \
+                                        `receive` or `reclaim`, let it finish, and then start \
+                                        this again"
+                .into())
+        }
         Err(error) => Err(format!(
             "journal: {error}. A copy of the directory with only its keystore will do"
         )),
@@ -1681,16 +1837,10 @@ fn adopt_lock(options: &Options) -> Result<(), Failure> {
                  takes yours back if nobody else does.",
         }
     );
-    let until = match &terms {
-        Terms::V1a(agreement) => agreement.long.expiry,
-        Terms::V1b(agreement) => agreement.earliest_refund(),
-    };
     println!(
-        "Otherwise start `run` at once: the peer's Unlock may be out, and your answer has to be \
-         confirmed before {} ({}). If the newest directory turns up after all, never start `run` \
-         from it again.",
-        utc(until),
-        away(until, unix_now())
+        "Otherwise start `run` at once, since the peer's Unlock may be out. {}. If the newest \
+         directory turns up after all, never start `run` from it again.",
+        answers_until(&terms, unix_now())
     );
     Ok(())
 }
@@ -1796,14 +1946,17 @@ const RECLAIM_POLL: Duration = Duration::from_secs(5);
 
 /// Which swap this is, as far as the directory tells, and which account. Whoever has
 /// more than one copy left can have taken the wrong one.
-fn show_whose(keys: &Keystore, terms: Option<&Terms>) {
+fn whose(keys: &Keystore, terms: Option<&Terms>) -> String {
     let (account, role) = (keys.account().address(), keys.role());
     // These are the keys that sign, whatever the journal beside them says.
-    let says = match terms.filter(|terms| terms.party(role).account == account) {
+    match terms.filter(|terms| terms.party(role).account == account) {
         Some(terms) => words::recalled(terms, role),
         None => format!("This is your account {}.", address_text(&account)),
-    };
-    show(&mut std::io::stdout(), &says);
+    }
+}
+
+fn show_whose(keys: &Keystore, terms: Option<&Terms>) {
+    show(&mut std::io::stdout(), &whose(keys, terms));
 }
 
 /// Receive by hand what the contract has paid the account, and stay until no branch
@@ -1817,21 +1970,24 @@ fn receive(options: &Options) -> Result<(), Failure> {
     let terms = kept.as_ref().map(|kept| kept.session().terms());
     show_whose(&keys, terms.as_ref());
     let started = Instant::now();
-    let (mut last, mut has_received) = (String::new(), false);
+    let (mut last, mut taken) = (String::new(), Vec::new());
     loop {
-        let step = receive_by_hand(terms.as_ref(), &keys, &node, unix_now());
+        let step = receive_by_hand(terms.as_ref(), &keys, &node, unix_now(), &mut taken);
         let failed = step.as_ref().err().map(ToString::to_string);
         let says = match step {
             Ok(Step::Done) => {
-                println!("{}", all_received(has_received));
+                println!("{}", all_received(!taken.is_empty(), keys.role()));
                 return Ok(());
             }
             Ok(Step::Receives(block) | Step::Reclaims(block)) => {
-                has_received = true;
                 format!("receiving what the contract paid, in block {}", hex(&block))
             }
             Ok(Step::Waits) => WAITS.to_owned(),
+            Ok(Step::Works) => WORKS.to_owned(),
             Err(ReclaimError::Runtime(error)) if error.fails_one_action() => again(&error),
+            Err(error @ ReclaimError::Dropped) => {
+                return Err(format!("{error}. {}", dropped(keys.role())));
+            }
             Err(error) => return Err(error.to_string()),
         };
         if says != last {
@@ -1847,16 +2003,37 @@ fn receive(options: &Options) -> Result<(), Failure> {
 
 /// What `receive` ends with. If nothing came in, it may have looked at the wrong
 /// account, or at a node that has not heard of the payment. An earlier start may have
-/// received it too.
-fn all_received(has_received: bool) -> String {
+/// received it too. A branch that lost may have had it, and Bob's answer with it.
+fn all_received(has_received: bool, role: Role) -> String {
     let has_all = "the account has all that the contract has paid it";
-    match has_received {
-        true => format!("{has_all}. `ptlc-swap balance` shows how much that is"),
-        false => format!(
-            "{has_all}, as far as this node knows. Nothing came in just now. If `ptlc-swap \
-             balance` does not show what you expect, look whether this is the account of the swap \
-             that you mean, and ask another node too, with --rpc"
+    let nothing = format!(
+        "{has_all}, as far as this node knows. Nothing came in just now. If `ptlc-swap balance` \
+         does not show what you expect, look whether this is the account of the swap that you \
+         mean, and ask another node too, with --rpc"
+    );
+    match (has_received, role) {
+        (true, _) => format!("{has_all}. `ptlc-swap balance` shows how much that is"),
+        (false, Role::Alice) => nothing,
+        (false, Role::Bob) => format!(
+            "{nothing}. If Alice has taken yours, and you do not know for certain that you have \
+             been paid, {ANSWER_AGAIN}"
         ),
+    }
+}
+
+const ANSWER_AGAIN: &str = "use `ptlc-swap adopt` and then `run` at once: they answer her again if \
+                            your answer is gone, and do no harm if it is not";
+
+/// What is left to do for a party whose payment a reorganization has dropped.
+fn dropped(role: Role) -> String {
+    match role {
+        // His balance does not tell him: it adds up what he has.
+        Role::Bob => format!("If Alice has taken yours, {ANSWER_AGAIN}"),
+        Role::Alice => "If that was your Unlock, only `ptlc-swap run` from the newest directory \
+                        sends it again. Without that, you get back what you gave once it has \
+                        expired, unless Bob takes it before: with `ptlc-swap reclaim`, or with \
+                        `ptlc-swap refund` if it was bitcoin"
+            .to_owned(),
     }
 }
 
@@ -1870,7 +2047,10 @@ fn not_sure(error: &str) -> String {
     )
 }
 
-const WAITS: &str = "waiting for the next momentums, which takes about a minute";
+const WAITS: &str = "waiting for the next momentums, which takes about a minute, or longer if the \
+                     agreement asks for many confirmations";
+const WORKS: &str = "searching for a proof of work, since the account has too little fused QSR for \
+                     its next block. That can take minutes";
 
 /// What `receive` and `reclaim` say once of an error that may pass.
 fn again(error: &RuntimeError) -> String {
@@ -1880,7 +2060,8 @@ fn again(error: &RuntimeError) -> String {
 const NOT_YET: &str = "the account does not have the tokens for certain yet. Run this again: it \
                        goes on from where it is. If one block has waited all the time, no pillar \
                        may be a peer of the node: try the --rpc of another one. Do that too if \
-                       the node gives the same error each time";
+                       the node gives the same error each time. If it has searched for a proof of \
+                       work all the time, fuse QSR for the account";
 
 /// Take the tokens of an entry back by hand that this session does not know,
 /// and stay until the account has them. The keys are enough, without a
@@ -1974,6 +2155,7 @@ fn reclaim_step(
             )
         }
         Ok(Step::Waits) => WAITS.to_owned(),
+        Ok(Step::Works) => WORKS.to_owned(),
         // The contract pays nothing before that.
         Err(ReclaimError::TooEarly(expiry, _)) => {
             waits = Some(expiry);
@@ -1989,7 +2171,11 @@ fn reclaim_step(
         }
         Err(ReclaimError::Runtime(error)) if error.fails_one_action() => again(&error),
         Err(error @ ReclaimError::Gone) => {
-            return Err(format!("{error}. {}", taken(keys.role())));
+            let terms = known.map(|(terms, _)| terms);
+            return Err(format!(
+                "{error}. {}",
+                taken(keys.role(), terms, unix_now())
+            ));
         }
         Err(error) => return Err(error.to_string()),
     };
@@ -2019,7 +2205,7 @@ fn the_open_entry(
     terms: Option<&Terms>,
 ) -> Result<[u8; 32], Failure> {
     let open = open_entries(keys, node, terms).map_err(|error| error.to_string())?;
-    let entry = match chosen(&open, terms.is_some(), keys.role()) {
+    let entry = match chosen(&open, terms, keys.role(), unix_now()) {
         Ok(entry) => entry,
         // Such a node may only not have heard of the lock.
         Err(error) => {
@@ -2053,7 +2239,13 @@ fn line_of(entry: &Open) -> String {
 
 /// The entry that `reclaim` takes without being told which. If the session has
 /// an agreement, it is one of that, and never that of another swap.
-fn chosen(open: &[Open], has_terms: bool, role: Role) -> Result<&Open, Failure> {
+fn chosen<'a>(
+    open: &'a [Open],
+    terms: Option<&Terms>,
+    role: Role,
+    now: i64,
+) -> Result<&'a Open, Failure> {
+    let has_terms = terms.is_some();
     let mut fits = open.iter().filter(|entry| entry.agreed || !has_terms);
     if let (Some(entry), None) = (fits.next(), fits.next()) {
         return Ok(entry);
@@ -2071,7 +2263,7 @@ fn chosen(open: &[Open], has_terms: bool, role: Role) -> Result<&Open, Failure> 
     };
     let because = format!(
         "the peer took it, it is back already, or the node is behind. {}{bitcoin}",
-        taken(role)
+        taken(role, terms, now)
     );
     if open.is_empty() {
         // With an account for each swap, that is all there is to see of a wrong copy.
@@ -2507,6 +2699,123 @@ mod tests {
         fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// If Alice has only her keys left, the agreement that Bob has kept says which output
+    /// is hers. He can have changed it. What is hers in it has to be from her keys, and
+    /// it does not say what fee she pays.
+    #[test]
+    fn a_refund_goes_by_the_agreement_that_bob_has_kept() {
+        let base = fresh_directory("kept");
+        let directory = base.join("alice");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let output = |key| {
+            Some(BitcoinOutput {
+                network: BitcoinNetwork::Regtest,
+                key,
+            })
+        };
+        let keys = Keystore::generate(&directory, Role::Alice, &[1; 32], output(KEY)).unwrap();
+        let (_, bob) = cards();
+        let file = |name: &str, text: &str| {
+            let path = base.join(name);
+            fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let card = file("bob.card", &serde_json::to_string(&bob).unwrap());
+        let hers = |path: &str, more: &[&str], fee_sat| {
+            let words = [&["--terms", path][..], more].concat();
+            what_is_hers(&options(&words), &directory, &keys, fee_sat)
+        };
+        let refused = |path: &str| match hers(path, &[], None) {
+            Err(why) => why,
+            Ok(_) => panic!("{path} was taken"),
+        };
+        for profile in ["v1a", "v1b"] {
+            let terms = file("terms.json", &terms_file(profile));
+            let words = options(&["--terms", &terms, "--peer", &card]);
+            let agreed = her_terms(&words, &keys).unwrap();
+            let kept = in_full(&agreed);
+            let number = hex(&agreed.digest());
+            for fee in [None, Some(2_000)] {
+                let from_bob = hers(&file("kept", &kept), &[], fee).unwrap();
+                assert_eq!(from_bob.kept.session().terms(), agreed);
+                assert_eq!(from_bob.fee_sat, fee.or(Some(1_000)));
+                assert!(from_bob.says.contains(&number), "{}", from_bob.says);
+                // The files of the offer have no number, and the fee is her own.
+                let own = hers(&terms, &["--peer", &card], fee).unwrap();
+                assert_eq!(own.fee_sat, fee);
+                assert!(own.says.contains("do not have the number"), "{}", own.says);
+            }
+            // The number is that of the whole.
+            let shorter = kept.replacen("\"chain_id\": 69", "\"chain_id\": 70", 1);
+            assert_ne!(shorter, kept);
+            let changed = refused(&file("changed", &shorter));
+            assert!(changed.contains("somebody has changed"), "{changed}");
+            // Without it, this is no file of terms either.
+            let more = kept.replacen('{', "{\"more\": 1,", 1);
+            assert!(refused(&file("more", &more)).contains("more"));
+
+            // Whoever changes what is hers can give it the right number too.
+            type Change = fn(&mut Terms);
+            let party = |terms: &mut Terms, change: fn(&mut Party)| match terms {
+                Terms::V1a(agreement) => change(&mut agreement.alice),
+                Terms::V1b(agreement) => change(&mut agreement.alice),
+            };
+            let mut others = vec![agreed.clone(), agreed.clone()];
+            party(&mut others[0], |alice| alice.account[19] ^= 1);
+            party(&mut others[1], |alice| alice.identity[0] ^= 1);
+            let changes: [Change; 2] = [
+                |terms| match terms {
+                    Terms::V1a(agreement) => agreement.long.lock_key[0] ^= 1,
+                    Terms::V1b(agreement) => agreement.bitcoin.alice_key[0] ^= 1,
+                },
+                |terms| match terms {
+                    Terms::V1a(agreement) => agreement.adaptor[1] ^= 1,
+                    Terms::V1b(agreement) => agreement.bitcoin.alice_output_key[0] ^= 1,
+                },
+            ];
+            for change in changes {
+                let mut other = agreed.clone();
+                change(&mut other);
+                others.push(other);
+            }
+            for other in others {
+                let why = refused(&file("others", &in_full(&other)));
+                assert!(why.contains("is not one of the keys in --dir"), "{why}");
+            }
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A wallet without its history, and a file with another output, both read as if she
+    /// had never paid. She hears of the wallet first: the file is right more often.
+    #[test]
+    fn a_refund_that_finds_nothing_says_what_can_be_wrong() {
+        let (wallet, file) = ("the wallet that paid", "somebody has changed it");
+        for (error, is_from_file, says) in [
+            (
+                RefundError::NoFunding,
+                true,
+                &[wallet, "--funding", file][..],
+            ),
+            (RefundError::NoFunding, false, &[wallet, "--funding"]),
+            (RefundError::NotThisSwap([1; 32]), true, &[file]),
+            (RefundError::NotThisSwap([1; 32]), false, &[]),
+            (RefundError::NotUnspent([1; 32]), true, &[]),
+            (RefundError::TooEarly(2, 1), true, &[]),
+        ] {
+            let told = no_refund(&error, is_from_file);
+            let more = told.strip_prefix(&error.to_string()).unwrap();
+            let found: Vec<_> = says.iter().map(|what| more.find(what)).collect();
+            assert!(found.iter().all(Option::is_some), "{told}");
+            assert!(found.is_sorted(), "{told}");
+            assert_eq!(more.is_empty(), says.is_empty(), "{told}");
+            assert_eq!(more.contains(file), says.contains(&file), "{told}");
+        }
+    }
+
     /// Keys that were in an offer are in no other one, also once somebody has
     /// deleted the journal that says so. An offer that is refused leaves them as
     /// they were.
@@ -2683,14 +2992,21 @@ mod tests {
     /// wrong account, or a node that has not heard of the payment.
     #[test]
     fn who_has_received_nothing_hears_where_else_to_look() {
-        assert!(!all_received(true).contains("another node"));
-        let nothing = all_received(false);
-        for hint in [
-            "Nothing came in just now",
-            "whether this is the account",
-            "another node",
-        ] {
-            assert!(nothing.contains(hint), "{nothing}");
+        for role in [Role::Alice, Role::Bob] {
+            assert!(!all_received(true, role).contains("another node"));
+            let nothing = all_received(false, role);
+            for hint in [
+                "Nothing came in just now",
+                "whether this is the account",
+                "another node",
+            ] {
+                assert!(nothing.contains(hint), "{nothing}");
+            }
+            // A branch that lost may have had Bob's answer. He can send it again.
+            for says in [&nothing, &dropped(role)] {
+                let answers = says.contains("use `ptlc-swap adopt` and then `run` at once");
+                assert_eq!(answers, role == Role::Bob, "{says}");
+            }
         }
         // Nor does it hear that something is missing if the node only did not say.
         let error = RuntimeError::NomBehind.to_string();
@@ -2795,9 +3111,10 @@ mod tests {
             });
             entries.collect()
         };
-        let of = |role, entries: &[(u8, bool)], has_terms| {
+        let terms = &both_kinds()[0];
+        let of = |role, entries: &[(u8, bool)], has_terms: bool| {
             let open = open(entries);
-            chosen(&open, has_terms, role).map(|entry| entry.id[0])
+            chosen(&open, has_terms.then_some(terms), role, 0).map(|entry| entry.id[0])
         };
         let takes = |entries: &[(u8, bool)], has_terms| of(Role::Alice, entries, has_terms);
         assert_eq!(takes(&[(1, false), (2, true), (3, false)], true), Ok(2));
@@ -2826,12 +3143,9 @@ mod tests {
             );
             // If the peer took it, what is left to do depends on who she is.
             let bobs = of(Role::Bob, &[], has_terms).unwrap_err();
-            for (says, helps, does_not) in [
-                (&nothing, "ptlc-swap receive", "ptlc-swap adopt"),
-                (&bobs, "ptlc-swap adopt", "ptlc-swap receive"),
-            ] {
-                assert!(says.contains(helps) && !says.contains(does_not), "{says}");
-            }
+            let says = |says: &str, what: &str| says.contains(&format!("`ptlc-swap {what}`"));
+            assert!(says(&nothing, "receive") && !says(&nothing, "adopt"));
+            assert!(says(&bobs, "receive") && says(&bobs, "adopt"), "{bobs}");
         }
         for entries in [&[(1, false)][..], &[(1, false), (2, false)]] {
             let others = takes(entries, true).unwrap_err();
@@ -2842,6 +3156,63 @@ mod tests {
                 assert!(others.contains(&line), "{others}");
             }
         }
+    }
+
+    /// A swap of tokens and one for bitcoin.
+    fn both_kinds() -> [Terms; 2] {
+        ["v1a", "v1b"].map(|profile| {
+            let file = serde_json::from_str(&terms_file(profile)).unwrap();
+            agreed(file, BitcoinNetwork::Regtest).unwrap()
+        })
+    }
+
+    /// Alice has taken Bob's lock. Until when he can answer differs: the contract
+    /// refuses him from her expiry on, and bitcoin is there until she has taken it
+    /// back. And he may have answered before he lost his directory.
+    #[test]
+    fn a_bob_whose_lock_is_gone_reads_until_when_he_can_answer() {
+        let [tokens, bitcoin] = both_kinds();
+        let (Terms::V1a(v1a), Terms::V1b(v1b)) = (&tokens, &bitcoin) else {
+            panic!("other kinds");
+        };
+        let says = |terms: &Terms, now| taken(Role::Bob, Some(terms), now);
+        let has = |text: &str, whats: &[&str]| {
+            for what in whats {
+                assert!(text.contains(what), "{what}: {text}");
+            }
+        };
+        let answer = ["`ptlc-swap run`", "`ptlc-swap adopt`"];
+        let expiry = v1a.long.expiry;
+        let early = says(&tokens, expiry - 60);
+        has(&early, &answer);
+        has(&early, &["you can still get hers", "`ptlc-swap receive`"]);
+        let at = |at: i64, now: i64| format!("{} ({})", utc(at), away(at, now));
+        let until = format!("has to be confirmed before {}", at(expiry, expiry - 60));
+        has(&early, &[&until]);
+        // He is not told that he can still get hers, unless that time is not his.
+        let late = says(&tokens, expiry);
+        assert!(!late.contains("can still get"), "{late}");
+        has(
+            &late,
+            &["had to be confirmed before", "`ptlc-swap receive`"],
+        );
+        has(
+            &late,
+            &["If the clock", "or this is not the swap that you have lost"],
+        );
+
+        let refund = v1b.earliest_refund();
+        for (now, when) in [(refund - 60, "From"), (refund + 3_600, "Since")] {
+            let text = says(&bitcoin, now);
+            has(&text, &answer);
+            let when = format!("{when} {}", at(refund, now));
+            has(&text, &[&when, "your answer counts"]);
+            assert!(!text.contains("has to be"), "{text}");
+            // The contract pays him nothing for bitcoin.
+            assert!(!text.contains("`ptlc-swap receive`"), "{text}");
+        }
+        has(&taken(Role::Bob, None, 0), &answer);
+        has(&taken(Role::Bob, None, 0), &["`ptlc-swap receive`"]);
     }
 
     /// Until `reclaim` has sent something, the journal is there for `adopt` and
@@ -3518,6 +3889,14 @@ mod tests {
                 words::recalled(&terms, role),
                 format!("This is agreement {digest}, of your account {account}. {deal}")
             );
+            // The files of an offer have its sums, and not its number.
+            let described = words::described(&terms, role);
+            assert!(!described.contains(&digest), "{described}");
+            assert!(described.contains(&account), "{described}");
+            for sum in deal.trim_end_matches('.').split(". You get ") {
+                let sum = sum.trim_start_matches("You give ");
+                assert!(described.contains(sum), "{sum}: {described}");
+            }
             let session = Session::new(role, terms).unwrap();
             let words = words::begun(&session, now);
             let lines: Vec<&str> = words.lines().collect();

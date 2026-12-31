@@ -656,14 +656,14 @@
   {
    "id": "RY111 a payment that the node does not list",
    "file": "src/runtime/reclaim.rs",
-   "old": "                Some(judged) => due.extend(account.paid_by(&judged)),\n",
-   "new": "                Some(_) => {}\n"
+   "old": "                    due.extend(payout);\n",
+   "new": ""
   },
   {
    "id": "RY112 all received at a node that did not list all",
    "file": "src/runtime/reclaim.rs",
-   "old": "        None if more => Err(ReclaimError::Unlisted),\n",
-   "new": ""
+   "old": "            match more {\n",
+   "new": "            match false {\n"
   },
   {
    "id": "RY113 a payment that fails holds up the others",
@@ -718,6 +718,42 @@
    "file": "src/runtime/reclaim.rs",
    "old": "    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;\n",
    "new": "    if !nodes::is_recent(terms, head.timestamp as i64, now) {\n        return Err(RuntimeError::NomBehind.into());\n    }\n    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;\n"
+  },
+  {
+   "id": "RY122 a search before a Reclaim told as waiting",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    Ok(sent.map_or(Step::Works, Step::Reclaims))\n",
+   "new": "    Ok(sent.map_or(Step::Waits, Step::Reclaims))\n"
+  },
+  {
+   "id": "RY123 a search before a receive told as waiting",
+   "file": "src/runtime/reclaim.rs",
+   "old": "            Ok(None) => return Ok(Step::Works),\n",
+   "new": "            Ok(None) => return Ok(Step::Waits),\n"
+  },
+  {
+   "id": "RY124 a search before what came back told as waiting",
+   "file": "src/runtime/reclaim.rs",
+   "old": "        Ok(sent.map_or(Step::Works, Step::Receives))\n",
+   "new": "        Ok(sent.map_or(Step::Waits, Step::Receives))\n"
+  },
+  {
+   "id": "RY125 a payment in a branch that lost told as received",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                if !is_paid_again && node.account_block(&payment.payout)?.is_none() {\n",
+   "new": "                if false && node.account_block(&payment.payout)?.is_none() {\n"
+  },
+  {
+   "id": "RY126 a payment that was made again told as gone",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                if !is_paid_again && node",
+   "new": "                if node"
+  },
+  {
+   "id": "RY127 a call that was refused there taken for a paid one",
+   "file": "src/runtime/reclaim.rs",
+   "old": ".any(|(paid, call)| paid.is_some() && Some(*call) == payment.call);",
+   "new": ".any(|(_, call)| Some(*call) == payment.call);"
   }
  ]
 }
