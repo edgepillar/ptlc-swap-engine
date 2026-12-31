@@ -42,8 +42,10 @@ pub enum Step {
     Reclaims(Hash),
     /// This receive of what the contract paid back went out.
     Receives(Hash),
-    /// A block of the account or the contract waits for its momentums, or a
-    /// proof of work goes on in the next step.
+    /// The search for a proof of work goes on in the next step. No block waits
+    /// for that.
+    Works,
+    /// A block of the account or the contract waits for its momentums.
     Waits,
     /// The account has the tokens.
     Done,
@@ -198,7 +200,7 @@ pub fn reclaim_by_hand(
     }
     let sent = account
         .send(|position| Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, call.clone()))?;
-    Ok(sent.map_or(Step::Waits, Step::Reclaims))
+    Ok(sent.map_or(Step::Works, Step::Reclaims))
 }
 
 /// One step on the way of all that the contract has paid to the account of `keys`:
@@ -258,7 +260,7 @@ pub fn receive_by_hand(
         match account.send(|position| Template::receive(position, payout)) {
             Ok(Some(sent)) => return Ok(Step::Receives(sent)),
             // The next one would need as much work.
-            Ok(None) => return Ok(Step::Waits),
+            Ok(None) => return Ok(Step::Works),
             Err(error) => failed = failed.or(Some(error)),
         }
     }
@@ -493,7 +495,7 @@ impl Account<'_> {
             return Ok(Step::Waits);
         }
         let sent = self.send(|position| Template::receive(position, payout))?;
-        Ok(sent.map_or(Step::Waits, Step::Receives))
+        Ok(sent.map_or(Step::Works, Step::Receives))
     }
 
     /// Sign and publish a block on the account's newest one. `None` if the

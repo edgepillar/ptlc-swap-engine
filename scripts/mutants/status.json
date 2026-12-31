@@ -159,20 +159,26 @@
   {
    "id": "ST26 a stopped run told as harmless",
    "file": "src/session/status.rs",
-   "old": "stopped(locked, &times, now)",
-   "new": "stopped(false, &times, now)"
+   "old": "stopped(&session, locked, &times, now)",
+   "new": "stopped(&session, false, &times, now)"
   },
   {
    "id": "ST27 a stopped run told as a danger before any lock",
    "file": "src/session/status.rs",
-   "old": "stopped(locked, &times, now)",
-   "new": "stopped(true, &times, now)"
+   "old": "stopped(&session, locked, &times, now)",
+   "new": "stopped(&session, true, &times, now)"
   },
   {
    "id": "ST28 a stopped run without the time that is left",
    "file": "src/session/status.rs",
    "old": "match times.iter().find(ends) {",
    "new": "match times.iter().find(ends).filter(|_| false) {"
+  },
+  {
+   "id": "ST29 an Alice who locked bitcoin sent to a balance without it",
+   "file": "src/session/status.rs",
+   "old": "            (Terms::V1b(_), Role::Alice) => {\n                \"look into",
+   "new": "            (Terms::V1b(_), Role::Bob) => {\n                \"look into"
   }
  ]
 }

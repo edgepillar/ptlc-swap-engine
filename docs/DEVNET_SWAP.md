@@ -367,9 +367,9 @@ If it says that no swap has begun there, this copy has only the keys. It will do
 
 **If you have no copy at all,** the seed of your account still gets you what is on Zenon. Make a new directory with it, only for this: `ptlc-swap keygen --dir alice-copy --role alice --account-seed-file alice.seed`. With that, `reclaim` takes back what you have locked once it has expired, and `receive` takes in what you have been paid. Nothing else is to be had without a copy: Bob cannot answer Alice, and Alice cannot take bitcoin back.
 
-**Do not ask `status` of a copy.** It knows only what had happened when the copy was made, and says `not funded` although your funds are locked. Ask the chain: `ptlc-swap balance --dir bob-copy --rpc http://127.0.0.1:35997`. **If your tokens are neither there nor locked, do not give up.** The other has taken them, as agreed, and theirs are still to come. That is the moment to be quick: go on below.
+**Do not ask `status` of a copy.** It knows only what had happened when the copy was made, and says `not funded` although your funds are locked. Ask the chain: `ptlc-swap balance --dir bob-copy --rpc http://127.0.0.1:35997`. It shows no bitcoin: what you have locked of that, only your wallet knows. **If your tokens are neither there nor locked, do not give up.** The other has taken them, as agreed, and theirs are still to come. That is the moment to be quick: go on below.
 
-**Is it the right copy?** The commands below say which agreement a copy is of, what you give and get in it, and from which account. Compare that with the swap that you have lost. If another swap had the same sums, ask the other for the number in their `alice.agreement` or `bob.agreement`. If it is the wrong copy, move it away, and make one of the right one under the same name.
+**Is it the right copy?** The commands below say first which agreement a copy is of, what you give and get in it, and from which account. Compare that with the swap that you have lost. If another swap had the same sums, ask the other for the number in their `alice.agreement` or `bob.agreement`. If it is the wrong copy, move it away, and make one of the right one under the same name.
 
 #### You are Bob
 
@@ -401,6 +401,8 @@ If it says that no swap has begun there, this copy has only the keys. It will do
    If it says that it waits for a message from Alice, ask her to keep her `run` going.
 3. **At the end, look at your account** with `balance`, as above, and for bitcoin at your wallet: `btc -rpcwallet=bob getbalances`. `run` may name the end wrongly.
 
+**If you had answered already** when you lost the directory, your answer is out, and nothing is left but to take in what it was paid. `balance` shows that as `more on the way from the contract`, or as tokens that you did not have before. For tokens, `receive` does it, as for [Alice](#you-are-alice-and-gave-tokens). Bitcoin comes to your address by itself.
+
 If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, use `reclaim` before you let the swap go, as [Alice does](#you-are-alice-and-gave-tokens): it shows whether the account has anything locked after all.
 
 #### You are Alice, and gave tokens
@@ -414,6 +416,7 @@ ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997
 - **It finds what you have locked,** and says how much that is. If the copy has only the keys and the account has locked more than once, it lists the entries, and you name one with `--entry`. Never name one that another swap still needs.
 - **It waits** for the expiry, which can take hours, and then until the account has the tokens. If it is stopped, start it again, also much later: nothing is lost by that. To let it go on without this terminal, start it with `nohup` as you do with `run`.
 - **It is done** when it says `the account has the tokens of the entry back`. `balance` shows them about a minute earlier.
+- **If you had unlocked Bob's tokens already,** they are yours, whatever becomes of your own, and he need not do anything for that. `receive` takes them in at once, as below. `reclaim` leaves them where they are.
 - **If it says that this may be the wrong copy,** it is that of another swap. Nothing is gone: take the right one.
 - **If the lock is gone while it waits,** Bob has taken it, after your Unlock. Then his tokens are yours, and `receive` takes them in, as below.
 - **If it finds nothing at all,** and you had locked, look first at the account that it names. If you had locked from another one, this is the copy of another swap, and nothing is gone. If it is the right one, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account:
@@ -435,7 +438,7 @@ ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin
 - **If the copy has only the keys,** add the files of your offer: `--terms terms.json --peer bob.card`.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
 - **If you had unlocked Bob's tokens already,** they are on their way to your account, whatever becomes of the bitcoin. `receive` takes them in, as above.
-- **If the bitcoin is spent,** Bob has taken it, or an earlier refund of yours.
+- **If the bitcoin is spent,** look first at the agreement that the command names. If it is not that of the swap that you have lost, this is the copy of another one, and yours is still there. If it is the right one, Bob has taken it, or an earlier refund of yours.
 - **After it,** `status` still says that funds are at stake, since it asks no node. Look at your wallet, and do not start `run` again.
 
 #### The directory turns up again
@@ -468,7 +471,7 @@ It takes off what is damaged, and keeps the damaged file. Then start `run` at on
 | --- | --- |
 | `NoM RPC transport: ...` or `Bitcoin RPC transport: ...` | Your node is away, or the tunnel to it. Bring it back, and leave `run` going: it goes on by itself. If that takes longer, start `run` again with the `--rpc` of another node. |
 | `no proof of work for difficulty ...` | Nothing: it goes on searching. Fused QSR avoids it. |
-| `further NoM node` ... `may be of no help now` | A node of `--also-rpc` is behind or cut off. If nothing is locked yet, stop `run` and start it again with another one there. Your swap goes on without it as well, but then all depends on your own node. |
+| `further NoM node` ... `may be of no help now` | Look first whether your clock is right: if it is ahead, every node looks behind. If it is right, this node of `--also-rpc` is behind or cut off. If nothing is locked yet, stop `run` and start it again with another one there. The swap goes on without it as well, with one node fewer to rely on. |
 | `no momentum has taken` ... `yet` | Your node has no pillar among its peers. Connect it to one, or stop `run` and start it again with the `--rpc` of another node. |
 | the node's newest momentum is too old | Look whether the node has peers and is synced, and whether your clock is right. |
 | the account cannot pay more | Fuse more QSR for it. |

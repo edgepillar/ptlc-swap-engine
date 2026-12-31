@@ -193,9 +193,21 @@ fn a_status_says_what_comes_next_and_until_when() {
 /// From then on the status says so, and until when it can still be mended.
 #[test]
 fn a_status_warns_of_a_stopped_run() {
-    let idle = "no process holds this session: nothing goes on until `run` starts. But a copy \
-                knows only what had happened when it was made: if you have lost the directory, ask \
-                `ptlc-swap balance`, and start nothing yet";
+    let idle = |ask: &str| {
+        format!(
+            "no process holds this session: nothing goes on until `run` starts. But a copy knows \
+             only what had happened when it was made: if you have lost the directory, {ask}, and \
+             start nothing yet"
+        )
+    };
+    // Her bitcoin is in no balance of a NoM node.
+    let idle = [
+        idle("ask `ptlc-swap balance`"),
+        idle(
+            "look into your bitcoin wallet for what it has paid, which `ptlc-swap refund` takes \
+             back with the keys of this copy",
+        ),
+    ];
     let stopped = "STOPPED, with funds at stake. Start `run` now: ";
     let both = "the peer can have both legs";
     let v1b = i64::from(bitcoin_swap::bitcoin_agreement().bitcoin.locktime);
@@ -220,7 +232,7 @@ fn a_status_warns_of_a_stopped_run() {
             let locks = [Intent::CreateLong, Intent::CreateShort, Intent::FundBitcoin];
             let mut sends = view.prepared_sends.iter();
             if !sends.any(|send| locks.contains(&send.intent)) {
-                assert_eq!(run, idle);
+                assert_eq!(run, idle[usize::from(bitcoin && role == Role::Alice)]);
                 continue;
             }
             told.push(run.strip_prefix(stopped).expect(run).to_owned());

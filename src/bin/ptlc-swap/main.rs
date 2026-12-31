@@ -1229,8 +1229,8 @@ fn older_copy(role: Role, terms: &Terms) -> &'static str {
         }
         (Role::Alice, Terms::V1a(_)) => {
             "If there is none, `ptlc-swap reclaim` takes your tokens back once the entry has \
-             expired. If Bob has taken them by then, `ptlc-swap receive` takes in his, which are \
-             yours since your Unlock"
+             expired, unless Bob has taken them by then. If you had unlocked his, `ptlc-swap \
+             receive` takes them in"
         }
         // The block may be her Unlock too, which shows `t`.
         (Role::Alice, Terms::V1b(_)) => {
@@ -1241,19 +1241,58 @@ fn older_copy(role: Role, terms: &Terms) -> &'static str {
     }
 }
 
-/// What is left to do for a party whose lock the peer has taken. Bob can do that only
-/// with `t`, which Alice's Unlock shows.
-fn taken(role: Role) -> &'static str {
-    match role {
-        Role::Alice => {
-            "If Bob took it, you had unlocked his before, and they are yours: `ptlc-swap receive` \
-             takes them in"
+/// What is left to do at `now` for a party whose lock the peer has taken. Bob can take
+/// Alice's only with `t`, which her Unlock shows. If he has done that already, his
+/// tokens may still wait for him.
+fn taken(role: Role, terms: Option<&Terms>, now: i64) -> String {
+    let run = "with `ptlc-swap run` from the newest directory, or, if only an older copy is left, \
+               with `ptlc-swap adopt` and then `run`";
+    let paid = "If you had answered her already, `ptlc-swap receive` takes in what that has paid";
+    match (role, terms) {
+        (Role::Alice, _) => "If Bob took it, you had unlocked his before: `ptlc-swap receive` \
+                             takes them in, if a momentum took your Unlock in time"
+            .to_owned(),
+        (Role::Bob, None) => format!(
+            "If Alice took it, you may still get hers, if you are quick: {run}. {paid}, if she \
+             gave tokens"
+        ),
+        (Role::Bob, Some(terms)) => {
+            let until = answers_until(terms, now);
+            match terms {
+                Terms::V1a(swap) if now >= swap.long.expiry => {
+                    format!(
+                        "If Alice took it: {until}. If it was, `ptlc-swap receive` takes hers in"
+                    )
+                }
+                Terms::V1a(_) => {
+                    format!("If Alice took it, you can still get hers: {run}. {until}. {paid}")
+                }
+                Terms::V1b(_) => {
+                    format!("If Alice took it, you may still get the bitcoin: {run}. {until}")
+                }
+            }
         }
-        Role::Bob => {
-            "If Alice took it, you can still get hers, if you are quick: with `ptlc-swap run` from \
-             the newest directory, or, if only an older copy is left, with `ptlc-swap adopt` and \
-             then `run`"
-        }
+    }
+}
+
+/// Until when Bob's answer counts. The contract refuses it from her expiry on. In v1b
+/// it counts for as long as Alice has not taken the bitcoin back.
+fn answers_until(terms: &Terms, now: i64) -> String {
+    let (until, is_v1a) = match terms {
+        Terms::V1a(agreement) => (agreement.long.expiry, true),
+        Terms::V1b(agreement) => (agreement.earliest_refund(), false),
+    };
+    let at = format!("{} ({})", utc(until), away(until, now));
+    match (is_v1a, now < until) {
+        (true, true) => format!("Your answer has to be confirmed before {at}"),
+        (true, false) => format!("Your answer had to be confirmed before {at}"),
+        (false, true) => format!(
+            "From {at} on, Alice may take the bitcoin back. Until she has, your answer counts"
+        ),
+        (false, false) => format!(
+            "Since {at}, Alice may take the bitcoin back. As long as she has not, your answer \
+             counts"
+        ),
     }
 }
 
@@ -1548,6 +1587,9 @@ fn refund(options: &Options) -> Result<(), Failure> {
                 .into(),
         );
     }
+    // Also if that fails: with the copy of another swap, the bitcoin of that one is
+    // spent, and hers is not.
+    show_whose(&keys, Some(&kept.session().terms()));
     let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
         .map_err(|error| error.to_string())?;
     println!(
@@ -1602,11 +1644,14 @@ fn journal_if_any(directory: &Path) -> Result<Option<Kept>, Failure> {
     match kept(directory) {
         Ok(kept) => Ok(Some(kept)),
         Err(JournalError::Storage(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(JournalError::Busy) => Err("another process holds this session: `run`, which by \
-                                        itself receives what you are paid and takes back what its \
-                                        journal knows, or another `receive` or `reclaim`, which \
-                                        goes on by itself too. Leave it going"
-            .into()),
+        Err(JournalError::Busy) => {
+            Err("another process holds this session. If it is `run`, leave \
+                                        it going: it receives by itself what you are paid, and \
+                                        takes back what its journal knows. If it is another \
+                                        `receive` or `reclaim`, let it finish, and then start \
+                                        this again"
+                .into())
+        }
         Err(error) => Err(format!(
             "journal: {error}. A copy of the directory with only its keystore will do"
         )),
@@ -1681,16 +1726,10 @@ fn adopt_lock(options: &Options) -> Result<(), Failure> {
                  takes yours back if nobody else does.",
         }
     );
-    let until = match &terms {
-        Terms::V1a(agreement) => agreement.long.expiry,
-        Terms::V1b(agreement) => agreement.earliest_refund(),
-    };
     println!(
-        "Otherwise start `run` at once: the peer's Unlock may be out, and your answer has to be \
-         confirmed before {} ({}). If the newest directory turns up after all, never start `run` \
-         from it again.",
-        utc(until),
-        away(until, unix_now())
+        "Otherwise start `run` at once, since the peer's Unlock may be out. {}. If the newest \
+         directory turns up after all, never start `run` from it again.",
+        answers_until(&terms, unix_now())
     );
     Ok(())
 }
@@ -1831,6 +1870,7 @@ fn receive(options: &Options) -> Result<(), Failure> {
                 format!("receiving what the contract paid, in block {}", hex(&block))
             }
             Ok(Step::Waits) => WAITS.to_owned(),
+            Ok(Step::Works) => WORKS.to_owned(),
             Err(ReclaimError::Runtime(error)) if error.fails_one_action() => again(&error),
             Err(error) => return Err(error.to_string()),
         };
@@ -1870,7 +1910,10 @@ fn not_sure(error: &str) -> String {
     )
 }
 
-const WAITS: &str = "waiting for the next momentums, which takes about a minute";
+const WAITS: &str = "waiting for the next momentums, which takes about a minute, or longer if the \
+                     agreement asks for many confirmations";
+const WORKS: &str = "searching for a proof of work, since the account has too little fused QSR for \
+                     its next block. That can take minutes";
 
 /// What `receive` and `reclaim` say once of an error that may pass.
 fn again(error: &RuntimeError) -> String {
@@ -1880,7 +1923,8 @@ fn again(error: &RuntimeError) -> String {
 const NOT_YET: &str = "the account does not have the tokens for certain yet. Run this again: it \
                        goes on from where it is. If one block has waited all the time, no pillar \
                        may be a peer of the node: try the --rpc of another one. Do that too if \
-                       the node gives the same error each time";
+                       the node gives the same error each time. If it has searched for a proof of \
+                       work all the time, fuse QSR for the account";
 
 /// Take the tokens of an entry back by hand that this session does not know,
 /// and stay until the account has them. The keys are enough, without a
@@ -1974,6 +2018,7 @@ fn reclaim_step(
             )
         }
         Ok(Step::Waits) => WAITS.to_owned(),
+        Ok(Step::Works) => WORKS.to_owned(),
         // The contract pays nothing before that.
         Err(ReclaimError::TooEarly(expiry, _)) => {
             waits = Some(expiry);
@@ -1989,7 +2034,11 @@ fn reclaim_step(
         }
         Err(ReclaimError::Runtime(error)) if error.fails_one_action() => again(&error),
         Err(error @ ReclaimError::Gone) => {
-            return Err(format!("{error}. {}", taken(keys.role())));
+            let terms = known.map(|(terms, _)| terms);
+            return Err(format!(
+                "{error}. {}",
+                taken(keys.role(), terms, unix_now())
+            ));
         }
         Err(error) => return Err(error.to_string()),
     };
@@ -2019,7 +2068,7 @@ fn the_open_entry(
     terms: Option<&Terms>,
 ) -> Result<[u8; 32], Failure> {
     let open = open_entries(keys, node, terms).map_err(|error| error.to_string())?;
-    let entry = match chosen(&open, terms.is_some(), keys.role()) {
+    let entry = match chosen(&open, terms, keys.role(), unix_now()) {
         Ok(entry) => entry,
         // Such a node may only not have heard of the lock.
         Err(error) => {
@@ -2053,7 +2102,13 @@ fn line_of(entry: &Open) -> String {
 
 /// The entry that `reclaim` takes without being told which. If the session has
 /// an agreement, it is one of that, and never that of another swap.
-fn chosen(open: &[Open], has_terms: bool, role: Role) -> Result<&Open, Failure> {
+fn chosen<'a>(
+    open: &'a [Open],
+    terms: Option<&Terms>,
+    role: Role,
+    now: i64,
+) -> Result<&'a Open, Failure> {
+    let has_terms = terms.is_some();
     let mut fits = open.iter().filter(|entry| entry.agreed || !has_terms);
     if let (Some(entry), None) = (fits.next(), fits.next()) {
         return Ok(entry);
@@ -2071,7 +2126,7 @@ fn chosen(open: &[Open], has_terms: bool, role: Role) -> Result<&Open, Failure> 
     };
     let because = format!(
         "the peer took it, it is back already, or the node is behind. {}{bitcoin}",
-        taken(role)
+        taken(role, terms, now)
     );
     if open.is_empty() {
         // With an account for each swap, that is all there is to see of a wrong copy.
@@ -2795,9 +2850,10 @@ mod tests {
             });
             entries.collect()
         };
-        let of = |role, entries: &[(u8, bool)], has_terms| {
+        let terms = &both_kinds()[0];
+        let of = |role, entries: &[(u8, bool)], has_terms: bool| {
             let open = open(entries);
-            chosen(&open, has_terms, role).map(|entry| entry.id[0])
+            chosen(&open, has_terms.then_some(terms), role, 0).map(|entry| entry.id[0])
         };
         let takes = |entries: &[(u8, bool)], has_terms| of(Role::Alice, entries, has_terms);
         assert_eq!(takes(&[(1, false), (2, true), (3, false)], true), Ok(2));
@@ -2826,12 +2882,9 @@ mod tests {
             );
             // If the peer took it, what is left to do depends on who she is.
             let bobs = of(Role::Bob, &[], has_terms).unwrap_err();
-            for (says, helps, does_not) in [
-                (&nothing, "ptlc-swap receive", "ptlc-swap adopt"),
-                (&bobs, "ptlc-swap adopt", "ptlc-swap receive"),
-            ] {
-                assert!(says.contains(helps) && !says.contains(does_not), "{says}");
-            }
+            let says = |says: &str, what: &str| says.contains(&format!("`ptlc-swap {what}`"));
+            assert!(says(&nothing, "receive") && !says(&nothing, "adopt"));
+            assert!(says(&bobs, "receive") && says(&bobs, "adopt"), "{bobs}");
         }
         for entries in [&[(1, false)][..], &[(1, false), (2, false)]] {
             let others = takes(entries, true).unwrap_err();
@@ -2842,6 +2895,59 @@ mod tests {
                 assert!(others.contains(&line), "{others}");
             }
         }
+    }
+
+    /// A swap of tokens and one for bitcoin.
+    fn both_kinds() -> [Terms; 2] {
+        ["v1a", "v1b"].map(|profile| {
+            let file = serde_json::from_str(&terms_file(profile)).unwrap();
+            agreed(file, BitcoinNetwork::Regtest).unwrap()
+        })
+    }
+
+    /// Alice has taken Bob's lock. Until when he can answer differs: the contract
+    /// refuses him from her expiry on, and bitcoin is there until she has taken it
+    /// back. And he may have answered before he lost his directory.
+    #[test]
+    fn a_bob_whose_lock_is_gone_reads_until_when_he_can_answer() {
+        let [tokens, bitcoin] = both_kinds();
+        let (Terms::V1a(v1a), Terms::V1b(v1b)) = (&tokens, &bitcoin) else {
+            panic!("other kinds");
+        };
+        let says = |terms: &Terms, now| taken(Role::Bob, Some(terms), now);
+        let has = |text: &str, whats: &[&str]| {
+            for what in whats {
+                assert!(text.contains(what), "{what}: {text}");
+            }
+        };
+        let answer = ["`ptlc-swap run`", "`ptlc-swap adopt`"];
+        let expiry = v1a.long.expiry;
+        let early = says(&tokens, expiry - 60);
+        has(&early, &answer);
+        has(&early, &["you can still get hers", "`ptlc-swap receive`"]);
+        let at = |at: i64, now: i64| format!("{} ({})", utc(at), away(at, now));
+        let until = format!("has to be confirmed before {}", at(expiry, expiry - 60));
+        has(&early, &[&until]);
+        // Nothing sends him there in vain.
+        let late = says(&tokens, expiry);
+        assert!(!late.contains("`ptlc-swap adopt`"), "{late}");
+        has(
+            &late,
+            &["had to be confirmed before", "`ptlc-swap receive`"],
+        );
+
+        let refund = v1b.earliest_refund();
+        for (now, when) in [(refund - 60, "From"), (refund + 3_600, "Since")] {
+            let text = says(&bitcoin, now);
+            has(&text, &answer);
+            let when = format!("{when} {}", at(refund, now));
+            has(&text, &[&when, "your answer counts"]);
+            assert!(!text.contains("has to be"), "{text}");
+            // The contract pays him nothing for bitcoin.
+            assert!(!text.contains("`ptlc-swap receive`"), "{text}");
+        }
+        has(&taken(Role::Bob, None, 0), &answer);
+        has(&taken(Role::Bob, None, 0), &["`ptlc-swap receive`"]);
     }
 
     /// Until `reclaim` has sent something, the journal is there for `adopt` and

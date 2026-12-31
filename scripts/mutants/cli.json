@@ -402,8 +402,20 @@
   {
    "id": "C67 what helps the other party",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "it is back already, or the node is behind. {}{bitcoin}\",\n        taken(role)\n",
-   "new": "it is back already, or the node is behind. {}{bitcoin}\",\n        taken(role.peer())\n"
+   "old": "it is back already, or the node is behind. {}{bitcoin}\",\n        taken(role, terms, now)\n",
+   "new": "it is back already, or the node is behind. {}{bitcoin}\",\n        taken(role.peer(), terms, now)\n"
+  },
+  {
+   "id": "C68 an answer after her expiry",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "Terms::V1a(swap) if now >= swap.long.expiry =>",
+   "new": "Terms::V1a(swap) if now > swap.long.expiry =>"
+  },
+  {
+   "id": "C69 a claim of bitcoin that has to be there in time",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        Terms::V1b(agreement) => (agreement.earliest_refund(), false),\n",
+   "new": "        Terms::V1b(agreement) => (agreement.earliest_refund(), true),\n"
   }
  ]
 }
