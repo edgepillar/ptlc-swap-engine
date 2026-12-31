@@ -2,7 +2,7 @@
 //! itself has base units and seconds, in which a slip is easy to miss.
 
 use ptlc_swap_engine::{
-    nom::{QSR, TokenStandard, ZNN, token_text},
+    nom::{QSR, TokenStandard, ZNN, address_text, token_text},
     session::{
         LegId, Role, Session,
         agreement::Terms,
@@ -90,7 +90,10 @@ fn deal(terms: &Terms, role: Role) -> (String, String, i64) {
 pub fn recalled(terms: &Terms, role: Role) -> String {
     let (give, get, _) = deal(terms, role);
     let number = hex(&terms.digest());
-    format!("This is agreement {number}. You give {give}. You get {get}.")
+    let account = address_text(&terms.party(role).account);
+    format!(
+        "This is agreement {number}, of your account {account}. You give {give}. You get {get}."
+    )
 }
 
 /// What `offer` and `accept` say of the session that they began at `now`.
@@ -104,13 +107,14 @@ pub fn begun(session: &Session, now: i64) -> String {
         "\
 You give {give}. You get {get}.
 If the peer stops after you have locked yours, it comes back from {} on, while `run` goes on.
-This is agreement {}.
+This is agreement {}, of your account {}.
 
 1. Copy this directory to another disk now, under a new name, and keep the copy as secret as this \
 one. It has the keys. If you lose the directory without such a copy, you can lose what you lock.
 2. Then start `run` at once. If it has not started before {}, the swap does not take place.\n",
         time(back),
         hex(&session.digest()),
+        address_text(&terms.party(role).account),
         time(begin),
     )
 }

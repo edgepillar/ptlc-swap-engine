@@ -32,6 +32,8 @@ const MOST_LAG: u64 = 5 * 60;
 /// any, and a clock that is off by more than a minute is no reason to trust a
 /// node that is behind.
 const MOST_SKEW: u64 = 60;
+/// The most that [`Terms::momentum_lag`] can be, for whoever has no terms.
+pub const MOST_MOMENTUM_LAG: i64 = (MOST_LAG + MOST_SKEW).cast_signed();
 /// How old a node's newest momentum may be while the momentums still count that
 /// pass a block over. That is a matter between a party and its own node. So it
 /// does not go by the margins of the agreement, which the other party may have

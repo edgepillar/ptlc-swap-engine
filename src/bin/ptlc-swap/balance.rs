@@ -23,17 +23,33 @@ pub fn told(account: &Address, holdings: &Holdings, locked: Option<&[Open]>) -> 
     if lines.len() == 1 {
         lines.push("  has nothing".to_owned());
     }
-    for (token, amount) in &holdings.waiting {
-        let sum = match decimals(token) {
-            Some(decimals) => tokens_with(*amount, token, decimals),
-            None => tokens(*amount, token),
-        };
-        let least = if holdings.more { "at least " } else { "" };
-        lines.push(format!(
-            "  {least}{sum} more on the way: `run`, `receive` or a wallet has to receive it"
-        ));
+    let least = if holdings.more { "at least " } else { "" };
+    for (sums, way) in [
+        (
+            &holdings.paid,
+            "from the contract: `run` or `receive` takes it in",
+        ),
+        (&holdings.others, "from others: a wallet has to receive it"),
+    ] {
+        for (token, amount) in sums {
+            let sum = match decimals(token) {
+                Some(decimals) => tokens_with(*amount, token, decimals),
+                None => tokens(*amount, token),
+            };
+            lines.push(format!("  {least}{sum} more on the way {way}"));
+        }
     }
-    for entry in locked.unwrap_or_default() {
+    if holdings.more {
+        lines.push(
+            "  more is sent to it than was counted, and what the contract has paid can be among \
+             that: `receive` finds it"
+                .to_owned(),
+        );
+    }
+    // What is back is on the way, and told there. Once a block receives it, the node
+    // counts it as held, also while that block waits for a momentum.
+    let locked = locked.unwrap_or_default().iter();
+    for entry in locked.filter(|entry| !entry.is_back) {
         let sum = tokens(entry.amount, &entry.token);
         let since = match entry.made {
             Some(at) => format!("since {}", utc(at)),
@@ -56,7 +72,8 @@ mod tests {
         let name = address_text(&account);
         let nothing = Holdings {
             held: vec![],
-            waiting: vec![],
+            paid: vec![],
+            others: vec![],
             more: false,
         };
         assert_eq!(
@@ -76,30 +93,44 @@ mod tests {
                 holding(QSR, 0, 8),
                 holding(other, 1_050, 2),
             ],
-            waiting: vec![(QSR, 3_000_000_000), (other, 7), (unknown, 7)],
+            paid: vec![(QSR, 3_000_000_000), (other, 7)],
+            others: vec![(QSR, 5), (unknown, 7)],
             more: false,
         };
-        let entry = |made| Open {
+        let entry = |made, is_back| Open {
             id: [3; 32],
             amount: 200_000_000,
             token: ZNN,
             made,
+            is_back,
             agreed: false,
         };
-        let way = "more on the way: `run`, `receive` or a wallet has to receive it";
+        let paid = "more on the way from the contract: `run` or `receive` takes it in";
+        let sent = "more on the way from others: a wallet has to receive it";
         let expected = [
             name.clone(),
             "  has 2.5 ZNN".to_owned(),
             format!("  has 10.5 {}", token_text(&other)),
-            format!("  30 QSR {way}"),
-            format!("  0.07 {} {way}", token_text(&other)),
-            format!("  7 base units of {} {way}", token_text(&unknown)),
+            format!("  30 QSR {paid}"),
+            format!("  0.07 {} {paid}", token_text(&other)),
+            format!("  0.00000005 QSR {sent}"),
+            format!("  7 base units of {} {sent}", token_text(&unknown)),
             "  has locked 2 ZNN since 2026-01-01 00:00:00 UTC".to_owned(),
             "  has locked 2 ZNN and waits for a momentum".to_owned(),
         ];
-        let locked = [entry(Some(1_767_225_600)), entry(None)];
+        // What is back is not told twice.
+        let locked = [
+            entry(Some(1_767_225_600), false),
+            entry(Some(1_767_225_600), true),
+            entry(None, false),
+        ];
         assert_eq!(told(&account, &some, Some(&locked)), expected.join("\n"));
         let many = Holdings { more: true, ..some };
-        assert!(told(&account, &many, None).contains("\n  at least 30 QSR more on the way"));
+        let many = told(&account, &many, None);
+        assert!(
+            many.contains("\n  at least 30 QSR more on the way"),
+            "{many}"
+        );
+        assert!(many.ends_with("`receive` finds it"), "{many}");
     }
 }

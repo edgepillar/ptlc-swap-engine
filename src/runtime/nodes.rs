@@ -13,7 +13,7 @@ use super::{Placement, RuntimeError};
 use crate::{
     btc::BitcoinClient,
     nom::{Hash, client::NomClient},
-    session::agreement::Terms,
+    session::agreement::{MOST_MOMENTUM_LAG, Terms},
 };
 
 pub(super) struct Nodes {
@@ -151,7 +151,12 @@ impl Nodes {
 /// that the chain stands still, or that the local clock runs ahead. Nobody
 /// can then tell when a send will be confirmed, or see what the peer sends.
 pub(super) fn follows(terms: &Terms, chain_time: i64, now: i64) -> bool {
-    now.saturating_sub(chain_time) <= terms.momentum_lag()
+    is_recent(Some(terms), chain_time, now)
+}
+
+/// The same for somebody who may have no agreement.
+pub(super) fn is_recent(terms: Option<&Terms>, chain_time: i64, now: i64) -> bool {
+    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)
 }
 
 impl Placement for Nodes {

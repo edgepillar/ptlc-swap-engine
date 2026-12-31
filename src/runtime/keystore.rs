@@ -612,19 +612,22 @@ impl Keystore {
     /// [`Keystore::open_sealed`].
     pub fn open(directory: &Path) -> Result<Self, KeystoreError> {
         private_directory(directory)?;
-        if fs::symlink_metadata(directory.join(SEALED)).is_ok() {
+        if Self::is_sealed(directory) {
             return Err(KeystoreError::Sealed);
         }
         let bytes = read_private(&directory.join(NAME))?;
         Self::checked(&key_file(&bytes)?)
     }
 
+    /// Whether the keys in the directory need a passphrase.
+    pub fn is_sealed(directory: &Path) -> bool {
+        fs::symlink_metadata(directory.join(SEALED)).is_ok()
+    }
+
     /// Open a sealed keystore with its passphrase.
     pub fn open_sealed(directory: &Path, passphrase: &[u8]) -> Result<Self, KeystoreError> {
         private_directory(directory)?;
-        if fs::symlink_metadata(directory.join(SEALED)).is_err()
-            && fs::symlink_metadata(directory.join(NAME)).is_ok()
-        {
+        if !Self::is_sealed(directory) && fs::symlink_metadata(directory.join(NAME)).is_ok() {
             return Err(KeystoreError::NotSealed);
         }
         let bytes = read_private(&directory.join(SEALED))?;

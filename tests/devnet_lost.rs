@@ -394,27 +394,33 @@ fn alice_takes_her_tokens_back_with_her_keys_alone() {
     assert!(!more && said.contains("the contract has nothing"), "{said}");
 }
 
-/// Alice's directory is gone right after her Unlock. Bob answers it, and what it
-/// has paid her waits for her account.
+/// Alice's directory is gone right after her Unlock. The contract may not even have
+/// come to that, so `receive` waits for what it pays her.
 #[test]
 #[ignore = "needs a local go-zenon devnet; see the module documentation"]
 fn alice_receives_what_her_unlock_has_paid_with_her_keys_alone() {
     let mut swap = Swap::new(false, &["--start-within", "60"]);
     swap.waits_for("alice", "prepared UnlockShort");
     swap.loses("alice");
-    swap.waits_for("bob", "long redeemed, short redeemed, done");
     let rpc = variable("PTLC_DEVNET_RPC");
     let by_hand = |command: &str| {
         let (went_well, said) = swap.says(&[command, "--dir", "alice-copy", "--rpc", &rpc]);
         assert!(went_well, "{said}");
         said
     };
-    assert!(by_hand("balance").contains("QSR more on the way"));
     let said = by_hand("receive");
-    assert!(said.contains("receiving what the contract paid"), "{said}");
-    assert!(!by_hand("balance").contains("on the way"));
+    for step in [
+        "This is your account z1",
+        "receiving what the contract paid",
+        "has all that the contract has paid it",
+    ] {
+        assert!(said.contains(step), "{step}: {said}");
+    }
+    assert!(!by_hand("balance").contains("from the contract"));
     // There is nothing left to receive.
-    assert!(!by_hand("receive").contains("receiving"));
+    let said = by_hand("receive");
+    assert!(said.contains("Nothing came in just now"), "{said}");
+    swap.waits_for("bob", "long redeemed, short redeemed, done");
 }
 
 #[test]

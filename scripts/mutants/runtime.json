@@ -466,14 +466,14 @@
   {
    "id": "RG77 a momentum one second older allowed",
    "file": "src/runtime/nodes.rs",
-   "old": "    now.saturating_sub(chain_time) <= terms.momentum_lag()\n",
-   "new": "    now.saturating_sub(chain_time) <= terms.momentum_lag() + 1\n"
+   "old": "    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)\n",
+   "new": "    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag) + 1\n"
   },
   {
    "id": "RG78 the oldest momentum allowed refused",
    "file": "src/runtime/nodes.rs",
-   "old": "    now.saturating_sub(chain_time) <= terms.momentum_lag()\n",
-   "new": "    now.saturating_sub(chain_time) < terms.momentum_lag()\n"
+   "old": "    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)\n",
+   "new": "    now.saturating_sub(chain_time) < terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)\n"
   },
   {
    "id": "RG79 a momentum's age without the clocks' difference",

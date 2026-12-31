@@ -134,9 +134,10 @@ It says in words what you give, what you get, and when yours comes back if the o
 
 ```sh
 ptlc-swap backup --dir alice --to /path/on/another/disk/swap-1-alice
+cp alice.agreement /path/on/another/disk/swap-1-alice.agreement
 ```
 
-If that ends with an error, do what it says before you go on. Then start:
+The second file has the number of this swap, by which you know the right copy. If one of the two ends with an error, do what it says before you go on. Then start:
 
 ```sh
 nohup ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --mailbox mail >> alice.log 2>&1 &
@@ -153,9 +154,10 @@ Only then:
 
 ```sh
 ptlc-swap backup --dir bob --to /path/on/another/disk/swap-1-bob
+cp bob.agreement /path/on/another/disk/swap-1-bob.agreement
 ```
 
-And only once that has made the copy:
+And only once both are there:
 
 ```sh
 nohup ptlc-swap run --dir bob --rpc http://127.0.0.1:35997 --mailbox mail >> bob.log 2>&1 &
@@ -365,6 +367,8 @@ ptlc-swap backup --dir /path/on/another/disk/swap-3-bob --to bob-copy
 
 If it says that no swap has begun there, this copy has only the keys. It will do too: `cp -Rp` it, to a name that is not there yet.
 
+**If you have no copy at all,** the seed of your account still gets you what is on Zenon. Make a new directory with it, only for this: `ptlc-swap keygen --dir alice-copy --role alice --account-seed-file alice.seed`. With that, `reclaim` takes back what you have locked once it has expired, and `receive` takes in what you have been paid. Nothing else is to be had without a copy: Bob cannot answer Alice, and Alice cannot take bitcoin back.
+
 **Do not ask `status` of a copy.** It knows only what had happened when the copy was made, and says `not funded` although your funds are locked. Ask the chain: `ptlc-swap balance --dir bob-copy --rpc http://127.0.0.1:35997`.
 
 #### You are Bob
@@ -383,7 +387,7 @@ If it says that no swap has begun there, this copy has only the keys. It will do
    ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997 --peer alice.card --expect bob.limits --mailbox mail
    ```
 
-   It says which agreement this is, and when you made the lock. **Compare the number with the one in `bob.agreement`.** If it is another one, this is the copy of another swap: move it away, and take the right one. If your account has locked again since, the command sees that by itself, and refuses.
+   It says which agreement this is, and when you made the lock. **Compare the number with the one in `bob.agreement`,** or in the copy of that file beside the copy of the directory. If it is another one, this is the copy of another swap: move it away, and take the right one. If your account has locked again since, the command sees that by itself, and refuses.
 
    With a copy that has only the keys, the number can also differ in the right one: Alice has sent a second offer since, and `run` may be unable to answer her. Start it all the same: it takes yours back if she does not.
 
@@ -410,8 +414,15 @@ ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997
 - **It finds what you have locked,** and says how much that is. If the copy has only the keys and the account has locked more than once, it lists the entries, and you name one with `--entry`. Never name one that another swap still needs.
 - **It waits** for the expiry, and then until the account has the tokens. If it is stopped, start it again, also much later: nothing is lost by that.
 - **It is done** when it says `the account has the tokens of the entry back`. `balance` shows them about a minute earlier.
+- **It says first which agreement this is, and of which account.** The number of the right one is in `alice.agreement`, or in the copy of that file beside the copy of the directory.
 - **If it says that this may be the wrong copy,** it is that of another swap. Nothing is gone: take the right one.
-- **If it finds nothing at all,** and you had locked, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account: `ptlc-swap receive --dir alice-copy --rpc http://127.0.0.1:35997` receives them.
+- **If it finds nothing at all,** and you had locked, look first at the account that it names. If you had locked from another one, this is the copy of another swap, and nothing is gone. If it is the right one, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account:
+
+  ```sh
+  ptlc-swap receive --dir alice-copy --rpc http://127.0.0.1:35997
+  ```
+
+  It is done when it says `the account has all that the contract has paid it`. If it adds that nothing came in just now, look at `balance`. If that does not show his tokens either, ask another node.
 
 #### You are Alice, and gave bitcoin
 

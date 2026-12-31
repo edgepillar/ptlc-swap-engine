@@ -322,6 +322,12 @@
    "file": "src/runtime/holdings.rs",
    "old": "(Some(amount @ 1..), Some(token))",
    "new": "(Some(amount), Some(token))"
+  },
+  {
+   "id": "N25 what others have sent told as paid by the contract",
+   "file": "src/runtime/holdings.rs",
+   "old": "            _ => &mut others,",
+   "new": "            _ => &mut paid,"
   }
  ]
 }

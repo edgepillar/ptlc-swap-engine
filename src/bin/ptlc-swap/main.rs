@@ -97,7 +97,7 @@ use ptlc_swap_engine::{
         bump::Bump,
         devnet,
         funding::refund_by_hand,
-        holdings::holdings,
+        holdings::{holdings, left_behind},
         keystore::{
             BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
             read_seed,
@@ -1468,7 +1468,21 @@ fn show_balance(options: &Options) -> Result<(), Failure> {
     let locked = keys.map(|keys| open_entries(&keys, &node, None));
     let locked = locked.transpose().map_err(context)?;
     println!("{}", balance::told(&account, &holdings, locked.as_deref()));
+    let behind = left_behind(None, &node, unix_now()).map_err(context)?;
+    if let Some(time) = behind {
+        println!("{}", behind_since(time));
+    }
     Ok(())
+}
+
+/// What to make of a node whose newest momentum is from `time`.
+fn behind_since(time: i64) -> String {
+    format!(
+        "The node's newest momentum is from {}: it is behind or has no peers, the chain stands \
+         still, or the clock of this computer is wrong. What it does not show can be there all the \
+         same: ask another node too, with --rpc.",
+        utc(time)
+    )
 }
 
 /// Pay Alice's bitcoin back to her by hand, out of a funding transaction that
@@ -1754,6 +1768,18 @@ fn repair(options: &Options) -> Result<(), Failure> {
 const RECLAIM_FOR: Duration = Duration::from_secs(900);
 const RECLAIM_POLL: Duration = Duration::from_secs(5);
 
+/// Which swap this is, as far as the directory tells, and which account. Whoever has
+/// more than one copy left can have taken the wrong one.
+fn show_whose(keys: &Keystore, terms: Option<&Terms>) {
+    let (account, role) = (keys.account().address(), keys.role());
+    // These are the keys that sign, whatever the journal beside them says.
+    let says = match terms.filter(|terms| terms.party(role).account == account) {
+        Some(terms) => words::recalled(terms, role),
+        None => format!("This is your account {}.", address_text(&account)),
+    };
+    show(&mut std::io::stdout(), &says);
+}
+
 /// Receive by hand what the contract has paid the account, and stay until no branch
 /// can take it away. The keys are enough. If there is a journal, `run` receives by
 /// itself, so it is kept from it meanwhile: only one of them signs for the account.
@@ -1761,19 +1787,21 @@ fn receive(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
     let node = nom_client(options)?;
-    let _kept = journal_if_any(&directory)?;
+    let kept = journal_if_any(&directory)?;
+    let terms = kept.as_ref().map(|kept| kept.session().terms());
+    show_whose(&keys, terms.as_ref());
     let started = Instant::now();
-    let mut last = String::new();
+    let (mut last, mut has_received) = (String::new(), false);
     loop {
-        let says = match receive_by_hand(&keys, &node) {
+        let step = receive_by_hand(terms.as_ref(), &keys, &node, unix_now());
+        let failed = step.as_ref().err().map(ToString::to_string);
+        let says = match step {
             Ok(Step::Done) => {
-                println!(
-                    "the account has all that the contract has paid it. `ptlc-swap balance` shows \
-                     how much that is"
-                );
+                println!("{}", all_received(has_received));
                 return Ok(());
             }
             Ok(Step::Receives(block) | Step::Reclaims(block)) => {
+                has_received = true;
                 format!("receiving what the contract paid, in block {}", hex(&block))
             }
             Ok(Step::Waits) => "waiting for the next momentums".to_owned(),
@@ -1785,15 +1813,41 @@ fn receive(options: &Options) -> Result<(), Failure> {
             last = says;
         }
         if started.elapsed() > RECLAIM_FOR {
-            return Err(NOT_YET.into());
+            return Err(failed.map_or(NOT_YET.into(), |error| not_sure(&error)));
         }
         sleep(RECLAIM_POLL);
     }
 }
 
-const NOT_YET: &str = "the account does not have the tokens yet. Run this again: it goes on from \
-                       where it is. If one block has waited all the time, no pillar may be a peer \
-                       of the node: try the --rpc of another one";
+/// What `receive` ends with. If nothing came in, it may have looked at the wrong
+/// account, or at a node that has not heard of the payment. An earlier start may have
+/// received it too.
+fn all_received(has_received: bool) -> String {
+    let has_all = "the account has all that the contract has paid it";
+    match has_received {
+        true => format!("{has_all}. `ptlc-swap balance` shows how much that is"),
+        false => format!(
+            "{has_all}, as far as this node knows. Nothing came in just now. If `ptlc-swap \
+             balance` does not show what you expect, look whether this is the account of the swap \
+             that you mean, and ask another node too, with --rpc"
+        ),
+    }
+}
+
+/// What `receive` ends with if the node answered with `error` to the end.
+fn not_sure(error: &str) -> String {
+    format!(
+        "the account may not have all yet, since the node does not say: {error}. Look at \
+         `ptlc-swap balance`, and run this again with the --rpc of another node: it goes on from \
+         where it is. If that one's newest momentum is too old as well, set the clock of this \
+         computer"
+    )
+}
+
+const NOT_YET: &str = "the account does not have the tokens for certain yet. Run this again: it \
+                       goes on from where it is. If one block has waited all the time, no pillar \
+                       may be a peer of the node: try the --rpc of another one. Do that too if \
+                       the node gives the same error each time";
 
 /// Take the tokens of an entry back by hand that this session does not know,
 /// and stay until the account has them. The keys are enough, without a
@@ -1809,10 +1863,7 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
         None => {
             let journal = journal_if_any(&directory)?;
             let terms = journal.map(|kept| kept.session().terms());
-            if let Some(terms) = &terms {
-                let recalled = words::recalled(terms, keys.role());
-                show(&mut std::io::stdout(), &recalled);
-            }
+            show_whose(&keys, terms.as_ref());
             the_open_entry(&keys, &node, terms.as_ref())?
         }
     };
@@ -1929,15 +1980,23 @@ fn the_open_entry(
     terms: Option<&Terms>,
 ) -> Result<[u8; 32], Failure> {
     let open = open_entries(keys, node, terms).map_err(|error| error.to_string())?;
-    chosen(&open, terms.is_some()).map(|entry| {
-        show(&mut std::io::stdout(), &line_of(entry));
-        if terms.is_none() {
-            let other = "If another swap of this account goes on, this may be its lock. Then stop \
-                         this: its `run` takes it back by itself, and would call this a loss";
-            show(&mut std::io::stdout(), other);
+    let entry = match chosen(&open, terms.is_some()) {
+        Ok(entry) => entry,
+        // Such a node may only not have heard of the lock.
+        Err(error) => {
+            return Err(match left_behind(terms, node, unix_now()) {
+                Ok(Some(time)) => format!("{error}.\n{}", behind_since(time)),
+                _ => error,
+            });
         }
-        entry.id
-    })
+    };
+    show(&mut std::io::stdout(), &line_of(entry));
+    if terms.is_none() {
+        let other = "If another swap of this account goes on, this may be its lock. Then stop \
+                     this: its `run` takes it back by itself, and would call this a loss";
+        show(&mut std::io::stdout(), other);
+    }
+    Ok(entry.id)
 }
 
 fn line_of(entry: &Open) -> String {
@@ -1946,7 +2005,11 @@ fn line_of(entry: &Open) -> String {
         None => "waiting for a momentum".to_owned(),
     };
     let sum = words::tokens(entry.amount, &entry.token);
-    format!("{}: {sum}, {made}", hex(&entry.id))
+    let back = match entry.is_back {
+        true => ", and paid back already",
+        false => "",
+    };
+    format!("{}: {sum}, {made}{back}", hex(&entry.id))
 }
 
 /// The entry that `reclaim` takes without being told which. If the session has
@@ -1962,12 +2025,17 @@ fn chosen(open: &[Open], has_terms: bool) -> Result<&Open, Failure> {
     };
     let agreed = open.iter().filter(|entry| entry.agreed).count();
     let nothing = "the contract has nothing that one of the account's last 129 blocks locked for \
-                   this swap: the peer took it, it is back already, or the node is behind. If the \
-                   peer took it, only `run` gets the other leg, after `ptlc-swap adopt` if Bob has \
-                   just an older copy. But what an Unlock of yours has paid already, `ptlc-swap \
-                   receive` takes in. For bitcoin, use `ptlc-swap refund`";
+                   this swap";
+    let because = "the peer took it, it is back already, or the node is behind. If the peer took \
+                   it, only `run` gets the other leg, after `ptlc-swap adopt` if Bob has just an \
+                   older copy. But what an Unlock of yours has paid already, `ptlc-swap receive` \
+                   takes in. For bitcoin, use `ptlc-swap refund`";
     if open.is_empty() {
-        return Err(nothing.into());
+        // With an account for each swap, that is all there is to see of a wrong copy.
+        return Err(format!(
+            "{nothing}. Look first whether this is the account that you locked from: if it is not, \
+             this is the copy of another swap, and nothing is gone. If it is, {because}"
+        ));
     }
     if has_terms && agreed == 0 {
         // Somebody who has lost the newest swap may hold the copy of another one.
@@ -1975,7 +2043,7 @@ fn chosen(open: &[Open], has_terms: bool) -> Result<&Open, Failure> {
             "this may be the wrong copy. The account has locked this for another swap:{}\nIf that \
              is the swap that you have lost, nothing is gone: take its own copy. If you have none, \
              name the lock here with --entry, unless a `run` still goes on for it.\nFor the swap \
-             of this copy, {nothing}",
+             of this copy, {nothing}: {because}",
             lines(open.iter().map(line_of).collect())
         ));
     }
@@ -2503,6 +2571,7 @@ mod tests {
         let expected = ["chain-watch-v1.json", "keys-v1.json", SessionJournal::NAME];
         assert_eq!(names, expected);
         drop(SessionJournal::open(&to).unwrap());
+        assert!(!told.contains("sealed"), "{told}");
 
         // The copy of another swap stays as it is.
         fs::write(to.join("keys-v1.json"), "others").unwrap();
@@ -2522,6 +2591,72 @@ mod tests {
         assert!(mistyped.contains("No such file"), "{mistyped}");
         assert!(!base.join("disk").exists());
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A copy that would be lost with the directory is none, and one that others could
+    /// read is worse. Nothing is copied then, and nothing is left.
+    #[test]
+    fn a_backup_goes_to_a_place_that_keeps_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = fresh_directory("backup-place");
+        let from = base.join("bob");
+        fs::DirBuilder::new().mode(0o700).create(&from).unwrap();
+        let journals = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/journals/");
+        private_file(&from.join(SessionJournal::NAME), "");
+        let journal = fs::read(format!("{journals}04-v1a-bob.journal")).unwrap();
+        fs::write(from.join(SessionJournal::NAME), journal).unwrap();
+        // The keys need a passphrase that no copy has.
+        private_file(&from.join("keys-sealed-v1.json"), "keys");
+        // macOS makes these by itself, and refuses to have them made.
+        private_file(&from.join("._keys-sealed-v1.json"), "");
+
+        fs::create_dir(from.join("copies")).unwrap();
+        for inside in [from.join("copy"), from.join("copies").join("copy")] {
+            let refused = backup::backup(&from, &inside).unwrap_err();
+            assert!(refused.contains("is in the directory itself"), "{refused}");
+            assert!(!inside.exists());
+        }
+        // A disk that does not keep who may read a file shows such a mode.
+        let to = base.join("stick");
+        for mode in [0o755, 0o710, 0o701] {
+            fs::create_dir(&to).unwrap();
+            fs::set_permissions(&to, fs::Permissions::from_mode(mode)).unwrap();
+            let refused = backup::fill(&from, &to, &base).unwrap_err();
+            assert!(
+                refused.starts_with("others could read the keys"),
+                "{refused}"
+            );
+            assert!(!to.exists());
+        }
+
+        let told = backup::backup(&from, &to).unwrap();
+        assert!(told.contains("the passphrase is not in it"), "{told}");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 2);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Only what came in just now is a reason to be content. Otherwise it may be the
+    /// wrong account, or a node that has not heard of the payment.
+    #[test]
+    fn who_has_received_nothing_hears_where_else_to_look() {
+        assert!(!all_received(true).contains("another node"));
+        let nothing = all_received(false);
+        for hint in [
+            "Nothing came in just now",
+            "whether this is the account",
+            "another node",
+        ] {
+            assert!(nothing.contains(hint), "{nothing}");
+        }
+        // Nor does it hear that something is missing if the node only did not say.
+        let error = RuntimeError::NomBehind.to_string();
+        let unsure = not_sure(&error);
+        assert!(unsure.contains(&error), "{unsure}");
+        assert!(unsure.contains("may not have all yet"), "{unsure}");
+        assert!(unsure.contains("clock"), "{unsure}");
+        let behind = behind_since(1_800_000_000);
+        assert!(behind.contains("2027-01-15 08:00:00 UTC"), "{behind}");
     }
 
     /// `balance` takes a directory or an address, and not both.
@@ -2612,6 +2747,7 @@ mod tests {
                 amount: 200_000_000,
                 token: ptlc_swap_engine::nom::ZNN,
                 made: Some(1_800_000_000),
+                is_back: false,
                 agreed: *agreed,
             });
             entries.collect()
@@ -2640,6 +2776,10 @@ mod tests {
             let nothing = takes(&[], has_terms).unwrap_err();
             assert!(nothing.starts_with("the contract has nothing"), "{nothing}");
             assert!(!nothing.contains("copy: "), "{nothing}");
+            assert!(
+                nothing.contains("this is the copy of another swap"),
+                "{nothing}"
+            );
         }
         for entries in [&[(1, false)][..], &[(1, false), (2, false)]] {
             let others = takes(entries, true).unwrap_err();
@@ -3321,9 +3461,10 @@ mod tests {
             assert_eq!(number, Some(digest.clone().into()));
             assert_eq!(kept, serde_json::to_value(&terms).unwrap());
             // A copy found later tells the same swap.
+            let account = address_text(&terms.party(role).account);
             assert_eq!(
                 words::recalled(&terms, role),
-                format!("This is agreement {digest}. {deal}")
+                format!("This is agreement {digest}, of your account {account}. {deal}")
             );
             let session = Session::new(role, terms).unwrap();
             let words = words::begun(&session, now);
@@ -3332,6 +3473,7 @@ mod tests {
             let at = |seconds: i64| utc(now + seconds);
             assert!(lines[1].contains(&format!("from {} ", at(back))), "{words}");
             assert!(lines[2].contains(&digest), "{words}");
+            assert!(lines[2].contains(&account), "{words}");
             assert!(
                 lines[5].contains(&format!("before {} ", at(begin))),
                 "{words}"
