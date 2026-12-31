@@ -30,7 +30,7 @@ pub fn told(account: &Address, holdings: &Holdings, locked: Option<&[Open]>) -> 
         };
         let least = if holdings.more { "at least " } else { "" };
         lines.push(format!(
-            "  {least}{sum} more on the way: `run`, or a wallet with its seed, has to receive it"
+            "  {least}{sum} more on the way: `run`, `receive` or a wallet has to receive it"
         ));
     }
     for entry in locked.unwrap_or_default() {
@@ -86,7 +86,7 @@ mod tests {
             made,
             agreed: false,
         };
-        let way = "more on the way: `run`, or a wallet with its seed, has to receive it";
+        let way = "more on the way: `run`, `receive` or a wallet has to receive it";
         let expected = [
             name.clone(),
             "  has 2.5 ZNN".to_owned(),

@@ -15,12 +15,13 @@
 use std::fmt;
 
 use super::{
-    RuntimeError, WORK_BUDGET, adopt, json, keystore, keystore::Keystore, nodes, sender, solve,
+    RuntimeError, WORK_BUDGET, adopt, holdings::unreceived, json, keystore, keystore::Keystore,
+    nodes, sender, solve,
 };
 use crate::{
     nom::{
         Address, Hash, PTLC_CONTRACT, TokenStandard, ZNN, abi,
-        block::{Position, Template},
+        block::{Position, Template, USER_RECEIVE},
         client::{NomClient, ObservedBlock},
         encode, pow, token_standard,
     },
@@ -189,6 +190,49 @@ pub fn reclaim_by_hand(
     let sent = account
         .send(|position| Template::send(position, PTLC_CONTRACT, [0; 32], ZNN, call.clone()))?;
     Ok(sent.map_or(Step::Waits, Step::Reclaims))
+}
+
+/// One step on the way of all that the contract has paid to the account of `keys`:
+/// what a party took with its Unlock, or got back. It needs no id and no journal. A
+/// receive that is not deep yet can still be lost, so it waits for those of the
+/// account's last blocks too.
+pub fn receive_by_hand(keys: &Keystore, node: &NomClient) -> Result<Step, ReclaimError> {
+    let head = node.frontier_momentum()?;
+    if head.chain_id == 1 {
+        return Err(RuntimeError::Network.into());
+    }
+    let account = Account {
+        keys,
+        node,
+        address: keys.account().address(),
+        chain_id: head.chain_id,
+        settled: SETTLED,
+    };
+    let (sends, _) = unreceived(node, &account.address)?;
+    let own = account.blocks()?;
+    let fresh = own.iter().filter(|block| {
+        let depth = block.confirmation.map_or(0, |at| at.confirmations);
+        json(block).is_some_and(|shown| shown["blockType"] == USER_RECEIVE) && depth < SETTLED
+    });
+    let mut due: Vec<Hash> = fresh.filter_map(received).collect();
+    let paid = sends
+        .iter()
+        .filter(|send| sender(send) == Some(PTLC_CONTRACT));
+    due.extend(paid.map(|send| send.hash));
+    let mut step = Step::Done;
+    for payout in due {
+        match account.collect(payout, &own)? {
+            Step::Done => {}
+            Step::Waits => step = Step::Waits,
+            sent => return Ok(sent),
+        }
+    }
+    Ok(step)
+}
+
+/// The send that this block receives.
+fn received(block: &ObservedBlock) -> Option<Hash> {
+    as_hex(json(block)?["fromBlockHash"].as_str()?).ok()
 }
 
 /// The newest block of the account at `address` and the [`BLOCKS`] below it, read
@@ -385,11 +429,7 @@ impl Account<'_> {
                 Step::Waits
             });
         }
-        let from = encode::hex(&payout);
-        let receives = |block: &ObservedBlock| {
-            json(block).is_some_and(|block| block["fromBlockHash"] == from.as_str())
-        };
-        if own.iter().any(receives) {
+        if own.iter().any(|block| received(block) == Some(payout)) {
             return Ok(Step::Waits);
         }
         let sent = self.send(|position| Template::receive(position, payout))?;

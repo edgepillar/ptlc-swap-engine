@@ -160,6 +160,8 @@ What a party has locked is in its journal and nowhere else. So `run` must never 
 - **What it checks.** The entry is just what this session would have locked, it has its confirmations, and he has not taken it back since. If he has, the command says so, and `reclaim` gets the tokens. If `reclaim` then says that the contract has no such entry any more, she was first: use `adopt` at once.
 - **Only if no newer copy exists.** Two copies that both know the lock can get in each other's way, and nothing notices.
 
+**`receive`** takes in what the contract has paid the account and it has not received: what an Unlock of a lost session took, for example. It leaves alone what others have sent. It stays until six momentums are on top. `run` does the same for its own session, so the two do not go on at once.
+
 **`reclaim`** takes an entry back once it has expired, and stays until the account has the tokens. Before the expiry it waits. It leaves the journal to `adopt` and `run` until it has sent something. A directory with only the keystore will do.
 - **Which one.** Without `--entry`, it looks for what the account's last 129 blocks have locked and the contract still has, or has paid back and the account has not received. With a journal, it takes only the lock of that agreement. With the keys alone, it takes what there is if that is one entry, and lists them if there are more: then `--entry` names one. An entry of another swap that goes on is not to be taken: that `run` takes it back by itself, and would call this a loss.
 - **Starting again.** The command keeps nothing between two starts, so run it again if it stops. It also gets what a Reclaim of other software was paid, as long as that is among the account's last 129 blocks.

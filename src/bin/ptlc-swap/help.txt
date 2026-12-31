@@ -53,6 +53,10 @@ session directory.
       and stay until the account has them. It finds what the account has
       locked. If that is more than one, name one with its ID, the hash of the
       block that made it. The keys are enough, without a journal.
+  receive --rpc URL
+      Receive what the contract has paid the party's account, such as what it
+      took with its Unlock before the session was lost. run does this by itself.
+      The keys are enough, without a journal.
   adopt --rpc URL [--entry ID] [--peer ALICE_CARD --expect LIMITS TRANSPORT]
       Bob, with an older copy of his directory and no newer one: find what he
       has locked, and take it for this session's own, so that run goes on and

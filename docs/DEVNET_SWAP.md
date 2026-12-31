@@ -411,7 +411,7 @@ ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997
 - **It waits** for the expiry, and then until the account has the tokens. If it is stopped, start it again, also much later: nothing is lost by that.
 - **It is done** when it says `the account has the tokens of the entry back`. `balance` shows them about a minute earlier.
 - **If it says that this may be the wrong copy,** it is that of another swap. Nothing is gone: take the right one.
-- **If it finds nothing at all,** and you had locked, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
+- **If it finds nothing at all,** and you had locked, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account: `ptlc-swap receive --dir alice-copy --rpc http://127.0.0.1:35997` receives them.
 
 #### You are Alice, and gave bitcoin
 
@@ -423,7 +423,7 @@ ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin
 
 - **If the copy has only the keys,** add the files of your offer: `--terms terms.json --peer bob.card`.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
-- **If you had unlocked Bob's tokens already,** they are on their way to your account, whatever becomes of the bitcoin. Any wallet with its seed can receive them.
+- **If you had unlocked Bob's tokens already,** they are on their way to your account, whatever becomes of the bitcoin. `receive` takes them in, as above.
 - **If the bitcoin is spent,** Bob has taken it, or an earlier refund of yours.
 - **After it,** `status` still says that funds are at stake, since it asks no node. Look at your wallet, and do not start `run` again.
 

@@ -314,8 +314,8 @@
   {
    "id": "N23 all that was read told as all there is",
    "file": "src/runtime/holdings.rs",
-   "old": "        more = sends.len() == UNRECEIVED_PAGE as usize;",
-   "new": "        more = false;"
+   "old": "    Ok((sends, true))\n",
+   "new": "    Ok((sends, false))\n"
   },
   {
    "id": "N24 a call without a sum that waits",

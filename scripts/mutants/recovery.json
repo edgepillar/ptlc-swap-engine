@@ -476,8 +476,8 @@
   {
    "id": "RY81 a second receive beside one that waits",
    "file": "src/runtime/reclaim.rs",
-   "old": "        if own.iter().any(receives) {\n            return Ok(Step::Waits);\n        }\n",
-   "new": "        let _ = receives;\n        let _ = own;\n"
+   "old": "        if own.iter().any(|block| received(block) == Some(payout)) {",
+   "new": "        if false {"
   },
   {
    "id": "RY82 a block with less work than it says",
@@ -610,6 +610,24 @@
    "file": "src/runtime/reclaim.rs",
    "old": "    (is_call && amount > 0).then_some((amount, token))",
    "new": "    (amount > 0).then_some((amount, token))"
+  },
+  {
+   "id": "RY104 a payment of somebody else taken in",
+   "file": "src/runtime/reclaim.rs",
+   "old": ".filter(|send| sender(send) == Some(PTLC_CONTRACT))",
+   "new": ".filter(|_| true)"
+  },
+  {
+   "id": "RY105 a receive that a branch can take is no reason to stay",
+   "file": "src/runtime/reclaim.rs",
+   "old": " && depth < SETTLED\n",
+   "new": " && depth < 1\n"
+  },
+  {
+   "id": "RY106 a receive by hand on mainnet",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    let head = node.frontier_momentum()?;\n    if head.chain_id == 1 {\n        return Err(RuntimeError::Network.into());\n    }\n",
+   "new": "    let head = node.frontier_momentum()?;\n"
   }
  ]
 }

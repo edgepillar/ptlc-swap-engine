@@ -103,7 +103,7 @@ use ptlc_swap_engine::{
             read_seed,
         },
         mailbox::{Mailbox, Transport},
-        reclaim::{Open, ReclaimError, Step, open_entries, reclaim_by_hand},
+        reclaim::{Open, ReclaimError, Step, open_entries, receive_by_hand, reclaim_by_hand},
         spread,
         tcp::TcpTransport,
     },
@@ -208,6 +208,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             BITCOIN_NODE,
         ],
         "reclaim" => &[&["dir", "entry", "passphrase-file"], NOM_NODE],
+        "receive" => &[&["dir", "passphrase-file"], NOM_NODE],
         "adopt" => &[
             &["dir", "entry", "peer", "expect", "wait", "passphrase-file"],
             NOM_NODE,
@@ -1753,6 +1754,47 @@ fn repair(options: &Options) -> Result<(), Failure> {
 const RECLAIM_FOR: Duration = Duration::from_secs(900);
 const RECLAIM_POLL: Duration = Duration::from_secs(5);
 
+/// Receive by hand what the contract has paid the account, and stay until no branch
+/// can take it away. The keys are enough. If there is a journal, `run` receives by
+/// itself, so it is kept from it meanwhile: only one of them signs for the account.
+fn receive(options: &Options) -> Result<(), Failure> {
+    let directory = options.path("dir")?;
+    let keys = open_keys(options, &directory)?;
+    let node = nom_client(options)?;
+    let _kept = journal_if_any(&directory)?;
+    let started = Instant::now();
+    let mut last = String::new();
+    loop {
+        let says = match receive_by_hand(&keys, &node) {
+            Ok(Step::Done) => {
+                println!(
+                    "the account has all that the contract has paid it. `ptlc-swap balance` shows \
+                     how much that is"
+                );
+                return Ok(());
+            }
+            Ok(Step::Receives(block) | Step::Reclaims(block)) => {
+                format!("receiving what the contract paid, in block {}", hex(&block))
+            }
+            Ok(Step::Waits) => "waiting for the next momentums".to_owned(),
+            Err(ReclaimError::Runtime(error)) if error.fails_one_action() => error.to_string(),
+            Err(error) => return Err(error.to_string()),
+        };
+        if says != last {
+            show(&mut std::io::stdout(), &says);
+            last = says;
+        }
+        if started.elapsed() > RECLAIM_FOR {
+            return Err(NOT_YET.into());
+        }
+        sleep(RECLAIM_POLL);
+    }
+}
+
+const NOT_YET: &str = "the account does not have the tokens yet. Run this again: it goes on from \
+                       where it is. If one block has waited all the time, no pillar may be a peer \
+                       of the node: try the --rpc of another one";
+
 /// Take the tokens of an entry back by hand that this session does not know,
 /// and stay until the account has them. The keys are enough, without a
 /// journal. One that is there is kept from `run` meanwhile.
@@ -1798,12 +1840,7 @@ fn reclaim(options: &Options) -> Result<(), Failure> {
             started = Instant::now();
         }
         if started.elapsed() > RECLAIM_FOR {
-            return Err(
-                "the account does not have the tokens yet. Run this again: it goes on \
-                        from where it is. If one block has waited all the time, no pillar may be \
-                        a peer of the node: try the --rpc of another one"
-                    .into(),
-            );
+            return Err(NOT_YET.into());
         }
         sleep(RECLAIM_POLL);
     }
@@ -1927,7 +1964,8 @@ fn chosen(open: &[Open], has_terms: bool) -> Result<&Open, Failure> {
     let nothing = "the contract has nothing that one of the account's last 129 blocks locked for \
                    this swap: the peer took it, it is back already, or the node is behind. If the \
                    peer took it, only `run` gets the other leg, after `ptlc-swap adopt` if Bob has \
-                   just an older copy. For bitcoin, use `ptlc-swap refund`";
+                   just an older copy. But what an Unlock of yours has paid already, `ptlc-swap \
+                   receive` takes in. For bitcoin, use `ptlc-swap refund`";
     if open.is_empty() {
         return Err(nothing.into());
     }
@@ -2143,6 +2181,7 @@ fn main() -> ExitCode {
             "recheck" => recheck(&options),
             "refund" => refund(&options),
             "reclaim" => reclaim(&options),
+            "receive" => receive(&options),
             "adopt" => adopt_lock(&options),
             "repair" => repair(&options),
             "devnet-seed" => devnet_seed(&options),
@@ -2687,7 +2726,7 @@ mod tests {
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 17] = [
+        const COMMANDS: [&str; 18] = [
             "keygen",
             "card",
             "terms",
@@ -2701,6 +2740,7 @@ mod tests {
             "recheck",
             "refund",
             "reclaim",
+            "receive",
             "adopt",
             "repair",
             "devnet-seed",
