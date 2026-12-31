@@ -41,6 +41,7 @@ ARCH="$(docker version --format '{{.Server.Arch}}')"
 (cd "$GO_ZENON_V1" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOWORK=off \
   go build -trimpath -buildvcs=false -o "$CONTEXT/znnd" ./cmd/znnd)
 # up.sh notes when a node started, from a line that the original one prints.
+# The label tells the live tests which node they are on.
 cat > "$CONTEXT/start.sh" <<'START'
 #!/bin/sh
 echo "current time is $(date '+%Y-%m-%d %H:%M:%S')"
@@ -48,6 +49,7 @@ exec /entrypoint.sh "$@"
 START
 cat > "$CONTEXT/Dockerfile" <<DOCKER
 FROM $IMAGE
+LABEL ptlc-swap-engine.node=go-zenon-v1
 COPY znnd /usr/local/bin/znnd
 COPY start.sh /start.sh
 RUN chmod +x /start.sh /usr/local/bin/znnd

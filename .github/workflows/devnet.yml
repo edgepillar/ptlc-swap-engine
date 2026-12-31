@@ -240,6 +240,16 @@ jobs:
           done
           test/devnet/down.sh "$RUNNER_TEMP/acceptance/logs/devnet/down" \
             > "$RUNNER_TEMP/acceptance/logs/devnet/down.log" 2>&1 || true
+      - name: Show how each node began
+        # A node that ends right after its start fails the suite before any
+        # test, and then the first lines of its log say why.
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP/acceptance/logs/devnet"
+          for log in *.log; do
+            printf '\n== %s\n' "$log"
+            head -n 40 "$log" | cut -c1-600
+          done
       - name: Upload the logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

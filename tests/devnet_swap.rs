@@ -581,6 +581,14 @@ fn docker(arguments: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Whether the devnet runs go-zenon-v1 (`scripts/devnet-image-v1.sh`). Such a
+/// node passes on the blocks that it gets from a peer. The original one keeps
+/// them to itself.
+fn passes_on() -> bool {
+    let label = r#"{{index .Config.Labels "ptlc-swap-engine.node"}}"#;
+    docker(&["inspect", "--format", label, NODES[3]]).unwrap() == "go-zenon-v1"
+}
+
 /// Ask one of [`NODES`] from inside its container, since not all of them
 /// publish their RPC port.
 fn ask(node: &str, method: &str) -> Value {
@@ -1659,11 +1667,14 @@ fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
 }
 
 /// Alice's node has no pillar for a peer any more. It still follows the chain,
-/// through another node that is none, and takes her blocks, but a node passes
-/// on no block that it got from a peer. Her Unlock would show `t` and get
-/// nowhere. Her runtime has started since, perhaps with another node: it tries
-/// the way with a block that moves nothing, and unlocks once that got into a
-/// momentum.
+/// through another node that is none, and takes her blocks, but the original
+/// node passes on no block that it got from a peer. Her Unlock would show `t`
+/// and get nowhere. Her runtime has started since, perhaps with another node:
+/// it tries the way with a block that moves nothing, and unlocks once that got
+/// into a momentum.
+///
+/// With go-zenon-v1, the node between them passes the trial on, and then her
+/// Unlock too, so she need not wait for a pillar.
 #[test]
 #[ignore = "splits a local go-zenon devnet; see the module documentation"]
 fn alice_keeps_t_while_no_pillar_is_a_peer_of_her_node() {
@@ -1697,21 +1708,32 @@ fn alice_keeps_t_while_no_pillar_is_a_peer_of_her_node() {
         attempt("alice", &mut swap.alice);
         sleep(POLL);
     }
-    let own = swap.agreement.alice.account;
-    let trial = client.frontier_account_block(&own).unwrap().unwrap();
-    assert!(trial.confirmation.is_none());
-    // Four momentums, and none has it.
-    let height = client.frontier_momentum().unwrap().height;
-    while client.frontier_momentum().unwrap().height < height + 4 {
-        assert!(unix_now() < latest, "the node does not follow the chain");
-        attempt("alice", &mut swap.alice);
-        attempt("bob", &mut bob);
-        sleep(POLL);
+    if passes_on() {
+        while noted("alice: UnlockShort confirmed").is_none() {
+            assert!(unix_now() < latest, "nobody passed her blocks on");
+            attempt("alice", &mut swap.alice);
+            attempt("bob", &mut bob);
+            sleep(POLL);
+        }
+        let peers = ask(NODES[3], "stats.networkInfo")["numPeers"].take();
+        assert_eq!(peers, 1, "her node found a pillar again");
+    } else {
+        let own = swap.agreement.alice.account;
+        let trial = client.frontier_account_block(&own).unwrap().unwrap();
+        assert!(trial.confirmation.is_none());
+        // Four momentums, and none has it.
+        let height = client.frontier_momentum().unwrap().height;
+        while client.frontier_momentum().unwrap().height < height + 4 {
+            assert!(unix_now() < latest, "the node does not follow the chain");
+            attempt("alice", &mut swap.alice);
+            attempt("bob", &mut bob);
+            sleep(POLL);
+        }
+        let top = client.frontier_account_block(&own).unwrap().unwrap();
+        assert!(top.confirmation.is_none() && top.height == trial.height);
+        assert!(noted("alice: no momentum has taken trial").is_some());
+        assert_eq!(noted("alice: prepared UnlockShort"), None);
     }
-    let top = client.frontier_account_block(&own).unwrap().unwrap();
-    assert!(top.confirmation.is_none() && top.height == trial.height);
-    assert!(noted("alice: no momentum has taken trial").is_some());
-    assert_eq!(noted("alice: prepared UnlockShort"), None);
     drop(split);
 
     let (alice, bob) = finish(&mut swap, &mut bob);
