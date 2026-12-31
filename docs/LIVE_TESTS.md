@@ -75,6 +75,7 @@ Two others have a third account fill the momentums. Its blocks pay three times t
 `tests/devnet_lost.rs` runs the `ptlc-swap` command as the guide has it, and deletes a party's directory while its lock is out. What is left is a copy with the keys alone and the files of the swap:
 - **Bob comes back once his own time to fund is over,** in both profiles. `adopt` finds his lock, his `run` answers Alice, and both legs settle.
 - **Alice is left alone by a Bob who has gone.** `reclaim` finds her tokens and waits for them, and `refund` finds her bitcoin in her wallet.
+- **Alice loses hers right after her Unlock.** `balance` shows that Bob's tokens are on their way to her, and `receive` takes them in.
 
 `tests/devnet_crash.rs` is the kill harness. It starts `run` with one of three test aids:
 - `--abort-after-records N` aborts the process right after its N-th journal write;

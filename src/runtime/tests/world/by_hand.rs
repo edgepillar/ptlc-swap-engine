@@ -15,7 +15,7 @@ use crate::{
     },
     runtime::{
         create_call,
-        reclaim::{Open, ReclaimError, Step, open_entries, reclaim_by_hand},
+        reclaim::{Open, ReclaimError, Step, open_entries, receive_by_hand, reclaim_by_hand},
     },
     session::LegId,
 };
@@ -165,6 +165,62 @@ fn an_entry_is_taken_back_by_hand() {
         let had = blocks(&party.run, role);
         assert_eq!(party.step().unwrap(), Step::Done);
         assert_eq!(blocks(&party.run, role), had);
+    }
+}
+
+/// Alice has unlocked Bob's entry and has nothing left but her keys. What the
+/// contract paid her comes to her account, once, and she stays until no branch can
+/// take it from her. What somebody else has sent her is left alone.
+#[test]
+fn what_an_unlock_has_paid_is_received_by_hand() {
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
+        let bob = {
+            let keys = Keystore::open(&run.world.borrow_mut().party(Role::Bob).folder);
+            (keys.unwrap(), place(&run, Role::Bob).1)
+        };
+        let keys = Keystore::open(&run.world.borrow_mut().party(Role::Alice).folder).unwrap();
+        let (_, account) = place(&run, Role::Alice);
+        let node = NomClient::new(&format!("http://alice-nom{DOMAIN}"), Limits::default());
+        let mut party = ByHand {
+            run,
+            keys,
+            node: node.unwrap(),
+            entry: [0; 32],
+            account,
+        };
+        let before = party.change();
+        // Bob sends her something that has nothing to do with it.
+        let hers = std::mem::replace(&mut party.keys, bob.0);
+        let alice = std::mem::replace(&mut party.account, bob.1);
+        party.other(alice, 5, vec![]);
+        (party.keys, party.account) = (hers, alice);
+
+        let (mut receives, mut waited) = (0, 0);
+        for _ in 0..60 {
+            match receive_by_hand(&party.keys, &party.node).unwrap() {
+                Step::Done if receives > 0 => break,
+                Step::Receives(_) => receives += 1,
+                Step::Waits if receives > 0 => waited += 1,
+                Step::Waits | Step::Done => {}
+                step => panic!("{step:?}"),
+            }
+            party.pass(10);
+        }
+        assert_eq!(receives, 1);
+        assert!(waited >= 5, "{waited}");
+        let amount = match &party.run.world.borrow().plan.terms {
+            Terms::V1a(agreement) => agreement.short.amount,
+            Terms::V1b(agreement) => agreement.nom.amount,
+        };
+        let [znn, qsr] = party.change();
+        assert_eq!([znn - before[0], qsr - before[1]], [0, amount as i128]);
+        // Once more does nothing.
+        let had = blocks(&party.run, Role::Alice);
+        let again = receive_by_hand(&party.keys, &party.node).unwrap();
+        assert_eq!(again, Step::Done);
+        assert_eq!(blocks(&party.run, Role::Alice), had);
     }
 }
 

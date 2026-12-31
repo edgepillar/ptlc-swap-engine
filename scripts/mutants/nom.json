@@ -292,6 +292,36 @@
    "file": "src/nom/abi.rs",
    "old": "word(1)?[WORD - 20..]",
    "new": "word(1)?[..20]"
+  },
+  {
+   "id": "N20 the balance of another account",
+   "file": "src/nom/client.rs",
+   "old": "        if account.address != asked {\n            return Err(NomError::Response);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "N21 the balance of another token",
+   "file": "src/nom/client.rs",
+   "old": "            if held.token.token_standard != name {",
+   "new": "            if false {"
+  },
+  {
+   "id": "N22 only one page of what waits",
+   "file": "src/runtime/holdings.rs",
+   "old": "const PAGES: u32 = 20;",
+   "new": "const PAGES: u32 = 1;"
+  },
+  {
+   "id": "N23 all that was read told as all there is",
+   "file": "src/runtime/holdings.rs",
+   "old": "    Ok((sends, true))\n",
+   "new": "    Ok((sends, false))\n"
+  },
+  {
+   "id": "N24 a call without a sum that waits",
+   "file": "src/runtime/holdings.rs",
+   "old": "(Some(amount @ 1..), Some(token))",
+   "new": "(Some(amount), Some(token))"
   }
  ]
 }

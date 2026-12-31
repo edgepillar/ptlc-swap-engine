@@ -44,6 +44,11 @@ pub fn token_text(token: &TokenStandard) -> String {
     crate::rpc::to_bech32(token, "zts")
 }
 
+/// The account that a `z1...` text names, if it is one.
+pub fn address(text: &str) -> Option<Address> {
+    crate::rpc::as_bech32(text, "z").ok()
+}
+
 /// `address` as a `z1...` text, as wallets and explorers show it.
 pub fn address_text(address: &Address) -> String {
     crate::rpc::to_bech32(address, "z")

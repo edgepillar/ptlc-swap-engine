@@ -37,6 +37,7 @@ pub mod adopt;
 pub mod bump;
 pub mod devnet;
 pub mod funding;
+pub mod holdings;
 pub mod keystore;
 pub mod mailbox;
 mod nodes;

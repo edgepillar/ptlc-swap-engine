@@ -3265,7 +3265,7 @@ mod fake_node {
     /// it is never.
     #[test]
     fn nothing_is_taken_back_by_hand_on_mainnet() {
-        use crate::runtime::reclaim::{ReclaimError, reclaim_by_hand};
+        use crate::runtime::reclaim::{ReclaimError, receive_by_hand, reclaim_by_hand};
 
         for (chain, is_mainnet) in [(1, true), (69, false)] {
             let node = Arc::new(Mutex::new(Node {
@@ -3278,6 +3278,9 @@ mod fake_node {
             let error = reclaim_by_hand(None, &keys, &client, &[7; 32]).unwrap_err();
             let network = matches!(error, ReclaimError::Runtime(RuntimeError::Network));
             assert_eq!(network, is_mainnet, "{error}");
+            let received = receive_by_hand(&keys, &client);
+            let refused = matches!(received, Err(ReclaimError::Runtime(RuntimeError::Network)));
+            assert_eq!(refused, is_mainnet, "{received:?}");
             assert!(node.lock().unwrap().published.is_empty());
         }
     }

@@ -130,16 +130,13 @@ You send each other messages through a directory that both can write to, here `m
 ptlc-swap offer --dir alice --peer bob.card --terms terms.json > alice.agreement
 ```
 
-It says in words what you give, what you get, and when yours comes back if the other stops. **Read that. Nothing is locked until you start `run`.** If a sum or a time is wrong, do not start it: begin again at step 3, with a new directory. Otherwise copy the directory to another disk, with the files of the swap beside it. Give each swap its own name:
+It says in words what you give, what you get, and when yours comes back if the other stops. **Read that. Nothing is locked until you start `run`.** If a sum or a time is wrong, do not start it: begin again at step 3, with a new directory. Otherwise copy the directory to another disk. Give each swap its own name:
 
 ```sh
-COPY=/path/on/another/disk/swap-1-alice
-if [ -e "$COPY" ]; then echo "STOP: this name is taken. Set COPY to another one, and do this again"
-else cp -Rp alice "$COPY" && mkdir "$COPY-files" && cp terms.json *.card alice.agreement "$COPY-files" && echo copied
-fi
+ptlc-swap backup --dir alice --to /path/on/another/disk/swap-1-alice
 ```
 
-Once it has said `copied`, start:
+If that ends with an error, do what it says before you go on. Then start:
 
 ```sh
 nohup ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --mailbox mail >> alice.log 2>&1 &
@@ -155,13 +152,10 @@ ptlc-swap accept --dir bob --peer alice.card --expect bob.limits --mailbox mail 
 Only then:
 
 ```sh
-COPY=/path/on/another/disk/swap-1-bob
-if [ -e "$COPY" ]; then echo "STOP: this name is taken. Set COPY to another one, and do this again"
-else cp -Rp bob "$COPY" && mkdir "$COPY-files" && cp bob.limits *.card bob.agreement "$COPY-files" && echo copied
-fi
+ptlc-swap backup --dir bob --to /path/on/another/disk/swap-1-bob
 ```
 
-And once it has said `copied`:
+And only once that has made the copy:
 
 ```sh
 nohup ptlc-swap run --dir bob --rpc http://127.0.0.1:35997 --mailbox mail >> bob.log 2>&1 &
@@ -170,8 +164,8 @@ echo $! > bob.pid
 
 **The copy is for one case only:** that you lose the directory.
 
-- **It needs a name of its own.** `cp` puts a copy into a folder that exists already, and what you find there in an emergency is the older swap.
-- **It has to be from after `offer` or `accept`.** One from right after `keygen` has the keys and not the agreement. That costs time when you have none.
+- **It needs a name of its own,** so that you do not find an older swap there in an emergency. `backup` refuses a name that is taken. `cp -R` puts the copy into the folder that is there.
+- **It has to be from after `offer` or `accept`.** `backup` refuses a directory in which no swap has begun. A copy that you made with `cp` right after `keygen` has the keys and not the agreement. That costs time when you have none, and it needs `terms.json` or `bob.limits` and both cards.
 - **It is as secret as the directory.** Never start `run` from it while the directory exists.
 
 Start `run` within the time that `offer` or `accept` has named. Alice locks nothing before Bob's has started.
@@ -211,7 +205,8 @@ A swap in which both are quick takes about a minute, and a few more without fuse
 
 - `run` ends with `long redeemed, short redeemed, done`. Then each has what the other had locked.
 - `reclaimed` in place of `redeemed` means that its owner has it back.
-- If `run` ends with the error `the swap is over, and the peer took what this party had locked`, look at your account: you may have lost that.
+- `long not funded, short not funded, done` means that the swap did not take place, and nobody lost anything.
+- If `run` ends with the error `the swap is over, and the peer took what this party had locked`, look at your account: you may have lost that. `ptlc-swap balance --dir bob --rpc http://127.0.0.1:35997` says what it has, what is on its way to it, and what it has locked. With bitcoin, ask your wallet: `btc -rpcwallet=bob getbalances`.
 - `ptlc-swap recheck --dir bob --rpc http://127.0.0.1:35997`, with bitcoin also with `--bitcoin-rpc` and `--bitcoin-cookie`, looks whether the chain still has everything that `run` relied on. Do that an hour later, say. If it names something as `lost`, the chain has been reorganized more deeply than you had agreed to allow for: look at your account, and wait before you count on what you got.
 - Keep the directory until then.
 - **What you got is in the account of this swap.** If that account is only for the swap, its seed is the only key to what you got. Delete the directory, the seed file and `mnemonic` only once you have the seed somewhere else, or have moved the tokens.
@@ -345,8 +340,10 @@ If it stops again, it says why. What it says about nodes, wallets and files, you
 ### You want to call it off
 
 1. **Stop your `run` first:** `kill $(cat alice.pid)`, or `bob.pid`. It could lock while you read on.
-2. **Then ask `status`,** and read the line `run:` first. If a process still holds the session, `run` has not stopped: find it with `ps ax | grep "ptlc-swap run"`, and stop it. If nothing holds it, and yours is `not funded`, nothing of yours is locked. Do not start `run` again, and tell the other.
+2. **Then ask `status`,** and read the line `run:` first. If a process still holds the session, `run` has not stopped: find it with `ps ax | grep "ptlc-swap run"`, and stop it. If nothing holds it, and yours is `not funded`, nothing of yours is locked. Do not start `run` again.
 3. **If it says `STOPPED, with funds at stake`,** it is too late: start `run` again, and keep it going. If the other stops too, it takes yours back by itself.
+
+**Tell the other at once.** Bob can still accept an offer that lies in the mailbox, and then waits in vain until the time to lock is over. His `run` ends by itself then.
 
 What the other has locked already comes back to them after the expiry, if they keep their `run` going.
 
@@ -356,15 +353,19 @@ Keep `run` going. It takes yours back once the time has come, and `status` says 
 
 ### A lost directory
 
-The disk is gone, or the directory was deleted. **If it still exists somewhere, use that one, and nothing else of this section.** If your `run` still goes on without it, stop it: it can do nothing more.
+The disk is gone, or the directory was deleted. **If it still exists somewhere, use that one, and nothing else of this section.** If your `run` still goes on without it, stop it, with `kill $(cat bob.pid)` or `alice.pid`: it can do nothing more.
 
 **Alice must never make a new offer from a copy,** to go on or to begin anew. Bob may know `t`, and then the new one is his for nothing.
 
-Work with a second copy, and leave the first one as it is. It has to be the copy of this swap, and there must be no `bob-copy` yet, or `alice-copy` for Alice:
+Work with a second copy, and leave the first one as it is. Take the copy of **this** swap, here the third. Alice calls hers `alice-copy`:
 
 ```sh
-[ -e bob-copy ] && echo "STOP: move the old bob-copy away first" || cp -Rp /path/on/another/disk/swap-1-bob bob-copy
+ptlc-swap backup --dir /path/on/another/disk/swap-3-bob --to bob-copy
 ```
+
+If it says that no swap has begun there, this copy has only the keys. It will do too: `cp -Rp` it, to a name that is not there yet.
+
+**Do not ask `status` of a copy.** It knows only what had happened when the copy was made, and says `not funded` although your funds are locked. Ask the chain: `ptlc-swap balance --dir bob-copy --rpc http://127.0.0.1:35997`.
 
 #### You are Bob
 
@@ -386,8 +387,15 @@ Work with a second copy, and leave the first one as it is. It has to be the copy
 
    With a copy that has only the keys, the number can also differ in the right one: Alice has sent a second offer since, and `run` may be unable to answer her. Start it all the same: it takes yours back if she does not.
 
-2. **Start `run` from the copy** with the options that you had, and keep it going. If it says that it waits for a message from Alice, ask her to keep her `run` going.
-3. **At the end, look at your account.** `run` may name the end wrongly.
+2. **Start `run` from the copy** with the options that you had, and keep it going. For bitcoin, that includes the three of the Bitcoin node:
+
+   ```sh
+   nohup ptlc-swap run --dir bob-copy --rpc http://127.0.0.1:35997 --mailbox mail >> bob.log 2>&1 &
+   echo $! > bob.pid
+   ```
+
+   If it says that it waits for a message from Alice, ask her to keep her `run` going.
+3. **At the end, look at your account** with `balance`, as above, and for bitcoin at your wallet: `btc -rpcwallet=bob getbalances`. `run` may name the end wrongly.
 
 If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, use `reclaim` before you let the swap go, as [Alice does](#you-are-alice-and-gave-tokens): it shows whether the account has anything locked after all.
 
@@ -401,7 +409,9 @@ ptlc-swap reclaim --dir alice-copy --rpc http://127.0.0.1:35997
 
 - **It finds what you have locked,** and says how much that is. If the copy has only the keys and the account has locked more than once, it lists the entries, and you name one with `--entry`. Never name one that another swap still needs.
 - **It waits** for the expiry, and then until the account has the tokens. If it is stopped, start it again, also much later: nothing is lost by that.
-- **If it finds nothing,** and you had locked, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account, and any wallet with its seed can receive them.
+- **It is done** when it says `the account has the tokens of the entry back`. `balance` shows them about a minute earlier.
+- **If it says that this may be the wrong copy,** it is that of another swap. Nothing is gone: take the right one.
+- **If it finds nothing at all,** and you had locked, ask another node too, with `--rpc`. If that finds nothing either, Bob has taken it, after your Unlock. Then his tokens are on their way to your account: `ptlc-swap receive --dir alice-copy --rpc http://127.0.0.1:35997` receives them.
 
 #### You are Alice, and gave bitcoin
 
@@ -413,7 +423,7 @@ ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin
 
 - **If the copy has only the keys,** add the files of your offer: `--terms terms.json --peer bob.card`.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
-- **If you had unlocked Bob's tokens already,** they are on their way to your account, whatever becomes of the bitcoin. Any wallet with its seed can receive them.
+- **If you had unlocked Bob's tokens already,** they are on their way to your account, whatever becomes of the bitcoin. `receive` takes them in, as above.
 - **If the bitcoin is spent,** Bob has taken it, or an earlier refund of yours.
 - **After it,** `status` still says that funds are at stake, since it asks no node. Look at your wallet, and do not start `run` again.
 
