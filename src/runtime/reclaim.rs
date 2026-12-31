@@ -213,7 +213,7 @@ pub fn reclaim_by_hand(
 /// A payment of the contract that [`receive_by_hand`] has received.
 #[derive(Clone, Copy, Debug)]
 pub struct Payment {
-    payout: Hash,
+    pub payout: Hash,
     /// The account's call that it was for, if that is among its last blocks.
     call: Option<Hash>,
 }
@@ -361,11 +361,16 @@ pub struct Open {
 /// What this block locks in the contract, if it is a Create. An Unlock and a Reclaim
 /// send nothing.
 pub(super) fn locks(block: &ObservedBlock) -> Option<(u128, TokenStandard)> {
+    let is_call = json(block)?["toAddress"] == encode::address(&PTLC_CONTRACT).as_str();
+    sent_in(block).filter(|_| is_call)
+}
+
+/// What this block sends, if that is something.
+pub fn sent_in(block: &ObservedBlock) -> Option<(u128, TokenStandard)> {
     let shown = json(block)?;
     let amount = shown["amount"].as_str()?.parse().ok()?;
     let token = shown["tokenStandard"].as_str().and_then(token_standard)?;
-    let is_call = shown["toAddress"] == encode::address(&PTLC_CONTRACT).as_str();
-    (is_call && amount > 0).then_some((amount, token))
+    (amount > 0).then_some((amount, token))
 }
 
 /// The entries of the account of `keys` that are still open, the newest first, as

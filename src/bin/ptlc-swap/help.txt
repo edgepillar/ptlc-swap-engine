@@ -33,6 +33,9 @@ session directory.
   status
       Say where the session stands, what comes next and until when. This also
       works while run goes on.
+  agreement
+      Print the agreement again, as offer or accept did. Keep it, or give it to
+      the other party: if that one has only its keys left, refund needs it.
   backup --to DIR
       Copy the session directory to the new directory DIR, for the case that it
       is lost. Do that right after offer or accept, and before run.
@@ -42,13 +45,16 @@ session directory.
   recheck NODES
       After a swap: check that what it relied on is still on both chains.
   refund --bitcoin-rpc URL --bitcoin-cookie FILE [--bitcoin-wallet NAME]
-         [--funding TXID] [--terms AGREEMENT] [--fee-sat N]
+         [--funding TXID] [--terms AGREEMENT] [--to ADDRESS] [--fee-sat N]
       Alice, v1b: take the bitcoin back by hand once the refund is valid. It
       takes run's own funding, or else what the wallet has paid, or TXID. That
       one is needed after her wallet replaced the funding, for example with
       bumpfee, and run says which it is. A directory without a journal needs
       the agreement too, which offer and accept have printed: Bob has it as
-      well. Or give the files of the offer, --terms TERMS --peer BOB_CARD.
+      well. Or give the files of the offer, --terms TERMS --peer BOB_CARD. It
+      goes to the address that keygen had, if the wallet says that it has that,
+      or to ADDRESS (P2TR), for example if the wallet of the first is lost.
+      Never start run again after a refund to another ADDRESS.
   reclaim --rpc URL [--entry ID]
       Take the tokens of a NoM entry back by hand: wait until it has expired,
       and stay until the account has them. It finds what the account has

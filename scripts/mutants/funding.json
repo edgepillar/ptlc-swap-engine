@@ -219,6 +219,42 @@
    "file": "src/btc.rs",
    "old": "                    since(*says_free.get_or_insert_with(clock)) < LATE_LOCK\n",
    "new": "                    let _ = says_free.get_or_insert_with(clock);\n                    true\n"
+  },
+  {
+   "id": "FU39 a refund to an address that her wallet does not have",
+   "file": "src/runtime/funding.rs",
+   "old": "            Ok(Some(false)) => return Err(RefundError::Elsewhere(address)),\n",
+   "new": "            Ok(Some(false)) => {}\n"
+  },
+  {
+   "id": "FU40 an address that she has chosen refused",
+   "file": "src/runtime/funding.rs",
+   "old": "    if !chosen {\n        match node.wallet_has",
+   "new": "    {\n        match node.wallet_has"
+  },
+  {
+   "id": "FU41 a refund that does not go where she says",
+   "file": "src/runtime/funding.rs",
+   "old": "    if let Some(key) = to {\n",
+   "new": "    if let Some(key) = to.filter(|_| false) {\n"
+  },
+  {
+   "id": "FU42 a wallet without an answer taken for a yes",
+   "file": "src/runtime/funding.rs",
+   "old": "            Err(error) => return Err(RefundError::Unsure(address, Some(error))),\n",
+   "new": "            Err(_) => {}\n"
+  },
+  {
+   "id": "FU43 an error with another address than that of the swap",
+   "file": "src/runtime/funding.rs",
+   "old": "RefundError::NoFunding(address)",
+   "new": "RefundError::NoFunding(String::new())"
+  },
+  {
+   "id": "FU44 no wallet named taken for a yes",
+   "file": "src/runtime/funding.rs",
+   "old": "            Ok(None) => return Err(RefundError::Unsure(address, None)),\n",
+   "new": "            Ok(None) => {}\n"
   }
  ]
 }

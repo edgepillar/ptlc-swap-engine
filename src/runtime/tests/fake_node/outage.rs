@@ -33,7 +33,7 @@ pub(super) struct Swap {
     pub(super) agreement: BitcoinAgreement,
     pub(super) folders: [std::path::PathBuf; 2],
     mail: std::path::PathBuf,
-    cookie: std::path::PathBuf,
+    pub(super) cookie: std::path::PathBuf,
     pub(super) node: Arc<Mutex<Node>>,
     url: String,
     answers: Arc<Mutex<HashMap<&'static str, Value>>>,

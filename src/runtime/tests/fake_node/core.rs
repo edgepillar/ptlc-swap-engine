@@ -155,6 +155,8 @@ pub(crate) struct Core {
     pub(crate) unlocked_until: Option<i64>,
     /// Whether the node has loaded the wallet, and whether it can.
     pub(crate) loaded: bool,
+    /// Whether it has the address of its party's claim or refund.
+    pub(crate) has_address: bool,
     pub(crate) wallet_file: bool,
     /// Whether the wallet has an active P2TR descriptor for change.
     pub(crate) change: Option<String>,
@@ -221,6 +223,7 @@ impl Core {
             in_a_leaf: false,
             unlocked_until: None,
             loaded: true,
+            has_address: true,
             wallet_file: true,
             change: Some(p2tr_address(agreement)),
             spender_index: None,
@@ -752,6 +755,7 @@ impl Core {
             "fundrawtransaction",
             "lockunspent",
             "gettransaction",
+            "getaddressinfo",
             "listtransactions",
         ];
         if wallet.contains(&method) && !self.loaded {
@@ -907,6 +911,7 @@ impl Core {
             }
             "signrawtransactionwithwallet" => wallet_signed(&params[0]),
             "createrawtransaction" => json!("00"),
+            "getaddressinfo" => json!({"address": text(0), "ismine": self.has_address}),
             "fundrawtransaction" => {
                 thread::sleep(self.wallet_takes);
                 let funding = self.wallet_funding.clone().unwrap();

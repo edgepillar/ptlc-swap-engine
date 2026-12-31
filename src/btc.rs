@@ -705,6 +705,17 @@ impl BitcoinClient {
         Ok(payments)
     }
 
+    /// Whether the wallet has the key of `address`, or watches it. `None` if this client
+    /// names no wallet.
+    pub fn wallet_has(&self, address: &str) -> Result<Option<bool>, BitcoinRpcError> {
+        if self.wallet.is_none() {
+            return Ok(None);
+        }
+        let info = self.wallet_call("getaddressinfo", json!([address]))?;
+        let is_mine = info["ismine"].as_bool();
+        is_mine.map(Some).ok_or(BitcoinRpcError::Response)
+    }
+
     /// The transactions that spend the coins of the wallet's transaction
     /// `txid` in its place, with their bytes, as far as the wallet has them.
     pub fn wallet_replacements(

@@ -13,9 +13,10 @@ use super::{
 use crate::{
     runtime::{
         bump::Bump,
-        funding::{RefundError, refund_by_hand},
+        funding::{RefundError, funding_address, output_address, refund_by_hand},
+        keystore::BitcoinOutput,
     },
-    session::{tests::bitcoin_swap::bitcoin_agreement, v1b},
+    session::{agreement::BitcoinNetwork, tests::bitcoin_swap::bitcoin_agreement, v1b},
 };
 
 /// Alice on the model node, once Bob has accepted her offer.
@@ -122,7 +123,7 @@ fn by_hand(
     let keys = Keystore::open(folder).unwrap();
     let funding = funding.map(Txid::to_byte_array);
     let session = journal.session();
-    refund_by_hand(session, &keys, &swap.bitcoin(), funding, fee).map(Txid::from_byte_array)
+    refund_by_hand(session, &keys, &swap.bitcoin(), funding, fee, None).map(Txid::from_byte_array)
 }
 
 /// The wallet locks the coins that it chooses. A funding that fails gives
@@ -448,7 +449,12 @@ fn a_locked_wallet_hides_no_replacement() {
 fn a_refund_by_hand_takes_the_session_s_own_funding() {
     let mut alice = Funder::new(|_| ());
     let nothing = alice.refund(None, None).unwrap_err();
-    assert!(matches!(nothing, RefundError::NoFunding), "{nothing}");
+    // It names the address that a node can look for by itself.
+    let address = funding_address(&alice.swap.agreement).unwrap();
+    assert!(
+        matches!(&nothing, RefundError::NoFunding(to) if *to == address),
+        "{nothing}"
+    );
     alice.round(0).unwrap();
     let at = alice.at;
     alice.core().mine(at + 60);
@@ -498,7 +504,7 @@ fn a_refund_by_hand_works_from_a_damaged_journal() {
         let session = SessionJournal::beginning(&folder).unwrap();
         let keys = Keystore::open(&folder).unwrap();
         let node = alice.swap.bitcoin();
-        let refund = |funding| refund_by_hand(&session, &keys, &node, funding, None);
+        let refund = |funding| refund_by_hand(&session, &keys, &node, funding, None, None);
         // Her journal names it no more in the second case, and her wallet does.
         assert_eq!(session.bitcoin_funding().is_none(), named);
         refund(None).unwrap();
@@ -590,6 +596,88 @@ fn a_refund_by_hand_takes_every_payment_of_her_wallet() {
         matches!(nothing, RefundError::NotUnspent(txid) if txid == newest),
         "{nothing}"
     );
+}
+
+/// Her disk is gone, and with it her wallet and the address that she gave `keygen`. A
+/// refund to that address would be lost too. So a wallet that does not have it stops the
+/// refund, before the time for it has come, and she names an address that she has.
+#[test]
+fn a_refund_by_hand_does_not_go_to_a_lost_wallet() {
+    let mut alice = Funder::new(|_| ());
+    alice.round(0).unwrap();
+    let at = alice.at;
+    alice.core().mine(at + 60);
+    alice.alice = None;
+    let folder = alice.swap.folders[Role::Alice as usize].clone();
+    let keys = Keystore::open(&folder).unwrap();
+    let node = alice.swap.bitcoin();
+    let refund = |to: Option<[u8; 32]>| {
+        let journal = SessionJournal::open(&folder).unwrap();
+        let refund = refund_by_hand(journal.session(), &keys, &node, None, None, to)?;
+        Ok(Txid::from_byte_array(refund))
+    };
+    let agreed = alice.swap.agreement.bitcoin.alice_output_key;
+    let output = |key| BitcoinOutput {
+        network: BitcoinNetwork::Regtest,
+        key,
+    };
+    let is_early = |result: Result<Txid, RefundError>| {
+        assert!(
+            matches!(result, Err(RefundError::TooEarly(..))),
+            "{result:?}"
+        );
+    };
+    is_early(refund(None));
+    alice.core().has_address = false;
+    let other = [7; 32];
+    is_early(refund(Some(other)));
+    for is_time in [false, true] {
+        if is_time {
+            alice.pass_the_locktime();
+        }
+        let refused: Result<Txid, RefundError> = refund(None);
+        let address = output_address(&output(agreed)).unwrap();
+        assert!(
+            matches!(&refused, Err(RefundError::Elsewhere(to)) if *to == address),
+            "{refused:?}"
+        );
+        assert!(alice.core().mempool.is_empty());
+    }
+    // The same address, if she names it: its wallet may be another one of hers.
+    for key in [agreed, other] {
+        let refund = refund(Some(key)).unwrap();
+        let mut core = alice.core();
+        let paid = &core.mempool[&refund].output;
+        assert_eq!(paid.len(), 1);
+        assert_eq!(
+            paid[0].script_pubkey.as_bytes(),
+            [&[0x51, 32], &key[..]].concat()
+        );
+        core.mempool.clear();
+    }
+    // A wallet that is not there says nothing, and so does nobody if she names none. It
+    // may be a slip in the name of the new one, so that is no yes.
+    (alice.core().loaded, alice.core().wallet_file) = (false, false);
+    let address = output_address(&output(agreed)).unwrap();
+    let silent = refund(None);
+    assert!(
+        matches!(&silent, Err(RefundError::Unsure(to, Some(_))) if *to == address),
+        "{silent:?}"
+    );
+    let journal = SessionJournal::open(&folder).unwrap();
+    let unnamed = BitcoinClient::new(&alice.swap.bitcoin_url, &alice.swap.cookie, None).unwrap();
+    let by_nobody = |to| refund_by_hand(journal.session(), &keys, &unnamed, None, None, to);
+    let nobody = by_nobody(None);
+    assert!(
+        matches!(&nobody, Err(RefundError::Unsure(to, None)) if *to == address),
+        "{nobody:?}"
+    );
+    assert!(alice.core().mempool.is_empty());
+    // She can always say it herself.
+    by_nobody(Some(agreed)).unwrap();
+    alice.core().mempool.clear();
+    drop(journal);
+    refund(Some(agreed)).unwrap();
 }
 
 #[test]

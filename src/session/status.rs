@@ -328,28 +328,46 @@ fn bound(time: &Time, now: i64) -> String {
     }
 }
 
-/// What a party reads of a session that is a loss ([`Summary::is_loss`]).
-pub const LOSS: &str = "the peer took what this party had locked, and this party did not take the \
-                        peer's leg. If someone else unlocked that for it, the payout is in its \
-                        account";
+/// What a party reads of a session that is a loss ([`Summary::is_loss`]). A session does not
+/// learn of a refund by hand, and takes it for a claim of Bob's.
+pub fn loss(terms: &Terms, role: Role) -> String {
+    let by_hand = match (terms, role) {
+        (Terms::V1b(_), Role::Alice) => {
+            ". If you have taken the bitcoin back yourself with `ptlc-swap refund`, this is no loss: \
+             look at your wallet"
+        }
+        _ => "",
+    };
+    format!(
+        "the peer took what this party had locked, and this party did not take the peer's leg. If \
+         someone else unlocked that for it, the payout is in its account{by_hand}"
+    )
+}
+
+/// What this directory cannot say if it is a copy from before its party's lock. It then
+/// reads as if nothing were locked, and in the end as if the swap were over.
+fn if_a_copy(session: &Session) -> String {
+    // No NoM node knows of her bitcoin.
+    let ask = match (session.terms(), session.role()) {
+        (Terms::V1b(_), Role::Alice) => {
+            "look into your bitcoin wallet for what it has paid, which `ptlc-swap refund` takes \
+             back with the keys of this copy, from the locktime on and unless Bob has taken it,"
+        }
+        _ => "ask `ptlc-swap balance`,",
+    };
+    format!(
+        "But a copy knows only what had happened when it was made: if you have lost the \
+         directory, {ask} and start nothing yet"
+    )
+}
 
 /// What it means that no process runs the session, whose next steps are bound by
 /// `times`. Whoever looks may think that a stopped program does no harm.
 fn stopped(session: &Session, at_stake: bool, times: &[Time], now: i64) -> String {
     if !at_stake {
-        // No NoM node knows of her bitcoin.
-        let ask = match (session.terms(), session.role()) {
-            (Terms::V1b(_), Role::Alice) => {
-                "look into your bitcoin wallet for what it has paid, which `ptlc-swap refund` \
-                 takes back with the keys of this copy, from the locktime on and unless Bob has \
-                 taken it,"
-            }
-            _ => "ask `ptlc-swap balance`,",
-        };
         return format!(
-            "no process holds this session: nothing goes on until `run` starts. But a copy knows \
-             only what had happened when it was made: if you have lost the directory, {ask} and \
-             start nothing yet"
+            "no process holds this session: nothing goes on until `run` starts. {}",
+            if_a_copy(session)
         );
     }
     let ends = |time: &&Time| matches!(time.bound, Bound::ConfirmedBefore | Bound::BeforeRefund);
@@ -388,10 +406,16 @@ pub fn report(view: &SessionView, now: i64) -> String {
                 stopped(&session, locked, &times, now)
             ));
         }
+        (false, true) if !locked => lines.push(format!(
+            "  run:  nothing is left to do, and this directory knows of nothing that you have \
+             locked. {}",
+            if_a_copy(&session)
+        )),
         (false, true) => {}
     }
     if summary.is_loss(session.role()) {
-        lines.push(format!("  loss: {LOSS}"));
+        let loss = loss(&session.terms(), session.role());
+        lines.push(format!("  loss: {loss}"));
     }
     let next = actions.iter().filter_map(|action| step(action, &actions));
     lines.extend(next.map(|step| format!("  next: {step}")));

@@ -542,8 +542,8 @@
   {
    "id": "RY92 a Reclaim shown as something locked",
    "file": "src/runtime/reclaim.rs",
-   "old": "    (is_call && amount > 0).then_some((amount, token))",
-   "new": "    is_call.then_some((amount, token))"
+   "old": "    (amount > 0).then_some((amount, token))\n",
+   "new": "    Some((amount, token))\n"
   },
   {
    "id": "RY93 nothing to have once the entry has left the contract",
@@ -566,7 +566,7 @@
   {
    "id": "RY96 a funding that only the wallet knows left out",
    "file": "src/runtime/funding.rs",
-   "old": "    for txid in node.wallet_payments(&funding_address(&agreement)?)? {\n",
+   "old": "    for txid in node.wallet_payments(&address)? {\n",
    "new": "    for txid in Vec::<Hash>::new() {\n"
   },
   {
@@ -608,8 +608,8 @@
   {
    "id": "RY103 a payment elsewhere taken for a lock",
    "file": "src/runtime/reclaim.rs",
-   "old": "    (is_call && amount > 0).then_some((amount, token))",
-   "new": "    (amount > 0).then_some((amount, token))"
+   "old": "    sent_in(block).filter(|_| is_call)\n",
+   "new": "    sent_in(block).filter(|_| is_call || true)\n"
   },
   {
    "id": "RY104 a payment of somebody else taken in",

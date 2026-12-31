@@ -177,14 +177,32 @@
   {
    "id": "ST29 an Alice who locked bitcoin sent to a balance without it",
    "file": "src/session/status.rs",
-   "old": "            (Terms::V1b(_), Role::Alice) => {\n                \"look into",
-   "new": "            (Terms::V1b(_), Role::Bob) => {\n                \"look into"
+   "old": "        (Terms::V1b(_), Role::Alice) => {\n            \"look into",
+   "new": "        (Terms::V1b(_), Role::Bob) => {\n            \"look into"
   },
   {
    "id": "ST30 a Bob who does not see what paid him",
    "file": "src/session/status.rs",
    "old": "    let funding = session.bitcoin_claim().map(|claim| claim.funding);\n",
    "new": "    let funding = session.bitcoin_funding();\n"
+  },
+  {
+   "id": "ST31 a copy that says without a warning that the swap is over",
+   "file": "src/session/status.rs",
+   "old": "        (false, true) if !locked => lines.push(",
+   "new": "        (false, true) if false => lines.push("
+  },
+  {
+   "id": "ST32 a swap that is over told as one without a lock",
+   "file": "src/session/status.rs",
+   "old": "        (false, true) if !locked => lines.push(",
+   "new": "        (false, true) if true => lines.push("
+  },
+  {
+   "id": "ST33 a refund by hand told as a loss to her",
+   "file": "src/session/status.rs",
+   "old": "        (Terms::V1b(_), Role::Alice) => {\n            \". If you have",
+   "new": "        (Terms::V1b(_), Role::Alice) if false => {\n            \". If you have"
   }
  ]
 }
