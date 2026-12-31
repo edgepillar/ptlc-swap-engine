@@ -355,8 +355,10 @@ fn a_payment_that_a_reorganization_drops_is_not_received() {
             }
             let party = has_only_keys(run, Role::Bob);
             let had = party.change();
-            let mut taken = Vec::new();
+            let (mut taken, mut steps) = (Vec::new(), 0);
             let is_done = loop {
+                assert!(steps < 100, "{start} {taken:?}");
+                steps += 1;
                 let now = party.run.world.borrow().now() / 1_000;
                 match receive_by_hand(None, &party.keys, &party.node, now, &mut taken) {
                     Ok(Step::Done) => break true,
