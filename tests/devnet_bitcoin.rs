@@ -931,6 +931,7 @@ fn alice_takes_back_a_funding_that_her_wallet_replaced() {
             &wallet,
             Some(new.to_byte_array()),
             None,
+            None,
         )
     };
     let refund = loop {

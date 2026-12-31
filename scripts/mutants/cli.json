@@ -168,8 +168,8 @@
   {
    "id": "C28 a loss that ends like a success",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "    match loss {\n",
-   "new": "    match false && loss {\n"
+   "old": "        true => Err(format!(\"the swap is over, and {}\", loss(terms, role))),\n",
+   "new": "        true => Ok(println!(\"the swap is over, and {}\", loss(terms, role))),\n"
   },
   {
    "id": "C29 limits for bitcoin without a network",
@@ -420,8 +420,8 @@
   {
    "id": "C70 an agreement of other keys that a refund goes by",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "        Some(terms) if names_card(&terms, Role::Alice, &keys.card()) => Ok((terms, true)),\n",
-   "new": "        Some(terms) if keys.role() == Role::Alice => Ok((terms, true)),\n"
+   "old": "    if !names_card(&terms, Role::Alice, &keys.card()) {\n        return Err(format!(\n            \"{name}: this is agreement",
+   "new": "    if keys.role() != Role::Alice {\n        return Err(format!(\n            \"{name}: this is agreement"
   },
   {
    "id": "C71 an agreement with the number of another one",
@@ -432,8 +432,8 @@
   {
    "id": "C72 a refund that pays the fee in Bob's file",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "            true => fee_sat.or(Some(FEE_SAT)),\n",
-   "new": "            true => fee_sat,\n"
+   "old": "            _ => fee_sat.or(Some(FEE_SAT)),\n",
+   "new": "            _ => fee_sat,\n"
   },
   {
    "id": "C73 a Bob whose answer may be gone not told of it",
@@ -444,14 +444,116 @@
   {
    "id": "C74 a wallet without its history that she does not hear of",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "        (RefundError::NoFunding, _) => {\n",
-   "new": "        (RefundError::NoFunding, _) if false => {\n"
+   "old": "        RefundError::NoFunding(address) => {\n",
+   "new": "        RefundError::NoFunding(address) if address.is_empty() => {\n"
   },
   {
    "id": "C75 a wrong file that nobody doubts",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "        (RefundError::NotThisSwap(_), true) => {\n",
-   "new": "        (RefundError::NotThisSwap(_), true) if false => {\n"
+   "old": "        RefundError::NotThisSwap(_) => match files {\n",
+   "new": "        RefundError::NotThisSwap(_) => match files.filter(|_| false) {\n"
+  },
+  {
+   "id": "C76 an agreement that is not enough without a card",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        options.requires(\"peer\", \"terms\")?;\n",
+   "new": "        options.requires(\"terms\", \"peer\")?;\n        options.requires(\"peer\", \"terms\")?;\n"
+  },
+  {
+   "id": "C77 a card that says nothing without the terms",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        options.requires(\"peer\", \"terms\")?;\n",
+   "new": ""
+  },
+  {
+   "id": "C78 a refund to an address of another network",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "to.filter(|to| to.network != network)",
+   "new": "to.filter(|_| false)"
+  },
+  {
+   "id": "C79 a card of another swap beside the agreement",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        if !names_card(&terms, Role::Bob, &bob) {\n",
+   "new": "        if false {\n"
+  },
+  {
+   "id": "C80 the terms of an offer taken for enough",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        HerFile::Offer if options.0.contains_key(\"peer\") => {\n",
+   "new": "        HerFile::Offer if true => {\n"
+  },
+  {
+   "id": "C81 a Bob with a swap who waits for an offer",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    if keys.role() == Role::Bob && directory.join(SessionJournal::NAME).exists() {\n",
+   "new": "    if false {\n"
+  },
+  {
+   "id": "C82 no agreement out of a damaged journal",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        Err(JournalError::Invalid | JournalError::OtherVersion) => {\n            SessionJournal::beginning(directory)",
+   "new": "        Err(JournalError::OtherVersion) => {\n            SessionJournal::beginning(directory)"
+  },
+  {
+   "id": "C83 an emptied file that nobody mentions",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    match SessionJournal::view(directory) {\n        Ok(_) => format!(\n",
+   "new": "    match SessionJournal::view(&directory.join(\"none\")) {\n        Ok(_) => format!(\n"
+  },
+  {
+   "id": "C84 a spent output without a word of Bob's tokens",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "                false => tokens.to_owned(),\n",
+   "new": "                false => return error.to_string(),\n"
+  },
+  {
+   "id": "C85 a refund too early that lets her wait with her tokens too",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "        RefundError::TooEarly(..) if !knows => {\n",
+   "new": "        RefundError::TooEarly(..) if knows => {\n"
+  },
+  {
+   "id": "C86 a refund that names the address it does not go to",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    let output = to.unwrap_or(BitcoinOutput {\n",
+   "new": "    let output = to.filter(|_| false).unwrap_or(BitcoinOutput {\n"
+  },
+  {
+   "id": "C87 a refund to an address that her wallet does not have, without a word",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    match (chosen, has_it) {\n",
+   "new": "    match (chosen, has_it.or(Some(true))) {\n"
+  },
+  {
+   "id": "C88 an offer typed again that talks of its terms",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    if directory.join(SessionJournal::NAME).exists() {\n        return Err(has_a_swap(&directory));\n    }\n    let terms = her_terms",
+   "new": "    let terms = her_terms"
+  },
+  {
+   "id": "C89 a run that does not know where the bitcoin has gone",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "    elsewhere::may_run(&directory)?;\n",
+   "new": ""
+  },
+  {
+   "id": "C90 a status that calls for run after that",
+   "file": "src/bin/ptlc-swap/elsewhere.rs",
+   "old": "    lines.retain(|line| !line.starts_with(\"  run:  \"));\n",
+   "new": ""
+  },
+  {
+   "id": "C91 a mark that nobody can read taken for none",
+   "file": "src/bin/ptlc-swap/elsewhere.rs",
+   "old": "        Err(_) => Some(\"another address\".to_owned()),\n",
+   "new": "        Err(_) => None,\n"
+  },
+  {
+   "id": "C92 a funding that her wallet replaced told as spent by Bob",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "            match knows {\n                true => format!(\"{tokens}. {replaced}\"),\n",
+   "new": "            match false {\n                true => format!(\"{tokens}. {replaced}\"),\n"
   }
  ]
 }

@@ -64,6 +64,7 @@
 mod backup;
 mod balance;
 mod deal;
+mod elsewhere;
 mod words;
 
 use std::{
@@ -96,14 +97,16 @@ use ptlc_swap_engine::{
         adopt::{self, AdoptError, adopt},
         bump::Bump,
         devnet,
-        funding::{RefundError, refund_by_hand},
+        funding::{RefundError, output_address, refund_by_hand},
         holdings::{holdings, left_behind},
         keystore::{
             BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
             read_seed,
         },
         mailbox::{Mailbox, Transport},
-        reclaim::{Open, ReclaimError, Step, open_entries, receive_by_hand, reclaim_by_hand},
+        reclaim::{
+            Open, ReclaimError, Step, open_entries, receive_by_hand, reclaim_by_hand, sent_in,
+        },
         spread,
         tcp::TcpTransport,
     },
@@ -116,7 +119,7 @@ use ptlc_swap_engine::{
         expectation::{Expectation, Mismatch},
         journal::{JournalError, SessionJournal},
         message::Body,
-        status::{LOSS, away, report, utc},
+        status::{away, loss, report, utc},
     },
     text::one_line,
 };
@@ -193,6 +196,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             TRANSPORT,
         ],
         "status" => &[&["dir"]],
+        "agreement" => &[&["dir"]],
         "backup" => &[&["dir", "to"]],
         "balance" => &[&["dir", "address", "passphrase-file"], NOM_NODE],
         "recheck" => &[&["dir"], NOM_NODE, BITCOIN_NODE],
@@ -200,6 +204,7 @@ fn options_of(command: &str) -> Option<&'static [&'static [&'static str]]> {
             &[
                 "dir",
                 "funding",
+                "to",
                 "fee-sat",
                 "terms",
                 "peer",
@@ -396,7 +401,7 @@ fn keygen(options: &Options) -> Result<(), Failure> {
     let output = options
         .0
         .get("bitcoin-address")
-        .map(|address| bitcoin_output(address))
+        .map(|address| bitcoin_output("bitcoin-address", address))
         .transpose()?;
     let passphrase = passphrase(options)?;
     if passphrase
@@ -439,19 +444,23 @@ fn card(options: &Options) -> Result<(), Failure> {
 /// The P2TR output key of an address, and the accepted network it is for.
 /// Signet shares its address encoding, `tb1p...`, with Bitcoin's other test
 /// chains, so an address of one of those is taken for a signet address.
-fn bitcoin_output(address: &str) -> Result<BitcoinOutput, Failure> {
-    let refused = "--bitcoin-address needs a P2TR address on an accepted network: \
-                   regtest (bcrt1p...) or signet (tb1p...)";
+fn bitcoin_output(name: &str, address: &str) -> Result<BitcoinOutput, Failure> {
+    let refused = || {
+        format!(
+            "--{name} needs a P2TR address on an accepted network: regtest (bcrt1p...) or signet \
+             (tb1p...)"
+        )
+    };
     let address = address
         .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
-        .map_err(|_| refused)?;
+        .map_err(|_| refused())?;
     let network = BitcoinNetwork::ALL
         .into_iter()
         .find(|network| address.is_valid_for_network(network.network()))
-        .ok_or(refused)?;
+        .ok_or_else(refused)?;
     let script = address.assume_checked().script_pubkey();
     if !script.is_p2tr() {
-        return Err(refused.into());
+        return Err(refused());
     }
     Ok(BitcoinOutput {
         network,
@@ -651,8 +660,9 @@ fn offer_once(directory: &Path) -> Result<(), Failure> {
     match new.write(true).create_new(true).mode(0o600).open(&mark) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(format!(
-            "the keys in {} have been in an offer. {ONE_SWAP}",
-            directory.display()
+            "the keys in {} have been in an offer. {}",
+            directory.display(),
+            one_swap(directory)
         )),
         Err(error) => Err(fail("session directory", error)),
     }
@@ -662,6 +672,24 @@ const ONE_SWAP: &str = "Never use its keys for another one: the peer of the firs
                         you lock. Make a new directory with `keygen`. To go on with that swap, \
                         start `run`, or see \"A lost directory\" in docs/DEVNET_SWAP.md if the \
                         journal is gone";
+
+/// The same for this directory. Whoever has typed the command again has emptied the file that
+/// took its output the first time, and the other party may need that file one day.
+fn one_swap(directory: &Path) -> String {
+    match SessionJournal::view(directory) {
+        Ok(_) => format!(
+            "{ONE_SWAP}. If this command has just emptied the file of the agreement, `ptlc-swap \
+             agreement --dir {}` prints it again",
+            directory.display()
+        ),
+        Err(_) => ONE_SWAP.to_owned(),
+    }
+}
+
+fn has_a_swap(directory: &Path) -> Failure {
+    let name = directory.display();
+    format!("{name} has a swap already. {}", one_swap(directory))
+}
 
 /// An agreement as a party keeps it, with the number by which it is known.
 #[derive(Serialize)]
@@ -684,7 +712,7 @@ fn begin(directory: &Path, role: Role, terms: Terms) -> Result<(), Failure> {
     let agreement = in_full(&terms);
     let journal = SessionJournal::create(directory, role, terms).map_err(|error| match error {
         JournalError::Storage(error) if error.kind() == ErrorKind::AlreadyExists => {
-            format!("{} has a swap already. {ONE_SWAP}", directory.display())
+            has_a_swap(directory)
         }
         error => fail("journal", error),
     })?;
@@ -697,6 +725,10 @@ fn begin(directory: &Path, role: Role, terms: Terms) -> Result<(), Failure> {
 fn offer(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
+    // Before anything about terms that may be too old by now.
+    if directory.join(SessionJournal::NAME).exists() {
+        return Err(has_a_swap(&directory));
+    }
     let terms = her_terms(options, &keys)?;
     terms
         .validate_new()
@@ -746,21 +778,35 @@ fn names_card(terms: &Terms, role: Role, card: &Card) -> bool {
     is_party && has_point && has_keys
 }
 
-/// An agreement as [`in_full`] writes it, which either party can keep in a file, or
-/// `None` if `path` has something else.
-fn kept_agreement(path: &Path) -> Result<Option<Terms>, Failure> {
-    let mut file: serde_json::Value = read_json(path)?;
+/// What a file for `refund` can have.
+enum HerFile {
+    /// An agreement as [`in_full`] writes it, which either party can keep.
+    Agreement(Box<Terms>),
+    /// The terms of an offer. They are an agreement only with both parties' keys.
+    Offer,
+}
+
+fn her_file(path: &Path) -> Result<HerFile, Failure> {
+    let context = path.display().to_string();
+    let text = fs::read(path).map_err(|error| fail(&context, error))?;
+    let neither = |error: serde_json::Error| {
+        format!(
+            "{context}: this is not an agreement, as `offer` and `accept` print it, and not the \
+             terms of an offer, as `terms` prints them ({})",
+            one_line(&error.to_string())
+        )
+    };
+    let mut file: serde_json::Value = serde_json::from_slice(&text).map_err(neither)?;
     let number = file
         .as_object_mut()
         .and_then(|file| file.remove("agreement"));
     let Some(number) = number else {
-        return Ok(None);
+        serde_json::from_value::<TermsFile>(file).map_err(neither)?;
+        return Ok(HerFile::Offer);
     };
-    let context = path.display().to_string();
-    let terms: Terms = serde_json::from_value(file)
-        .map_err(|error| fail(&context, one_line(&error.to_string())))?;
+    let terms: Terms = serde_json::from_value(file).map_err(neither)?;
     match number == hex(&terms.digest()) {
-        true => Ok(Some(terms)),
+        true => Ok(HerFile::Agreement(Box::new(terms))),
         false => Err(format!(
             "{context}: the number is not that of the agreement below it, so somebody has changed \
              one of them"
@@ -768,19 +814,52 @@ fn kept_agreement(path: &Path) -> Result<Option<Terms>, Failure> {
     }
 }
 
-/// What `refund` goes by without a journal, and whether the file has the agreement with
-/// its number. That file can be from Bob, or from somebody who says so. A refund pays to
-/// the address in it, so all that it has of Alice has to be from her own keys.
-fn her_agreement(options: &Options, keys: &Keystore) -> Result<(Terms, bool), Failure> {
+/// Where `refund` has the agreement from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Source {
+    Journal,
+    /// A file that has it with its number.
+    File,
+    /// The files of her offer.
+    Offer,
+}
+
+/// What `refund` goes by without a journal. A file with the agreement can be from Bob, or
+/// from somebody who says so. A refund pays to the address in it, so all that it has of
+/// Alice has to be from her own keys.
+fn her_agreement(options: &Options, keys: &Keystore) -> Result<(Terms, Source), Failure> {
     let path = options.path("terms")?;
-    match kept_agreement(&path)? {
-        None => Ok((her_terms(options, keys)?, false)),
-        Some(terms) if names_card(&terms, Role::Alice, &keys.card()) => Ok((terms, true)),
-        Some(_) => Err(format!(
-            "{}: this agreement is not one of the keys in --dir",
-            path.display()
-        )),
+    let name = path.display();
+    let terms = match her_file(&path)? {
+        HerFile::Agreement(terms) => *terms,
+        HerFile::Offer if options.0.contains_key("peer") => {
+            return Ok((her_terms(options, keys)?, Source::Offer));
+        }
+        HerFile::Offer => {
+            return Err(format!(
+                "{name}: these are the terms of an offer. They need Bob's card too, as --peer. Or \
+                 give the agreement that `offer` or `accept` has printed: that is enough alone"
+            ));
+        }
+    };
+    if !names_card(&terms, Role::Alice, &keys.card()) {
+        return Err(format!(
+            "{name}: this is agreement {}, and it was made with other keys than those in --dir. One \
+             of the two is of another swap. Nothing is lost by that: look which one, and take \
+             that of the swap that you have lost",
+            hex(&terms.digest())
+        ));
     }
+    if options.0.contains_key("peer") {
+        let bob: Card = read_json(&options.path("peer")?)?;
+        if !names_card(&terms, Role::Bob, &bob) {
+            return Err(format!(
+                "--peer: this card is not in the agreement of {name}, which is enough alone: leave \
+                 --peer out"
+            ));
+        }
+    }
+    Ok((terms, Source::File))
 }
 
 /// Whether an envelope holds an Offer between these two cards.
@@ -801,9 +880,31 @@ fn takes(limits: &Expectation, terms: &Terms, now: i64, locked: bool) -> Result<
     limits.check(terms, at)
 }
 
+/// Print the agreement as `offer` or `accept` did. This also works while `run` goes on, and
+/// from the beginning of a damaged journal.
+fn print_agreement(options: &Options) -> Result<(), Failure> {
+    println!("{}", in_full(&agreement_in(&options.path("dir")?)?));
+    Ok(())
+}
+
+fn agreement_in(directory: &Path) -> Result<Terms, Failure> {
+    let terms = match SessionJournal::view(directory) {
+        Ok(view) => Ok(view.session.terms()),
+        Err(JournalError::Invalid | JournalError::OtherVersion) => {
+            SessionJournal::beginning(directory).map(|session| session.terms())
+        }
+        Err(error) => Err(error),
+    };
+    terms.map_err(|error| unreadable(directory, error))
+}
+
 fn accept(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let keys = open_keys(options, &directory)?;
+    // He would wait for an offer in vain.
+    if keys.role() == Role::Bob && directory.join(SessionJournal::NAME).exists() {
+        return Err(has_a_swap(&directory));
+    }
     let terms = offered(options, &keys, false)?;
     begin(&directory, Role::Bob, terms)
 }
@@ -1357,6 +1458,7 @@ fn stopped(why: &str, at_stake: bool) -> Failure {
 
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
+    elsewhere::may_run(&directory)?;
     let journal =
         SessionJournal::open(&directory).map_err(|error| unreadable(&directory, error))?;
     let keys = open_keys(options, &directory)?;
@@ -1471,7 +1573,7 @@ fn run(options: &Options) -> Result<(), Failure> {
                         );
                         runtime.finish();
                     }
-                    return ended(progress.loss);
+                    return ended(progress.loss, &terms, role);
                 }
             }
             // A node may be restarting, or fused plasma may be recharging;
@@ -1537,9 +1639,9 @@ const WITHOUT_BITCOIN: &str = "a v1b session also needs --bitcoin-rpc and --bitc
 
 /// What `run` ends with. A loss is a failure, also for whoever reads only the
 /// exit status.
-fn ended(loss: bool) -> Result<(), Failure> {
-    match loss {
-        true => Err(format!("the swap is over, and {LOSS}")),
+fn ended(is_loss: bool, terms: &Terms, role: Role) -> Result<(), Failure> {
+    match is_loss {
+        true => Err(format!("the swap is over, and {}", loss(terms, role))),
         false => Ok(()),
     }
 }
@@ -1548,7 +1650,11 @@ fn status(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let view = SessionJournal::view(&directory).map_err(|error| unreadable(&directory, error))?;
     // One write: a reader such as `grep -q` may leave after the first line.
-    print!("{}", report(&view, unix_now()));
+    let report = report(&view, unix_now());
+    match elsewhere::marked(&directory) {
+        Some(address) => print!("{}", elsewhere::told(&report, &address)),
+        None => print!("{report}"),
+    }
     Ok(())
 }
 
@@ -1604,14 +1710,17 @@ fn refund(options: &Options) -> Result<(), Failure> {
         fee.parse::<u64>()
             .map_err(|_| "--fee-sat needs a number of satoshis".to_owned())
     });
-    let (funding, fee_sat) = (funding.transpose()?, fee_sat.transpose()?);
+    let to = options.0.get("to").map(|to| bitcoin_output("to", to));
+    let (funding, fee_sat, to) = (funding.transpose()?, fee_sat.transpose()?, to.transpose()?);
     let Hers {
         kept,
+        from,
         says,
         fee_sat,
     } = what_is_hers(options, &directory, &keys, fee_sat)?;
-    let known = funding.is_some() || kept.session().bitcoin_funding().is_some();
-    if !known && !options.0.contains_key("bitcoin-wallet") {
+    let address = where_it_goes(&kept.session().terms(), to)?;
+    let knows = kept.session().bitcoin_funding().is_some();
+    if !knows && funding.is_none() && !options.0.contains_key("bitcoin-wallet") {
         return Err(
             "this copy does not know the funding: name the wallet that paid it with \
              --bitcoin-wallet, or the transaction with --funding"
@@ -1621,13 +1730,32 @@ fn refund(options: &Options) -> Result<(), Failure> {
     // Also if that fails: with the copy of another swap, the bitcoin of that one is
     // spent, and hers is not.
     show(&mut std::io::stdout(), &says);
-    let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
-        .map_err(|error| no_refund(&error, options.0.contains_key("terms")))?;
+    if let Some(address) = &address {
+        let has_it = to.and_then(|_| node.wallet_has(address).ok().flatten());
+        let goes = goes_to(address, to.is_some(), has_it);
+        show(&mut std::io::stdout(), &goes);
+    }
+    let key = to.map(|to| to.key);
+    let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat, key)
+        .map_err(|error| no_refund(&error, from, knows))?;
     println!(
         "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
         Txid::from_byte_array(refund)
     );
-    if kept.session().bitcoin_funding().is_none() || funding.is_some() {
+    if let Some(address) = address.filter(|_| to.is_some()) {
+        let marked = elsewhere::mark(&directory, &address);
+        println!(
+            "Never start `run` again, also not from a copy: it does not know of this refund, and can \
+             send the bitcoin to the address that you gave `keygen`. Look at your wallet"
+        );
+        marked.map_err(|error| {
+            fail(
+                "the refund has gone out, but the directory cannot note that, so nothing keeps `run` \
+                 from starting",
+                error,
+            )
+        })?;
+    } else if !knows || funding.is_some() {
         println!(
             "`status` and `run` do not know of it, and go on as if the bitcoin were locked: look \
              at your wallet, and leave `run` alone once the refund is confirmed"
@@ -1636,32 +1764,109 @@ fn refund(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Why no refund went out. If no payment to her output was found, the wallet may not be
-/// the one that paid, or have no history. Or the file of the agreement is the wrong one:
-/// whoever sent it may have changed it.
-fn no_refund(error: &RefundError, is_from_file: bool) -> Failure {
-    let file = "the file of --terms is not that of your swap, or somebody has changed it: ask for \
-                the right one, or give the files of your offer";
-    match (error, is_from_file) {
-        (RefundError::NoFunding, _) => {
-            let wallet = "If you know that you had paid, look whether this is the wallet that \
-                          paid, and whether it has scanned the chain, or name the transaction \
-                          with --funding: Bob's `status` shows its id";
-            match is_from_file {
-                true => format!("{error}. {wallet}. If that does not pay this swap either, {file}"),
-                false => format!("{error}. {wallet}"),
+/// The address that a refund goes to: `to`, or the one of her keys. A swap without bitcoin
+/// has none, and `refund_by_hand` says so.
+fn where_it_goes(terms: &Terms, to: Option<BitcoinOutput>) -> Result<Option<String>, Failure> {
+    let Terms::V1b(agreement) = terms else {
+        return Ok(None);
+    };
+    let network = agreement.bitcoin.network;
+    if let Some(other) = to.filter(|to| to.network != network) {
+        return Err(format!(
+            "--to is a {} address, and this swap is on {}",
+            other.network.chain(),
+            network.chain()
+        ));
+    }
+    let output = to.unwrap_or(BitcoinOutput {
+        network,
+        key: agreement.bitcoin.alice_output_key,
+    });
+    let address = output_address(&output).map_err(|error| fail("address", error))?;
+    Ok(Some(address))
+}
+
+/// She reads that before anything is sent, and in time if she tries too early. An address
+/// that she has `chosen` can be in another wallet of hers, or be somebody else's.
+/// `has_it` is what the wallet that she named says, if there is one and it answers.
+fn goes_to(address: &str, chosen: bool, has_it: Option<bool>) -> String {
+    match (chosen, has_it) {
+        (false, _) => format!("A refund goes to {address}, which you gave `keygen`."),
+        (true, Some(true)) => {
+            format!("A refund goes to {address}, as you say. The wallet that you named has it.")
+        }
+        (true, Some(false)) => format!(
+            "A refund goes to {address}, as you say. The wallet that you named does not have this \
+             address: be sure that it is yours."
+        ),
+        (true, None) => format!(
+            "A refund goes to {address}, as you say. No wallet has said that it has this address: be \
+             sure that it is yours."
+        ),
+    }
+}
+
+/// Why no refund went out, and what can help. If no payment to her output was found, the
+/// wallet may not be the one that paid, or have no history. Or the files are not those of
+/// her swap: whoever sent her the agreement may have changed it. And what she may have of
+/// Bob does not wait for any of that.
+fn no_refund(error: &RefundError, from: Source, knows: bool) -> Failure {
+    let files = match from {
+        Source::Journal => None,
+        Source::File => Some(
+            "the file of --terms is not that of your swap, or somebody has changed it: ask for the \
+             right one, or give the files of your offer",
+        ),
+        Source::Offer => Some(
+            "the terms, or the card of --peer, are those of another offer: give the two of this \
+             swap, or the agreement alone",
+        ),
+    };
+    let help = match error {
+        RefundError::NoFunding(address) => {
+            // The node knows its unspent outputs by itself. It takes this in a shell as it is.
+            let wallet = format!(
+                "If you know that you had paid, look whether this is the wallet that paid, and \
+                 whether it has scanned the chain. Or name the transaction with --funding. \
+                 `bitcoin-cli scantxoutset start '[\"addr({address})\"]'`, with the options for \
+                 your node, finds it without a wallet, and Bob's `status` shows its id. If that \
+                 finds nothing, you had not locked yet, no block has it yet, or it is spent: by \
+                 Bob, and then `ptlc-swap receive` takes in his tokens, or by an earlier refund"
+            );
+            match files {
+                Some(files) => format!("{wallet}. Only if none of that can be, {files}"),
+                None => wallet,
             }
         }
-        (RefundError::NotThisSwap(_), true) => {
-            format!("{error}. If it is the transaction that paid, {file}")
+        RefundError::NotThisSwap(_) => match files {
+            Some(files) => format!("If it is the transaction that paid, {files}"),
+            None => return error.to_string(),
+        },
+        RefundError::NotUnspent(_) => {
+            let tokens = "If Bob took it, his tokens are yours: `ptlc-swap receive` takes them in";
+            // It is the one that her session made.
+            let replaced = "If your own wallet has put another transaction in its place, name that \
+                            one with --funding: `run` says which it is";
+            match knows {
+                true => format!("{tokens}. {replaced}"),
+                false => tokens.to_owned(),
+            }
         }
-        _ => error.to_string(),
-    }
+        // Her own journal knows whether she has.
+        RefundError::TooEarly(..) if !knows => {
+            "If you may have unlocked Bob's tokens before you lost the directory, do not wait for \
+             that: `ptlc-swap receive` takes them in now, and does no harm if there are none"
+                .to_owned()
+        }
+        _ => return error.to_string(),
+    };
+    format!("{error}. {help}")
 }
 
 /// What `refund` goes by.
 struct Hers {
     kept: Kept,
+    from: Source,
     /// Which swap that is, in words.
     says: String,
     /// What the refund pays, if it is not what the agreement says.
@@ -1695,23 +1900,25 @@ fn what_is_hers(
         let says = whose(keys, Some(&kept.session().terms()));
         return Ok(Hers {
             kept,
+            from: Source::Journal,
             says,
             fee_sat,
         });
     }
-    let (terms, has_number) = her_agreement(options, keys)?;
-    let says = match has_number {
-        true => whose(keys, Some(&terms)),
-        false => words::described(&terms, Role::Alice),
+    let (terms, from) = her_agreement(options, keys)?;
+    let says = match from {
+        Source::Offer => words::described(&terms, Role::Alice),
+        _ => whose(keys, Some(&terms)),
     };
     let session = Session::new(Role::Alice, terms).map_err(|error| fail("agreement", error))?;
     Ok(Hers {
         kept: Kept::Beginning(Box::new(session)),
+        from,
         says,
         // Nobody but her says what she pays, and such a file can be from Bob.
-        fee_sat: match has_number {
-            true => fee_sat.or(Some(FEE_SAT)),
-            false => fee_sat,
+        fee_sat: match from {
+            Source::Offer => fee_sat,
+            _ => fee_sat.or(Some(FEE_SAT)),
         },
     })
 }
@@ -1980,7 +2187,17 @@ fn receive(options: &Options) -> Result<(), Failure> {
                 return Ok(());
             }
             Ok(Step::Receives(block) | Step::Reclaims(block)) => {
-                format!("receiving what the contract paid, in block {}", hex(&block))
+                // By the sum, she can tell which of two swaps from one account this is.
+                let payout = taken
+                    .last()
+                    .map(|payment| node.account_block(&payment.payout));
+                let payout = payout.and_then(|answer| answer.ok().flatten());
+                let sum = match payout.as_ref().and_then(sent_in) {
+                    Some((amount, token)) => format!(", {}", words::tokens(amount, &token)),
+                    None => String::new(),
+                };
+                let block = hex(&block);
+                format!("receiving what the contract paid{sum}, in block {block}")
             }
             Ok(Step::Waits) => WAITS.to_owned(),
             Ok(Step::Works) => WORKS.to_owned(),
@@ -2421,6 +2638,72 @@ fn protect_memory() -> std::io::Result<()> {
     Ok(())
 }
 
+/// The options of `command`, if it takes all of them and they go together.
+fn taken_options(command: &str, words: &[String]) -> Result<Options, Failure> {
+    let options = Options::parse(words)?;
+    let allowed =
+        options_of(command).ok_or_else(|| format!("unknown command {command}. {USAGE}"))?;
+    options.allow(allowed)?;
+    options.requires("bump-after", "bump-feerate")?;
+    options.requires("bump-max-sat", "bump-feerate")?;
+    options.requires("bitcoin-rpc-pin", "bitcoin-rpc")?;
+    options.requires("bitcoin-cookie", "bitcoin-rpc")?;
+    options.requires("bitcoin-wallet", "bitcoin-rpc")?;
+    let aborts = options
+        .0
+        .keys()
+        .filter(|name| name.starts_with("abort-after-"));
+    if aborts.count() > 1 {
+        return Err("only one --abort-after- option goes at a time".into());
+    }
+    options.requires("rpc-pin", "rpc")?;
+    if command == "refund" {
+        options.requires("peer", "terms")?;
+    }
+    options.requires("also-rpc-pin", "also-rpc")?;
+    if options.0.contains_key("mailbox")
+        && ["listen", "peer-address", "accept-from"]
+            .iter()
+            .any(|name| options.0.contains_key(*name))
+    {
+        return Err("--mailbox goes without --listen, --peer-address and --accept-from".into());
+    }
+    options.requires("accept-from", "listen")?;
+    Ok(options)
+}
+
+/// Do what a person has typed. The tests come in here too: one that calls a command's
+/// own function sees nothing of what is refused before it.
+fn carry_out(command: &str, words: &[String]) -> Result<(), Failure> {
+    let options = taken_options(command, words)?;
+    match command {
+        "keygen" => keygen(&options),
+        "card" => card(&options),
+        "terms" => write_deal(&options, Role::Alice),
+        "limits" => write_deal(&options, Role::Bob),
+        "offer" => offer(&options),
+        "accept" => accept(&options),
+        "run" => run(&options),
+        "status" => status(&options),
+        "agreement" => print_agreement(&options),
+        "backup" => {
+            let told = backup::backup(&options.path("dir")?, &options.path("to")?)?;
+            println!("{told}");
+            Ok(())
+        }
+        "balance" => show_balance(&options),
+        "recheck" => recheck(&options),
+        "refund" => refund(&options),
+        "reclaim" => reclaim(&options),
+        "receive" => receive(&options),
+        "adopt" => adopt_lock(&options),
+        "repair" => repair(&options),
+        "devnet-seed" => devnet_seed(&options),
+        "devnet-fuse" => devnet_fuse(&options),
+        _ => Err(USAGE.into()),
+    }
+}
+
 fn main() -> ExitCode {
     if let Err(error) = protect_memory() {
         eprintln!("ptlc-swap: cannot keep keys out of core dumps: {error}");
@@ -2436,63 +2719,7 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let result = Options::parse(rest).and_then(|options| {
-        let allowed =
-            options_of(command).ok_or_else(|| format!("unknown command {command}. {USAGE}"))?;
-        options.allow(allowed)?;
-        options.requires("bump-after", "bump-feerate")?;
-        options.requires("bump-max-sat", "bump-feerate")?;
-        options.requires("bitcoin-rpc-pin", "bitcoin-rpc")?;
-        options.requires("bitcoin-cookie", "bitcoin-rpc")?;
-        options.requires("bitcoin-wallet", "bitcoin-rpc")?;
-        let aborts = options
-            .0
-            .keys()
-            .filter(|name| name.starts_with("abort-after-"));
-        if aborts.count() > 1 {
-            return Err("only one --abort-after- option goes at a time".into());
-        }
-        options.requires("rpc-pin", "rpc")?;
-        if command == "refund" {
-            options.requires("terms", "peer")?;
-            options.requires("peer", "terms")?;
-        }
-        options.requires("also-rpc-pin", "also-rpc")?;
-        if options.0.contains_key("mailbox")
-            && ["listen", "peer-address", "accept-from"]
-                .iter()
-                .any(|name| options.0.contains_key(*name))
-        {
-            return Err("--mailbox goes without --listen, --peer-address and --accept-from".into());
-        }
-        options.requires("accept-from", "listen")?;
-        match command.as_str() {
-            "keygen" => keygen(&options),
-            "card" => card(&options),
-            "terms" => write_deal(&options, Role::Alice),
-            "limits" => write_deal(&options, Role::Bob),
-            "offer" => offer(&options),
-            "accept" => accept(&options),
-            "run" => run(&options),
-            "status" => status(&options),
-            "backup" => {
-                let told = backup::backup(&options.path("dir")?, &options.path("to")?)?;
-                println!("{told}");
-                Ok(())
-            }
-            "balance" => show_balance(&options),
-            "recheck" => recheck(&options),
-            "refund" => refund(&options),
-            "reclaim" => reclaim(&options),
-            "receive" => receive(&options),
-            "adopt" => adopt_lock(&options),
-            "repair" => repair(&options),
-            "devnet-seed" => devnet_seed(&options),
-            "devnet-fuse" => devnet_fuse(&options),
-            _ => Err(USAGE.into()),
-        }
-    });
-    match result {
+    match carry_out(command, rest) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ptlc-swap: {error}");
@@ -2641,7 +2868,7 @@ mod tests {
             if more.contains(&"--bitcoin-rpc") {
                 arguments.extend(["--bitcoin-cookie", cookie]);
             }
-            refund(&options(&arguments)).unwrap_err()
+            typed("refund", &arguments).unwrap_err()
         };
         assert_eq!(refused(&[]), "--bitcoin-rpc is required");
         let node = ["--bitcoin-rpc", "http://127.0.0.1:1"];
@@ -2691,11 +2918,11 @@ mod tests {
         let node = with(["--fee-sat", "2000"]);
         assert!(!node.contains("journal"), "{node}");
         let words = ["--dir", directory.to_str().unwrap()];
-        assert!(status(&options(&words)).unwrap_err().contains("repair"));
+        assert!(typed("status", &words).unwrap_err().contains("repair"));
         // Without the damaged end, it opens again.
-        repair(&options(&words)).unwrap();
+        typed("repair", &words).unwrap();
         SessionJournal::open(&directory).unwrap();
-        repair(&options(&words)).unwrap();
+        typed("repair", &words).unwrap();
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -2724,6 +2951,19 @@ mod tests {
             path.to_str().unwrap().to_owned()
         };
         let card = file("bob.card", &serde_json::to_string(&bob).unwrap());
+        let own_card = serde_json::to_string(&keys.card()).unwrap();
+        let own_card = file("alice.card", &own_card);
+        let cookie = private_file(&base.join(".cookie"), "__cookie__:word");
+        // The node that this names is not there. So whoever hears of it has come through.
+        let at_the_node = |more: &[&str]| {
+            let words = [
+                &["--dir", directory.to_str().unwrap()][..],
+                &["--bitcoin-rpc", "http://127.0.0.1:1"],
+                &["--bitcoin-cookie", &cookie, "--bitcoin-wallet", "alice"],
+                more,
+            ];
+            typed("refund", &words.concat()).unwrap_err()
+        };
         let hers = |path: &str, more: &[&str], fee_sat| {
             let words = [&["--terms", path][..], more].concat();
             what_is_hers(&options(&words), &directory, &keys, fee_sat)
@@ -2748,6 +2988,29 @@ mod tests {
                 assert_eq!(own.fee_sat, fee);
                 assert!(own.says.contains("do not have the number"), "{}", own.says);
             }
+            // As the guide has her type it, with nothing else.
+            let kept_file = file("kept", &kept);
+            for (more, is_right) in [
+                (&["--terms", &kept_file][..], true),
+                (&["--terms", &terms, "--peer", &card], true),
+                (&["--terms", &kept_file, "--peer", &card], true),
+                (&["--terms", &kept_file, "--peer", &own_card], false),
+                (&["--terms", &terms], false),
+                (&["--peer", &card], false),
+            ] {
+                let says = at_the_node(more);
+                let reached = match profile {
+                    "v1b" => says.contains("connection failed"),
+                    _ => says.contains("only Alice of a v1b swap"),
+                };
+                assert_eq!(reached, is_right, "{more:?}: {says}");
+            }
+            let alone = at_the_node(&["--terms", &terms]);
+            assert!(alone.contains("need Bob's card too"), "{alone}");
+            let no_terms = at_the_node(&["--peer", &card]);
+            assert_eq!(no_terms, "--peer goes only with --terms");
+            let other = at_the_node(&["--terms", &kept_file, "--peer", &own_card]);
+            assert!(other.contains("leave --peer out"), "{other}");
             // The number is that of the whole.
             let shorter = kept.replacen("\"chain_id\": 69", "\"chain_id\": 70", 1);
             assert_ne!(shorter, kept);
@@ -2783,37 +3046,116 @@ mod tests {
             }
             for other in others {
                 let why = refused(&file("others", &in_full(&other)));
-                assert!(why.contains("is not one of the keys in --dir"), "{why}");
+                assert!(why.contains(&hex(&other.digest())), "{why}");
+                assert!(why.contains("other keys than those in --dir"), "{why}");
             }
         }
+        // Neither a log, nor Bob's limits, nor nothing at all is one of the two.
+        for text in ["12:00 alice: done", "{\"answer_at_least\": 1}", ""] {
+            let why = refused(&file("neither", text));
+            assert!(why.contains("this is not an agreement"), "{why}");
+        }
+        let missing = refused(&format!("{card}.gone"));
+        assert!(!missing.contains("not an agreement"), "{missing}");
         fs::remove_dir_all(&base).unwrap();
     }
 
     /// A wallet without its history, and a file with another output, both read as if she
-    /// had never paid. She hears of the wallet first: the file is right more often.
+    /// had never paid. She hears of the wallet first: the file is right more often. If she
+    /// had unlocked Bob's tokens, she need not wait for a refund, and may never get one.
     #[test]
-    fn a_refund_that_finds_nothing_says_what_can_be_wrong() {
+    fn a_refund_that_does_not_go_out_says_what_can_help() {
+        use Source::{File, Journal, Offer};
         let (wallet, file) = ("the wallet that paid", "somebody has changed it");
-        for (error, is_from_file, says) in [
+        let (card, tokens) = ("the card of --peer", "`ptlc-swap receive` takes them in");
+        let scan = "scantxoutset start '[\"addr(bcrt1pswap)\"]'";
+        let spent_too = "`ptlc-swap receive` takes in his tokens";
+        let replaced = "name that one with --funding: `run` says which";
+        let nothing = || RefundError::NoFunding("bcrt1pswap".into());
+        let other = || RefundError::NotThisSwap([1; 32]);
+        let spent = || RefundError::NotUnspent([1; 32]);
+        let early = || RefundError::TooEarly(2, 1);
+        for (error, from, knows, says) in [
             (
-                RefundError::NoFunding,
-                true,
-                &[wallet, "--funding", file][..],
+                nothing(),
+                File,
+                false,
+                &[wallet, "--funding", scan, spent_too, file][..],
             ),
-            (RefundError::NoFunding, false, &[wallet, "--funding"]),
-            (RefundError::NotThisSwap([1; 32]), true, &[file]),
-            (RefundError::NotThisSwap([1; 32]), false, &[]),
-            (RefundError::NotUnspent([1; 32]), true, &[]),
-            (RefundError::TooEarly(2, 1), true, &[]),
+            (
+                nothing(),
+                Offer,
+                false,
+                &[wallet, "--funding", scan, spent_too, card],
+            ),
+            (
+                nothing(),
+                Journal,
+                false,
+                &[wallet, "--funding", scan, spent_too],
+            ),
+            (other(), File, false, &[file]),
+            (other(), Offer, false, &[card]),
+            (other(), Journal, false, &[]),
+            (spent(), File, false, &[tokens]),
+            (spent(), Journal, true, &[tokens, replaced]),
+            (early(), File, false, &[tokens]),
+            (early(), Journal, false, &[tokens]),
+            // Her directory is whole: it knows whether she has unlocked anything.
+            (early(), Journal, true, &[]),
+            (RefundError::Fee(1), File, false, &[]),
         ] {
-            let told = no_refund(&error, is_from_file);
+            let told = no_refund(&error, from, knows);
             let more = told.strip_prefix(&error.to_string()).unwrap();
             let found: Vec<_> = says.iter().map(|what| more.find(what)).collect();
             assert!(found.iter().all(Option::is_some), "{told}");
             assert!(found.is_sorted(), "{told}");
             assert_eq!(more.is_empty(), says.is_empty(), "{told}");
-            assert_eq!(more.contains(file), says.contains(&file), "{told}");
+            for what in [file, card, tokens, replaced] {
+                assert_eq!(more.contains(what), says.contains(&what), "{told}");
+            }
         }
+    }
+
+    /// A refund says where it goes, and goes nowhere on another network.
+    #[test]
+    fn a_refund_says_where_it_goes() {
+        let [tokens, bitcoin] = both_kinds();
+        let Terms::V1b(agreement) = &bitcoin else {
+            panic!("the second is for bitcoin");
+        };
+        let agreed = regtest_p2tr(&agreement.bitcoin.alice_output_key);
+        let own = where_it_goes(&bitcoin, None).unwrap();
+        assert_eq!(own.as_ref(), Some(&agreed));
+        for has_it in [None, Some(false), Some(true)] {
+            let said = goes_to(&agreed, false, has_it);
+            assert!(said.contains(&agreed), "{said}");
+            assert!(said.contains("which you gave `keygen`"), "{said}");
+            let said = goes_to(&agreed, true, has_it);
+            assert!(said.contains(&agreed), "{said}");
+            assert!(said.contains("as you say"), "{said}");
+            let doubts = said.contains("be sure that it is yours");
+            assert_eq!(doubts, has_it != Some(true), "{said}");
+            let named = said.contains("The wallet that you named");
+            assert_eq!(named, has_it.is_some(), "{said}");
+        }
+        let to = |network| {
+            let key = TweakedPublicKey::dangerous_assume_tweaked(
+                XOnlyPublicKey::from_slice(&OTHER_KEY).unwrap(),
+            );
+            let address = Address::p2tr_tweaked(key, network).to_string();
+            let output = bitcoin_output("to", &address).unwrap();
+            (address, where_it_goes(&bitcoin, Some(output)))
+        };
+        let (address, says) = to(Network::Regtest);
+        assert_ne!(address, agreed);
+        assert_eq!(says.unwrap(), Some(address));
+        let refused = to(Network::Signet).1.unwrap_err();
+        assert_eq!(
+            refused,
+            "--to is a signet address, and this swap is on regtest"
+        );
+        assert_eq!(where_it_goes(&tokens, None).unwrap(), None);
     }
 
     /// Keys that were in an offer are in no other one, also once somebody has
@@ -2833,14 +3175,17 @@ mod tests {
         fs::write(&terms, terms_file("v1a")).unwrap();
         let text = |path: &Path| path.to_str().unwrap().to_owned();
         let offer_from = |directory: &Path| {
-            offer(&options(&[
-                "--dir",
-                &text(directory),
-                "--peer",
-                &text(&base.join("Bob.card")),
-                "--terms",
-                &text(&terms),
-            ]))
+            typed(
+                "offer",
+                &[
+                    "--dir",
+                    &text(directory),
+                    "--peer",
+                    &text(&base.join("Bob.card")),
+                    "--terms",
+                    &text(&terms),
+                ],
+            )
         };
         let journal = alice.join(SessionJournal::NAME);
         let good = fs::read_to_string(&terms).unwrap();
@@ -2854,17 +3199,22 @@ mod tests {
         fs::write(&terms, good).unwrap();
 
         offer_from(&alice).unwrap();
-        let again = offer_from(&alice).unwrap_err();
-        assert!(
-            again.contains("Never use its keys for another one"),
-            "{again}"
-        );
+        // Who has typed it again may have emptied the file of the agreement by that.
+        let prints = format!("`ptlc-swap agreement --dir {}` prints it", text(&alice));
+        let refused = |has_journal: bool| {
+            let again = offer_from(&alice).unwrap_err();
+            let never = "Never use its keys for another one";
+            assert!(again.contains(never), "{again}");
+            assert_eq!(again.contains(&prints), has_journal, "{again}");
+        };
+        refused(true);
+        // Also if the terms are too old by now, or gone.
+        let good = fs::read_to_string(&terms).unwrap();
+        fs::write(&terms, "").unwrap();
+        refused(true);
+        fs::write(&terms, good).unwrap();
         fs::remove_file(&journal).unwrap();
-        let again = offer_from(&alice).unwrap_err();
-        assert!(
-            again.contains("Never use its keys for another one"),
-            "{again}"
-        );
+        refused(false);
         assert!(!journal.exists());
 
         // A session of an older engine has a journal and no such mark.
@@ -2873,6 +3223,39 @@ mod tests {
         fs::remove_file(alice.join(OFFERED)).unwrap();
         let again = offer_from(&alice).unwrap_err();
         assert!(again.contains("has a swap already"), "{again}");
+
+        // It is there while a process holds the session, and also if its end is damaged.
+        let agreed = {
+            let held = SessionJournal::open(&alice).unwrap();
+            let agreed = held.session().terms();
+            assert_eq!(agreement_in(&alice).unwrap(), agreed);
+            typed("agreement", &["--dir", &text(&alice)]).unwrap();
+            agreed
+        };
+        let mut bytes = fs::read(&journal).unwrap();
+        bytes.extend([7; 200]);
+        fs::write(&journal, bytes).unwrap();
+        assert!(SessionJournal::open(&alice).is_err());
+        assert_eq!(agreement_in(&alice).unwrap(), agreed);
+        let nothing = agreement_in(&bob).unwrap_err();
+        assert!(nothing.starts_with("no swap has begun in "), "{nothing}");
+
+        // Bob hears of it at once, and does not wait for an offer.
+        begin(&bob, Role::Bob, agreed).unwrap();
+        let nowhere = text(&base.join("nowhere"));
+        let files = [
+            "--peer",
+            &nowhere,
+            "--expect",
+            &nowhere,
+            "--mailbox",
+            &nowhere,
+        ];
+        let again = typed("accept", &[&["--dir", &text(&bob)][..], &files].concat());
+        let again = again.unwrap_err();
+        assert!(again.contains("has a swap already"), "{again}");
+        let prints = format!("`ptlc-swap agreement --dir {}` prints it", text(&bob));
+        assert!(again.contains(&prints), "{again}");
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -3021,7 +3404,7 @@ mod tests {
     /// `balance` takes a directory or an address, and not both.
     #[test]
     fn a_balance_is_of_one_account() {
-        let refused = |words: &[&str]| show_balance(&options(words)).unwrap_err();
+        let refused = |words: &[&str]| typed("balance", words).unwrap_err();
         let account = address_text(&[1; 20]);
         let both = refused(&["--dir", "d", "--address", &account]);
         assert_eq!(both, "give --dir or --address, and not both");
@@ -3041,7 +3424,7 @@ mod tests {
         let refused = |more: &[&str]| {
             let mut arguments = vec!["--dir", directory.to_str().unwrap()];
             arguments.extend(more);
-            adopt_lock(&options(&arguments)).unwrap_err()
+            typed("adopt", &arguments).unwrap_err()
         };
         assert!(refused(&["--entry", "ab"]).starts_with("--entry: "));
         assert!(refused(&[]).contains("--rpc"));
@@ -3062,7 +3445,7 @@ mod tests {
         let directory = fresh_directory("adopt-alice");
         drop(Keystore::generate(&directory, Role::Alice, &[2; 32], None).unwrap());
         let words = ["--dir", directory.to_str().unwrap()];
-        let alice = adopt_lock(&options(&words)).unwrap_err();
+        let alice = typed("adopt", &words).unwrap_err();
         assert!(alice.contains("only Bob has to answer"), "{alice}");
         fs::remove_dir_all(&directory).unwrap();
     }
@@ -3075,7 +3458,7 @@ mod tests {
         let refused = |more: &[&str]| {
             let mut arguments = vec!["--dir", directory.to_str().unwrap()];
             arguments.extend(more);
-            reclaim(&options(&arguments)).unwrap_err()
+            typed("reclaim", &arguments).unwrap_err()
         };
         assert!(refused(&[]).contains("--rpc"));
         assert!(refused(&["--entry", "ab"]).starts_with("--entry: "));
@@ -3289,7 +3672,7 @@ mod tests {
     /// The help names every command with its options, and no others.
     #[test]
     fn the_help_names_every_command_and_option() {
-        const COMMANDS: [&str; 18] = [
+        const COMMANDS: [&str; 19] = [
             "keygen",
             "card",
             "terms",
@@ -3298,6 +3681,7 @@ mod tests {
             "accept",
             "run",
             "status",
+            "agreement",
             "backup",
             "balance",
             "recheck",
@@ -3336,6 +3720,105 @@ mod tests {
         }
     }
 
+    /// The words of a command as a shell reads them, up to where its output goes.
+    fn words_of(command: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        for (index, part) in command.split('"').enumerate() {
+            if index % 2 == 1 {
+                words.push(part.to_owned());
+                continue;
+            }
+            for word in part.split_whitespace() {
+                if word.starts_with(['>', '|', '&', '#']) || matches!(word, "<" | "2>&1") {
+                    return words;
+                }
+                words.push(word.to_owned());
+            }
+        }
+        words
+    }
+
+    /// The commands of a page: those of its blocks of code, and those in its sentences.
+    fn commands_of(page: &str) -> Vec<Vec<String>> {
+        let page = page.replace("\\\n", " ");
+        let mut commands = Vec::new();
+        for (index, part) in page.split("```").enumerate() {
+            let pieces: Vec<&str> = match index % 2 {
+                1 => part.lines().collect(),
+                _ => part.split('`').skip(1).step_by(2).collect(),
+            };
+            for piece in pieces {
+                // Not the ones for `ps` and `grep`.
+                let at = piece.find("ptlc-swap ").filter(|at| {
+                    let before = piece[..*at].trim();
+                    before.is_empty() || before == "nohup" || before.ends_with("$(")
+                });
+                if let Some(at) = at {
+                    commands.push(words_of(&piece[at + "ptlc-swap ".len()..]));
+                }
+            }
+        }
+        commands
+    }
+
+    /// Whatever a page or the help has a person type, the program takes, as far as it can
+    /// tell without looking at a file or a node.
+    #[test]
+    fn what_a_person_is_told_to_type_is_taken() {
+        let pages = [
+            (include_str!("../../../docs/DEVNET_SWAP.md"), 30),
+            (include_str!("../../../docs/COMMAND_REFERENCE.md"), 8),
+            (include_str!("../../../docs/SIGNET_RUNBOOK.md"), 4),
+            (include_str!("../../../README.md"), 1),
+        ];
+        for (page, at_least) in pages {
+            let commands = commands_of(page);
+            assert!(commands.len() >= at_least, "{}", commands.len());
+            for words in commands.iter().filter(|words| words[0] != "help") {
+                let taken = taken_options(&words[0], &words[1..]);
+                assert_eq!(taken.err(), None, "{words:?}");
+            }
+        }
+
+        // In the help, each part in brackets can be left out, so each goes alone too.
+        let (mut usages, mut alone) = (Vec::new(), 0);
+        for line in HELP.lines() {
+            if let Some(more) = line.strip_prefix("         ") {
+                if let Some(usage) = usages.last_mut().filter(|_| more.starts_with('[')) {
+                    *usage = format!("{usage} {more}");
+                }
+            } else if let Some(usage) = line
+                .strip_prefix("  ")
+                .filter(|line| line.starts_with(|letter: char| letter.is_ascii_lowercase()))
+            {
+                usages.push(usage.to_owned());
+            }
+        }
+        for usage in &usages {
+            let mut parts = usage.split(['[', ']']);
+            // An option and its value. What is left stands for others, such as NODES.
+            let named = |part: &str| {
+                let mut words = part.split_whitespace();
+                let mut named = Vec::new();
+                while let Some(word) = words.next() {
+                    if word.starts_with("--") {
+                        named.extend([word, words.next().unwrap()].map(str::to_owned));
+                    }
+                }
+                named
+            };
+            let first = parts.next().unwrap();
+            let (command, needed) = (first.split(' ').next().unwrap(), named(first));
+            for part in std::iter::once("").chain(parts) {
+                let words = [&needed[..], &named(part)].concat();
+                let taken = taken_options(command, &words);
+                assert_eq!(taken.err(), None, "{command} {words:?}");
+                alone += usize::from(words.len() > needed.len());
+            }
+        }
+        assert_eq!((usages.len(), alone), (19, 13));
+    }
+
     /// A keygen refused for its address or passphrase creates no session
     /// directory, so the same command succeeds once corrected.
     #[test]
@@ -3357,7 +3840,7 @@ mod tests {
             ];
             words.extend_from_slice(extra);
             let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
-            keygen(&Options::parse(&words).unwrap())
+            carry_out("keygen", &words)
         };
         assert!(keygen_with(&["--bitcoin-address", "not an address"]).is_err());
         assert!(!directory.exists());
@@ -3470,16 +3953,19 @@ mod tests {
             (Network::Testnet, BitcoinNetwork::Signet),
         ] {
             assert_eq!(
-                bitcoin_output(&p2tr(address)),
+                bitcoin_output("to", &p2tr(address)),
                 Ok(BitcoinOutput { network, key: KEY })
             );
         }
-        assert!(bitcoin_output(&p2tr(Network::Bitcoin)).is_err());
+        assert!(bitcoin_output("to", &p2tr(Network::Bitcoin)).is_err());
         for network in [Network::Regtest, Network::Signet] {
             let p2wsh = Address::p2wsh(&ScriptBuf::new(), network).to_string();
-            assert!(bitcoin_output(&p2wsh).is_err());
+            assert!(bitcoin_output("to", &p2wsh).is_err());
         }
-        assert!(bitcoin_output("not an address").is_err());
+        for name in ["to", "bitcoin-address"] {
+            let refused = bitcoin_output(name, "not an address").unwrap_err();
+            assert!(refused.starts_with(&format!("--{name} ")), "{refused}");
+        }
     }
 
     #[test]
@@ -3517,6 +4003,12 @@ mod tests {
         }
     }
 
+    /// What the program says to `command` with these words after it.
+    fn typed(command: &str, words: &[&str]) -> Result<(), Failure> {
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        carry_out(command, &words)
+    }
+
     fn options(words: &[&str]) -> Options {
         let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
         Options::parse(&words).unwrap()
@@ -3547,8 +4039,17 @@ mod tests {
 
     #[test]
     fn a_loss_is_a_failure() {
-        assert!(ended(true).unwrap_err().contains(LOSS));
-        assert_eq!(ended(false), Ok(()));
+        // Only Alice can have taken bitcoin back without her session.
+        let by_hand = "this is no loss: look at your wallet";
+        for terms in both_kinds() {
+            for role in [Role::Alice, Role::Bob] {
+                assert_eq!(ended(false, &terms, role), Ok(()));
+                let lost = ended(true, &terms, role).unwrap_err();
+                assert!(lost.contains("the peer took what this party had locked"));
+                let can_be = matches!(terms, Terms::V1b(_)) && role == Role::Alice;
+                assert_eq!(lost.contains(by_hand), can_be, "{lost}");
+            }
+        }
     }
 
     /// The peer writes its card. One that cannot be read is quoted in the
@@ -3651,16 +4152,19 @@ mod tests {
                 (&bob_dir, "bob", "55", OTHER_KEY),
             ] {
                 let seed = private_file(&base.join(format!("{role}.seed")), &seed.repeat(32));
-                keygen(&options(&[
-                    "--dir",
-                    dir,
-                    "--role",
-                    role,
-                    "--account-seed-file",
-                    &seed,
-                    "--bitcoin-address",
-                    &regtest_p2tr(&key),
-                ]))
+                typed(
+                    "keygen",
+                    &[
+                        "--dir",
+                        dir,
+                        "--role",
+                        role,
+                        "--account-seed-file",
+                        &seed,
+                        "--bitcoin-address",
+                        &regtest_p2tr(&key),
+                    ],
+                )
                 .unwrap();
             }
             let card = |dir: &str| Keystore::open(Path::new(dir)).unwrap().card();
@@ -3671,14 +4175,10 @@ mod tests {
             fs::write(base.join("terms.json"), terms_file(profile)).unwrap();
             let terms = path("terms.json");
             let offer_from = |dir: &str, peer: &str| {
-                offer(&options(&[
-                    "--dir",
-                    dir,
-                    "--peer",
-                    &path(peer),
-                    "--terms",
-                    &terms,
-                ]))
+                typed(
+                    "offer",
+                    &["--dir", dir, "--peer", &path(peer), "--terms", &terms],
+                )
             };
             for (dir, peer) in [(&bob_dir, "alice.card"), (&alice_dir, "alice.card")] {
                 let refused = offer_from(dir, peer).unwrap_err();
@@ -3691,7 +4191,7 @@ mod tests {
             let journal = SessionJournal::open(Path::new(&alice_dir)).unwrap();
             let terms = journal.session().terms();
             // A session can be read while another process holds it.
-            status(&options(&["--dir", &alice_dir])).unwrap();
+            typed("status", &["--dir", &alice_dir]).unwrap();
             assert!(names_cards(&terms, &alice, &bob), "{profile}");
             // Of what reaches his port, nothing else counts as an Offer.
             let keys = Keystore::open(Path::new(&alice_dir)).unwrap();
@@ -3741,16 +4241,19 @@ mod tests {
             let dir = base.join(name).to_string_lossy().into_owned();
             let seed = if role == "alice" { "44" } else { "55" };
             let seed = private_file(&base.join(format!("{name}.seed")), &seed.repeat(32));
-            keygen(&options(&[
-                "--dir",
-                &dir,
-                "--role",
-                role,
-                "--account-seed-file",
-                &seed,
-                "--bitcoin-address",
-                &p2tr(network),
-            ]))
+            typed(
+                "keygen",
+                &[
+                    "--dir",
+                    &dir,
+                    "--role",
+                    role,
+                    "--account-seed-file",
+                    &seed,
+                    "--bitcoin-address",
+                    &p2tr(network),
+                ],
+            )
             .unwrap();
             let card = Keystore::open(Path::new(&dir)).unwrap().card();
             let card = write(
@@ -3764,7 +4267,7 @@ mod tests {
         let (alice_regtest, _) = key("alice-regtest", "alice", Regtest);
         let (alice_signet, _) = key("alice-signet", "alice", Signet);
         let offer = |dir: &str, peer: &str, terms: &str| {
-            offer(&options(&["--dir", dir, "--peer", peer, "--terms", terms]))
+            typed("offer", &["--dir", dir, "--peer", peer, "--terms", terms])
         };
 
         for (dir, peer, terms, refusal) in [
@@ -4119,17 +4622,17 @@ mod tests {
             &["--mailbox", &mail],
         ]
         .concat();
-        let late = accept(&options(&words)).unwrap_err();
+        let late = typed("accept", &words).unwrap_err();
         assert!(late.contains("already passed. If you had locked"), "{late}");
         // `adopt` takes it, and asks the node for his lock before it writes.
         let taken = offered(&options(&words), bob, true).unwrap();
         assert_eq!(taken, terms);
         let node = ["--rpc", "http://127.0.0.1:1", "--wait", "0"];
-        let no_node = adopt_lock(&options(&[&words[..], &node].concat())).unwrap_err();
+        let no_node = typed("adopt", &[&words[..], &node].concat()).unwrap_err();
         assert!(no_node.contains("connection failed"), "{no_node}");
         assert!(!base.join("bob").join(SessionJournal::NAME).exists());
         // Without the files, it says what it needs.
-        let alone = adopt_lock(&options(&[&["--dir", &dir][..], &node].concat())).unwrap_err();
+        let alone = typed("adopt", &[&["--dir", &dir][..], &node].concat()).unwrap_err();
         assert!(alone.contains("--peer, --expect, and --mailbox"), "{alone}");
         fs::remove_dir_all(&base).unwrap();
     }
@@ -4171,16 +4674,19 @@ mod tests {
         for (dir, role, seed, key) in [(&alice, "alice", "44", KEY), (&bob, "bob", "55", OTHER_KEY)]
         {
             let seed = private_file(&base.join(format!("{role}.seed")), &seed.repeat(32));
-            keygen(&options(&[
-                "--dir",
-                dir,
-                "--role",
-                role,
-                "--account-seed-file",
-                &seed,
-                "--bitcoin-address",
-                &regtest_p2tr(&key),
-            ]))
+            typed(
+                "keygen",
+                &[
+                    "--dir",
+                    dir,
+                    "--role",
+                    role,
+                    "--account-seed-file",
+                    &seed,
+                    "--bitcoin-address",
+                    &regtest_p2tr(&key),
+                ],
+            )
             .unwrap();
         }
         let card = Keystore::open(Path::new(&bob)).unwrap().card();
@@ -4189,14 +4695,17 @@ mod tests {
             let mut terms = serde_json::from_str(&terms_file(profile)).unwrap();
             change(&mut terms);
             fs::write(path("terms.json"), terms.to_string()).unwrap();
-            offer(&options(&[
-                "--dir",
-                &alice,
-                "--peer",
-                &path("bob.card"),
-                "--terms",
-                &path("terms.json"),
-            ]))
+            typed(
+                "offer",
+                &[
+                    "--dir",
+                    &alice,
+                    "--peer",
+                    &path("bob.card"),
+                    "--terms",
+                    &path("terms.json"),
+                ],
+            )
         };
         type Change = fn(&mut serde_json::Value);
         let cases: [(&str, Change, &str); 7] = [
@@ -4242,14 +4751,12 @@ mod tests {
             assert!(refused.contains(words), "{refused}");
         }
 
-        let session = options(&["--dir", &alice, "--rpc", "http://127.0.0.1:9"]);
-        let missing = status(&session).unwrap_err();
+        let missing = typed("status", &["--dir", &alice]).unwrap_err();
         assert!(
             missing.starts_with(&format!("no swap has begun in {alice}: ")),
             "{missing}"
         );
-        let nowhere = options(&["--dir", &path("nowhere")]);
-        let missing = status(&nowhere).unwrap_err();
+        let missing = typed("status", &["--dir", &path("nowhere")]).unwrap_err();
         assert!(!missing.contains("no swap has begun"), "{missing}");
         // Terms are for a while only.
         let late = offered("v1b", &|t| {
@@ -4261,49 +4768,63 @@ mod tests {
         // The session needs a Bitcoin node, and one process at a time.
         let mail = path("mail");
         fs::DirBuilder::new().mode(0o700).create(&mail).unwrap();
-        let running = options(&[
+        let running = [
             "--dir",
             &alice,
             "--rpc",
             "http://127.0.0.1:9",
             "--mailbox",
             &mail,
-        ]);
+        ];
         assert_eq!(
-            run(&running).unwrap_err(),
+            typed("run", &running).unwrap_err(),
             "a v1b session also needs --bitcoin-rpc and --bitcoin-cookie"
         );
         // The other party's card, and the keys to go with it.
-        let mixed = accept(&options(&[
-            "--dir",
-            &alice,
-            "--peer",
-            &path("bob.card"),
-            "--expect",
-            &path("no.limits"),
-            "--mailbox",
-            &mail,
-        ]));
+        let mixed = typed(
+            "accept",
+            &[
+                "--dir",
+                &alice,
+                "--peer",
+                &path("bob.card"),
+                "--expect",
+                &path("no.limits"),
+                "--mailbox",
+                &mail,
+            ],
+        );
         let refused = mixed.unwrap_err();
         assert!(refused.starts_with("only Bob does this"), "{refused}");
         // Alice would find out about her wallet only when she has to lock.
-        let on_bitcoin = options(&[
-            "--dir",
-            &alice,
-            "--rpc",
-            "http://127.0.0.1:9",
-            "--mailbox",
-            &mail,
+        let cookie = path("cookie");
+        let bitcoin = [
             "--bitcoin-rpc",
             "http://127.0.0.1:9",
             "--bitcoin-cookie",
-            &path("cookie"),
-        ]);
-        let refused = run(&on_bitcoin).unwrap_err();
+            &cookie,
+        ];
+        let refused = typed("run", &[&running[..], &bitcoin].concat()).unwrap_err();
         assert!(refused.contains("--bitcoin-wallet"), "{refused}");
+        // Nor does it start once the bitcoin has gone elsewhere by hand, from here or from
+        // a copy that is made after that. One that nobody can read is a mark too.
+        let (mark, copy) = (Path::new(&alice).join(elsewhere::MARK), path("copy"));
+        elsewhere::mark(Path::new(&alice), "bcrt1pnew").unwrap();
+        typed("status", &["--dir", &alice]).unwrap();
+        typed("backup", &["--dir", &alice, "--to", &copy]).unwrap();
+        for dir in [&alice, &copy] {
+            let never = typed("run", &[&["--dir", dir], &running[2..]].concat()).unwrap_err();
+            assert!(never.contains("has gone to bcrt1pnew"), "{never}");
+        }
+        fs::remove_file(&mark).unwrap();
+        fs::create_dir(&mark).unwrap();
+        let never = typed("run", &running).unwrap_err();
+        assert!(never.contains("has gone to another address"), "{never}");
+        fs::remove_dir(&mark).unwrap();
+        assert_eq!(elsewhere::marked(Path::new(&alice)), None);
         let _held = SessionJournal::open(Path::new(&alice)).unwrap();
         assert_eq!(
-            run(&running).unwrap_err(),
+            typed("run", &running).unwrap_err(),
             "another process holds this session. If that is `run`, leave it: `status` shows where \
              it is. Stop it only if you have to do something by hand"
         );

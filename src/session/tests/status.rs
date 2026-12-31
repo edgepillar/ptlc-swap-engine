@@ -7,7 +7,7 @@ use super::{bitcoin_swap, machine, *};
 use crate::session::{
     Event, Intent, LegEnd, OutputSpend, Session,
     journal::{PreparedSend, SessionJournal, SessionView},
-    status::{Bound, Time, away, report, times, utc},
+    status::{self, Bound, Time, away, report, times, utc},
     wire::hex,
 };
 
@@ -190,15 +190,23 @@ fn a_status_says_what_comes_next_and_until_when() {
 }
 
 /// A `run` that has stopped does no harm until the party has signed its lock.
-/// From then on the status says so, and until when it can still be mended.
+/// From then on the status says so, and until when it can still be mended. A copy from
+/// before the lock reads the same as a swap without one, and in the end as one that is
+/// over. So both say that they may be such a copy.
 #[test]
 fn a_status_warns_of_a_stopped_run() {
     let idle = |ask: &str| {
-        format!(
-            "no process holds this session: nothing goes on until `run` starts. But a copy knows \
-             only what had happened when it was made: if you have lost the directory, {ask}, and \
-             start nothing yet"
-        )
+        let copy = format!(
+            "But a copy knows only what had happened when it was made: if you have lost the \
+             directory, {ask}, and start nothing yet"
+        );
+        [
+            format!("no process holds this session: nothing goes on until `run` starts. {copy}"),
+            format!(
+                "nothing is left to do, and this directory knows of nothing that you have \
+                 locked. {copy}"
+            ),
+        ]
     };
     // Her bitcoin is in no balance of a NoM node.
     let idle = [
@@ -218,7 +226,7 @@ fn a_status_warns_of_a_stopped_run() {
         (true, Role::Bob, v1b),
     ] {
         let now = start(bitcoin);
-        let mut told = Vec::new();
+        let (mut told, mut overs) = (Vec::new(), 0);
         for mut view in views(bitcoin, role) {
             view.held = false;
             let report = report(&view, now);
@@ -232,11 +240,25 @@ fn a_status_warns_of_a_stopped_run() {
             let locks = [Intent::CreateLong, Intent::CreateShort, Intent::FundBitcoin];
             let mut sends = view.prepared_sends.iter();
             if !sends.any(|send| locks.contains(&send.intent)) {
-                assert_eq!(run, idle[usize::from(bitcoin && role == Role::Alice)]);
+                let [waits, over] = &idle[usize::from(bitcoin && role == Role::Alice)];
+                assert_eq!(run, waits);
+                let late = status::report(&view, now + 1_000_000);
+                let is_over = late.contains("long not funded, short not funded, done");
+                assert_eq!(
+                    late.contains(&format!("\n  run:  {over}\n")),
+                    is_over,
+                    "{late}"
+                );
+                overs += usize::from(is_over);
+                view.held = true;
+                let held = status::report(&view, now + 1_000_000);
+                assert!(!held.contains(over), "{held}");
                 continue;
             }
             told.push(run.strip_prefix(stopped).expect(run).to_owned());
         }
+        // Bob still has to say that he gives up, so his is not over by itself.
+        assert_eq!(overs > 0, role == Role::Alice, "{bitcoin} {role:?}");
         // The peer can take the lock once it has `t` from Alice's Unlock, or
         // in v1a Bob's signature. In v1b, Alice needs nothing more from him.
         let last = format!("after {} ({}), {both}", utc(until), away(until, now));
@@ -635,6 +657,24 @@ fn times_are_told_in_utc() {
         (1 << 40, "36812-02-20 00:36:16 UTC"),
     ] {
         assert_eq!(utc(at), text);
+    }
+}
+
+/// A session does not learn of a refund by hand, and takes it for a claim of Bob's. Only
+/// an Alice who gave bitcoin can have made one.
+#[test]
+fn a_loss_may_be_a_refund_by_hand() {
+    let tokens = Terms::V1a(agreement());
+    let bitcoin = Terms::V1b(bitcoin_swap::bitcoin_agreement());
+    for (terms, role, can_be) in [
+        (&tokens, Role::Alice, false),
+        (&tokens, Role::Bob, false),
+        (&bitcoin, Role::Alice, true),
+        (&bitcoin, Role::Bob, false),
+    ] {
+        let loss = status::loss(terms, role);
+        assert!(loss.starts_with("the peer took what"), "{loss}");
+        assert_eq!(loss.contains("this is no loss"), can_be, "{loss}");
     }
 }
 

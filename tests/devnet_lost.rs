@@ -411,7 +411,7 @@ fn alice_receives_what_her_unlock_has_paid_with_her_keys_alone() {
     let said = by_hand("receive");
     for step in [
         "This is your account z1",
-        "receiving what the contract paid",
+        "receiving what the contract paid, 30 QSR, in block",
         "has all that the contract has paid it",
     ] {
         assert!(said.contains(step), "{step}: {said}");
@@ -423,32 +423,79 @@ fn alice_receives_what_her_unlock_has_paid_with_her_keys_alone() {
     swap.waits_for("bob", "long redeemed, short redeemed, done");
 }
 
+/// Alice has her keys, and Bob's directory still has the agreement. Her wallet is gone with
+/// her disk, so she has a new one, which knows of no payment, and does not have the address
+/// that she gave `keygen`.
 #[test]
 #[ignore = "needs a local go-zenon devnet and a regtest node"]
-fn alice_takes_her_bitcoin_back_with_her_keys_and_her_files() {
+fn alice_takes_her_bitcoin_back_with_her_keys_and_what_bob_has() {
     let swap = alice_is_alone(true, "prepared FundBitcoin");
     let node = swap.bitcoin_node();
     let node: Vec<&str> = node.iter().map(String::as_str).collect();
-    let refund = [&["refund", "--dir", "alice-copy"], &node[..]].concat();
-    let (_, why) = swap.says(&refund);
+    let refund =
+        |more: &[&str]| swap.says(&[&["refund", "--dir", "alice-copy"], &node[..], more].concat());
+    let refused = |more: &[&str]| {
+        let (sent, why) = refund(more);
+        assert!(!sent, "{why}");
+        why
+    };
+    let why = refused(&[]);
     assert!(why.contains("--terms and --peer"), "{why}");
+    let early = "the refund is valid once";
     let files = ["--terms", "terms.json", "--peer", "bob.card"];
-    let refund = [&refund[..], &files, &["--bitcoin-wallet", "alice"]].concat();
+    let own = ["--bitcoin-wallet", "alice"];
+    let why = refused(&[files, [own[0], own[1], "--fee-sat", "2000"]].concat());
+    assert!(why.contains(early), "{why}");
+    swap.keeps(&["agreement", "--dir", "bob"], "from-bob");
+    let agreement = ["--terms", "from-bob"];
+    let why = refused(&[agreement, own].concat());
+    assert!(why.contains(early), "{why}");
+
+    let name = format!("new-{}", process::id());
+    let to = address(&name);
+    let new = [agreement, ["--bitcoin-wallet", &name]].concat();
+    // What it has her ask the node, which finds the payment without a wallet.
+    let why = refused(&new);
+    let looks = why.split("scantxoutset start '[\"").nth(1).expect(&why);
+    let output = looks.split('"').next().unwrap();
+    let found = bitcoin(None).call("scantxoutset", json!(["start", [output]]));
+    let found = found.unwrap();
+    let funding = found["unspents"][0]["txid"].as_str().unwrap();
+    let named = [&new[..], &["--funding", funding]].concat();
+    let why = refused(&named);
+    assert!(
+        why.contains("the wallet that you named does not have"),
+        "{why}"
+    );
+    let no_such = [
+        &new[..2],
+        &["--bitcoin-wallet", "none", "--funding", funding],
+    ]
+    .concat();
+    let why = refused(&no_such);
+    assert!(why.contains("does not say whether it has"), "{why}");
+    let named = [&named[..], &["--to", &to]].concat();
     let limit = Instant::now() + Duration::from_secs(600);
     let said = loop {
-        let (sent, said) = swap.says(&refund);
+        let (sent, said) = refund(&named);
         if sent {
             break said;
         }
-        assert!(said.contains("the refund is valid once"), "{said}");
+        assert!(said.contains(early), "{said}");
         assert!(Instant::now() < limit, "{said}");
         sleep(Duration::from_secs(10));
     };
+    assert!(
+        said.contains(&format!("goes to {to}, as you say.")),
+        "{said}"
+    );
+    let (started, why) = swap.says(&["run", "--dir", "alice-copy"]);
+    assert!(!started && why.contains("`run` does not know"), "{why}");
     let refund = said.split("sent the refund ").nth(1).unwrap();
     let refund = &refund[..64];
-    // Her wallet has it, less the fee, once a block does.
+    // The new wallet has it, less the fee, once a block does.
     sleep(Duration::from_secs(8));
-    let wallet = bitcoin(Some("alice"));
+    let wallet = bitcoin(Some(&name));
     let got = wallet
         .wallet_call("gettransaction", json!([refund]))
         .unwrap();
