@@ -26,14 +26,14 @@ Both locks also expire, Bob's first. If one party stops on the way, the other ta
 One command runs a whole swap between two parties on a fresh devnet in Docker:
 
 ```sh
-git clone --branch dev https://github.com/zenon-network/go-zenon $HOME/go-zenon
+git clone --branch dev-0.0.x https://github.com/zenon-network/go-zenon $HOME/go-zenon
 GO_ZENON=$HOME/go-zenon make demo-v1a
 GO_ZENON=$HOME/go-zenon make demo-v1b
 ```
 
 The first swaps NoM for NoM, and the second NoM for bitcoin, on regtest.
 
-A demo takes about three minutes, and longer the first time, when it builds the devnet too. You need Rust 1.90 or later, Go, Docker with its `compose` plugin, `python3`, `curl` and, for v1b, Bitcoin Core 28.0 or later. The go-zenon checkout has to be on the `dev` branch: the default branch has neither the devnet nor the PTLC contract.
+A demo takes about three minutes, and longer the first time, when it builds the devnet too. You need Rust 1.90 or later, Go, Docker with its `compose` plugin, `python3`, `curl` and, for v1b, Bitcoin Core 28.0 or later. The go-zenon checkout has to be on the branch `dev-0.0.x`, the original node, which has the devnet. It was called `dev` until the end of 2026. `main` and `dev` hold another node now, `go-zenon-v1`, on which the engine has not been tried yet.
 
 `docs/DEVNET_SWAP.md` takes you through the same swap step by step, also with the two parties on different hosts. It says what to do when something goes wrong, too.
 

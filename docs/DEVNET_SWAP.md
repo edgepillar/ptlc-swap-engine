@@ -66,11 +66,13 @@ Agree on these before anybody runs a command. Both of you type the same numbers.
 Go on with step 3 if one runs already, also if it runs [on the other's machine](#on-two-machines). The scripts are go-zenon's own. They need Docker, and with Colima the checkout has to lie under your home directory:
 
 ```sh
-git clone --branch dev https://github.com/zenon-network/go-zenon $HOME/go-zenon
+git clone --branch dev-0.0.x https://github.com/zenon-network/go-zenon $HOME/go-zenon
 cd $HOME/go-zenon
 FAST=1 test/devnet/build-image.sh
 test/devnet/up.sh fast
 ```
+
+If `test/devnet` is not there, the checkout is on another branch: `dev` was renamed to `dev-0.0.x` at the end of 2026, and is another node now. Make a new clone then.
 
 Its node answers at `http://127.0.0.1:35997`, and this guide uses that address. The PTLC contract is there from the start.
 

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Start a fresh devnet of go-zenon's dev branch, in its fast variant, and wait
-# until its five nodes are one network.
+# Start a fresh devnet of go-zenon's branch dev-0.0.x, in its fast variant,
+# and wait until its five nodes are one network.
 #
 #   GO_ZENON=$HOME/go-zenon scripts/start-devnet.sh
 #
@@ -11,7 +11,7 @@
 # that ran before.
 set -eu
 
-: "${GO_ZENON:?set GO_ZENON to a checkout of the dev branch of go-zenon}"
+: "${GO_ZENON:?set GO_ZENON to a checkout of the branch dev-0.0.x of go-zenon}"
 NODES="pillar pillar2 pillar3 rpc observer"
 STARTS=3
 CHECKS="${DEVNET_CHECKS:-60}"

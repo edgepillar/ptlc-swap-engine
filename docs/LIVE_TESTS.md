@@ -11,13 +11,13 @@ GO_ZENON=$HOME/go-zenon make demo-v1a
 GO_ZENON=$HOME/go-zenon make demo-v1b
 ```
 
-`GO_ZENON` names a checkout of go-zenon's `dev` branch:
+`GO_ZENON` names a checkout of go-zenon's branch `dev-0.0.x`:
 
 ```sh
-git clone --branch dev https://github.com/zenon-network/go-zenon $HOME/go-zenon
+git clone --branch dev-0.0.x https://github.com/zenon-network/go-zenon $HOME/go-zenon
 ```
 
-A plain clone gives `master`, which has neither the devnet nor the PTLC contract. CI runs the demos on [`e4d3b59`](https://github.com/zenon-network/go-zenon/tree/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254).
+That is the original node, and the branch was called `dev` until the end of 2026. A plain clone gives `main`, which is another node since then, `go-zenon-v1`. It has the PTLC contract, but not this devnet, and the engine has not been tried on it yet. CI runs the demos on [`e4d3b59`](https://github.com/zenon-network/go-zenon/tree/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254).
 
 `scripts/demo.sh` first says what is missing, if anything is. Then it:
 1. starts the devnet with `scripts/start-devnet.sh`, building the image first if it is missing. That script runs `test/devnet/up.sh fast` and waits until all five nodes have the same third momentum. A node can start without finding another one and stay where it began, so the script starts everything again if they do not. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
@@ -41,13 +41,13 @@ All but `demos` derive the funded devnet accounts and fuse plasma. `bitcoin` and
 
 The `Devnet acceptance` workflow runs this script on GitHub:
 - **Nightly:** every suite, and `bitcoin` a second time on Bitcoin Core 28.0, the oldest release that v1b takes (`bitcoin-oldest`).
-- **Weekly:** every suite on the tip of go-zenon's `dev` branch. The other runs use a pinned commit, so this shows early when a change there reaches the engine.
+- **Weekly:** every suite on the tip of go-zenon's branch `dev-0.0.x`. The other runs use a pinned commit, so this shows early when a change there reaches the engine.
 - **On demand:** the suite you choose, on the pinned go-zenon or on a commit or branch you name.
 - **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos.
 
 There, the parts of `live` and `all` run side by side, each on a runner and a devnet of its own. One that fails can be run again without the others.
 
-Each run builds the go-zenon devnet image at a pinned `dev` commit. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
+Each run builds the go-zenon devnet image at a pinned commit of that branch. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
 
 Before they send anything, the demo and the suites compare the first momentum behind the RPC URL with the one in the devnet's container (`scripts/own-devnet.sh`). Another node may hold the port, and its chain is not theirs to write to. `PTLC_DEVNET_ELSEWHERE=1` skips that.
 
