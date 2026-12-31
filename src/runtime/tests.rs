@@ -553,7 +553,7 @@ fn mailboxes_deliver_each_message_once() {
 
 mod tcp {
     use std::{
-        io::Write,
+        io::{Read, Write},
         net::{TcpListener, TcpStream},
         sync::{
             Arc,
@@ -565,10 +565,13 @@ mod tcp {
 
     use super::*;
     use crate::{
-        peer::envelope::MAX_ENVELOPE,
+        peer::{
+            call::{Call, Line},
+            envelope::MAX_ENVELOPE,
+        },
         runtime::tcp::{
-            CONNECTION_BUDGET, MAX_ENVELOPES, MAX_LINES, RECEIVE_BUDGET, REPEAT_BUDGET, TIMEOUT,
-            TcpTransport,
+            ANSWERED, CALL_FOR, CONNECTION_BUDGET, FINISH_FOR, MAX_ENVELOPES, MAX_LINES,
+            QUIET_AFTER, RECEIVE_BUDGET, REPEAT_BUDGET, TIMEOUT, TcpTransport,
         },
     };
 
@@ -597,6 +600,19 @@ mod tcp {
         (listener, address)
     }
 
+    /// Bob's side of the line with Alice, or hers with him.
+    fn line(role: Role) -> Line {
+        Line {
+            own: identity(role),
+            peer: identity(role.peer()).verifying_key().to_bytes(),
+        }
+    }
+
+    /// The transport of a party that has no address of the peer, which calls it.
+    fn listening(role: Role, listener: TcpListener) -> TcpTransport {
+        TcpTransport::new(Some(listener), None, line(role)).unwrap()
+    }
+
     fn receive_until(transport: &mut TcpTransport, count: usize) -> Vec<Envelope> {
         let mut received = Vec::new();
         for _ in 0..100 {
@@ -610,88 +626,58 @@ mod tcp {
     }
 
     #[test]
-    fn envelopes_cross_tcp_in_both_directions() {
-        let (alice_listener, alice_address) = listener();
-        let (bob_listener, bob_address) = listener();
-        let mut alice = TcpTransport::new(alice_listener, &bob_address).unwrap();
-        let mut bob = TcpTransport::new(bob_listener, &alice_address).unwrap();
-        let offer = envelope(
-            Role::Alice,
-            0,
-            Body::Offer {
-                agreement: Box::new(terms()),
-            },
-        );
-        alice.send(&offer).unwrap();
-        assert_eq!(receive_until(&mut bob, 1), [offer]);
-        let accept = envelope(Role::Bob, 0, Body::Accept {});
-        bob.send(&accept).unwrap();
-        assert_eq!(receive_until(&mut alice, 1), [accept]);
-        assert_eq!(bob.receive().unwrap(), []);
-    }
-
-    #[test]
     fn envelopes_wait_for_a_peer_that_starts_late() {
-        // Reserve a port, then close it so the first delivery fails.
+        // Reserve a port, then close it so the first call fails.
         let (reserved, bob_address) = listener();
         drop(reserved);
-        let (alice_listener, alice_address) = listener();
-        let mut alice = TcpTransport::new(alice_listener, &bob_address)
-            .unwrap()
-            .retry_after(Duration::from_millis(200));
-        let first = envelope(Role::Alice, 0, Body::Accept {});
-        let second = envelope(
-            Role::Alice,
-            1,
-            Body::Abort {
-                reason: AbortReason::Timing,
-            },
-        );
-        alice.send(&first).unwrap();
-        // The failed delivery is reported once.
+        let mut alice = caller(Role::Alice, &bob_address).retry_after(Duration::from_millis(200));
+        let messages = messages(Role::Alice, 2);
+        alice.send(&messages[0]).unwrap();
+        alice.receive().unwrap();
+        // The failed call is reported once.
         let problems = alice.take_problems();
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].starts_with(&format!("could not reach the peer at {bob_address}")));
-        alice.send(&second).unwrap();
+        alice.send(&messages[1]).unwrap();
         // Messages delivered again while the peer cannot be reached are
         // kept once, and wait for the next try without connecting.
-        alice.send(&first).unwrap();
-        alice.send(&second).unwrap();
-        assert_eq!(alice.take_problems(), Vec::<String>::new());
+        for message in &messages {
+            alice.send(message).unwrap();
+            alice.receive().unwrap();
+        }
+        has_no_problem(&mut alice);
 
-        let mut bob = TcpTransport::bind(&bob_address, &alice_address).unwrap();
+        let bob_listener = TcpListener::bind(&bob_address).unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         assert_eq!(bob.receive().unwrap(), []);
         // Once the pause is over, the next call on Alice's side delivers
         // both, in order, once.
         thread::sleep(Duration::from_millis(250));
         alice.receive().unwrap();
-        assert_eq!(receive_until(&mut bob, 2), [first, second]);
+        assert_eq!(receive_until(&mut bob, 2), messages);
         assert_eq!(bob.receive().unwrap(), []);
     }
 
-    /// A peer that cannot be reached costs a round at most one delivery
-    /// attempt: further sends wait for the next try without connecting.
+    /// A peer that cannot be reached costs a round at most one attempt:
+    /// further rounds wait for the next try without connecting.
     #[test]
     fn an_unreachable_peer_costs_one_attempt() {
-        let (listener, _) = listener();
         // Nothing answers in TEST-NET-1; the connect fails or times out.
-        let mut alice = TcpTransport::new(listener, "192.0.2.1:9").unwrap();
+        let mut alice = caller(Role::Alice, "192.0.2.1:9");
         // Sealing signs and is slow in a debug build on a loaded machine,
         // so the envelopes are made before the clock starts: it times only
         // the transport.
-        let first = envelope(Role::Alice, 0, Body::Accept {});
-        let later: Vec<_> = (1..20)
-            .map(|sequence| envelope(Role::Alice, sequence, Body::Accept {}))
-            .collect();
+        let messages = messages(Role::Alice, 20);
         let started = Instant::now();
-        alice.send(&first).unwrap();
+        alice.send(&messages[0]).unwrap();
+        alice.receive().unwrap();
         assert!(
             started.elapsed() < TIMEOUT + SLACK,
             "{:?}",
             started.elapsed()
         );
         let started = Instant::now();
-        for envelope in &later {
+        for envelope in &messages[1..] {
             alice.send(envelope).unwrap();
             alice.receive().unwrap();
         }
@@ -704,7 +690,7 @@ mod tcp {
     #[test]
     fn many_idle_connections_cannot_hide_a_delivery() {
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         // More than the two seconds a round reads would hold at ten
         // milliseconds each, and fewer than the listen backlog of 128.
         let _idle: Vec<_> = (0..120)
@@ -734,7 +720,7 @@ mod tcp {
     fn malformed_lines_are_skipped() {
         use std::io::Write;
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         let accept = envelope(Role::Bob, 0, Body::Accept {});
         let mut stream = std::net::TcpStream::connect(&bob_address).unwrap();
         stream.write_all(b"{not json}\n").unwrap();
@@ -747,7 +733,7 @@ mod tcp {
     #[test]
     fn a_trickling_connection_cannot_stall_a_round() {
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         // One space every 200 ms, never a newline: each read succeeds well
         // within a per-call timeout.
         let stop = Arc::new(AtomicBool::new(false));
@@ -775,7 +761,7 @@ mod tcp {
     #[test]
     fn idle_connections_cannot_stall_a_round() {
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         let idle: Vec<_> = (0..IDLE)
             .map(|_| TcpStream::connect(&bob_address).unwrap())
             .collect();
@@ -798,9 +784,7 @@ mod tcp {
         let accept = envelope(Role::Bob, 0, Body::Accept {});
         let (bob_listener, bob_address) = listener();
         let elsewhere = "192.0.2.1".parse().unwrap();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9")
-            .unwrap()
-            .accept_only(vec![elsewhere]);
+        let mut bob = listening(Role::Bob, bob_listener).accept_only(vec![elsewhere]);
         deliver(&bob_address, &accept);
         thread::sleep(Duration::from_millis(100));
         let (received, took) = timed_receive(&mut bob);
@@ -809,9 +793,7 @@ mod tcp {
 
         let (bob_listener, bob_address) = listener();
         let local = "127.0.0.1".parse().unwrap();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9")
-            .unwrap()
-            .accept_only(vec![elsewhere, local]);
+        let mut bob = listening(Role::Bob, bob_listener).accept_only(vec![elsewhere, local]);
         deliver(&bob_address, &accept);
         assert_eq!(receive_until(&mut bob, 1), [accept]);
     }
@@ -828,21 +810,19 @@ mod tcp {
             // The host keeps IPv6 sockets to IPv6.
             return;
         }
-        let mut bob = TcpTransport::new(listener, "127.0.0.1:9")
-            .unwrap()
-            .accept_only(vec!["127.0.0.1".parse().unwrap()]);
+        let mut bob =
+            listening(Role::Bob, listener).accept_only(vec!["127.0.0.1".parse().unwrap()]);
         let accept = envelope(Role::Bob, 0, Body::Accept {});
         deliver(&address, &accept);
         assert!(receive_until(&mut bob, 1).contains(&accept));
     }
 
-    /// One connection that writes `lines` copies of `envelope`.
-    fn deliver_lines(address: &str, envelope: &Envelope, lines: usize) {
-        let mut line = envelope.to_json().unwrap();
-        line.push(b'\n');
+    /// One connection that writes these.
+    fn deliver_lines(address: &str, envelopes: &[Envelope]) {
         let mut stream = TcpStream::connect(address).unwrap();
-        for _ in 0..lines {
-            stream.write_all(&line).unwrap();
+        for envelope in envelopes {
+            stream.write_all(&envelope.to_json().unwrap()).unwrap();
+            stream.write_all(b"\n").unwrap();
         }
     }
 
@@ -852,13 +832,13 @@ mod tcp {
     fn one_connection_gives_a_bounded_number_of_envelopes_and_bytes() {
         let accept = envelope(Role::Bob, 0, Body::Accept {});
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
-        deliver_lines(&bob_address, &accept, MAX_LINES + 4);
+        let mut bob = listening(Role::Bob, bob_listener);
+        deliver_lines(&bob_address, &messages(Role::Bob, MAX_LINES as u64 + 4));
         thread::sleep(Duration::from_millis(100));
         assert_eq!(bob.receive().unwrap().len(), MAX_LINES);
 
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         let line = accept.to_json().unwrap();
         let writer = thread::spawn(move || {
             let mut stream = TcpStream::connect(&bob_address).unwrap();
@@ -877,7 +857,7 @@ mod tcp {
         // Lines that hold no envelope count too, so empty ones cannot keep
         // a connection's reader parsing for its whole budget.
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         let mut line = accept.to_json().unwrap();
         line.push(b'\n');
         let mut stream = TcpStream::connect(&bob_address).unwrap();
@@ -894,26 +874,64 @@ mod tcp {
     /// and one it has partial room for gives only that much.
     #[test]
     fn one_receive_takes_at_most_max_envelopes() {
-        let accept = envelope(Role::Bob, 0, Body::Accept {});
         let full = MAX_ENVELOPES / MAX_LINES;
+        let different = messages(Role::Bob, (MAX_ENVELOPES + MAX_LINES) as u64);
+        let connections: Vec<_> = different.chunks(MAX_LINES).collect();
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
-        for _ in 0..=full {
-            deliver_lines(&bob_address, &accept, MAX_LINES);
+        let mut bob = listening(Role::Bob, bob_listener);
+        for connection in &connections {
+            deliver_lines(&bob_address, connection);
         }
         thread::sleep(Duration::from_millis(100));
-        assert_eq!(bob.receive().unwrap().len(), MAX_ENVELOPES);
-        assert_eq!(bob.receive().unwrap().len(), MAX_LINES);
+        assert_eq!(bob.receive().unwrap(), different[..MAX_ENVELOPES]);
+        assert_eq!(bob.receive().unwrap(), different[MAX_ENVELOPES..]);
 
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
-        for _ in 1..full {
-            deliver_lines(&bob_address, &accept, MAX_LINES);
+        let mut bob = listening(Role::Bob, bob_listener);
+        for connection in &connections[1..full] {
+            deliver_lines(&bob_address, connection);
         }
-        deliver_lines(&bob_address, &accept, MAX_LINES - 6);
-        deliver_lines(&bob_address, &accept, MAX_LINES);
+        deliver_lines(&bob_address, &connections[0][..MAX_LINES - 6]);
+        deliver_lines(&bob_address, connections[full]);
         thread::sleep(Duration::from_millis(100));
         assert_eq!(bob.receive().unwrap().len(), MAX_ENVELOPES);
+    }
+
+    /// Copies of what has come take no room, whoever sends them again. And a call
+    /// is not answered if one of its messages found none, since the answer says
+    /// that they have been taken.
+    #[test]
+    fn a_message_without_room_is_not_said_to_be_taken() {
+        let (mut alice, address) = callee(Role::Alice);
+        let mut bob = caller(Role::Bob, &address);
+        let different = messages(Role::Bob, MAX_ENVELOPES as u64 + 1);
+        for _ in 0..MAX_ENVELOPES {
+            deliver_lines(&address, &different[..1]);
+        }
+        let (last, first) = different.split_last().unwrap();
+        bob.send(last).unwrap();
+        bob.receive().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let came = alice.receive().unwrap();
+        assert_eq!(came, [first[0].clone(), last.clone()]);
+        thread::sleep(Duration::from_millis(20));
+        bob.receive().unwrap();
+        assert_eq!(bob.undelivered(), Vec::<u64>::new());
+
+        // One place is left for two messages of a call.
+        for connection in first[1..].chunks(MAX_LINES) {
+            deliver_lines(&address, connection);
+        }
+        bob.send(&first[0]).unwrap();
+        bob.send(last).unwrap();
+        bob.receive().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(alice.receive().unwrap().len(), MAX_ENVELOPES);
+        thread::sleep(Duration::from_millis(20));
+        bob.receive().unwrap();
+        assert_eq!(bob.undelivered(), [0, MAX_ENVELOPES as u64]);
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(alice.receive().unwrap(), [first[0].clone(), last.clone()]);
     }
 
     /// Whoever reaches the port can send what looks like messages. What is not
@@ -923,7 +941,7 @@ mod tcp {
     #[test]
     fn junk_from_one_address_cannot_hide_a_delivery() {
         let (bob_listener, bob_address) = listener();
-        let bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let bob = listening(Role::Bob, bob_listener);
         let mut bob: Box<dyn Transport> = Box::new(bob);
         let expected = terms();
         bob.only(Box::new(move |envelope| {
@@ -934,10 +952,11 @@ mod tcp {
         elsewhere.session[0] ^= 1;
         let mut forged = accept.clone();
         forged.signature[0] ^= 1;
-        deliver_lines(&bob_address, &forged, 1);
+        deliver_lines(&bob_address, &[forged]);
+        let elsewhere = vec![elsewhere; MAX_LINES];
         // Many times what a call takes, and fewer than the backlog holds.
         for _ in 0..100 {
-            deliver_lines(&bob_address, &elsewhere, MAX_LINES);
+            deliver_lines(&bob_address, &elsewhere);
         }
         deliver(&bob_address, &accept);
         thread::sleep(Duration::from_millis(100));
@@ -950,13 +969,569 @@ mod tcp {
         assert_eq!(bob.take_problems(), Vec::<String>::new());
     }
 
+    /// A party that nobody can reach, and the address that it calls.
+    fn caller(role: Role, peer: &str) -> TcpTransport {
+        TcpTransport::new(None, Some(peer), line(role)).unwrap()
+    }
+
+    /// A party that listens, and where.
+    fn callee(role: Role) -> (TcpTransport, String) {
+        let (listener, address) = listener();
+        (listening(role, listener), address)
+    }
+
+    /// A round of each party, one after the other, and what both received.
+    fn rounds(one: &mut TcpTransport, other: &mut TcpTransport) -> [Vec<Envelope>; 2] {
+        [one, other].map(|party| {
+            // What the other one has just written is there.
+            thread::sleep(Duration::from_millis(20));
+            party.receive().unwrap()
+        })
+    }
+
+    /// The messages of one role, in the order of their numbers.
+    fn messages(role: Role, count: u64) -> Vec<Envelope> {
+        let message = |sequence| envelope(role, sequence, Body::Accept {});
+        (0..count).map(message).collect()
+    }
+
+    fn has_no_problem(party: &mut TcpTransport) {
+        assert_eq!(party.take_problems(), Vec::<String>::new());
+    }
+
+    /// One party listens, the other has its address, and it does not matter which,
+    /// or whether one of them, or each, does both. The messages of both cross
+    /// within a few rounds, in order, and neither has any left.
+    #[test]
+    fn one_address_is_enough_for_both_directions() {
+        for (caller_listens, callee_calls) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            for role in [Role::Alice, Role::Bob] {
+                let ((own, own_address), (listener, address)) = (listener(), listener());
+                let own = caller_listens.then_some(own);
+                let mut caller = TcpTransport::new(own, Some(&address), line(role)).unwrap();
+                // Without a listener, the callee calls in vain.
+                let calls = callee_calls.then_some(own_address.as_str());
+                let mut callee =
+                    TcpTransport::new(Some(listener), calls, line(role.peer())).unwrap();
+                assert_eq!(rounds(&mut caller, &mut callee), [vec![], vec![]]);
+
+                let (his, hers) = (messages(role, 3), messages(role.peer(), 2));
+                for envelope in &his {
+                    caller.send(envelope).unwrap();
+                }
+                for envelope in &hers {
+                    callee.send(envelope).unwrap();
+                }
+                assert_eq!(callee.undelivered(), [0, 1]);
+                // The call that is open already has no message of his. He makes
+                // another, and it brings him hers.
+                let mut came = [vec![], vec![]];
+                for _ in 0..4 {
+                    let more = rounds(&mut caller, &mut callee);
+                    for (came, more) in came.iter_mut().zip(more) {
+                        came.extend(more);
+                    }
+                }
+                // If both call, a message can come over both connections.
+                let twice = caller_listens && callee_calls;
+                for came in &mut came {
+                    came.sort_by_key(|envelope| envelope.sequence);
+                    came.dedup_by(|one, other| twice && one == other);
+                }
+                assert_eq!(came, [hers, his]);
+                assert_eq!(caller.undelivered(), Vec::<u64>::new());
+                assert_eq!(callee.undelivered(), Vec::<u64>::new());
+                assert_eq!(rounds(&mut caller, &mut callee), [vec![], vec![]]);
+                assert_eq!(caller.took, Vec::<u64>::new());
+                has_no_problem(&mut caller);
+                if caller_listens || !callee_calls {
+                    has_no_problem(&mut callee);
+                }
+            }
+        }
+    }
+
+    /// What is sent again each minute crosses again: a party that has been started
+    /// again may have missed it.
+    #[test]
+    fn a_message_that_is_sent_again_crosses_again() {
+        let (mut alice, address) = callee(Role::Alice);
+        let mut bob = caller(Role::Bob, &address);
+        let offer = messages(Role::Alice, 1);
+        for _ in 0..3 {
+            alice.send(&offer[0]).unwrap();
+            alice.send(&offer[0]).unwrap();
+            assert_eq!(alice.undelivered(), [0]);
+            let mut came = Vec::new();
+            for _ in 0..3 {
+                came.extend(rounds(&mut bob, &mut alice)[0].clone());
+            }
+            assert_eq!(came, offer);
+            assert_eq!(alice.undelivered(), Vec::<u64>::new());
+        }
+        // A caller that starts anew has none of them.
+        alice.send(&offer[0]).unwrap();
+        let mut bob = caller(Role::Bob, &address);
+        rounds(&mut bob, &mut alice);
+        assert_eq!(rounds(&mut bob, &mut alice)[0], offer);
+    }
+
+    /// The party that listens is not there, but something takes the connection
+    /// in its place and ends it, as a tunnel does. The caller keeps its message,
+    /// says what is wrong, and delivers it once there is somebody.
+    #[test]
+    fn a_tunnel_without_a_listener_loses_no_message() {
+        let (tunnel, address) = listener();
+        let mut bob = caller(Role::Bob, &address);
+        let accept = messages(Role::Bob, 1);
+        bob.send(&accept[0]).unwrap();
+        for _ in 0..3 {
+            bob.receive().unwrap();
+            hang_up(tunnel.accept().unwrap().0);
+        }
+        bob.receive().unwrap();
+        let problems = bob.take_problems();
+        assert_eq!(problems.len(), 3);
+        let ended = format!("the connection to {address} ended without an answer");
+        assert!(problems[0].starts_with(&ended), "{problems:?}");
+        assert_eq!(bob.undelivered(), [0]);
+
+        let mut alice = listening(Role::Alice, tunnel);
+        assert_eq!(alice.receive().unwrap(), accept);
+        thread::sleep(Duration::from_millis(20));
+        bob.receive().unwrap();
+        assert_eq!(bob.undelivered(), Vec::<u64>::new());
+    }
+
+    /// End a connection as a tunnel does, once it has taken what has come. With
+    /// unread bytes, it would be reset instead.
+    fn hang_up(mut stream: TcpStream) {
+        thread::sleep(Duration::from_millis(20));
+        stream.set_nonblocking(true).unwrap();
+        let _ = stream.read_to_end(&mut Vec::new());
+        drop(stream);
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    /// Something that sends without an end in the place of an answer is not kept
+    /// beyond what an answer can have.
+    #[test]
+    fn an_answer_without_an_end_is_given_up() {
+        let (listener, address) = listener();
+        let mut bob = caller(Role::Bob, &address);
+        bob.receive().unwrap();
+        let mut stream = listener.accept().unwrap().0;
+        let sender = thread::spawn(move || {
+            let junk = vec![b'x'; 2 * MAX_LINES * (MAX_ENVELOPE + 1)];
+            let _ = stream.write_all(&junk);
+            // It stays open.
+            stream
+        });
+        let started = Instant::now();
+        let mut problems = Vec::new();
+        while problems.is_empty() && started.elapsed() < CALL_FOR / 2 {
+            assert_eq!(bob.receive().unwrap(), []);
+            problems = bob.take_problems();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let ended = format!("the connection to {address} ended without an answer (invalid data)");
+        assert!(problems[0].starts_with(&ended), "{problems:?}");
+        drop(sender.join().unwrap());
+    }
+
+    /// Half of an answer, and one that ends before its last line, count for
+    /// nothing: the caller takes the whole one later.
+    #[test]
+    fn only_a_whole_answer_counts() {
+        let (listener, address) = listener();
+        let mut bob = caller(Role::Bob, &address);
+        let mut offer = messages(Role::Alice, 1)[0].to_json().unwrap();
+        offer.push(b'\n');
+        bob.send(&messages(Role::Bob, 1)[0]).unwrap();
+        bob.receive().unwrap();
+        let mut stream = listener.accept().unwrap().0;
+        stream.write_all(&offer).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(bob.receive().unwrap(), []);
+        has_no_problem(&mut bob);
+        hang_up(stream);
+        assert_eq!(bob.receive().unwrap(), []);
+        assert_eq!(bob.take_problems().len(), 1);
+        assert_eq!((bob.undelivered(), bob.took.len()), (vec![0], 0));
+
+        let mut stream = listener.accept().unwrap().0;
+        stream.write_all(&offer).unwrap();
+        stream.write_all(&ANSWERED[..5]).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(bob.receive().unwrap(), []);
+        stream.write_all(&ANSWERED[5..]).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(bob.receive().unwrap().len(), 1);
+        assert_eq!((bob.undelivered(), bob.took.len()), (vec![], 1));
+    }
+
+    /// A round of the caller does not wait for the other party, whose own
+    /// rounds can take long. It makes no second call meanwhile, and after a while
+    /// takes the first for lost.
+    #[test]
+    fn a_call_waits_without_holding_up_a_round() {
+        let (listener, address) = listener();
+        listener.set_nonblocking(true).unwrap();
+        let mut bob = caller(Role::Bob, &address);
+        bob.receive().unwrap();
+        let first = listener.accept().unwrap();
+        let started = Instant::now();
+        for _ in 0..20 {
+            bob.receive().unwrap();
+        }
+        assert!(started.elapsed() < SLACK, "{:?}", started.elapsed());
+        assert!(listener.accept().is_err());
+        has_no_problem(&mut bob);
+
+        bob.calling.as_mut().unwrap().since -= CALL_FOR;
+        bob.receive().unwrap();
+        let problems = bob.take_problems();
+        assert_eq!(
+            problems,
+            [format!("no answer from {address} for 20 s, calling again")]
+        );
+        assert!(listener.accept().is_ok());
+        drop(first);
+    }
+
+    /// An unreachable party costs a caller one attempt in a while, too, and it
+    /// says so without a message that waits.
+    #[test]
+    fn a_caller_pauses_after_a_failure() {
+        let (reserved, address) = listener();
+        drop(reserved);
+        let mut bob = caller(Role::Bob, &address);
+        for _ in 0..5 {
+            bob.receive().unwrap();
+        }
+        let problems = bob.take_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let reached = format!("could not reach the peer at {address}: ");
+        assert!(problems[0].starts_with(&reached));
+        assert!(problems[0].ends_with("; next try in 15 s"), "{problems:?}");
+        bob.send(&messages(Role::Bob, 1)[0]).unwrap();
+        bob.retry_at = None;
+        bob.receive().unwrap();
+        let problems = bob.take_problems();
+        let waits = "; 1 message(s) wait, next try in 15 s";
+        assert!(problems[0].ends_with(waits), "{problems:?}");
+    }
+
+    /// The messages tell who swaps what. Only the peer's own call is answered:
+    /// no stranger's, none that is meant for another party, and no connection
+    /// without one.
+    #[test]
+    fn only_the_peer_is_told_anything() {
+        let (mut alice, address) = callee(Role::Alice);
+        alice.send(&messages(Role::Alice, 1)[0]).unwrap();
+        let key = |seed| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let stranger = Line {
+            own: key(0x77),
+            peer: line(Role::Bob).peer,
+        };
+        let misdirected = Line {
+            own: identity(Role::Bob),
+            peer: key(0x77).verifying_key().to_bytes(),
+        };
+        let mut answered = |line: Option<Line>| {
+            let mut stream = TcpStream::connect(&address).unwrap();
+            if let Some(line) = &line {
+                let call = serde_json::to_vec(&Call::sign(line, vec![])).unwrap();
+                stream.write_all(&call).unwrap();
+            }
+            stream.write_all(b"\n").unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            thread::sleep(Duration::from_millis(20));
+            alice.receive().unwrap();
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).unwrap();
+            (answer.len(), alice.take_problems())
+        };
+        let ignored = |why| vec![format!("ignored 1 message(s), the first: {why}")];
+        assert_eq!(answered(None), (0, vec![]));
+        let sender = ignored("it is not from the peer");
+        assert_eq!(answered(Some(stranger)), (0, sender));
+        let signature = ignored("its signature does not verify");
+        assert_eq!(answered(Some(misdirected)), (0, signature));
+        let (length, problems) = answered(Some(line(Role::Bob)));
+        assert!(length > ANSWERED.len());
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(alice.undelivered(), [0]);
+    }
+
+    /// The peer calls and reads nothing of a long answer. That holds up a round
+    /// no longer than any other connection.
+    #[test]
+    fn a_caller_that_does_not_read_cannot_stall_a_round() {
+        let (mut alice, address) = callee(Role::Alice);
+        for envelope in messages(Role::Alice, 9) {
+            alice.send(&envelope).unwrap();
+        }
+        // More than the sockets of a connection hold.
+        for message in &mut alice.outbox {
+            message.line = vec![b' '; 4 << 20];
+        }
+        let mut stream = TcpStream::connect(&address).unwrap();
+        let call = Call::sign(&line(Role::Bob), vec![]);
+        stream
+            .write_all(&serde_json::to_vec(&call).unwrap())
+            .unwrap();
+        stream.write_all(b"\n").unwrap();
+        thread::sleep(Duration::from_millis(20));
+        let (_, took) = timed_receive(&mut alice);
+        assert!(took >= CONNECTION_BUDGET / 2, "it waited for {took:?} only");
+        assert!(took < CONNECTION_BUDGET + SLACK, "the round took {took:?}");
+        assert_eq!(alice.undelivered().len(), 9);
+    }
+
+    /// The party that listens reads each round, also when it waits for nothing,
+    /// so that its peer gets its messages. It keeps one copy of what comes.
+    #[test]
+    fn an_exchange_keeps_what_comes_for_later() {
+        let (mut alice, address) = callee(Role::Alice);
+        let mut bob = caller(Role::Bob, &address);
+        let accept = messages(Role::Bob, 1);
+        for _ in 0..3 {
+            bob.send(&accept[0]).unwrap();
+            bob.exchange().unwrap();
+            thread::sleep(Duration::from_millis(20));
+            alice.exchange().unwrap();
+            thread::sleep(Duration::from_millis(20));
+            bob.exchange().unwrap();
+            assert_eq!(bob.undelivered(), Vec::<u64>::new());
+        }
+        assert_eq!(alice.receive().unwrap(), accept);
+        assert_eq!(alice.receive().unwrap(), []);
+    }
+
+    /// The peer sends its messages again each minute, also while this party asks
+    /// for none. It still says each time that it has them, so that none of them
+    /// waits at the peer for good.
+    #[test]
+    fn a_copy_is_said_to_be_taken_too() {
+        let (mut alice, address) = callee(Role::Alice);
+        let mut bob = caller(Role::Bob, &address);
+        let offers = messages(Role::Alice, 2);
+        for _ in 0..3 {
+            for offer in &offers {
+                alice.send(offer).unwrap();
+            }
+            for _ in 0..3 {
+                bob.exchange().unwrap();
+                thread::sleep(Duration::from_millis(20));
+                alice.exchange().unwrap();
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(alice.undelivered(), Vec::<u64>::new());
+        }
+        assert_eq!(bob.receive().unwrap(), offers);
+    }
+
+    /// Both parties send, listen, call and start again in any order, and a message
+    /// that is received may come again. In the end each has all of the other's
+    /// messages, and neither has one left. They come in their order, unless a party
+    /// starts again that has not looked at one yet: that one comes again later.
+    #[test]
+    fn every_message_arrives_whatever_the_order_of_rounds_and_restarts() {
+        for seed in 0..32_u64 {
+            // Knuth's multiplicative generator: the same schedules each time.
+            let mut state = seed;
+            let mut one_of = |count: u64| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 33) % count
+            };
+            let addresses = [listener().1, listener().1];
+            // Alice listens, or Bob does, or both.
+            let listens = [seed % 3 != 1, seed % 3 != 0];
+            let start = |who: usize| {
+                let own = listens[who].then(|| TcpListener::bind(&addresses[who]).unwrap());
+                let peer = listens[1 - who].then_some(addresses[1 - who].as_str());
+                TcpTransport::new(own, peer, line([Role::Alice, Role::Bob][who]))
+                    .unwrap()
+                    .retry_after(Duration::ZERO)
+            };
+            let all = [Role::Alice, Role::Bob].map(|role| messages(role, 5));
+            let (mut sent, mut restarted) = ([0; 2], [false; 2]);
+            let mut parties = [Some(start(0)), Some(start(1))];
+            let mut got: [Vec<Envelope>; 2] = [vec![], vec![]];
+            for _ in 0..60 {
+                let who = one_of(2) as usize;
+                let party = parties[who].as_mut().unwrap();
+                match one_of(8) {
+                    0 | 1 if sent[who] < all[who].len() => {
+                        party.send(&all[who][sent[who]]).unwrap();
+                        sent[who] += 1;
+                    }
+                    2 => party.exchange().unwrap(),
+                    3 => {
+                        // What it had not received is lost with it.
+                        restarted[who] = true;
+                        parties[who] = None;
+                        parties[who] = Some(start(who));
+                        for message in &all[who][..sent[who]] {
+                            parties[who].as_mut().unwrap().send(message).unwrap();
+                        }
+                    }
+                    _ => got[who].extend(party.receive().unwrap()),
+                }
+            }
+            // All goes out again each minute. The first time, the call of a party
+            // that has started again since can still say that it has a message.
+            for _ in 0..2 {
+                for (party, messages) in parties.iter_mut().zip(&all) {
+                    for message in messages {
+                        party.as_mut().unwrap().send(message).unwrap();
+                    }
+                }
+                for _ in 0..6 {
+                    for (party, got) in parties.iter_mut().zip(&mut got) {
+                        thread::sleep(Duration::from_millis(5));
+                        got.extend(party.as_mut().unwrap().receive().unwrap());
+                    }
+                }
+            }
+            for (who, came) in got.iter().enumerate() {
+                let mut first: Vec<u64> = Vec::new();
+                for sequence in came.iter().map(|envelope| envelope.sequence) {
+                    if !first.contains(&sequence) {
+                        first.push(sequence);
+                    }
+                }
+                if restarted[who] {
+                    first.sort();
+                }
+                assert_eq!(first, [0, 1, 2, 3, 4], "seed {seed}");
+                let left = parties[who].as_ref().unwrap().undelivered();
+                assert_eq!(left, Vec::<u64>::new(), "seed {seed}");
+            }
+        }
+    }
+
+    /// What is taken back does not go out until it is sent again.
+    #[test]
+    fn a_message_taken_back_stays() {
+        let (mut alice, address) = callee(Role::Alice);
+        let mut bob = caller(Role::Bob, &address);
+        let offers = messages(Role::Alice, 2);
+        for offer in &offers {
+            alice.send(offer).unwrap();
+        }
+        let mut alice: Box<dyn Transport> = Box::new(alice);
+        assert_eq!(alice.undelivered(), [0, 1]);
+        alice.take_back(1);
+        let mut round = |alice: &mut Box<dyn Transport>| {
+            bob.receive().unwrap();
+            thread::sleep(Duration::from_millis(20));
+            alice.exchange().unwrap();
+            thread::sleep(Duration::from_millis(20));
+            bob.receive().unwrap()
+        };
+        assert_eq!(round(&mut alice), offers[..1]);
+        alice.send(&offers[1]).unwrap();
+        assert_eq!(round(&mut alice), offers[1..]);
+    }
+
+    /// A party that is done answers until the peer has its last message, and not
+    /// for ever.
+    #[test]
+    fn a_party_that_is_done_waits_for_its_last_message_to_be_taken() {
+        let (mut alice, address) = callee(Role::Alice);
+        let abort = messages(Role::Alice, 1);
+        alice.send(&abort[0]).unwrap();
+        let bob = thread::spawn(move || {
+            let mut bob = caller(Role::Bob, &address);
+            let came = receive_until(&mut bob, 1);
+            thread::sleep(Duration::from_millis(100));
+            bob.receive().unwrap();
+            thread::sleep(Duration::from_millis(500));
+            came
+        });
+        let mut alice: Box<dyn Transport> = Box::new(alice);
+        let started = Instant::now();
+        alice.finish();
+        assert!(started.elapsed() < FINISH_FOR - SLACK);
+        assert_eq!(alice.undelivered(), Vec::<u64>::new());
+        assert_eq!(bob.join().unwrap(), abort);
+        // So does one that has to call, although its last try has just failed.
+        let (listener, address) = listener();
+        let mut bob = caller(Role::Bob, &address);
+        let abort = messages(Role::Bob, 1);
+        bob.send(&abort[0]).unwrap();
+        bob.retry_at = Some(Instant::now() + FINISH_FOR);
+        let alice = thread::spawn(move || receive_until(&mut listening(Role::Alice, listener), 1));
+        let started = Instant::now();
+        bob.finish();
+        assert!(started.elapsed() < FINISH_FOR - SLACK);
+        assert_eq!(bob.undelivered(), Vec::<u64>::new());
+        assert_eq!(alice.join().unwrap(), abort);
+        // With nothing that waits, it ends at once.
+        let started = Instant::now();
+        bob.finish();
+        assert!(started.elapsed() < SLACK);
+    }
+
+    /// Messages that wait for a call which does not come are worth a word, but
+    /// not at once.
+    #[test]
+    fn a_peer_that_does_not_call_is_noted_after_a_while() {
+        let (mut alice, address) = callee(Role::Alice);
+        alice.receive().unwrap();
+        assert_eq!(alice.quiet_since, None);
+        alice.send(&messages(Role::Alice, 1)[0]).unwrap();
+        alice.receive().unwrap();
+        has_no_problem(&mut alice);
+        let since = alice.quiet_since.unwrap() - QUIET_AFTER;
+        alice.quiet_since = Some(since);
+        alice.receive().unwrap();
+        let waits = "1 message(s) wait until the peer connects to this address";
+        assert_eq!(alice.take_problems(), [waits]);
+
+        let mut bob = caller(Role::Bob, &address);
+        rounds(&mut bob, &mut alice);
+        has_no_problem(&mut alice);
+        rounds(&mut bob, &mut alice);
+        has_no_problem(&mut alice);
+        assert_eq!(alice.quiet_since, None);
+    }
+
+    /// A party that listens and has an address of the peer as well still answers
+    /// a peer that only calls.
+    #[test]
+    fn a_party_with_both_answers_calls_too() {
+        let (reserved, nowhere) = listener();
+        drop(reserved);
+        let (listener, address) = listener();
+        let line = line(Role::Alice);
+        let mut alice = TcpTransport::new(Some(listener), Some(&nowhere), line).unwrap();
+        let offer = messages(Role::Alice, 1);
+        alice.send(&offer[0]).unwrap();
+        let mut bob = caller(Role::Bob, &address);
+        rounds(&mut bob, &mut alice);
+        assert_eq!(rounds(&mut bob, &mut alice)[0], offer);
+        assert_eq!(alice.undelivered(), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_transport_needs_an_address() {
+        assert!(TcpTransport::new(None, None, line(Role::Bob)).is_err());
+    }
+
     /// Idle connections from one address use up only that address's read
     /// budget. A genuine delivery queued behind them, even from the same
     /// address, arrives in the same round.
     #[test]
     fn idle_connections_cannot_hide_a_delivery_behind_them() {
         let (bob_listener, bob_address) = listener();
-        let mut bob = TcpTransport::new(bob_listener, "127.0.0.1:9").unwrap();
+        let mut bob = listening(Role::Bob, bob_listener);
         let _idle: Vec<_> = (0..IDLE)
             .map(|_| TcpStream::connect(&bob_address).unwrap())
             .collect();

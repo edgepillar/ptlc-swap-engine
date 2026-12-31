@@ -273,8 +273,28 @@ A Bob who has no agreement yet takes it from the `offer`. He checks its rules, a
 Messages can be lost, come twice or come late. A party sends all of its messages again from time to time until its swap has ended: the engine does so each minute. A message that is sent again is the same, with the same sequence number. A receiver ignores one that it has already, and keeps the first of a kind if a later one differs. It needs the sequence number for nothing.
 
 Two transports are in use:
-- **TCP.** Each party listens. To deliver, a party connects to the other one, writes envelopes as one line of JSON each, ended by `\n`, and closes the connection. There is no answer. The signatures are the only authentication.
+- **TCP.** One party listens, and the other calls it. Both may listen and call: then each does both, and a message can come twice.
+  1. The caller connects, writes its envelopes, each as one line of JSON ended by `\n`, then a call as the last line, and leaves the connection open.
+  2. The other one writes the envelopes that it has for the caller in the same way, then the line `{"answered":1}`, and closes the connection.
+  3. Only now does the caller know that its own envelopes have been read. It calls again, so that the other one always has a call to answer.
+
+  Either side reads at most 16 lines of a connection, so at most 15 envelopes go with a call or an answer, and the rest with the next one. An answer without its last line counts for nothing. The one that listens answers only once it has kept every envelope of the call.
 - **A directory.** An envelope is a file in `to-alice` or `to-bob`, named after the first 8 bytes of the session and the sequence number in decimal, with zeros up to eight digits: `0001020304050607-00000003.json`.
+
+A call is a JSON object:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `version` | u8 | 1 |
+| `caller` | 32 bytes | the caller's `identity` |
+| `took` | list of u64 | the sequence numbers of the envelopes that came with earlier answers |
+| `signature` | 64 bytes | Ed25519, with `caller`, over the bytes below |
+
+```text
+"Zenon/PTLC/swap/call/v1\0" || u8 version || caller || the other party's identity || u64 count of took || each of them as u64
+```
+
+What the caller took needs no other answer, unless it is sent again. It leaves a number out once a call that had it was answered. A call that is not from the other party, or has no valid signature, gets no answer. The signature is verified as strictly as that of an envelope.
 
 ## Who does what, and when
 
@@ -311,3 +331,4 @@ In v1b, Alice needs no message to take Bob's entry, since all that she needs is 
 - **`accepted_agreements`:** changes to the agreement of a profile that keep every rule for a swap that is under way, at the edge of one. `changes` has each new value by its field, such as `long.expiry`. With `new_only`, a new swap does not take it.
 - **`refused_agreements`:** the same for changes that break a rule, and `why`. A value of `null` takes the field away. With `new_only`, only a new swap refuses it.
 - **`refused_envelopes`:** envelopes that a party of the v1a swap does not take as one `from` the other, and `why`.
+- **`calls`:** calls `from` a party of the v1a swap to the other.

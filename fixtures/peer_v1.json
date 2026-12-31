@@ -165,6 +165,29 @@
       "profile": "v1b"
     }
   ],
+  "calls": [
+    {
+      "call": {
+        "caller": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+        "signature": "e1ff9cb5e40e43b7d0733e9f446cd5255c003888dd502b8b2b34d18ee1d3e346e343e6205addf6ea9b794bd7d8e5f60c933228fac1551185bc0234f20736380a",
+        "took": [],
+        "version": 1
+      },
+      "from": "bob"
+    },
+    {
+      "call": {
+        "caller": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "signature": "86518cb7aa7bc211959071bf135b963973a84d54591139232c42ff449e942e0392d35c6172718d790b5d0f9e02723849706720574ed968b3db697dc3a4795905",
+        "took": [
+          0,
+          258
+        ],
+        "version": 1
+      },
+      "from": "alice"
+    }
+  ],
   "refused_agreements": [
     {
       "changes": {

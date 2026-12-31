@@ -44,7 +44,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 - **It follows reorganizations.** Nothing counts before it has the agreed depth. When a reorganization drops a send, the party brings it back.
 - **It gets its sends confirmed.** It pays with fused plasma or proof of work, pays more when momentums are full, can give its blocks to several nodes, and can bump a slow Bitcoin claim or refund.
 - **It commits no funds while something is wrong,** such as a node that is behind, plasma that is too expensive, or a reorganization deeper than agreed. Alice also sees first that her blocks get into the chain, before she locks bitcoin and before she shows `t`.
-- **It runs where the parties are.** They exchange signed messages through a shared directory or over TCP. A build with the `tls` feature reaches remote nodes over TLS 1.3, and trusts one pinned certificate.
+- **It runs where the parties are.** They exchange signed messages through a shared directory or over TCP, for which one of them needs an address. A build with the `tls` feature reaches remote nodes over TLS 1.3, and trusts one pinned certificate.
 
 ## How it is tested
 
@@ -52,7 +52,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 - **A simulated world** runs whole swaps of both profiles between two real engines, on a model of the NoM network with its nodes, pillars and contract, and one of a Bitcoin network with a miner and a fee market. Processes are killed, nodes fail or hang, branches lose as deep as the agreement allows and calls get lost, often several at once and when it matters most. Each pull request runs 8,000 swaps there, and 4,000 more in which one party runs no engine and does what it likes: it funds and says what was not agreed, waits until the last second, spends its coins twice and babbles. It may write the terms as far as its peer's limits let it, and have a pillar or some of the miners on its side.
 - **Live tests** run swaps on a go-zenon devnet and Bitcoin Core regtest every night, with nodes that fail, a devnet that splits, and momentums that are full.
 - **A kill harness** kills each party at every journal write of a swap and restarts it.
-- **Mutation sweeps** put 1,106 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left. CI puts them all in again in each week that changed something.
+- **Mutation sweeps** put 1,151 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left. CI puts them all in again in each week that changed something.
 
 None of this replaces an independent review.
 

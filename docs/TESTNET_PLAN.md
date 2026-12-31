@@ -140,11 +140,13 @@ The live suite also reaches the devnet and regtest nodes through a local TLS 1.3
 
 ## 7. Peer transport
 
-**State.** The TCP transport accepts anyone who reaches its port. Each message is signed and bound to the session. A flood of connections can delay peer messages, but not chain actions.
+**State.** One party has to be reachable, and the other calls it. The one that listens accepts anyone who reaches its port, and answers only the peer. Each message is signed and bound to the session. A flood of connections can delay peer messages, but not chain actions.
 
-**Loss.** A connection that the read budget cuts short loses its message, while the sender believes it was delivered. Every journaled message now goes out again each minute until the session ends (#80), so the message arrives later.
+**Loss.** A connection that the read budget cuts short loses its message, while the sender believes it was delivered. Every journaled message now goes out again each minute until the session ends (#80), so the message arrives later. Since then, the sender also learns whether its messages have been read ("One address" below).
 
 **Budget per address** (#85). The connections from one address share one read budget per round; further ones are read only briefly. Idle connections from one address therefore cannot keep a delivery waiting for more than a round. Nor can connections full of messages that are not from the peer (#192).
+
+**One address.** Until then, each party had to be reachable for the other, which two computers at home are not. A tunnel back through `ssh -R` was no way out: if the network goes away without a word, the far end holds the port, and no new tunnel can take it. In a trial, that lasted until the old connection was ended by hand. Such a tunnel also takes a connection for a party that is not there, and the message was gone until the next minute. Now a party that has the other's address connects to it, gives its messages and gets the other's in the answer, so one address is enough. Each keeps a message until the other has said that it has it. In a trial through `ssh -L`, the tunnel hung for 50 seconds right after Bob had locked, and Alice's process was killed meanwhile. Both got what they had swapped for.
 
 **Allow list.** With `--accept-from`, connections from addresses outside the list are closed unread, at the cost of a fixed peer address. Without it, a flood from many addresses can still delay peer messages.
 

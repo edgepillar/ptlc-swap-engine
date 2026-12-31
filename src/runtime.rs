@@ -652,6 +652,12 @@ pub struct Runtime<T: Transport> {
     abort_after: Option<AbortAfter>,
     /// When this process last delivered every journaled message.
     delivered_at: Option<i64>,
+    /// Bob's message about his entry is journaled and waits for his nodes.
+    invites_later: bool,
+    /// This process has given that message to the transport.
+    gave_invitation: bool,
+    /// Alice has it, as far as the transport knows.
+    invited: bool,
     /// Since when it has listened for the message that a Bob who has adopted his
     /// Create lacks.
     listens: Option<Instant>,
@@ -859,6 +865,9 @@ impl<T: Transport> Runtime<T> {
             notes,
             abort_after: None,
             delivered_at: None,
+            invites_later: false,
+            gave_invitation: false,
+            invited: false,
             listens: None,
             removals: removal::Removals::default(),
             watch,
@@ -873,6 +882,7 @@ impl<T: Transport> Runtime<T> {
         }
         // A message that cannot be delivered now goes out again each minute.
         // It must not stop a restart before a Reclaim or a refund.
+        runtime.invites_later = runtime.invitation().is_some();
         runtime.deliver_all("could not deliver a message", now);
         Ok(runtime)
     }
@@ -995,6 +1005,7 @@ impl<T: Transport> Runtime<T> {
         }
         // After the actions, since it can ask a node that does not answer.
         self.deliver_again(now);
+        self.exchange(now);
         let payouts = self
             .receive_payouts(now)
             .and_then(|receiving| Ok(receiving | self.payouts_owed()?));
@@ -1078,10 +1089,7 @@ impl<T: Transport> Runtime<T> {
                 let changed = self.record(Event::Sent { body: body.clone() }, now)?;
                 let sequence = self.journal.sent().len() as u64 - 1;
                 // The message is journaled and goes out again each minute.
-                if let Err(error) = self.deliver(sequence, body) {
-                    self.notes
-                        .push(format!("could not deliver a message: {error}"));
-                }
+                self.deliver_or_note(sequence, body, "could not deliver a message");
                 self.notes.push(match draft {
                     Draft::LongFunded { entry_id } => {
                         format!("sent LongFunded {}", short(&entry_id))
@@ -1764,8 +1772,7 @@ impl<T: Transport> Runtime<T> {
             return;
         }
         self.deliver_all("could not deliver a message again", now);
-        let problems = self.transport.take_problems();
-        self.notes.extend(problems);
+        self.note_problems();
     }
 
     /// Deliver every journaled message, up to the first that fails.
@@ -1773,13 +1780,11 @@ impl<T: Transport> Runtime<T> {
         let sent = self.journal.sent().to_vec();
         for (sequence, body) in sent.into_iter().enumerate() {
             // It may have been journaled and never delivered.
-            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })
-                && !self.may_invite_unlock(now)
-            {
+            if is_invitation(&body) && !self.may_invite_unlock(now) {
+                self.invites_later = !self.invited;
                 continue;
             }
-            if let Err(error) = self.deliver(sequence as u64, body) {
-                self.notes.push(format!("{failure}: {error}"));
+            if !self.deliver_or_note(sequence as u64, body, failure) {
                 break;
             }
         }
@@ -1798,10 +1803,94 @@ impl<T: Transport> Runtime<T> {
             Ok(Some(obstacle)) => obstacle,
             Err(error) => format!("a node is not ready: {error}"),
         };
-        self.notes.push(format!(
-            "holding the message about our entry: Alice would unlock it, and {reason}"
-        ));
+        // If she has it already, she may have unlocked, and there is nothing to
+        // hold.
+        if !self.invited {
+            let earlier = match self.gave_invitation {
+                true => ". She may have it from an earlier try",
+                false => "",
+            };
+            self.notes.push(format!(
+                "holding the message about our entry: Alice would unlock it, and {reason}{earlier}"
+            ));
+        }
         false
+    }
+
+    /// Bob's message about his entry, with its number, once it is journaled.
+    fn invitation(&self) -> Option<(u64, Body)> {
+        let mut sent = (0..).zip(self.journal.sent());
+        let found = sent.find(|(_, body)| is_invitation(body));
+        found.map(|(sequence, body)| (sequence, body.clone()))
+    }
+
+    /// A message that the peer could not be given stays with the transport and
+    /// goes out from there. The one that has Alice unlock Bob's entry has to wait
+    /// there for the same as before it was sent. If it has to wait, it is taken
+    /// back, and each round tries it again. Once his session is over, it is of no
+    /// use.
+    fn hold_back(&mut self, now: i64) {
+        let Some((sequence, body)) = self.invitation() else {
+            return;
+        };
+        let done = self.session().summary().done;
+        if self.invites_later && !done && self.may_invite_unlock(now) {
+            self.deliver_or_note(sequence, body, "could not deliver a message");
+        } else if self.transport.undelivered().contains(&sequence)
+            && (done || !self.may_invite_unlock(now))
+        {
+            self.transport.take_back(sequence);
+            self.invites_later = !self.invited;
+        }
+    }
+
+    /// Hand over what waits and take what comes, whatever the session waits for:
+    /// a peer that calls gets its messages in no other way.
+    fn exchange(&mut self, now: i64) {
+        self.hold_back(now);
+        let exchanged = self.transport.exchange();
+        self.note_problems();
+        if let Err(error) = exchanged {
+            self.notes
+                .push(format!("could not receive messages: {error}"));
+        }
+        if let Some((sequence, _)) = self.invitation() {
+            let waits = self.invites_later || self.transport.undelivered().contains(&sequence);
+            self.invited |= !waits;
+        }
+    }
+
+    /// What went wrong with the messages. Once the session is over, the peer is
+    /// free to go.
+    fn note_problems(&mut self) {
+        let problems = self.transport.take_problems();
+        if !self.session().summary().done {
+            self.notes.extend(problems);
+        }
+    }
+
+    /// Whether the peer may still need one of our messages, once the session is
+    /// over.
+    pub fn has_messages_left(&self) -> bool {
+        !self.transport.undelivered().is_empty()
+    }
+
+    /// Give the peer a moment to take them.
+    pub fn finish(&mut self) {
+        self.transport.finish();
+    }
+
+    fn deliver_or_note(&mut self, sequence: u64, body: Body, failure: &str) -> bool {
+        let invites = is_invitation(&body);
+        let delivered = self.deliver(sequence, body);
+        if let Err(error) = &delivered {
+            self.notes.push(format!("{failure}: {error}"));
+        }
+        if invites {
+            self.invites_later = delivered.is_err();
+            self.gave_invitation |= delivered.is_ok();
+        }
+        delivered.is_ok()
     }
 
     fn deliver(&mut self, sequence: u64, body: Body) -> Result<(), RuntimeError> {
@@ -1821,12 +1910,12 @@ impl<T: Transport> Runtime<T> {
         // A transport that cannot receive, for example while a flood of
         // connections exhausts file descriptors, brings no message this
         // round. Chain actions must not wait for it.
+        self.hold_back(now);
         let received = match self.unread.is_empty() {
             true => self.transport.receive(),
             false => Ok(std::mem::take(&mut self.unread)),
         };
-        let problems = self.transport.take_problems();
-        self.notes.extend(problems);
+        self.note_problems();
         let envelopes = match received {
             Ok(envelopes) => envelopes,
             Err(error) => {
@@ -3510,6 +3599,11 @@ impl<T: Transport> Runtime<T> {
 /// How long `run` goes on at the end while its node cannot list what waits for
 /// the account, or show whether the contract has paid it.
 const UNLISTED_FOR: Duration = Duration::from_secs(600);
+
+/// Whether this is Bob's message about his entry, with which Alice can take it.
+fn is_invitation(body: &Body) -> bool {
+    matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })
+}
 
 /// Seconds between two deliveries of every journaled message.
 pub(crate) const REDELIVER_AFTER: i64 = 60;

@@ -46,15 +46,16 @@ trap 'exit 143' TERM
 
 demos() {
   say "demo v1a"
-  # v1a runs over TCP and v1b over the mailbox, so both transports run end
-  # to end.
+  # v1a runs over TCP with two addresses, v1b over the mailbox, and the last
+  # one over TCP with one address, so each transport runs end to end.
   DEMO_TRANSPORT=tcp make -C "$REPO" demo-v1a 2>&1 | tee "$WORK/logs/demo-v1a.log" || true
   say "demo v1b"
   DEMO_REUSE_DEVNET=1 make -C "$REPO" demo-v1b 2>&1 | tee "$WORK/logs/demo-v1b.log" || true
   # The same on a private signet: its addresses, chain name and longer
   # locktime, with real proof of work in each block.
   say "demo v1b on a private signet"
-  DEMO_REUSE_DEVNET=1 DEMO_BITCOIN=signet make -C "$REPO" demo-v1b 2>&1 \
+  DEMO_REUSE_DEVNET=1 DEMO_BITCOIN=signet DEMO_TRANSPORT=call \
+    make -C "$REPO" demo-v1b 2>&1 \
     | tee "$WORK/logs/demo-v1b-signet.log" || true
 }
 

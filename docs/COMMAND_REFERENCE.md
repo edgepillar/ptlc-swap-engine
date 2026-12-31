@@ -129,14 +129,14 @@ The journal `session-v1.journal` records every decision before the runtime acts 
 
 A first start needs both nodes. Once this party has journaled a send, `run` also starts while one of them does not answer or is not ready, and says so. The missing node is checked each round and used once it passes.
 - **Still goes out:** a claim, a refund or a Reclaim whose own chain can be reached, such as Bob's Bitcoin claim while his NoM node is down. A Bitcoin node that still builds its transaction index takes a claim, a refund or its bump too.
-- **Waits for both nodes:** a Create and Alice's funding, which commit funds, and Bob's message that his entry is there, since Alice then unlocks it and he must be able to claim. This also holds for one journaled before the stop, and while a signet node is still downloading the chain. If the node comes back too late, Bob reclaims his entry. In v1a, whose only node is the NoM node, the same message waits for that one. A held message that was journaled goes out about a minute after the node is back and has caught up, at the latest. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
+- **Waits for both nodes:** a Create and Alice's funding, which commit funds, and Bob's message that his entry is there, since Alice then unlocks it and he must be able to claim. This also holds for one journaled before the stop, and while a signet node is still downloading the chain. If the node comes back too late, Bob reclaims his entry. In v1a, whose only node is the NoM node, the same message waits for that one. A held message that was journaled goes out in the next round once the node is back and has caught up. A new Unlock by Alice waits as well while a block or momentum she noted cannot be checked.
 - **Stops `run`:** a node on a wrong chain, or a Bitcoin Core that is too old. Correct it before the deadline.
 
 **A file that cannot be written,** as on a full disk, holds back what has to be journaled first. Once this party has journaled a send, `run` says so each minute, goes on with the rest, and writes again as soon as there is room. What is journaled already still goes out, such as a claim or an Unlock that the node has lost. Make room: no deadline waits for that. If the disk itself was away, such as an external one, start `run` again once it is back. Before the first send, `run` ends with the error, and so it does at any time if the journal is damaged or has reached its largest size.
 
 `run` has to go on until the swap has ended. It ends with its terminal, and nothing starts it again after a reboot. So start it with `nohup` or in `tmux`, for example, or from a service that starts it again, and keep the computer awake.
 
-**A newer engine.** To change to a newer version in the middle of a swap, stop `run`, replace the program, and start it again with the same arguments. It goes on from the journal of the older one. The peer need not change at the same time: on a devnet, the engine of 2026-12-28 (17e5ccd) settled swaps of both profiles with one of the day before (946b04a) on either side, and with a Bob who changed to it after his Create. Do not go back to an older version after that: it may not know what the newer one has written.
+**A newer engine.** To change to a newer version in the middle of a swap, stop `run`, replace the program, and start it again with the same arguments. It goes on from the journal of the older one. The peer need not change at the same time: on a devnet, the engine of 2026-12-28 (17e5ccd) settled swaps of both profiles with one of the day before (946b04a) on either side, and with a Bob who changed to it after his Create. The same was done over TCP with the engine that makes [calls](#over-tcp) and the last one before it (5f9980f). That one needs both addresses, and answers no calls, so the newer one says that it gets no answer, and gives its messages again each round. Do not go back to an older version after that: it may not know what the newer one has written.
 
 It signs a second block for a step only in place of one that no momentum of its node holds, and at most one block of a step can execute.
 
@@ -152,6 +152,7 @@ What a party has locked is in its journal and nowhere else. So `run` must never 
 **`adopt`** takes Bob's lock for the session's own. It looks for the very Create that the session would have made among the account's last 129 blocks, or takes the one that `--entry` names, and waits until that has its confirmations, for three minutes or as long as `--wait` says. A node that is behind can show a lock, and not that there is none, so it waits for that too.
 - **With the keys alone,** it takes Alice's Offer again first, for which it needs what `accept` had. Bob's time to fund may be over by then. It starts a session only once it has found his lock. If the Offer is another one than the one that he had funded, it finds none, since the entry says which agreement it is for. In v1b it does not: then he compares the number of the agreement with the one in what `accept` printed the first time.
 - **What it takes.** Any copy that has a journal will do, also one from before Bob knew anything of Alice's leg. He needs her message about that to answer, and she sends it again each minute while her `run` goes on. `run` says if it still waits for it, and until when it is of use. Until he has it, he does nothing that has her unlock his entry. In v1a he also has to see her leg on the chain first. If it never comes, the entry comes back after its expiry, or is lost if she had what she needs to take it. In v1b, he can answer for as long as she has not taken the bitcoin back. So `run` listens until three hours after the locktime, and for an hour at least. If it has ended and hers starts again after all, he starts his again too.
+- **Which copy it is.** If the account has locked for another swap since, this copy is of an earlier one than the newest, and the command refuses it. It names both locks. With `--entry`, he can go on with the earlier one all the same.
 - **What it checks.** The entry is just what this session would have locked, it has its confirmations, and he has not taken it back since. If he has, the command says so, and `reclaim` gets the tokens. If `reclaim` then says that the contract has no such entry any more, she was first: use `adopt` at once.
 - **Only if no newer copy exists.** Two copies that both know the lock can get in each other's way, and nothing notices.
 
@@ -259,17 +260,22 @@ A spend of the funding output counts once it is `bitcoin.confirmations` blocks d
 
 ## Over TCP
 
-When the parties run on different hosts or containers, replace `--mailbox mail` with a listening address and the peer's address, in `accept` and in `run`:
+When the parties run on different hosts or containers, one of them listens, and the other has its address. Replace `--mailbox mail` with that, in `accept`, `run` and `adopt`. It does not matter who of them listens:
 
 ```sh
-ptlc-swap run    --dir alice --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7701 --peer-address bob:7702 &
-ptlc-swap accept --dir bob   --peer alice.card --expect bob.limits --listen 0.0.0.0:7702 --peer-address alice:7701
-ptlc-swap run    --dir bob   --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7702 --peer-address alice:7701
+ptlc-swap run    --dir alice --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7701 &
+ptlc-swap accept --dir bob   --peer alice.card --expect bob.limits --peer-address alice:7701
+ptlc-swap run    --dir bob   --rpc http://127.0.0.1:35997 --peer-address alice:7701
 ```
 
-Each envelope travels as one JSON line. A message the peer cannot take yet stays queued and is sent on a later round. The signature on each envelope authenticates it, so the transport adds no authentication of its own.
+- **The one who has the address calls.** It connects, gives its messages, and gets those of the other over the same connection. There is always one such call open, so a message takes a few seconds in either direction. If the connection is lost without a word, the next call goes out after 20 seconds, and after an address that cannot be reached, 15.
+- **The one who listens answers only the peer.** A call is signed with the caller's identity. Whoever else connects gets nothing, and learns nothing about the swap.
+- **Nothing gets lost in between.** Each keeps a message until the other has said that it has it. If a tunnel takes a connection for a party that is not there, the caller notices, and says so. If a swap ends while the other may still need a message, `run` waits for that for up to 30 seconds.
+- **Both can do both,** each with `--listen` and with the other's address as `--peer-address`. Then one connection is enough to go on if the other cannot be made.
 
-When the peer's address is known, add `--accept-from IP` (several separated by commas) to `accept` and `run`. Connections from any other address are then closed unread, so a flood of them costs a round almost nothing.
+Each envelope travels as one JSON line. A message the peer cannot take yet stays queued and is sent on a later round. The signature on each envelope authenticates it, so the transport adds no authentication of its own. It does not encrypt either: whoever can read along learns who swaps what with whom. Through `ssh -L` or a VPN, nobody can: see [On two machines](DEVNET_SWAP.md#on-two-machines).
+
+When the address from which the peer connects is known, add `--accept-from IP` (several separated by commas) to `--listen`. Connections from any other address are then closed unread, so a flood of them costs a round almost nothing.
 
 ## Remote nodes
 

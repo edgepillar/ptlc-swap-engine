@@ -166,7 +166,7 @@ def ed_problems(key, message, signature):
 
 # JSON and the encoding. A type is the name of a number, a count of bytes, "bytes" for any count
 # of them, a tuple of names that are numbered from 1, a dict of fields in the order of the
-# encoding, or a function that gives this dict for a value.
+# encoding, a function that gives this dict for a value, or a list with the type of its items.
 
 PROFILES = ("v1a", "v1b")
 PARTY = {"identity": 32, "account": 20}
@@ -210,6 +210,7 @@ def BODY(value):
 SIGNED = {"version": "u8", "session": 32, "agreement": 32, "sequence": "u64", "sender": 32,
           "body": BODY}
 ENVELOPE = {**SIGNED, "signature": 64}
+CALL = {"version": "u8", "caller": 32, "took": ["u64"], "signature": 64}
 
 
 def load(text):
@@ -239,6 +240,9 @@ def read(kind, value, where):
         for name in fields:
             need(name in value, "missing field", f"{where}.{name}")
         return {name: read(fields[name], value[name], f"{where}.{name}") for name in fields}
+    if type(kind) is list:
+        need(type(value) is list, "not a list")
+        return [read(kind[0], item, f"{where}[]") for item in value]
     if type(kind) is tuple:
         need(value in kind, "unknown name")
         return value
@@ -259,6 +263,8 @@ def pack(kind, value):
     if callable(kind) or type(kind) is dict:
         fields = kind(value) if callable(kind) else kind
         return b"".join(pack(fields[name], value[name]) for name in fields)
+    if type(kind) is list:
+        return pack("u64", len(value)) + b"".join(pack(kind[0], item) for item in value)
     if type(kind) is tuple:
         return bytes([kind.index(value) + 1])
     if kind == "bytes":
@@ -702,10 +708,27 @@ def check_refused_envelopes(cases, swap):
         check(f"{what}: differs in", differs, set(fields.split()))
 
 
+def check_calls(cases, swap):
+    a = read(AGREEMENT, swap["agreement"], "agreement")
+    check("calls: from each party", [case["from"] for case in cases], ["bob", "alice"])
+    check("calls: with and without numbers", [case["call"]["took"] == [] for case in cases],
+          [True, False])
+    for case in cases:
+        what, other = f"call from {case['from']}", {"alice": "bob", "bob": "alice"}[case["from"]]
+        call = read(CALL, case["call"], "call")
+        signed = (b"Zenon/PTLC/swap/call/v1\0" + pack("u8", call["version"]) + call["caller"]
+                  + a[other]["identity"] + pack(CALL["took"], call["took"]))
+        check(f"{what}: fields", sorted(case), ["call", "from"])
+        check(f"{what}: version", call["version"], 1)
+        check(f"{what}: caller", call["caller"].hex(), a[case["from"]]["identity"].hex())
+        check(f"{what}: signature", ed_problems(call["caller"], signed, call["signature"]), [])
+
+
 def main():
     fixture = load(FIXTURE.read_text(encoding="utf-8"))
     check("the fields of the fixture", sorted(fixture), [
-        "about", "accepted_agreements", "refused_agreements", "refused_envelopes", "swaps"])
+        "about", "accepted_agreements", "calls", "refused_agreements", "refused_envelopes",
+        "swaps"])
     check("the profiles", [swap["profile"] for swap in fixture["swaps"]], list(PROFILES))
     swaps = dict(zip(PROFILES, fixture["swaps"]))
     parts = ["agreement", "digest", "encoding", "entries", "messages", "profile", "t", "times"]
@@ -725,6 +748,8 @@ def main():
     print(f"refused agreements: {len(fixture['refused_agreements'])}, and every rule has one")
     check_refused_envelopes(fixture["refused_envelopes"], swaps["v1a"])
     print(f"refused envelopes: {len(fixture['refused_envelopes'])}, each for its reason")
+    check_calls(fixture["calls"], swaps["v1a"])
+    print(f"calls: {len(fixture['calls'])}, with signatures")
     print(f"{checks} checks passed")
 
 

@@ -1,5 +1,7 @@
 //! A party that starts, or goes on, while one of its nodes is down.
 
+use std::net::TcpListener;
+
 use bitcoin::{
     Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
     absolute::LockTime,
@@ -11,9 +13,13 @@ use bitcoin::{
 use super::{damaged::Damage, *};
 use crate::{
     nom::{abi, amount_from_u128},
-    runtime::{ChainWatch, Placement, keystore::BitcoinOutput, nodes::Nodes},
+    peer::envelope::Envelope,
+    runtime::{
+        ChainWatch, Placement, keystore::BitcoinOutput, mailbox::Transport, nodes::Nodes,
+        tcp::TcpTransport,
+    },
     session::{
-        EntryView, Event,
+        Action, EntryView, Event, Watch,
         agreement::BitcoinAgreement,
         message::Body,
         tests::bitcoin_swap::{bitcoin_agreement, signet_agreement},
@@ -502,7 +508,7 @@ impl Swap {
     }
 }
 
-pub(super) fn noted(runtime: &mut Runtime<Mailbox>, text: &str) -> bool {
+pub(super) fn noted<T: Transport>(runtime: &mut Runtime<T>, text: &str) -> bool {
     let notes = runtime.take_notes();
     notes.iter().any(|note| note.contains(text))
 }
@@ -879,6 +885,169 @@ fn bob_does_not_invite_a_v1a_unlock_while_the_nom_node_is_down() {
             let _ = bob.round(at + second);
         }
         assert!(told(), "{:?}", bob.take_notes());
+    }
+}
+
+/// Alice is away when Bob tells her of his entry, and then his node goes down.
+/// The message waits in the transport, and does not go out from there either
+/// until the node answers. It does not matter who of them connects to whom, and
+/// Bob waits for no message of hers by then.
+#[test]
+fn a_message_that_waits_for_the_peer_waits_for_the_node_too() {
+    for she_calls in [false, true] {
+        let V1a {
+            node,
+            url,
+            alice,
+            bob,
+            agreement,
+            at,
+            ..
+        } = V1a::entry_is_live();
+        let folder = bob.journal.directory().to_path_buf();
+        drop(bob);
+        let listen = |address: &str| {
+            let listener = TcpListener::bind(address).unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            (Some(listener), address)
+        };
+        let (his_port, his) = listen("127.0.0.1:0");
+        let (_, hers) = listen("127.0.0.1:0");
+        let keys = Keystore::open(&folder).unwrap();
+        let line = keys.line(agreement.alice.identity);
+        let to_her = (!she_calls).then_some(hers.as_str());
+        let transport = TcpTransport::new(his_port, to_her, line).unwrap();
+        let mut bob = Runtime::new(
+            SessionJournal::open(&folder).unwrap(),
+            keys,
+            NomClient::new(&url, Limits::default()).unwrap(),
+            None,
+            transport.retry_after(Duration::ZERO),
+            at,
+        )
+        .unwrap();
+        let _ = bob.round(at);
+        assert!(noted(&mut bob, "sent ShortFunded"));
+        let actions = bob.session().actions();
+        assert!(!actions.contains(&Action::Watch(Watch::Peer)));
+
+        node.lock().unwrap().down = true;
+        let line = alice.keys.line(agreement.bob.identity);
+        let mut alice = match she_calls {
+            true => TcpTransport::new(None, Some(&his), line).unwrap(),
+            false => TcpTransport::new(listen(&hers).0, None, line).unwrap(),
+        };
+        let invites = |came: &[Envelope]| {
+            came.iter()
+                .any(|envelope| matches!(envelope.body, Body::ShortFunded { .. }))
+        };
+        // Not even as he looks for a message of hers, which he does not do by then.
+        assert_eq!(alice.receive().unwrap(), []);
+        std::thread::sleep(Duration::from_millis(50));
+        bob.receive_messages(at + 1).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let came = alice.receive().unwrap();
+        assert!(!came.is_empty() && !invites(&came), "{came:?}");
+        // She says that she has the rest.
+        let _ = bob.round(at + 2);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(alice.receive().unwrap(), []);
+
+        let mut told = |bob: &mut Runtime<TcpTransport>, second| {
+            node.lock().unwrap().now = (at + second) as u64;
+            let mut came = alice.receive().unwrap();
+            for later in [0, 1] {
+                std::thread::sleep(Duration::from_millis(50));
+                let _ = bob.round(at + second + later);
+                std::thread::sleep(Duration::from_millis(50));
+                came.extend(alice.receive().unwrap());
+            }
+            assert!(!came.is_empty(), "{:?}", bob.take_notes());
+            invites(&came)
+        };
+        assert!(!told(&mut bob, 61));
+        assert!(noted(&mut bob, "down. She may have it from an earlier try"));
+        assert!(!told(&mut bob, 122));
+        // It goes out at once then, not only with those that go out each minute.
+        node.lock().unwrap().down = false;
+        assert!(told(&mut bob, 124));
+
+        // She has it now, and may unlock. If his node goes away again, there is
+        // nothing to hold.
+        node.lock().unwrap().down = true;
+        let _ = bob.take_notes();
+        for second in [126, 128, 190] {
+            let _ = bob.round(at + second);
+        }
+        assert!(!noted(&mut bob, "holding the message"));
+    }
+}
+
+/// A mailbox whose first messages cannot be written.
+struct Stumbling {
+    mailbox: Mailbox,
+    fails: usize,
+}
+
+impl Transport for Stumbling {
+    fn send(&mut self, envelope: &Envelope) -> std::io::Result<()> {
+        if self.fails > 0 {
+            self.fails -= 1;
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        self.mailbox.send(envelope)
+    }
+
+    fn receive(&mut self) -> std::io::Result<Vec<Envelope>> {
+        self.mailbox.receive()
+    }
+}
+
+/// Bob starts again after he has journaled the message about his entry, and
+/// cannot write a message for a moment, be it that one or one before it. It goes
+/// out in the next round, and not only a minute later.
+#[test]
+fn a_message_that_could_not_be_written_goes_out_in_the_next_round() {
+    for fails in [1, 2] {
+        let V1a {
+            url, mut bob, at, ..
+        } = V1a::entry_is_live();
+        let folder = bob.journal.directory().to_path_buf();
+        let _ = bob.round(at);
+        assert!(noted(&mut bob, "sent ShortFunded"));
+        assert_eq!(bob.journal.sent().len(), 2);
+        drop(bob);
+
+        let mail = directory();
+        let mailbox = |role| Mailbox::open(&mail, role).unwrap();
+        // The second failure is that of the message itself.
+        let (mut alice, stumbling) = (
+            mailbox(Role::Alice),
+            Stumbling {
+                mailbox: mailbox(Role::Bob),
+                fails,
+            },
+        );
+        let mut bob = Runtime::new(
+            SessionJournal::open(&folder).unwrap(),
+            Keystore::open(&folder).unwrap(),
+            NomClient::new(&url, Limits::default()).unwrap(),
+            None,
+            stumbling,
+            at,
+        )
+        .unwrap();
+        assert!(noted(&mut bob, "could not deliver a message"));
+        for second in 1..=fails as i64 {
+            let _ = bob.round(at + second);
+        }
+        let came = alice.receive().unwrap();
+        assert!(
+            came.iter()
+                .any(|envelope| matches!(envelope.body, Body::ShortFunded { .. })),
+            "{fails}: {:?}",
+            bob.take_notes()
+        );
     }
 }
 

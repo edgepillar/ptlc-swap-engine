@@ -39,6 +39,21 @@ pub trait Transport {
     fn take_problems(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// Hand over what waits for the peer, and take what it sends, in a round in
+    /// which the party may wait for no message. What comes is kept for the next
+    /// `receive`.
+    fn exchange(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    /// The sequence numbers of the messages that wait here, since the peer may
+    /// not have them yet.
+    fn undelivered(&self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// Hand this message over only once it has been sent again.
+    fn take_back(&mut self, _sequence: u64) {}
+    /// The party is done: give the peer a moment to take what waits.
+    fn finish(&mut self) {}
 }
 
 pub struct Mailbox {
@@ -173,5 +188,21 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
 
     fn take_problems(&mut self) -> Vec<String> {
         (**self).take_problems()
+    }
+
+    fn exchange(&mut self) -> io::Result<()> {
+        (**self).exchange()
+    }
+
+    fn undelivered(&self) -> Vec<u64> {
+        (**self).undelivered()
+    }
+
+    fn take_back(&mut self, sequence: u64) {
+        (**self).take_back(sequence);
+    }
+
+    fn finish(&mut self) {
+        (**self).finish();
     }
 }

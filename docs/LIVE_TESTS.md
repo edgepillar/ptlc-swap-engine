@@ -23,14 +23,14 @@ A plain clone gives `master`, which has neither the devnet nor the PTLC contract
 1. starts the devnet with `test/devnet/up.sh fast`, building the image first if it is missing. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
 2. derives devnet test accounts 1 and 3 from the devnet mnemonic in that checkout, with `ptlc-swap devnet-seed`;
 3. fuses plasma for Bob with `ptlc-swap devnet-fuse`;
-4. runs both parties through the steps of the guide, over the directory mailbox. With `DEMO_TRANSPORT=tcp`, the parties talk over TCP on two free loopback ports instead, each with `--accept-from 127.0.0.1`.
+4. runs both parties through the steps of the guide, over the directory mailbox. With `DEMO_TRANSPORT=tcp`, the parties talk over TCP on two free loopback ports instead, each with `--accept-from 127.0.0.1`. With `DEMO_TRANSPORT=call`, only Alice listens, and Bob connects to her.
 
 For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. With `DEMO_BITCOIN=signet`, that node runs a private signet instead: anyone may sign its blocks (`-signetchallenge=51`, which is `OP_TRUE`), and it connects to no other node. The demo needs `docker` with its `compose` plugin, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
 
 ## Continuous acceptance
 
 `scripts/acceptance.sh demos|nom|bitcoin|live|crash|all` runs the acceptance suites:
-- `demos` runs three demos on a fresh devnet: v1a over TCP, v1b over the mailbox, so both transports run end to end, and v1b again on a private signet.
+- `demos` runs three demos on a fresh devnet: v1a over TCP with two addresses, v1b over the mailbox, and v1b again on a private signet, over TCP with one address. So each transport runs end to end.
 - `nom` runs the ignored live tests that need only the devnet. Three of them split it, so this suite needs the `docker` command. Two others fill its momentums. Then it publishes random calls of the PTLC contract, right and wrong ones, and reads the whole chain through the model of go-zenon that the offline tests use (`src/runtime/tests/world/replayed.rs`).
 - `bitcoin` runs those that also need Bitcoin. Before that, it holds the model of a Bitcoin node, which the offline tests use, against the `bitcoind` in the path (`src/runtime/tests/fake_node/compared.rs`).
 - `live` runs `nom` and `bitcoin`.

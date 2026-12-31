@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::{
-    nom::{PTLC_CONTRACT, QSR, ZNN, abi, block::Template},
+    nom::{PTLC_CONTRACT, QSR, ZNN, abi, amount_from_u128, block::Template},
     runtime::{
         ContractCall,
         adopt::{AdoptError, adopt, find},
@@ -707,6 +707,52 @@ fn a_lock_is_found_under_its_own_agreement() {
         assert_eq!(finds(&run, &expiry), None);
         run.go();
         assert_eq!(ended(&run, Role::Bob), SETTLED);
+    }
+}
+
+/// Bob has lost his newest swap, and takes the copy of an earlier one, with the
+/// same sums. His account has locked again since, which that copy cannot be of. So
+/// its lock is not found, but named, with the later one and its time. A call that
+/// locks nothing, before or after, says nothing about it.
+#[test]
+fn the_copy_of_an_earlier_swap_is_told_from_the_newest() {
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent Accept")));
+        bob_is_away(&mut run);
+        let earlier = run.world.borrow().plan.terms.clone();
+        let mut newest = earlier.clone();
+        match &mut newest {
+            Terms::V1a(agreement) => agreement.short.expiry += 1,
+            Terms::V1b(agreement) => agreement.nom.expiry += 1,
+        }
+        let lock = |terms| create_call(terms, LegId::Short).unwrap();
+        let first = sends(&run, lock(&earlier));
+        sends(&run, (amount_from_u128(0), ZNN, abi::reclaim(&first)));
+        run.world.borrow_mut().pass(MINUTE);
+        assert_eq!(finds(&run, &earlier), Some(first));
+
+        let second = sends(&run, lock(&newest));
+        for waits in [true, false] {
+            let found = finds_at(&run, &earlier, 0);
+            let Err(error @ AdoptError::Earlier(this, later, at)) = found else {
+                panic!("{found:?}");
+            };
+            assert_eq!((this, later, at.is_none()), (first, second, waits));
+            let said = error.to_string();
+            assert!(said.contains(&encode::hex(&second)), "{said}");
+            assert!(
+                said.ends_with(&format!("--entry {}", encode::hex(&first))),
+                "{said}"
+            );
+            assert_eq!(finds(&run, &newest), Some(second));
+            run.world.borrow_mut().pass(MINUTE);
+        }
+        // Named, it is taken all the same.
+        assert!(!matches!(
+            adopts_this(&mut run, Role::Bob, &first),
+            Err(AdoptError::Earlier(..))
+        ));
     }
 }
 
