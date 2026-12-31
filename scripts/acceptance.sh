@@ -6,12 +6,12 @@
 #
 # `live` is `nom`, the live tests that need only the devnet, and `bitcoin`,
 # those that also need a bitcoind. The workflow runs the two side by side.
-# `demos` starts a fresh devnet with test/devnet/up.sh fast. The others reuse
+# `demos` starts a fresh devnet with scripts/start-devnet.sh. The others reuse
 # a devnet that answers at PTLC_DEVNET_RPC, and otherwise start one the same
 # way, so each suite also runs on its own. They derive devnet test accounts 1,
 # 3, 8 and 9 from the devnet mnemonic of the GO_ZENON checkout, and fuse
 # plasma for 3, 8 and 9 from account 1. `bitcoin` and `crash` start a private
-# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Five of
+# bitcoind on regtest (RPC port 18443) with a funded `alice` wallet. Six of
 # the `nom` tests keep nodes of the devnet apart for a while. Logs go to
 # $ACCEPTANCE_WORK/logs. Synthetic devnet keys only. Account 0 is left
 # out: it is the producing address of the devnet pillar dev1, whose node
@@ -67,10 +67,7 @@ devnet() {
     return 0
   fi
   say "starting the devnet (fast variant)"
-  if ! docker image inspect go-zenon-devnet-fast:latest >/dev/null 2>&1; then
-    (cd "$GO_ZENON" && FAST=1 test/devnet/build-image.sh)
-  fi
-  (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null)
+  "$REPO/scripts/start-devnet.sh"
   "$REPO/scripts/own-devnet.sh" "$PTLC_DEVNET_RPC"
 }
 

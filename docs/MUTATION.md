@@ -56,7 +56,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand, and a dropped spend while the node has no index | 36 | 34 | 36 | 0 | #176, #177, #199 |
 | `receive` | The receive of a payout: when it is signed again and what it pays then, until when the process stays for it or for a list of what waits, and what does not wait for it | 17 | 16 | 17 | 0 | #179, #181, #186, #188, #194 |
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 24 | 23 | 24 | 0 | #181, #200 |
-| `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer or refuses; how what a node or a peer's card says is shown | 20 | 20 | 20 | 0 | #182, #192 |
+| `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer, refuses or does not follow the chain; how what a node or a peer's card says is shown | 26 | 26 | 26 | 0 | #182, #192, #234 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
 | `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, a refund that takes the place of a claim that waits, a climb that waits for blocks, or a reading of pre-signatures that no garbled one ends | 24 | 17 | 24 | 0 | #186, #187, #190, #192 |
 | `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what counts of what they say, what he reads and until when, and whether a party has lost | 22 | 22 | 22 | 0 | #193, #194, #200 |
@@ -65,7 +65,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `time` | What time the session goes by when the party's clock is wrong, and a disk that is full | 25 | 21 | 25 | 0 | #221 |
 | `base` | What the other checks stand on: which files and directories count as private, the pinned certificate of a node, the addresses of a name, the scripts of the Bitcoin output, and both signatures of a claim | 41 | 33 | 41 | 0 | #222 |
 | `lock` | The lock of a v1a entry: what it is made of, which versions of an agreement begin and end a swap, and that an older copy knows its own | 13 | 13 | 13 | 0 | #225 |
-| | | 1192 | 939 | 1179 | 13 | |
+| | | 1198 | 945 | 1185 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs, and asks for them itself.
 

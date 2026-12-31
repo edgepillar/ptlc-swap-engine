@@ -168,6 +168,8 @@ enum More {
     Refuses(i64),
     /// It takes none either, and says so with [`FORGED`].
     Forges,
+    /// It has found no other node since the chain began.
+    Alone,
     /// It adds so many bytes to each Unlock that it shows.
     Pads(usize),
     /// Each list that begins at one of these heights fails.
@@ -179,6 +181,9 @@ enum More {
 
 /// What a node answers that wants to be taken for the party's own program.
 const FORGED: &str = "no\r\n2026-01-01 00:00:00 alice: done\u{1b}[2J";
+
+/// The time of the only momentum that a node has which found no other one.
+const FIRST: i64 = 1_767_225_600;
 
 /// The Bitcoin network of a v1b run.
 struct BitcoinPlan {
@@ -1027,6 +1032,7 @@ fn request(
             More::Fine
             | More::Elsewhere
             | More::Forges
+            | More::Alone
             | More::Pads(_)
             | More::Fails(..)
             | More::Floods(..) => {}
@@ -1046,6 +1052,7 @@ fn request(
         }
         More::Refuses(_) if gives => Some((-32_601, "not here".to_owned())),
         More::Forges if gives => Some((-32_000, format!("{FORGED}{}", "x".repeat(1 << 20)))),
+        More::Alone if gives => Some((-32_000, "previous block is missing".to_owned())),
         _ => None,
     };
     let lists = chain == "nom" && method == "ledger.getAccountBlocksByHeight";
@@ -1075,6 +1082,10 @@ fn request(
     let outcome = match (chain, at.more, method) {
         ("more", More::Elsewhere, "ledger.getFrontierMomentum") => outcome.map(|mut head| {
             head["chainIdentifier"] = json!(nom::CHAIN + 1);
+            head
+        }),
+        ("more", More::Alone, "ledger.getFrontierMomentum") => outcome.map(|mut head| {
+            head["timestamp"] = json!(FIRST);
             head
         }),
         ("nom", _, "ledger.getAccountBlocksByHeight") if at.unpaired == Some(role) => {

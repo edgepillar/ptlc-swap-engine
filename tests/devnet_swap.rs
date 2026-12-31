@@ -668,6 +668,28 @@ fn height(node: &str) -> u64 {
         .unwrap()
 }
 
+/// Wait until each of [`NODES`] has come as far as the first of them is now.
+/// One can start without finding another, or not find them again after a split.
+/// A scenario that needs it would then fail much later, with its swap open.
+fn all_together() {
+    let goal = NODES.map(height).into_iter().max().unwrap();
+    let limit = Instant::now() + Duration::from_secs(120);
+    for node in NODES {
+        loop {
+            let height = height(node);
+            if height >= goal {
+                break;
+            }
+            assert!(
+                Instant::now() < limit,
+                "{node} stands still at height {height}, and another node was at {goal}: the \
+                 devnet needs a new start"
+            );
+            sleep(POLL);
+        }
+    }
+}
+
 /// Undo a change to the devnet when its guard is dropped, also by a failing
 /// test. A second panic there would hide the first and end the test binary.
 fn undone(result: Result<String, String>) {
@@ -1521,6 +1543,7 @@ fn bob_learns_t_from_a_proxy_unlock_by_another_account() {
 fn an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again() {
     let _devnet = lock(&DEVNET);
     lock(&NOTES).clear();
+    all_together();
     let contract_from = contract_height();
     let mut swap = propose_with(Windows {
         confirmations: 3,
@@ -1603,6 +1626,7 @@ fn an_unlock_that_a_reorganization_drops_past_her_deadline_goes_out_again() {
 fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
     let _devnet = lock(&DEVNET);
     lock(&NOTES).clear();
+    all_together();
     let contract_from = contract_height();
     let mut swap = propose_with(Windows {
         short_after: 420,
@@ -1645,6 +1669,7 @@ fn alice_keeps_her_unlock_while_her_node_is_cut_off() {
 fn alice_keeps_t_while_no_pillar_is_a_peer_of_her_node() {
     let _devnet = lock(&DEVNET);
     lock(&NOTES).clear();
+    all_together();
     let contract_from = contract_height();
     let mut swap = propose_with(Windows {
         short_after: 720,
@@ -1703,6 +1728,7 @@ fn alice_keeps_t_while_no_pillar_is_a_peer_of_her_node() {
 fn a_second_node_gets_the_blocks_to_the_pillars() {
     let _devnet = lock(&DEVNET);
     lock(&NOTES).clear();
+    all_together();
     let contract_from = contract_height();
     let mut swap = propose_with(Windows {
         short_after: 720,
@@ -1736,6 +1762,7 @@ fn a_second_node_gets_the_blocks_to_the_pillars() {
 fn a_second_node_shows_bob_the_unlock() {
     let _devnet = lock(&DEVNET);
     lock(&NOTES).clear();
+    all_together();
     let contract_from = contract_height();
     let mut swap = propose_with(Windows {
         short_after: 720,
@@ -1818,6 +1845,7 @@ fn a_second_node_shows_bob_the_unlock() {
 fn alice_keeps_t_after_a_deep_reorganization() {
     let _devnet = lock(&DEVNET);
     lock(&NOTES).clear();
+    all_together();
     let mut swap = propose_with(Windows {
         short_after: 1_200,
         long_after_short: 250,
