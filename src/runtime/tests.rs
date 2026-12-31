@@ -3278,7 +3278,7 @@ mod fake_node {
             let error = reclaim_by_hand(None, &keys, &client, &[7; 32]).unwrap_err();
             let network = matches!(error, ReclaimError::Runtime(RuntimeError::Network));
             assert_eq!(network, is_mainnet, "{error}");
-            let received = receive_by_hand(None, &keys, &client, now());
+            let received = receive_by_hand(None, &keys, &client, now(), &mut Vec::new());
             let refused = matches!(received, Err(ReclaimError::Runtime(RuntimeError::Network)));
             assert_eq!(refused, is_mainnet, "{received:?}");
             assert!(node.lock().unwrap().published.is_empty());
@@ -3375,7 +3375,7 @@ mod fake_node {
         };
         let step = |waits, shown| {
             let (node, published) = waiting(waits, shown, None);
-            let step = receive_by_hand(None, &keys, &node, now());
+            let step = receive_by_hand(None, &keys, &node, now(), &mut Vec::new());
             (step, published.lock().unwrap().clone())
         };
         for others in [0, 999, 1_000, 1_200, 9_999] {
@@ -3415,7 +3415,7 @@ mod fake_node {
             (0, Some(Err("no")), None, &[]),
         ] {
             let (node, published) = waiting([0, paid], shown, refused);
-            let step = receive_by_hand(None, &keys, &node, now());
+            let step = receive_by_hand(None, &keys, &node, now(), &mut Vec::new());
             assert_eq!(*published.lock().unwrap(), took);
             match took.is_empty() {
                 true => assert!(step.unwrap_err().to_string().ends_with("no")),

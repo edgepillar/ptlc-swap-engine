@@ -71,7 +71,7 @@ impl ByHand {
     /// What the contract has paid the account, by hand at this node.
     fn receives(&self) -> Result<Step, ReclaimError> {
         let now = self.run.world.borrow().now() / 1_000;
-        receive_by_hand(None, &self.keys, &self.node, now)
+        receive_by_hand(None, &self.keys, &self.node, now, &mut Vec::new())
     }
 
     /// The time of the chain.
@@ -184,6 +184,11 @@ fn has_unlocked(v1b: bool, role: Role) -> ByHand {
         Role::Bob => "prepared UnlockLong",
     };
     assert!(run.until(|run| run.noted(role, unlock)));
+    has_only_keys(run, role)
+}
+
+/// From now on, neither party does anything but this one, by hand.
+fn has_only_keys(run: Run, role: Role) -> ByHand {
     let keys = Keystore::open(&run.world.borrow_mut().party(role).folder).unwrap();
     let (_, account) = place(&run, role);
     let node = format!("http://{role:?}-nom{DOMAIN}").to_lowercase();
@@ -256,7 +261,7 @@ fn what_an_unlock_has_paid_is_received_by_hand() {
             Terms::V1b(agreement) => agreement.confirmations = 40,
         }
         let now = party.run.world.borrow().now() / 1_000;
-        let more = receive_by_hand(Some(&terms), &party.keys, &party.node, now);
+        let more = receive_by_hand(Some(&terms), &party.keys, &party.node, now, &mut Vec::new());
         assert_eq!(more.unwrap(), Step::Waits);
         assert_eq!(blocks(&party.run, role), had);
     }
@@ -283,7 +288,7 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
     let elsewhere = change(&|agreement| agreement.genesis = [7; 32]);
     let now = |party: &ByHand| party.run.world.borrow().now() / 1_000;
     let says = |party: &ByHand, terms: Option<&Terms>| {
-        let step = receive_by_hand(terms, &party.keys, &party.node, now(party));
+        let step = receive_by_hand(terms, &party.keys, &party.node, now(party), &mut Vec::new());
         step.map_err(|error| error.to_string())
     };
     let behind = RuntimeError::NomBehind.to_string();
@@ -307,7 +312,7 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
     // the same, and only then it says that there may be more.
     let ahead = |party: &ByHand| {
         let now = now(party) + 10_000;
-        receive_by_hand(Some(&terms), &party.keys, &party.node, now)
+        receive_by_hand(Some(&terms), &party.keys, &party.node, now, &mut Vec::new())
     };
     assert!(matches!(ahead(&party), Ok(Step::Receives(_))));
     for settled in [Step::Waits, Step::Done] {
@@ -315,6 +320,49 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
         assert_eq!(says(&party, Some(&terms)), Ok(settled));
         party.pass(90);
     }
+}
+
+/// The contract has paid Bob's answer in a branch that then loses. His answer goes with
+/// it, the payment, and his receive of that, and nothing is left to be seen. He is not
+/// told that he has it all.
+#[test]
+fn a_payment_that_a_reorganization_drops_is_not_received() {
+    let mut dropped = 0;
+    for start in 0..20 {
+        let mut run = v1a::quiet(6, 2_000);
+        assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort")));
+        run.processes[1].runtime = None;
+        {
+            let mut world = run.world.borrow_mut();
+            world.pass(15_000 + 1_000 * start);
+            let (now, alice, bob) = (world.now(), false, true);
+            let split = Fault::Split { alice, bob };
+            world.faults.push((now, now + 110_000, split, false));
+            world.catch_up();
+            world.pass(12_000);
+        }
+        run.processes[1].next = run.world.borrow().now();
+        if !run.until(|run| run.noted(Role::Bob, "prepared UnlockLong")) {
+            continue;
+        }
+        let party = has_only_keys(run, Role::Bob);
+        let had = party.change();
+        let mut taken = Vec::new();
+        let is_done = loop {
+            let now = party.run.world.borrow().now() / 1_000;
+            match receive_by_hand(None, &party.keys, &party.node, now, &mut taken) {
+                Ok(Step::Done) => break true,
+                Err(ReclaimError::Dropped) => break false,
+                Ok(_) | Err(ReclaimError::Runtime(_)) => party.pass(5),
+                Err(error) => panic!("{error}"),
+            }
+        };
+        if !taken.is_empty() {
+            assert_eq!(party.change() != had, is_done, "{start}");
+            dropped += i32::from(!is_done);
+        }
+    }
+    assert!(dropped > 5, "{dropped}");
 }
 
 /// Without any copy, the seed of the account is enough: with new keys beside it, a

@@ -662,8 +662,8 @@
   {
    "id": "RY112 all received at a node that did not list all",
    "file": "src/runtime/reclaim.rs",
-   "old": "        None if more => Err(ReclaimError::Unlisted),\n",
-   "new": ""
+   "old": "            match more {\n",
+   "new": "            match false {\n"
   },
   {
    "id": "RY113 a payment that fails holds up the others",
@@ -736,6 +736,12 @@
    "file": "src/runtime/reclaim.rs",
    "old": "        Ok(sent.map_or(Step::Works, Step::Receives))\n",
    "new": "        Ok(sent.map_or(Step::Waits, Step::Receives))\n"
+  },
+  {
+   "id": "RY125 a payment in a branch that lost told as received",
+   "file": "src/runtime/reclaim.rs",
+   "old": "                if node.account_block(payout)?.is_none() {\n",
+   "new": "                if false && node.account_block(payout)?.is_none() {\n"
   }
  ]
 }

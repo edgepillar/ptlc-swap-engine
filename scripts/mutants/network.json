@@ -50,8 +50,8 @@
   {
    "id": "BN8 an Offer that ignores the cards' networks",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "                        network: leg.network,",
-   "new": "                        network: alice.bitcoin_network,"
+   "old": "                network: leg.network,\n                key: output_key,\n",
+   "new": "                network: card.bitcoin_network,\n                key: output_key,\n"
   },
   {
    "id": "BN9 terms on another network than the card's address",

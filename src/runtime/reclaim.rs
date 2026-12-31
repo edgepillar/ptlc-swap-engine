@@ -69,6 +69,9 @@ pub enum ReclaimError {
     Gone,
     /// So many sends wait for the account that the node does not list them all.
     Unlisted,
+    /// A payment that was received here is in no branch any more that the node
+    /// follows.
+    Dropped,
     Runtime(RuntimeError),
 }
 
@@ -107,6 +110,10 @@ impl fmt::Display for ReclaimError {
                  receive them all",
                 BLOCKS + 1,
                 UNRECEIVED_PAGE * UNRECEIVED_PAGES
+            ),
+            Self::Dropped => out.write_str(
+                "a reorganization has dropped a payment of the contract that this had received. If \
+                 the contract has paid it again since, `ptlc-swap balance` shows it",
             ),
             Self::Runtime(error) => error.fmt(out),
         }
@@ -211,11 +218,16 @@ pub fn reclaim_by_hand(
 /// since that pays it, and once no branch can take a receive away again. Nor does a
 /// node know of all that is behind at `now`, the local clock. What it shows is received
 /// all the same: that clock can be wrong.
+///
+/// `taken` has the payments that earlier steps have received. If a branch that lost had
+/// one of them, the call that it was for may be gone with it, and then nothing is left
+/// to see of either.
 pub fn receive_by_hand(
     terms: Option<&Terms>,
     keys: &Keystore,
     node: &NomClient,
     now: i64,
+    taken: &mut Vec<Hash>,
 ) -> Result<Step, ReclaimError> {
     let head = node.frontier_momentum()?;
     match terms {
@@ -258,7 +270,10 @@ pub fn receive_by_hand(
             continue;
         }
         match account.send(|position| Template::receive(position, payout)) {
-            Ok(Some(sent)) => return Ok(Step::Receives(sent)),
+            Ok(Some(sent)) => {
+                taken.push(payout);
+                return Ok(Step::Receives(sent));
+            }
             // The next one would need as much work.
             Ok(None) => return Ok(Step::Works),
             Err(error) => failed = failed.or(Some(error)),
@@ -269,8 +284,17 @@ pub fn receive_by_hand(
         Some(error) => Err(error.into()),
         None if !nodes::is_recent(terms, time, now) => Err(RuntimeError::NomBehind.into()),
         None if waits => Ok(Step::Waits),
-        None if more => Err(ReclaimError::Unlisted),
-        None => Ok(Step::Done),
+        None => {
+            for payout in taken.iter() {
+                if node.account_block(payout)?.is_none() {
+                    return Err(ReclaimError::Dropped);
+                }
+            }
+            match more {
+                true => Err(ReclaimError::Unlisted),
+                false => Ok(Step::Done),
+            }
+        }
     }
 }
 

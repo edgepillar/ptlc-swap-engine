@@ -42,12 +42,13 @@ session directory.
   recheck NODES
       After a swap: check that what it relied on is still on both chains.
   refund --bitcoin-rpc URL --bitcoin-cookie FILE [--bitcoin-wallet NAME]
-         [--funding TXID] [--terms TERMS --peer BOB_CARD] [--fee-sat N]
+         [--funding TXID] [--terms AGREEMENT] [--fee-sat N]
       Alice, v1b: take the bitcoin back by hand once the refund is valid. It
       takes run's own funding, or else what the wallet has paid, or TXID. That
       one is needed after her wallet replaced the funding, for example with
       bumpfee, and run says which it is. A directory without a journal needs
-      the two files of the offer as well.
+      the agreement too, which offer and accept have printed: Bob has it as
+      well. Or give the files of the offer, --terms TERMS --peer BOB_CARD.
   reclaim --rpc URL [--entry ID]
       Take the tokens of a NoM entry back by hand: wait until it has expired,
       and stay until the account has them. It finds what the account has

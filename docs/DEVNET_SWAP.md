@@ -367,7 +367,7 @@ If it says that no swap has begun there, this copy has only the keys. It will do
 
 **If you have no copy at all,** the seed of your account still gets you what is on Zenon. Make a new directory with it, only for this: `ptlc-swap keygen --dir alice-copy --role alice --account-seed-file alice.seed`. With that, `reclaim` takes back what you have locked once it has expired, and `receive` takes in what you have been paid. Nothing else is to be had without a copy: Bob cannot answer Alice, and Alice cannot take bitcoin back.
 
-**Do not ask `status` of a copy.** It knows only what had happened when the copy was made, and says `not funded` although your funds are locked. Ask the chain: `ptlc-swap balance --dir bob-copy --rpc http://127.0.0.1:35997`. It shows no bitcoin: what you have locked of that, only your wallet knows. **If your tokens are neither there nor locked, do not give up.** The other has taken them, as agreed, and theirs are still to come. That is the moment to be quick: go on below.
+**Do not ask `status` of a copy.** It knows only what had happened when the copy was made, and says `not funded` although your funds are locked. Ask the chain: `ptlc-swap balance --dir bob-copy --rpc http://127.0.0.1:35997`. It shows no bitcoin: what you have locked of that, only your wallet knows. **If it names nothing that is locked, do not give up,** also if it shows tokens of yours: it adds up what you have of each, and that can be what you had besides. Unless you know for certain that you had not locked yet, the other has taken yours, as agreed, and theirs are still to come. That is the moment to be quick: go on below.
 
 **Is it the right copy?** The commands below say first which agreement a copy is of, what you give and get in it, and from which account. Compare that with the swap that you have lost. If another swap had the same sums, ask the other for the number in their `alice.agreement` or `bob.agreement`. If it is the wrong copy, move it away, and make one of the right one under the same name.
 
@@ -387,6 +387,8 @@ If it says that no swap has begun there, this copy has only the keys. It will do
    ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997 --peer alice.card --expect bob.limits --mailbox mail
    ```
 
+   If these files are gone too, ask Alice for `alice.card`, and write `bob.limits` again as in [step 4](#4-write-down-what-you-agreed-on).
+
    It says which agreement this is, and when you made the lock. **If that is another swap, this is the wrong copy:** move it away, and take the right one. If your account has locked again since, the command sees that by itself, and refuses.
 
    With a copy that has only the keys, the number can also differ in the right one: Alice has sent a second offer since, and `run` may be unable to answer her. Start it all the same: it takes yours back if she does not.
@@ -401,7 +403,7 @@ If it says that no swap has begun there, this copy has only the keys. It will do
    If it says that it waits for a message from Alice, ask her to keep her `run` going.
 3. **At the end, look at your account** with `balance`, as above, and for bitcoin at your wallet: `btc -rpcwallet=bob getbalances`. `run` may name the end wrongly.
 
-**If you had answered already** when you lost the directory, look whether your answer is confirmed. It is if `balance` shows her tokens as `more on the way from the contract`, or in your account, or if your wallet shows her bitcoin with a confirmation. Then `receive` takes in the tokens, as for [Alice](#you-are-alice-and-gave-tokens), and for bitcoin nothing is left to do. **If you see none of that, take steps 1 and 2 at once.** An answer that waits can still be lost, and only `run` sends it again.
+**Take the same steps if you had answered already** when you lost the directory. An answer that waits can still be lost, and a reorganization can take back one that was confirmed. Only `run` sends it again, and it takes in what you are paid. If nothing was wrong with your answer, `run` can go on until her lock expires, and then call a loss what is none: look at your account.
 
 If `adopt` finds no lock, ask another node too, with `--rpc`: yours may be new, or behind. If that finds none either, you had not locked yet. A copy from after `accept` goes on with `run` then. With only the keys, use `reclaim` before you let the swap go, as [Alice does](#you-are-alice-and-gave-tokens): it shows whether the account has anything locked after all.
 
@@ -435,10 +437,10 @@ From `L` on, take it back. Your wallet knows the transaction that locked it:
 ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin-cookie $COOKIE --bitcoin-wallet alice
 ```
 
-- **If the copy has only the keys,** add the files of your offer: `--terms terms.json --peer bob.card`.
+- **If the copy has only the keys,** add the agreement, which `offer` has printed: `--terms alice.agreement`. If that file is gone too, ask Bob for his `bob.agreement`, which has the same in it. The command takes it only if all that it has of you is from your own keys, and pays the fee of `--fee-sat`, or 1,000 sat. The files of your offer do as well: `--terms terms.json --peer bob.card`.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
-- **If you had unlocked Bob's tokens already,** they are on their way to your account, whatever becomes of the bitcoin. `receive` takes them in, as above.
-- **If the bitcoin is spent,** look first at the agreement that the command names. If it is not that of the swap that you have lost, this is the copy of another one, and says nothing about yours. With `--terms` and `--peer`, go by the sums: these files do not have the number. If it is the right one, Bob has taken it, or an earlier refund of yours.
+- **If you had unlocked Bob's tokens already,** they are on their way to your account once a momentum has taken your Unlock, whatever becomes of the bitcoin. `receive` takes them in, as above. Do not wait for them with the refund.
+- **If the bitcoin is spent,** look first at the agreement that the command names. If it is not that of the swap that you have lost, this is the copy of another one, and says nothing about yours. With `terms.json` and Bob's card, go by the sums: these files do not have the number. If it is the right one, Bob has taken it, or an earlier refund of yours.
 - **After it,** `status` still says that funds are at stake, since it asks no node. Look at your wallet, and do not start `run` again.
 
 #### The directory turns up again
