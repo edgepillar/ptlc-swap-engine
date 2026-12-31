@@ -286,7 +286,18 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
     assert_eq!(left_behind(None, &party.node, now(&party)).unwrap(), None);
     let network = RuntimeError::Network.to_string();
     assert_eq!(says(&party, Some(&elsewhere)), Err(network));
-    assert!(matches!(says(&party, Some(&terms)), Ok(Step::Receives(_))));
+    // At a clock that is ahead, every node looks behind. What it shows is received all
+    // the same, and only then it says that there may be more.
+    let ahead = |party: &ByHand| {
+        let now = now(party) + 10_000;
+        receive_by_hand(Some(&terms), &party.keys, &party.node, now)
+    };
+    assert!(matches!(ahead(&party), Ok(Step::Receives(_))));
+    for settled in [Step::Waits, Step::Done] {
+        assert_eq!(ahead(&party).unwrap_err().to_string(), behind);
+        assert_eq!(says(&party, Some(&terms)), Ok(settled));
+        party.pass(90);
+    }
 }
 
 /// Without any copy, the seed of the account is enough: with new keys beside it, a

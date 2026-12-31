@@ -1771,11 +1771,12 @@ const RECLAIM_POLL: Duration = Duration::from_secs(5);
 /// Which swap this is, as far as the directory tells, and which account. Whoever has
 /// more than one copy left can have taken the wrong one.
 fn show_whose(keys: &Keystore, terms: Option<&Terms>) {
-    let account = nom::address_text(&keys.account().address());
-    let mut says = format!("This is the account {account}.");
-    if let Some(terms) = terms {
-        says = format!("{} {says}", words::recalled(terms, keys.role()));
-    }
+    let (account, role) = (keys.account().address(), keys.role());
+    // These are the keys that sign, whatever the journal beside them says.
+    let says = match terms.filter(|terms| terms.party(role).account == account) {
+        Some(terms) => words::recalled(terms, role),
+        None => format!("This is your account {}.", address_text(&account)),
+    };
     show(&mut std::io::stdout(), &says);
 }
 
@@ -1792,7 +1793,9 @@ fn receive(options: &Options) -> Result<(), Failure> {
     let started = Instant::now();
     let (mut last, mut has_received) = (String::new(), false);
     loop {
-        let says = match receive_by_hand(terms.as_ref(), &keys, &node, unix_now()) {
+        let step = receive_by_hand(terms.as_ref(), &keys, &node, unix_now());
+        let failed = step.as_ref().err().map(ToString::to_string);
+        let says = match step {
             Ok(Step::Done) => {
                 println!("{}", all_received(has_received));
                 return Ok(());
@@ -1810,33 +1813,41 @@ fn receive(options: &Options) -> Result<(), Failure> {
             last = says;
         }
         if started.elapsed() > RECLAIM_FOR {
-            return Err(NOT_YET.into());
+            return Err(failed.map_or(NOT_YET.into(), |error| not_sure(&error)));
         }
         sleep(RECLAIM_POLL);
     }
 }
 
 /// What `receive` ends with. If nothing came in, it may have looked at the wrong
-/// account, or at a node that has not heard of the payment.
-fn all_received(has_received: bool) -> &'static str {
+/// account, or at a node that has not heard of the payment. An earlier start may have
+/// received it too.
+fn all_received(has_received: bool) -> String {
+    let has_all = "the account has all that the contract has paid it";
     match has_received {
-        true => {
-            "the account has all that the contract has paid it. `ptlc-swap balance` shows how much \
-             that is"
-        }
-        false => {
-            "nothing that the contract has paid this account waits for it, and none of its last \
-             129 blocks waits for the contract. If `ptlc-swap balance` does not show what you \
-             expect, look whether this is the account of the swap that you mean, and ask another \
-             node too, with --rpc"
-        }
+        true => format!("{has_all}. `ptlc-swap balance` shows how much that is"),
+        false => format!(
+            "{has_all}, as far as this node knows. Nothing came in just now. If `ptlc-swap \
+             balance` does not show what you expect, look whether this is the account of the swap \
+             that you mean, and ask another node too, with --rpc"
+        ),
     }
 }
 
-const NOT_YET: &str = "the account does not have the tokens yet. Run this again: it goes on from \
-                       where it is. If one block has waited all the time, no pillar may be a peer \
-                       of the node: try the --rpc of another one. Do that too if the node gives \
-                       the same error each time";
+/// What `receive` ends with if the node answered with `error` to the end.
+fn not_sure(error: &str) -> String {
+    format!(
+        "the account may not have all yet, since the node does not say: {error}. Look at \
+         `ptlc-swap balance`, and run this again with the --rpc of another node: it goes on from \
+         where it is. If that one's newest momentum is too old as well, set the clock of this \
+         computer"
+    )
+}
+
+const NOT_YET: &str = "the account does not have the tokens for certain yet. Run this again: it \
+                       goes on from where it is. If one block has waited all the time, no pillar \
+                       may be a peer of the node: try the --rpc of another one. Do that too if \
+                       the node gives the same error each time";
 
 /// Take the tokens of an entry back by hand that this session does not know,
 /// and stay until the account has them. The keys are enough, without a
@@ -2629,11 +2640,21 @@ mod tests {
     /// wrong account, or a node that has not heard of the payment.
     #[test]
     fn who_has_received_nothing_hears_where_else_to_look() {
-        assert!(all_received(true).starts_with("the account has all"));
+        assert!(!all_received(true).contains("another node"));
         let nothing = all_received(false);
-        for hint in ["whether this is the account", "another node"] {
+        for hint in [
+            "Nothing came in just now",
+            "whether this is the account",
+            "another node",
+        ] {
             assert!(nothing.contains(hint), "{nothing}");
         }
+        // Nor does it hear that something is missing if the node only did not say.
+        let error = RuntimeError::NomBehind.to_string();
+        let unsure = not_sure(&error);
+        assert!(unsure.contains(&error), "{unsure}");
+        assert!(unsure.contains("may not have all yet"), "{unsure}");
+        assert!(unsure.contains("clock"), "{unsure}");
         let behind = behind_since(1_800_000_000);
         assert!(behind.contains("2027-01-15 08:00:00 UTC"), "{behind}");
     }
@@ -3440,9 +3461,10 @@ mod tests {
             assert_eq!(number, Some(digest.clone().into()));
             assert_eq!(kept, serde_json::to_value(&terms).unwrap());
             // A copy found later tells the same swap.
+            let account = address_text(&terms.party(role).account);
             assert_eq!(
                 words::recalled(&terms, role),
-                format!("This is agreement {digest}. {deal}")
+                format!("This is agreement {digest}, of your account {account}. {deal}")
             );
             let session = Session::new(role, terms).unwrap();
             let words = words::begun(&session, now);
@@ -3451,6 +3473,7 @@ mod tests {
             let at = |seconds: i64| utc(now + seconds);
             assert!(lines[1].contains(&format!("from {} ", at(back))), "{words}");
             assert!(lines[2].contains(&digest), "{words}");
+            assert!(lines[2].contains(&account), "{words}");
             assert!(
                 lines[5].contains(&format!("before {} ", at(begin))),
                 "{words}"

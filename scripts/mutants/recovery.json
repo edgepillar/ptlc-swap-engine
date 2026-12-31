@@ -638,8 +638,8 @@
   {
    "id": "RY108 a node that is behind says that all is received",
    "file": "src/runtime/reclaim.rs",
-   "old": "    if !nodes::is_recent(terms, time, now) {",
-   "new": "    if false {"
+   "old": "        None if !nodes::is_recent(terms, time, now) => Err(RuntimeError::NomBehind.into()),\n",
+   "new": ""
   },
   {
    "id": "RY109 all received before the contract has come to an Unlock",
@@ -712,6 +712,12 @@
    "file": "src/runtime/holdings.rs",
    "old": "    Ok((!is_recent(terms, time, now)).then_some(time))",
    "new": "    Ok((time > now).then_some(time))"
+  },
+  {
+   "id": "RY121 nothing received at a clock that is ahead",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;\n",
+   "new": "    if !nodes::is_recent(terms, head.timestamp as i64, now) {\n        return Err(RuntimeError::NomBehind.into());\n    }\n    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;\n"
   }
  ]
 }

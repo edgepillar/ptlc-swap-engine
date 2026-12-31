@@ -378,14 +378,14 @@
   {
    "id": "C63 what is back told twice",
    "file": "src/bin/ptlc-swap/balance.rs",
-   "old": "            if !paid.any(",
-   "new": "            if true || !paid.any("
+   "old": "    for entry in locked.filter(|entry| !entry.is_back) {",
+   "new": "    for entry in locked {"
   },
   {
-   "id": "C64 what is back not told while its receive waits",
-   "file": "src/bin/ptlc-swap/balance.rs",
-   "old": "            if !paid.any(",
-   "new": "            if false && !paid.any("
+   "id": "C64 a copy that does not name its account",
+   "file": "src/bin/ptlc-swap/words.rs",
+   "old": "    let account = address_text(&terms.party(role).account);\n",
+   "new": "    let account = address_text(&terms.party(Role::Bob).account);\n"
   },
   {
    "id": "C65 not all that waits was counted, and nobody hears it",
@@ -396,8 +396,8 @@
   {
    "id": "C66 nothing received told as all received",
    "file": "src/bin/ptlc-swap/main.rs",
-   "old": "    match has_received {\n",
-   "new": "    match has_received || true {\n"
+   "old": "        true => format!(\"{has_all}. `ptlc-swap",
+   "new": "        _ => format!(\"{has_all}. `ptlc-swap"
   }
  ]
 }

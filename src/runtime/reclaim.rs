@@ -205,11 +205,12 @@ pub fn reclaim_by_hand(
 
 /// One step on the way of all that the contract has paid to the account of `keys`:
 /// what a party took with its Unlock, or got back. It needs no id and no journal, but
-/// goes by the `terms` of one that is there. `now` is the local clock: a node that is
-/// behind shows no payment that is not there yet.
+/// goes by the `terms` of one that is there.
 ///
 /// The account has it all only once the contract has received each of its last calls,
-/// since that pays it, and once no branch can take a receive away again.
+/// since that pays it, and once no branch can take a receive away again. Nor does a
+/// node know of all that is behind at `now`, the local clock. What it shows is received
+/// all the same: that clock can be wrong.
 pub fn receive_by_hand(
     terms: Option<&Terms>,
     keys: &Keystore,
@@ -221,10 +222,6 @@ pub fn receive_by_hand(
         Some(terms) => nodes::check_nom(terms, node)?,
         None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),
         None => {}
-    }
-    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-    if !nodes::is_recent(terms, time, now) {
-        return Err(RuntimeError::NomBehind.into());
     }
     let account = Account {
         keys,
@@ -240,7 +237,7 @@ pub fn receive_by_hand(
         received(block).is_some() && depth < account.settled
     });
     // What fails for one payment does not hold up the others.
-    let mut failed = None;
+    let mut failed: Option<RuntimeError> = None;
     let paid = sends
         .iter()
         .filter(|send| sender(send) == Some(PTLC_CONTRACT));
@@ -267,8 +264,10 @@ pub fn receive_by_hand(
             Err(error) => failed = failed.or(Some(error)),
         }
     }
+    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
     match failed {
         Some(error) => Err(error.into()),
+        None if !nodes::is_recent(terms, time, now) => Err(RuntimeError::NomBehind.into()),
         None if waits => Ok(Step::Waits),
         None if more => Err(ReclaimError::Unlisted),
         None => Ok(Step::Done),

@@ -410,7 +410,7 @@ fn alice_receives_what_her_unlock_has_paid_with_her_keys_alone() {
     };
     let said = by_hand("receive");
     for step in [
-        "This is the account z1",
+        "This is your account z1",
         "receiving what the contract paid",
         "has all that the contract has paid it",
     ] {
@@ -419,10 +419,7 @@ fn alice_receives_what_her_unlock_has_paid_with_her_keys_alone() {
     assert!(!by_hand("balance").contains("from the contract"));
     // There is nothing left to receive.
     let said = by_hand("receive");
-    assert!(
-        said.contains("nothing that the contract has paid"),
-        "{said}"
-    );
+    assert!(said.contains("Nothing came in just now"), "{said}");
     swap.waits_for("bob", "long redeemed, short redeemed, done");
 }
 

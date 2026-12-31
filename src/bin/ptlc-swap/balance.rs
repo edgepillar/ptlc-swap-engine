@@ -46,17 +46,11 @@ pub fn told(account: &Address, holdings: &Holdings, locked: Option<&[Open]>) -> 
                 .to_owned(),
         );
     }
-    for entry in locked.unwrap_or_default() {
+    // What is back is on the way, and told there. Once a block receives it, the node
+    // counts it as held, also while that block waits for a momentum.
+    let locked = locked.unwrap_or_default().iter();
+    for entry in locked.filter(|entry| !entry.is_back) {
         let sum = tokens(entry.amount, &entry.token);
-        if entry.is_back {
-            // It is on the way, and told there, until a block receives it. That one waits
-            // for a momentum, and the node lists the payment no more.
-            let mut paid = holdings.paid.iter();
-            if !paid.any(|(token, paid)| *token == entry.token && *paid >= entry.amount) {
-                lines.push(format!("  gets {sum} back, which it had locked"));
-            }
-            continue;
-        }
         let since = match entry.made {
             Some(at) => format!("since {}", utc(at)),
             None => "and waits for a momentum".to_owned(),
@@ -125,24 +119,12 @@ mod tests {
             "  has locked 2 ZNN and waits for a momentum".to_owned(),
         ];
         // What is back is not told twice.
-        let back = |amount| Open {
-            amount,
-            token: QSR,
-            ..entry(Some(1_767_225_600), true)
-        };
         let locked = [
             entry(Some(1_767_225_600), false),
-            back(3_000_000_000),
+            entry(Some(1_767_225_600), true),
             entry(None, false),
         ];
         assert_eq!(told(&account, &some, Some(&locked)), expected.join("\n"));
-        // The node does not list it any more once a block of the account receives it.
-        assert_eq!(
-            told(&account, &nothing, Some(&locked[1..2])),
-            format!("{name}\n  has nothing\n  gets 30 QSR back, which it had locked")
-        );
-        let other = told(&account, &some, Some(&[back(3_000_000_001)]));
-        assert!(other.ends_with("gets 30.00000001 QSR back, which it had locked"));
         let many = Holdings { more: true, ..some };
         let many = told(&account, &many, None);
         assert!(
