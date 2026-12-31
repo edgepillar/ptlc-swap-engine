@@ -398,6 +398,12 @@
    "file": "src/bin/ptlc-swap/main.rs",
    "old": "        true => format!(\"{has_all}. `ptlc-swap",
    "new": "        _ => format!(\"{has_all}. `ptlc-swap"
+  },
+  {
+   "id": "C67 what helps the other party",
+   "file": "src/bin/ptlc-swap/main.rs",
+   "old": "it is back already, or the node is behind. {}{bitcoin}\",\n        taken(role)\n",
+   "new": "it is back already, or the node is behind. {}{bitcoin}\",\n        taken(role.peer())\n"
   }
  ]
 }
