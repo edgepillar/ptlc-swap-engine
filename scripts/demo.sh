@@ -5,8 +5,8 @@
 #
 #   GO_ZENON=$HOME/go-zenon scripts/demo.sh v1a|v1b
 #
-# GO_ZENON is a checkout of go-zenon's dev branch. With Colima, it must live
-# under the home directory. The script starts the devnet with
+# GO_ZENON is a checkout of go-zenon's branch dev-0.0.x. With Colima, it must
+# live under the home directory. The script starts the devnet with
 # scripts/start-devnet.sh, building the image first if it is missing;
 # DEMO_REUSE_DEVNET=1 keeps a devnet that is already running. It derives two
 # funded devnet test accounts from the devnet mnemonic in that checkout, and
@@ -33,7 +33,7 @@ case "$BITCOIN" in
     ;;
   *) echo "unknown DEMO_BITCOIN $BITCOIN" >&2; exit 2 ;;
 esac
-: "${GO_ZENON:?set GO_ZENON to a checkout of the dev branch of go-zenon}"
+: "${GO_ZENON:?set GO_ZENON to a checkout of the branch dev-0.0.x of go-zenon}"
 
 # Say what is missing before anything is built or started.
 TOOLS="cargo curl python3"
@@ -48,7 +48,7 @@ if [ -n "$MISSING" ]; then
   exit 2
 fi
 if ! [ -x "$GO_ZENON/test/devnet/up.sh" ]; then
-  echo "$GO_ZENON has no test/devnet/up.sh: check out go-zenon's dev branch there" >&2
+  echo "$GO_ZENON has no test/devnet/up.sh: check out go-zenon's branch dev-0.0.x there" >&2
   exit 2
 fi
 if [ "${DEMO_REUSE_DEVNET:-0}" != 1 ] && ! docker compose version >/dev/null 2>&1; then

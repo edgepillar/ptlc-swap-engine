@@ -40,7 +40,7 @@ This table describes the repository when the plan was written. The Phase 1 piece
 | Network selection | `bitcoin/observe.rs` and `refund_context.rs` hard-code `Network::Regtest` | Network from configuration |
 | Peer messages | None | Messages and transports |
 | Orchestration | Only one-off overlays: `devnet/*.go.txt`, `devnet/v1b_regtest_spends.rs.txt` | State machine, runtime, CLI |
-| Local network | Engine `devnet/runner.py` (RC3, five roles). Upstream go-zenon `dev` has `test/devnet` (`build-image.sh`, `up.sh all-on`) and `test/e2e` | Demo harness |
+| Local network | Engine `devnet/runner.py` (RC3, five roles). Upstream go-zenon `dev` (renamed to `dev-0.0.x` at the end of 2026, as everywhere below) has `test/devnet` (`build-image.sh`, `up.sh all-on`) and `test/e2e` | Demo harness |
 
 ## Profiles
 

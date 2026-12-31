@@ -11,8 +11,8 @@ name: Devnet acceptance
 "on":
   schedule:
     - cron: '17 2 * * *'
-    # On the tip of go-zenon's dev branch instead of the pinned commit, to
-    # learn early when a change there reaches the engine.
+    # On the tip of go-zenon's branch dev-0.0.x instead of the pinned commit,
+    # to learn early when a change there reaches the engine.
     - cron: '41 5 * * 1'
   workflow_dispatch:
     inputs:
@@ -83,7 +83,7 @@ jobs:
     env:
       SUITE: ${{ matrix.suite }}
       # Empty for the pinned commit.
-      GO_ZENON_REF: ${{ inputs.go_zenon || (github.event.schedule == '41 5 * * 1' && 'dev') || '' }}
+      GO_ZENON_REF: ${{ inputs.go_zenon || (github.event.schedule == '41 5 * * 1' && 'dev-0.0.x') || '' }}
     steps:
       - name: Check the requested commit
         shell: bash
