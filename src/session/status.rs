@@ -341,7 +341,8 @@ fn stopped(session: &Session, at_stake: bool, times: &[Time], now: i64) -> Strin
         let ask = match (session.terms(), session.role()) {
             (Terms::V1b(_), Role::Alice) => {
                 "look into your bitcoin wallet for what it has paid, which `ptlc-swap refund` \
-                 takes back with the keys of this copy,"
+                 takes back with the keys of this copy, from the locktime on and unless Bob has \
+                 taken it,"
             }
             _ => "ask `ptlc-swap balance`,",
         };

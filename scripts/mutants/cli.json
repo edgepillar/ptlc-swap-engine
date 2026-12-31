@@ -384,8 +384,8 @@
   {
    "id": "C64 a copy that does not name its account",
    "file": "src/bin/ptlc-swap/words.rs",
-   "old": "    let account = address_text(&terms.party(role).account);\n",
-   "new": "    let account = address_text(&terms.party(Role::Bob).account);\n"
+   "old": "    let number = hex(&terms.digest());\n    let account = address_text(&terms.party(role).account);\n",
+   "new": "    let number = hex(&terms.digest());\n    let account = address_text(&terms.party(Role::Bob).account);\n"
   },
   {
    "id": "C65 not all that waits was counted, and nobody hears it",

@@ -205,7 +205,7 @@ fn a_status_warns_of_a_stopped_run() {
         idle("ask `ptlc-swap balance`"),
         idle(
             "look into your bitcoin wallet for what it has paid, which `ptlc-swap refund` takes \
-             back with the keys of this copy",
+             back with the keys of this copy, from the locktime on and unless Bob has taken it",
         ),
     ];
     let stopped = "STOPPED, with funds at stake. Start `run` now: ";

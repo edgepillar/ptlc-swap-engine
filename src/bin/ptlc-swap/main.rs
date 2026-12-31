@@ -1247,7 +1247,8 @@ fn older_copy(role: Role, terms: &Terms) -> &'static str {
 fn taken(role: Role, terms: Option<&Terms>, now: i64) -> String {
     let run = "with `ptlc-swap run` from the newest directory, or, if only an older copy is left, \
                with `ptlc-swap adopt` and then `run`";
-    let paid = "If you had answered her already, `ptlc-swap receive` takes in what that has paid";
+    let paid = "If an answer of yours was confirmed already, `ptlc-swap receive` takes in what it \
+                has paid";
     match (role, terms) {
         (Role::Alice, _) => "If Bob took it, you had unlocked his before: `ptlc-swap receive` \
                              takes them in, if a momentum took your Unlock in time"
@@ -1259,11 +1260,12 @@ fn taken(role: Role, terms: Option<&Terms>, now: i64) -> String {
         (Role::Bob, Some(terms)) => {
             let until = answers_until(terms, now);
             match terms {
-                Terms::V1a(swap) if now >= swap.long.expiry => {
-                    format!(
-                        "If Alice took it: {until}. If it was, `ptlc-swap receive` takes hers in"
-                    )
-                }
+                Terms::V1a(swap) if now >= swap.long.expiry => format!(
+                    "If Alice took it: {until}. If it was, `ptlc-swap receive` takes hers in. If \
+                     the clock of this computer is wrong, or this is not the swap that you have \
+                     lost, you may still be in time: use `ptlc-swap adopt` with the right copy at \
+                     once"
+                ),
                 Terms::V1a(_) => {
                     format!("If Alice took it, you can still get hers: {run}. {until}. {paid}")
                 }
@@ -1589,7 +1591,14 @@ fn refund(options: &Options) -> Result<(), Failure> {
     }
     // Also if that fails: with the copy of another swap, the bitcoin of that one is
     // spent, and hers is not.
-    show_whose(&keys, Some(&kept.session().terms()));
+    let terms = kept.session().terms();
+    match by_hand {
+        true => show(
+            &mut std::io::stdout(),
+            &words::described(&terms, Role::Alice),
+        ),
+        false => show_whose(&keys, Some(&terms)),
+    }
     let refund = refund_by_hand(kept.session(), &keys, &node, funding, fee_sat)
         .map_err(|error| error.to_string())?;
     println!(
@@ -2928,12 +2937,16 @@ mod tests {
         let at = |at: i64, now: i64| format!("{} ({})", utc(at), away(at, now));
         let until = format!("has to be confirmed before {}", at(expiry, expiry - 60));
         has(&early, &[&until]);
-        // Nothing sends him there in vain.
+        // He is not told that he can still get hers, unless that time is not his.
         let late = says(&tokens, expiry);
-        assert!(!late.contains("`ptlc-swap adopt`"), "{late}");
+        assert!(!late.contains("can still get"), "{late}");
         has(
             &late,
             &["had to be confirmed before", "`ptlc-swap receive`"],
+        );
+        has(
+            &late,
+            &["If the clock", "or this is not the swap that you have lost"],
         );
 
         let refund = v1b.earliest_refund();
@@ -3624,6 +3637,14 @@ mod tests {
                 words::recalled(&terms, role),
                 format!("This is agreement {digest}, of your account {account}. {deal}")
             );
+            // The files of an offer have its sums, and not its number.
+            let described = words::described(&terms, role);
+            assert!(!described.contains(&digest), "{described}");
+            assert!(described.contains(&account), "{described}");
+            for sum in deal.trim_end_matches('.').split(". You get ") {
+                let sum = sum.trim_start_matches("You give ");
+                assert!(described.contains(sum), "{sum}: {described}");
+            }
             let session = Session::new(role, terms).unwrap();
             let words = words::begun(&session, now);
             let lines: Vec<&str> = words.lines().collect();
